@@ -4,6 +4,7 @@
     "team": "Cityloom",
     "intake": "Todo",
     "fallback": ["Triage", "Backlog"],
+    "proposed": "Proposed",
     "states": {
       "working": "In Progress",
       "review": "In Review",
@@ -31,6 +32,7 @@
     "red": 3,
     "green": 3,
     "review": 3,
-    "evidence": 3
+    "evidence": 3,
+    "accept": 3
   }
 }

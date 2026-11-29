@@ -59,14 +59,14 @@ def load_config(root: Path = ROOT) -> dict:
             config[key] = flow[key]
 
     texts = [
-        "linear.team", "linear.intake", "linear.states.working", "linear.states.review", "linear.states.done",
+        "linear.team", "linear.intake", "linear.proposed", "linear.states.working", "linear.states.review", "linear.states.done",
         "linear.labels.feasible", "linear.labels.needsReview", "linear.labels.needsSetup",
         "linear.labels.deployFailed", "linear.labels.blocked",
         "github.repo", "github.base", "github.evidenceBranch", "worktrees", "run", "evidence", "deploy.workflow",
     ]
     counts = [
         "caps.inFlight", "caps.awaitingApproval", "rounds.red", "rounds.green", "rounds.review", "rounds.evidence",
-        "app.id", "app.installationId", "deploy.timeoutMinutes",
+        "rounds.accept", "app.id", "app.installationId", "deploy.timeoutMinutes",
     ]
     for key in texts + counts + ["app.privateKeyPath"]:
         value = _get(config, key)
@@ -83,6 +83,13 @@ def load_config(root: Path = ROOT) -> dict:
         problems.append("linear.fallback must be a list of texts that are not blank")
     elif _get(config, "linear.intake") in fallback:
         problems.append("linear.fallback must not hold linear.intake")
+    # A proposal waits for a person: in a state a loop reads, the line would take it by itself.
+    proposed, states = _get(config, "linear.proposed"), _get(config, "linear.states")
+    read = [_get(config, "linear.intake")]
+    read += fallback if isinstance(fallback, list) else []
+    read += states.values() if isinstance(states, dict) else []
+    if isinstance(proposed, str) and proposed in read:
+        problems.append("linear.proposed must be a state no factory loop reads")
     key_path = _get(config, "app.privateKeyPath")
     if key_path is not None and (not isinstance(key_path, str) or not key_path.startswith("/")):
         problems.append("app.privateKeyPath must be an absolute path")

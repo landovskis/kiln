@@ -4,6 +4,9 @@
     gate.py red   --repo <worktree> --base <rev>                 the test-writer's red commit is HEAD
     gate.py green --repo <worktree> --base <rev> --red <sha>     the implementer's green head is HEAD
     gate.py docs  --repo <worktree> --base <rev>                 the writer's documentation head is HEAD
+    gate.py accept-scope --repo <worktree> --base <rev>          may the product owner accept HEAD
+    gate.py verdict --repo <worktree> --verdict <file> --folder <scratch>
+                                                                 the product owner's verdict of HEAD carries its proof
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
 before still passes. A new test that already passes proves nothing and is refused, as is a red commit with no new test.
@@ -20,6 +23,15 @@ code or dependencies (`SITE_CONFIGURATION`), each page of the site's docs has it
 other language's page (`website/docs/` and fr-CA's), and, when the branch changes website/, the site passes the
 Documentation workflow's Prettier check and builds in both languages (a broken link fails the build).
 
+The accept-scope check passes a head the product owner may accept in the user's place: it changes only ordinary files of
+a feature's folders, none protected or of a risky kind, and the shared lists only gain entries (accept.py has the paths
+and the rules).
+
+The verdict check passes the product owner's verdict (a JSON file) when it has the required shape, its `head` is HEAD,
+and each criterion's screenshot and script are files of the judgment's scratch folder (accept.py has the shape and the
+rules). It wants the worktree clean, so that what was judged is HEAD, and the scratch folder a directory apart from it:
+neither in the worktree nor around it.
+
 The tests gate is the tests flow's (CLM-100), for an issue that asks only for tests of code that already works: there is
 no red commit, so each new test is proved by mutation instead. It passes a head when the branch changes only tests (and
 the version line), keeps every existing test as it was, adds at least one test, every test passes as the green gate
@@ -30,10 +42,12 @@ rebase that changed nothing it rests on; `--brief` leaves the faults out of the 
     gate.py tests  --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief]
     gate.py faults --repo <main checkout> --faults <file> [--browser]   the plan's faults, before it is posted
 
-The red, green and tests gates need DATABASE_URL (the server's tests); the docs gate does not. Exit 0 passes, 1 fails
-with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no database, no pinned
-cargo-mutants, a fault left by a stopped run). Standard library only; scripts/include/tests/test_factory_gate.py tests
-it.
+The red, green and tests gates need DATABASE_URL (the server's tests); the docs gate, accept-scope and verdict do not.
+Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no
+database, no pinned cargo-mutants, a fault left by a stopped run, a verdict file that cannot be read as JSON, a
+scratch folder that is not a directory, or is in or around the worktree).
+Standard library only; scripts/include/tests/test_factory_gate.py tests it, and test_factory_accept.py accept-scope
+and verdict.
 """
 
 from __future__ import annotations
@@ -62,6 +76,7 @@ from ci_changes import ROOT, glob, rule_for  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import accept  # noqa: E402
 import faults as fl  # noqa: E402
 
 # What `just test` runs (the justfile is the source; test_factory_gate.py checks they agree).
@@ -324,7 +339,7 @@ TESTS_FLOW_FILES = (
     "tests/e2e/tiers.json",
     "crates/cityloom_editor/src/shared/contrast.rs",
 )
-VERSION_FILES = ("crates/cityloom_editor/Cargo.toml", "Cargo.lock")
+VERSION_FILES = accept.VERSION_FILES
 
 # The faults: cargo-mutants, pinned and installed once in the main checkout's .tools (the README says how), and the
 # limits of a run (CLM-100's design measured a native fault at about 16 s and a browser one at about 64 s).
@@ -564,14 +579,26 @@ class Gate:
     def _is_ancestor(self, older: str, newer: str) -> bool:
         return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=self.repo).returncode == 0
 
+    def _diff(self, a: str, b: str, form: str) -> List[str]:
+        """The fields of `git diff <form>` from a to b, each as it is, whatever the repository's configuration hides."""
+        # Both sides of a rename: a file renamed away is a change to the path it had. NUL-separated and not stripped: by
+        # lines, git quotes a path that is not ASCII, and no pattern would match it. No setting may leave a path out: a
+        # submodule's `ignore`, or `diff.relative` in a folder of the repository.
+        cmd = ["git", "diff", form, "-z", "--no-renames", "--ignore-submodules=none", "--no-relative", f"{a}..{b}"]
+        out = subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True).stdout
+        try:
+            return [field.decode("utf-8") for field in out.split(b"\0") if field]
+        except UnicodeDecodeError as why:
+            raise Refused(f"a changed path is not UTF-8: {why.object!r}")
+
     def _changed(self, a: str, b: str) -> List[str]:
-        # Both sides of a rename: a file renamed away is a change to the path it had.
-        return [p for p in self.git("diff", "--name-only", "--no-renames", f"{a}..{b}").splitlines() if p]
+        return self._diff(a, b, "--name-only")
 
     def _ready(self, database: bool = True) -> None:
         if database and not os.environ.get("DATABASE_URL"):
             raise Refused("DATABASE_URL is not set: the server's tests need a Postgres (`just db`)")
-        if self.git("status", "--porcelain"):
+        # Every untracked file, whatever `status.showUntrackedFiles` says.
+        if self.git("status", "--porcelain", "--untracked-files=all"):
             raise Refused("the worktree has uncommitted changes: commit or remove them first")
 
     def _cargo(self, env: Optional[dict] = None) -> Tuple[Optional[Dict[str, str]], List[str]]:
@@ -750,6 +777,56 @@ class Gate:
                     report.problems.append(f"{failure}: {cause(out)}")
         return report
 
+    def _modes(self, a: str, b: str) -> Dict[str, Tuple[str, str]]:
+        """Each path changed from a to b, with git's mode of it at a and at b."""
+        # Without renames, `--raw` gives two fields a path: ":<mode> <mode> <object> <object> <status>", then the path.
+        fields = self._diff(a, b, "--raw")
+        return {path: tuple(entry.lstrip(":").split()[:2]) for entry, path in zip(fields[::2], fields[1::2])}
+
+    def accept_scope(self, base: str) -> Report:
+        """Whether the product owner may accept what HEAD changes since the base; what git cannot read is refused."""
+
+        def read(path: str) -> Tuple[Optional[str], Optional[str]]:
+            try:
+                return self._exact(base, path), self._exact(head, path)
+            except UnicodeDecodeError:
+                raise Refused(f"{path} is not text, so it cannot be compared")
+
+        try:
+            self._ready(database=False)
+            base, head = self.git("rev-parse", "--verify", f"{base}^{{commit}}"), self.git("rev-parse", "HEAD")
+            if base == head or not self._is_ancestor(base, head):
+                raise Refused(f"HEAD {head[:12]} is not a commit after the base {base[:12]}")
+            modes = self._modes(base, head)
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as why:
+            detail = getattr(why, "stderr", None) or str(why)
+            raise Refused(f"git cannot read the change: {detail.strip()}")
+        return Report("accept-scope", problems=accept.scope_problems(list(modes), read, version_only, modes))
+
+    def verdict(self, verdict_file: Path, folder: Path) -> Report:
+        """Whether the product owner's verdict of HEAD carries its proof, from its scratch folder."""
+        try:
+            self._ready(database=False)
+            head = self.git("rev-parse", "HEAD")
+            root = Path(self.git("rev-parse", "--show-toplevel"))
+        except (subprocess.CalledProcessError, OSError) as why:
+            detail = getattr(why, "stderr", None) or str(why)
+            raise Refused(f"git cannot read the worktree: {detail.strip()}")
+        if not os.path.isdir(folder):  # False, never an error, for a link loop or a name no file can have
+            raise Refused(f"--folder is not a directory: {folder}")
+        try:
+            scratch, root = Path(folder).resolve(), root.resolve()
+            overlaps = _holds(root, scratch) or _holds(scratch, root)
+        except (OSError, ValueError, RuntimeError) as why:
+            raise Refused(f"--folder cannot be compared with the worktree: {why}")
+        if overlaps:
+            raise Refused(f"--folder {scratch} is in the worktree {root}, or holds it: a judgment's scratch folder is apart")
+        try:
+            verdict = accept.read_verdict(Path(verdict_file))
+        except (OSError, ValueError, RecursionError) as why:
+            raise Refused(f"the verdict cannot be read as JSON: {why}")
+        return Report("verdict", problems=accept.verdict_problems(verdict, head, scratch, Path(verdict_file)))
+
     # ---- the tests flow -------------------------------------------------------------------------------------------
 
     def note_path(self) -> Path:
@@ -803,6 +880,11 @@ class Gate:
     def _show(self, rev: str, path: str) -> Optional[str]:
         shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
         return shown.stdout if shown.returncode == 0 else None
+
+    def _exact(self, rev: str, path: str) -> Optional[str]:
+        """As `_show`, but the blob as it is: UTF-8 whatever the locale, and no line ending translated."""
+        shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True)
+        return shown.stdout.decode("utf-8") if shown.returncode == 0 else None
 
     def _declared_for_tests(self, rev: str, path: str) -> bool:
         """Whether a Rust file is a module its parent declares for tests alone (`#[cfg(test)] mod <name>;`)."""
@@ -1189,6 +1271,12 @@ class Gate:
         return cfg_test_blocks(shown.stdout) if shown.returncode == 0 else []
 
 
+def _holds(outer: Path, inner: Path) -> bool:
+    """Whether the resolved folder `inner` is the folder `outer` or is in it. By the files themselves, not their names:
+    a file system that ignores case (macOS's) has more than one name for each."""
+    return any(at.samefile(outer) for at in (inner, *inner.parents))
+
+
 def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
@@ -1255,20 +1343,24 @@ def build_error(output: str, limit: int = 12) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("gate", choices=["red", "green", "docs", "tests", "faults"])
+    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults"])
     parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
-    parser.add_argument("--base", help="where the branch started (origin/main); all but faults")
+    parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
     parser.add_argument("--red", help="the red commit (green only)")
     parser.add_argument("--faults", help="the plan's faults: its ## Faults JSON, or the plan (tests and faults)")
     parser.add_argument("--proved", help="tests: the head the faults were last run at, kept over a rebase that changed nothing they rest on")
     parser.add_argument("--brief", action="store_true", help="tests: name no fault in the report (for the test-writer)")
     parser.add_argument("--report", help="tests: also write the full report to this file (with --brief, from the same run)")
     parser.add_argument("--browser", action="store_true", help="faults: the plan has browser tests (a lower limit)")
+    parser.add_argument("--verdict", help="verdict: the product owner's verdict, a JSON file")
+    parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in")
     args = parser.parse_args(argv)
-    if args.gate != "faults" and not args.base:
+    if args.gate not in ("faults", "verdict") and not args.base:
         parser.error(f"{args.gate} needs --base")
     if args.gate in ("tests", "faults") and not args.faults:
         parser.error(f"{args.gate} needs --faults")
+    if args.gate == "verdict" and not (args.verdict and args.folder):
+        parser.error("verdict needs --verdict and --folder")
     try:
         gate = Gate(Path(args.repo))
         if args.gate == "tests":
@@ -1283,6 +1375,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = gate.red(args.base)
         elif args.gate == "docs":
             report = gate.docs(args.base)
+        elif args.gate == "accept-scope":
+            report = gate.accept_scope(args.base)
+        elif args.gate == "verdict":
+            report = gate.verdict(Path(args.verdict), Path(args.folder))
         else:
             if not args.red:
                 parser.error("green needs --red")
