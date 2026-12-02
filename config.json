@@ -33,6 +33,7 @@
     "green": 3,
     "review": 3,
     "evidence": 3,
-    "accept": 3
+    "accept": 3,
+    "resolve": 3
   }
 }

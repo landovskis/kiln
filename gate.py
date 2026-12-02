@@ -7,15 +7,20 @@
     gate.py accept-scope --repo <worktree> --base <rev>          may the product owner accept HEAD
     gate.py verdict --repo <worktree> --verdict <file> --folder <scratch>
                                                                  the product owner's verdict of HEAD carries its proof
+    gate.py resolved --repo <worktree> --base <new base> --old <head before the rebase>
+                                                                 a conflict's resolution at HEAD kept both sides
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
-before still passes. A new test that already passes proves nothing and is refused, as is a red commit with no new test.
-It lists the tests at the base by checking the base out in the same worktree (one target directory, built
-incrementally) and comes back to where it started.
+before still passes, none newly ignored. A new test that already passes proves nothing and is refused, as is a red commit
+with no new test. It lists the tests at the base by checking the base out in the same worktree (one target directory,
+built incrementally) and comes back to where it started; what cargo rewrote on either side of that (a stale Cargo.lock)
+is thrown away, and a worktree it cannot leave as it was is refused (green and tests list another commit the same way).
 
 The green gate passes a head when every test passes, built as CI builds it (RUSTFLAGS=-D warnings), formatting and the
-version bump hold, and nothing the test-writer owns changed since the red commit: no test file (`is_test_file`), no
-`#[cfg(test)]` block, and nothing else of the guarded set (`is_guarded`: the checks and the factory itself).
+version line is the base's, and nothing the test-writer owns changed since the red commit: no test file
+(`is_test_file`), no `#[cfg(test)]` block, and nothing else of the guarded set (`is_guarded`: the checks and the factory
+itself). Text alone cannot show a test switched off from outside it, so it also lists the Rust tests at the red commit
+and asks that the head run every one, none ignored that was not ignored there (a doctest by its item, not its line).
 
 The docs gate is the documentation flow's, which has no red commit: it passes a head when every file the branch changes
 is documentation (the `docs` rule of scripts/ci/spec-map.json) and none is guarded or the site's configuration,
@@ -33,19 +38,45 @@ rules). It wants the worktree clean, so that what was judged is HEAD, and the sc
 neither in the worktree nor around it.
 
 The tests gate is the tests flow's (CLM-100), for an issue that asks only for tests of code that already works: there is
-no red commit, so each new test is proved by mutation instead. It passes a head when the branch changes only tests (and
-the version line), keeps every existing test as it was, adds at least one test, every test passes as the green gate
-runs them, and each new test catches at least one fault of the code the plan's `## Faults` names (faults.py): the gate
-applies each fault, runs the new tests, and takes it back. `--proved <sha>` keeps the proof made at that head over a
-rebase that changed nothing it rests on; `--brief` leaves the faults out of the report (for the test-writer).
+no red commit, so each new test is proved by mutation instead. It passes a head when the branch changes only tests,
+leaves the version line as the base's, keeps every existing test as it was, adds at least one test, every test passes as
+the green gate runs them, and each new test catches at least one fault of the code the plan's `## Faults` names
+(faults.py): the gate applies each fault, runs the new tests, and takes it back. `--proved <sha>` keeps the proof made
+at that head over a rebase that changed nothing it rests on; `--brief` leaves the faults out of the report (for the
+test-writer).
 
     gate.py tests  --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief]
     gate.py faults --repo <main checkout> --faults <file> [--browser]   the plan's faults, before it is posted
 
-The red, green and tests gates need DATABASE_URL (the server's tests); the docs gate, accept-scope and verdict do not.
+The resolved gate judges the rebase of a PR that conflicted with main, from the history alone: the old base (the merge
+base of `--old` and `--base`), the branch's head before the rebase (`--old`, which the caller takes from the PR, not
+from whoever resolved), the new base, HEAD and the red commits of both. It passes HEAD when every test is as often there as the two sides
+left it (a Rust test function or a Playwright test, by file, name and text, attributes included; new ones may be added);
+every guarded file, the `#[cfg(test)]` items of every other Rust file (with the attributes above them) and the whole of
+a file declared for tests is the branch's where main left it alone, main's where the branch left it alone or both made it
+the same, and otherwise differs from main's by the same lines added and removed as the branch's own change (git's
+minimal diff, so a line moved counts), or is what `git merge-file` makes of the two with no conflict, with the mode the
+branch's change gives it. A file's inner `cfg` and `cfg_attr` attributes count with its test code. So judged too, for
+this gate alone, are what else decides what a check runs (`RESOLVED_CHECKS`); of each other Cargo.toml only the test
+switches are, each three ways by itself (read with tomllib; without it, a Cargo.toml that is neither a side's nor git's
+clean merge, its version line aside, is refused). No file changed from main's holds a conflict marker, and one that is neither side's is an
+ordinary file of UTF-8 text; and the version line is the new base's. It reads the history as it was made: replace refs
+are off, and a grafts file is refused. It runs no test: the flow's own gates follow it.
+
+The red proof is run at an earlier commit than HEAD, and the green gate compares from the last red commit, so each red
+commit (one whose message has a `Factory-Red:` line) is held too. The new base to HEAD has no merge commit; it has as
+many red commits as the new base to `--old` had (merge commits aside, which a rebase leaves out), and as many at its
+start; and, in order, each has the `Factory-Red:` line of the one it was, and holds that one's tests, guarded files,
+test code and checks as HEAD is held to hold `--old`'s, judged from where that one left main. Other commits are not
+held: no gate runs at one.
+
+The red, green and tests gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
+verdict do not.
 Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no
 database, no pinned cargo-mutants, a fault left by a stopped run, a verdict file that cannot be read as JSON, a
-scratch folder that is not a directory, or is in or around the worktree).
+scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
+`--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, a Cargo.toml it
+needs tomllib to read and has none, or a history git cannot read; for red and green, a listing cargo cannot give).
 Standard library only; scripts/include/tests/test_factory_gate.py tests it, and test_factory_accept.py accept-scope
 and verdict.
 """
@@ -65,10 +96,17 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import takewhile
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
+
+try:
+    import tomllib  # Python 3.11 and later; without it a hand-resolved Cargo.toml is refused, never passed unread
+except ImportError:
+    tomllib = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
 
@@ -104,6 +142,24 @@ GUARDED = TEST_FILES + (
     "crates/cityloom_editor/src/layout_guard.rs",
     "crates/cityloom_editor/src/dependency_guard.rs",
     "crates/cityloom_editor/src/shared/contrast.rs",
+)
+
+# What else decides what a check runs or lets pass. Only a conflict's resolution is held to these (`resolved`): a branch's
+# own change to one is reviewed like any other, but resolving a conflict is no occasion to make one.
+RESOLVED_CHECKS = (
+    "justfile",
+    "package.json",
+    "tests/e2e/package.json",
+    "tests/e2e/playwright.config.ts",
+    "sonar-project.properties",
+    "crates/*/src/**/*_guard.rs",
+    "crates/*/build.rs",
+    "dockerfiles/**",
+    "**/.cargo/**",
+    "**/.prettierignore",
+    "**/rust-toolchain*",
+    "**/rustfmt.toml",
+    "**/.rustfmt.toml",
 )
 
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (test_factory_gate.py checks they agree).
@@ -273,6 +329,55 @@ def cfg_test_blocks(src: str) -> List[str]:
     return blocks
 
 
+def _above_attributes(src: str, mask: List[bool], start: int) -> int:
+    """Where the attributes that stand right above `start` begin, whatever comments and blank lines are between them."""
+    while True:
+        end = start - 1
+        while end >= 0 and (not mask[end] or src[end].isspace()):
+            end -= 1
+        if end < 0 or src[end] != "]":
+            return start
+        depth, at = 0, end
+        while at >= 0:
+            if mask[at]:
+                depth += {"]": 1, "[": -1}.get(src[at], 0)
+                if depth == 0:
+                    break
+            at -= 1
+        if not src[:at].endswith("#"):  # not an attribute, or an inner one (`#![…]`), which is what holds it's
+            return start
+        start = at - 1
+
+
+_INNER_CFG = re.compile(r"#\s*!\s*\[\s*(?:r#)?cfg(?:_attr)?\b")
+
+
+def items_for_tests(src: str) -> List[str]:
+    """What decides a Rust file's tests: each inner `cfg` or `cfg_attr` attribute (`#![…]` can switch off the file or
+    module it is in), then the text of each item built only for tests (`faults.test_items`), with the attributes above
+    its `#[cfg(test)]` too, which can switch the item off. Both are found in the code alone: a `#[cfg(` in a comment or
+    a string would otherwise be read to the next `)]`, taking a real attribute with it."""
+    mask = fl.code_mask(src)
+    code = "".join(c if is_code else " " for c, is_code in zip(src, mask))
+    spans = [(_above_attributes(src, mask, start), end) for start, end in fl.test_items(code, mask)]
+    inner = [
+        src[found.start() : _bracket_end(code, found.start())]
+        for found in _INNER_CFG.finditer(code)
+        if not any(start <= found.start() < end for start, end in spans)
+    ]
+    return inner + [src[start:end] for start, end in spans]
+
+
+def _bracket_end(code: str, start: int) -> int:
+    """Where the first `[` at or after `start` is closed, in code with its comments and strings blanked."""
+    depth = 0
+    for at in range(code.index("[", start), len(code)):
+        depth += {"[": 1, "]": -1}.get(code[at], 0)
+        if depth == 0:
+            return at + 1
+    return len(code)
+
+
 # ---- judging --------------------------------------------------------------------------------------------------------
 
 _PASSED = {"ok", "expected", "flaky"}
@@ -296,6 +401,84 @@ def judge_red(before: set, red: Dict[str, Optional[str]], kind: str) -> Tuple[Li
     for name in sorted(before - set(red)):
         problems.append(f"{kind}: the test {name} is gone")
     return problems, new
+
+
+# A doctest's line, and how it is built, which only a run says (`--list` does not).
+_DOC_PLACE = re.compile(r" \(line \d+\)(?: - compile(?: fail)?)?$")
+
+
+def _same_test(name: str) -> str:
+    """A test's name as a listing and a later run of changed code both give it: a doctest by its item alone."""
+    return _DOC_PLACE.sub("", name) if name.startswith("doc ") else name
+
+
+def newly_ignored(listed: set, ignored: set, results: Dict[str, str]) -> List[str]:
+    """The tests an earlier commit listed that a run ignores more of than were ignored there (`ignored`)."""
+    there_before, skipped_before = set(map(_same_test, listed)), Counter(map(_same_test, ignored))
+    skipped = Counter(_same_test(name) for name, outcome in results.items() if outcome == "ignored")
+    return sorted(name for name, count in skipped.items() if name in there_before and count > skipped_before[name])
+
+
+def judge_kept(listed: set, ignored: set, results: Dict[str, str]) -> List[str]:
+    """The problems of a run against the tests an earlier commit listed (`ignored` of them ignored there): each of them
+    still runs, as often, and none is newly ignored."""
+    before, there = Counter(map(_same_test, listed)), Counter(map(_same_test, results))
+    gone = {name for name, count in before.items() if there[name] < count}
+    skipped = set(newly_ignored(listed, ignored, results)) - gone
+    return [f"Rust: the test {name} is {'gone' if name in gone else 'ignored'}" for name in sorted(gone | skipped)]
+
+
+@contextmanager
+def _history_as_made() -> Iterator[None]:
+    """Has every git command run inside, those of the scripts the gate runs too, read each object as it was made:
+    `git replace` puts another in its place for all who share the repository's refs."""
+    saved = os.environ.get("GIT_NO_REPLACE_OBJECTS")
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    try:
+        yield
+    finally:
+        if saved is None:
+            del os.environ["GIT_NO_REPLACE_OBJECTS"]
+        else:
+            os.environ["GIT_NO_REPLACE_OBJECTS"] = saved
+
+
+_TARGET_SWITCHES = ("test", "harness", "doctest", "required-features")
+
+
+def test_switches(manifest: dict) -> Dict[str, List[str]]:
+    """What of a parsed Cargo.toml says which tests are built and run, by name: `autotests`, each target's switches, and
+    each `[[test]]` entry whole. Raises ValueError for a manifest not shaped as one."""
+    found: Dict[str, List[str]] = {}
+
+    def table(value: object, name: str) -> dict:
+        if not isinstance(value, dict):
+            raise ValueError(f"{name} is not a table")
+        return value
+
+    def note(name: str, value: object) -> None:
+        found.setdefault(name, []).append(json.dumps(value, sort_keys=True, default=str))
+
+    for name in ("package", "project"):
+        package = table(manifest.get(name, {}), name)
+        if "autotests" in package:
+            note(f"{name}.autotests", package["autotests"])
+    targets = [("lib", table(manifest.get("lib", {}), "lib"))]
+    for kind in ("bin", "example", "bench", "test"):
+        entries = manifest.get(kind, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"{kind} is not a list of tables")
+        for entry in entries:
+            label = f"{kind}[{table(entry, kind).get('name')}]"
+            if kind == "test":
+                note(label, entry)
+            else:
+                targets.append((label, entry))
+    for label, target in targets:
+        for key in _TARGET_SWITCHES:
+            if key in target:
+                note(f"{label}.{key}", target[key])
+    return found
 
 
 # ---- running --------------------------------------------------------------------------------------------------------
@@ -332,7 +515,7 @@ def run(cmd: List[str], cwd: Path, env: Optional[dict] = None, timeout: Optional
 # ---- the tests flow: what is test code, and what an existing test is ------------------------------------------------
 
 # Besides the test files, what the tests flow may change: the feature list (a new test file's feature), the contrast
-# measures (a test file in all but name), and the editor's version line (`VERSION_FILES`, checked line by line).
+# measures (a test file in all but name). Not the editor's version: the batch's integration branch raises it.
 TESTS_FLOW_FILES = (
     "scripts/ci/features.json",
     "scripts/ci/spec-map.json",
@@ -601,6 +784,48 @@ class Gate:
         if self.git("status", "--porcelain", "--untracked-files=all"):
             raise Refused("the worktree has uncommitted changes: commit or remove them first")
 
+    @contextmanager
+    def _checked_out(self, rev: str) -> Iterator[None]:
+        """Has the worktree at `rev` for the block (one target directory, built incrementally), then comes back to where
+        it started, and refuses if it cannot leave the worktree as it was. Only for a gate that found the worktree clean
+        (`_ready`): what has changed a tracked file since is the gate's own runs (cargo rewrites a stale Cargo.lock), and
+        is thrown away, so that no commit is run with another's files."""
+        try:
+            start = self.git("rev-parse", "--abbrev-ref", "HEAD")
+            start = self.git("rev-parse", "HEAD") if start == "HEAD" else start
+            self.git("checkout", "-q", "--force", "--detach", rev)
+        except subprocess.CalledProcessError as why:
+            raise Refused(f"git cannot check out {rev[:12]}: {why.stderr.strip()}") from None
+        try:
+            yield
+        finally:
+            try:
+                self.git("checkout", "-q", "--force", start)
+            except subprocess.CalledProcessError as why:
+                raise Refused(
+                    f"the worktree could not be put back at {start}, and may be left at {rev[:12]}: {why.stderr.strip()}"
+                ) from None
+        left = self.git("status", "--porcelain", "--untracked-files=all")
+        if left:
+            raise Refused(f"checking out {rev[:12]} left changes in the worktree:\n{left}")
+
+    def _list_rust(self, *which: str) -> Tuple[int, str]:
+        """cargo's listing of the Rust tests checked out; `--ignored` lists those ignored, alone."""
+        return self.run(CARGO_TEST + ["--", "--list", *which], self.repo)
+
+    def _rust_tests(self, rev: str) -> Tuple[set, set]:
+        """Every Rust test of `rev`, which is checked out, and those ignored there; a listing that cannot be had is
+        refused, since nothing would be missed against an empty one."""
+        found = []
+        for which in ((), ("--ignored",)):
+            code, out = self._list_rust(*which)
+            if code != 0:
+                raise Refused(f"cargo cannot list the tests at {rev[:12]}: {_last_error(out)}")
+            found.append(cargo_listing(out))
+        if not found[0]:
+            raise Refused(f"cargo does not list the tests at {rev[:12]}: it names none")
+        return found[0], found[1]
+
     def _cargo(self, env: Optional[dict] = None) -> Tuple[Optional[Dict[str, str]], List[str]]:
         code, out = self.run(CARGO_TEST + ["--no-fail-fast"], self.repo, env)
         if did_not_compile(code, out):
@@ -653,20 +878,15 @@ class Gate:
         if browser:
             self._prepare_browser()
 
-        # What the base has, listed in the same worktree; always back to where the gate started.
-        start = self.git("rev-parse", "--abbrev-ref", "HEAD")
-        start = red if start == "HEAD" else start
+        # What the base has, listed in the same worktree.
         rust_before: set = set()
+        ignored_before: set = set()
         browser_before: set = set()
-        self.git("checkout", "-q", "--detach", base)
-        try:
+        with self._checked_out(base):
             if rust:
-                _, listed = self.run(CARGO_TEST + ["--", "--list"], self.repo)
-                rust_before = cargo_listing(listed)
+                rust_before, ignored_before = self._rust_tests(base)
             if browser:
                 browser_before = set(self._playwright([], listing=True))
-        finally:
-            self.git("checkout", "-q", start)
 
         if rust:
             results, problems = self._cargo()
@@ -676,6 +896,8 @@ class Gate:
                 )
             else:
                 found, new = judge_red(rust_before, results, "Rust")
+                # judge_red takes an old test that is now ignored for one that does not fail.
+                found += [f"Rust: the test {name} is ignored" for name in newly_ignored(rust_before, ignored_before, results)]
                 report.problems += found + problems
                 report.new_tests += new
         if browser:
@@ -719,14 +941,18 @@ class Gate:
             elif path.endswith(".rs") and self._blocks_at(red, path) != self._blocks_at(head, path):
                 report.problems.append(f"{path}: a #[cfg(test)] block changed since the red commit")
 
+        # What the red commit has, which its gate held to the base's. Built as the red gate builds it: its stubs warn.
+        with self._checked_out(red):
+            listed, ignored = self._rust_tests(red)
         strict = {"RUSTFLAGS": "-D warnings"}
         results, problems = self._cargo(strict)
         if results is None:
             report.problems.append("Rust: the tests do not compile with warnings denied")
         else:
             report.problems += [f"Rust: {name} fails" for name, outcome in sorted(results.items()) if outcome == "failed"]
+            report.problems += judge_kept(listed, ignored, results)
             report.problems += problems
-        for cmd in (["just", "format-check"], ["scripts/check-version.sh", base]):
+        for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
             code, out = self._tool(cmd, self.repo)
             if code != 0:
                 report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
@@ -827,6 +1053,119 @@ class Gate:
             raise Refused(f"the verdict cannot be read as JSON: {why}")
         return Report("verdict", problems=accept.verdict_problems(verdict, head, scratch, Path(verdict_file)))
 
+    # ---- a resolved conflict --------------------------------------------------------------------------------------
+
+    def resolved(self, base: str, old: str) -> Report:
+        """Whether HEAD, the branch rebased from `old` onto `base`, kept both sides' tests and checks; what git cannot
+        read is refused."""
+        with _history_as_made():
+            return self._resolved(base, old)
+
+    def _resolved(self, base: str, old: str) -> Report:
+        try:
+            # A grafts file gives a commit other parents, and no setting turns it off.
+            if os.path.lexists(self.repo / self.git("rev-parse", "--git-path", "info/grafts")):
+                raise Refused("the repository has a grafts file, which rewrites the history to judge from: remove it")
+            self._ready(database=False)
+            base, old = (self.git("rev-parse", "--verify", f"{rev}^{{commit}}") for rev in (base, old))
+            head = self.git("rev-parse", "HEAD")
+            if head == base or not self._is_ancestor(base, head):
+                raise Refused(f"HEAD {head[:12]} is not a commit after the base {base[:12]}")
+            history = _Resolution(self, self._old_base(base, old), old, base, head)
+            report = Report("resolved")
+            report.problems += history.tests_lost()
+            report.problems += history.checks_changed()
+            report.problems += history.left_unresolved()
+            report.problems += self._red_commits_changed(base, old, head)
+        except (subprocess.CalledProcessError, OSError, UnicodeDecodeError) as why:
+            detail = getattr(why, "stderr", None) or str(why)
+            detail = detail.decode("utf-8", "replace") if isinstance(detail, bytes) else detail
+            raise Refused(f"git cannot read the history: {detail.strip()}")
+        cmd = ["scripts/check-version.sh", "--unchanged", base]
+        code, out = self._tool(cmd, self.repo)
+        if code != 0:
+            report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
+        return report
+
+    def _commits(self, base: str, tip: str, *options: str) -> List[Tuple[str, List[str]]]:
+        """The commits of `base..tip`, oldest first, each with its `Factory-Red:` lines (none: not a red commit). Read
+        from the message's lines: git's own trailers miss one that a blank line parts from the lines under it."""
+        shas = self.git("rev-list", "--reverse", "--topo-order", *options, f"{base}..{tip}").split()
+        return [(sha, _RED_LINE.findall(self.git("log", "-1", "--format=%B", sha))) for sha in shas]
+
+    def _red_commits_changed(self, base: str, old: str, head: str) -> List[str]:
+        """Rule 4: the resolution's red commits are the branch's, each holding what it held. The red proof runs at one
+        of them, so a test changed there and put back by a later commit would be proved in the real one's place."""
+        merges = self.git("rev-list", "--reverse", "--topo-order", "--merges", f"{base}..{head}").split()
+        if merges:
+            return [f"{sha[:12]}: a merge commit, which a rebase does not make" for sha in merges]
+        # A rebase leaves merge commits out, so the branch's own are left out of what it had.
+        was, now = self._commits(base, old, "--no-merges"), self._commits(base, head)
+        reds_was, reds_now = [c for c in was if c[1]], [c for c in now if c[1]]
+        if len(reds_now) != len(reds_was):
+            return [f"the history has {len(reds_now)} red commits, and had {len(reds_was)} before the rebase"]
+        problems = []
+        first_was, first_now = (sum(1 for _ in takewhile(lambda c: c[1], commits)) for commits in (was, now))
+        if first_now != first_was:
+            problems.append(
+                f"the history starts with {first_now} red commits, and started with {first_was} before the rebase"
+            )
+        for (before, lines_before), (after, lines_after) in zip(reds_was, reds_now):
+            name = f"red commit {after[:12]} (was {before[:12]})"
+            if lines_after != lines_before:
+                problems.append(f"{name}: its Factory-Red line is not the one it had")
+            # From where this one left main: a branch that merged main into itself left it more than once.
+            history = _Resolution(self, self._old_base(base, before), before, base, after)
+            problems += [f"{name}: {found}" for found in history.tests_lost() + history.checks_changed()]
+        return problems
+
+    def _old_base(self, base: str, old: str) -> str:
+        """Where the branch left main before the rebase. An `old` that cannot be that branch's head is refused: judged
+        against itself, anything would pass."""
+        if self._is_ancestor(base, old):
+            raise Refused(f"--old {old[:12]} is already on the base {base[:12]}: it is not the head from before the rebase")
+        try:
+            found = self.git("merge-base", "--all", old, base).split()
+        except subprocess.CalledProcessError as why:
+            if why.returncode != 1:  # 1: the two have no common commit
+                raise
+            found = []
+        if len(found) != 1:
+            raise Refused(f"--old {old[:12]} and the base {base[:12]} have no single common commit to judge from")
+        if found[0] == old:
+            raise Refused(f"--old {old[:12]} is in the base's history: it holds no change of its own")
+        return found[0]
+
+    def _line_changes(self, before: str, after: str) -> Tuple[Counter, Counter]:
+        """The lines a minimal diff from one text to the other adds and removes, each with how often. A line moved is
+        one removed and one added. No setting of git's or attribute of the repository changes what is compared."""
+
+        def blob(text: str) -> str:
+            cmd = ["git", "hash-object", "-w", "--stdin", "--no-filters"]
+            done = subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True, input=text.encode("utf-8"))
+            return done.stdout.decode("ascii").strip()
+
+        cmd = [
+            "git", "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "--diff-algorithm=myers",
+            "--minimal", "--no-indent-heuristic", "--unified=0", blob(before), blob(after),
+        ]
+        lines = subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True).stdout.split(b"\n")
+        first = next((i for i, line in enumerate(lines) if line.startswith(b"@@")), len(lines))
+        added = Counter(line[1:] for line in lines[first:] if line.startswith(b"+"))
+        removed = Counter(line[1:] for line in lines[first:] if line.startswith(b"-"))
+        return added, removed
+
+    def _clean_merge(self, old_base: str, old: str, base: str) -> Optional[str]:
+        """What git makes of the branch's change and main's, when it merges them with no conflict; else None."""
+        with tempfile.TemporaryDirectory() as tmp:
+            names = []
+            for name, text in (("base", base), ("old-base", old_base), ("old", old)):
+                (Path(tmp) / name).write_bytes(text.encode("utf-8"))
+                names.append(name)
+            done = subprocess.run(["git", "merge-file", "-p", *names], cwd=tmp, capture_output=True)
+        # Above 0 it counts the conflicts; text git takes for binary ends it too.
+        return done.stdout.decode("utf-8") if done.returncode == 0 else None
+
     # ---- the tests flow -------------------------------------------------------------------------------------------
 
     def note_path(self) -> Path:
@@ -902,10 +1241,7 @@ class Gate:
         checks = [p for p in GUARDED if p not in TEST_FILES]
         for path in sorted(changed):
             before, after = self._show(base, path), self._show(head, path)
-            if path in VERSION_FILES:
-                if not version_only(path, before or "", after or ""):
-                    problems.append(f"{path}: changes more than the version line of cityloom_editor")
-            elif path in TESTS_FLOW_FILES:
+            if path in TESTS_FLOW_FILES:
                 continue
             elif any(glob(p, path) for p in checks):
                 problems.append(f"{path}: a check or the factory's own file, which the tests flow may not change")
@@ -1031,17 +1367,11 @@ class Gate:
         shared = any(not glob("tests/e2e/tests/*.spec.ts", p) and p != "tests/e2e/tiers.json" and not p.endswith(".md") for p in browser)
         if browser:
             self._prepare_browser()
-        start = self.git("rev-parse", "--abbrev-ref", "HEAD")
-        start = head if start == "HEAD" else start
         browser_before: set = set()
-        self.git("checkout", "-q", "--detach", base)
-        try:
-            _, listed = self.run(CARGO_TEST + ["--", "--list"], self.repo)
-            rust_before = cargo_listing(listed)
+        with self._checked_out(base):
+            rust_before = cargo_listing(self._list_rust()[1])
             if browser:
                 browser_before = set(self._playwright([], listing=True))
-        finally:
-            self.git("checkout", "-q", start)
 
         rust_new: List[str] = []
         results, problems = self._cargo({"RUSTFLAGS": "-D warnings"})
@@ -1053,7 +1383,7 @@ class Gate:
             rust_new = sorted(set(results) - rust_before)
             report.problems += [f"Rust: the new test {name} is ignored" for name in rust_new if results[name] == "ignored"]
             report.problems += problems
-        for cmd in (["just", "format-check"], ["scripts/check-version.sh", base], ["just", "test-scripts"]):
+        for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base], ["just", "test-scripts"]):
             code, out = self._tool(cmd, self.repo)
             if code != 0:
                 report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
@@ -1271,6 +1601,213 @@ class Gate:
         return cfg_test_blocks(shown.stdout) if shown.returncode == 0 else []
 
 
+_RED_LINE = re.compile(r"(?m)^Factory-Red: \S+$")  # the line that makes a commit a red one, as the runbooks grep it
+_ABSENT = "000000"  # git's mode of a path that is not there
+_ORDINARY = ("100644", "100755")  # not a link (120000) nor a submodule (160000)
+_CONFLICT_MARKERS = ("<" * 7 + " ", ">" * 7 + " ")
+# A version on one line, holding nothing that could end its string: what changes in it changes nothing else.
+_VERSION_LINE = re.compile(r'(?m)^version = "[0-9A-Za-z.+-]*"\r?$')
+
+
+class _Resolution:
+    """A rebased conflict as the history shows it: the old base, the branch's head before the rebase (`old`), the new
+    base and the resolution (`head`); or the same of one red commit (`old`) and the one it became (`head`). Whether two of them have a path the same (content and mode) is git's own list of
+    what changed between them."""
+
+    def __init__(self, gate: Gate, old_base: str, old: str, base: str, head: str):
+        self.gate = gate
+        self.revisions = (old_base, old, base, head)
+        self.branch = gate._modes(old_base, old)
+        self.main = gate._modes(old_base, base)
+        self.ours = gate._modes(base, head)  # what the resolved branch changes
+        self.not_old = set(gate._changed(old, head))
+        self.sides_differ = set(gate._changed(old, base))
+        # Where only main changed a path and HEAD has main's, every rule holds as it is, so those are left unread.
+        self.paths = sorted({*self.branch, *self.ours})
+        self._texts: Dict[Tuple[str, str], Optional[str]] = {}
+
+    def modes(self, path: str) -> Tuple[str, str, str, str]:
+        """git's mode of the path at each of the four revisions."""
+        old_base = (self.branch.get(path) or self.main.get(path) or self.ours[path])[0]
+        old = self.branch[path][1] if path in self.branch else old_base
+        base = self.main[path][1] if path in self.main else old_base
+        head = self.ours[path][1] if path in self.ours else base
+        return old_base, old, base, head
+
+    def text(self, which: int, path: str) -> Optional[str]:
+        """The path's text at one of the four revisions: empty when it is not there (a link's is its target), None
+        when it is a submodule or not UTF-8."""
+        mode, rev = self.modes(path)[which], self.revisions[which]
+        if mode == _ABSENT:
+            return ""
+        if mode == "160000":
+            return None
+        if (rev, path) not in self._texts:
+            try:
+                found = self.gate._exact(rev, path)
+            except UnicodeDecodeError:
+                self._texts[rev, path] = None
+            else:
+                if found is None:
+                    raise Refused(f"git cannot read {path} at {rev[:12]}")
+                self._texts[rev, path] = found
+        return self._texts[rev, path]
+
+    def texts(self, path: str) -> List[Optional[str]]:
+        return [self.text(which, path) for which in range(4)]
+
+    def tests_lost(self) -> List[str]:
+        """Rule 1: each test is in the resolution as often as main's copies the branch did not remove, and the branch's
+        own that main did not add too."""
+        problems = []
+        for path in self.paths:
+            if path.endswith(".rs"):
+                read = test_functions
+            elif glob("tests/e2e/tests/**/*.spec.ts", path):
+                read = playwright_tests
+            else:
+                continue
+            texts = self.texts(path)
+            if None in texts:
+                problems.append(f"{path}: is not UTF-8 text, so its tests cannot be read")
+                continue
+            old_base, old, base, head = (Counter(read(text)) for text in texts)
+            expected = (base - (old_base - old)) + ((old - old_base) - (base - old_base))
+            for name in sorted({name for name, _ in expected - head}):
+                problems.append(f"{path}: the test {name} is not as the branch or main left it")
+        return problems
+
+    def checks_changed(self) -> List[str]:
+        """Rule 2: each guarded file or other check, and each other Rust file's test code, differs from main's only by
+        the branch's own change. A Rust file declared for tests, or one whose test code cannot be told apart, is judged
+        whole; of another Cargo.toml, only its test switches."""
+        problems = []
+        for path in self.paths:
+            if is_guarded(path) or any(glob(pattern, path) for pattern in RESOLVED_CHECKS):
+                kept = self._file_kept(path)
+            elif Path(path).name == "Cargo.toml":
+                # By lines moved, a switch could go from one table to another: git's own merge, or the switches.
+                if self._file_kept(path, by_lines=False) or self._differs_in_version_alone(path):
+                    continue
+                try:
+                    kept = self._switches_kept(path)
+                except ValueError as why:
+                    problems.append(f"{path}: its test switches cannot be read: {why}")
+                    continue
+            elif not path.endswith(".rs"):
+                continue
+            elif self._judged_whole(path):
+                kept = self._file_kept(path)
+            else:
+                kept = self._test_items_kept(path)
+            if not kept:
+                problems.append(f"{path}: differs from main by more than the branch's own change")
+        return problems
+
+    def _judged_whole(self, path: str) -> bool:
+        if any(mode not in (_ABSENT, *_ORDINARY) for mode in self.modes(path)) or None in self.texts(path):
+            return True
+        return any(self.gate._declared_for_tests(rev, path) for rev in self.revisions)
+
+    def _differs_in_version_alone(self, path: str) -> bool:
+        """Whether a manifest is the one a side or git's clean merge gives but for its version line, which is no test
+        switch: rule 4 judges it, with or without tomllib."""
+        modes, texts = self.modes(path), self.texts(path)
+        if any(mode not in _ORDINARY for mode in modes[1:]) or None in texts:
+            return False
+        old_base, old, base, head = texts
+        if path not in self.main:
+            expected = old
+        elif path not in self.branch or path not in self.sides_differ:
+            expected = base
+        else:
+            expected = self.gate._clean_merge(old_base, old, base)
+        return expected is not None and _VERSION_LINE.sub("", head, count=1) == _VERSION_LINE.sub("", expected, count=1)
+
+    def _switches_kept(self, path: str) -> bool:
+        """Whether each test switch of a manifest, and its being there, is the side's that changed it."""
+        if tomllib is None:
+            raise Refused(
+                f"{path} is neither side's nor git's clean merge, and reading its test switches needs tomllib: run the "
+                "gate with Python 3.11 or later"
+            )
+        if any(mode not in (_ABSENT, *_ORDINARY) for mode in self.modes(path)):
+            return False
+        read = []
+        for mode, text in zip(self.modes(path), self.texts(path)):
+            if text is None:
+                raise ValueError("it is not UTF-8 text")
+            switches = test_switches(tomllib.loads(text))  # TOMLDecodeError is a ValueError
+            if mode != _ABSENT:
+                switches["the manifest"] = ["present"]
+            read.append(switches)
+        old_base, old, base, head = read
+        for key in {*old_base, *old, *base, *head}:
+            was, mine, theirs = old_base.get(key), old.get(key), base.get(key)
+            if theirs == was:
+                expected = mine
+            elif mine in (was, theirs):
+                expected = theirs
+            else:
+                return False  # both changed it, each its own way
+            if head.get(key) != expected:
+                return False
+        return True
+
+    def _file_kept(self, path: str, by_lines: bool = True) -> bool:
+        if path not in self.main:
+            return path not in self.not_old  # the branch's
+        if path not in self.branch or path not in self.sides_differ:
+            return path not in self.ours  # main's
+        old_base, old, base, head = modes = self.modes(path)
+        if any(mode not in (_ABSENT, *_ORDINARY) for mode in modes):
+            return False
+        if head != (old if old != old_base else base):
+            return False
+        texts = self.texts(path)
+        if None in texts:
+            return False
+        if by_lines and self._same_lines(*texts):
+            return True
+        # A merge of a file that a side does not have would take no mode or deletion into account.
+        return _ABSENT not in (modes[1], modes[2]) and self._merged_cleanly(*texts)
+
+    def _test_items_kept(self, path: str) -> bool:
+        old_base, old, base, head = (items_for_tests(text) for text in self.texts(path))
+        if base == old_base:
+            return head == old
+        if old in (old_base, base):
+            return head == base
+        texts = ["".join(item + "\n" for item in items) for items in (old_base, old, base, head)]
+        return self._same_lines(*texts) or self._merged_cleanly(*texts)
+
+    def _same_lines(self, old_base: str, old: str, base: str, head: str) -> bool:
+        """Whether the resolution changes main's lines just as the branch changed the old base's."""
+        return self.gate._line_changes(base, head) == self.gate._line_changes(old_base, old)
+
+    def _merged_cleanly(self, old_base: str, old: str, base: str, head: str) -> bool:
+        """Whether the resolution is git's own merge of the two, one with no conflict: where both added the same line,
+        it is there once, and so changes main's lines less than the branch changed the old base's."""
+        return self.gate._clean_merge(old_base, old, base) == head
+
+    def left_unresolved(self) -> List[str]:
+        """Rule 3: no file that differs from main's holds a conflict marker. One that cannot be searched for them is
+        passed only when it is the branch's as it was."""
+        problems = []
+        for path in sorted(self.ours):
+            mode = self.modes(path)[3]
+            if mode == _ABSENT:
+                continue
+            text = self.text(3, path) if mode in _ORDINARY else None
+            if text is not None:
+                if any(line.startswith(_CONFLICT_MARKERS) for line in text.split("\n")):
+                    problems.append(f"{path}: a conflict marker is left")
+            elif path in self.not_old:
+                what = "not UTF-8 text" if mode in _ORDINARY else "not an ordinary file"
+                problems.append(f"{path}: neither the branch's nor main's, and {what}, so it cannot be checked")
+        return problems
+
+
 def _holds(outer: Path, inner: Path) -> bool:
     """Whether the resolved folder `inner` is the folder `outer` or is in it. By the files themselves, not their names:
     a file system that ignores case (macOS's) has more than one name for each."""
@@ -1343,10 +1880,11 @@ def build_error(output: str, limit: int = 12) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults"])
+    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults", "resolved"])
     parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
     parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
     parser.add_argument("--red", help="the red commit (green only)")
+    parser.add_argument("--old", help="resolved: the branch's head before the rebase, as the PR had it")
     parser.add_argument("--faults", help="the plan's faults: its ## Faults JSON, or the plan (tests and faults)")
     parser.add_argument("--proved", help="tests: the head the faults were last run at, kept over a rebase that changed nothing they rest on")
     parser.add_argument("--brief", action="store_true", help="tests: name no fault in the report (for the test-writer)")
@@ -1359,6 +1897,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error(f"{args.gate} needs --base")
     if args.gate in ("tests", "faults") and not args.faults:
         parser.error(f"{args.gate} needs --faults")
+    if args.gate == "resolved" and not args.old:
+        parser.error("resolved needs --old")
     if args.gate == "verdict" and not (args.verdict and args.folder):
         parser.error("verdict needs --verdict and --folder")
     try:
@@ -1373,6 +1913,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = gate.faults(Path(args.faults), browser=args.browser)
         elif args.gate == "red":
             report = gate.red(args.base)
+        elif args.gate == "resolved":
+            report = gate.resolved(args.base, args.old)
         elif args.gate == "docs":
             report = gate.docs(args.base)
         elif args.gate == "accept-scope":

@@ -66,7 +66,7 @@ def load_config(root: Path = ROOT) -> dict:
     ]
     counts = [
         "caps.inFlight", "caps.awaitingApproval", "rounds.red", "rounds.green", "rounds.review", "rounds.evidence",
-        "rounds.accept", "app.id", "app.installationId", "deploy.timeoutMinutes",
+        "rounds.accept", "rounds.resolve", "app.id", "app.installationId", "deploy.timeoutMinutes",
     ]
     for key in texts + counts + ["app.privateKeyPath"]:
         value = _get(config, key)
