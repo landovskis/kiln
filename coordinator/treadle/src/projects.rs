@@ -1,0 +1,100 @@
+//! Per-project routing: one loop per Linear project.
+
+use crate::config::{Config, ProjectConfig};
+use treadle_core::facts::RawIssue;
+
+/// The configured projects, looked up by Linear project id.
+pub struct Projects {
+    projects: Vec<ProjectConfig>,
+}
+
+impl Projects {
+    pub fn new(config: &Config) -> Projects {
+        Projects { projects: config.projects.clone() }
+    }
+
+    /// The configured project of an issue; `None` for an issue in no project
+    /// or in a project that is not configured. A paused project still routes:
+    /// pausing stops new steps, it does not hide issues.
+    pub fn route(&self, linear_project_id: Option<&str>) -> Option<&ProjectConfig> {
+        let id = linear_project_id?;
+        self.projects.iter().find(|p| p.linear_project_id == id)
+    }
+
+    /// The issues that no configured project holds, for the person to place.
+    pub fn unplaced<'a>(&self, issues: &'a [RawIssue]) -> Vec<&'a RawIssue> {
+        issues.iter().filter(|i| self.route(i.project_id.as_deref()).is_none()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use treadle_core::facts::IssueKey;
+    use treadle_core::place::PlaceConfig;
+
+    fn project(id: &str, paused: bool) -> ProjectConfig {
+        ProjectConfig { name: format!("name-{id}"), linear_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
+    }
+
+    fn config(projects: Vec<ProjectConfig>) -> Config {
+        Config {
+            repo: "o/r".to_string(),
+            allowed_authors: vec![],
+            place: PlaceConfig {
+                intake: "Todo".to_string(),
+                fallback: vec![],
+                working: "In Progress".to_string(),
+                review: "In Review".to_string(),
+                closed: vec![],
+                wait_labels: vec![],
+            },
+            caps_in_flight: 5,
+            caps_awaiting_approval: 5,
+            rounds_accept: 3,
+            worktrees: PathBuf::from("w"),
+            projects,
+            db_path: PathBuf::from("db"),
+            linear_token_file: PathBuf::from("t"),
+        }
+    }
+
+    fn issue(n: u32, project_id: Option<&str>) -> RawIssue {
+        RawIssue {
+            key: IssueKey { repo: "o/r".to_string(), identifier: format!("CLM-{n}") },
+            title: String::new(),
+            state: "Todo".to_string(),
+            labels: vec![],
+            project_id: project_id.map(str::to_string),
+            branch: String::new(),
+            comments: vec![],
+        }
+    }
+
+    #[test]
+    fn an_issue_in_no_configured_project_is_unplaced_never_routed() {
+        let projects = Projects::new(&config(vec![project("p1", false)]));
+        assert!(projects.route(Some("other")).is_none());
+        let issues = [issue(1, Some("other")), issue(2, Some("p1"))];
+        let unplaced = projects.unplaced(&issues);
+        assert_eq!(unplaced.len(), 1);
+        assert_eq!(unplaced[0].key.identifier, "CLM-1");
+    }
+
+    #[test]
+    fn an_issue_with_no_project_is_unplaced() {
+        let projects = Projects::new(&config(vec![project("p1", false)]));
+        assert!(projects.route(None).is_none());
+        let issues = [issue(3, None)];
+        assert_eq!(projects.unplaced(&issues).len(), 1);
+    }
+
+    #[test]
+    fn a_paused_project_still_routes() {
+        let projects = Projects::new(&config(vec![project("p1", true)]));
+        let routed = projects.route(Some("p1")).expect("routes");
+        assert!(routed.paused);
+        assert!(projects.unplaced(&[issue(4, Some("p1"))]).is_empty());
+    }
+}

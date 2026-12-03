@@ -1,0 +1,20 @@
+# Treadle's own settings. The factory's settings stay in .claude/factory/config.json.
+
+# Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
+# send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
+allowed_authors = ["00000000-0000-0000-0000-000000000001"]
+
+# Where Treadle keeps its state.
+db_path = "/var/lib/treadle/treadle.db"
+
+# A read-only Linear API key, in a file with mode 0600 (chmod 600).
+linear_token_file = "/etc/treadle/linear-token"
+
+# One loop runs per Linear project; list each project once.
+[[projects]]
+name = "cityloom"
+linear_project_id = "00000000-0000-0000-0000-000000000000"
+# The name of the Linear team the project belongs to; issues are read by team.
+team = "Cityloom"
+# true stops new steps; the project's issues are still listed.
+paused = false

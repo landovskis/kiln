@@ -1,0 +1,8 @@
+{"data":{"issues":{"nodes":[
+ {"id":"id-12","identifier":"CLM-12","title":"Show the bus stops","state":{"name":"In Progress"},
+  "labels":{"nodes":[{"name":"feasible"}]},"project":{"id":"proj-1"},"branchName":"alex/clm-12-show-the-bus-stops",
+  "comments":{"nodes":[
+   {"id":"c1","body":"**Factory · plan**\nSteps.","createdAt":"2026-12-01T10:20:30.000Z","user":{"id":"user-1"},"botActor":null,"externalUser":null},
+   {"id":"c2","body":"thanks","createdAt":"2026-12-01T10:25:00.500Z","user":null,"botActor":null,"externalUser":null}],
+   "pageInfo":{"hasNextPage":false,"endCursor":"cc2"}}}
+ ],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-1"}}}}
