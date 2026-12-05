@@ -64,6 +64,7 @@ mod tests {
             db_path: PathBuf::from("db"),
             linear_token_file: PathBuf::from("t"),
             runner: Err(Vec::new()),
+            intake: Err(Vec::new()),
         }
     }
 

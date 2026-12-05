@@ -59,8 +59,8 @@ pub struct StationJob<'a> {
     pub issue_block: &'a str,
     /// The text of the station's agent file (`.claude/agents/<station>.md`).
     pub agent_file_text: &'a str,
-    /// The station's JSON schema.
-    pub schema: &'a str,
+    /// The station's JSON schema; `None` for a station that returns text (its result is the run's final text).
+    pub schema: Option<&'a str>,
     /// Values the run knows it handed to Claude; each is redacted from a failure reason.
     pub secrets: &'a [String],
 }
@@ -128,6 +128,10 @@ type Validator = fn(&Value) -> Result<(), String>;
 fn validator(station: Station) -> Option<Validator> {
     match station {
         Station::Triage => Some(|v| triage::validate(v).map(|_| ())),
+        Station::Planner => Some(|v| match v.as_str() {
+            Some(text) if !text.trim().is_empty() => Ok(()),
+            _ => Err("the text result is blank".to_string()),
+        }),
         _ => None,
     }
 }
@@ -371,11 +375,15 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
         body.detail = format!("denied tool: {}", tools.join(", "));
         return body;
     }
-    // A `null` structured output is no result at all.
-    match parsed.and_then(|p| p.result).filter(|v| !v.is_null()) {
+    // A station without a schema returns the run's final text; otherwise a `null` structured output is no result at all.
+    let (value, missing) = match job.schema {
+        None => (parsed.and_then(|p| p.text).map(Value::String), "no text result"),
+        Some(_) => (parsed.and_then(|p| p.result).filter(|v| !v.is_null()), "no structured result"),
+    };
+    match value {
         None => {
-            body.outcome = Outcome::Failed { reason: "no structured result".to_string() };
-            body.detail = "no structured result".to_string();
+            body.outcome = Outcome::Failed { reason: missing.to_string() };
+            body.detail = missing.to_string();
         }
         Some(value) => match check(&value) {
             Ok(()) => body.result = Some(value),
@@ -628,7 +636,7 @@ mod tests {
             issue,
             issue_block: PROMPT_TEXT,
             agent_file_text: "---\nname: triage\n---\nJudge the issue.\n",
-            schema: triage::TRIAGE_SCHEMA,
+            schema: Some(triage::TRIAGE_SCHEMA),
             secrets,
         }
     }
@@ -830,6 +838,53 @@ mod tests {
     }
 
     #[test]
+    fn the_intake_reads_a_bad_model_answer_from_the_reasons_this_runner_gives() {
+        use crate::intake_pass::is_bad_answer;
+        let (_dir, store) = new_store();
+        let missing = run(&Fake::answering(done(stream("null", "[]", false, "just words"))), &store, &[]);
+        let invalid = run(&Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))), &store, &[]);
+        assert!(is_bad_answer(&reason(&missing)), "{}", reason(&missing));
+        assert!(is_bad_answer(&reason(&invalid)), "{}", reason(&invalid));
+        let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
+        assert!(!is_bad_answer(&reason(&run(&Fake::answering(nonzero), &store, &[]))));
+        let denied = run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Write"}]"#, false, "ok"))), &store, &[]);
+        assert!(!is_bad_answer(&reason(&denied)), "{}", reason(&denied));
+    }
+
+    fn planner_job<'a>(issue: &'a IssueKey) -> StationJob<'a> {
+        StationJob { station: Station::Planner, schema: None, ..job(issue, NONE) }
+    }
+
+    fn planner_run(fake: &Fake, store: &Store) -> StationRun {
+        let issue = key();
+        run_station(fake, store, &cfg(), &planner_job(&issue), &|| 1)
+    }
+
+    #[test]
+    fn a_planner_run_returns_its_text_as_the_result() {
+        let (_dir, store) = new_store();
+        let run = planner_run(&Fake::answering(done(stream("null", "[]", false, "the plan"))), &store);
+        assert_eq!(run.outcome, Outcome::Succeeded);
+        assert_eq!(run.result, Some(serde_json::json!("the plan")));
+    }
+
+    #[test]
+    fn a_planner_run_with_no_text_fails_with_no_text_result() {
+        let (_dir, store) = new_store();
+        let run = planner_run(&Fake::answering(done(stream("null", "[]", false, "  "))), &store);
+        assert_eq!(reason(&run), "no text result");
+        assert!(run.result.is_none());
+    }
+
+    #[test]
+    fn a_denied_tool_still_fails_a_planner_run() {
+        let (_dir, store) = new_store();
+        let run = planner_run(&Fake::answering(done(stream("null", r#"[{"tool_name":"Write"}]"#, false, "the plan"))), &store);
+        assert!(reason(&run).contains("Write"));
+        assert!(run.result.is_none());
+    }
+
+    #[test]
     fn a_login_error_and_a_nonzero_exit_keep_their_outcomes() {
         let (_dir, store) = new_store();
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
@@ -843,7 +898,7 @@ mod tests {
         let (_dir, store) = new_store();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         let issue = key();
-        let planner = StationJob { station: Station::Planner, ..job(&issue, NONE) };
+        let planner = StationJob { station: Station::Reviewer, ..job(&issue, NONE) };
         let run = run_station(&fake, &store, &cfg(), &planner, &|| 1);
         assert!(reason(&run).contains("no validator"));
         assert!(fake.calls().is_empty());
@@ -992,7 +1047,7 @@ mod tests {
 
     #[test]
     fn the_backstop_timeout_is_the_run_timeout_plus_a_minute() {
-        let command = build(Station::Triage, "p", "{}", &cfg(), "r1", "0123456789abcdef0123456789abcdef").unwrap();
+        let command = build(Station::Triage, "p", Some("{}"), &cfg(), "r1", "0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(&claude_argv(&command, 900)[..3], ["timeout", "960", "env"]);
         assert_eq!(&claude_argv(&command, 1)[..2], ["timeout", "61"]);
         assert_eq!(&claude_argv(&command, u64::MAX)[..2], ["timeout", &u64::MAX.to_string()]);

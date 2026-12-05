@@ -74,13 +74,13 @@ pub struct Env<'a> {
 }
 
 /// What a station is handed besides the issue.
-struct Texts {
-    agent_file: String,
-    run: String,
-    evidence: String,
+pub(crate) struct Texts {
+    pub(crate) agent_file: String,
+    pub(crate) run: String,
+    pub(crate) evidence: String,
 }
 
-fn read_texts(root: &Path) -> Result<Texts, String> {
+pub(crate) fn read_texts(root: &Path) -> Result<Texts, String> {
     let agent_path = root.join(AGENT_FILE);
     let agent_file = std::fs::read_to_string(&agent_path).map_err(|e| format!("{} cannot be read: {e}", agent_path.display()))?;
     let flow_path = root.join(FLOW_FILE);
@@ -120,17 +120,60 @@ fn issue_block(issue: &IssueText, cfg: &Config, texts: &Texts) -> String {
     block
 }
 
+/// The issue as the intake's triage reads it: key, title, description and EVERY comment with its author, date and
+/// body, the factory's own records and a person's reply to an earlier hand-back alike. No labels: the feasibility
+/// labels would hand the station its answer. (`issue_block` is the comparison command's, which hides records.)
+pub(crate) fn issue_block_all(issue: &IssueText) -> String {
+    let mut block = format!("Key: {}\nTitle: {}\n\nDescription:\n{}\n\nComments:\n", issue.identifier, issue.title, issue.description);
+    if issue.comments.is_empty() {
+        block.push_str("(none)\n");
+    }
+    for c in &issue.comments {
+        block.push_str(&format!(
+            "--- author {} at {} ---\n{}\n",
+            if c.author.is_empty() { "unknown" } else { &c.author },
+            utc_time(c.created_at / 1000),
+            c.body
+        ));
+    }
+    block
+}
+
+/// The validated result of a station run, or why it failed: the wording of `station run` and of the intake.
+pub(crate) fn run_result(run: StationRun) -> Result<Value, String> {
+    match run.outcome {
+        Outcome::Succeeded => run.result.ok_or_else(|| "the station gave no result".to_string()),
+        Outcome::Failed { reason } => Err(reason),
+        Outcome::LoginError => Err("Claude is not signed in; sign in with `claude` as the user the sandbox copies from".to_string()),
+        Outcome::LimitReached { reset_at } => Err(match reset_at {
+            Some(t) => format!("the Claude usage limit was reached; it resets at {}", utc_time(t)),
+            None => "the Claude usage limit was reached".to_string(),
+        }),
+    }
+}
+
 /// Everything a station run needs that is checked once: the sandbox host is ready and stations may run.
 /// `Err` is the reason the command is refused.
 fn prepare(env: &Env, err: &mut dyn Write) -> Result<(), String> {
-    let tip = source_repo::refresh(&env.runner.source_repo, &env.runner.source_remote, env.git)
-        .map_err(|e| format!("the source clone could not be refreshed: {e}"))?;
+    prepare_host(env.runner, env.sandbox, env.git, env.now, err)
+}
+
+/// The refresh of the source clone, the sandbox self-check and the sweep of stale sandboxes, shared by every command
+/// that runs stations. `Err` is the reason the command is refused.
+pub(crate) fn prepare_host(
+    runner: &RunnerConfig,
+    sandbox: &dyn Sandbox,
+    git: &dyn CommandRunner,
+    now: &dyn Fn() -> i64,
+    err: &mut dyn Write,
+) -> Result<(), String> {
+    let tip = source_repo::refresh(&runner.source_repo, &runner.source_remote, git).map_err(|e| format!("the source clone could not be refreshed: {e}"))?;
     let _ = writeln!(err, "source clone at {tip}");
-    let problems = selfcheck(env.sandbox, env.runner, (env.now)());
+    let problems = selfcheck(sandbox, runner, now());
     if !stations_enabled(&problems) {
         return Err(format!("the sandbox self-check failed, so no station was run: {}", problems.join("; ")));
     }
-    let sweep = remove_stale(env.sandbox, (env.now)(), sweep_age_secs(env.runner));
+    let sweep = remove_stale(sandbox, now(), sweep_age_secs(runner));
     let _ = writeln!(err, "stale sandboxes: {} removed, {} skipped", sweep.removed.len(), sweep.skipped.len());
     Ok(())
 }
@@ -145,20 +188,13 @@ fn run_one(env: &Env, texts: &Texts, issue: &IssueText) -> (Result<Value, String
         issue: &key,
         issue_block: &block,
         agent_file_text: &texts.agent_file,
-        schema: TRIAGE_SCHEMA,
+        schema: Some(TRIAGE_SCHEMA),
         secrets: env.secrets,
     };
     let run: StationRun = run_station(env.sandbox, env.store, env.runner, &job, env.now);
-    let verdict = match run.outcome {
-        Outcome::Succeeded => run.result.ok_or_else(|| "the station gave no result".to_string()),
-        Outcome::Failed { reason } => Err(reason),
-        Outcome::LoginError => Err("Claude is not signed in; sign in with `claude` as the user the sandbox copies from".to_string()),
-        Outcome::LimitReached { reset_at } => Err(match reset_at {
-            Some(t) => format!("the Claude usage limit was reached; it resets at {}", utc_time(t)),
-            None => "the Claude usage limit was reached".to_string(),
-        }),
-    };
-    (verdict, run.attempt_id)
+    let attempt_id = run.attempt_id;
+    let verdict = run_result(run);
+    (verdict, attempt_id)
 }
 
 /// `treadle station run triage <IDENTIFIER>`: prints the verdict JSON and the attempt id on stdout, and progress on
@@ -764,5 +800,16 @@ mod tests {
         assert_eq!(cfg.runner().unwrap_err(), ["runner.source_remote is missing"]);
         let (code, err) = crate::station_config_refusal(&cfg).unwrap_err();
         assert_eq!((code, err.as_str()), (EXIT_REFUSED, "runner.source_remote is missing"));
+    }
+
+    #[test]
+    fn the_intake_block_shows_every_comment_with_author_and_date_and_no_labels() {
+        let mut i = issue(5, &["S-feasible", "bug"]);
+        i.comments = vec![comment("a person's reply"), comment(&format!("{RECORD_START}handed back** (triage)\n\nWhich page?"))];
+        let block = issue_block_all(&i);
+        assert!(block.contains("Title: Title 5") && block.contains("Description 5"));
+        assert!(block.contains("a person's reply") && block.contains("Which page?"), "{block}");
+        assert!(block.contains("author u-1 at "));
+        assert!(!block.contains("S-feasible") && !block.contains("bug"), "{block}");
     }
 }

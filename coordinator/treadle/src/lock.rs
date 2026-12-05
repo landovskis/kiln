@@ -1,0 +1,105 @@
+//! The intake pass lock: one pass at a time. It is an OS `flock` on a file, so
+//! the kernel frees it when the holder dies, `SIGKILL` included; nothing is
+//! left behind to clean up.
+
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+/// Holds the lock while it lives; dropping it closes the file, which frees it.
+pub struct PassLock {
+    _file: File,
+}
+
+/// Takes the lock on `path`, creating the file (mode 0600) when it is missing.
+/// `Ok(None)` means another process holds it, and only that: any other failure
+/// (a missing directory, no permission) is an `Err`, never "someone else has it".
+pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
+    // std opens with O_CLOEXEC, so a child spawned during a pass (sbx, gh, git)
+    // does not inherit the descriptor and cannot keep the lock after the pass dies.
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("the pass lock {} cannot be opened: {e}", path.display()))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(PassLock { _file: file }));
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(None) } else { Err(format!("the pass lock {} cannot be taken: {err}", path.display())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_second_lock_on_the_same_file_is_none_while_the_first_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass.lock");
+        let first = try_lock(&path).unwrap();
+        assert!(first.is_some());
+        assert!(try_lock(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_lock_is_free_after_the_first_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass.lock");
+        drop(try_lock(&path).unwrap().unwrap());
+        assert!(try_lock(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_missing_directory_is_an_error_not_a_held_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = try_lock(&dir.path().join("nope").join("pass.lock")).err().unwrap();
+        assert!(err.contains("cannot be opened"), "{err}");
+        assert!(!dir.path().join("nope").exists());
+    }
+
+    #[test]
+    fn the_lock_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass.lock");
+        let _lock = try_lock(&path).unwrap().unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    /// Not a test of its own: the child the next test spawns. It takes the lock
+    /// named by the environment, says so, and waits to be killed.
+    #[test]
+    fn lock_holder_child() {
+        let Some(path) = std::env::var_os("TREADLE_TEST_LOCK_PATH") else { return };
+        let _lock = try_lock(Path::new(&path)).unwrap().unwrap();
+        println!("LOCKED");
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn a_killed_holder_frees_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass.lock");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "lock::tests::lock_holder_child", "--nocapture", "--test-threads=1"])
+            .env("TREADLE_TEST_LOCK_PATH", &path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        // The harness prints its own "test … ... " prefix on the same line.
+        while !lines.next().expect("the holder ended before it locked").unwrap().ends_with("LOCKED") {}
+        assert!(try_lock(&path).unwrap().is_none(), "the child holds it");
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
+        child.wait().unwrap();
+        assert!(try_lock(&path).unwrap().is_some(), "the kernel freed it");
+    }
+}

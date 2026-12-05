@@ -5,6 +5,7 @@ use treadle_core::place::{Loop, Place};
 
 use crate::config::Config;
 use crate::shadow::ShadowReport;
+use crate::store::IntakePass;
 
 /// The loop's name as the factory prints it: `—` for no loop.
 pub fn loop_name(l: Loop) -> &'static str {
@@ -55,6 +56,20 @@ pub fn utc_time(secs: i64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// The status line for the intake loop: its last pass, or that none has run.
+pub fn last_intake_pass_line(last: Option<&IntakePass>) -> String {
+    let Some(p) = last else { return "Treadle intake · no pass has run yet".to_string() };
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" · stopped on: {why}"));
+    format!(
+        "Treadle intake · last pass {} to {} · {} taken, {} planned, {} handed back{stopped}",
+        utc_time(p.started_at),
+        utc_time(p.ended_at),
+        p.taken,
+        p.planned,
+        p.handed_back
+    )
 }
 
 /// The report as the README's **Status**, headed so it cannot be mistaken for
@@ -196,6 +211,18 @@ mod tests {
     use crate::store::Decision;
     use crate::testutil::{config, project};
     use treadle_core::facts::IssueKey;
+
+    #[test]
+    fn status_shows_the_last_intake_pass() {
+        assert_eq!(last_intake_pass_line(None), "Treadle intake · no pass has run yet");
+        let pass = IntakePass { started_at: 1_796_205_600, ended_at: 1_796_205_725, taken: 2, planned: 1, handed_back: 1, stopped_on: None };
+        assert_eq!(
+            last_intake_pass_line(Some(&pass)),
+            "Treadle intake · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 2 taken, 1 planned, 1 handed back"
+        );
+        let cut = IntakePass { stopped_on: Some("interrupted".into()), ..pass };
+        assert!(last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
+    }
 
     /// The README's Status example (its "This run" column and Running line included).
     const FACTORY_STATUS: &str = "Factory status · all · 2026-12-02 09:00:00 UTC · moved

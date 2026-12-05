@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not loaded by anything: runs one pass of the intake loop every 1800 seconds.
+  It acts only while .claude/factory/owners.json says "intake": "treadle"; otherwise
+  a live pass is refused and the job exits non-zero. Copy it to ~/Library/LaunchAgents/,
+  replace the placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.cityloom.treadle.intake</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/treadle</string>
+    <string>intake</string>
+    <string>once</string>
+    <string>--config</string>
+    <string>/path/to/treadle.toml</string>
+    <string>--root</string>
+    <string>/path/to/cityloom</string>
+  </array>
+  <!-- launchd's default PATH lacks Homebrew; Treadle runs `gh`, `git` and `sbx` by name. Adjust to where `gh` and `sbx` are (`command -v gh sbx`). -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>WorkingDirectory</key>
+  <string>/path/to/cityloom</string>
+  <key>StandardOutPath</key>
+  <string>/path/to/treadle-intake.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/treadle-intake.log</string>
+</dict>
+</plist>

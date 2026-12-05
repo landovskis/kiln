@@ -38,3 +38,11 @@ paused = false
 # --allowedTools for stations that only read. Optional; this is the default. Never bare "Bash", "Write" or "Edit".
 # claude_allowed_tools = ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git show *)", "Bash(git diff *)",
 #   "Bash(git status *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(wc *)"]
+
+# The intake loop. Optional: the commands that never run it ignore the section; the intake command refuses to start until
+# tools_dir is valid.
+# [intake]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# The directory of the intake tools (an absolute path). No default.
+# tools_dir = "/srv/treadle/intake-tools"

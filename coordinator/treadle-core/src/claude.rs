@@ -20,6 +20,8 @@ pub struct Usage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamResult {
     pub result: Option<serde_json::Value>,
+    /// The result event's `result` string; `None` when absent or blank. What a station without a schema returns.
+    pub text: Option<String>,
     pub is_error: bool,
     pub permission_denials: Vec<String>,
     pub rate_limit_utilization: Option<f64>,
@@ -55,6 +57,7 @@ pub fn parse_stream(output: &str) -> Result<StreamResult, String> {
     let event = result_event.ok_or_else(|| "no result event".to_string())?;
     let result =
         event.get("structured_output").cloned().or_else(|| event.get("result").and_then(Value::as_str).and_then(|text| serde_json::from_str(text).ok()));
+    let text = string_at(&event, "result").filter(|t| !t.trim().is_empty());
     let permission_denials = event
         .get("permission_denials")
         .and_then(Value::as_array)
@@ -66,6 +69,7 @@ pub fn parse_stream(output: &str) -> Result<StreamResult, String> {
 
     Ok(StreamResult {
         result,
+        text,
         // Fail closed: a result that does not say is not a success.
         is_error: event.get("is_error").and_then(Value::as_bool).unwrap_or(true),
         permission_denials,
@@ -160,10 +164,15 @@ fn looks_secret(run: &str) -> bool {
     sk_key || long_mixed
 }
 
-/// Redacts secrets, then trims to the reason limit. Known secret values are
+/// Redacts secrets, then trims to the reason limit (see [`redact`]).
+pub fn sanitise(text: &str, secrets: &[String]) -> String {
+    redact(text, secrets).chars().take(REASON_MAX_CHARS).collect()
+}
+
+/// Redacts secrets and keeps the whole text. Known secret values are
 /// replaced exactly; then `sk-` keys, long letter-and-digit runs, and the
 /// value following a keyword such as `Bearer`, `token=` or `x-api-key:`.
-pub fn sanitise(text: &str, secrets: &[String]) -> String {
+pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_string();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret.as_str(), REDACTED);
@@ -193,7 +202,7 @@ pub fn sanitise(text: &str, secrets: &[String]) -> String {
             out.push_str(&run);
         }
     }
-    out.chars().take(REASON_MAX_CHARS).collect()
+    out
 }
 
 #[cfg(test)]
@@ -227,6 +236,23 @@ mod tests {
         assert_eq!(parse_stream(out).unwrap().result, Some(serde_json::json!({"a": 1})));
         let plain = r#"{"type":"result","is_error":false,"result":"just words"}"#;
         assert_eq!(parse_stream(plain).unwrap().result, None);
+    }
+
+    #[test]
+    fn the_result_text_is_kept_when_there_is_one() {
+        let out = r###"{"type":"result","is_error":false,"result":"## Change\nx"}"###;
+        assert_eq!(parse_stream(out).unwrap().text.as_deref(), Some("## Change\nx"));
+    }
+
+    #[test]
+    fn a_blank_result_text_is_none() {
+        for out in [
+            r#"{"type":"result","is_error":false,"result":"  \n "}"#,
+            r#"{"type":"result","is_error":false,"result":""}"#,
+            r#"{"type":"result","is_error":false}"#,
+        ] {
+            assert_eq!(parse_stream(out).unwrap().text, None, "{out}");
+        }
     }
 
     #[test]
@@ -342,5 +368,14 @@ mod tests {
     fn a_normal_sentence_is_left_intact() {
         let out = r#"{"type":"result","is_error":true,"result":"The build failed on step 3 of 7."}"#;
         assert_eq!(reason_of(out), "Claude reported an error (exit 1): The build failed on step 3 of 7.");
+    }
+
+    #[test]
+    fn redact_keeps_a_long_text_whole_and_sanitise_still_clips() {
+        let secret = vec!["hunter2-the-secret".to_string()];
+        let long = format!("{} hunter2-the-secret", "word ".repeat(100));
+        let redacted = redact(&long, &secret);
+        assert!(redacted.len() > 400 && !redacted.contains("hunter2"));
+        assert_eq!(sanitise(&long, &secret).chars().count(), 200);
     }
 }

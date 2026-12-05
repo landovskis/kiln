@@ -111,3 +111,51 @@ Exit codes:
   disagreement, or no issue in both although one side has some.
 - 2: the command failed before it could report: bad arguments, a configuration problem (each listed on its own line), an
   unreadable status file or token file, or a store error. The message is on stderr.
+
+## Running the intake loop
+
+`treadle intake once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]` runs one pass of the intake
+loop (the `factory-intake` skill's job): it takes the issues the queue returns, runs the triage and planner stations on
+them in sandboxes, checks each plan and posts the `**Factory · ...**` records, labels and state moves to Linear.
+
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"intake": "treadle"` and the
+  configuration has `[intake] enabled = true`. This differs from `deploy once`'s `--apply` on purpose: the owner switch
+  is the guard. `owners.json` stays `"intake": "skill"` until the person switches it after the first watched pass.
+- `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left between triage and plan are planned first and do not count).
+- `--dry-run` needs neither the owner nor `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
+  no lock and runs no station; it prints what a pass would do.
+- `[intake]` in `treadle.toml` (see `treadle.example.toml`): `enabled` (default off) and `tools_dir`, the absolute path of
+  the directory of intake tools that the plan's faults check uses; the command refuses to start until it is valid. The
+  live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
+- A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
+  `another pass is running` and exits 0. Each live pass records a row in the database's `intake_passes` table.
+- Exit codes: 0 the pass finished (or another pass holds the lock), 1 an error stopped part of the pass (the report is
+  printed first), 2 refused (the owner, `[intake]`, the configuration, the allowed writer, the sandbox self-check, a failed
+  source refresh, usage), 130 stopped by Ctrl-C or SIGTERM (the running station is stopped and its sandbox removed).
+- A station failure writes nothing to Linear for that issue.
+
+Before switching the owner to `"treadle"`, check that no issue sits between triage and plan (a `**Factory · triage:
+feasible**` record written by the skill, with no `**Factory · plan**` yet): Treadle reads the record's three sections,
+and one the skill wrote at that stage fails "the feasible record cannot be read" on every pass. It fails closed (nothing
+is written for that issue), but the pass exits 1 each time until a person plans the issue or removes the record. Let the
+skill finish those issues first.
+
+A pass that finds Claude signed out or its usage limit reached stops at that issue (nothing is written for it, the
+rest of the pass is skipped) and exits 1; its row says `Claude login failed` or `Claude limit reached`.
+
+First live pass: run `--dry-run`, then set the owner and `[intake] enabled = true` and run `--max 1`, watched. A failure
+there is a bug to fix, not a reason to post. Roll back by setting `"intake": "skill"` again; change the owner between
+passes.
+
+Schedule it with launchd (`treadle.intake.plist.example`, every 1800 seconds) or cron, for example:
+
+```
+*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 .claude/factory/factory.py token) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle intake once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-intake.log 2>&1
+```
+
+Unproven until the first live pass (2b's live acceptance was skipped, and this is the first phase to run a model for
+real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C removing the sandbox; `timeout` in the
+sandbox image; `claude --json-schema` accepting the triage schema and the planner's output shape; deny-glob and
+compound-command behaviour; the Linear GraphQL fields for children and inverse relations; `sbx exec` passing argv
+intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`. The planner may also be denied `cargo mutants` in the tests
+flow, in which case that run fails and writes nothing.

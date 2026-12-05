@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use treadle_core::facts::{IssueKey, RawIssue};
 use treadle_core::record::Comment;
 
+use treadle_core::queue::Candidate;
+
+use crate::intake_queue::{QueueSource, WorkingIssue};
 use crate::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError};
 
 pub const LINEAR_URL: &str = "https://api.linear.app/graphql";
@@ -204,6 +207,102 @@ impl IssueReader for LinearClient {
     }
 }
 
+// The names of Linear's GraphQL fields for sub-issues and relations. They are
+// unproven against the live API (the tests use the documented shape): if the
+// first live read fails or finds nothing, these are the lines to check.
+const SUB_ISSUES_FIELD: &str = "children";
+/// The relations that point at the issue: a `blocks` relation here names the issue that blocks it.
+const RELATIONS_FIELD: &str = "inverseRelations";
+const BLOCKS_RELATION: &str = "blocks";
+/// A blocker with this state type is done.
+const COMPLETED_TYPE: &str = "completed";
+
+impl LinearClient {
+    /// Every page of the team's issues whose state is named `state`, as raw nodes.
+    fn issues_in_state(&self, team: &str, state: &str, fields: &str) -> Result<Vec<Value>, SourceError> {
+        let query = format!(
+            "query($team: String!, $state: String!, $after: String) {{ \
+             issues(first: {PAGE}, after: $after, filter: {{ team: {{ name: {{ eq: $team }} }}, state: {{ name: {{ eq: $state }} }} }}) {{ \
+             nodes {{ {fields} }} pageInfo {{ hasNextPage endCursor }} }} }}"
+        );
+        let mut nodes = Vec::new();
+        let mut after: Option<String> = None;
+        for pages in 1.. {
+            let data = self.query(&query, json!({ "team": team, "state": state, "after": after }))?;
+            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
+            nodes.extend(page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))?.iter().cloned());
+            match next_cursor(page, after.as_deref(), pages)? {
+                Some(c) => after = Some(c),
+                None => break,
+            }
+        }
+        Ok(nodes)
+    }
+}
+
+fn label_names(node: &Value) -> Vec<String> {
+    node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
+}
+
+fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
+    let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
+    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
+    let mut open_blockers = Vec::new();
+    // More relations than one page: the rest are unread, so the pass fails closed.
+    let mut unreadable_blocker = relations.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false);
+    for relation in relations.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("relations.nodes"))? {
+        match relation.get("type").and_then(Value::as_str) {
+            Some(BLOCKS_RELATION) => {}
+            Some(_) => continue,
+            None => {
+                unreadable_blocker = true;
+                continue;
+            }
+        }
+        let blocker = relation.pointer("/issue/identifier").and_then(Value::as_str);
+        match (blocker, relation.pointer("/issue/state/type").and_then(Value::as_str)) {
+            (Some(_), Some(COMPLETED_TYPE)) => {}
+            (Some(id), Some(_)) => open_blockers.push(id.to_string()),
+            _ => unreadable_blocker = true,
+        }
+    }
+    Ok(Candidate {
+        identifier: text("/identifier")?,
+        title: text("/title")?,
+        branch: text("/branchName")?,
+        status: text("/state/name")?,
+        priority: node.get("priority").and_then(Value::as_u64).and_then(|p| u8::try_from(p).ok()).ok_or_else(|| missing("priority"))?,
+        labels: label_names(node),
+        created_at: parse_time(&text("/createdAt")?)?,
+        has_sub_issues: !sub_issues.is_empty(),
+        open_blockers,
+        unreadable_blocker,
+    })
+}
+
+impl QueueSource for LinearClient {
+    fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError> {
+        let fields = format!(
+            "identifier title priority createdAt branchName state {{ name }} labels {{ nodes {{ name }} }} \
+             {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }} \
+             {RELATIONS_FIELD}(first: {PAGE}) {{ nodes {{ type issue {{ identifier state {{ type }} }} }} pageInfo {{ hasNextPage }} }}"
+        );
+        self.issues_in_state(team, state, &fields)?.iter().map(candidate_of).collect()
+    }
+
+    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } }")?;
+        nodes
+            .iter()
+            .map(|n| {
+                let text = |p: &str| n.get(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
+                Ok(WorkingIssue { identifier: text("identifier")?, branch: text("branchName")?, labels: label_names(n) })
+            })
+            .collect()
+    }
+}
+
 /// `2026-12-02T10:00:00Z` for seconds since the Unix epoch, as a Linear filter takes it.
 fn iso_time(secs: i64) -> String {
     crate::status::utc_time(secs).replace(" UTC", "Z").replace(' ', "T")
@@ -336,6 +435,96 @@ mod tests {
         assert_eq!(issues[0].comments[1].created_at, 1_796_120_700_500, "milliseconds are kept");
         assert_eq!(issues[0].comments[0].author, "user-1", "the author is the Linear user id");
         assert_eq!(issues[0].comments[1].author, "", "no user: no author");
+    }
+
+    fn queue_node(id: &str, status: &str, relations: Value, children: Value) -> Value {
+        json!({"identifier": id, "title": format!("title {id}"), "priority": 2, "createdAt": "2026-12-01T10:00:00.000Z",
+               "branchName": format!("alex/{}", id.to_lowercase()), "state": {"name": status}, "labels": {"nodes": [{"name": "P-high"}, {"name": "x"}]},
+               "children": {"nodes": children}, "inverseRelations": {"nodes": relations, "pageInfo": {"hasNextPage": false}}})
+    }
+
+    fn page(nodes: Vec<Value>, next: Option<&str>) -> String {
+        json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}}}).to_string()
+    }
+
+    #[test]
+    fn candidates_read_priority_labels_children_and_blockers_from_the_graphql_shape() {
+        let url = serve(|auth, req| {
+            assert_eq!(auth, "lin_api_SECRET");
+            let query = req["query"].as_str().unwrap();
+            for field in ["priority", "createdAt", "branchName", "state { name }", "children", "inverseRelations", "state { type }"] {
+                assert!(query.contains(field), "{field} in {query}");
+            }
+            assert!(query.contains("state: { name: { eq: $state } }"), "{query}");
+            assert_eq!(req["variables"]["team"], "Cityloom");
+            assert_eq!(req["variables"]["state"], "Todo");
+            let blockers = json!([
+                {"type": "blocks", "issue": {"identifier": "CLM-30", "state": {"type": "started"}}},
+                {"type": "blocks", "issue": {"identifier": "CLM-29", "state": {"type": "completed"}}},
+                {"type": "related", "issue": {"identifier": "CLM-28", "state": {"type": "started"}}},
+            ]);
+            (200, page(vec![queue_node("CLM-31", "Todo", blockers, json!([{"id": "c1"}])), queue_node("CLM-32", "Backlog", json!([]), json!([]))], None))
+        });
+        let got = client(url).candidates("Cityloom", "Todo").unwrap();
+        assert_eq!(got.len(), 2);
+        let c = &got[0];
+        assert_eq!((c.identifier.as_str(), c.title.as_str(), c.branch.as_str(), c.status.as_str()), ("CLM-31", "title CLM-31", "alex/clm-31", "Todo"));
+        assert_eq!(c.priority, 2);
+        assert_eq!(c.labels, ["P-high", "x"]);
+        assert_eq!(c.created_at, 1_796_119_200_000);
+        assert!(c.has_sub_issues);
+        assert_eq!(c.open_blockers, ["CLM-30"], "completed and non-blocking relations are not open blockers");
+        assert!(!c.unreadable_blocker);
+        assert_eq!(got[1].status, "Backlog", "the status is as Linear returns it");
+        assert!(!got[1].has_sub_issues && got[1].open_blockers.is_empty());
+    }
+
+    #[test]
+    fn a_blocker_without_a_state_type_is_unreadable() {
+        let relations = json!([{"type": "blocks", "issue": {"identifier": "CLM-30", "state": {}}}]);
+        let url = serve(move |_, _| (200, page(vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))], None)));
+        let c = client(url).candidates("Cityloom", "Todo").unwrap().remove(0);
+        assert!(c.unreadable_blocker);
+        assert!(c.open_blockers.is_empty());
+        let relations = json!([{"type": "blocks", "issue": null}]);
+        let url = serve(move |_, _| (200, page(vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))], None)));
+        assert!(client(url).candidates("Cityloom", "Todo").unwrap()[0].unreadable_blocker);
+    }
+
+    #[test]
+    fn more_relations_than_one_page_are_unreadable() {
+        let mut node = queue_node("CLM-31", "Todo", json!([]), json!([]));
+        node["inverseRelations"]["pageInfo"]["hasNextPage"] = json!(true);
+        let url = serve(move |_, _| (200, page(vec![node.clone()], None)));
+        assert!(client(url).candidates("Cityloom", "Todo").unwrap()[0].unreadable_blocker);
+    }
+
+    #[test]
+    fn queue_issues_are_paged_to_the_end() {
+        let url = serve(|_, req| match req["variables"]["after"].as_str() {
+            None => (200, page(vec![queue_node("CLM-1", "Todo", json!([]), json!([]))], Some("k1"))),
+            Some("k1") => (200, page(vec![queue_node("CLM-2", "Todo", json!([]), json!([]))], None)),
+            other => panic!("unexpected cursor {other:?}"),
+        });
+        let ids: Vec<String> = client(url).candidates("Cityloom", "Todo").unwrap().into_iter().map(|c| c.identifier).collect();
+        assert_eq!(ids, ["CLM-1", "CLM-2"]);
+    }
+
+    #[test]
+    fn working_issues_carry_their_branch_and_labels() {
+        let url = serve(|_, req| {
+            assert_eq!(req["variables"]["state"], "In Progress");
+            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
+            (200, page(vec![node], None))
+        });
+        let got = client(url).working_issues("Cityloom", "In Progress").unwrap();
+        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()] }]);
+    }
+
+    #[test]
+    fn a_queue_page_without_its_fields_is_an_error() {
+        let url = serve(|_, _| (200, page(vec![json!({"identifier": "CLM-1"})], None)));
+        assert!(client(url).candidates("Cityloom", "Todo").is_err());
     }
 
     #[test]

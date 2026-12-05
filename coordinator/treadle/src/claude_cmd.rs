@@ -33,7 +33,7 @@ const READ_ONLY_DENIED: [&str; 8] = [
     "Bash(git * --textconv*)",
 ];
 
-/// Whether a station only reads. Only these are supported until plan 2c.
+/// Whether a station only reads. Only these are supported until a writing station is added.
 fn read_only(station: Station) -> bool {
     matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::ProductOwner)
 }
@@ -49,9 +49,9 @@ pub fn new_nonce() -> Result<String, String> {
 
 /// The Claude command for one station run. `run_id` must be `[A-Za-z0-9-]+` and `nonce` 16 or more lowercase hex
 /// characters (from [`new_nonce`]); anything else is an error, so neither can add regex metacharacters to the `pkill`
-/// pattern. `schema` is JSON; its `$schema` key is removed because Claude rejects it. A station that writes is an error
+/// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed because Claude rejects it. A station that writes is an error
 /// until plan 2c.
-pub fn build(station: Station, prompt: &str, schema: &str, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
+pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
     if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(format!("run_id must be [A-Za-z0-9-]+, not {run_id:?}"));
     }
@@ -65,16 +65,24 @@ pub fn build(station: Station, prompt: &str, schema: &str, cfg: &RunnerConfig, r
     // another's (run-1, run-10).
     let marker = format!("treadle-run:{run_id}:{nonce}:end");
 
-    let mut schema: serde_json::Value = serde_json::from_str(schema).map_err(|e| format!("the station's schema is not JSON: {e}"))?;
-    if let Some(object) = schema.as_object_mut() {
-        object.remove("$schema");
-    }
+    let schema = schema
+        .map(|text| {
+            let mut schema: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("the station's schema is not JSON: {e}"))?;
+            if let Some(object) = schema.as_object_mut() {
+                object.remove("$schema");
+            }
+            Ok::<_, String>(schema)
+        })
+        .transpose()?;
 
     let mut argv: Vec<String> = ["claude", "-p"].map(String::from).to_vec();
     // First, not last: procps `pgrep`/`pkill` match a command line cut at 4096 bytes, and a prompt is far longer.
     argv.push(format!("{marker}\n\n{prompt}"));
-    argv.extend(["--output-format", "stream-json", "--verbose", "--json-schema"].map(String::from));
-    argv.push(schema.to_string());
+    argv.extend(["--output-format", "stream-json", "--verbose"].map(String::from));
+    if let Some(schema) = schema {
+        argv.push("--json-schema".to_string());
+        argv.push(schema.to_string());
+    }
     argv.extend(["--setting-sources", "project", "--strict-mcp-config", "--model"].map(String::from));
     argv.push(cfg.model.clone());
     argv.push("--allowedTools".to_string());
@@ -163,7 +171,7 @@ mod tests {
     }
 
     fn triage(run_id: &str) -> StationCommand {
-        build(Station::Triage, "p", SCHEMA, &cfg(), run_id, NONCE).unwrap()
+        build(Station::Triage, "p", Some(SCHEMA), &cfg(), run_id, NONCE).unwrap()
     }
 
     /// The tools a read-only station may use, written out: a change to the default list must change this test.
@@ -194,7 +202,7 @@ mod tests {
 
     #[test]
     fn the_command_is_exactly_the_verified_flags() {
-        let cmd = build(Station::Triage, "Judge it.", SCHEMA, &cfg(), "run-1", NONCE).unwrap();
+        let cmd = build(Station::Triage, "Judge it.", Some(SCHEMA), &cfg(), "run-1", NONCE).unwrap();
         // serde_json writes keys sorted; the schema means the same.
         let schema = r#"{"properties":{"word":{"type":"string"}},"type":"object"}"#;
         let mut expected = vec![
@@ -238,14 +246,14 @@ mod tests {
 
     #[test]
     fn a_schema_that_is_not_json_is_an_error() {
-        let err = build(Station::Triage, "p", "{not json", &cfg(), "r1", NONCE).unwrap_err();
+        let err = build(Station::Triage, "p", Some("{not json"), &cfg(), "r1", NONCE).unwrap_err();
         assert!(err.contains("schema"), "{err}");
     }
 
     #[test]
     fn build_never_places_a_secret_named_variable_in_the_environment() {
         for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck, Station::ProductOwner] {
-            let env = build(station, "p", SCHEMA, &cfg(), "r1", NONCE).unwrap().env;
+            let env = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().env;
             for (key, _) in &env {
                 let upper = key.to_uppercase();
                 assert!(!["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| upper.contains(w)), "{key}");
@@ -262,7 +270,7 @@ mod tests {
     #[test]
     fn read_only_stations_disallow_write_tools_and_bare_is_never_passed() {
         for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck, Station::ProductOwner] {
-            let argv = build(station, "p", SCHEMA, &cfg(), "r1", NONCE).unwrap().argv;
+            let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
             let denied = argv.iter().position(|a| a == "--disallowedTools").expect("denies write tools");
             assert_eq!(argv[denied + 1..], DENIED.map(s));
             let allowed = argv.iter().position(|a| a == "--allowedTools").unwrap();
@@ -275,9 +283,21 @@ mod tests {
     }
 
     #[test]
+    fn no_schema_means_no_json_schema_flag() {
+        let cmd = build(Station::Planner, "p", None, &cfg(), "r1", NONCE).unwrap();
+        assert!(!cmd.argv.iter().any(|a| a == "--json-schema" || a.contains("properties")), "{:?}", cmd.argv);
+    }
+
+    #[test]
+    fn the_planner_is_read_only() {
+        assert!(build(Station::Planner, "p", None, &cfg(), "r1", NONCE).is_ok());
+        assert!(build(Station::Implement, "p", None, &cfg(), "r1", NONCE).is_err());
+    }
+
+    #[test]
     fn a_writing_station_is_refused_until_plan_2c() {
         for station in [Station::TestWriter, Station::Implement, Station::Writer, Station::Capture, Station::Merge] {
-            let err = build(station, "p", SCHEMA, &cfg(), "r1", NONCE).unwrap_err();
+            let err = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap_err();
             assert_eq!(err, "writing stations are not supported until plan 2c", "{station:?}");
         }
     }
@@ -296,7 +316,7 @@ mod tests {
         let c = triage("run-10");
         assert!(!c.argv.iter().any(|arg| arg.contains(&a.marker)));
         // Another nonce, another marker.
-        let d = build(Station::Triage, "p", SCHEMA, &cfg(), "run-1", "fedcba9876543210fedcba9876543210").unwrap();
+        let d = build(Station::Triage, "p", Some(SCHEMA), &cfg(), "run-1", "fedcba9876543210fedcba9876543210").unwrap();
         assert_ne!(a.marker, d.marker);
     }
 
@@ -304,7 +324,7 @@ mod tests {
     fn the_marker_sits_in_the_first_bytes_of_the_command_line_whatever_the_prompt_length() {
         // procps pgrep/pkill match a command line cut at 4096 bytes: a marker at the end of an 8 KB prompt is never seen.
         let prompt = "x".repeat(8192);
-        let cmd = build(Station::Triage, &prompt, SCHEMA, &cfg(), "run-1", NONCE).unwrap();
+        let cmd = build(Station::Triage, &prompt, Some(SCHEMA), &cfg(), "run-1", NONCE).unwrap();
         let cmdline = cmd.argv[..3].join(" ");
         assert!(cmdline.starts_with("claude -p "), "{cmdline}");
         let at = cmdline.find(&cmd.marker).expect("the marker is in the command line");
@@ -315,11 +335,11 @@ mod tests {
     #[test]
     fn a_run_id_or_nonce_that_could_change_the_pkill_pattern_is_an_error() {
         for bad in ["x.*|y", "", "a b", "a:b"] {
-            let err = build(Station::Triage, "p", SCHEMA, &cfg(), bad, NONCE).unwrap_err();
+            let err = build(Station::Triage, "p", Some(SCHEMA), &cfg(), bad, NONCE).unwrap_err();
             assert!(err.contains("run_id"), "{bad}: {err}");
         }
         for bad in ["", "short", "0123456789abcdeg0123456789abcdef", "0123456789abcdef.*3456789abcdef"] {
-            let err = build(Station::Triage, "p", SCHEMA, &cfg(), "r1", bad).unwrap_err();
+            let err = build(Station::Triage, "p", Some(SCHEMA), &cfg(), "r1", bad).unwrap_err();
             assert!(err.contains("nonce"), "{bad}: {err}");
         }
     }
@@ -331,7 +351,7 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{a}");
         assert_ne!(a, b);
-        assert!(build(Station::Triage, "p", SCHEMA, &cfg(), "r1", &a).is_ok());
+        assert!(build(Station::Triage, "p", Some(SCHEMA), &cfg(), "r1", &a).is_ok());
     }
 
     #[test]

@@ -1,0 +1,573 @@
+//! The planner's reply and the plan's checks: factory-plan's step 3, without
+//! the posting. The plan is model output, so it is data: headings count only
+//! at a line's start outside a code fence, and a problem names a section, never
+//! quoting more than a short heading.
+
+use crate::triage::Flow;
+
+/// What the planner answered: one question, or a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Question(String),
+    Plan(String),
+}
+
+/// A question is a first non-blank line starting `QUESTION:`; anything else
+/// is a plan. Blank text, and a question with no words, are errors.
+pub fn parse_reply(text: &str) -> Result<Reply, String> {
+    let Some(first) = text.lines().find(|line| !line.trim().is_empty()) else {
+        return Err("the reply is blank".to_string());
+    };
+    match first.trim().strip_prefix("QUESTION:") {
+        Some(question) if question.trim().is_empty() => Err("the reply's question is empty".to_string()),
+        Some(question) => Ok(Reply::Question(question.trim().to_string())),
+        None => Ok(Reply::Plan(text.to_string())),
+    }
+}
+
+/// The `## ` headings a flow's plan must have, in order.
+fn required(flow: Flow) -> &'static [&'static str] {
+    match flow {
+        Flow::Code => &["Change", "Where", "Slice dependencies", "Tests", "Strings", "Release", "Out of scope"],
+        Flow::Docs => &["Change", "Where", "Facts", "Translation", "Out of scope"],
+        Flow::Tests => &["Change", "Where", "Tests", "Faults", "Release", "Out of scope"],
+    }
+}
+
+struct Section<'a> {
+    heading: &'a str,
+    body: Vec<&'a str>,
+}
+
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
+/// The `## ` sections of a plan, and whether a code fence is left open.
+fn sections(plan: &str) -> (Vec<Section<'_>>, bool) {
+    let mut found: Vec<Section> = Vec::new();
+    let mut in_fence = false;
+    for line in plan.lines() {
+        if is_fence(line) {
+            in_fence = !in_fence;
+        } else if !in_fence && let Some(heading) = line.strip_prefix("## ") {
+            found.push(Section { heading: heading.trim(), body: Vec::new() });
+            continue;
+        }
+        if let Some(section) = found.last_mut() {
+            section.body.push(line);
+        }
+    }
+    (found, in_fence)
+}
+
+/// The line without its list marker (`-`, `*`, `+` or `1.`, then a space), or
+/// the line itself.
+fn strip_marker(line: &str) -> &str {
+    let line = line.trim();
+    for marker in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(marker) {
+            return rest.trim_start();
+        }
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    match line[digits..].strip_prefix(". ") {
+        Some(rest) if digits > 0 => rest.trim_start(),
+        _ => line,
+    }
+}
+
+/// The items outside code fences: each non-blank line that is not indented
+/// under an earlier one, with its marker stripped, and its indented
+/// continuation lines.
+fn items(body: &[&str]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut in_fence = false;
+    for line in body {
+        if is_fence(line) {
+            in_fence = !in_fence;
+        } else if in_fence || line.trim().is_empty() {
+        } else if line.starts_with(char::is_whitespace) && !found.is_empty() && !is_marked(line) {
+            if let Some(last) = found.last_mut() {
+                last.push(' ');
+                last.push_str(line.trim());
+            }
+        } else {
+            found.push(strip_marker(line).to_string());
+        }
+    }
+    found
+}
+
+fn is_marked(line: &str) -> bool {
+    strip_marker(line).len() != line.trim().len()
+}
+
+fn has_content(body: &[&str]) -> bool {
+    body.iter().any(|line| !line.trim().is_empty())
+}
+
+fn mentions(text: &str, word: &str) -> bool {
+    text.to_lowercase().contains(&word.to_lowercase())
+}
+
+const KNOWN_EXTENSIONS: [&str; 19] =
+    ["rs", "toml", "md", "mdx", "json", "ts", "tsx", "js", "css", "ftl", "py", "sh", "yml", "yaml", "html", "sql", "lock", "txt", "mjs"];
+
+/// A word that looks like a file: a path whose last segment has an extension,
+/// or a bare name with a known extension.
+fn names_a_file(item: &str) -> bool {
+    item.split_whitespace().any(|token| {
+        if token.contains("://") {
+            return false;
+        }
+        let token = token.trim_start_matches(|c: char| "`,;:()[]\"'!?*_.".contains(c));
+        // A line, symbol or possessive after the name: `a.rs:42`, `a.rs::Type`, `a.rs#L10`, `a.rs's`.
+        let token = token.split([':', '#', '(', '\'']).next().unwrap_or("");
+        let token = token.trim_end_matches(|c: char| "`,;:()[]\"'!?*_.".contains(c));
+        let last = token.rsplit('/').next().unwrap_or("");
+        let Some((name, ext)) = last.rsplit_once('.') else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        if token.contains('/') {
+            (1..=6).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic())
+        } else {
+            KNOWN_EXTENSIONS.contains(&ext)
+        }
+    })
+}
+
+/// A heading short enough to show: plan text is data.
+fn shown(heading: &str) -> String {
+    let short: String = heading.chars().take(30).collect();
+    if short.len() < heading.len() { format!("{short}...") } else { short }
+}
+
+/// The problems of a plan for a flow; empty means it passes.
+pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
+    let (found, open_fence) = sections(plan);
+    let wanted = required(flow);
+    let mut problems = Vec::new();
+    if open_fence {
+        problems.push("a code fence is never closed".to_string());
+    }
+    for name in wanted {
+        match found.iter().filter(|s| s.heading == *name).count() {
+            0 => problems.push(format!("## {name} is missing")),
+            1 => {}
+            _ => problems.push(format!("## {name} appears more than once")),
+        }
+    }
+    for section in &found {
+        if !wanted.contains(&section.heading) {
+            problems.push(format!("unexpected heading ## {}", shown(section.heading)));
+        }
+    }
+    if problems.is_empty() && found.iter().map(|s| s.heading).ne(wanted.iter().copied()) {
+        problems.push("the headings are out of order".to_string());
+    }
+    if !problems.is_empty() {
+        return problems;
+    }
+    for section in &found {
+        section_problems(flow, section, &mut problems);
+    }
+    problems
+}
+
+fn section_problems(flow: Flow, section: &Section, problems: &mut Vec<String>) {
+    let name = section.heading;
+    let body = &section.body;
+    let listed = items(body);
+    let mut need = |ok: bool, what: &str| {
+        if !ok {
+            problems.push(format!("## {name} {what}"));
+        }
+    };
+    match name {
+        "Change" | "Where" | "Strings" | "Translation" | "Out of scope" => {
+            need(has_content(body), "is empty");
+        }
+        "Slice dependencies" => {
+            let none = listed.first().is_some_and(|first| {
+                let word: String =
+                    first.trim_start_matches(|c: char| "*_`".contains(c) || c.is_whitespace()).chars().take_while(|c| c.is_alphabetic()).collect();
+                word.eq_ignore_ascii_case("none")
+            });
+            if !none {
+                need(!listed.is_empty(), "must say None or list its dependencies");
+                need(
+                    listed.iter().all(|i| ["ALLOWED", "EXCEPTIONS", "SLICES"].iter().any(|t| i.contains(t))),
+                    "has a line that names none of ALLOWED, EXCEPTIONS, SLICES",
+                );
+            }
+        }
+        "Tests" => need(!listed.is_empty(), "must list at least one test"),
+        "Facts" => {
+            need(!listed.is_empty(), "must list at least one fact");
+            need(listed.iter().all(|i| names_a_file(i)), "has a fact that names no file");
+        }
+        "Faults" => {
+            let blocks = body.iter().filter(|line| line.trim_start().starts_with("```json")).count();
+            need(blocks == 1, "must hold exactly one json block");
+        }
+        "Release" => {
+            let text = body.join("\n");
+            if flow == Flow::Tests {
+                need(mentions(&text, "patch") && !mentions(&text, "minor") && !mentions(&text, "major"), "must say patch");
+            } else {
+                need(mentions(&text, "minor") || mentions(&text, "patch"), "must say minor or patch");
+            }
+        }
+        _ => {}
+    }
+    if flow == Flow::Docs && name == "Where" {
+        let text = body.join("\n");
+        need(text.contains("website/docs/") && text.contains("website/i18n/fr-CA/"), "must give both the English and the fr-CA path");
+    }
+}
+
+/// Whether a `## Tests` item names a browser test.
+pub fn has_browser_test(plan: &str) -> bool {
+    let (found, _) = sections(plan);
+    found.iter().filter(|s| s.heading == "Tests").flat_map(|s| items(&s.body)).any(|item| is_browser_item(&item))
+}
+
+/// An item whose kind (its text before the first `:` or `,`) is `browser`, or
+/// that names a spec under `tests/e2e/` or Playwright as a word.
+fn is_browser_item(item: &str) -> bool {
+    let kind = item.split([':', ',']).next().unwrap_or("");
+    let kind = kind.trim_matches(|c: char| "*_`".contains(c) || c.is_whitespace());
+    kind.eq_ignore_ascii_case("browser")
+        || mentions(item, "tests/e2e/")
+        || item.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("playwright"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
+    const DOCS: &str = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
+    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
+
+    fn replace(plan: &str, from: &str, to: &str) -> String {
+        assert!(plan.contains(from));
+        plan.replacen(from, to, 1)
+    }
+
+    fn has(problems: &[String], word: &str) -> bool {
+        problems.iter().any(|p| p.contains(word))
+    }
+
+    // parse_reply
+
+    #[test]
+    fn a_question_line_is_a_question() {
+        assert_eq!(parse_reply("\n  QUESTION: Which page?\nmore"), Ok(Reply::Question("Which page?".to_string())));
+    }
+
+    #[test]
+    fn a_question_later_in_the_text_is_not_a_question() {
+        let text = "## Change\nQUESTION: x\n";
+        assert_eq!(parse_reply(text), Ok(Reply::Plan(text.to_string())));
+    }
+
+    #[test]
+    fn blank_text_is_an_error() {
+        assert!(parse_reply(" \n\t\n").is_err());
+        assert!(parse_reply("QUESTION:  ").is_err());
+    }
+
+    #[test]
+    fn anything_else_is_a_plan() {
+        assert_eq!(parse_reply("hello"), Ok(Reply::Plan("hello".to_string())));
+    }
+
+    // check_plan
+
+    #[test]
+    fn a_complete_code_plan_passes() {
+        assert_eq!(check_plan(Flow::Code, CODE), Vec::<String>::new());
+        assert_eq!(check_plan(Flow::Docs, DOCS), Vec::<String>::new());
+        assert_eq!(check_plan(Flow::Tests, TESTS), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_empty_plan_fails() {
+        for flow in [Flow::Code, Flow::Docs, Flow::Tests] {
+            assert!(!check_plan(flow, "").is_empty());
+        }
+    }
+
+    #[test]
+    fn a_missing_heading_is_named() {
+        let plan = replace(CODE, "## Strings\nNone\n\n", "");
+        let problems = check_plan(Flow::Code, &plan);
+        assert_eq!(problems, vec!["## Strings is missing"]);
+    }
+
+    #[test]
+    fn headings_out_of_order_fail() {
+        let plan = replace(CODE, "## Where", "## Tmp");
+        let plan = replace(&plan, "## Tests", "## Where");
+        let plan = replace(&plan, "## Tmp", "## Tests");
+        let problems = check_plan(Flow::Code, &plan);
+        assert!(has(&problems, "out of order"));
+    }
+
+    #[test]
+    fn a_duplicate_heading_fails() {
+        let plan = format!("{CODE}\n## Where\nagain\n");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Where appears more than once"));
+    }
+
+    #[test]
+    fn an_extra_heading_fails_and_is_cut_short() {
+        let long = "x".repeat(500);
+        let plan = replace(CODE, "## Tests", &format!("## {long}\nhi\n\n## Tests"));
+        let problems = check_plan(Flow::Code, &plan);
+        assert!(has(&problems, "unexpected heading"));
+        assert!(problems.iter().all(|p| p.len() < 80));
+    }
+
+    #[test]
+    fn a_heading_inside_a_code_fence_does_not_count() {
+        let plan = replace(CODE, "## Strings\nNone\n\n", "```\n## Strings\n```\n\n");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Strings is missing"));
+        // and a fenced extra heading is no extra heading
+        let plan = replace(CODE, "None\n\n## Tests", "None\n```\n## Extra\n```\n\n## Tests");
+        assert_eq!(check_plan(Flow::Code, &plan), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unclosed_fence_fails() {
+        let plan = format!("{CODE}\n```\ntext\n");
+        assert!(has(&check_plan(Flow::Code, &plan), "never closed"));
+    }
+
+    #[test]
+    fn slice_dependencies_may_say_none() {
+        assert!(check_plan(Flow::Code, CODE).is_empty());
+        let plan = replace(CODE, "None\n\n## Tests", "none.\n\n## Tests");
+        assert!(check_plan(Flow::Code, &plan).is_empty());
+    }
+
+    #[test]
+    fn a_dependency_line_must_name_a_table() {
+        let plan = replace(CODE, "None\n\n## Tests", "- street uses city::store\n\n## Tests");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"));
+        let plan = replace(CODE, "None\n\n## Tests", "- street uses city::store (ALLOWED): why\n\n## Tests");
+        assert!(check_plan(Flow::Code, &plan).is_empty());
+        let plan = replace(CODE, "None\n\n## Tests", "Some prose only.\n\n## Tests");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"));
+    }
+
+    #[test]
+    fn tests_must_list_at_least_one_test() {
+        let plan = replace(CODE, "- model: a.rs, a_test\n", "");
+        assert_eq!(check_plan(Flow::Code, &plan), vec!["## Tests must list at least one test"]);
+        let plan = replace(CODE, "- model: a.rs, a_test", "1. model: a.rs");
+        assert!(check_plan(Flow::Code, &plan).is_empty());
+    }
+
+    #[test]
+    fn the_release_must_say_its_level() {
+        let plan = replace(CODE, "patch, a fix", "big");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Release"));
+        let plan = replace(TESTS, "## Release\npatch", "## Release\nminor");
+        assert!(has(&check_plan(Flow::Tests, &plan), "## Release"));
+    }
+
+    #[test]
+    fn a_docs_plan_needs_both_language_paths() {
+        let plan = replace(DOCS, " and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md", "");
+        assert!(has(&check_plan(Flow::Docs, &plan), "## Where"));
+        let plan = replace(DOCS, "website/docs/a.md and ", "");
+        assert!(has(&check_plan(Flow::Docs, &plan), "## Where"));
+    }
+
+    #[test]
+    fn each_docs_fact_names_a_file() {
+        let plan = replace(DOCS, "- It is so: src/a.rs", "- It is so: src/a.rs\n- It is also so");
+        assert_eq!(check_plan(Flow::Docs, &plan), vec!["## Facts has a fact that names no file"]);
+    }
+
+    #[test]
+    fn a_tests_plan_needs_a_faults_section_with_content() {
+        let plan = replace(TESTS, "```json\n{ \"rust\": [] }\n```\n", "");
+        assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
+        let plan = replace(TESTS, "```json", "```text");
+        assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
+    }
+
+    #[test]
+    fn a_truncated_plan_ending_mid_heading_fails() {
+        let plan = replace(CODE, "## Out of scope\nNothing\n", "## Out of sc");
+        assert!(!check_plan(Flow::Code, &plan).is_empty());
+        let plan = replace(CODE, "## Out of scope\nNothing\n", "##");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Out of scope is missing"));
+    }
+
+    // has_browser_test
+
+    fn tests_with(item: &str) -> String {
+        replace(CODE, "- model: a.rs, a_test", item)
+    }
+
+    #[test]
+    fn a_browser_test_in_tests_is_found() {
+        for item in [
+            "- browser: tests/street.spec.ts, name (ui)",
+            "- Browser, tests/street.spec.ts, name (ui)",
+            "- **browser**: x",
+            "- model: a\n- model: tests/e2e/a.spec.ts (ui)",
+            "- model: a\n- model: run under Playwright (ui)",
+            "browser: a plain line",
+        ] {
+            assert!(has_browser_test(&tests_with(item)), "{item}");
+        }
+    }
+
+    #[test]
+    fn a_native_test_naming_browser_things_is_not_a_browser_test() {
+        for item in ["- model: a.rs, uses browser_ports", "- component: view/tests.rs, BrowserPage renders", "- view-model: a.rs, Playwrights is not the tool"]
+        {
+            assert!(!has_browser_test(&tests_with(item)), "{item}");
+        }
+    }
+
+    #[test]
+    fn browser_words_in_another_section_do_not_count() {
+        let plan = replace(CODE, "One thing.", "A browser Playwright tests/e2e/ change.");
+        assert!(!has_browser_test(&plan));
+        assert!(!has_browser_test(CODE));
+    }
+
+    // fences, line ends and heading shapes
+
+    #[test]
+    fn tilde_and_indented_fences_hide_headings() {
+        for fence in ["~~~", "  ```", "   ~~~"] {
+            let plan = replace(CODE, "## Strings\nNone\n\n", &format!("{fence}\n## Strings\n{}\n\n", fence.trim_start()));
+            assert!(has(&check_plan(Flow::Code, &plan), "## Strings is missing"), "{fence}");
+        }
+    }
+
+    #[test]
+    fn crlf_input_passes() {
+        let plan = CODE.replace('\n', "\r\n");
+        assert_eq!(check_plan(Flow::Code, &plan), Vec::<String>::new());
+        let plan = TESTS.replace('\n', "\r\n");
+        assert_eq!(check_plan(Flow::Tests, &plan), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_heading_with_trailing_spaces_counts() {
+        let plan = replace(CODE, "## Where\n", "## Where   \n");
+        assert_eq!(check_plan(Flow::Code, &plan), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_deeper_heading_is_not_a_section() {
+        let plan = replace(CODE, "## Where", "### Where");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Where is missing"));
+    }
+
+    #[test]
+    fn a_longer_heading_is_not_the_required_one() {
+        let plan = replace(CODE, "## Change\n", "## Changes\n");
+        let problems = check_plan(Flow::Code, &plan);
+        assert!(has(&problems, "## Change is missing"));
+        assert!(has(&problems, "unexpected heading ## Changes"));
+        let plan = replace(CODE, "## Change\n", "## Chang\n");
+        assert!(has(&check_plan(Flow::Code, &plan), "## Change is missing"));
+    }
+
+    #[test]
+    fn two_json_blocks_in_faults_fail() {
+        let plan = replace(TESTS, "```\n\n## Release", "```\n```json\n{}\n```\n\n## Release");
+        assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
+    }
+
+    #[test]
+    fn a_tests_release_must_say_patch_only() {
+        for level in ["minor", "major", "minor, not patch"] {
+            let plan = replace(TESTS, "## Release\npatch", &format!("## Release\n{level}"));
+            assert!(has(&check_plan(Flow::Tests, &plan), "## Release"), "{level}");
+        }
+        assert!(check_plan(Flow::Tests, TESTS).is_empty());
+    }
+
+    // items
+
+    #[test]
+    fn a_plain_line_or_a_plus_bullet_is_a_test() {
+        for item in ["+ model: a.rs, a_test", "model: a.rs, a_test", "2. model: a.rs"] {
+            assert!(check_plan(Flow::Code, &tests_with(item)).is_empty(), "{item}");
+        }
+    }
+
+    #[test]
+    fn none_in_any_form_passes_but_nonetheless_does_not() {
+        for none in ["None", "- None", "**None**", "None.", "none", "* None, as nothing is new"] {
+            let plan = replace(CODE, "None\n\n## Tests", &format!("{none}\n\n## Tests"));
+            assert!(check_plan(Flow::Code, &plan).is_empty(), "{none}");
+        }
+        for not in ["Nonetheless a dependency.", "Nonexistent", ""] {
+            let plan = replace(CODE, "None\n\n## Tests", &format!("{not}\n\n## Tests"));
+            assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"), "{not}");
+        }
+    }
+
+    // names_a_file
+
+    #[test]
+    fn what_looks_like_a_file_counts() {
+        for text in [
+            "see `Cargo.toml`.",
+            "(see a.rs).",
+            "in src/a/b.rs",
+            "in src/a/b.rs, then",
+            "web/app.css;",
+            "docs/page.mdx.",
+            "x.ftl",
+            "tests/e2e/a.spec.ts",
+            "src/a.rs:42",
+            "src/a.rs::Foo",
+            "src/a.rs#L10",
+            "Cargo.toml:3",
+            "src/a.rs's",
+            "Cargo.lock",
+            "notes.txt",
+            "x.mjs",
+        ] {
+            assert!(names_a_file(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_only_looks_like_a_file_does_not_count() {
+        for text in [
+            "e.g. a thing",
+            "e.g.:",
+            "0.37:foo.rs",
+            "i.e. so",
+            "version 0.37 now",
+            "use and/or here",
+            "see https://example.com/page.html",
+            "no file here.",
+            "v1.2",
+            "src/a/",
+            "docs/1.2",
+            "https://x.y/a.rs",
+            "https://x.y/a.rs:42",
+        ] {
+            assert!(!names_a_file(text), "{text}");
+        }
+    }
+}

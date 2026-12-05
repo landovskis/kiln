@@ -39,6 +39,8 @@ pub struct Config {
     /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
     /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
+    /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
+    pub intake: Result<IntakeConfig, Vec<String>>,
 }
 
 impl Config {
@@ -46,6 +48,20 @@ impl Config {
     pub fn runner(&self) -> Result<&RunnerConfig, &[String]> {
         self.runner.as_ref().map_err(Vec::as_slice)
     }
+
+    /// The `[intake]` settings, or one problem per missing or bad key.
+    pub fn intake(&self) -> Result<&IntakeConfig, &[String]> {
+        self.intake.as_ref().map_err(Vec::as_slice)
+    }
+}
+
+/// The intake loop's settings (`[intake]` in Treadle's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntakeConfig {
+    /// Whether the intake loop runs. Absent means off, so the off switch needs no key.
+    pub enabled: bool,
+    /// The directory of the intake tools, an absolute path. No default.
+    pub tools_dir: PathBuf,
 }
 
 /// How a station's Claude run is built and bounded (`[runner]` in Treadle's TOML).
@@ -103,6 +119,7 @@ struct RawToml {
     db_path: Option<PathBuf>,
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
+    intake: Option<toml::Value>,
     #[serde(default)]
     projects: Vec<RawProject>,
 }
@@ -279,6 +296,47 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
     }
 }
 
+/// Reads `[intake]`: one problem per missing or bad key, whatever the others hold.
+fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["intake must be a table".to_string()]),
+    };
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => {
+            problems.push("intake.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let tools_dir = match table.get("tools_dir") {
+        None => {
+            problems.push("intake.tools_dir is missing".to_string());
+            None
+        }
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => {
+            if Path::new(s).is_absolute() {
+                Some(PathBuf::from(s))
+            } else {
+                problems.push("intake.tools_dir must be an absolute path".to_string());
+                None
+            }
+        }
+        Some(_) => {
+            problems.push("intake.tools_dir must be a text that is not blank".to_string());
+            None
+        }
+    };
+    match tools_dir {
+        Some(tools_dir) if problems.is_empty() => Ok(IntakeConfig { enabled, tools_dir }),
+        _ => Err(problems),
+    }
+}
+
 /// Reads the factory's configuration under `root` and Treadle's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
@@ -344,8 +402,10 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
     let mut linear_token_file = PathBuf::new();
     let mut projects = Vec::new();
     let mut runner = Err(Vec::new());
+    let mut intake_section = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
+        intake_section = parse_intake(raw.intake.as_ref());
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one Linear user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
@@ -409,6 +469,7 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
         db_path,
         linear_token_file,
         runner,
+        intake: intake_section,
     })
 }
 
@@ -624,6 +685,70 @@ mod tests {
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
+    }
+
+    fn intake_toml(token: &Path, intake: &str) -> String {
+        format!("{}\n[intake]\n{intake}", good_toml(token))
+    }
+
+    #[test]
+    fn a_missing_intake_section_is_one_problem_per_key() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("loads without [intake]");
+        // `enabled` is optional, so `tools_dir` is the only key that can be missing.
+        assert_eq!(cfg.intake().unwrap_err(), ["intake.tools_dir is missing"]);
+    }
+
+    #[test]
+    fn a_good_intake_section_is_read() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"/srv/intake-tools\"\n"));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        let i = cfg.intake().expect("intake");
+        assert!(i.enabled);
+        assert_eq!(i.tools_dir, Path::new("/srv/intake-tools"));
+    }
+
+    #[test]
+    fn a_relative_tools_dir_is_one_named_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"tools\"\n"));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.intake().unwrap_err(), ["intake.tools_dir must be an absolute path"]);
+    }
+
+    #[test]
+    fn enabled_must_be_a_boolean() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = \"yes\"\ntools_dir = \"/srv/intake-tools\"\n"));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.intake().unwrap_err(), ["intake.enabled must be true or false"]);
+    }
+
+    #[test]
+    fn intake_defaults_to_not_enabled_when_only_tools_dir_is_given() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &intake_toml(&token, "tools_dir = \"/srv/intake-tools\"\n"));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert!(!cfg.intake().expect("intake").enabled);
+    }
+
+    #[test]
+    fn the_commands_that_never_read_intake_load_without_it() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER));
+        let cfg = load(dir.path(), &toml).expect("loads without [intake]");
+        assert!(cfg.runner().is_ok());
+        assert!(cfg.intake().is_err());
+    }
+
+    #[test]
+    fn an_intake_that_is_not_a_table_is_one_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("intake = 3\n{}", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.intake().unwrap_err(), ["intake must be a table"]);
     }
 
     fn runner_toml(token: &Path, runner: &str) -> String {

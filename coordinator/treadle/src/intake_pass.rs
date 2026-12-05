@@ -1,0 +1,2064 @@
+//! The intake pass, triage side: asks the triage station about a picked issue and writes the verdict to Linear
+//! the way the `factory-triage` skill does. Everything it touches is passed in, so the tests use fakes.
+//!
+//! Writes, in this order: a feasible verdict adds the label, posts the record, then moves the issue to the working
+//! state (so a pass cut short leaves the issue findable by its label, and a retry completes what is missing); a
+//! hand-back adds the label and posts the question, and moves nothing. A station that FAILED writes nothing at all.
+
+use std::path::Path;
+
+use serde_json::Value;
+use treadle_core::claude::redact;
+use treadle_core::facts::{IssueFacts, IssueKey};
+use treadle_core::intake_text::{self, handed_back, parse_feasible, triage_feasible};
+use treadle_core::place::{Place, place};
+use treadle_core::plan_check::{Reply, check_plan, has_browser_test, parse_reply};
+use treadle_core::provider::{Outcome, Station};
+use treadle_core::queue::QueueConfig;
+use treadle_core::record::{Record, RecordKind, parse_record};
+use treadle_core::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
+use treadle_core::trust::Trust;
+
+use crate::config::{Config, RunnerConfig};
+use crate::faults_gate::{FaultsCheck, FaultsOutcome};
+use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, pick};
+use crate::runner::{StationJob, run_station};
+use crate::sandbox::Sandbox;
+use crate::source::{IssueReader, IssueText, PrSource};
+use crate::store::Store;
+use crate::triage_cmd::{issue_block_all, read_texts, run_result};
+use crate::write::IssueWriter;
+
+/// What a station run came to. `Failed` means nothing may be written: the run says nothing about the issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ran<T> {
+    Done(T),
+    Failed(String),
+    /// Claude is not signed in or its usage limit was reached: nothing may be written, and no later issue can be run.
+    Stop(Stop),
+}
+
+/// Why a pass cannot go on: a fixed `phrase` for the pass's row and the status line, and the detail for the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stop {
+    pub phrase: &'static str,
+    pub detail: String,
+}
+
+const STOP_LOGIN: &str = "Claude login failed";
+const STOP_LIMIT: &str = "Claude limit reached";
+
+/// The triage's three texts, kept for the planner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriageTexts {
+    pub how_to_build: String,
+    pub how_to_test: String,
+    pub how_to_exercise: String,
+}
+
+pub trait Stations {
+    /// `Done(None)` is a model answer that is not a valid verdict.
+    fn triage(&self, issue: &IssueText) -> Ran<Option<TriageResult>>;
+    /// The plan as the model wrote it. `returned_with` is the failed-checks report of the first attempt, when this is the second.
+    fn plan(&self, issue: &IssueText, triage_texts: &TriageTexts, flow: Flow, returned_with: Option<&str>) -> Ran<String>;
+}
+
+pub struct IntakeEnv<'a> {
+    pub cfg: &'a Config,
+    pub trust: &'a Trust,
+    pub issues: &'a dyn IssueReader,
+    pub writer: &'a dyn IssueWriter,
+    pub stations: &'a dyn Stations,
+    pub faults: &'a dyn FaultsCheck,
+    /// Whether the person asked the pass to stop (Ctrl-C, SIGTERM); asked between issues, never inside one.
+    pub interrupted: &'a dyn Fn() -> bool,
+    pub secrets: &'a [String],
+    /// No station call and no write.
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TriageEnd {
+    Feasible {
+        flow: Flow,
+        texts: TriageTexts,
+    },
+    HandedBack(String),
+    Failed(String),
+    /// The pass must stop; nothing was written for the issue.
+    Stop(Stop),
+    /// A dry run: nothing was read, asked or written.
+    DryRun,
+}
+
+/// The hand-back text when the model gave no valid verdict twice.
+const NO_VERDICT: &str = "triage gave no verdict";
+
+/// The newest record of the issue (by `created_at`) that counts and that `pick` accepts, with its comment body.
+fn newest_counting<'a>(env: &IntakeEnv, issue: &'a IssueText, pick: impl Fn(&RecordKind) -> bool) -> Option<(Record, &'a str)> {
+    issue
+        .comments
+        .iter()
+        .filter_map(|c| parse_record(c).map(|r| (r, c.body.as_str())))
+        .filter(|(r, _)| pick(&r.kind) && env.trust.counts(r))
+        .max_by_key(|(r, _)| r.created_at)
+}
+
+/// Asks the triage station about the issue and records the verdict on it. A dry run reads nothing, calls no station
+/// and writes nothing. An issue that already has a counting feasible record is not triaged again: that record is
+/// reused (its missing label and move are completed).
+pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
+    if env.dry_run {
+        return TriageEnd::DryRun;
+    }
+    let id = &taken.identifier;
+    let issue = match env.issues.issue(id) {
+        Ok(issue) => issue,
+        Err(e) => return TriageEnd::Failed(format!("{id} could not be read from Linear: {e}")),
+    };
+    if let Some(end) = reuse_record(env, taken, &issue) {
+        return end;
+    }
+    // A bad answer is asked again once; a station that failed is not a verdict, and nothing is written for it.
+    let mut verdict = None;
+    for _ in 0..2 {
+        match env.stations.triage(&issue) {
+            Ran::Failed(reason) => return TriageEnd::Failed(reason),
+            Ran::Stop(stop) => return TriageEnd::Stop(stop),
+            Ran::Done(Some(r)) => {
+                verdict = Some(r);
+                break;
+            }
+            Ran::Done(None) => {}
+        }
+    }
+    let (label, question) = match &verdict {
+        None => (&env.cfg.needs_review_label, NO_VERDICT),
+        Some(r) => match r.verdict {
+            Verdict::Feasible => return record_feasible(env, taken, r),
+            Verdict::NeedsReview => (&env.cfg.needs_review_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
+            Verdict::NeedsSetup => (&env.cfg.needs_setup_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
+        },
+    };
+    hand_back(env, taken, label, question)
+}
+
+fn read_again(env: &IntakeEnv, id: &str) -> Result<IssueText, String> {
+    env.issues.issue(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))
+}
+
+/// Adds the feasible label unless the issue has it.
+fn add_feasible_label(env: &IntakeEnv, id: &str, issue: &IssueText) -> Result<(), String> {
+    if !issue.labels.iter().any(|l| l == &env.cfg.feasible_label) {
+        env.writer.add_label(id, &env.cfg.feasible_label).map_err(|e| format!("{id}: the label could not be added: {e}"))?;
+    }
+    Ok(())
+}
+
+fn move_to_working(env: &IntakeEnv, id: &str) -> Result<(), String> {
+    env.writer.set_state(id, &env.cfg.place.working).map_err(|e| format!("{id}: the issue could not be moved: {e}"))
+}
+
+/// When the issue holds a counting feasible record, completes its label and move and answers with what that record
+/// says; `None` when it holds none.
+fn reuse_record(env: &IntakeEnv, taken: &Taken, issue: &IssueText) -> Option<TriageEnd> {
+    let id = &taken.identifier;
+    let (_, body) = newest_counting(env, issue, |k| matches!(k, RecordKind::TriageFeasible { .. }))?;
+    let Some((flow, [how_to_build, how_to_test, how_to_exercise])) = parse_feasible(body) else {
+        return Some(TriageEnd::Failed("the feasible record cannot be read".to_string()));
+    };
+    let done = add_feasible_label(env, id, issue).and_then(|()| move_to_working(env, id));
+    Some(match done {
+        Ok(()) => TriageEnd::Feasible { flow, texts: TriageTexts { how_to_build, how_to_test, how_to_exercise } },
+        Err(reason) => TriageEnd::Failed(reason),
+    })
+}
+
+/// A station's hand-back: adds the label and posts the question. The issue is read again first: the same question
+/// already asked and not yet answered is not posted twice. `remove_feasible` also removes the feasible label (the
+/// triage's hand-back; a plan's hand-back leaves the issue as it is). Answers the redacted text.
+fn write_hand_back(env: &IntakeEnv, id: &str, station: &str, label: &str, text: &str, remove_feasible: bool) -> Result<String, String> {
+    let text = redact(text, env.secrets);
+    let body = handed_back(station, &text);
+    let now = read_again(env, id)?;
+    let asked = newest_counting(env, &now, |k| matches!(k, RecordKind::HandedBack { station: s } if s == station))
+        .is_some_and(|(r, existing)| existing.trim_end() == body.trim_end() && !now.comments.iter().any(|c| c.created_at > r.created_at));
+    if remove_feasible {
+        env.writer.remove_label(id, &env.cfg.feasible_label).map_err(|e| format!("{id}: the label could not be removed: {e}"))?;
+    }
+    if !now.labels.iter().any(|l| l == label) {
+        env.writer.add_label(id, label).map_err(|e| format!("{id}: the label could not be added: {e}"))?;
+    }
+    if !asked {
+        env.writer.post_comment(id, &body).map_err(|e| format!("{id}: the hand-back could not be posted: {e}"))?;
+    }
+    Ok(text)
+}
+
+/// Removes the feasible label, adds the hand-back label and posts the question; the issue stays where it is.
+fn hand_back(env: &IntakeEnv, taken: &Taken, label: &str, question: &str) -> TriageEnd {
+    match write_hand_back(env, &taken.identifier, "triage", label, question, true) {
+        Ok(question) => TriageEnd::HandedBack(question),
+        Err(reason) => TriageEnd::Failed(reason),
+    }
+}
+
+/// Label, then record, then the move to the working state. The issue is read again first: a record or label a
+/// pass cut short left behind is not written twice, while a missing one is still completed.
+fn record_feasible(env: &IntakeEnv, taken: &Taken, r: &TriageResult) -> TriageEnd {
+    let id = &taken.identifier;
+    let now = match read_again(env, id) {
+        Ok(issue) => issue,
+        Err(reason) => return TriageEnd::Failed(reason),
+    };
+    // A record that appeared while the station ran wins: it is the one the rest of the line reads.
+    if let Some(end) = reuse_record(env, taken, &now) {
+        return end;
+    }
+    let clean = TriageResult {
+        how_to_build: redact(&r.how_to_build, env.secrets),
+        how_to_test: redact(&r.how_to_test, env.secrets),
+        how_to_exercise: redact(&r.how_to_exercise, env.secrets),
+        ..r.clone()
+    };
+    let written = (|| {
+        add_feasible_label(env, id, &now)?;
+        env.writer
+            .post_comment(id, &triage_feasible(clean.flow, &taken.from_state, &clean))
+            .map_err(|e| format!("{id}: the record could not be posted: {e}"))?;
+        move_to_working(env, id)
+    })();
+    match written {
+        Ok(()) => TriageEnd::Feasible {
+            flow: clean.flow,
+            texts: TriageTexts { how_to_build: clean.how_to_build, how_to_test: clean.how_to_test, how_to_exercise: clean.how_to_exercise },
+        },
+        Err(reason) => TriageEnd::Failed(reason),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanEnd {
+    Posted,
+    /// The issue already holds a counting plan record: nothing was asked or written.
+    AlreadyPlanned,
+    /// The pass must stop; nothing was written for the issue.
+    Stop(Stop),
+    HandedBack(String),
+    Failed(String),
+}
+
+/// What the checks found of one reply from the planner.
+enum Checked {
+    /// A plan that passed every check.
+    Passed(String),
+    /// What failed; the planner may be asked again once.
+    Problems(Vec<String>),
+    /// The issue is handed back at once.
+    Hand { label: String, text: String },
+    /// Nothing may be written.
+    Stop(String),
+}
+
+fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
+    let plan = match parse_reply(reply) {
+        Err(problem) => return Checked::Problems(vec![problem]),
+        Ok(Reply::Question(question)) => return Checked::Hand { label: env.cfg.needs_review_label.clone(), text: question },
+        Ok(Reply::Plan(plan)) => plan,
+    };
+    let problems = check_plan(flow, &plan);
+    if !problems.is_empty() {
+        return Checked::Problems(problems);
+    }
+    // Only the tests flow has a `## Faults` section; the code and docs flows skip the gate.
+    if flow == Flow::Tests {
+        match env.faults.check(&plan, has_browser_test(&plan)) {
+            FaultsOutcome::Passed => {}
+            FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
+            FaultsOutcome::NeedsSetup(command) => {
+                return Checked::Hand {
+                    label: env.cfg.needs_setup_label.clone(),
+                    text: format!("The faults check needs cargo-mutants. Install it with: {command}"),
+                };
+            }
+            FaultsOutcome::Unavailable(reason) => return Checked::Stop(reason),
+        }
+    }
+    Checked::Passed(plan)
+}
+
+fn problem_list(problems: &[String]) -> String {
+    problems.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n")
+}
+
+/// Asks the planner for the issue's plan, checks it and posts it. A plan that fails a check goes back to the planner
+/// once in total, whatever the check; failing again hands the issue back. A run that failed writes nothing.
+pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageTexts) -> PlanEnd {
+    if env.dry_run {
+        return PlanEnd::Failed("a dry run plans nothing".to_string());
+    }
+    let issue = match read_again(env, identifier) {
+        Ok(issue) => issue,
+        Err(reason) => return PlanEnd::Failed(reason),
+    };
+    // A plan that is there already is not asked for again.
+    if newest_counting(env, &issue, |k| matches!(k, RecordKind::Plan)).is_some() {
+        return PlanEnd::AlreadyPlanned;
+    }
+    let mut returned_with: Option<String> = None;
+    for attempt in 0..2 {
+        let reply = match env.stations.plan(&issue, texts, flow, returned_with.as_deref()) {
+            Ran::Failed(reason) => return PlanEnd::Failed(reason),
+            Ran::Stop(stop) => return PlanEnd::Stop(stop),
+            Ran::Done(reply) => redact(&reply, env.secrets),
+        };
+        let hand = |label: &str, text: &str| match write_hand_back(env, identifier, "plan", label, text, false) {
+            Ok(text) => PlanEnd::HandedBack(text),
+            Err(reason) => PlanEnd::Failed(reason),
+        };
+        match check_reply(env, flow, &reply) {
+            Checked::Passed(plan) => return post_plan(env, identifier, &plan),
+            Checked::Hand { label, text } => return hand(&label, &text),
+            Checked::Stop(reason) => return PlanEnd::Failed(reason),
+            Checked::Problems(problems) if attempt == 0 => returned_with = Some(problem_list(&problems)),
+            Checked::Problems(problems) => {
+                return hand(&env.cfg.needs_review_label, &format!("The plan failed its checks twice:\n{}", problem_list(&problems)));
+            }
+        }
+    }
+    PlanEnd::Failed("the planner was asked twice".to_string())
+}
+
+/// Posts the plan unless the issue holds a counting plan record by now (read again: one may have appeared while the
+/// planner ran).
+fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
+    let now = match read_again(env, id) {
+        Ok(issue) => issue,
+        Err(reason) => return PlanEnd::Failed(reason),
+    };
+    if newest_counting(env, &now, |k| matches!(k, RecordKind::Plan)).is_some() {
+        return PlanEnd::AlreadyPlanned;
+    }
+    match env.writer.post_comment(id, &intake_text::plan(plan)) {
+        Ok(()) => PlanEnd::Posted,
+        Err(e) => PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}")),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct IntakeOpts {
+    pub max: Option<u32>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IntakeReport {
+    /// One line per issue the pass touched (or would touch).
+    pub lines: Vec<String>,
+    /// New issues taken from the queue.
+    pub taken: u32,
+    pub planned: u32,
+    pub handed_back: u32,
+    /// Why the pass cut itself short on Claude (a fixed phrase), when it did.
+    pub stopped: Option<String>,
+    /// What went wrong; the pass exits 1 when there is any.
+    pub errors: Vec<String>,
+    /// The room the first ask of the queue found, or why there was none.
+    pub room: String,
+}
+
+pub struct IntakeSources<'a> {
+    pub queue: &'a dyn QueueSource,
+    pub prs: &'a dyn PrSource,
+    pub open: &'a dyn OpenPrs,
+    pub elsewhere: &'a dyn TakenElsewhere,
+}
+
+fn queue_config(cfg: &Config) -> QueueConfig {
+    QueueConfig {
+        intake: cfg.place.intake.clone(),
+        fallback: cfg.place.fallback.clone(),
+        wait_labels: cfg.place.wait_labels.clone(),
+        feasible_label: cfg.feasible_label.clone(),
+        caps_in_flight: cfg.caps_in_flight,
+        caps_awaiting_approval: cfg.caps_awaiting_approval,
+    }
+}
+
+/// What is left of an owned issue to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    /// A counting feasible record and no plan: finish the move if it is missing, then plan.
+    Plan,
+    /// The feasible label and no record: triage again.
+    Triage,
+}
+
+/// An issue the pass already owns and what it owes, from the issue's own comments and labels.
+fn owed(env: &IntakeEnv, taken: &Taken, issue: &IssueText) -> Option<Owed> {
+    let key = IssueKey { repo: env.cfg.repo.clone(), identifier: issue.identifier.clone() };
+    let facts = IssueFacts {
+        key,
+        state: taken.from_state.clone(),
+        labels: issue.labels.clone(),
+        records: issue.comments.iter().filter_map(parse_record).collect(),
+        worktree: None,
+        pr: None,
+        merged_pr: false,
+    };
+    if place(&facts, &env.cfg.place, env.trust).place == Place::Plan {
+        return Some(Owed::Plan);
+    }
+    let waiting = issue.labels.iter().any(|l| env.cfg.place.wait_labels.contains(l));
+    let labelled = issue.labels.iter().any(|l| l == &env.cfg.feasible_label);
+    let has = |pick: fn(&RecordKind) -> bool| newest_counting(env, issue, pick).is_some();
+    (labelled && !waiting && !has(|k| matches!(k, RecordKind::TriageFeasible { .. })) && !has(|k| matches!(k, RecordKind::Plan))).then_some(Owed::Triage)
+}
+
+/// The team's issues that may be owned: those in the working state, and those in the intake and fallback states
+/// that carry the feasible label.
+fn owned_candidates(env: &IntakeEnv, src: &IntakeSources, team: &str) -> Result<Vec<Taken>, String> {
+    let waits = &env.cfg.place.wait_labels;
+    let working = &env.cfg.place.working;
+    let mut listed: Vec<Taken> = src
+        .queue
+        .working_issues(team, working)
+        .map_err(|e| format!("the issues in {working} could not be listed: {e}"))?
+        .into_iter()
+        .filter(|w| !w.labels.iter().any(|l| waits.contains(l)))
+        .map(|w| Taken { identifier: w.identifier, title: String::new(), branch: w.branch, from_state: working.clone() })
+        .collect();
+    for state in std::iter::once(&env.cfg.place.intake).chain(&env.cfg.place.fallback) {
+        let found = src.queue.candidates(team, state).map_err(|e| format!("the issues in {state} could not be listed: {e}"))?;
+        // Linear's filter also matches a state's type; only the exact name is the state.
+        let wanted =
+            found.into_iter().filter(|c| &c.status == state && c.labels.contains(&env.cfg.feasible_label) && !c.labels.iter().any(|l| waits.contains(l)));
+        listed.extend(wanted.map(|c| Taken { identifier: c.identifier, title: c.title, branch: c.branch, from_state: state.clone() }));
+    }
+    Ok(listed)
+}
+
+/// The flow and texts of the issue's newest counting feasible record.
+fn recorded(env: &IntakeEnv, issue: &IssueText) -> Result<(Flow, TriageTexts), String> {
+    let (_, body) = newest_counting(env, issue, |k| matches!(k, RecordKind::TriageFeasible { .. })).ok_or("the feasible record is gone")?;
+    let (flow, [how_to_build, how_to_test, how_to_exercise]) = parse_feasible(body).ok_or("the feasible record cannot be read")?;
+    Ok((flow, TriageTexts { how_to_build, how_to_test, how_to_exercise }))
+}
+
+fn stop_pass(report: &mut IntakeReport, id: &str, stop: Stop) {
+    report.errors.push(format!("{id}: {}; nothing was written, and the pass stops", stop.detail));
+    report.stopped = Some(stop.phrase.to_string());
+}
+
+/// Plans a feasible issue and notes the outcome in the report.
+fn plan_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken, flow: Flow, texts: &TriageTexts) {
+    let id = &taken.identifier;
+    match plan_issue(env, id, flow, texts) {
+        PlanEnd::Posted => {
+            report.planned += 1;
+            report.lines.push(format!("{id} {}: plan posted", taken.title));
+        }
+        PlanEnd::HandedBack(why) => {
+            report.handed_back += 1;
+            report.lines.push(format!("{id} {}: handed back (plan): {why}", taken.title));
+        }
+        PlanEnd::AlreadyPlanned => report.lines.push(format!("{id} {}: already planned", taken.title)),
+        PlanEnd::Stop(stop) => stop_pass(report, id, stop),
+        PlanEnd::Failed(why) => report.errors.push(format!("{id}: planning failed, nothing was written: {why}")),
+    }
+}
+
+/// Triages (or finishes triaging) an issue and plans it when it is feasible.
+fn triage_and_plan(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken) {
+    let id = &taken.identifier;
+    match triage_issue(env, taken) {
+        TriageEnd::Feasible { flow, texts } => plan_and_report(env, report, taken, flow, &texts),
+        TriageEnd::HandedBack(why) => {
+            report.handed_back += 1;
+            report.lines.push(format!("{id} {}: handed back (triage): {why}", taken.title));
+        }
+        TriageEnd::Failed(why) => report.errors.push(format!("{id}: triage failed: {why}")),
+        TriageEnd::Stop(stop) => stop_pass(report, id, stop),
+        TriageEnd::DryRun => {}
+    }
+}
+
+/// Step 1: the issues the pass owns, finished before any new one is taken. Answers the identifiers it looked at.
+fn resume_owned(env: &IntakeEnv, src: &IntakeSources, team: &str, dry_run: bool, report: &mut IntakeReport) -> Result<Vec<String>, String> {
+    let listed = owned_candidates(env, src, team)?;
+    let mut seen = Vec::new();
+    for mut taken in listed {
+        if (env.interrupted)() || report.stopped.is_some() {
+            break;
+        }
+        seen.push(taken.identifier.clone());
+        let issue = match read_again(env, &taken.identifier) {
+            Ok(issue) => issue,
+            Err(reason) => {
+                report.errors.push(reason);
+                continue;
+            }
+        };
+        if taken.title.is_empty() {
+            taken.title = issue.title.clone();
+        }
+        let id = &taken.identifier;
+        let Some(owed) = owed(env, &taken, &issue) else { continue };
+        if dry_run {
+            let what = if owed == Owed::Plan { "plan it" } else { "triage it again" };
+            report.lines.push(format!("{id} {}: would resume ({what})", taken.title));
+            continue;
+        }
+        let working = taken.from_state == env.cfg.place.working && issue.labels.contains(&env.cfg.feasible_label);
+        if owed == Owed::Plan && working {
+            // Label and move are done: only the plan is left.
+            match recorded(env, &issue) {
+                Ok((flow, texts)) => plan_and_report(env, report, &taken, flow, &texts),
+                Err(reason) => report.errors.push(format!("{id}: {reason}")),
+            }
+        } else {
+            triage_and_plan(env, report, &taken);
+        }
+    }
+    Ok(seen)
+}
+
+/// One pass: the owned issues first, then new ones from the queue, as many as `max` and the room allow.
+pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
+    let mut report = IntakeReport::default();
+    let mut teams: Vec<&str> = Vec::new();
+    for p in &env.cfg.projects {
+        if !teams.contains(&p.team.as_str()) {
+            teams.push(&p.team);
+        }
+    }
+    let [team] = teams.as_slice() else {
+        let named = if teams.is_empty() { "none".to_string() } else { teams.join(", ") };
+        report.errors.push(format!("intake reads one Linear team; the projects name {} (teams: {named})", teams.len()));
+        return report;
+    };
+    let mut seen = match resume_owned(env, src, team, opts.dry_run, &mut report) {
+        Ok(seen) => seen,
+        Err(reason) => {
+            report.errors.push(reason);
+            return report;
+        }
+    };
+    let qcfg = queue_config(env.cfg);
+    let mut first = true;
+    loop {
+        if (env.interrupted)() || report.stopped.is_some() {
+            break;
+        }
+        let want = opts.max.map_or(u32::MAX, |max| max.saturating_sub(report.taken));
+        if want == 0 {
+            break;
+        }
+        let picked = match pick(&qcfg, team, &env.cfg.place.working, want, src.queue, src.prs, src.open, src.elsewhere) {
+            Ok(picked) => picked,
+            Err(e) => {
+                report.errors.push(format!("the queue could not be read: {e}"));
+                break;
+            }
+        };
+        if first {
+            first = false;
+            report.room = match (&picked.none_reason, picked.room) {
+                (Some(why), 0) => why.clone(),
+                _ => format!("room for {}", picked.room),
+            };
+        }
+        // An issue already looked at is never taken twice in one pass (a failed triage leaves it where it was).
+        let fresh: Vec<Taken> = picked.taken.into_iter().filter(|t| !seen.contains(&t.identifier)).collect();
+        if fresh.is_empty() {
+            break;
+        }
+        if opts.dry_run {
+            for t in &fresh {
+                report.taken += 1;
+                report.lines.push(format!("{} {}: would take from {}", t.identifier, t.title, t.from_state));
+            }
+            break;
+        }
+        for t in fresh {
+            if (env.interrupted)() || report.stopped.is_some() {
+                break;
+            }
+            seen.push(t.identifier.clone());
+            report.taken += 1;
+            // Every issue taken counts against `--max`, handed back or not; a hand-back only frees room in the queue.
+            triage_and_plan(env, &mut report, &t);
+        }
+    }
+    report
+}
+
+/// The report as text, and whether the pass went without an error (the exit code is 0).
+pub fn render_report(r: &IntakeReport, dry_run: bool) -> (String, bool) {
+    let mut out = String::new();
+    let mode = if dry_run { "Intake (dry run)" } else { "Intake" };
+    if r.lines.is_empty() && r.errors.is_empty() {
+        out.push_str(&format!("{mode}: idle, nothing was taken and nothing resumed ({})\n", r.room));
+    } else {
+        out.push_str(&format!("{mode}: {} taken, {} planned, {} handed back ({})\n", r.taken, r.planned, r.handed_back, r.room));
+        for line in &r.lines {
+            out.push_str(&format!("  {line}\n"));
+        }
+        for error in &r.errors {
+            out.push_str(&format!("  error: {error}\n"));
+        }
+    }
+    (out, r.errors.is_empty())
+}
+
+/// The production stations: each runs in a disposable sandbox through `run_station`.
+pub struct ClaudeStations<'a> {
+    pub cfg: &'a Config,
+    pub runner: &'a RunnerConfig,
+    /// The repository root: it holds `.claude/agents/*.md` and `.github/issue-flow.json`.
+    pub root: &'a Path,
+    pub sandbox: &'a dyn Sandbox,
+    pub store: &'a Store,
+    pub now: &'a dyn Fn() -> i64,
+    pub secrets: &'a [String],
+}
+
+/// `run_station` words a model answer that is no result or fails the validator this way; anything else is a failure
+/// of the run (sandbox, login, limit, denied tool, timeout), which says nothing about the issue.
+pub(crate) fn is_bad_answer(reason: &str) -> bool {
+    reason == "no structured result" || reason.starts_with("invalid result:")
+}
+
+/// Why a station run gave no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RunErr {
+    Failed(String),
+    Stop(Stop),
+}
+
+fn triage_reply(run: Result<Value, RunErr>) -> Ran<Option<TriageResult>> {
+    match run {
+        Ok(value) => match validate(&value) {
+            Ok(r) => Ran::Done(Some(r)),
+            Err(_) => Ran::Done(None),
+        },
+        Err(RunErr::Failed(reason)) if is_bad_answer(&reason) => Ran::Done(None),
+        Err(RunErr::Failed(reason)) => Ran::Failed(reason),
+        Err(RunErr::Stop(stop)) => Ran::Stop(stop),
+    }
+}
+
+/// What the planner reads as the issue: the issue, the flow and the triage's three texts. The failed checks of a
+/// first plan are not part of it: they are the factory's own words (see `planner_instructions`).
+fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow) -> String {
+    let flow = match flow {
+        Flow::Code => "code",
+        Flow::Docs => "docs",
+        Flow::Tests => "tests",
+    };
+    format!(
+        "{}\nFlow: {flow}\n\nhowToBuild:\n{}\n\nhowToTest:\n{}\n\nhowToExercise:\n{}\n",
+        issue_block_all(issue),
+        texts.how_to_build,
+        texts.how_to_test,
+        texts.how_to_exercise
+    )
+}
+
+/// The planner's prompt file, and on the second attempt a section after it, outside the fenced issue block, that
+/// asks for the whole plan again with what the checks found. The problems quote the plan only in short headings.
+fn planner_instructions(agent_file: &str, returned_with: Option<&str>) -> String {
+    match returned_with {
+        None => agent_file.to_string(),
+        Some(problems) => format!(
+            "{agent_file}\n\n## Returned with the failed checks of your first plan\n\nYour plan failed these checks; reply with the whole plan again, corrected:\n{problems}\n"
+        ),
+    }
+}
+
+impl ClaudeStations<'_> {
+    fn run(&self, station: Station, issue: &IssueText, block: &str, agent_file: &str, schema: Option<&str>) -> Result<Value, RunErr> {
+        let key = IssueKey { repo: self.cfg.repo.clone(), identifier: issue.identifier.clone() };
+        let job = StationJob { station, issue: &key, issue_block: block, agent_file_text: agent_file, schema, secrets: self.secrets };
+        let run = run_station(self.sandbox, self.store, self.runner, &job, self.now);
+        // A sign-in problem or a spent limit is the same for every issue: the pass stops instead of trying the next.
+        let phrase = match run.outcome {
+            Outcome::LoginError => Some(STOP_LOGIN),
+            Outcome::LimitReached { .. } => Some(STOP_LIMIT),
+            _ => None,
+        };
+        match run_result(run) {
+            Ok(value) => Ok(value),
+            Err(detail) => Err(match phrase {
+                Some(phrase) => RunErr::Stop(Stop { phrase, detail }),
+                None => RunErr::Failed(detail),
+            }),
+        }
+    }
+}
+
+impl Stations for ClaudeStations<'_> {
+    fn triage(&self, issue: &IssueText) -> Ran<Option<TriageResult>> {
+        let texts = match read_texts(self.root) {
+            Ok(texts) => texts,
+            Err(e) => return Ran::Failed(e),
+        };
+        let block = format!("{}\nrun: {}\n\nevidence: {}\n", issue_block_all(issue), texts.run, texts.evidence);
+        triage_reply(self.run(Station::Triage, issue, &block, &texts.agent_file, Some(TRIAGE_SCHEMA)))
+    }
+
+    fn plan(&self, issue: &IssueText, triage_texts: &TriageTexts, flow: Flow, returned_with: Option<&str>) -> Ran<String> {
+        let path = self.root.join(PLANNER_FILE);
+        let agent_file = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => return Ran::Failed(format!("{} cannot be read: {e}", path.display())),
+        };
+        let block = planner_block(issue, triage_texts, flow);
+        let instructions = planner_instructions(&agent_file, returned_with);
+        match self.run(Station::Planner, issue, &block, &instructions, None) {
+            Ok(Value::String(plan)) => Ran::Done(plan),
+            Ok(_) => Ran::Failed("the planner gave no text".to_string()),
+            Err(RunErr::Failed(reason)) => Ran::Failed(reason),
+            Err(RunErr::Stop(stop)) => Ran::Stop(stop),
+        }
+    }
+}
+
+/// The planner's prompt file, under the repository root.
+const PLANNER_FILE: &str = ".claude/agents/planner.md";
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use treadle_core::intake_text;
+    use treadle_core::record::Comment;
+
+    use super::*;
+    use crate::faults_gate::FaultsOutcome;
+    use crate::source::SourceError;
+    use crate::testutil::config;
+
+    const TRUSTED: &str = "u-1";
+
+    fn result(verdict: Verdict, flow: Flow, question: Option<&str>) -> TriageResult {
+        TriageResult {
+            verdict,
+            flow,
+            how_to_build: "build it".into(),
+            how_to_test: "test it".into(),
+            how_to_exercise: "exercise it".into(),
+            question: question.map(String::from),
+        }
+    }
+
+    fn feasible(flow: Flow) -> TriageResult {
+        result(Verdict::Feasible, flow, None)
+    }
+
+    struct FakeStations {
+        triage: RefCell<VecDeque<Ran<Option<TriageResult>>>>,
+        plans: RefCell<VecDeque<Ran<String>>>,
+        /// The `returned_with` of each planner call.
+        plan_calls: RefCell<Vec<Option<String>>>,
+        calls: RefCell<Vec<String>>,
+        seen: RefCell<Vec<IssueText>>,
+    }
+
+    impl FakeStations {
+        fn new(replies: Vec<Ran<Option<TriageResult>>>) -> FakeStations {
+            FakeStations {
+                triage: RefCell::new(replies.into()),
+                plans: RefCell::default(),
+                plan_calls: RefCell::default(),
+                calls: RefCell::new(Vec::new()),
+                seen: RefCell::new(Vec::new()),
+            }
+        }
+        fn planning(plans: Vec<Ran<String>>) -> FakeStations {
+            FakeStations { plans: RefCell::new(plans.into()), ..FakeStations::new(vec![]) }
+        }
+    }
+
+    impl Stations for FakeStations {
+        fn triage(&self, issue: &IssueText) -> Ran<Option<TriageResult>> {
+            self.calls.borrow_mut().push("triage".into());
+            self.seen.borrow_mut().push(issue.clone());
+            self.triage.borrow_mut().pop_front().expect("an unscripted triage call")
+        }
+        fn plan(&self, _: &IssueText, _: &TriageTexts, _: Flow, returned_with: Option<&str>) -> Ran<String> {
+            self.calls.borrow_mut().push("plan".into());
+            self.plan_calls.borrow_mut().push(returned_with.map(String::from));
+            self.plans.borrow_mut().pop_front().expect("an unscripted planner call")
+        }
+    }
+
+    /// Records the writes that succeeded; the call numbered `fail_at` (from 0) and every later one fail and are
+    /// not recorded, but are counted in `attempts`.
+    #[derive(Default)]
+    struct FakeWriter {
+        calls: RefCell<Vec<String>>,
+        attempts: RefCell<usize>,
+        fail_at: Option<usize>,
+    }
+
+    impl FakeWriter {
+        fn record(&self, call: String) -> Result<(), SourceError> {
+            let n = *self.attempts.borrow();
+            *self.attempts.borrow_mut() += 1;
+            if self.fail_at.is_some_and(|f| n >= f) {
+                return Err(SourceError::Status(500));
+            }
+            self.calls.borrow_mut().push(call);
+            Ok(())
+        }
+    }
+
+    impl IssueWriter for FakeWriter {
+        fn post_comment(&self, id: &str, body: &str) -> Result<(), SourceError> {
+            self.record(format!("comment {id} {body}"))
+        }
+        fn set_state(&self, id: &str, state: &str) -> Result<(), SourceError> {
+            self.record(format!("state {id} {state}"))
+        }
+        fn add_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
+            self.record(format!("label {id} {label}"))
+        }
+        fn remove_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
+            self.record(format!("unlabel {id} {label}"))
+        }
+    }
+
+    struct FakeReader {
+        issue: IssueText,
+    }
+
+    impl IssueReader for FakeReader {
+        fn issue(&self, _: &str) -> Result<IssueText, SourceError> {
+            Ok(self.issue.clone())
+        }
+        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
+            unreachable!()
+        }
+    }
+
+    struct NoFaults;
+
+    impl FaultsCheck for NoFaults {
+        fn check(&self, _: &str, _: bool) -> FaultsOutcome {
+            FaultsOutcome::Passed
+        }
+    }
+
+    fn issue(comments: Vec<Comment>) -> IssueText {
+        IssueText { identifier: "CLM-7".into(), title: "T".into(), description: "D".into(), labels: vec![], comments }
+    }
+
+    fn issue_with_labels(labels: &[&str], comments: Vec<Comment>) -> IssueText {
+        IssueText { labels: labels.iter().map(|l| l.to_string()).collect(), ..issue(comments) }
+    }
+
+    fn taken(from: &str) -> Taken {
+        Taken { identifier: "CLM-7".into(), title: "T".into(), branch: "clm-7".into(), from_state: from.into() }
+    }
+
+    struct Run {
+        end: TriageEnd,
+        writes: Vec<String>,
+        station_calls: usize,
+        seen: Vec<IssueText>,
+        attempts: usize,
+    }
+
+    fn run_with(issue: IssueText, replies: Vec<Ran<Option<TriageResult>>>, from: &str, secrets: &[String], dry_run: bool) -> Run {
+        run_full(issue, replies, from, secrets, dry_run, None)
+    }
+
+    fn run_full(issue: IssueText, replies: Vec<Ran<Option<TriageResult>>>, from: &str, secrets: &[String], dry_run: bool, fail_at: Option<usize>) -> Run {
+        let cfg = config(vec![]);
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let reader = FakeReader { issue };
+        let writer = FakeWriter { fail_at, ..FakeWriter::default() };
+        let stations = FakeStations::new(replies);
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets,
+            dry_run,
+        };
+        let end = triage_issue(&env, &taken(from));
+        assert!(stations.plan_calls.borrow().is_empty(), "triage must not plan");
+        let writes = writer.calls.borrow().clone();
+        let station_calls = stations.calls.borrow().len();
+        let seen = stations.seen.borrow().clone();
+        let attempts = *writer.attempts.borrow();
+        Run { end, writes, station_calls, seen, attempts }
+    }
+
+    fn run(replies: Vec<Ran<Option<TriageResult>>>) -> Run {
+        run_with(issue(vec![]), replies, "Todo", &[], false)
+    }
+
+    fn comment(author: &str, body: &str) -> Comment {
+        Comment { id: "c1".into(), author: author.into(), created_at: 1_000, body: body.into() }
+    }
+
+    #[test]
+    fn a_feasible_verdict_adds_the_label_then_the_record_then_moves_the_issue() {
+        let r = feasible(Flow::Docs);
+        let got = run(vec![Ran::Done(Some(r.clone()))]);
+        assert_eq!(
+            got.writes,
+            [
+                "label CLM-7 S-feasible".to_string(),
+                format!("comment CLM-7 {}", intake_text::triage_feasible(Flow::Docs, "Todo", &r)),
+                "state CLM-7 In Progress".to_string(),
+            ]
+        );
+        assert_eq!(
+            got.end,
+            TriageEnd::Feasible {
+                flow: Flow::Docs,
+                texts: TriageTexts { how_to_build: "build it".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }
+            }
+        );
+    }
+
+    #[test]
+    fn from_is_the_state_the_queue_took_the_issue_from() {
+        // An earlier record's `From:` must not leak in: the issue holds one that says Triage.
+        let old = intake_text::triage_feasible(Flow::Code, "Triage", &feasible(Flow::Code));
+        let got = run_with(issue(vec![comment("someone", &old)]), vec![Ran::Done(Some(feasible(Flow::Code)))], "Backlog", &[], false);
+        let posted = got.writes.iter().find(|w| w.starts_with("comment")).expect("a record is posted");
+        assert!(posted.contains("\nFrom: Backlog\n"), "{posted}");
+        assert!(!posted.contains("From: Triage"), "{posted}");
+    }
+
+    #[test]
+    fn needs_review_labels_and_posts_a_handed_back_comment_and_does_not_move() {
+        let got = run(vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))]);
+        assert_eq!(
+            got.writes,
+            [
+                "unlabel CLM-7 S-feasible".to_string(),
+                "label CLM-7 S-needs-review".to_string(),
+                format!("comment CLM-7 {}", handed_back("triage", "Which page?"))
+            ]
+        );
+        assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
+    }
+
+    #[test]
+    fn needs_setup_labels_and_posts_a_handed_back_comment_and_does_not_move() {
+        let got = run(vec![Ran::Done(Some(result(Verdict::NeedsSetup, Flow::Code, Some("Install the tool"))))]);
+        assert_eq!(
+            got.writes,
+            [
+                "unlabel CLM-7 S-feasible".to_string(),
+                "label CLM-7 S-needs-setup".to_string(),
+                format!("comment CLM-7 {}", handed_back("triage", "Install the tool"))
+            ]
+        );
+        assert_eq!(got.end, TriageEnd::HandedBack("Install the tool".into()));
+    }
+
+    #[test]
+    fn a_bad_reply_is_asked_again_once_then_handed_back_as_no_verdict() {
+        let got = run(vec![Ran::Done(None), Ran::Done(None)]);
+        assert_eq!(got.station_calls, 2);
+        assert_eq!(
+            got.writes,
+            [
+                "unlabel CLM-7 S-feasible".to_string(),
+                "label CLM-7 S-needs-review".to_string(),
+                format!("comment CLM-7 {}", handed_back("triage", "triage gave no verdict"))
+            ]
+        );
+        assert_eq!(got.end, TriageEnd::HandedBack("triage gave no verdict".into()));
+    }
+
+    #[test]
+    fn a_bad_reply_followed_by_a_good_one_is_used() {
+        let got = run(vec![Ran::Done(None), Ran::Done(Some(feasible(Flow::Code)))]);
+        assert_eq!(got.station_calls, 2);
+        assert!(matches!(got.end, TriageEnd::Feasible { .. }));
+    }
+
+    #[test]
+    fn a_failed_station_writes_nothing() {
+        let got = run(vec![Ran::Failed("the Claude usage limit was reached".into())]);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert_eq!(got.end, TriageEnd::Failed("the Claude usage limit was reached".into()));
+        // A failure on the second ask writes nothing either.
+        let got = run(vec![Ran::Done(None), Ran::Failed("boom".into())]);
+        assert!(got.writes.is_empty());
+        assert_eq!(got.end, TriageEnd::Failed("boom".into()));
+    }
+
+    #[test]
+    fn an_existing_counting_feasible_record_is_reused_without_asking_the_station() {
+        let mut r = feasible(Flow::Docs);
+        r.how_to_build = "the recorded build".into();
+        let existing = comment(TRUSTED, &intake_text::triage_feasible(Flow::Docs, "Todo", &r));
+        // The station would say something else; it must not be asked.
+        let got = run_with(issue(vec![existing]), vec![Ran::Done(Some(feasible(Flow::Code)))], "Todo", &[], false);
+        assert_eq!(got.station_calls, 0);
+        assert_eq!(got.writes, ["label CLM-7 S-feasible".to_string(), "state CLM-7 In Progress".to_string()]);
+        assert_eq!(
+            got.end,
+            TriageEnd::Feasible {
+                flow: Flow::Docs,
+                texts: TriageTexts { how_to_build: "the recorded build".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }
+            }
+        );
+    }
+
+    #[test]
+    fn the_newest_counting_feasible_record_is_the_one_reused() {
+        let older = Comment { created_at: 1, ..comment(TRUSTED, &intake_text::triage_feasible(Flow::Code, "Todo", &feasible(Flow::Code))) };
+        let newer = Comment { created_at: 2, ..comment(TRUSTED, &intake_text::triage_feasible(Flow::Tests, "Todo", &feasible(Flow::Tests))) };
+        let stranger = Comment { created_at: 3, ..comment("stranger", &intake_text::triage_feasible(Flow::Docs, "Todo", &feasible(Flow::Docs))) };
+        let got = run_with(issue_with_labels(&["S-feasible"], vec![newer, stranger, older]), vec![], "Todo", &[], false);
+        assert!(matches!(got.end, TriageEnd::Feasible { flow: Flow::Tests, .. }), "{:?}", got.end);
+        // The label is there: only the move is left.
+        assert_eq!(got.writes, ["state CLM-7 In Progress".to_string()]);
+    }
+
+    #[test]
+    fn a_counting_record_that_cannot_be_read_fails_and_writes_nothing() {
+        let broken = comment(TRUSTED, "**Factory \u{b7} triage: feasible**\nFlow: code\nFrom: Todo\n\nno sections\n");
+        let got = run_with(issue(vec![broken]), vec![], "Todo", &[], false);
+        assert_eq!(got.end, TriageEnd::Failed("the feasible record cannot be read".into()));
+        assert!(got.writes.is_empty());
+        assert_eq!(got.station_calls, 0);
+    }
+
+    #[test]
+    fn a_feasible_record_from_an_author_that_does_not_count_is_posted_again() {
+        let r = feasible(Flow::Code);
+        let existing = comment("stranger", &intake_text::triage_feasible(Flow::Code, "Todo", &r));
+        let got = run_with(issue(vec![existing]), vec![Ran::Done(Some(r))], "Todo", &[], false);
+        assert_eq!(got.writes.iter().filter(|w| w.starts_with("comment")).count(), 1);
+        assert_eq!(got.writes.len(), 3);
+    }
+
+    #[test]
+    fn a_dry_run_makes_no_station_call_and_no_write() {
+        let got = run_with(issue(vec![]), vec![], "Todo", &[], true);
+        assert_eq!(got.station_calls, 0);
+        assert!(got.writes.is_empty());
+        assert_eq!(got.end, TriageEnd::DryRun);
+    }
+
+    #[test]
+    fn a_secret_in_a_question_is_redacted_before_posting() {
+        let secret = "hunter2-the-secret".to_string();
+        let q = format!("Please use {secret} to log in");
+        let got =
+            run_with(issue(vec![]), vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some(&q))))], "Todo", std::slice::from_ref(&secret), false);
+        assert!(got.writes.iter().all(|w| !w.contains(&secret)), "{:?}", got.writes);
+        let TriageEnd::HandedBack(reason) = &got.end else { panic!("{:?}", got.end) };
+        assert!(!reason.contains(&secret));
+    }
+
+    #[test]
+    fn a_secret_in_each_of_the_three_texts_is_redacted_in_the_record_and_the_result() {
+        let secret = "hunter2-the-secret".to_string();
+        let mut r = feasible(Flow::Code);
+        r.how_to_build = format!("build with {secret}");
+        r.how_to_test = format!("test with {secret}");
+        r.how_to_exercise = format!("exercise with {secret}");
+        let got = run_with(issue(vec![]), vec![Ran::Done(Some(r))], "Todo", std::slice::from_ref(&secret), false);
+        assert!(got.writes.iter().all(|w| !w.contains(&secret)), "{:?}", got.writes);
+        let TriageEnd::Feasible { texts, .. } = &got.end else { panic!("{:?}", got.end) };
+        for t in [&texts.how_to_build, &texts.how_to_test, &texts.how_to_exercise] {
+            assert!(!t.contains(&secret) && t.contains("[redacted]"), "{t}");
+        }
+    }
+
+    #[test]
+    fn long_texts_and_a_long_question_survive_whole() {
+        let long = "word ".repeat(100);
+        let mut r = feasible(Flow::Code);
+        r.how_to_build = long.clone();
+        let got = run(vec![Ran::Done(Some(r))]);
+        let TriageEnd::Feasible { texts, .. } = &got.end else { panic!("{:?}", got.end) };
+        assert_eq!(texts.how_to_build, long);
+        assert!(got.writes[1].contains(long.trim()));
+        let got = run(vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some(&long))))]);
+        assert_eq!(got.end, TriageEnd::HandedBack(long.clone()));
+        assert!(got.writes.last().unwrap().contains(long.trim()));
+    }
+
+    fn asked(created_at: i64, question: &str) -> Comment {
+        Comment { created_at, ..comment(TRUSTED, &handed_back("triage", question)) }
+    }
+
+    #[test]
+    fn an_identical_newest_hand_back_with_no_later_comment_is_not_posted_again() {
+        let got = run_with(
+            issue_with_labels(&["S-needs-review"], vec![asked(5, "Which page?")]),
+            vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))],
+            "Todo",
+            &[],
+            false,
+        );
+        assert_eq!(got.writes, ["unlabel CLM-7 S-feasible".to_string()]);
+        assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
+    }
+
+    #[test]
+    fn a_person_comment_after_the_hand_back_means_the_question_is_asked_again() {
+        let reply = Comment { created_at: 9, ..comment("u-2", "the second page") };
+        let got = run_with(
+            issue(vec![asked(5, "Which page?"), reply]),
+            vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))],
+            "Todo",
+            &[],
+            false,
+        );
+        assert_eq!(got.writes.iter().filter(|w| w.starts_with("comment")).count(), 1);
+    }
+
+    #[test]
+    fn a_different_question_or_an_uncounted_hand_back_is_posted() {
+        let q = result(Verdict::NeedsReview, Flow::Code, Some("Which page?"));
+        let other = run_with(issue(vec![asked(5, "Another question")]), vec![Ran::Done(Some(q.clone()))], "Todo", &[], false);
+        assert_eq!(other.writes.iter().filter(|w| w.starts_with("comment")).count(), 1);
+        let stranger = Comment { created_at: 5, ..comment("stranger", &handed_back("triage", "Which page?")) };
+        let got = run_with(issue(vec![stranger]), vec![Ran::Done(Some(q))], "Todo", &[], false);
+        assert_eq!(got.writes.iter().filter(|w| w.starts_with("comment")).count(), 1);
+    }
+
+    #[test]
+    fn the_feasible_label_is_removed_first_when_the_issue_is_handed_back() {
+        let got = run_with(
+            issue_with_labels(&["S-feasible"], vec![]),
+            vec![Ran::Done(Some(result(Verdict::NeedsSetup, Flow::Code, Some("Install it"))))],
+            "Todo",
+            &[],
+            false,
+        );
+        assert_eq!(got.writes[0], "unlabel CLM-7 S-feasible");
+        assert_eq!(got.writes.len(), 3);
+    }
+
+    #[test]
+    fn a_write_that_fails_ends_failed_and_nothing_later_is_written() {
+        let feasible_reply = || vec![Ran::Done(Some(feasible(Flow::Code)))];
+        let hand_back_reply = || vec![Ran::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Q?"))))];
+        for (name, replies, steps) in [("feasible", feasible_reply as fn() -> _, 3), ("hand-back", hand_back_reply as fn() -> _, 3)] {
+            for n in 0..steps {
+                let got = run_full(issue(vec![]), replies(), "Todo", &[], false, Some(n));
+                assert!(matches!(got.end, TriageEnd::Failed(_)), "{name} failing at {n}: {:?}", got.end);
+                assert_eq!(got.writes.len(), n, "{name} failing at {n}: {:?}", got.writes);
+                // The failing call is the last one tried.
+                assert_eq!(got.attempts, n + 1, "{name} failing at {n}");
+            }
+            let ok = run_full(issue(vec![]), replies(), "Todo", &[], false, None);
+            assert_eq!(ok.writes.len(), steps, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_station_is_shown_the_issue_as_read() {
+        let got = run_with(issue(vec![comment("u-2", "my reply")]), vec![Ran::Done(Some(feasible(Flow::Code)))], "Todo", &[], false);
+        assert_eq!(got.seen[0].comments[0].body, "my reply");
+    }
+
+    #[test]
+    fn the_planner_block_has_the_issue_the_flow_the_texts_and_the_returned_report() {
+        let texts = TriageTexts { how_to_build: "BUILD".into(), how_to_test: "TEST".into(), how_to_exercise: "EXERCISE".into() };
+        let i = issue(vec![comment("u-2", "my reply")]);
+        let first = planner_block(&i, &texts, Flow::Tests);
+        for part in ["Title: T", "my reply", "Flow: tests", "BUILD", "TEST", "EXERCISE"] {
+            assert!(first.contains(part), "{part}: {first}");
+        }
+        assert!(!first.contains("failed checks") && !first.contains("Faults"));
+    }
+
+    #[test]
+    fn the_return_is_worded_for_the_failure_and_kept_apart_from_the_issue() {
+        assert_eq!(planner_instructions("AGENT", None), "AGENT");
+        let code_problem = planner_instructions("AGENT", Some("- ## Where is missing"));
+        assert!(code_problem.starts_with("AGENT\n\n## Returned with the failed checks"), "{code_problem}");
+        assert!(code_problem.contains("reply with the whole plan again, corrected:\n- ## Where is missing"), "{code_problem}");
+        assert!(!code_problem.contains("## Faults"), "{code_problem}");
+    }
+
+    #[test]
+    fn a_bad_model_answer_is_not_a_failure_but_a_failed_run_is() {
+        assert_eq!(triage_reply(Err(RunErr::Failed("invalid result: `verdict` is missing".into()))), Ran::Done(None));
+        assert_eq!(triage_reply(Err(RunErr::Failed("no structured result".into()))), Ran::Done(None));
+        assert_eq!(triage_reply(Ok(serde_json::json!({"verdict": "maybe"}))), Ran::Done(None));
+        assert_eq!(triage_reply(Err(RunErr::Failed("the Claude usage limit was reached".into()))), Ran::Failed("the Claude usage limit was reached".into()));
+        assert_eq!(triage_reply(Err(RunErr::Stop(stop("Claude limit reached")))), Ran::Stop(stop("Claude limit reached")));
+        let ok = serde_json::json!({"verdict":"feasible","flow":"code","howToBuild":"b","howToTest":"t","howToExercise":"e"});
+        assert!(matches!(triage_reply(Ok(ok)), Ran::Done(Some(_))));
+    }
+
+    // ---- the plan side and the whole pass ----
+
+    use std::collections::HashMap;
+
+    use treadle_core::queue::Candidate;
+
+    use crate::intake_queue::WorkingIssue;
+    use crate::source::{BranchPrs, PrSource};
+
+    const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
+    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
+
+    fn texts() -> TriageTexts {
+        TriageTexts { how_to_build: "build it".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }
+    }
+
+    fn plan_ok(text: &str) -> Ran<String> {
+        Ran::Done(text.to_string())
+    }
+
+    /// Answers successive reads of one issue in order; the last answer repeats.
+    struct SeqReader {
+        issues: RefCell<HashMap<String, VecDeque<IssueText>>>,
+        reads: RefCell<Vec<String>>,
+    }
+
+    impl SeqReader {
+        fn new(issues: Vec<Vec<IssueText>>) -> SeqReader {
+            let map = issues.into_iter().map(|seq| (seq[0].identifier.clone(), seq.into())).collect();
+            SeqReader { issues: RefCell::new(map), reads: RefCell::default() }
+        }
+        fn one(issue: IssueText) -> SeqReader {
+            SeqReader::new(vec![vec![issue]])
+        }
+    }
+
+    impl IssueReader for SeqReader {
+        fn issue(&self, id: &str) -> Result<IssueText, SourceError> {
+            self.reads.borrow_mut().push(id.to_string());
+            let mut all = self.issues.borrow_mut();
+            let seq = all.get_mut(id).unwrap_or_else(|| panic!("an unscripted read of {id}"));
+            Ok(if seq.len() > 1 { seq.pop_front().unwrap() } else { seq[0].clone() })
+        }
+        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
+            unreachable!()
+        }
+    }
+
+    struct FakeFaults {
+        answers: RefCell<VecDeque<FaultsOutcome>>,
+        calls: RefCell<Vec<(String, bool)>>,
+    }
+
+    impl FakeFaults {
+        fn answering(answers: Vec<FaultsOutcome>) -> FakeFaults {
+            FakeFaults { answers: RefCell::new(answers.into()), calls: RefCell::default() }
+        }
+    }
+
+    impl FaultsCheck for FakeFaults {
+        fn check(&self, plan: &str, browser: bool) -> FaultsOutcome {
+            self.calls.borrow_mut().push((plan.to_string(), browser));
+            self.answers.borrow_mut().pop_front().expect("an unscripted faults call")
+        }
+    }
+
+    struct Planned {
+        end: PlanEnd,
+        writes: Vec<String>,
+        planner_calls: Vec<Option<String>>,
+        faults_calls: usize,
+    }
+
+    fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Ran<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_seq(vec![issue], flow, plans, faults)
+    }
+
+    fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Ran<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+        let cfg = config(vec![]);
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let reader = SeqReader::new(vec![issues]);
+        let writer = FakeWriter::default();
+        let stations = FakeStations::planning(plans);
+        let gate = FakeFaults::answering(faults);
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &gate,
+            interrupted: &|| false,
+            secrets: &[],
+            dry_run: false,
+        };
+        let end = plan_issue(&env, "CLM-7", flow, &texts());
+        let writes = writer.calls.borrow().clone();
+        let planner_calls = stations.plan_calls.borrow().clone();
+        let faults_calls = gate.calls.borrow().len();
+        Planned { end, writes, planner_calls, faults_calls }
+    }
+
+    fn plan_comment(author: &str, created_at: i64) -> Comment {
+        Comment { created_at, ..comment(author, &intake_text::plan(CODE)) }
+    }
+
+    #[test]
+    fn a_valid_plan_is_checked_and_posted_with_the_exact_record_text() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok(CODE)], vec![]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+        assert_eq!(got.planner_calls, [None]);
+        // The code flow has no `## Faults`: the gate is not run.
+        assert_eq!(got.faults_calls, 0);
+    }
+
+    #[test]
+    fn the_tests_flow_runs_the_faults_gate_and_a_pass_is_posted() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.faults_calls, 1);
+    }
+
+    #[test]
+    fn a_question_hands_the_issue_back_and_posts_no_plan() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("QUESTION: Which page?\nmore")], vec![]);
+        assert_eq!(got.end, PlanEnd::HandedBack("Which page?".into()));
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", "Which page?"))]);
+        assert_eq!(got.planner_calls.len(), 1);
+    }
+
+    #[test]
+    fn a_failing_plan_returns_to_the_planner_once_with_the_problems_then_hands_back() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("## Change\nonly\n"), plan_ok("## Change\nstill only\n")], vec![]);
+        assert_eq!(got.planner_calls.len(), 2);
+        assert_eq!(got.planner_calls[0], None);
+        let returned = got.planner_calls[1].as_deref().expect("the second call carries the problems");
+        assert!(returned.contains("## Where is missing"), "{returned}");
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("## Where is missing"), "{why}");
+        assert!(got.writes.iter().all(|w| !w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
+        assert_eq!(got.writes[0], "label CLM-7 S-needs-review");
+    }
+
+    #[test]
+    fn a_failing_first_plan_and_a_good_second_one_is_posted() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), plan_ok(CODE)], vec![]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.planner_calls.len(), 2);
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+    }
+
+    #[test]
+    fn a_faults_failure_uses_the_same_single_return() {
+        // Headings fail first, then the faults gate fails on the return: handed back, the planner asked twice.
+        let got = plan_run(
+            issue(vec![]),
+            Flow::Tests,
+            vec![plan_ok("## Change\nonly\n"), plan_ok(TESTS)],
+            vec![FaultsOutcome::Failed("FAIL: nothing is faulted".into())],
+        );
+        assert_eq!(got.planner_calls.len(), 2);
+        assert_eq!(got.faults_calls, 1);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("FAIL: nothing is faulted"), "{why}");
+        // And a faults failure on the first plan is the one return.
+        let got =
+            plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS), plan_ok(TESTS)], vec![FaultsOutcome::Failed("FAIL: one".into()), FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert!(got.planner_calls[1].as_deref().unwrap().contains("FAIL: one"));
+    }
+
+    #[test]
+    fn a_missing_cargo_mutants_hands_back_with_needs_setup_and_the_command_and_does_not_return() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup("cargo install cargo-mutants --locked".into())]);
+        assert_eq!(got.planner_calls.len(), 1);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("cargo install cargo-mutants --locked"), "{why}");
+        assert_eq!(got.writes[0], "label CLM-7 S-needs-setup");
+        assert!(got.writes[1].contains("cargo install cargo-mutants --locked"));
+        assert_eq!(got.writes.len(), 2);
+    }
+
+    #[test]
+    fn an_unavailable_gate_writes_nothing_and_is_reported() {
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Unavailable("the faults gate timed out".into())]);
+        assert_eq!(got.end, PlanEnd::Failed("the faults gate timed out".into()));
+        assert!(got.writes.is_empty());
+        assert_eq!(got.planner_calls.len(), 1);
+    }
+
+    #[test]
+    fn a_planner_run_failure_writes_nothing() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Ran::Failed("the Claude usage limit was reached".into())], vec![]);
+        assert_eq!(got.end, PlanEnd::Failed("the Claude usage limit was reached".into()));
+        assert!(got.writes.is_empty());
+        // Also on the return.
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), Ran::Failed("boom".into())], vec![]);
+        assert_eq!(got.end, PlanEnd::Failed("boom".into()));
+        assert!(got.writes.is_empty());
+    }
+
+    #[test]
+    fn a_plan_already_posted_by_a_counting_author_is_not_posted_again() {
+        // The plan appears while the planner runs: the second read has it.
+        let got = plan_run_seq(vec![issue(vec![]), issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![plan_ok(CODE)], vec![]);
+        assert_eq!(got.end, PlanEnd::AlreadyPlanned);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+    }
+
+    #[test]
+    fn an_issue_that_is_already_planned_does_not_run_the_planner() {
+        let got = plan_run(issue(vec![plan_comment(TRUSTED, 5)]), Flow::Code, vec![], vec![]);
+        assert_eq!(got.end, PlanEnd::AlreadyPlanned);
+        assert!(got.planner_calls.is_empty() && got.writes.is_empty());
+    }
+
+    #[test]
+    fn a_plan_that_appeared_meanwhile_is_reported_as_already_planned_not_posted() {
+        // Reads of CLM-1: triage, the record's re-read, plan_issue's first read, then post_plan's, which has a plan.
+        let plain = named(1, &[], vec![]);
+        let planned = named(1, &[], vec![plan_comment(TRUSTED, 50)]);
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]);
+        let got =
+            pass(q, vec![vec![plain.clone(), plain.clone(), plain, planned]], vec![Ran::Done(Some(feasible(Flow::Code)))], vec![plan_ok(CODE)], None, false);
+        assert_eq!((got.report.taken, got.report.planned), (1, 0), "{:?}", got.report);
+        assert!(got.report.lines.iter().any(|l| l.contains("already planned") && !l.contains("plan posted")), "{:?}", got.report.lines);
+        assert!(!got.writes.iter().any(|w| w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
+    }
+
+    // A Claude login problem or limit stops the pass.
+
+    fn stop(phrase: &'static str) -> Stop {
+        Stop { phrase, detail: "the Claude usage limit was reached".into() }
+    }
+
+    #[test]
+    fn a_claude_limit_while_triaging_stops_the_pass_and_writes_nothing() {
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[]), cand(2, "Todo", &[])]]);
+        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Ran::Stop(stop("Claude limit reached"))], vec![], None, false);
+        assert_eq!(got.report.stopped.as_deref(), Some("Claude limit reached"));
+        assert_eq!(got.report.errors.len(), 1, "{:?}", got.report.errors);
+        assert!(got.report.errors[0].contains("CLM-1") && got.report.errors[0].contains("usage limit"));
+        // The second issue is never tried, and nothing was written.
+        assert_eq!(got.calls, ["triage"]);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert!(!render_report(&got.report, false).1);
+    }
+
+    #[test]
+    fn a_claude_login_failure_while_planning_an_owned_issue_stops_before_the_next_and_new_ones() {
+        let recorded = |n| named(n, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let mut q = FakeQueue::new(vec![vec![cand(3, "Todo", &[])]]);
+        q.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"])];
+        let got =
+            pass(q, vec![vec![recorded(1)], vec![recorded(2)], vec![named(3, &[], vec![])]], vec![], vec![Ran::Stop(stop("Claude login failed"))], None, false);
+        assert_eq!(got.report.stopped.as_deref(), Some("Claude login failed"));
+        assert_eq!(got.calls, ["plan"]);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert_eq!(got.report.taken, 0);
+    }
+
+    #[test]
+    fn a_failed_run_that_is_not_a_login_or_limit_does_not_stop_the_pass() {
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[]), cand(2, "Todo", &[])]]);
+        let got = pass(
+            q,
+            vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]],
+            vec![Ran::Failed("timed out".into()), Ran::Failed("timed out".into())],
+            vec![],
+            None,
+            false,
+        );
+        assert_eq!(got.report.stopped, None);
+        assert_eq!(got.report.errors.len(), 2);
+    }
+
+    #[test]
+    fn a_plan_comment_from_an_author_that_does_not_count_is_planned_over() {
+        let got = plan_run(issue(vec![plan_comment("stranger", 5)]), Flow::Code, vec![plan_ok(CODE)], vec![]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_secret_in_a_plan_or_a_question_is_redacted_before_it_is_written() {
+        let secret = "hunter2-the-secret".to_string();
+        let cfg = config(vec![]);
+        let trust = Trust::new([TRUSTED.to_string()]);
+        for reply in [format!("QUESTION: use {secret}?"), CODE.replace("One thing.", &format!("Use {secret}."))] {
+            let reader = SeqReader::one(issue(vec![]));
+            let writer = FakeWriter::default();
+            let stations = FakeStations::planning(vec![plan_ok(&reply)]);
+            let secrets = [secret.clone()];
+            let env = IntakeEnv {
+                cfg: &cfg,
+                trust: &trust,
+                issues: &reader,
+                writer: &writer,
+                stations: &stations,
+                faults: &NoFaults,
+                interrupted: &|| false,
+                secrets: &secrets,
+                dry_run: false,
+            };
+            plan_issue(&env, "CLM-7", Flow::Code, &texts());
+            let writes = writer.calls.borrow().clone();
+            assert!(!writes.is_empty() && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
+        }
+    }
+
+    // The plan's hand-back is posted once.
+
+    fn plan_question(created_at: i64) -> Comment {
+        Comment { created_at, ..comment(TRUSTED, &handed_back("plan", "Which page?")) }
+    }
+
+    fn ask_again(issue: IssueText) -> Planned {
+        plan_run(issue, Flow::Code, vec![plan_ok("QUESTION: Which page?")], vec![])
+    }
+
+    #[test]
+    fn a_plan_hand_back_already_posted_and_unanswered_is_not_posted_again() {
+        let got = ask_again(issue_with_labels(&["S-needs-review"], vec![plan_question(5)]));
+        assert_eq!(got.end, PlanEnd::HandedBack("Which page?".into()));
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        // A hand-back of another station does not count as this one.
+        let triage_ask = Comment { created_at: 5, ..comment(TRUSTED, &handed_back("triage", "Which page?")) };
+        let got = ask_again(issue_with_labels(&["S-needs-review"], vec![triage_ask]));
+        assert_eq!(got.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_comment_after_the_plan_hand_back_makes_it_ask_again() {
+        for author in ["u-2", TRUSTED] {
+            let later = Comment { created_at: 9, ..comment(author, "the second page") };
+            let got = ask_again(issue_with_labels(&["S-needs-review"], vec![plan_question(5), later]));
+            assert_eq!(got.writes, [format!("comment CLM-7 {}", handed_back("plan", "Which page?"))]);
+        }
+    }
+
+    #[test]
+    fn the_label_is_still_added_when_the_plan_hand_back_comment_is_skipped() {
+        let got = ask_again(issue(vec![plan_question(5)]));
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string()]);
+        // The feasible label is never removed by a plan's hand-back.
+        let got = ask_again(issue_with_labels(&["S-feasible"], vec![]));
+        assert!(got.writes.iter().all(|w| !w.starts_with("unlabel")), "{:?}", got.writes);
+    }
+
+    #[test]
+    fn a_secret_in_a_faults_report_a_setup_command_or_the_problems_is_redacted_in_the_hand_back() {
+        let secret = "hunter2-the-secret".to_string();
+        let cfg = config(vec![]);
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let leaky = format!("{CODE}\n## {secret}\nx\n");
+        let cases: Vec<(Flow, Vec<Ran<String>>, Vec<FaultsOutcome>)> = vec![
+            (
+                Flow::Tests,
+                vec![plan_ok(TESTS), plan_ok(TESTS)],
+                vec![FaultsOutcome::Failed(format!("FAIL {secret}")), FaultsOutcome::Failed(format!("FAIL {secret}"))],
+            ),
+            (Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup(format!("cargo install --token {secret}"))]),
+            (Flow::Code, vec![plan_ok(&leaky), plan_ok(&leaky)], vec![]),
+        ];
+        for (flow, plans, faults) in cases {
+            let reader = SeqReader::one(issue(vec![]));
+            let writer = FakeWriter::default();
+            let stations = FakeStations::planning(plans);
+            let gate = FakeFaults::answering(faults);
+            let secrets = [secret.clone()];
+            let env = IntakeEnv {
+                cfg: &cfg,
+                trust: &trust,
+                issues: &reader,
+                writer: &writer,
+                stations: &stations,
+                faults: &gate,
+                interrupted: &|| false,
+                secrets: &secrets,
+                dry_run: false,
+            };
+            let end = plan_issue(&env, "CLM-7", flow, &texts());
+            let PlanEnd::HandedBack(text) = &end else { panic!("{end:?}") };
+            assert!(!text.contains(&secret) && text.contains("[redacted]"), "{text}");
+            let writes = writer.calls.borrow().clone();
+            assert!(writes.len() == 2 && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
+        }
+    }
+
+    // The pass.
+
+    /// The queue's facts: one scripted answer per ask of the intake state's candidates (the last repeats).
+    struct FakeQueue {
+        intake: RefCell<VecDeque<Vec<Candidate>>>,
+        by_state: HashMap<String, Vec<Candidate>>,
+        working: Vec<WorkingIssue>,
+        asks: RefCell<usize>,
+    }
+
+    impl FakeQueue {
+        fn new(rounds: Vec<Vec<Candidate>>) -> FakeQueue {
+            FakeQueue { intake: RefCell::new(rounds.into()), by_state: HashMap::new(), working: vec![], asks: RefCell::new(0) }
+        }
+    }
+
+    impl QueueSource for FakeQueue {
+        fn candidates(&self, _: &str, state: &str) -> Result<Vec<Candidate>, SourceError> {
+            if state == "Todo" {
+                *self.asks.borrow_mut() += 1;
+                let mut rounds = self.intake.borrow_mut();
+                return Ok(if rounds.len() > 1 { rounds.pop_front().unwrap() } else { rounds.front().cloned().unwrap_or_default() });
+            }
+            Ok(self.by_state.get(state).cloned().unwrap_or_default())
+        }
+        fn working_issues(&self, _: &str, _: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+            Ok(self.working.clone())
+        }
+    }
+
+    struct NoPrs;
+
+    impl PrSource for NoPrs {
+        fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
+            Ok(BranchPrs { pr: None, merged: false })
+        }
+    }
+
+    impl OpenPrs for NoPrs {
+        fn open_factory_prs(&self) -> Result<u32, SourceError> {
+            Ok(0)
+        }
+    }
+
+    impl TakenElsewhere for NoPrs {
+        fn has_work(&self, _: &str, _: &str) -> Result<bool, SourceError> {
+            Ok(false)
+        }
+    }
+
+    fn cand(n: u32, status: &str, labels: &[&str]) -> Candidate {
+        Candidate {
+            identifier: format!("CLM-{n}"),
+            title: format!("title {n}"),
+            branch: format!("alex/clm-{n}"),
+            status: status.into(),
+            priority: 2,
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            created_at: i64::from(n),
+            has_sub_issues: false,
+            open_blockers: vec![],
+            unreadable_blocker: false,
+        }
+    }
+
+    fn named(n: u32, labels: &[&str], comments: Vec<Comment>) -> IssueText {
+        IssueText { identifier: format!("CLM-{n}"), title: format!("title {n}"), labels: labels.iter().map(|l| l.to_string()).collect(), ..issue(comments) }
+    }
+
+    fn feasible_record(flow: Flow) -> Comment {
+        Comment { created_at: 10, ..comment(TRUSTED, &intake_text::triage_feasible(flow, "Todo", &feasible(flow))) }
+    }
+
+    struct Pass {
+        report: IntakeReport,
+        writes: Vec<String>,
+        calls: Vec<String>,
+        queue_asks: usize,
+    }
+
+    fn pass(
+        queue: FakeQueue,
+        issues: Vec<Vec<IssueText>>,
+        triage: Vec<Ran<Option<TriageResult>>>,
+        plans: Vec<Ran<String>>,
+        max: Option<u32>,
+        dry_run: bool,
+    ) -> Pass {
+        pass_in(vec![crate::testutil::project("p", false)], queue, issues, triage, plans, max, dry_run)
+    }
+
+    fn pass_in(
+        projects: Vec<crate::config::ProjectConfig>,
+        queue: FakeQueue,
+        issues: Vec<Vec<IssueText>>,
+        triage: Vec<Ran<Option<TriageResult>>>,
+        plans: Vec<Ran<String>>,
+        max: Option<u32>,
+        dry_run: bool,
+    ) -> Pass {
+        let mut cfg = config(projects);
+        cfg.caps_in_flight = 5;
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let reader = SeqReader::new(issues);
+        let writer = FakeWriter::default();
+        let stations = FakeStations { plans: RefCell::new(plans.into()), ..FakeStations::new(triage) };
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets: &[],
+            dry_run,
+        };
+        let src = IntakeSources { queue: &queue, prs: &NoPrs, open: &NoPrs, elsewhere: &NoPrs };
+        let report = intake_once(&env, &src, &IntakeOpts { max, dry_run });
+        let writes = writer.calls.borrow().clone();
+        let calls = stations.calls.borrow().clone();
+        let queue_asks = *queue.asks.borrow();
+        Pass { report, writes, calls, queue_asks }
+    }
+
+    fn working_issue(n: u32, labels: &[&str]) -> WorkingIssue {
+        WorkingIssue { identifier: format!("CLM-{n}"), branch: format!("alex/clm-{n}"), labels: labels.iter().map(|l| l.to_string()).collect() }
+    }
+
+    #[test]
+    fn a_new_issue_is_triaged_and_planned() {
+        let got = pass(
+            FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]),
+            vec![vec![named(1, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE)],
+            None,
+            false,
+        );
+        assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (1, 1, 0));
+        assert!(got.report.errors.is_empty(), "{:?}", got.report.errors);
+        assert_eq!(got.writes.len(), 4, "{:?}", got.writes);
+        assert_eq!(got.writes[0], "label CLM-1 S-feasible");
+        assert!(got.writes[1].starts_with("comment CLM-1 **Factory \u{b7} triage: feasible**"), "{}", got.writes[1]);
+        assert_eq!(got.writes[2], "state CLM-1 In Progress");
+        assert_eq!(got.writes[3], format!("comment CLM-1 {}", intake_text::plan(CODE)));
+    }
+
+    #[test]
+    fn no_project_or_two_teams_is_an_error_and_nothing_is_asked_or_written() {
+        use crate::testutil::project_in;
+        for (projects, wanted) in [
+            (vec![], "the projects name 0 (teams: none)"),
+            (vec![project_in("a", "Cityloom"), project_in("b", "Other")], "the projects name 2 (teams: Cityloom, Other)"),
+        ] {
+            let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]);
+            let got = pass_in(projects, q, vec![], vec![], vec![], None, false);
+            assert_eq!(got.report.errors.len(), 1, "{:?}", got.report);
+            assert!(got.report.errors[0].contains("intake reads one Linear team") && got.report.errors[0].contains(wanted), "{:?}", got.report.errors);
+            assert_eq!(got.queue_asks, 0);
+            assert!(got.writes.is_empty() && got.calls.is_empty());
+            assert!(!render_report(&got.report, false).1);
+        }
+        // Two projects of one team are fine.
+        let q = FakeQueue::new(vec![vec![]]);
+        let got = pass_in(vec![project_in("a", "Cityloom"), project_in("b", "Cityloom")], q, vec![], vec![], vec![], None, false);
+        assert!(got.report.errors.is_empty(), "{:?}", got.report);
+    }
+
+    #[test]
+    fn a_pass_killed_after_the_label_resumes_by_triaging_again() {
+        // In Todo with the feasible label and no record.
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
+        let labelled = named(1, &["S-feasible"], vec![]);
+        let got =
+            pass(q, vec![vec![labelled.clone(), labelled.clone(), labelled]], vec![Ran::Done(Some(feasible(Flow::Code)))], vec![plan_ok(CODE)], None, false);
+        assert_eq!(got.calls, ["triage", "plan"]);
+        // The label is there already: the record, the move and the plan are written, and the label is not added again.
+        assert_eq!(got.writes.len(), 3, "{:?}", got.writes);
+        assert!(got.writes[0].starts_with("comment CLM-1 **Factory \u{b7} triage: feasible**"));
+        assert_eq!(got.writes[1], "state CLM-1 In Progress");
+        assert!(got.writes[2].starts_with("comment CLM-1 **Factory \u{b7} plan**"));
+        assert_eq!(got.report.taken, 0);
+        assert_eq!(got.report.planned, 1);
+    }
+
+    #[test]
+    fn a_pass_killed_after_the_record_resumes_with_the_state_move_and_the_plan() {
+        let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
+        let got = pass(q, vec![vec![recorded]], vec![], vec![plan_ok(CODE)], None, false);
+        assert_eq!(got.calls, ["plan"]);
+        assert_eq!(got.writes.len(), 2, "{:?}", got.writes);
+        assert_eq!(got.writes[0], "state CLM-1 In Progress");
+        assert!(got.writes[1].starts_with("comment CLM-1 **Factory \u{b7} plan**"));
+    }
+
+    #[test]
+    fn a_working_issue_with_a_record_and_no_plan_is_only_planned() {
+        let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Docs)]);
+        let mut q = FakeQueue::new(vec![vec![]]);
+        q.working = vec![working_issue(1, &["S-feasible"])];
+        let docs = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
+        let got = pass(q, vec![vec![recorded]], vec![], vec![plan_ok(docs)], None, false);
+        assert_eq!(got.writes.len(), 1, "{:?}", got.writes);
+        assert!(got.writes[0].starts_with("comment CLM-1 **Factory \u{b7} plan**"));
+        // The flow is the record's, not a guess.
+        assert_eq!(got.report.planned, 1);
+    }
+
+    #[test]
+    fn a_pass_killed_after_the_plan_does_nothing_more() {
+        let planned = named(1, &["S-feasible"], vec![feasible_record(Flow::Code), plan_comment(TRUSTED, 20)]);
+        let mut q = FakeQueue::new(vec![vec![]]);
+        q.working = vec![working_issue(1, &["S-feasible"])];
+        let got = pass(q, vec![vec![planned.clone()]], vec![], vec![], None, false);
+        assert!(got.writes.is_empty() && got.calls.is_empty(), "{:?} {:?}", got.writes, got.calls);
+        // Also when it is still listed in Todo (the move was done by the plan's own pass before it was killed).
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
+        let got = pass(q, vec![vec![planned]], vec![], vec![], None, false);
+        assert!(got.writes.is_empty() && got.calls.is_empty());
+        assert!(got.report.lines.is_empty());
+    }
+
+    #[test]
+    fn max_one_takes_one_new_issue_and_still_resumes_every_owned_one() {
+        let owned_a = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let owned_b = named(2, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let mut q = FakeQueue::new(vec![vec![cand(3, "Todo", &[]), cand(4, "Todo", &[])]]);
+        q.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"])];
+        let got = pass(
+            q,
+            vec![vec![owned_a], vec![owned_b], vec![named(3, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE), plan_ok(CODE), plan_ok(CODE)],
+            Some(1),
+            false,
+        );
+        assert_eq!(got.report.taken, 1);
+        assert_eq!(got.report.planned, 3, "{:?}", got.report);
+        assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-1 **Factory \u{b7} plan**")));
+        assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-2 **Factory \u{b7} plan**")));
+        assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-3 **Factory \u{b7} plan**")));
+        assert!(!got.writes.iter().any(|w| w.contains("CLM-4")));
+    }
+
+    #[test]
+    fn a_hand_back_that_frees_room_asks_the_queue_again() {
+        let question = result(Verdict::NeedsReview, Flow::Code, Some("Which page?"));
+        // The first ask is the listing of the owned issues in Todo.
+        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![cand(2, "Todo", &[])], vec![]]);
+        let got = pass(
+            q,
+            vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]],
+            vec![Ran::Done(Some(question)), Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE)],
+            None,
+            false,
+        );
+        assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (2, 1, 1), "{:?}", got.report);
+        // The owned listing, the two picks that took an issue, and the one that found none.
+        assert_eq!(got.queue_asks, 4);
+        assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-1 **Factory \u{b7} handed back** (triage)")));
+    }
+
+    #[test]
+    fn max_counts_every_issue_taken_even_one_that_is_handed_back() {
+        let question = result(Verdict::NeedsReview, Flow::Code, Some("Which page?"));
+        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![cand(2, "Todo", &[])], vec![]]);
+        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Ran::Done(Some(question))], vec![], Some(1), false);
+        assert_eq!((got.report.taken, got.report.handed_back), (1, 1), "{:?}", got.report);
+        assert!(!got.writes.iter().any(|w| w.contains("CLM-2")), "{:?}", got.writes);
+        assert_eq!(got.queue_asks, 2);
+        // A failed one counts too.
+        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![cand(2, "Todo", &[])], vec![]]);
+        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Ran::Failed("boom".into())], vec![], Some(1), false);
+        assert_eq!(got.report.taken, 1);
+    }
+
+    #[test]
+    fn an_interrupt_stops_the_pass_between_issues_and_not_inside_one() {
+        let mut cfg = config(vec![crate::testutil::project("p", false)]);
+        cfg.caps_in_flight = 5;
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let queue = FakeQueue::new(vec![vec![cand(1, "Todo", &[]), cand(2, "Todo", &[])]]);
+        let reader = SeqReader::new(vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]]);
+        let writer = FakeWriter::default();
+        let stations = FakeStations { plans: RefCell::new(vec![plan_ok(CODE)].into()), ..FakeStations::new(vec![Ran::Done(Some(feasible(Flow::Code)))]) };
+        // The "signal" arrives while the first issue is being written: that issue is finished, the second never started.
+        let stop = || !writer.calls.borrow().is_empty();
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &stop,
+            secrets: &[],
+            dry_run: false,
+        };
+        let src = IntakeSources { queue: &queue, prs: &NoPrs, open: &NoPrs, elsewhere: &NoPrs };
+        let report = intake_once(&env, &src, &IntakeOpts { max: None, dry_run: false });
+        assert_eq!((report.taken, report.planned), (1, 1), "{report:?}");
+        assert!(writer.calls.borrow().iter().all(|w| w.contains("CLM-1")), "{:?}", writer.calls.borrow());
+    }
+
+    #[test]
+    fn an_issue_that_fails_to_triage_is_not_taken_twice_in_one_pass() {
+        let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]);
+        let got = pass(q, vec![vec![named(1, &[], vec![])]], vec![Ran::Failed("limit".into())], vec![], None, false);
+        assert_eq!(got.report.taken, 1);
+        assert_eq!(got.report.errors.len(), 1);
+        assert!(got.writes.is_empty());
+    }
+
+    #[test]
+    fn an_issue_whose_text_quotes_a_plan_record_header_changes_nothing() {
+        // The description and a stranger's comment carry the header; the issue still has no counting plan.
+        let mut quoting =
+            named(1, &["S-feasible"], vec![feasible_record(Flow::Code), Comment { created_at: 30, ..comment("stranger", &intake_text::plan(CODE)) }]);
+        quoting.description = format!("see\n{}", intake_text::plan(CODE));
+        let quoted_mid_body = Comment { created_at: 31, ..comment(TRUSTED, &format!("I will quote the marker:\n{}", intake_text::plan(CODE))) };
+        quoting.comments.push(quoted_mid_body);
+        let mut q = FakeQueue::new(vec![vec![]]);
+        q.working = vec![working_issue(1, &["S-feasible"])];
+        let got = pass(q, vec![vec![quoting]], vec![], vec![plan_ok(CODE)], None, false);
+        // Planned over: neither the description, the stranger nor the quoting comment is a plan record.
+        assert_eq!(got.report.planned, 1);
+        assert_eq!(got.writes.len(), 1);
+        // And an issue with nothing to resume is untouched by the same text.
+        let mut idle = named(2, &[], vec![Comment { created_at: 30, ..comment("stranger", &intake_text::plan(CODE)) }]);
+        idle.description = intake_text::plan(CODE);
+        let q = FakeQueue::new(vec![vec![]]);
+        let got = pass(q, vec![vec![idle]], vec![], vec![], None, false);
+        assert!(got.writes.is_empty() && got.calls.is_empty());
+    }
+
+    #[test]
+    fn a_dry_run_writes_nothing_and_calls_no_station() {
+        let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let mut q = FakeQueue::new(vec![vec![cand(2, "Todo", &[])]]);
+        q.working = vec![working_issue(1, &["S-feasible"])];
+        let got = pass(q, vec![vec![recorded]], vec![], vec![], None, true);
+        assert!(got.writes.is_empty() && got.calls.is_empty());
+        assert!(got.report.lines.iter().any(|l| l.contains("CLM-1") && l.contains("would resume")), "{:?}", got.report.lines);
+        assert!(got.report.lines.iter().any(|l| l.contains("CLM-2") && l.contains("would take")), "{:?}", got.report.lines);
+        assert!(got.report.errors.is_empty());
+    }
+
+    #[test]
+    fn render_report_says_idle_when_nothing_was_taken_and_nothing_resumed() {
+        let idle = IntakeReport { room: "room for 5".into(), ..IntakeReport::default() };
+        let (text, ok) = render_report(&idle, false);
+        assert!(ok);
+        assert!(text.contains("idle"), "{text}");
+        assert!(text.contains("room for 5"), "{text}");
+        let busy = IntakeReport { lines: vec!["CLM-1 t: plan posted".into()], taken: 1, planned: 1, ..idle.clone() };
+        let (text, ok) = render_report(&busy, false);
+        assert!(ok && !text.contains("idle") && text.contains("CLM-1 t: plan posted"), "{text}");
+        let failed = IntakeReport { errors: vec!["boom".into()], ..idle };
+        let (text, ok) = render_report(&failed, true);
+        assert!(!ok && text.contains("boom") && text.contains("dry run"), "{text}");
+    }
+
+    // ClaudeStations, through a fake sandbox.
+
+    struct PlannerSandbox {
+        answer: String,
+        /// When set, the whole stream instead of an answer.
+        raw: Option<String>,
+        prompts: RefCell<Vec<String>>,
+    }
+
+    impl Sandbox for PlannerSandbox {
+        fn create(&self, _: &crate::sandbox::SandboxSpec) -> Result<(), crate::sandbox::SandboxError> {
+            Ok(())
+        }
+        fn exec(
+            &self,
+            _: &str,
+            user: crate::sandbox::ExecUser,
+            _: &[(String, String)],
+            _: Option<&str>,
+            argv: &[String],
+            _: std::time::Duration,
+        ) -> Result<crate::sandbox::ExecOutput, crate::sandbox::SandboxError> {
+            let stdout = match user {
+                crate::sandbox::ExecUser::Root => String::new(),
+                crate::sandbox::ExecUser::Uid(_) => {
+                    self.prompts.borrow_mut().push(argv.join(" "));
+                    self.raw.clone().unwrap_or_else(|| format!(
+                        "{{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-sonnet-5-5\"}}\n{{\"type\":\"result\",\"is_error\":false,\"result\":{},\"permission_denials\":[],\"modelUsage\":{{\"claude-sonnet-5-5\":{{}}}},\"usage\":{{\"input_tokens\":1,\"output_tokens\":2}}}}\n",
+                        serde_json::to_string(&self.answer).unwrap()
+                    ))
+                }
+            };
+            Ok(crate::sandbox::ExecOutput { status: 0, stdout, stderr: String::new() })
+        }
+        fn remove(&self, _: &str) -> Result<(), crate::sandbox::SandboxError> {
+            Ok(())
+        }
+        fn list_named(&self, _: &str) -> Result<Vec<String>, crate::sandbox::SandboxError> {
+            Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn the_claude_planner_runs_in_a_sandbox_and_carries_the_returned_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
+        std::fs::write(dir.path().join(PLANNER_FILE), "---\nname: planner\n---\nPlan it.\n").unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let cfg = config(vec![]);
+        let runner = RunnerConfig {
+            model: "claude-sonnet-5-5".to_string(),
+            cpus: 2,
+            memory: "4g".to_string(),
+            timeout_seconds: 900,
+            source_repo: std::path::PathBuf::from("/srv/repo"),
+            source_remote: "https://example.com/o/r.git".to_string(),
+            restricted_uid: 2001,
+            claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
+        };
+        let sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
+        let now = || 1;
+        let stations = ClaudeStations { cfg: &cfg, runner: &runner, root: dir.path(), sandbox: &sandbox, store: &store, now: &now, secrets: &[] };
+        let i = issue(vec![]);
+        assert_eq!(stations.plan(&i, &texts(), Flow::Code, None), Ran::Done(CODE.to_string()));
+        assert_eq!(stations.plan(&i, &texts(), Flow::Code, Some("- ## Where is missing")), Ran::Done(CODE.to_string()));
+        {
+            let prompts = sandbox.prompts.borrow();
+            assert_eq!(prompts.len(), 2);
+            assert!(!prompts[0].contains("failed checks") && prompts[1].contains("## Where is missing"), "{prompts:?}");
+            // The return is the factory's own section: before the fenced issue, not inside it, and a code-flow
+            // problem never mentions the faults section.
+            let returned = prompts[1].find("## Returned with the failed checks").expect("the return section");
+            assert!(returned < prompts[1].find("## The issue").unwrap(), "{}", prompts[1]);
+            assert!(prompts[1].contains("reply with the whole plan again, corrected:"));
+            assert!(!prompts[1].contains("## Faults"), "{}", prompts[1]);
+        }
+        // A signed-out Claude stops the pass: the run says so, it is not an ordinary failure.
+        let signed_out = PlannerSandbox {
+            answer: String::new(),
+            raw: Some("{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string()),
+            prompts: RefCell::default(),
+        };
+        let out = ClaudeStations { cfg: &cfg, runner: &runner, root: dir.path(), sandbox: &signed_out, store: &store, now: &now, secrets: &[] };
+        let Ran::Stop(stop) = out.plan(&i, &texts(), Flow::Code, None) else { panic!("a login error must stop the pass") };
+        assert_eq!(stop.phrase, "Claude login failed");
+        // The whole path: the text it answered is checked and posted by `plan_issue`.
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let reader = SeqReader::one(issue(vec![]));
+        let writer = FakeWriter::default();
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets: &[],
+            dry_run: false,
+        };
+        assert_eq!(plan_issue(&env, "CLM-7", Flow::Code, &texts()), PlanEnd::Posted);
+        assert_eq!(*writer.calls.borrow(), [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+    }
+}
