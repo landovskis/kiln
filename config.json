@@ -19,7 +19,7 @@
     }
   },
   "github": {
-    "repo": "alandovskis/cityloom",
+    "repo": "landovskis/cityloom",
     "base": "main",
     "evidenceBranch": "factory-evidence"
   },
