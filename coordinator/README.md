@@ -159,3 +159,68 @@ sandbox image; `claude --json-schema` accepting the triage schema and the planne
 compound-command behaviour; the Linear GraphQL fields for children and inverse relations; `sbx exec` passing argv
 intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`. The planner may also be denied `cargo mutants` in the tests
 flow, in which case that run fails and writes nothing.
+
+## Running the merge loop
+
+`treadle merge once [--dry-run] --config <treadle.toml> [--root <repository>]` runs one pass of the merge loop (the
+`factory-merge` skill's job, with the `integrate` agent's runbook as code, and no model): it reads every factory PR in
+review, merges the approved ones as one batch (an integration PR, one merge commit, one deploy), and posts the records
+and hand-backs to Linear. `treadle merge clear --config <treadle.toml> [--root <repository>]` closes an open stop.
+
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"merge": "treadle"` and the
+  configuration has `[merge] enabled = true`; a `[merge]` section with a bad key refuses too, naming each key. Both
+  commands check this first, before the token, the lock or any file. `owners.json` stays `"merge": "skill"` until the
+  person switches it after the first watched pass.
+- **A person's approval only.** A PR is approved when a latest review of its current head is `APPROVED` by a person
+  (`OWNER`, `MEMBER` or `COLLABORATOR`, not a bot, not the PR's author) and no reviewer's latest is
+  `CHANGES_REQUESTED`. The product owner's acceptance does not approve a PR here: the report shows it as `accepted, waits
+  for a person`. A review that cannot be read (a deleted account) holds that PR and blocks the dispatch.
+- A batch is dispatched only once the deploy of the one before is recorded, as the skill says; an integration PR left
+  open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
+  exit 0), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
+- `--dry-run` needs neither the owner nor `[merge] enabled`, and may run from a linked worktree. It takes no lock, opens
+  no database (so an open stop is not checked, and the report says so), writes nothing to Linear or GitHub and
+  dispatches no batch. It still runs `git fetch` and the read-only `batch.py` subcommands, and still reads the Linear
+  token file. It prints what a live pass would do.
+- A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
+  integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
+  the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
+- `[merge]` in `treadle.toml` (see `treadle.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
+  default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
+- A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
+  `another pass is running` and exits 0. Each live pass records a row in the database's `merge_passes` table and prints
+  a `merge:` status line: the last pass and its outcome, or the open stop as `stopped at <step>: <reason>`.
+- **Stops.** A batch the runbook cannot go on with (a failed step, for example `main`'s last deploy still running)
+  records a stop and reports `Stopped at`, `Why` and `State left`; the pass exits 1. While a stop is open every pass
+  still reads and records, but dispatches nothing and exits 1 (`blocked by an open stop`). A person reads the state left,
+  puts it right, and runs `treadle merge clear`, which closes the stop (`no open stop` when there is none). `merge clear`
+  takes the same lock, and exits 1 without clearing when a pass holds it: run it again when the pass has ended.
+- Exit codes (`merge once`): 0 the pass finished, another pass holds the lock, or a batch waits for CI; 1 an error, a
+  stopped batch or an open stop; 2 refused (the owner, `[merge]`, the configuration, a linked worktree as `--root`, a
+  missing host tool, usage); 130 stopped by Ctrl-C or SIGTERM. `merge clear`: 0, 1 (lock held), 2. What 130 promises: the running command
+  (`just test`, a read) is stopped with its process group, and no push, `gh pr create` or `gh pr merge` starts after the signal; the run
+  ends with the state left said (`stopped by signal, nothing merged`) and resumable, a PR left open waiting for the next
+  pass. What it does not: a push, a `gh pr create` or a `gh pr merge` already running is let finish (it is not rolled
+  back, and its result is read and reported as always), and a second signal ends Treadle at once.
+- The pushes and the merge are the only effects that cannot be undone. The merge is made as the person (`gh` without the
+  App token) with `--match-head-commit`, only while `origin/main` is still where the batch started. `gh` and `git` reads
+  have no timeout of their own.
+
+First live pass: run `--dry-run` against the real PRs, then set the owner and `[merge] enabled = true` and run one pass
+with a single approved PR, watched. A failure there is a bug to fix, not a reason to merge by hand around it. Roll back by
+setting `"merge": "skill"` again; set the owner to `skill` between passes, with no stop open (read its State left, put it right, run `treadle merge clear` first) and no batch mid-run: an open Treadle stop lives only in Treadle's database, and the skill cannot see it.
+
+Schedule it with launchd (`treadle.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
+`docker` must be on that `PATH`, and `gh` logged in as the person; no `GH_TOKEN` is set, since the merge is the
+person's):
+
+```
+*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle merge once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-merge.log 2>&1
+```
+
+Unproven until the first live pass: `batch.py` run by Treadle; `just db` (Docker) from a launchd or cron environment;
+`npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a
+process whose environment holds the App token; `<main checkout>/../worktrees/integration` as the shared worktree path
+with a session that still uses it; under launchd, `gh` reaching its credential (keychain) from the agent's session. The integration-branch design has never been watched live on `main`, and Treadle
+ports it faithfully (a bug in the runbook is ported with it); the **Resume** path for an open batch has never run live.
+`Waiting` and Resume's re-proof recompute the batch on every pass, which costs minutes.

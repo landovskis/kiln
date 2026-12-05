@@ -1,0 +1,12 @@
+[
+ {
+  "bucket": "pass",
+  "name": "CI",
+  "link": "https://x/1"
+ },
+ {
+  "bucket": "fail",
+  "name": "Sonar\tCloud",
+  "link": "https://x/2"
+ }
+]

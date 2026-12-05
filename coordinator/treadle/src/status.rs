@@ -5,7 +5,7 @@ use treadle_core::place::{Loop, Place};
 
 use crate::config::Config;
 use crate::shadow::ShadowReport;
-use crate::store::IntakePass;
+use crate::store::{IntakePass, MergePass, MergeStop};
 
 /// The loop's name as the factory prints it: `—` for no loop.
 pub fn loop_name(l: Loop) -> &'static str {
@@ -204,6 +204,23 @@ pub fn render_comparison(r: &ShadowReport, c: &Comparison) -> (String, bool) {
     (out, ok)
 }
 
+/// How an open stop reads: `stopped at <step>: <reason>`.
+pub fn stop_phrase(stop: &MergeStop) -> String {
+    format!("stopped at {}: {}", stop.step, stop.reason)
+}
+
+/// The status line for the merge loop: its last pass and what it ended in (a batch waiting for CI reads
+/// `waiting for CI on #<B>`), and the open stop, if any.
+pub fn last_merge_pass_line(last: Option<&MergePass>, stop: Option<&MergeStop>) -> String {
+    match (last, stop) {
+        (None, None) => "merge: no pass has run yet".to_string(),
+        (Some(p), None) => format!("merge: {} at {}", p.outcome, utc_time(p.ended_at)),
+        // An open stop says what stopped the loop; the pass's own outcome would only repeat it.
+        (None, Some(s)) => format!("merge: {}", stop_phrase(s)),
+        (Some(p), Some(s)) => format!("merge: {} (pass at {})", stop_phrase(s), utc_time(p.ended_at)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +239,44 @@ mod tests {
         );
         let cut = IntakePass { stopped_on: Some("interrupted".into()), ..pass };
         assert!(last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
+    }
+
+    #[test]
+    fn status_shows_an_open_stop_and_a_waiting_batch() {
+        assert_eq!(last_merge_pass_line(None, None), "merge: no pass has run yet");
+        let pass = MergePass {
+            started_at: 1_796_205_600,
+            ended_at: 1_796_205_725,
+            outcome: "waiting for CI on #50".into(),
+            dispatched: true,
+            merged: 0,
+            records: 0,
+            handed_back: 0,
+            errors: 0,
+            stopped_on: None,
+        };
+        assert_eq!(last_merge_pass_line(Some(&pass), None), "merge: waiting for CI on #50 at 2026-12-02 10:02:05 UTC");
+        let stop = MergeStop {
+            id: 1,
+            step: "step 7.1, main's last deploy".into(),
+            reason: "the deploy is still running".into(),
+            integration_pr: Some(50),
+            head: None,
+            at: 1_796_205_700,
+            cleared_at: None,
+        };
+        let stopped = MergePass { outcome: "Stopped at: step 7.1, main's last deploy".into(), ..pass.clone() };
+        // With a stop open the line says the stop once, and when the pass was.
+        assert_eq!(
+            last_merge_pass_line(Some(&stopped), Some(&stop)),
+            "merge: stopped at step 7.1, main's last deploy: the deploy is still running (pass at 2026-12-02 10:02:05 UTC)"
+        );
+        // A stop stays shown after a later pass that waited, and with no pass at all.
+        assert_eq!(
+            last_merge_pass_line(Some(&pass), Some(&stop)),
+            "merge: stopped at step 7.1, main's last deploy: the deploy is still running (pass at 2026-12-02 10:02:05 UTC)"
+        );
+        assert_eq!(last_merge_pass_line(None, Some(&stop)), "merge: stopped at step 7.1, main's last deploy: the deploy is still running");
     }
 
     /// The README's Status example (its "This run" column and Running line included).

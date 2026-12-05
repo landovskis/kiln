@@ -3,17 +3,45 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use serde_json::Value;
+use treadle_core::claude::redact;
 use treadle_core::facts::PrFacts;
 
 use crate::intake_queue::{OpenPrs, TakenElsewhere};
+use crate::shell::{Cmd, CmdOut, Shell};
 use crate::source::{BranchPrs, PrSource, SourceError};
 
 /// Runs `gh` with the arguments and gives its standard output. A trait so
 /// tests can feed recorded JSON without running `gh`.
 pub trait GhRunner {
     fn run(&self, args: &[String]) -> Result<String, SourceError>;
+
+    /// Like `run`, with the standard error of a command that succeeded. A runner that cannot
+    /// say gives an empty one.
+    fn run_with_stderr(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        self.run(args).map(|stdout| (stdout, String::new()))
+    }
+
+    /// For the one command whose exit status says nothing (`gh pr checks` exits non-zero for a
+    /// failing or pending check, and when there is none): its standard output and standard
+    /// error, however it exited. A command that could not be run, or that failed having said
+    /// nothing on either, is an error. Callers judge what the two streams say.
+    fn run_lenient(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        self.run_with_stderr(args)
+    }
+}
+
+/// Both streams of a finished command, whatever its exit status; a failure that printed nothing
+/// is an error, since nothing says what it read.
+pub(crate) fn read_lenient(output: std::process::Output) -> Result<(String, String), SourceError> {
+    let stdout = String::from_utf8(output.stdout).map_err(|e| SourceError::Malformed(e.to_string()))?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.status.success() && stdout.trim().is_empty() && stderr.trim().is_empty() {
+        return Err(SourceError::Command(format!("gh failed ({}) and said nothing", output.status)));
+    }
+    Ok((stdout, stderr))
 }
 
 impl<F: Fn(&[String]) -> Result<String, SourceError>> GhRunner for F {
@@ -25,13 +53,79 @@ impl<F: Fn(&[String]) -> Result<String, SourceError>> GhRunner for F {
 /// The real `gh`; it inherits the `GH_TOKEN` environment the person sets up.
 pub struct Gh;
 
+/// Runs a program as `gh` and gives its standard output and error; a failure quotes the
+/// standard error redacted. A function of the program so a test can use a fake one.
+pub(crate) fn run_program(program: &std::ffi::OsStr, args: &[String]) -> Result<(String, String), SourceError> {
+    let output = Command::new(program).args(args).output().map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?;
+    if !output.status.success() {
+        return Err(SourceError::Command(format!("gh {} failed: {}", args.join(" "), redact(String::from_utf8_lossy(&output.stderr).trim(), &[]))));
+    }
+    read_lenient(output)
+}
+
 impl GhRunner for Gh {
     fn run(&self, args: &[String]) -> Result<String, SourceError> {
-        let output = Command::new("gh").args(args).output().map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?;
-        if !output.status.success() {
-            return Err(SourceError::Command(format!("gh {} failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim())));
+        run_program("gh".as_ref(), args).map(|(stdout, _)| stdout)
+    }
+
+    fn run_with_stderr(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        run_program("gh".as_ref(), args)
+    }
+
+    fn run_lenient(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        read_lenient(Command::new("gh").args(args).output().map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?)
+    }
+}
+
+/// How long a read of `gh` may take: a read that runs past it is a failed read, never a wait without end.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `gh` run through a `Shell`, so that every read has a time limit (`READ_TIMEOUT`). A command that times out,
+/// is interrupted or cannot be run has no exit status and is an error, like any failed read.
+pub struct ShellGh<'a> {
+    pub shell: &'a dyn Shell,
+}
+
+impl ShellGh<'_> {
+    fn out(&self, args: &[String]) -> CmdOut {
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.shell.run(&Cmd::new("gh", &argv, READ_TIMEOUT))
+    }
+
+    /// The streams of a command that ran to its end, whatever its exit status.
+    fn ended(&self, args: &[String]) -> Result<CmdOut, SourceError> {
+        let out = self.out(args);
+        if out.status.is_none() {
+            let said = redact(out.stderr.trim(), &[]);
+            return Err(SourceError::Command(format!(
+                "gh {} timed out (after {} s), was interrupted or could not be run: {said}",
+                args.join(" "),
+                READ_TIMEOUT.as_secs()
+            )));
         }
-        String::from_utf8(output.stdout).map_err(|e| SourceError::Malformed(e.to_string()))
+        Ok(out)
+    }
+}
+
+impl GhRunner for ShellGh<'_> {
+    fn run(&self, args: &[String]) -> Result<String, SourceError> {
+        self.run_with_stderr(args).map(|(stdout, _)| stdout)
+    }
+
+    fn run_with_stderr(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        let out = self.ended(args)?;
+        if out.status != Some(0) {
+            return Err(SourceError::Command(format!("gh {} failed: {}", args.join(" "), redact(out.stderr.trim(), &[]))));
+        }
+        Ok((out.stdout, out.stderr))
+    }
+
+    fn run_lenient(&self, args: &[String]) -> Result<(String, String), SourceError> {
+        let out = self.ended(args)?;
+        if out.status != Some(0) && out.stdout.trim().is_empty() && out.stderr.trim().is_empty() {
+            return Err(SourceError::Command(format!("gh failed ({:?}) and said nothing", out.status)));
+        }
+        Ok((out.stdout, out.stderr))
     }
 }
 
@@ -107,6 +201,7 @@ impl<R: GhRunner> OpenPrs for GitHub<R> {
             }
             let number = pr.get("number").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a pull request has no number".to_string()))?;
             let endpoint = format!("repos/{}/pulls/{number}", self.repo);
+            // The jq expression is a fixed constant, never built from input.
             let author = self.runner.run(&["api".to_string(), endpoint, "--jq".to_string(), ".user.type".to_string()])?;
             if author.trim() == "Bot" {
                 count += 1;
@@ -213,6 +308,58 @@ impl<P: BranchHasPr, G: Remote> TakenElsewhere for LocalWork<P, G> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_failing_gh_quotes_its_stderr_redacted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("gh");
+        std::fs::write(&fake, "#!/bin/sh\necho 'HTTP 401 Bearer abcdef0123456789abcdef' >&2\nexit 1\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = vec!["api".to_string(), "repos/o/r".to_string()];
+        for result in [run_program(fake.as_os_str(), &args).map(|o| o.0), run_program(fake.as_os_str(), &args).map(|o| o.1)] {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"), "{err}");
+        }
+    }
+
+    fn timed_out() -> crate::shell::CmdOut {
+        crate::shell::CmdOut { stdout: String::new(), stderr: String::new(), status: None }
+    }
+
+    #[test]
+    fn a_gh_read_that_times_out_is_a_failed_read_with_the_limit_set() {
+        let shell = crate::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]);
+        let gh = ShellGh { shell: &shell };
+        let args = vec!["pr".to_string(), "view".to_string(), "7".to_string()];
+        assert!(gh.run(&args).unwrap_err().to_string().contains("timed out"));
+        assert!(gh.run_with_stderr(&args).unwrap_err().to_string().contains("timed out"));
+        assert!(gh.run_lenient(&args).unwrap_err().to_string().contains("timed out"));
+        let calls = shell.calls.borrow();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|c| c.program == "gh" && c.args == args && c.timeout == std::time::Duration::from_secs(60)), "{calls:?}");
+    }
+
+    #[test]
+    fn a_shell_gh_gives_its_output_and_quotes_a_failure_redacted() {
+        let ok = |out: &str, err: &str, code: i32| crate::shell::CmdOut { stdout: out.into(), stderr: err.into(), status: Some(code) };
+        let shell = crate::shell::Recorder::new(vec![
+            ok("[1]", "", 0),
+            ok("", "HTTP 401 Bearer abcdef0123456789abcdef", 1),
+            ok("[{}]", "", 1),
+            ok("", "no checks reported", 1),
+            ok("", "", 1),
+        ]);
+        let gh = ShellGh { shell: &shell };
+        let args = vec!["api".to_string()];
+        assert_eq!(gh.run(&args).unwrap(), "[1]");
+        let err = gh.run(&args).unwrap_err().to_string();
+        assert!(err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"), "{err}");
+        // The lenient read keeps what a failing command printed, and fails only when it printed nothing.
+        assert_eq!(gh.run_lenient(&args).unwrap(), ("[{}]".to_string(), String::new()));
+        assert_eq!(gh.run_lenient(&args).unwrap().1, "no checks reported");
+        assert!(gh.run_lenient(&args).is_err());
+    }
 
     const BRANCH: &str = "alex/clm-12-show-the-bus-stops";
 

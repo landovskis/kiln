@@ -1,0 +1,3 @@
+build	Fetch crates	warning: spurious network error (2 tries remaining): ETIMEDOUT
+build	Run tests	test street::tests::joins_the_junction ... FAILED
+build	Run tests	test result: FAILED. 41 passed; 1 failed; 0 ignored

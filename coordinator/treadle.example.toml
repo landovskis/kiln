@@ -46,3 +46,13 @@ paused = false
 # enabled = true
 # The directory of the intake tools (an absolute path). No default.
 # tools_dir = "/srv/treadle/intake-tools"
+
+# The merge loop. Optional, and every key has a default: `treadle merge once` is live by default and refuses unless
+# owners.json says "merge": "treadle" and enabled is true here.
+# [merge]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# The integration worktree (an absolute path). Default: <main checkout>/../worktrees/integration.
+# integration_dir = "/srv/worktrees/integration"
+# How long the batch's test run may take, in minutes. Default 180.
+# test_timeout_minutes = 180

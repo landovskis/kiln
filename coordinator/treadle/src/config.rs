@@ -41,6 +41,8 @@ pub struct Config {
     pub runner: Result<RunnerConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
     pub intake: Result<IntakeConfig, Vec<String>>,
+    /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
+    pub merge: Result<MergeConfig, Vec<String>>,
 }
 
 impl Config {
@@ -53,6 +55,22 @@ impl Config {
     pub fn intake(&self) -> Result<&IntakeConfig, &[String]> {
         self.intake.as_ref().map_err(Vec::as_slice)
     }
+
+    /// The `[merge]` settings, or one problem per bad key.
+    pub fn merge(&self) -> Result<&MergeConfig, &[String]> {
+        self.merge.as_ref().map_err(Vec::as_slice)
+    }
+}
+
+/// The merge loop's settings (`[merge]` in Treadle's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeConfig {
+    /// Whether the merge loop runs. Absent means off, so the off switch needs no key.
+    pub enabled: bool,
+    /// The integration worktree (the runbook's `<W>`). Default: `<main checkout>/../worktrees/integration`.
+    pub integration_dir: PathBuf,
+    /// How long the batch's test run may take, in minutes. Default 180.
+    pub test_timeout_minutes: u32,
 }
 
 /// The intake loop's settings (`[intake]` in Treadle's TOML).
@@ -120,6 +138,7 @@ struct RawToml {
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
     intake: Option<toml::Value>,
+    merge: Option<toml::Value>,
     #[serde(default)]
     projects: Vec<RawProject>,
 }
@@ -337,6 +356,49 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
     }
 }
 
+/// The merge test run's default patience, in minutes.
+const DEFAULT_TEST_TIMEOUT_MINUTES: u32 = 180;
+
+/// Reads `[merge]`: every key is optional, one problem per bad key, whatever the others hold.
+fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<MergeConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["merge must be a table".to_string()]),
+    };
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => {
+            problems.push("merge.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let mut integration_dir = main_checkout.join("..").join("worktrees").join("integration");
+    match table.get("integration_dir") {
+        None => {}
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => {
+            if Path::new(s).is_absolute() {
+                integration_dir = PathBuf::from(s);
+            } else {
+                problems.push("merge.integration_dir must be an absolute path".to_string());
+            }
+        }
+        Some(_) => problems.push("merge.integration_dir must be a text that is not blank".to_string()),
+    }
+    let test_timeout_minutes = match table.get("test_timeout_minutes") {
+        None => DEFAULT_TEST_TIMEOUT_MINUTES,
+        Some(toml::Value::Integer(n)) if *n > 0 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push("merge.test_timeout_minutes must be a whole number above 0".to_string());
+            DEFAULT_TEST_TIMEOUT_MINUTES
+        }
+    };
+    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes }) } else { Err(problems) }
+}
+
 /// Reads the factory's configuration under `root` and Treadle's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
@@ -403,9 +465,11 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
     let mut projects = Vec::new();
     let mut runner = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
+    let mut merge_section = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
+        merge_section = parse_merge(raw.merge.as_ref(), root);
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one Linear user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
@@ -470,6 +534,7 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
         linear_token_file,
         runner,
         intake: intake_section,
+        merge: merge_section,
     })
 }
 
@@ -685,6 +750,40 @@ mod tests {
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
+    }
+
+    #[test]
+    fn merge_config_defaults_and_bad_values_are_named() {
+        let (dir, token) = setup();
+        let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
+        // No section, and an empty one, give the defaults: off, beside the main checkout, 180 minutes.
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [merge]");
+        let m = cfg.merge().expect("merge");
+        assert!(!m.enabled);
+        assert_eq!(m.integration_dir, dir.path().join("..").join("worktrees").join("integration"));
+        assert_eq!(m.test_timeout_minutes, 180);
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap(), m);
+        // Good values are read.
+        let cfg = load(dir.path(), &toml_with("enabled = true\nintegration_dir = \"/srv/w\"\ntest_timeout_minutes = 30\n")).unwrap();
+        let m = cfg.merge().unwrap();
+        assert!((m.enabled, m.test_timeout_minutes, m.integration_dir.as_path()) == (true, 30, Path::new("/srv/w")));
+        // Each bad key is named, all together.
+        let cfg = load(dir.path(), &toml_with("enabled = \"yes\"\nintegration_dir = \"w\"\ntest_timeout_minutes = 0\n")).unwrap();
+        assert_eq!(
+            cfg.merge().unwrap_err(),
+            [
+                "merge.enabled must be true or false",
+                "merge.integration_dir must be an absolute path",
+                "merge.test_timeout_minutes must be a whole number above 0"
+            ]
+        );
+        let cfg = load(dir.path(), &toml_with("integration_dir = \" \"\ntest_timeout_minutes = \"3\"\n")).unwrap();
+        assert_eq!(
+            cfg.merge().unwrap_err(),
+            ["merge.integration_dir must be a text that is not blank", "merge.test_timeout_minutes must be a whole number above 0"]
+        );
+        let cfg = load(dir.path(), &toml_for(dir.path(), &format!("merge = 3\n{}", good_toml(&token)))).unwrap();
+        assert_eq!(cfg.merge().unwrap_err(), ["merge must be a table"]);
     }
 
     fn intake_toml(token: &Path, intake: &str) -> String {

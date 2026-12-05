@@ -1,0 +1,4 @@
+   Compiling cityloom v0.37.0
+error[E0463]: can't find crate for `core`
+  = note: the `wasm32-unknown-unknown` target may not be installed
+error: could not compile `cityloom` (lib) due to 1 previous error

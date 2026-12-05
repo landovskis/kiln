@@ -65,6 +65,7 @@ mod tests {
             linear_token_file: PathBuf::from("t"),
             runner: Err(Vec::new()),
             intake: Err(Vec::new()),
+            merge: Err(Vec::new()),
         }
     }
 

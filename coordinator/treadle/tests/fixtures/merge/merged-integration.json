@@ -1,0 +1,167 @@
+[
+ {
+  "number": 301,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/301",
+  "title": "Release 0.40.0: CLM-5, CLM-6",
+  "state": "closed",
+  "body": "Batch.\n\n- #101 1111111111111111111111111111111111111111 CLM-5 minor\n- #102 2222222222222222222222222222222222222222 CLM-6 patch\n",
+  "merged_at": "2026-12-01T10:00:00Z",
+  "merge_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "user": {
+   "login": "x",
+   "type": "Bot"
+  },
+  "head": {
+   "ref": "integration/20261201-1000",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ },
+ {
+  "number": 302,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/302",
+  "title": "Release: docs",
+  "state": "closed",
+  "body": "- #103 3333333333333333333333333333333333333333 none\r\n",
+  "merged_at": "2026-12-01T10:00:00Z",
+  "merge_commit_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "user": {
+   "login": "x",
+   "type": "User"
+  },
+  "head": {
+   "ref": "integration/20261202-0900",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ },
+ {
+  "number": 303,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/303",
+  "title": "Release 0.41.0",
+  "state": "closed",
+  "body": "- #104 4444444444444444444444444444444444444444 CLM-7 patch\n",
+  "merged_at": "2026-12-01T10:00:00Z",
+  "merge_commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+  "user": {
+   "login": "x",
+   "type": "Bot"
+  },
+  "head": {
+   "ref": "integration/20261203-0900",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": {
+    "id": 2,
+    "full_name": "alandovskis/cityloom"
+   }
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ },
+ {
+  "number": 304,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/304",
+  "title": "t",
+  "state": "closed",
+  "body": "words",
+  "merged_at": "2026-12-01T10:00:00Z",
+  "merge_commit_sha": "dddddddddddddddddddddddddddddddddddddddd",
+  "user": {
+   "login": "x",
+   "type": "Bot"
+  },
+  "head": {
+   "ref": "alex/clm-8-x",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ },
+ {
+  "number": 305,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/305",
+  "title": "t",
+  "state": "closed",
+  "body": "- #105 5555555555555555555555555555555555555555 none\n",
+  "merged_at": null,
+  "merge_commit_sha": null,
+  "user": {
+   "login": "x",
+   "type": "Bot"
+  },
+  "head": {
+   "ref": "integration/20261204-0900",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ },
+ {
+  "number": 306,
+  "html_url": "https://github.com/alandovskis/cityloom/pull/306",
+  "title": "t",
+  "state": "closed",
+  "body": "- #106 6666666666666666666666666666666666666666 none\n",
+  "merged_at": "2026-12-01T10:00:00Z",
+  "merge_commit_sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "user": {
+   "login": "x",
+   "type": "Bot"
+  },
+  "head": {
+   "ref": "integration/20261205-0900",
+   "sha": "1111111111111111111111111111111111111111",
+   "repo": null
+  },
+  "base": {
+   "ref": "main",
+   "repo": {
+    "id": 1,
+    "full_name": "alandovskis/cityloom"
+   }
+  }
+ }
+]

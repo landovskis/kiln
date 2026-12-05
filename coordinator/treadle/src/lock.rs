@@ -32,6 +32,23 @@ pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
     if err.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(None) } else { Err(format!("the pass lock {} cannot be taken: {err}", path.display())) }
 }
 
+/// For tests that take the lock again after it was dropped: whether it is free within two seconds.
+///
+/// A dropped lock is not always free at once. `flock` belongs to the open file description, and a thread of the
+/// test process that forks to spawn a program (another test's `git`, `sh`, ...) hands the child a copy of every open
+/// descriptor until its `exec` closes them (`O_CLOEXEC`). A lock dropped in that instant stays held by the child for
+/// a moment, so a test that asserts "free" the instant after the drop fails now and then, whatever the code does.
+#[cfg(test)]
+pub fn is_free_soon(path: &Path) -> bool {
+    for _ in 0..400 {
+        if try_lock(path).unwrap().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
