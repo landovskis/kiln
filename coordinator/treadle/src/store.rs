@@ -24,6 +24,38 @@ pub struct Decision {
     pub at: i64,
 }
 
+/// One thing the deploy pass did to an issue (or tried to), at `at` (seconds
+/// since the Unix epoch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployAction {
+    pub repo: String,
+    pub identifier: String,
+    pub merge_sha: String,
+    /// `deployed`, `nothing_to_deploy`, `handed_back` or `finished`.
+    pub action: String,
+    /// What was done, or the step that failed and why.
+    pub detail: String,
+    pub at: i64,
+}
+
+/// One station run in a sandbox, written once when it ends. It never holds the
+/// prompt or the model's output: `detail` is a short, redacted reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StationAttempt {
+    pub repo: String,
+    pub issue: String,
+    pub station: String,
+    pub provider: String,
+    /// The model the run reported, when it reported one.
+    pub model: Option<String>,
+    pub sandbox: String,
+    /// `succeeded`, `limit_reached`, `login_error` or `failed`.
+    pub outcome: String,
+    pub detail: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+}
+
 #[derive(Debug)]
 pub struct StoreError(String);
 
@@ -61,6 +93,27 @@ impl Store {
                 owner TEXT NOT NULL,
                 at INTEGER NOT NULL,
                 PRIMARY KEY (repo, project_id, identifier, at)
+            );
+            CREATE TABLE IF NOT EXISTS deploy_actions (
+                repo TEXT NOT NULL,
+                identifier TEXT NOT NULL,
+                merge_sha TEXT NOT NULL,
+                action TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS station_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repo TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                station TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT,
+                sandbox TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER NOT NULL
             )",
         )?;
         Ok(Store { db })
@@ -73,6 +126,63 @@ impl Store {
             params![d.key.repo, d.project, d.key.identifier, format!("{:?}", d.place), loop_name(d.owner), d.at],
         )?;
         Ok(())
+    }
+
+    /// Records one deploy action; every pass's action is a row of its own.
+    pub fn record_deploy_action(&self, a: &DeployAction) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![a.repo, a.identifier, a.merge_sha, a.action, a.detail, a.at],
+        )?;
+        Ok(())
+    }
+
+    /// Records one station run; every run is a row of its own. Returns the row's id.
+    pub fn record_attempt(&self, a: &StationAttempt) -> Result<i64, StoreError> {
+        self.db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![a.repo, a.issue, a.station, a.provider, a.model, a.sandbox, a.outcome, a.detail, a.started_at, a.ended_at],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The stored station attempts, oldest first.
+    #[cfg(test)]
+    pub fn attempts(&self) -> Vec<StationAttempt> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at FROM station_attempts ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok(StationAttempt {
+                repo: r.get(0)?,
+                issue: r.get(1)?,
+                station: r.get(2)?,
+                provider: r.get(3)?,
+                model: r.get(4)?,
+                sandbox: r.get(5)?,
+                outcome: r.get(6)?,
+                detail: r.get(7)?,
+                started_at: r.get(8)?,
+                ended_at: r.get(9)?,
+            })
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
+    /// The stored deploy actions, oldest first.
+    #[cfg(test)]
+    pub fn deploy_actions(&self) -> Vec<DeployAction> {
+        let mut stmt = self.db.prepare("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions ORDER BY rowid").unwrap();
+        stmt.query_map([], |r| {
+            Ok(DeployAction { repo: r.get(0)?, identifier: r.get(1)?, merge_sha: r.get(2)?, action: r.get(3)?, detail: r.get(4)?, at: r.get(5)? })
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
     }
 
     /// The stored rows as `(project_id, identifier, place, owner, at)`, oldest first.
@@ -114,5 +224,53 @@ mod tests {
         store.record(&decision(7, 100)).unwrap();
         store.record(&decision(7, 200)).unwrap();
         assert_eq!(store.rows().len(), 2);
+    }
+
+    #[test]
+    fn a_deploy_action_is_stored_and_a_repeat_is_a_second_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let action = DeployAction {
+            repo: "o/r".into(),
+            identifier: "CLM-7".into(),
+            merge_sha: "abc".into(),
+            action: "deployed".into(),
+            detail: "posted, closed".into(),
+            at: 100,
+        };
+        store.record_deploy_action(&action).unwrap();
+        store.record_deploy_action(&DeployAction { at: 200, ..action.clone() }).unwrap();
+        assert_eq!(store.deploy_actions(), vec![action.clone(), DeployAction { at: 200, ..action }]);
+        // The decisions table is untouched.
+        assert!(store.rows().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_before_the_attempts_table_gains_it_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE deploy_actions (repo TEXT NOT NULL, identifier TEXT NOT NULL, merge_sha TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL)",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let attempt = StationAttempt {
+            repo: "o/r".into(),
+            issue: "CLM-7".into(),
+            station: "triage".into(),
+            provider: "claude".into(),
+            model: None,
+            sandbox: "treadle-triage-clm-7-0123abcd".into(),
+            outcome: "failed".into(),
+            detail: "why".into(),
+            started_at: 1,
+            ended_at: 2,
+        };
+        store.record_attempt(&attempt).unwrap();
+        store.record_attempt(&attempt).unwrap();
+        assert_eq!(store.attempts(), vec![attempt.clone(), attempt]);
     }
 }

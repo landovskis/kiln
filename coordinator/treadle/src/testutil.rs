@@ -35,9 +35,16 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         caps_awaiting_approval: 3,
         rounds_accept: 3,
         worktrees: PathBuf::from("w"),
+        main_checkout: PathBuf::from("."),
+        done_state: "Done".to_string(),
+        feasible_label: "S-feasible".to_string(),
+        needs_review_label: "S-needs-review".to_string(),
+        needs_setup_label: "S-needs-setup".to_string(),
+        deploy_failed_label: "S-deploy-failed".to_string(),
         projects,
         db_path: PathBuf::from("db"),
         linear_token_file: PathBuf::from("t"),
+        runner: Err(Vec::new()),
     }
 }
 
@@ -91,4 +98,64 @@ impl GitSource for FakeOthers {
         }
         Ok(None)
     }
+}
+
+/// One request a local test server received.
+pub struct Request {
+    pub path: String,
+    /// Header (name lower-cased, value) pairs.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v.as_str())
+    }
+}
+
+/// A local HTTP server: `handler(request)` gives (status, body). Returns its base URL.
+pub fn serve_http(handler: impl Fn(&Request) -> (u16, String) + Send + 'static) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap_or(0);
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
+                }
+            }
+            let length = headers.iter().find(|(n, _)| n == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let (status, answer) = handler(&Request { path, headers, body });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    url
+}
+
+/// A local GraphQL server: `handler(authorization, request json)` gives (status, body).
+/// Returns the endpoint URL.
+pub fn serve(handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send + 'static) -> String {
+    let base = serve_http(move |r| {
+        let request = serde_json::from_slice(&r.body).unwrap_or(serde_json::Value::Null);
+        handler(r.header("authorization"), &request)
+    });
+    format!("{base}/graphql")
 }

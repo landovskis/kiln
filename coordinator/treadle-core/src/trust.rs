@@ -15,6 +15,11 @@ impl Trust {
         Trust { allowed_authors: allowed_authors.into_iter().filter(|a| !a.trim().is_empty()).collect() }
     }
 
+    /// Whether `author` (a Linear user id) is an allowed author, so its records count.
+    pub fn allows(&self, author: &str) -> bool {
+        self.allowed_authors.contains(author)
+    }
+
     /// A record counts when an allowed author wrote it. A `deferred` or
     /// `judging` record counts from anyone, since it only stops.
     pub fn counts(&self, r: &Record) -> bool {
@@ -77,5 +82,14 @@ mod tests {
         assert!(!trust.counts(&record("", RecordKind::Plan)));
         assert!(!trust.counts(&record("  ", RecordKind::Plan)));
         assert!(trust.counts(&record("alex", RecordKind::Plan)));
+    }
+
+    #[test]
+    fn allows_compares_the_same_user_id_form_as_counts() {
+        let trust = Trust::new(["alex".to_string(), "  ".to_string()]);
+        assert!(trust.allows("alex"));
+        assert!(!trust.allows("mallory"));
+        assert!(!trust.allows(""));
+        assert!(!trust.allows("  "));
     }
 }

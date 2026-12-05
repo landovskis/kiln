@@ -54,9 +54,16 @@ mod tests {
             caps_awaiting_approval: 5,
             rounds_accept: 3,
             worktrees: PathBuf::from("w"),
+            main_checkout: PathBuf::from("."),
+            done_state: "Done".to_string(),
+            feasible_label: "S-feasible".to_string(),
+            needs_review_label: "S-needs-review".to_string(),
+            needs_setup_label: "S-needs-setup".to_string(),
+            deploy_failed_label: "S-deploy-failed".to_string(),
             projects,
             db_path: PathBuf::from("db"),
             linear_token_file: PathBuf::from("t"),
+            runner: Err(Vec::new()),
         }
     }
 

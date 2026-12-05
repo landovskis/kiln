@@ -18,3 +18,23 @@ linear_project_id = "00000000-0000-0000-0000-000000000000"
 team = "Cityloom"
 # true stops new steps; the project's issues are still listed.
 paused = false
+
+# How a station's Claude run is built and bounded. Optional: the commands that only read and report ignore it; a
+# command that runs a station refuses to start until every key below is valid.
+# [runner]
+# The Claude model passed as --model. No default.
+# model = "claude-sonnet-5-5"
+# CPUs and memory of a station's sandbox (memory: a whole number and m or g).
+# cpus = 2
+# memory = "4g"
+# How long a station may run before it is killed.
+# timeout_seconds = 900
+# The repository a station's sandbox clones (an absolute path). No default.
+# source_repo = "/srv/cityloom"
+# The git remote that clone fetches before each station run (https or ssh address). No default.
+# source_remote = "https://github.com/alandovskis/cityloom.git"
+# The numeric uid a station's Claude runs as inside the sandbox.
+# restricted_uid = 2001
+# --allowedTools for stations that only read. Optional; this is the default. Never bare "Bash", "Write" or "Edit".
+# claude_allowed_tools = ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git show *)", "Bash(git diff *)",
+#   "Bash(git status *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(wc *)"]

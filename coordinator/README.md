@@ -68,6 +68,29 @@ Only its own SQLite file, at `db_path` (its folder is created if missing). Each 
 reads them back to place an issue, so deleting the file changes no placement. Shadow mode writes nothing to Linear,
 GitHub or git. The Linear key is read-only.
 
+## Running the triage station
+
+`treadle station run triage <ISSUE> --config <treadle.toml> [--root <repository>]` runs the triage station on one Linear
+issue; `treadle triage compare --config <treadle.toml> [--limit N] [--root <repository>]` runs it on the most recent N
+(default 10) issues that carry one of the factory's three feasibility labels and prints, per issue, Treadle's verdict
+next to the session's label and `agree` or `DISAGREE` (`AMBIGUOUS-LABELS` for an issue with two of the labels, which is
+skipped; `FAILED` for a run that failed). The labels are read from `.claude/factory/config.json`, and the session's
+verdict (its labels and its `**Factory · ...**` comments) is never shown to the station. That hides every
+`**Factory · ` comment, including a handed-back question that a person's reply answers, so some `DISAGREE` lines may be
+artefacts of the hidden context.
+
+- Both need the `[runner]` section of `treadle.toml` (every key, including `source_remote`, the git remote of the
+  coordinator's disposable clone at `source_repo`), `sbx`, and the person's Claude sign-in. Each run first refreshes
+  that clone, runs the sandbox self-check (a failed check exits 2 before any station sandbox is made) and removes stale
+  `treadle-` sandboxes.
+- Exit codes: 0 the verdict was printed (for `compare`, every run finished), 1 a run failed, 2 refused (configuration,
+  an issue that cannot be read from Linear, a failed source refresh, a failed self-check, usage), 130 stopped by Ctrl-C or
+  SIGTERM (the running station is stopped and its sandbox removed first). `source_remote` may not carry a user name or
+  password (`https://user:token@...` is refused). The verdict and the attempt id go to stdout; progress and reasons to stderr, never the prompt.
+- The runner is read-only: it writes nothing to Linear or GitHub (the Linear key is only used to read), and only a row
+  per run to Treadle's own database. Stations that write are plan 2c. The old `/factory-triage` skill stays the owner of
+  triage.
+
 ## Reading the output
 
 `shadow compare` prints, in this order:

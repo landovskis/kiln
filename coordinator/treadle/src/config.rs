@@ -21,10 +21,78 @@ pub struct Config {
     pub caps_awaiting_approval: u32,
     pub rounds_accept: u32,
     pub worktrees: PathBuf,
+    /// The repository's main checkout (the `--root`), where git's worktrees and branches are managed.
+    pub main_checkout: PathBuf,
+    /// `linear.states.done`.
+    pub done_state: String,
+    /// `linear.labels.feasible`.
+    pub feasible_label: String,
+    /// `linear.labels.needsReview`.
+    pub needs_review_label: String,
+    /// `linear.labels.needsSetup`.
+    pub needs_setup_label: String,
+    /// `linear.labels.deployFailed`.
+    pub deploy_failed_label: String,
     pub projects: Vec<ProjectConfig>,
     pub db_path: PathBuf,
     pub linear_token_file: PathBuf,
+    /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
+    /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
+    pub runner: Result<RunnerConfig, Vec<String>>,
 }
+
+impl Config {
+    /// The `[runner]` settings, or one problem per missing or bad key.
+    pub fn runner(&self) -> Result<&RunnerConfig, &[String]> {
+        self.runner.as_ref().map_err(Vec::as_slice)
+    }
+}
+
+/// How a station's Claude run is built and bounded (`[runner]` in Treadle's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerConfig {
+    /// The Claude model, passed as `--model`. No default: the choice is the operator's.
+    pub model: String,
+    /// CPUs for a station's sandbox.
+    pub cpus: u32,
+    /// Memory for a station's sandbox, as `sbx --memory` takes it (for example `4g`).
+    pub memory: String,
+    /// How long a station may run before it is killed.
+    pub timeout_seconds: u64,
+    /// The repository a station's sandbox clones. No default: it is the operator's.
+    pub source_repo: PathBuf,
+    /// The git remote the coordinator's disposable clone (`source_repo`) fetches. No default: it is the operator's.
+    pub source_remote: String,
+    /// The numeric uid a station's Claude runs as inside the sandbox.
+    pub restricted_uid: u32,
+    /// `--allowedTools` for a station that only reads: in headless mode a tool outside this list is denied.
+    pub claude_allowed_tools: Vec<String>,
+}
+
+/// What a read-only station may use unless `claude_allowed_tools` says otherwise: reading, searching and a few read-only
+/// git and shell commands. Never bare `Bash`, which would allow every command, and no `git grep` (its `-O` runs a
+/// command; `Grep` covers searching). The patterns use the `Bash(git *)` spelling `claude --help` documents.
+///
+/// Limits of this list, which the station's other defences cover instead:
+/// - `Read` and `cat` can read any file the sandbox's uid can see (for example `/proc/self/environ`); only the sandbox
+///   and `claude_cmd::UNSET_ENV` keep a secret out of reach, not this list.
+/// - It relies on Claude Code splitting a compound command (`a && b`, `a; b`, pipes) and checking each part against the
+///   allow and deny rules. That is unverified live.
+/// - `git diff`, `git show` and `git log` write a file with `--output` and run drivers with `--ext-diff` and
+///   `--textconv`; `claude_cmd` denies those options for every read-only station.
+pub const DEFAULT_ALLOWED_TOOLS: [&str; 11] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "Bash(git log *)",
+    "Bash(git show *)",
+    "Bash(git diff *)",
+    "Bash(git status *)",
+    "Bash(ls *)",
+    "Bash(cat *)",
+    "Bash(head *)",
+    "Bash(wc *)",
+];
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,6 +102,7 @@ struct RawToml {
     allowed_authors: Option<Vec<String>>,
     db_path: Option<PathBuf>,
     linear_token_file: Option<PathBuf>,
+    runner: Option<toml::Value>,
     #[serde(default)]
     projects: Vec<RawProject>,
 }
@@ -45,6 +114,16 @@ struct RawProject {
     team: Option<String>,
     #[serde(default)]
     paused: bool,
+}
+
+/// Whether an `http://` or `https://` address has a user name or password: an `@` before the first `/` after `://`.
+/// An scp-like `git@host:path` has no secret in it and is not what this asks about.
+fn http_userinfo(address: &str) -> bool {
+    let lower = address.to_ascii_lowercase();
+    let Some(rest) = ["http://", "https://"].iter().find(|scheme| lower.starts_with(**scheme)).map(|scheme| &address[scheme.len()..]) else {
+        return false;
+    };
+    rest.split('/').next().is_some_and(|authority| authority.contains('@'))
 }
 
 fn get<'a>(config: &'a Value, path: &str) -> Option<&'a Value> {
@@ -88,6 +167,118 @@ fn text_list(config: &Value, path: &str, problems: &mut Vec<String>) -> Vec<Stri
     Vec::new()
 }
 
+/// Reads `[runner]`: one problem per missing or bad key, whatever the others hold.
+fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["runner must be a table".to_string()]),
+    };
+    let text = |key: &str, problems: &mut Vec<String>| match table.get(key) {
+        None => {
+            problems.push(format!("runner.{key} is missing"));
+            None
+        }
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(_) => {
+            problems.push(format!("runner.{key} must be a text that is not blank"));
+            None
+        }
+    };
+    let model = text("model", &mut problems);
+    let memory = text("memory", &mut problems).filter(|m| {
+        let ok = m.len() > 1 && m[..m.len() - 1].bytes().all(|b| b.is_ascii_digit()) && m.ends_with(['m', 'g']) && !m.starts_with('0');
+        if !ok {
+            problems.push("runner.memory must be a whole number followed by m or g, such as 4g".to_string());
+        }
+        ok
+    });
+    let source_repo = text("source_repo", &mut problems).filter(|p| {
+        let ok = Path::new(p).is_absolute();
+        if !ok {
+            problems.push("runner.source_repo must be an absolute path".to_string());
+        }
+        ok
+    });
+    // `git clone` and `git fetch` take it as an address: never something that reads as an option or a transport.
+    let source_remote = text("source_remote", &mut problems).filter(|r| {
+        let ok = !r.starts_with('-') && !r.contains("::") && !r.chars().any(char::is_whitespace);
+        if !ok {
+            problems.push("runner.source_remote must be a repository address (no spaces, not starting with -, no ::)".to_string());
+            return false;
+        }
+        // The address lands in the clone's `.git/config`, which the sandbox mounts and Claude can read.
+        if http_userinfo(r) {
+            problems.push(
+                "runner.source_remote must not carry a user name or password (https://user:token@host/...); use a credential helper, or an ssh address"
+                    .to_string(),
+            );
+            return false;
+        }
+        true
+    });
+    // A whole number from 1 to `max`, or one problem naming the key.
+    let number = |key: &str, max: u64, problems: &mut Vec<String>| match table.get(key) {
+        None => {
+            problems.push(format!("runner.{key} is missing"));
+            None
+        }
+        Some(v) => {
+            let n = v.as_integer().and_then(|n| u64::try_from(n).ok()).filter(|n| (1..=max).contains(n));
+            if n.is_none() {
+                problems.push(format!("runner.{key} must be a whole number from 1 to {max}"));
+            }
+            n
+        }
+    };
+    let cpus = number("cpus", u32::MAX.into(), &mut problems).and_then(|n| u32::try_from(n).ok());
+    let timeout_seconds = number("timeout_seconds", i64::MAX as u64, &mut problems);
+    let restricted_uid = number("restricted_uid", u32::MAX.into(), &mut problems).and_then(|n| u32::try_from(n).ok());
+    let claude_allowed_tools = match table.get("claude_allowed_tools") {
+        None => Some(DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect()),
+        Some(toml::Value::Array(items)) => {
+            let tools: Vec<String> = items.iter().filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty())).map(str::to_string).collect();
+            if tools.is_empty() || tools.len() != items.len() {
+                problems.push("runner.claude_allowed_tools must be a list of at least one text that is not blank".to_string());
+                None
+            } else if let Some(bad) = tools.iter().find(|t| ["Bash", "Write", "Edit", "NotebookEdit"].contains(&t.as_str())) {
+                problems.push(format!("runner.claude_allowed_tools must not hold {bad}: it is the list for stations that only read"));
+                None
+            } else {
+                Some(tools)
+            }
+        }
+        Some(_) => {
+            problems.push("runner.claude_allowed_tools must be a list of at least one text that is not blank".to_string());
+            None
+        }
+    };
+    match (model, cpus, memory, timeout_seconds, source_repo, source_remote, restricted_uid, claude_allowed_tools) {
+        (
+            Some(model),
+            Some(cpus),
+            Some(memory),
+            Some(timeout_seconds),
+            Some(source_repo),
+            Some(source_remote),
+            Some(restricted_uid),
+            Some(claude_allowed_tools),
+        ) if problems.is_empty() => Ok(RunnerConfig {
+            model,
+            cpus,
+            memory,
+            timeout_seconds,
+            source_repo: PathBuf::from(source_repo),
+            source_remote,
+            restricted_uid,
+            claude_allowed_tools,
+        }),
+        _ => Err(problems),
+    }
+}
+
 /// Reads the factory's configuration under `root` and Treadle's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
@@ -114,13 +305,20 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
     let working = text(f, "linear.states.working", &mut problems);
     let review = text(f, "linear.states.review", &mut problems);
     let done = text(f, "linear.states.done", &mut problems);
+    let done_state = done.clone();
     let mut closed = vec![done];
     for extra in ["Canceled", "Duplicate"] {
         if !closed.iter().any(|c| c == extra) {
             closed.push(extra.to_string());
         }
     }
-    let wait_labels = ["needsReview", "needsSetup", "deployFailed", "blocked"].iter().map(|k| text(f, &format!("linear.labels.{k}"), &mut problems)).collect();
+    let deploy_failed_label = text(f, "linear.labels.deployFailed", &mut problems);
+    let mut wait_labels = Vec::new();
+    for key in ["needsReview", "needsSetup", "deployFailed", "blocked"] {
+        wait_labels.push(if key == "deployFailed" { deploy_failed_label.clone() } else { text(f, &format!("linear.labels.{key}"), &mut problems) });
+    }
+    let (needs_review_label, needs_setup_label) = (wait_labels[0].clone(), wait_labels[1].clone());
+    let feasible_label = text(f, "linear.labels.feasible", &mut problems);
     let repo = text(f, "github.repo", &mut problems);
     let worktrees = text(f, "worktrees", &mut problems);
     let caps_in_flight = count(f, "caps.inFlight", &mut problems);
@@ -145,7 +343,9 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
     let mut db_path = PathBuf::new();
     let mut linear_token_file = PathBuf::new();
     let mut projects = Vec::new();
+    let mut runner = Err(Vec::new());
     if let Some(raw) = raw {
+        runner = parse_runner(raw.runner.as_ref());
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one Linear user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
@@ -199,10 +399,31 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
         caps_awaiting_approval,
         rounds_accept,
         worktrees: root.join(worktrees),
+        main_checkout: root.to_path_buf(),
+        done_state,
+        feasible_label,
+        needs_review_label,
+        needs_setup_label,
+        deploy_failed_label,
         projects,
         db_path,
         linear_token_file,
+        runner,
     })
+}
+
+/// Who runs a loop, from `.claude/factory/owners.json` under `root`: `"skill"`
+/// (the session's skill) or `"treadle"`. A file that cannot be read, that is not
+/// JSON, or that gives the loop no such value is an error, never a default.
+pub fn owner(root: &Path, loop_name: &str) -> Result<String, String> {
+    let path = root.join(".claude").join("factory").join("owners.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let owners: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    match owners.get(loop_name) {
+        None => Err(format!("{} has no owner for the {loop_name} loop", path.display())),
+        Some(Value::String(s)) if s == "skill" || s == "treadle" => Ok(s.clone()),
+        Some(other) => Err(format!("{}: the owner of the {loop_name} loop must be \"skill\" or \"treadle\", not {other}", path.display())),
+    }
 }
 
 /// Checks that the token file exists and that only its owner can use it. The
@@ -277,6 +498,27 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_or_unknown_owners_value_is_an_error() {
+        let (dir, _) = setup();
+        let root = dir.path();
+        // Missing file.
+        assert!(owner(root, "deploy").unwrap_err().contains("cannot be read"));
+        let write = |body: &str| fs::write(root.join(".claude/factory/owners.json"), body).unwrap();
+        write("not json");
+        assert!(owner(root, "deploy").unwrap_err().contains("not valid JSON"));
+        write(r#"{"deploy": "robot"}"#);
+        assert!(owner(root, "deploy").unwrap_err().contains("must be \"skill\" or \"treadle\""));
+        write(r#"{"deploy": 3}"#);
+        assert!(owner(root, "deploy").is_err());
+        write(r#"{"merge": "treadle"}"#);
+        assert!(owner(root, "deploy").unwrap_err().contains("no owner for the deploy loop"));
+        write(r#"{"deploy": "skill"}"#);
+        assert_eq!(owner(root, "deploy").unwrap(), "skill");
+        write(r#"{"deploy": "treadle"}"#);
+        assert_eq!(owner(root, "deploy").unwrap(), "treadle");
+    }
+
+    #[test]
     fn loads_the_committed_factory_config() {
         // The real file, not a copy: the manifest sits at
         // .claude/factory/coordinator/treadle/.
@@ -301,6 +543,38 @@ mod tests {
         assert_eq!(cfg.place.wait_labels.len(), 4);
         assert_eq!(cfg.allowed_authors, ["alex"]);
         assert_eq!(cfg.projects[0].linear_project_id, "p1");
+    }
+
+    #[test]
+    fn the_deploy_loops_names_come_from_the_factory_config() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.done_state, "Done");
+        assert_eq!(cfg.place.working, "In Progress");
+        assert_eq!((cfg.feasible_label.as_str(), cfg.needs_review_label.as_str(), cfg.needs_setup_label.as_str()), ("feasible", "needs-review", "needs-setup"));
+        assert_eq!(cfg.deploy_failed_label, "deploy-failed");
+        assert_eq!(cfg.main_checkout, dir.path());
+    }
+
+    #[test]
+    fn a_missing_feasible_label_is_a_problem() {
+        let (dir, token) = setup();
+        let factory = dir.path().join(".claude/factory/config.json");
+        fs::write(&factory, FIXTURE.replace("\"feasible\": \"feasible\",", "")).unwrap();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.labels.feasible")), "{problems:?}");
+    }
+
+    #[test]
+    fn a_missing_deploy_failed_label_is_one_problem_not_an_empty_name() {
+        let (dir, token) = setup();
+        let factory = dir.path().join(".claude/factory/config.json");
+        fs::write(&factory, FIXTURE.replace("\"deployFailed\": \"deploy-failed\",", "")).unwrap();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert_eq!(problems.iter().filter(|p| p.contains("linear.labels.deployFailed")).count(), 1, "{problems:?}");
     }
 
     #[test]
@@ -350,5 +624,99 @@ mod tests {
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
+    }
+
+    fn runner_toml(token: &Path, runner: &str) -> String {
+        format!("{}\n[runner]\n{runner}", good_toml(token))
+    }
+
+    const GOOD_RUNNER: &str = "model = \"claude-sonnet-5-5\"\ncpus = 2\nmemory = \"4g\"\ntimeout_seconds = 900\nsource_repo = \"/srv/cityloom\"\nsource_remote = \"https://example.com/o/r.git\"\nrestricted_uid = 2001\n";
+
+    #[test]
+    fn a_missing_runner_section_is_one_config_problem_per_key() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        // The 2a commands still load without the section.
+        let cfg = load(dir.path(), &toml).expect("loads without [runner]");
+        let problems = cfg.runner().unwrap_err();
+        // The default list has no problem; every other key has exactly one.
+        for key in ["model", "cpus", "memory", "timeout_seconds", "source_repo", "source_remote", "restricted_uid"] {
+            assert_eq!(problems.iter().filter(|p| **p == format!("runner.{key} is missing")).count(), 1, "{problems:?}");
+        }
+        assert_eq!(problems.len(), 7, "{problems:?}");
+    }
+
+    #[test]
+    fn a_good_runner_section_is_read_with_the_narrow_default_tools() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        let r = cfg.runner().expect("runner");
+        assert_eq!((r.model.as_str(), r.cpus, r.memory.as_str(), r.timeout_seconds), ("claude-sonnet-5-5", 2, "4g", 900));
+        assert_eq!((r.source_repo.as_path(), r.restricted_uid), (Path::new("/srv/cityloom"), 2001));
+        assert_eq!(r.source_remote, "https://example.com/o/r.git");
+        assert!(r.claude_allowed_tools.contains(&"Read".to_string()));
+        assert!(r.claude_allowed_tools.contains(&"Bash(git log *)".to_string()));
+        assert!(r.claude_allowed_tools.iter().all(|t| t != "Bash" && t != "Write" && t != "Edit"));
+    }
+
+    #[test]
+    fn each_bad_runner_key_is_one_problem() {
+        let (dir, token) = setup();
+        let body = "model = \" \"\ncpus = 0\nmemory = \"lots\"\ntimeout_seconds = \"soon\"\nsource_repo = \"relative/path\"\nsource_remote = \"--upload-pack=x\"\nrestricted_uid = -1\nclaude_allowed_tools = [\"Read\", \"Bash\"]\n";
+        let toml = toml_for(dir.path(), &runner_toml(&token, body));
+        let cfg = load(dir.path(), &toml).expect("a bad [runner] does not stop 2a commands");
+        let problems = cfg.runner().unwrap_err();
+        for key in ["model", "cpus", "memory", "timeout_seconds", "source_repo", "source_remote", "restricted_uid", "claude_allowed_tools"] {
+            assert_eq!(problems.iter().filter(|p| p.starts_with(&format!("runner.{key} "))).count(), 1, "{key}: {problems:?}");
+        }
+        assert_eq!(problems.len(), 8, "{problems:?}");
+    }
+
+    #[test]
+    fn a_source_remote_with_a_user_name_or_password_is_one_named_problem() {
+        let (dir, token) = setup();
+        for remote in ["https://user:tok@example.com/o/r.git", "http://tok@example.com/o/r.git", "HTTPS://u:p@example.com", "https://u:p@example.com?x=/y"] {
+            let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
+            let toml = toml_for(dir.path(), &runner_toml(&token, &body));
+            let problems = load(dir.path(), &toml).expect("loads").runner().unwrap_err().to_vec();
+            assert_eq!(problems.len(), 1, "{remote}: {problems:?}");
+            assert!(problems[0].starts_with("runner.source_remote must not carry a user name or password"), "{problems:?}");
+            assert!(!problems[0].contains("tok") || problems[0].contains("token@host"), "the problem never repeats the address: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn scp_like_ssh_and_plain_addresses_are_fine_and_an_at_sign_in_the_path_is_not_userinfo() {
+        let (dir, token) = setup();
+        for remote in
+            ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "https://example.com/o/r.git", "https://example.com/users/@me/r.git", "/srv/local/r.git"]
+        {
+            let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
+            let toml = toml_for(dir.path(), &runner_toml(&token, &body));
+            let cfg = load(dir.path(), &toml).expect("loads");
+            assert_eq!(cfg.runner().expect(remote).source_remote, remote);
+        }
+    }
+
+    #[test]
+    fn a_number_too_big_for_a_u32_is_one_problem_naming_the_key() {
+        let (dir, token) = setup();
+        let body = GOOD_RUNNER.replace("cpus = 2", "cpus = 4294967296").replace("restricted_uid = 2001", "restricted_uid = 9999999999");
+        let toml = toml_for(dir.path(), &runner_toml(&token, &body));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        let problems = cfg.runner().unwrap_err();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        for key in ["cpus", "restricted_uid"] {
+            assert_eq!(problems.iter().filter(|p| p.starts_with(&format!("runner.{key} "))).count(), 1, "{key}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn a_runner_that_is_not_a_table_is_one_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("runner = 3\n{}", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.runner().unwrap_err(), ["runner must be a table"]);
     }
 }

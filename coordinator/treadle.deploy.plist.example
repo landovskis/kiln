@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not loaded by anything: runs one pass of the deploy loop every 300 seconds.
+  It acts only while .claude/factory/owners.json says "deploy": "treadle"; otherwise
+  --apply is refused and the job exits non-zero. Copy it to ~/Library/LaunchAgents/,
+  replace the placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.cityloom.treadle.deploy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/treadle</string>
+    <string>deploy</string>
+    <string>once</string>
+    <string>--apply</string>
+    <string>--config</string>
+    <string>/path/to/treadle.toml</string>
+    <string>--root</string>
+    <string>/path/to/cityloom</string>
+  </array>
+  <!-- launchd's default PATH lacks Homebrew; Treadle runs `gh` and `git` by name. Adjust to where `gh` is (`command -v gh`). -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>WorkingDirectory</key>
+  <string>/path/to/cityloom</string>
+  <key>StandardOutPath</key>
+  <string>/path/to/treadle-deploy.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/treadle-deploy.log</string>
+</dict>
+</plist>
