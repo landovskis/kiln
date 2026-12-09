@@ -25,6 +25,9 @@ pub struct Cmd {
     /// Treadle does not kill it half-way, since that would leave it neither done nor undone. Its caller
     /// checks for the interrupt before starting it.
     pub shielded: bool,
+    /// When set, the child gets exactly these variables plus `GIT_TERMINAL_PROMPT=0` and nothing inherited;
+    /// `env` and `env_remove` are then not consulted. For commands that must not see Treadle's own environment.
+    pub env_only: Option<Vec<(String, String)>>,
 }
 
 impl Cmd {
@@ -38,6 +41,7 @@ impl Cmd {
             timeout,
             secret_env: Vec::new(),
             shielded: false,
+            env_only: None,
         }
     }
 }
@@ -51,6 +55,7 @@ impl fmt::Debug for Cmd {
             .field("cwd", &self.cwd)
             .field("env_remove", &self.env_remove)
             .field("env_names", &names)
+            .field("env_only_names", &self.env_only.as_ref().map(|vars| vars.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()))
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -108,6 +113,25 @@ fn text(bytes: &Mutex<Vec<u8>>) -> String {
     String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
 }
 
+/// Sets the child's environment as `cmd` says: exactly `env_only`, or the inherited one with `env_remove` and `env`
+/// applied; `GIT_TERMINAL_PROMPT=0` either way (a `git` that wants a password must fail, not wait on a terminal).
+pub(crate) fn apply_env(command: &mut Command, cmd: &Cmd) {
+    if let Some(only) = &cmd.env_only {
+        command.env_clear();
+        for (name, value) in only {
+            command.env(name, value);
+        }
+    } else {
+        for name in &cmd.env_remove {
+            command.env_remove(name);
+        }
+        for (name, value) in &cmd.env {
+            command.env(name, value);
+        }
+    }
+    command.env("GIT_TERMINAL_PROMPT", "0");
+}
+
 fn kill_group(pid: libc::pid_t) {
     // SAFETY: kill(2) on the process group this call created; no memory is touched.
     unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -126,14 +150,7 @@ impl Shell for RealShell {
         if let Some(cwd) = &cmd.cwd {
             command.current_dir(cwd);
         }
-        for name in &cmd.env_remove {
-            command.env_remove(name);
-        }
-        for (name, value) in &cmd.env {
-            command.env(name, value);
-        }
-        // A `git` that wants a password must fail, not wait on a terminal.
-        command.env("GIT_TERMINAL_PROMPT", "0");
+        apply_env(&mut command, cmd);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => return CmdOut { stdout: String::new(), stderr: format!("{} cannot be run: {e}", cmd.program), status: None },

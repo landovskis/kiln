@@ -5,7 +5,7 @@ use treadle_core::place::{Loop, Place};
 
 use crate::config::Config;
 use crate::shadow::ShadowReport;
-use crate::store::{IntakePass, MergePass, MergeStop};
+use crate::store::{ImplementPass, IntakePass, MergePass, MergeStop};
 
 /// The loop's name as the factory prints it: `—` for no loop.
 pub fn loop_name(l: Loop) -> &'static str {
@@ -68,6 +68,19 @@ pub fn last_intake_pass_line(last: Option<&IntakePass>) -> String {
         utc_time(p.ended_at),
         p.taken,
         p.planned,
+        p.handed_back
+    )
+}
+
+/// The status line for the implement loop: its last pass, or that none has run.
+pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
+    let Some(p) = last else { return "Treadle implement · no pass has run yet".to_string() };
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" · stopped on: {why}"));
+    format!(
+        "Treadle implement · last pass {} to {} · {} advanced, {} handed back{stopped}",
+        utc_time(p.started_at),
+        utc_time(p.ended_at),
+        p.advanced,
         p.handed_back
     )
 }
@@ -239,6 +252,18 @@ mod tests {
         );
         let cut = IntakePass { stopped_on: Some("interrupted".into()), ..pass };
         assert!(last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
+    }
+
+    #[test]
+    fn status_shows_the_last_implement_pass() {
+        assert_eq!(last_implement_pass_line(None), "Treadle implement · no pass has run yet");
+        let pass = ImplementPass { started_at: 1_796_205_600, ended_at: 1_796_205_725, advanced: 3, handed_back: 1, stopped_on: None };
+        assert_eq!(
+            last_implement_pass_line(Some(&pass)),
+            "Treadle implement · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 3 advanced, 1 handed back"
+        );
+        let cut = ImplementPass { stopped_on: Some("interrupted".into()), ..pass };
+        assert!(last_implement_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
     }
 
     #[test]

@@ -190,6 +190,10 @@ fn run_one(env: &Env, texts: &Texts, issue: &IssueText) -> (Result<Value, String
         agent_file_text: &texts.agent_file,
         schema: Some(TRIAGE_SCHEMA),
         secrets: env.secrets,
+        workspace: None,
+        export_from: None,
+        max_bundle_bytes: 0,
+        files: &[],
     };
     let run: StationRun = run_station(env.sandbox, env.store, env.runner, &job, env.now);
     let attempt_id = run.attempt_id;
@@ -406,6 +410,14 @@ mod tests {
         }
         fn list_named(&self, _prefix: &str) -> Result<Vec<String>, SandboxError> {
             Ok(vec![])
+        }
+
+        fn put_file(&self, _: &str, _: &str, _: &[u8]) -> Result<(), SandboxError> {
+            Err(SandboxError::Failed("this fake moves no files".into()))
+        }
+
+        fn get_file(&self, _: &str, _: &str, _: u64) -> Result<Vec<u8>, SandboxError> {
+            Err(SandboxError::Failed("this fake moves no files".into()))
         }
     }
 

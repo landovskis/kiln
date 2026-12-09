@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not loaded by anything: runs one pass of the implement loop (docs and tests flows) every 600 seconds.
+  It acts only while .claude/factory/owners.json says "implement": "treadle" and [implement] enabled
+  is true in treadle.toml (with [implement.sonar] set); otherwise a live pass is refused and the job exits non-zero.
+  The root given to Treadle must be the MAIN checkout (a linked worktree is refused). Run the first pass by hand with
+  a limit of one issue (see the README) and watch it before scheduling this. Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
+  `launchctl bootstrap gui/$(id -u) <file>` to start it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.cityloom.treadle.implement</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/treadle</string>
+    <string>implement</string>
+    <string>once</string>
+    <string>--config</string>
+    <string>/path/to/treadle.toml</string>
+    <string>--root</string>
+    <string>/path/to/cityloom</string>
+  </array>
+  <!-- launchd's default PATH lacks Homebrew; Treadle and the gates run `gh`, `git`, `just`, `npm`, `npx`, `docker`, `python3` and `lsof` by name. Adjust to where they are (`command -v gh just npm npx docker python3 lsof`). cargo-mutants is not found by PATH: it must be the file bin/cargo-mutants under the [implement] tools_dir (default: .tools in the main checkout). -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>WorkingDirectory</key>
+  <string>/path/to/cityloom</string>
+  <key>StandardOutPath</key>
+  <string>/path/to/treadle-implement.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/treadle-implement.log</string>
+</dict>
+</plist>

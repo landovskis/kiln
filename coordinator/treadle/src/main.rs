@@ -1,12 +1,22 @@
 mod batch_cmd;
+mod bgstep;
 mod claude_cmd;
 mod cleanup;
 mod config;
 mod deploy_github;
 mod deploy_pass;
+mod evidence;
 mod faults_gate;
+mod gate_cmd;
+mod git_host;
 mod gitfacts;
 mod github;
+mod github_write;
+mod implement_cmd;
+mod implement_gh;
+mod implement_pass;
+mod implement_real;
+mod import;
 mod intake_pass;
 mod intake_queue;
 mod integrate;
@@ -14,6 +24,8 @@ mod linear;
 mod lock;
 mod merge_github;
 mod merge_pass;
+mod merge_real;
+mod merge_station;
 mod projects;
 mod runner;
 mod sandbox;
@@ -21,6 +33,7 @@ mod selfcheck;
 mod shadow;
 mod shell;
 mod site;
+mod sonar;
 mod source;
 mod source_repo;
 mod status;
@@ -28,6 +41,7 @@ mod store;
 #[cfg(test)]
 mod testutil;
 mod triage_cmd;
+mod workspace;
 mod write;
 
 use std::io::Write;
@@ -51,7 +65,8 @@ const USAGE: &str = "usage:
   treadle triage compare [--limit <N>] --config <treadle.toml> [--root <repository>]
   treadle intake once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]
   treadle merge once [--dry-run] --config <treadle.toml> [--root <repository>]
-  treadle merge clear --config <treadle.toml> [--root <repository>]";
+  treadle merge clear --config <treadle.toml> [--root <repository>]
+  treadle implement once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]";
 
 /// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -917,6 +932,9 @@ fn run_intake(args: &Args, opts: &intake_pass::IntakeOpts) -> Result<bool, Strin
 }
 
 fn run(args: &[String]) -> Result<bool, String> {
+    if args.first().map(String::as_str) == Some("implement") {
+        return implement_cmd::run(args);
+    }
     let args = parse(args)?;
     if let Some(opts) = &args.intake {
         return run_intake(&args, opts);
@@ -1922,5 +1940,14 @@ mod tests {
         let skill = std::fs::read_to_string(root.join(".claude/skills/factory-merge/SKILL.md")).expect("the merge skill is committed");
         assert!(skill.contains(r#"`.claude/factory/owners.json` says `"merge": "treadle"`"#), "the guard line names the owners.json key");
         assert!(skill.contains("stop this pass"));
+    }
+
+    #[test]
+    fn a_test_that_the_implement_skill_carries_the_owner_guard_line() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let skill = std::fs::read_to_string(root.join(".claude/skills/factory-implement/SKILL.md")).expect("the implement skill is committed");
+        assert!(skill.contains(r#"`.claude/factory/owners.json` says `"implement": "treadle"`"#), "the guard line names the owners.json key");
+        assert!(skill.contains("docs and tests flows"), "the guard line names the flows Treadle owns");
+        assert!(skill.contains("stop this pass for them"));
     }
 }

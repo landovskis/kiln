@@ -542,7 +542,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (bare, clone) = (root.path().join("bare.git"), root.path().join("clone"));
         std::fs::create_dir(&bare).unwrap();
-        git(&bare, &["init", "--bare", "-q"]);
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
         std::fs::create_dir(&clone).unwrap();
         git(&clone, &["init", "-q"]);
         git(&clone, &["remote", "add", "origin", bare.to_str().unwrap()]);

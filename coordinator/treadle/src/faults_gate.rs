@@ -117,7 +117,7 @@ fn write_plan(scratch: &Path, plan: &str) -> Result<PathBuf, String> {
 
 /// For the one refusal that means "install cargo-mutants": its backticked command, if that is an install of
 /// cargo-mutants, else the documented one. Any other refusal, or text that is not a refusal, is `None`.
-fn setup_command(stdout: &str) -> Option<String> {
+pub(crate) fn setup_command(stdout: &str) -> Option<String> {
     if !(stdout.contains("REFUSED") && stdout.contains("cargo-mutants") && stdout.contains("is not at")) {
         return None;
     }

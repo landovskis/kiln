@@ -865,7 +865,7 @@ mod tests {
     fn clone_with_main(root: &std::path::Path) -> PathBuf {
         let (bare, clone) = (root.join("bare.git"), root.join("clone"));
         std::fs::create_dir(&bare).unwrap();
-        git(&bare, &["init", "--bare", "-q"]);
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
         std::fs::create_dir(&clone).unwrap();
         git(&clone, &["init", "-q", "-b", "main"]);
         git(&clone, &["remote", "add", "origin", bare.to_str().unwrap()]);

@@ -157,7 +157,9 @@ Unproven until the first live pass (2b's live acceptance was skipped, and this i
 real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C removing the sandbox; `timeout` in the
 sandbox image; `claude --json-schema` accepting the triage schema and the planner's output shape; deny-glob and
 compound-command behaviour; the Linear GraphQL fields for children and inverse relations; `sbx exec` passing argv
-intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`. The planner may also be denied `cargo mutants` in the tests
+intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`; `sbx cp` moving a file in and out of a sandbox
+(`Sandbox::put_file` and `get_file`; the fake-runner tests pass, and `TREADLE_LIVE_SANDBOX=<name> cargo test sbx_file_round_trip_live
+-- --ignored` is the live check, not yet run; the `sbx cp` stderr wording that makes a missing file `NotFound` is unproven until then). The planner may also be denied `cargo mutants` in the tests
 flow, in which case that run fails and writes nothing.
 
 ## Running the merge loop
@@ -224,3 +226,78 @@ process whose environment holds the App token; `<main checkout>/../worktrees/int
 with a session that still uses it; under launchd, `gh` reaching its credential (keychain) from the agent's session. The integration-branch design has never been watched live on `main`, and Treadle
 ports it faithfully (a bug in the runbook is ported with it); the **Resume** path for an open batch has never run live.
 `Waiting` and Resume's re-proof recompute the batch on every pass, which costs minutes.
+
+## Running the implement loop
+
+`treadle implement once [--dry-run] [--max N] --config <treadle.toml> --root <repository>` runs one pass of the implement
+loop for the **docs and tests flows** (the `factory-implement` skill's job for those two flows, with its stations'
+runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
+worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
+skill's records in the skill's shapes. The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
+and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
+checks. Gates (`gate.py docs|tests`, `just db`, Docusaurus, Playwright, `cargo-mutants`), builds, pushes and PRs run on the
+host. The **code flow stays the skill's**: Treadle leaves those issues alone, and `factory-implement` skips only the two
+flows Treadle owns.
+
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"implement": "treadle"`, the
+  configuration has `[implement] enabled = true`, and `[implement.sonar]` and `[runner]` are set; a bad key refuses too,
+  naming it. The refusals are checked first, before the token, the lock or any file. `owners.json` stays
+  `"implement": "skill"` until the person switches it after the first watched pass.
+- `--max N` limits how many issues a pass works on. `--dry-run` needs neither the owner nor `enabled`, may run from a linked
+  worktree, takes no lock, opens no database, and runs no station, gate, build, push or write: it prints placement and the
+  intended action per issue. It still reads Linear and GitHub.
+- A live pass must be run with `--root` set to the **main checkout** (the worktrees, the gates and the factory scripts are
+  found from it); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
+  key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
+  answer `--version`, `docker info` succeeds (a running daemon), `lsof` is on `PATH`, and the file
+  `<tools_dir>/bin/cargo-mutants` exists (`PATH` does not satisfy this one); the first failure refuses with exit 2.
+- `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
+  a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
+  after a hand-back is ignored and the issue stays handed back.
+- `[implement]` (see `treadle.example.toml`): `enabled` (default off), `scratch_dir` (default
+  `<main checkout>/../worktrees/implement-scratch`), `logs_dir` (default `<main checkout>/../worktrees/implement-logs`),
+  `tools_dir` (the `.tools` directory whose `bin/` holds `cargo-mutants`; default `<main checkout>/.tools`), `heavy_limit`
+  (default 5), `gate_docs_timeout_min` (30), `gate_tests_timeout_min` (120) and `max_import_bytes` (5 MiB).
+  **`[implement.sonar]` is required while the loop is enabled** (`base_url`, `project_key`, optional `token_file`): the
+  merge station reads SonarCloud for the PR's head, and without it a PR could be ready on CI alone, so the pass refuses.
+  The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
+  `.claude/factory/config.json`.
+- **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
+  `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge` and
+  `product_owner`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
+- **`Waiting`**: an issue that needs nothing from a person but is not ready (a gate or build still running, CI pending, the
+  PR not yet `CLEAN`, the heavy-step limit reached, the pass interrupted) is reported `waiting: <why>` and left for the next
+  pass, which reads Linear, GitHub and the store again; nothing is written for it. A gate runs as a detached host
+  process that a later pass polls and collects.
+- One pass at a time: `implement.lock` beside the database; a pass that finds it held prints `another pass is running` and
+  exits 0. Each live pass records a row in the database and prints an `Implement:` line (`N advanced, N handed back, N
+  waiting`).
+- Exit codes (`implement once`): 0 the pass finished (waiting issues included) or another pass holds the lock; 1 an error,
+  or a stop (a Claude login, limit or interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
+  `[implement.sonar]`, `[runner]`, the configuration, a linked worktree as `--root`, a missing host tool, usage); 130
+  stopped by Ctrl-C or SIGTERM, between issues or before the next irreversible step.
+- A pass killed at any step is resumable: every end state is a record, a PR, a branch or a store row the next pass
+  recognises, and a repeat pushes, opens, comments and labels nothing twice. The pushes, `gh pr create|edit` and the
+  evidence-branch push are the only effects that cannot be undone, each preceded by a fresh read.
+- The gate's child environment is an allow-list (`PATH`, `HOME`, `LANG`, `E2E_PORT`, `DATABASE_URL`, `NODE_*`, `CARGO_*`,
+  `RUSTUP_*`, `TMPDIR`): no Linear key, no App token, no `GH_TOKEN`. Residual risk, accepted: test-writer-written
+  `build.rs`, proc macros and tests run on the host with that environment. Gates in a sandbox are phase 2f's.
+
+First live pass: run `--dry-run` against the real issues, then set the owner and `[implement] enabled = true` and run
+`treadle implement once --max 1`, watched, from the main checkout. A failure there is a bug to fix, not a reason to build
+by hand around it. Roll back by setting `"implement": "skill"` again, between passes.
+
+Schedule it with launchd (`treadle.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
+`npx`, `docker`, `python3` and `lsof` must be on that `PATH`, `cargo-mutants` must be the file
+`<tools_dir>/bin/cargo-mutants` (`tools_dir` defaults to `<main checkout>/.tools`), and `gh` logged in as the person):
+
+```
+*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle implement once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-implement.log 2>&1
+```
+
+**Unproven until the first live pass.** The real adapters were only tested through fakes. In particular: the bundle
+import under a real `sbx` (`sbx cp` in and out, and a bundle fetched out of a sandbox); a writing station under the guard
+inside the sandbox; `gate.py docs` and `gate.py tests` run from a launchd or cron environment (database, Node, Chromium,
+`cargo-mutants`); Docusaurus serve and Playwright screenshots under Treadle; the App-token push from a credential helper;
+PR-body parity with the skill's; five issues at once with the heavy-step limit; killing a pass mid-gate; and `gh`
+reaching its credential (keychain) under launchd.

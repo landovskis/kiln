@@ -33,9 +33,44 @@ const READ_ONLY_DENIED: [&str; 8] = [
     "Bash(git * --textconv*)",
 ];
 
-/// Whether a station only reads. Only these are supported until a writing station is added.
+/// What a station that writes may use: edit the clone, commit locally, and run the project's build and test tools. Bash
+/// only as patterns, never bare. `claude_allowed_tools` cannot hold `Edit`, `Write` or `Bash` (it is the read-only
+/// stations' list), so a writing station has this fixed list.
+pub const WRITING_ALLOWED: [&str; 15] = [
+    "Read",
+    "Glob",
+    "Grep",
+    "Edit",
+    "Write",
+    "Bash(git add *)",
+    "Bash(git commit *)",
+    "Bash(git status *)",
+    "Bash(git diff *)",
+    "Bash(git log *)",
+    "Bash(cargo *)",
+    "Bash(npm *)",
+    "Bash(npx *)",
+    "Bash(python3 *)",
+    "Bash(just *)",
+];
+
+/// Denied to a writing station (deny wins over allow): no push (Treadle pushes), no `git -c` (it can name a command to run),
+/// no rewriting of history (Treadle imports the new commits on top of the base).
+const WRITING_DENIED: [&str; 6] = ["NotebookEdit", "Bash(git push*)", "Bash(git -c*)", "Bash(git * --amend*)", "Bash(git rebase*)", "Bash(git reset --hard*)"];
+
+/// Whether a station only reads.
 fn read_only(station: Station) -> bool {
     matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::ProductOwner)
+}
+
+/// Whether a station edits and commits in its sandbox clone.
+pub fn writes(station: Station) -> bool {
+    matches!(station, Station::Writer | Station::TestWriter | Station::Merge)
+}
+
+/// The tools a station's run allows: the configured list for a station that only reads, [`WRITING_ALLOWED`] for one that writes.
+pub fn allowed_tools(station: Station, cfg: &RunnerConfig) -> Vec<String> {
+    if writes(station) { WRITING_ALLOWED.map(String::from).to_vec() } else { cfg.claude_allowed_tools.clone() }
 }
 
 /// 16 random bytes as 32 lowercase hex characters, from the operating system (`/dev/urandom`), for a run's marker.
@@ -49,8 +84,8 @@ pub fn new_nonce() -> Result<String, String> {
 
 /// The Claude command for one station run. `run_id` must be `[A-Za-z0-9-]+` and `nonce` 16 or more lowercase hex
 /// characters (from [`new_nonce`]); anything else is an error, so neither can add regex metacharacters to the `pkill`
-/// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed because Claude rejects it. A station that writes is an error
-/// until plan 2c.
+/// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed
+/// because Claude rejects it. A station the runner does not run (`Implement`, `Capture`) is an error.
 pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
     if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(format!("run_id must be [A-Za-z0-9-]+, not {run_id:?}"));
@@ -58,8 +93,8 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     if nonce.len() < 16 || !nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("the nonce must be 16 or more lowercase hex characters".to_string());
     }
-    if !read_only(station) {
-        return Err("writing stations are not supported until plan 2c".to_string());
+    if !read_only(station) && !writes(station) {
+        return Err(format!("the {station:?} station is not run by the runner"));
     }
     // The nonce keeps an issue from quoting the marker; the `:end` keeps one run's marker from being the start of
     // another's (run-1, run-10).
@@ -86,9 +121,13 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     argv.extend(["--setting-sources", "project", "--strict-mcp-config", "--model"].map(String::from));
     argv.push(cfg.model.clone());
     argv.push("--allowedTools".to_string());
-    argv.extend(cfg.claude_allowed_tools.iter().cloned());
+    argv.extend(allowed_tools(station, cfg));
     argv.push("--disallowedTools".to_string());
-    argv.extend(READ_ONLY_DENIED.map(String::from));
+    if writes(station) {
+        argv.extend(WRITING_DENIED.map(String::from));
+    } else {
+        argv.extend(READ_ONLY_DENIED.map(String::from));
+    }
     Ok(StationCommand { argv, env: Vec::new(), marker })
 }
 
@@ -156,6 +195,7 @@ mod tests {
             source_remote: "https://example.com/o/r.git".to_string(),
             restricted_uid: 2001,
             claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
+            per_station: Default::default(),
         }
     }
 
@@ -294,11 +334,49 @@ mod tests {
         assert!(build(Station::Implement, "p", None, &cfg(), "r1", NONCE).is_err());
     }
 
+    /// What a writing station may use, written out: a change to the list must change this test.
+    const WRITING_ALLOWED: [&str; 15] = [
+        "Read",
+        "Glob",
+        "Grep",
+        "Edit",
+        "Write",
+        "Bash(git add *)",
+        "Bash(git commit *)",
+        "Bash(git status *)",
+        "Bash(git diff *)",
+        "Bash(git log *)",
+        "Bash(cargo *)",
+        "Bash(npm *)",
+        "Bash(npx *)",
+        "Bash(python3 *)",
+        "Bash(just *)",
+    ];
+    /// What a writing station is denied: it commits locally and never pushes, rewrites or runs configured commands.
+    const WRITING_DENIED: [&str; 6] =
+        ["NotebookEdit", "Bash(git push*)", "Bash(git -c*)", "Bash(git * --amend*)", "Bash(git rebase*)", "Bash(git reset --hard*)"];
+
     #[test]
-    fn a_writing_station_is_refused_until_plan_2c() {
-        for station in [Station::TestWriter, Station::Implement, Station::Writer, Station::Capture, Station::Merge] {
-            let err = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap_err();
-            assert_eq!(err, "writing stations are not supported until plan 2c", "{station:?}");
+    fn writing_stations_get_edit_tools_and_no_push() {
+        for station in [Station::Writer, Station::TestWriter, Station::Merge] {
+            let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
+            let allowed_at = argv.iter().position(|a| a == "--allowedTools").unwrap();
+            let denied_at = argv.iter().position(|a| a == "--disallowedTools").unwrap();
+            assert_eq!(argv[allowed_at + 1..denied_at], WRITING_ALLOWED.map(s), "{station:?}");
+            assert_eq!(argv[denied_at + 1..], WRITING_DENIED.map(s), "{station:?}");
+            assert_eq!(allowed_tools(station, &cfg()), WRITING_ALLOWED.map(s));
+            // Edit and Write are allowed and not denied; Bash is only ever a pattern; nothing allowed is a push.
+            let (allowed, denied) = (&argv[allowed_at + 1..denied_at], &argv[denied_at + 1..]);
+            assert!(allowed.contains(&s("Edit")) && allowed.contains(&s("Write")) && !denied.contains(&s("Edit")) && !denied.contains(&s("Write")));
+            assert!(!allowed.contains(&s("Bash")) && !allowed.iter().any(|t| t.contains("push") || t.contains("rebase") || t.contains("amend")));
+            // The read-only denials (`--output`, `--ext-diff`) are for read-only stations only.
+            assert!(!denied.iter().any(|t| t.contains("--output") || t.contains("--textconv")), "{denied:?}");
+        }
+        // The configured list is the read-only stations' own, whatever it holds.
+        assert_eq!(allowed_tools(Station::Reviewer, &cfg()), allowed());
+        // A station the runner does not run is still an error.
+        for station in [Station::Implement, Station::Capture] {
+            assert!(build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).is_err(), "{station:?}");
         }
     }
 

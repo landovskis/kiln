@@ -45,8 +45,8 @@ pub struct Stop {
     pub detail: String,
 }
 
-const STOP_LOGIN: &str = "Claude login failed";
-const STOP_LIMIT: &str = "Claude limit reached";
+pub(crate) const STOP_LOGIN: &str = "Claude login failed";
+pub(crate) const STOP_LIMIT: &str = "Claude limit reached";
 
 /// The triage's three texts, kept for the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -679,7 +679,18 @@ fn planner_instructions(agent_file: &str, returned_with: Option<&str>) -> String
 impl ClaudeStations<'_> {
     fn run(&self, station: Station, issue: &IssueText, block: &str, agent_file: &str, schema: Option<&str>) -> Result<Value, RunErr> {
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: issue.identifier.clone() };
-        let job = StationJob { station, issue: &key, issue_block: block, agent_file_text: agent_file, schema, secrets: self.secrets };
+        let job = StationJob {
+            station,
+            issue: &key,
+            issue_block: block,
+            agent_file_text: agent_file,
+            schema,
+            secrets: self.secrets,
+            workspace: None,
+            export_from: None,
+            max_bundle_bytes: 0,
+            files: &[],
+        };
         let run = run_station(self.sandbox, self.store, self.runner, &job, self.now);
         // A sign-in problem or a spent limit is the same for every issue: the pass stops instead of trying the next.
         let phrase = match run.outcome {
@@ -1998,6 +2009,14 @@ mod tests {
         fn list_named(&self, _: &str) -> Result<Vec<String>, crate::sandbox::SandboxError> {
             Ok(vec![])
         }
+
+        fn put_file(&self, _: &str, _: &str, _: &[u8]) -> Result<(), crate::sandbox::SandboxError> {
+            Err(crate::sandbox::SandboxError::Failed("this fake moves no files".into()))
+        }
+
+        fn get_file(&self, _: &str, _: &str, _: u64) -> Result<Vec<u8>, crate::sandbox::SandboxError> {
+            Err(crate::sandbox::SandboxError::Failed("this fake moves no files".into()))
+        }
     }
 
     #[test]
@@ -2016,6 +2035,7 @@ mod tests {
             source_remote: "https://example.com/o/r.git".to_string(),
             restricted_uid: 2001,
             claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
+            per_station: Default::default(),
         };
         let sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
         let now = || 1;

@@ -681,4 +681,24 @@ mod tests {
             assert_eq!(r.kind, RecordKind::HandedBack { station: "merge".into() });
         }
     }
+
+    #[test]
+    fn the_records_the_implement_loop_writes_are_read_by_the_merge_loops_readers() {
+        use crate::implement_text as text;
+        use crate::record::Verdict;
+        let read =
+            |body: String| parse_record(&Comment { id: "c".into(), author: "alex".into(), created_at: 1, body }).expect("a record the old readers parse");
+        let docs = read(text::docs_record(H1, "pages: 2", "notes").unwrap());
+        let tests = read(text::tests_record(H1, "caught: 3", "notes", &[]).unwrap());
+        let review = read(text::review_record(1, Verdict::Pass, H1, false, &[], "").unwrap());
+        let pr = read(text::pr_record("https://github.com/o/r/pull/7"));
+        assert_eq!(docs.kind, RecordKind::Docs { sha: H1.into() });
+        assert_eq!(tests.kind, RecordKind::Tests { sha: H1.into() });
+        assert_eq!(review.kind, RecordKind::Review { k: 1, verdict: Verdict::Pass, sha: H1.into() });
+        // The merge loop's missing-records reader finds the PR by Treadle's own `PR` record, as it does the skill's.
+        let issues = [issue("CLM-7", vec![docs, review, pr])];
+        let batches = [batch(true, vec![line(7, H1, Some("CLM-7"))])];
+        let missing = missing_records(&batches, &issues, &proves, &trust());
+        assert!(matches!(missing.as_slice(), [MissingRecord::Post { issue, pr: 7, .. }] if issue == "CLM-7"), "{missing:?}");
+    }
 }

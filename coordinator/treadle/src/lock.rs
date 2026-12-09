@@ -7,6 +7,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+/// The implement loop's lock sits beside the database, next to the intake and merge loops' own.
+pub fn implement_lock_path(db_path: &Path) -> std::path::PathBuf {
+    db_path.with_file_name("implement.lock")
+}
+
 /// Holds the lock while it lives; dropping it closes the file, which frees it.
 pub struct PassLock {
     _file: File,
@@ -70,7 +75,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pass.lock");
         drop(try_lock(&path).unwrap().unwrap());
-        assert!(try_lock(&path).unwrap().is_some());
+        assert!(is_free_soon(&path));
     }
 
     #[test]
@@ -118,5 +123,14 @@ mod tests {
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
         child.wait().unwrap();
         assert!(try_lock(&path).unwrap().is_some(), "the kernel freed it");
+    }
+
+    #[test]
+    fn the_implement_lock_sits_beside_the_database_and_is_not_another_loops() {
+        let db = Path::new("/var/lib/treadle/treadle.db");
+        assert_eq!(implement_lock_path(db), Path::new("/var/lib/treadle/implement.lock"));
+        for other in ["intake.lock", "merge.lock"] {
+            assert_ne!(implement_lock_path(db), db.with_file_name(other));
+        }
     }
 }

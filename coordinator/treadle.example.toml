@@ -2,6 +2,10 @@
 
 # Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
 # send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
+# Include your own id. The implement loop hands an issue back to a person by a comment and a label, and only a comment
+# whose author is listed here counts as that person's: without your id, your "continue" after a hand-back is ignored and the
+# issue stays handed back. The Linear key's own user must be listed too, or Treadle's records would not be trusted and the
+# write commands refuse to run.
 allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 
 # Where Treadle keeps its state.
@@ -39,6 +43,13 @@ paused = false
 # claude_allowed_tools = ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git show *)", "Bash(git diff *)",
 #   "Bash(git status *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(wc *)"]
 
+# Per-station overrides of the [runner] values, optional: a station without one gets the shared values. Keys: model,
+# memory, timeout_seconds. Stations: triage, planner, test_writer, implement, writer, reviewer, capture, evidence_check,
+# merge, product_owner. The merge station is meant to run on Opus:
+# [runner.stations.merge]
+# model = "claude-opus-5"
+# timeout_seconds = 3600
+
 # The intake loop. Optional: the commands that never run it ignore the section; the intake command refuses to start until
 # tools_dir is valid.
 # [intake]
@@ -56,3 +67,34 @@ paused = false
 # integration_dir = "/srv/worktrees/integration"
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
+
+# The implement loop (docs and tests flows). Optional, and every key has a default: `treadle implement once` is live by
+# default and refuses unless owners.json says "implement": "treadle", enabled is true here, and [implement.sonar] and [runner]
+# are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
+# rounds.green, rounds.review, rounds.evidence, github.base, github.evidenceBranch, linear.team and linear.states.* from
+# .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds.
+# [implement]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# Where each issue's imports and captures are staged (an absolute path). Default: <main checkout>/../worktrees/implement-scratch.
+# scratch_dir = "/srv/worktrees/implement-scratch"
+# Where gate and capture logs are kept (an absolute path). Default: <main checkout>/../worktrees/implement-logs.
+# logs_dir = "/srv/worktrees/implement-logs"
+# The .tools directory whose bin/ holds cargo-mutants (an absolute path; the same meaning as [intake] tools_dir).
+# Default: <main checkout>/.tools.
+# tools_dir = "/srv/cityloom/.tools"
+# Heavy steps (site build, tests gate, evidence capture builds) running at once. Default 5.
+# heavy_limit = 5
+# How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120.
+# gate_docs_timeout_min = 30
+# gate_tests_timeout_min = 120
+# The most a station's commits may add, in bytes. Default 5242880 (5 MiB).
+# max_import_bytes = 5242880
+
+# Where the implement loop reads SonarCloud. Required while the loop is enabled: the merge station reads Sonar for the PR's
+# head, and without it a PR could be ready on CI alone, so the pass refuses. The calls are the unauthenticated GETs merge.md
+# makes, so no token is needed; token_file (an absolute path) is there for a host that wants one.
+# [implement.sonar]
+# base_url = "https://sonarcloud.io"
+# project_key = "alandovskis_cityloom"
+# token_file = "/etc/treadle/sonar-token"

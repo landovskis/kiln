@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use treadle_core::facts::{IssueKey, RawIssue, WorktreeFacts};
 use treadle_core::place::PlaceConfig;
 
-use crate::config::{Config, ProjectConfig};
+use crate::config::{Config, ProjectConfig, StateNames};
 use crate::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
 
 pub fn project(id: &str, paused: bool) -> ProjectConfig {
@@ -47,6 +47,14 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         runner: Err(Vec::new()),
         intake: Err(Vec::new()),
         merge: Err(Vec::new()),
+        rounds_green: 3,
+        rounds_review: 3,
+        rounds_evidence: 3,
+        github_base: "main".to_string(),
+        evidence_branch: "factory-evidence".to_string(),
+        linear_team: "Cityloom".to_string(),
+        states: StateNames { working: "In Progress".to_string(), review: "In Review".to_string(), triage: "Triage".to_string(), done: "Done".to_string() },
+        implement: Err(Vec::new()),
     }
 }
 

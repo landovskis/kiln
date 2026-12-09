@@ -4,7 +4,7 @@
 use std::fmt;
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use treadle_core::facts::IssueKey;
 use treadle_core::place::{Loop, Place};
 
@@ -118,6 +118,35 @@ pub struct MergePass {
     pub stopped_on: Option<String>,
 }
 
+/// One implement pass, written once when it ends. Counts, times and a short fixed phrase only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplementPass {
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub advanced: u32,
+    pub handed_back: u32,
+    /// Why the pass stopped early, when it did; cut to 200 characters on storing.
+    pub stopped_on: Option<String>,
+}
+
+/// The lease on one step of one issue (a gate, a capture, a setup command). A lease is live until it is
+/// finished or its `expires_at` (seconds since the Unix epoch) passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The issue's full identifier, `CLM-<n>`.
+    pub issue: String,
+    pub step: String,
+    /// The worktree head the step runs against.
+    pub head: String,
+    pub pid: u32,
+    pub started_at: i64,
+    pub expires_at: i64,
+    /// Whether the step counts against the limit on heavy steps.
+    pub heavy: bool,
+    /// Where the step leaves its verdict, when it leaves one.
+    pub verdict_path: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct StoreError(String);
 
@@ -221,6 +250,45 @@ impl Store {
                 handed_back INTEGER NOT NULL,
                 errors INTEGER NOT NULL,
                 stopped_on TEXT
+            );
+            CREATE TABLE IF NOT EXISTS implement_passes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER NOT NULL,
+                advanced INTEGER NOT NULL,
+                handed_back INTEGER NOT NULL,
+                stopped_on TEXT
+            );
+            -- One port per issue, for life; no two issues share one.
+            CREATE TABLE IF NOT EXISTS ports (
+                issue TEXT PRIMARY KEY,
+                port INTEGER NOT NULL UNIQUE
+            );
+            -- One live lease per issue and step; finishing or expiring a step removes its row.
+            CREATE TABLE IF NOT EXISTS steps (
+                issue TEXT NOT NULL,
+                step TEXT NOT NULL,
+                head TEXT NOT NULL,
+                pid INTEGER NOT NULL,
+                started_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                heavy INTEGER NOT NULL,
+                verdict_path TEXT,
+                PRIMARY KEY (issue, step)
+            );
+            CREATE TABLE IF NOT EXISTS implement_rounds (
+                issue TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                count INTEGER NOT NULL,
+                PRIMARY KEY (issue, kind)
+            );
+            -- A moment the implement pass remembers per issue and kind (when a head was first prepared, which person's
+            -- comment already reset the counters, which head's evidence went up).
+            CREATE TABLE IF NOT EXISTS implement_marks (
+                issue TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                at INTEGER NOT NULL,
+                PRIMARY KEY (issue, kind)
             )",
         )?;
         // Additive: a database made before `rerun_at` existed gets the column; one that has it is left alone.
@@ -452,6 +520,159 @@ impl Store {
 }
 
 /// A PR number as SQLite stores it (rusqlite has no `u64`).
+// The implement loop's tables; the implement pass (a later task) is their caller.
+impl Store {
+    /// Records one implement pass; every pass is a row of its own. Returns the row's id.
+    pub fn record_implement_pass(&self, p: &ImplementPass) -> Result<i64, StoreError> {
+        let stopped_on = p.stopped_on.as_ref().map(|s| s.chars().take(STOPPED_ON_LIMIT).collect::<String>());
+        self.db.execute(
+            "INSERT INTO implement_passes (started_at, ended_at, advanced, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![p.started_at, p.ended_at, p.advanced, p.handed_back, stopped_on],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// The most recent implement pass, if any.
+    pub fn last_implement_pass(&self) -> Result<Option<ImplementPass>, StoreError> {
+        let mut stmt = self.db.prepare("SELECT started_at, ended_at, advanced, handed_back, stopped_on FROM implement_passes ORDER BY id DESC LIMIT 1")?;
+        let mut rows = stmt.query_map([], |r| {
+            Ok(ImplementPass { started_at: r.get(0)?, ended_at: r.get(1)?, advanced: r.get(2)?, handed_back: r.get(3)?, stopped_on: r.get(4)? })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// The port the issue's workspace serves on: `base` plus the issue's number, or the next port after it that
+    /// `taken` does not report in use and no other issue holds. Once allocated it is kept for the issue's life: a
+    /// second call returns it without asking `taken`. `taken` answers `Err` when it cannot tell (the error aborts the
+    /// transaction: no port is recorded). Errors when the issue has no number or the ports run past 65535.
+    pub fn port_for(&mut self, issue: &str, base: u16, taken: &dyn Fn(u16) -> Result<bool, String>) -> Result<u16, StoreError> {
+        // Immediate: the lookup is followed by a write, and two passes must not both pick the same free port.
+        let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let kept: Option<i64> = tx.query_row("SELECT port FROM ports WHERE issue = ?1", params![issue], |r| r.get(0)).optional()?;
+        if let Some(port) = kept {
+            return u16::try_from(port).map_err(|_| StoreError(format!("the stored port {port} for {issue} is out of range")));
+        }
+        let number = issue
+            .rsplit('-')
+            .next()
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(|| StoreError(format!("{issue} has no issue number to derive a port from")))?;
+        let out_of_range = || StoreError(format!("no free port for {issue} between {base}+{number} and 65535"));
+        let mut port = u16::try_from(u32::from(base) + number).map_err(|_| out_of_range())?;
+        loop {
+            let held = tx.prepare("SELECT 1 FROM ports WHERE port = ?1")?.exists(params![port])?;
+            if !held && !taken(port).map_err(StoreError)? {
+                break;
+            }
+            port = port.checked_add(1).ok_or_else(out_of_range)?;
+        }
+        tx.execute("INSERT INTO ports (issue, port) VALUES (?1, ?2)", params![issue, port])?;
+        tx.commit()?;
+        Ok(port)
+    }
+
+    /// Records the lease on a step as it begins, replacing an earlier lease of the same issue and step.
+    pub fn begin_step(&self, s: &Step) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO steps (issue, step, head, pid, started_at, expires_at, heavy, verdict_path) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![s.issue, s.step, s.head, s.pid, s.started_at, s.expires_at, s.heavy, s.verdict_path],
+        )?;
+        Ok(())
+    }
+
+    /// Releases the lease; false when there was none (finished already, or swept as expired).
+    pub fn finish_step(&self, issue: &str, step: &str) -> Result<bool, StoreError> {
+        Ok(self.db.execute("DELETE FROM steps WHERE issue = ?1 AND step = ?2", params![issue, step])? > 0)
+    }
+
+    /// The lease on the issue's step, expired or not.
+    pub fn step(&self, issue: &str, step: &str) -> Result<Option<Step>, StoreError> {
+        let mut stmt =
+            self.db.prepare("SELECT issue, step, head, pid, started_at, expires_at, heavy, verdict_path FROM steps WHERE issue = ?1 AND step = ?2")?;
+        let mut rows = stmt.query_map(params![issue, step], step_from_row)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// How many heavy steps hold a live lease at `now`; a lease expires at its `expires_at`.
+    pub fn running_heavy(&self, now: i64) -> Result<u32, StoreError> {
+        Ok(self.db.query_row("SELECT COUNT(*) FROM steps WHERE heavy = 1 AND expires_at > ?1", params![now], |r| r.get(0))?)
+    }
+
+    /// The leases that have expired at `now`, oldest start first, and leaves them where they are: the caller stops what each
+    /// one started and only then releases it (`finish_step`): deleting first would lose the pid of a process that may still run.
+    pub fn expired_steps(&self, now: i64) -> Result<Vec<Step>, StoreError> {
+        let mut stmt = self.db.prepare(
+            "SELECT issue, step, head, pid, started_at, expires_at, heavy, verdict_path FROM steps WHERE expires_at <= ?1 ORDER BY started_at, issue, step",
+        )?;
+        Ok(stmt.query_map(params![now], step_from_row)?.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Counts one more round of `kind` for the issue; returns the count now.
+    pub fn bump_round(&self, issue: &str, kind: &str) -> Result<u32, StoreError> {
+        Ok(self.db.query_row(
+            "INSERT INTO implement_rounds (issue, kind, count) VALUES (?1, ?2, 1) ON CONFLICT (issue, kind) DO UPDATE SET count = count + 1 RETURNING count",
+            params![issue, kind],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// The rounds of `kind` counted for the issue; 0 when none.
+    pub fn round(&self, issue: &str, kind: &str) -> Result<u32, StoreError> {
+        let count: Option<u32> =
+            self.db.query_row("SELECT count FROM implement_rounds WHERE issue = ?1 AND kind = ?2", params![issue, kind], |r| r.get(0)).optional()?;
+        Ok(count.unwrap_or(0))
+    }
+
+    /// The moment (seconds, or any whole number the caller chose) remembered for the issue's `kind`.
+    pub fn mark(&self, issue: &str, kind: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.db.query_row("SELECT at FROM implement_marks WHERE issue = ?1 AND kind = ?2", params![issue, kind], |r| r.get(0)).optional()?)
+    }
+
+    /// Whether the issue has a mark whose kind starts with `prefix` (for any head).
+    pub fn has_mark_with_prefix(&self, issue: &str, prefix: &str) -> Result<bool, StoreError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM implement_marks WHERE issue = ?1 AND substr(kind, 1, length(?2)) = ?2)",
+            params![issue, prefix],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Remembers `at` for the issue's `kind`, replacing what was there.
+    pub fn set_mark(&self, issue: &str, kind: &str, at: i64) -> Result<(), StoreError> {
+        self.db.execute("INSERT OR REPLACE INTO implement_marks (issue, kind, at) VALUES (?1, ?2, ?3)", params![issue, kind, at])?;
+        Ok(())
+    }
+
+    /// Remembers `at` unless a moment is already kept for the issue's `kind`; answers the one now kept.
+    pub fn mark_once(&self, issue: &str, kind: &str, at: i64) -> Result<i64, StoreError> {
+        Ok(self.db.query_row(
+            "INSERT INTO implement_marks (issue, kind, at) VALUES (?1, ?2, ?3) ON CONFLICT (issue, kind) DO UPDATE SET at = at RETURNING at",
+            params![issue, kind, at],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Sets the issue's count of `kind` back to 0.
+    pub fn reset_round(&self, issue: &str, kind: &str) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM implement_rounds WHERE issue = ?1 AND kind = ?2", params![issue, kind])?;
+        Ok(())
+    }
+}
+
+fn step_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Step> {
+    Ok(Step {
+        issue: r.get(0)?,
+        step: r.get(1)?,
+        head: r.get(2)?,
+        pid: r.get(3)?,
+        started_at: r.get(4)?,
+        expires_at: r.get(5)?,
+        heavy: r.get(6)?,
+        verdict_path: r.get(7)?,
+    })
+}
+
 fn pr_to_sql(pr: u64) -> Result<i64, StoreError> {
     i64::try_from(pr).map_err(|_| StoreError(format!("PR number {pr} is out of range")))
 }
@@ -824,5 +1045,211 @@ mod tests {
         assert_eq!(b.open_stop().unwrap().unwrap().id, id);
         assert!(b.clear_stop(200).unwrap());
         assert!(a.record_stop(&stop(300)).is_ok());
+    }
+
+    fn lease(issue: &str, step: &str, heavy: bool, expires_at: i64) -> Step {
+        Step {
+            issue: issue.into(),
+            step: step.into(),
+            head: "abc123".into(),
+            pid: 4242,
+            started_at: 100,
+            expires_at,
+            heavy,
+            verdict_path: Some("/scratch/verdict.json".into()),
+        }
+    }
+
+    fn implement_pass() -> ImplementPass {
+        ImplementPass { started_at: 10, ended_at: 20, advanced: 3, handed_back: 1, stopped_on: Some("the interrupt".into()) }
+    }
+
+    #[test]
+    fn a_database_from_before_the_implement_tables_gains_them_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            // The schema 2d left: the merge tables, none of the implement ones.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE merge_passes (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL, outcome TEXT NOT NULL, dispatched INTEGER NOT NULL, merged INTEGER NOT NULL, records INTEGER NOT NULL, handed_back INTEGER NOT NULL, errors INTEGER NOT NULL, stopped_on TEXT);
+                 INSERT INTO merge_passes (started_at, ended_at, outcome, dispatched, merged, records, handed_back, errors) VALUES (1, 2, 'idle', 0, 0, 0, 0, 0)",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.last_implement_pass().unwrap(), None);
+        store.record_implement_pass(&implement_pass()).unwrap();
+        assert_eq!(store.last_implement_pass().unwrap(), Some(implement_pass()));
+        assert_eq!(store.port_for("CLM-7", 20000, &|_| Ok(false)).unwrap(), 20007);
+        store.begin_step(&lease("CLM-7", "gate", true, 500)).unwrap();
+        assert!(store.step("CLM-7", "gate").unwrap().is_some());
+        assert_eq!(store.bump_round("CLM-7", "green").unwrap(), 1);
+        assert!(store.last_merge_pass().unwrap().is_some());
+        // Opening again changes nothing.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.round("CLM-7", "green").unwrap(), 1);
+        assert_eq!(store.step("CLM-7", "gate").unwrap(), Some(lease("CLM-7", "gate", true, 500)));
+    }
+
+    #[test]
+    fn the_last_implement_pass_is_the_newest_and_its_stopped_on_is_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.record_implement_pass(&implement_pass()).unwrap();
+        let second = ImplementPass { advanced: 0, stopped_on: Some("é".repeat(500)), ..implement_pass() };
+        store.record_implement_pass(&second).unwrap();
+        assert_eq!(store.last_implement_pass().unwrap(), Some(ImplementPass { stopped_on: Some("é".repeat(200)), ..second }));
+    }
+
+    #[test]
+    fn a_port_is_kept_for_the_issue_and_never_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.port_for("CLM-12", 20000, &|_| Ok(false)).unwrap(), 20012);
+        // Kept for life, even when something else now listens on it.
+        assert_eq!(store.port_for("CLM-12", 20000, &|p| Ok(p == 20012)).unwrap(), 20012);
+        // Another issue whose own number collides never gets it.
+        assert_eq!(store.port_for("OTH-12", 20000, &|_| Ok(false)).unwrap(), 20013);
+        assert_eq!(store.port_for("OTH-13", 20000, &|_| Ok(false)).unwrap(), 20014);
+        assert_eq!(store.port_for("CLM-13", 20000, &|_| Ok(false)).unwrap(), 20015);
+    }
+
+    #[test]
+    fn a_probe_that_cannot_tell_records_no_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        let err = store.port_for("CLM-7", 20000, &|_| Err("lsof is missing".to_string())).unwrap_err();
+        assert!(err.to_string().contains("lsof is missing"), "{err}");
+        // Had 20007 been recorded, it would be returned now whatever the probe says.
+        assert_eq!(store.port_for("CLM-7", 20000, &|p| Ok(p == 20007)).unwrap(), 20008);
+    }
+
+    #[test]
+    fn a_taken_port_moves_to_the_next_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.port_for("CLM-5", 20000, &|p| Ok(p == 20005 || p == 20006)).unwrap(), 20007);
+        // The sum past the top of the range is an error, not a wrap or a panic.
+        assert!(store.port_for("CLM-60000", 20000, &|_| Ok(false)).is_err());
+        assert!(store.port_for("CLM-1", 65535, &|_| Ok(true)).is_err());
+        // An identifier with no number cannot be given a port.
+        assert!(store.port_for("nonsense", 20000, &|_| Ok(false)).is_err());
+        // A failed allocation leaves nothing behind.
+        assert_eq!(store.port_for("CLM-1", 20000, &|_| Ok(false)).unwrap(), 20001);
+    }
+
+    #[test]
+    fn expired_steps_are_listed_and_left_in_place_for_the_caller_to_stop_and_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.begin_step(&Step { pid: 41, started_at: 20, ..lease("CLM-2", "docs", true, 200) }).unwrap();
+        store.begin_step(&Step { pid: 42, started_at: 10, ..lease("CLM-1", "docs", true, 150) }).unwrap();
+        store.begin_step(&lease("CLM-3", "docs", true, 1000)).unwrap();
+        let expired = store.expired_steps(200).unwrap();
+        assert_eq!(expired.iter().map(|s| (s.issue.as_str(), s.pid)).collect::<Vec<_>>(), vec![("CLM-1", 42), ("CLM-2", 41)]);
+        // Nothing was deleted: the pids are still there to be stopped.
+        assert!(store.step("CLM-1", "docs").unwrap().is_some() && store.step("CLM-2", "docs").unwrap().is_some());
+        assert!(store.finish_step("CLM-1", "docs").unwrap());
+        assert_eq!(store.expired_steps(200).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn heavy_steps_are_counted_and_an_expired_lease_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.begin_step(&lease("CLM-1", "gate", true, 1000)).unwrap();
+        store.begin_step(&lease("CLM-2", "gate", true, 200)).unwrap();
+        store.begin_step(&lease("CLM-3", "capture", false, 1000)).unwrap();
+        store.begin_step(&lease("CLM-4", "capture", true, 1000)).unwrap();
+        assert_eq!(store.running_heavy(150).unwrap(), 3);
+        // A lease is expired from its `expires_at` on.
+        assert_eq!(store.running_heavy(200).unwrap(), 2);
+        // Finishing releases the lease; finishing twice says so.
+        assert!(store.finish_step("CLM-4", "capture").unwrap());
+        assert!(!store.finish_step("CLM-4", "capture").unwrap());
+        assert_eq!(store.running_heavy(150).unwrap(), 2);
+        // An expired lease is listed and stays until it is finished; nothing else is listed.
+        assert_eq!(store.expired_steps(200).unwrap(), vec![lease("CLM-2", "gate", true, 200)]);
+        assert!(store.step("CLM-2", "gate").unwrap().is_some());
+        assert!(store.finish_step("CLM-2", "gate").unwrap());
+        assert!(store.step("CLM-2", "gate").unwrap().is_none());
+        assert!(store.step("CLM-1", "gate").unwrap().is_some());
+        assert!(store.expired_steps(200).unwrap().is_empty());
+        // Beginning the same step again replaces its lease.
+        store.begin_step(&Step { pid: 7, ..lease("CLM-1", "gate", true, 2000) }).unwrap();
+        assert_eq!(store.step("CLM-1", "gate").unwrap().unwrap().pid, 7);
+        assert_eq!(store.running_heavy(150).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_round_counter_resets_and_bumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.round("CLM-1", "green").unwrap(), 0);
+        assert_eq!(store.bump_round("CLM-1", "green").unwrap(), 1);
+        assert_eq!(store.bump_round("CLM-1", "green").unwrap(), 2);
+        assert_eq!(store.bump_round("CLM-1", "evidence").unwrap(), 1);
+        assert_eq!(store.bump_round("CLM-2", "green").unwrap(), 1);
+        store.reset_round("CLM-1", "green").unwrap();
+        assert_eq!(store.round("CLM-1", "green").unwrap(), 0);
+        assert_eq!(store.round("CLM-1", "evidence").unwrap(), 1);
+        assert_eq!(store.round("CLM-2", "green").unwrap(), 1);
+        assert_eq!(store.bump_round("CLM-1", "green").unwrap(), 1);
+        // Resetting what is not there is fine.
+        store.reset_round("CLM-9", "green").unwrap();
+    }
+
+    #[test]
+    fn two_connections_see_each_others_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut a = Store::open(&path).unwrap();
+        let mut b = Store::open(&path).unwrap();
+        a.begin_step(&lease("CLM-1", "gate", true, 1000)).unwrap();
+        assert_eq!(b.running_heavy(150).unwrap(), 1);
+        assert_eq!(b.step("CLM-1", "gate").unwrap(), Some(lease("CLM-1", "gate", true, 1000)));
+        assert_eq!(a.bump_round("CLM-1", "green").unwrap(), 1);
+        assert_eq!(b.bump_round("CLM-1", "green").unwrap(), 2);
+        // Ports allocated through different connections never collide.
+        assert_eq!(a.port_for("CLM-3", 20000, &|_| Ok(false)).unwrap(), 20003);
+        assert_eq!(b.port_for("OTH-3", 20000, &|_| Ok(false)).unwrap(), 20004);
+        assert!(b.finish_step("CLM-1", "gate").unwrap());
+        assert!(a.step("CLM-1", "gate").unwrap().is_none());
+        assert_eq!(a.running_heavy(150).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_mark_is_kept_per_issue_and_kind_and_mark_once_keeps_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(s.mark("CLM-1", "prepared:abc").unwrap(), None);
+        assert_eq!(s.mark_once("CLM-1", "prepared:abc", 100).unwrap(), 100);
+        assert_eq!(s.mark_once("CLM-1", "prepared:abc", 500).unwrap(), 100);
+        assert_eq!(s.mark("CLM-1", "prepared:abc").unwrap(), Some(100));
+        assert_eq!(s.mark("CLM-2", "prepared:abc").unwrap(), None);
+        s.set_mark("CLM-1", "prepared:abc", 7).unwrap();
+        assert_eq!(s.mark("CLM-1", "prepared:abc").unwrap(), Some(7));
+    }
+
+    #[test]
+    fn a_write_waits_for_another_connections_implement_write_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut b = Store::open(&path).unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let other = path.clone();
+        let a = std::thread::spawn(move || {
+            let mut a = Store::open(&other).unwrap();
+            let tx = a.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            tx.execute("INSERT INTO ports (issue, port) VALUES ('CLM-500', 20500)", []).unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            tx.commit().unwrap();
+        });
+        held_rx.recv().unwrap();
+        // The allocation reads, then writes: it must wait for the lock, then see the other's row.
+        assert_eq!(b.port_for("OTH-500", 20000, &|_| Ok(false)).unwrap(), 20501);
+        a.join().unwrap();
     }
 }

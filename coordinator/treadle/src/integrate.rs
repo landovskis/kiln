@@ -281,7 +281,7 @@ fn stamp_of(secs: i64) -> String {
 
 /// Hides the credentials of a URL (`scheme://user:password@host`), which a failed `just db` or a
 /// test log may print.
-fn scrub_urls(text: &str) -> String {
+pub(crate) fn scrub_urls(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("://") {
@@ -952,7 +952,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
 }
 
 /// The number of a pull request URL `https://github.com/<repo>/pull/<n>`, and nothing else.
-fn pr_number_of(url: &str, repo: &str) -> Option<u64> {
+pub(crate) fn pr_number_of(url: &str, repo: &str) -> Option<u64> {
     let url = url.trim();
     let n = url.strip_prefix(&format!("https://github.com/{repo}/pull/"))?;
     (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()

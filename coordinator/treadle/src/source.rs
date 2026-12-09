@@ -38,8 +38,7 @@ impl std::error::Error for SourceError {}
 pub struct SecretString(String);
 
 impl SecretString {
-    #[cfg(test)]
-    pub fn new(value: String) -> SecretString {
+    pub(crate) fn new(value: String) -> SecretString {
         SecretString(value)
     }
 
