@@ -181,6 +181,37 @@ fn name_ok(name: &str) -> bool {
         && !name.contains("..")
 }
 
+/// A name of an acceptance screenshot: `[A-Za-z0-9][A-Za-z0-9.-]*\.png`, one path component, no `..`.
+fn accept_name_ok(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".png") else { return false };
+    name.len() <= MAX_NAME_BYTES
+        && stem.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        && !name.contains("..")
+}
+
+/// The file starts with the PNG signature (the handle is opened without following a link).
+fn check_png(path: &Path) -> Result<(), String> {
+    const MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    let file =
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|e| format!("{} cannot be opened: {e}", path.display()))?;
+    let mut head = Vec::new();
+    file.take(MAGIC.len() as u64).read_to_end(&mut head).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    if head == MAGIC { Ok(()) } else { Err(format!("{} is not a PNG image", path.display())) }
+}
+
+/// What one publication writes to the evidence branch: where, what is staged, and the commit.
+struct Plan {
+    /// The folder of the files, relative to the worktree.
+    rel: PathBuf,
+    /// The path that is staged (and, when `replace`, removed first).
+    stage: String,
+    replace: bool,
+    /// Each file must be a PNG.
+    png: bool,
+    message: String,
+}
+
 /// A regular file (not a link) of at most [`MAX_EVIDENCE_FILE_BYTES`], read from the folder.
 fn check_source(path: &Path) -> Result<(), String> {
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
@@ -324,8 +355,63 @@ impl Pub<'_> {
             check_source(&folder.join(name))?;
         }
         let urls: Vec<String> = names.iter().map(|name| evidence_url(self.repo, self.evidence_branch, key, head, name)).collect();
+        let plan = Plan {
+            rel: PathBuf::from(format!("clm-{number}")).join(head),
+            stage: format!("clm-{number}"),
+            replace: false,
+            png: false,
+            message: format!("Evidence for {key} at {head}"),
+        };
+        self.publish_plan(&plan, folder, names, urls)
+    }
+
+    /// Publishes the acceptance screenshots `names` (PNG files) of `folder` to the evidence branch under
+    /// `clm-<n>/<head>/accept-<k>/` (`factory-accept` step 8), in one commit `Acceptance <k> for CLM-<n> at <head>`, and
+    /// returns their links in the order given. A folder of that name already on the branch is removed first (`git rm -r`).
+    /// Never the PR's branch.
+    pub fn publish_accept(&self, key: &str, head: &str, k: u32, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
+        let number = key_number(key).ok_or_else(|| format!("{key:?} is not an issue key (CLM-<n>)"))?;
+        if !is_sha(head) {
+            return Err(format!("{head:?} is not a commit id"));
+        }
+        if k == 0 {
+            return Err("acceptance rounds start at 1".to_string());
+        }
+        if !evidence_branch_ok(self.evidence_branch, self.base) {
+            return Err(format!("{:?} is not a safe evidence branch", self.evidence_branch));
+        }
+        if names.is_empty() {
+            return Err("there are no acceptance screenshots to publish".to_string());
+        }
+        if !folder.is_absolute() || !folder.is_dir() {
+            return Err(format!("{} is not the acceptance folder", folder.display()));
+        }
+        let mut total: u64 = 0;
+        for (i, name) in names.iter().enumerate() {
+            if !accept_name_ok(name) {
+                return Err(format!("{name:?} is not a name an acceptance screenshot may have"));
+            }
+            if names[..i].iter().any(|n| n.eq_ignore_ascii_case(name)) {
+                return Err(format!("{name:?} is listed twice"));
+            }
+            let path = folder.join(name);
+            check_source(&path)?;
+            check_png(&path)?;
+            total += std::fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
+        }
+        if total > MAX_EVIDENCE_FILE_BYTES {
+            return Err(format!("the acceptance screenshots are together larger than {MAX_EVIDENCE_FILE_BYTES} bytes"));
+        }
+        let sub = format!("accept-{k}");
+        let urls: Vec<String> = names.iter().map(|name| evidence_url(self.repo, self.evidence_branch, key, head, &format!("{sub}/{name}"))).collect();
+        let rel = PathBuf::from(format!("clm-{number}")).join(head).join(&sub);
+        let plan = Plan { stage: rel.to_string_lossy().into_owned(), rel, replace: true, png: true, message: format!("Acceptance {k} for {key} at {head}") };
+        self.publish_plan(&plan, folder, names, urls)
+    }
+
+    fn publish_plan(&self, plan: &Plan, folder: &Path, names: &[String], urls: Vec<String>) -> Result<Vec<String>, String> {
         let mut scratch = Scratch::new(&self.git)?;
-        let done = self.publish_in(&mut scratch, number, key, head, folder, names);
+        let done = self.publish_in(&mut scratch, plan, folder, names);
         let cleaned = scratch.finish();
         match (done, cleaned) {
             (Ok(()), Ok(())) => Ok(urls),
@@ -335,7 +421,7 @@ impl Pub<'_> {
         }
     }
 
-    fn publish_in(&self, scratch: &mut Scratch, number: u64, key: &str, head: &str, folder: &Path, names: &[String]) -> Result<(), String> {
+    fn publish_in(&self, scratch: &mut Scratch, plan: &Plan, folder: &Path, names: &[String]) -> Result<(), String> {
         let ev = self.evidence_branch;
         let failed = |e: crate::git_host::GitError| scrub(&e.to_string(), &[]);
         // A branch that is not there yet is made as an orphan; any other failure of the fetch stops (no orphan over a
@@ -356,17 +442,24 @@ impl Pub<'_> {
             wt.checkout_orphan(&scratch.name()).map_err(failed)?;
             wt.unstage_all().map_err(failed)?;
         }
-        let dest = scratch.wt.join(format!("clm-{number}")).join(head);
+        let dest = scratch.wt.join(&plan.rel);
+        // A folder of this name already on the branch has no record linking it: it goes first, as one change with the new one.
+        if plan.replace && dest.exists() {
+            wt.remove_folder(&plan.stage).map_err(failed)?;
+        }
         std::fs::create_dir_all(&dest).map_err(|e| format!("{} cannot be made: {e}", dest.display()))?;
         for name in names {
             copy_evidence(&folder.join(name), &dest.join(name))?;
+            if plan.png {
+                check_png(&dest.join(name))?;
+            }
         }
-        wt.add_evidence_folder(&format!("clm-{number}")).map_err(failed)?;
+        wt.add_evidence_folder(&plan.stage).map_err(failed)?;
         // Nothing staged: this very evidence is on the branch already (a pass killed after the push repeats this).
         if wt.status_clean().map_err(failed)? {
             return Ok(());
         }
-        wt.commit_evidence(&format!("Evidence for {key} at {head}")).map_err(failed)?;
+        wt.commit_evidence(&plan.message).map_err(failed)?;
         if orphan {
             scratch.branch = Some(scratch.name());
         }
@@ -572,6 +665,9 @@ fn parse_prs(text: &str, repo: &str) -> Result<(Vec<PrRef>, Vec<PrRef>), String>
     Ok((found, forks))
 }
 
+#[path = "github_write_owner.rs"]
+mod owner;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,6 +726,7 @@ mod tests {
             "git worktree prune",
             "git checkout --orphan",
             "git rm -r -q --cached",
+            "git rm -r -q --",
             "git branch --show-current",
             "git remote get-url --push origin",
             "git branch -D",
@@ -1520,6 +1617,220 @@ mod tests {
         assert!(p.publish_evidence("CLM-7", HEAD, &w.evidence.join("01-gate-report.txt"), &names()[..1]).is_err());
         assert!(p.publish_evidence("CLM-7", HEAD, Path::new("relative"), &names()[..1]).is_err());
         assert!(lab.calls.borrow().is_empty());
+    }
+
+    // ---- acceptance screenshots: `accept-<k>/` next to the evidence ----
+
+    const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+    fn png_names() -> Vec<String> {
+        vec!["01-intro.png".to_string(), "02-map.v2.png".to_string()]
+    }
+
+    /// A folder of the given files, each with the PNG signature and `tag`.
+    fn accept_dir(w: &World, dir: &str, files: &[&str], tag: &str) -> PathBuf {
+        let path = w.main.parent().unwrap().join(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        for f in files {
+            let mut bytes = PNG.to_vec();
+            bytes.extend_from_slice(tag.as_bytes());
+            std::fs::write(path.join(f), bytes).unwrap();
+        }
+        path
+    }
+
+    #[test]
+    fn an_accept_folder_is_published_under_the_head() {
+        let w = world();
+        let lab = Lab::new();
+        let tok = token;
+        let dir = accept_dir(&w, "acc", &["01-intro.png", "02-map.v2.png"], "a");
+        let urls = evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &png_names()).unwrap();
+        assert_eq!(
+            urls,
+            [
+                format!("https://github.com/o/r/raw/factory-evidence/clm-7/{HEAD}/accept-1/01-intro.png"),
+                format!("https://github.com/o/r/raw/factory-evidence/clm-7/{HEAD}/accept-1/02-map.v2.png"),
+            ]
+        );
+        assert_eq!(remote_files(&w), [format!("clm-7/{HEAD}/accept-1/01-intro.png"), format!("clm-7/{HEAD}/accept-1/02-map.v2.png")]);
+        assert_eq!(git(&w.remote, &["log", "--format=%s", "factory-evidence"]), format!("Acceptance 1 for CLM-7 at {HEAD}"));
+        assert_scratch_gone(&w);
+        no_scratch_dirs_left(&lab);
+        assert_allowed(&lab.calls.borrow());
+        assert_token_only_in_env(&lab.calls.borrow());
+    }
+
+    #[test]
+    fn an_existing_accept_folder_is_replaced() {
+        let w = world();
+        let tok = token;
+        let first = accept_dir(&w, "acc1", &["01-intro.png", "02-map.v2.png"], "old");
+        evidence_publisher(&Lab::new(), &w, &tok).publish_accept("CLM-7", HEAD, 1, &first, &png_names()).unwrap();
+        let second = accept_dir(&w, "acc2", &["03-new.png"], "new");
+        let lab = Lab::new();
+        evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &second, &["03-new.png".to_string()]).unwrap();
+        assert_eq!(remote_files(&w), [format!("clm-7/{HEAD}/accept-1/03-new.png")], "the old files are gone");
+        let log = git(&w.remote, &["log", "--format=%s", "factory-evidence"]);
+        assert_eq!(log.lines().count(), 2, "one commit for the replacement: {log}");
+        let changed = git(&w.remote, &["show", "--no-renames", "--name-status", "--format=", "factory-evidence"]);
+        assert!(changed.contains("D\t") && changed.contains("A\t"), "{changed}");
+        assert!(lab.lines().iter().any(|l| l.starts_with("rm -r -q -- clm-7/")), "{:?}", lab.lines());
+        assert_scratch_gone(&w);
+        assert_allowed(&lab.calls.borrow());
+    }
+
+    #[test]
+    fn two_accept_rounds_keep_separate_folders() {
+        let w = world();
+        let tok = token;
+        let one = accept_dir(&w, "acc1", &["01-intro.png"], "r1");
+        let two = accept_dir(&w, "acc2", &["01-intro.png"], "r2");
+        let n = ["01-intro.png".to_string()];
+        evidence_publisher(&Lab::new(), &w, &tok).publish_accept("CLM-7", HEAD, 1, &one, &n).unwrap();
+        evidence_publisher(&Lab::new(), &w, &tok).publish_accept("CLM-7", HEAD, 2, &two, &n).unwrap();
+        assert_eq!(remote_files(&w), [format!("clm-7/{HEAD}/accept-1/01-intro.png"), format!("clm-7/{HEAD}/accept-2/01-intro.png")]);
+        // The same round again changes nothing: no commit, no push.
+        let lab = Lab::new();
+        evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 2, &two, &n).unwrap();
+        assert_eq!(lab.pushes(), 0);
+        assert_eq!(git(&w.remote, &["log", "--format=%s", "factory-evidence"]).lines().count(), 2);
+    }
+
+    #[test]
+    fn flat_evidence_is_published_beside_accept_folders_unchanged() {
+        let w = world();
+        let tok = token;
+        let dir = accept_dir(&w, "acc", &["01-intro.png"], "a");
+        evidence_publisher(&Lab::new(), &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &["01-intro.png".to_string()]).unwrap();
+        let urls = evidence_publisher(&Lab::new(), &w, &tok).publish_evidence("CLM-7", HEAD, &w.evidence, &names()).unwrap();
+        assert_eq!(urls[0], format!("https://github.com/o/r/raw/factory-evidence/clm-7/{HEAD}/01-gate-report.txt"));
+        let files = remote_files(&w);
+        assert!(files.contains(&format!("clm-7/{HEAD}/accept-1/01-intro.png")) && files.contains(&format!("clm-7/{HEAD}/01-gate-report.txt")), "{files:?}");
+    }
+
+    #[test]
+    fn a_name_with_a_slash_or_dotdot_is_refused() {
+        let w = world();
+        let dir = accept_dir(&w, "acc", &["ok.png"], "a");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/in.png"), PNG).unwrap();
+        std::fs::write(dir.join(".hidden.png"), PNG).unwrap();
+        std::fs::write(dir.join("a..b.png"), PNG).unwrap();
+        std::fs::write(dir.join("a_b.png"), PNG).unwrap();
+        std::fs::write(dir.join("-rf.png"), PNG).unwrap();
+        std::fs::write(w.main.parent().unwrap().join("outside.png"), PNG).unwrap();
+        for name in [
+            "sub/in.png",
+            "../outside.png",
+            "..",
+            ".",
+            "/etc/hosts",
+            ".hidden.png",
+            "a..b.png",
+            "a_b.png",
+            "-rf.png",
+            "a b.png",
+            "ok.PNG",
+            "ok.png/",
+            "",
+            "sub\\in.png",
+            "ok.png\n",
+        ] {
+            let lab = Lab::new();
+            let tok = token;
+            let err = evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &[name.to_string()]).unwrap_err();
+            assert!(!err.is_empty(), "{name:?}");
+            assert!(lab.calls.borrow().is_empty(), "{name:?} reached git");
+        }
+        // Not listed twice, not empty, not an odd round, key or head, not a relative or missing folder.
+        let lab = Lab::new();
+        let tok = token;
+        let p = evidence_publisher(&lab, &w, &tok);
+        let n = ["ok.png".to_string()];
+        assert!(p.publish_accept("CLM-7", HEAD, 1, &dir, &["ok.png".to_string(), "ok.png".to_string()]).is_err());
+        assert!(p.publish_accept("CLM-7", HEAD, 1, &dir, &[]).is_err());
+        assert!(p.publish_accept("CLM-7", HEAD, 0, &dir, &n).is_err());
+        for key in ["clm-7", "CLM-", "CLM-7/../x", "CLM-7 x"] {
+            assert!(p.publish_accept(key, HEAD, 1, &dir, &n).is_err(), "{key}");
+        }
+        for head in ["", "abc", "../x", "0123456789abcdef0123456789abcdef0123456g"] {
+            assert!(p.publish_accept("CLM-7", head, 1, &dir, &n).is_err(), "{head}");
+        }
+        assert!(p.publish_accept("CLM-7", HEAD, 1, Path::new("relative"), &n).is_err());
+        assert!(p.publish_accept("CLM-7", HEAD, 1, &dir.join("ok.png"), &n).is_err());
+        assert!(lab.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_non_png_is_refused() {
+        let w = world();
+        let dir = accept_dir(&w, "acc", &[], "");
+        std::fs::write(dir.join("page.html"), PNG).unwrap();
+        std::fs::write(dir.join("fake.png"), "<html>not a png</html>").unwrap();
+        std::fs::write(dir.join("short.png"), &PNG[..4]).unwrap();
+        std::fs::write(dir.join("empty.png"), "").unwrap();
+        for name in ["page.html", "fake.png", "short.png", "empty.png"] {
+            let lab = Lab::new();
+            let tok = token;
+            let err = evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &[name.to_string()]).unwrap_err();
+            assert!(!err.is_empty(), "{name}");
+            assert!(lab.calls.borrow().is_empty(), "{name} reached git");
+        }
+    }
+
+    #[test]
+    fn a_symlink_is_refused() {
+        let w = world();
+        let dir = accept_dir(&w, "acc", &[], "");
+        let real = w.main.parent().unwrap().join("real.png");
+        std::fs::write(&real, PNG).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link.png")).unwrap();
+        let lab = Lab::new();
+        let tok = token;
+        assert!(evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &["link.png".to_string()]).is_err());
+        assert!(lab.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn over_the_cap_is_refused() {
+        let w = world();
+        let dir = accept_dir(&w, "acc", &[], "");
+        let mut names = Vec::new();
+        // Three files of 10 MiB each: each is under the cap, the total is not.
+        for i in 0..3 {
+            let name = format!("big-{i}.png");
+            let mut f = std::fs::File::create(dir.join(&name)).unwrap();
+            f.write_all(&PNG).unwrap();
+            f.set_len(10 * 1024 * 1024).unwrap();
+            names.push(name);
+        }
+        let lab = Lab::new();
+        let tok = token;
+        let err = evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &names).unwrap_err();
+        assert!(err.contains("larger"), "{err}");
+        assert!(lab.calls.borrow().is_empty());
+        let one = dir.join("one.png");
+        let mut f = std::fs::File::create(&one).unwrap();
+        f.write_all(&PNG).unwrap();
+        f.set_len(MAX_EVIDENCE_FILE_BYTES + 1).unwrap();
+        assert!(evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &["one.png".to_string()]).is_err());
+        assert!(lab.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failed_push_removes_the_scratch_worktree() {
+        let w = world();
+        reject_pushes(&w, 100);
+        let lab = Lab::new();
+        let tok = token;
+        let dir = accept_dir(&w, "acc", &["01-intro.png"], "a");
+        let err = evidence_publisher(&lab, &w, &tok).publish_accept("CLM-7", HEAD, 1, &dir, &["01-intro.png".to_string()]).unwrap_err();
+        assert!(err.contains("rejected on purpose") && !err.contains(TOKEN), "{err}");
+        assert_eq!(lab.pushes(), 5);
+        assert_scratch_gone(&w);
+        no_scratch_dirs_left(&lab);
+        assert_allowed(&lab.calls.borrow());
     }
 
     // ---- the whole list of verbs ----

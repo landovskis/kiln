@@ -58,19 +58,53 @@ pub const WRITING_ALLOWED: [&str; 15] = [
 /// no rewriting of history (Treadle imports the new commits on top of the base).
 const WRITING_DENIED: [&str; 6] = ["NotebookEdit", "Bash(git push*)", "Bash(git -c*)", "Bash(git * --amend*)", "Bash(git rebase*)", "Bash(git reset --hard*)"];
 
+/// What the product owner may use: it reads the clone, runs the project's `just` recipes and `node`/`npx` scripts to
+/// exercise the app, and looks at what listens (`lsof`). No `curl`: loopback fetches go through `node`, and the sandbox's network policy is the boundary. `Write` is for its
+/// scratch folder (its screenshots and scripts); the agent's text forbids repository writes and the sandbox clone is
+/// disposable. No `git`: it judges, it never commits.
+pub const PRODUCT_OWNER_ALLOWED: [&str; 8] = ["Read", "Glob", "Grep", "Bash(just *)", "Bash(node *)", "Bash(npx *)", "Bash(lsof *)", "Write"];
+
+/// Denied to the product owner (deny wins over allow): the git write verbs [`WRITING_DENIED`] shuts and the commands that
+/// store a change, no repository edit and no web tool.
+const PRODUCT_OWNER_DENIED: [&str; 11] = [
+    "NotebookEdit",
+    "Edit",
+    "WebFetch",
+    "WebSearch",
+    "Bash(git push*)",
+    "Bash(git -c*)",
+    "Bash(git * --amend*)",
+    "Bash(git rebase*)",
+    "Bash(git reset --hard*)",
+    "Bash(git add*)",
+    "Bash(git commit*)",
+];
+
 /// Whether a station only reads.
 fn read_only(station: Station) -> bool {
-    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::ProductOwner)
+    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck)
+}
+
+/// Whether a station judges with its own tool list ([`PRODUCT_OWNER_ALLOWED`]): it runs the app and exports nothing.
+fn judges(station: Station) -> bool {
+    station == Station::ProductOwner
 }
 
 /// Whether a station edits and commits in its sandbox clone.
 pub fn writes(station: Station) -> bool {
-    matches!(station, Station::Writer | Station::TestWriter | Station::Merge)
+    matches!(station, Station::Writer | Station::TestWriter | Station::Merge | Station::Implement)
 }
 
-/// The tools a station's run allows: the configured list for a station that only reads, [`WRITING_ALLOWED`] for one that writes.
+/// The tools a station's run allows: the configured list for a station that only reads, [`WRITING_ALLOWED`] for one that
+/// writes, [`PRODUCT_OWNER_ALLOWED`] for the one that judges.
 pub fn allowed_tools(station: Station, cfg: &RunnerConfig) -> Vec<String> {
-    if writes(station) { WRITING_ALLOWED.map(String::from).to_vec() } else { cfg.claude_allowed_tools.clone() }
+    if judges(station) {
+        PRODUCT_OWNER_ALLOWED.map(String::from).to_vec()
+    } else if writes(station) {
+        WRITING_ALLOWED.map(String::from).to_vec()
+    } else {
+        cfg.claude_allowed_tools.clone()
+    }
 }
 
 /// 16 random bytes as 32 lowercase hex characters, from the operating system (`/dev/urandom`), for a run's marker.
@@ -85,7 +119,7 @@ pub fn new_nonce() -> Result<String, String> {
 /// The Claude command for one station run. `run_id` must be `[A-Za-z0-9-]+` and `nonce` 16 or more lowercase hex
 /// characters (from [`new_nonce`]); anything else is an error, so neither can add regex metacharacters to the `pkill`
 /// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed
-/// because Claude rejects it. A station the runner does not run (`Implement`, `Capture`) is an error.
+/// because Claude rejects it. A station the runner does not run (`Capture`) is an error.
 pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
     if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(format!("run_id must be [A-Za-z0-9-]+, not {run_id:?}"));
@@ -93,7 +127,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     if nonce.len() < 16 || !nonce.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err("the nonce must be 16 or more lowercase hex characters".to_string());
     }
-    if !read_only(station) && !writes(station) {
+    if !read_only(station) && !writes(station) && !judges(station) {
         return Err(format!("the {station:?} station is not run by the runner"));
     }
     // The nonce keeps an issue from quoting the marker; the `:end` keeps one run's marker from being the start of
@@ -123,7 +157,9 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     argv.push("--allowedTools".to_string());
     argv.extend(allowed_tools(station, cfg));
     argv.push("--disallowedTools".to_string());
-    if writes(station) {
+    if judges(station) {
+        argv.extend(PRODUCT_OWNER_DENIED.map(String::from));
+    } else if writes(station) {
         argv.extend(WRITING_DENIED.map(String::from));
     } else {
         argv.extend(READ_ONLY_DENIED.map(String::from));
@@ -309,7 +345,7 @@ mod tests {
 
     #[test]
     fn read_only_stations_disallow_write_tools_and_bare_is_never_passed() {
-        for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck, Station::ProductOwner] {
+        for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck] {
             let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
             let denied = argv.iter().position(|a| a == "--disallowedTools").expect("denies write tools");
             assert_eq!(argv[denied + 1..], DENIED.map(s));
@@ -322,6 +358,88 @@ mod tests {
         }
     }
 
+    fn tool_lists(station: Station) -> (Vec<String>, Vec<String>) {
+        let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
+        let allowed = argv.iter().position(|a| a == "--allowedTools").unwrap();
+        let denied = argv.iter().position(|a| a == "--disallowedTools").unwrap();
+        (argv[allowed + 1..denied].to_vec(), argv[denied + 1..].to_vec())
+    }
+
+    #[test]
+    fn implement_is_a_writing_station() {
+        assert!(writes(Station::Implement));
+        let (allowed, denied) = tool_lists(Station::Implement);
+        assert_eq!(allowed, WRITING_ALLOWED.map(s));
+        assert_eq!(denied, WRITING_DENIED.map(s));
+        assert!(denied.contains(&s("Bash(git push*)")) && denied.contains(&s("Bash(git rebase*)")) && denied.contains(&s("Bash(git * --amend*)")));
+        assert_eq!(allowed_tools(Station::Implement, &cfg()), allowed);
+        assert!(allowed.iter().all(|t| !t.starts_with("Bash(git push") && t != "Bash" && t != "WebFetch"));
+    }
+
+    #[test]
+    fn product_owner_allows_just_and_node_but_not_git_commit() {
+        assert!(!writes(Station::ProductOwner), "it exports nothing");
+        let (allowed, denied) = tool_lists(Station::ProductOwner);
+        let expected = ["Read", "Glob", "Grep", "Bash(just *)", "Bash(node *)", "Bash(npx *)", "Bash(lsof *)", "Write"];
+        assert_eq!(allowed, expected.map(s));
+        assert_eq!(allowed_tools(Station::ProductOwner, &cfg()), allowed);
+        for tool in ["Edit", "NotebookEdit", "WebFetch", "WebSearch", "Bash", "Bash(git *)", "Bash(git commit *)"] {
+            assert!(!allowed.contains(&s(tool)), "allows {tool}");
+        }
+        for tool in [
+            "NotebookEdit",
+            "Edit",
+            "WebFetch",
+            "WebSearch",
+            "Bash(git push*)",
+            "Bash(git commit*)",
+            "Bash(git add*)",
+            "Bash(git -c*)",
+            "Bash(git * --amend*)",
+            "Bash(git rebase*)",
+            "Bash(git reset --hard*)",
+        ] {
+            assert!(denied.contains(&s(tool)), "does not deny {tool}: {denied:?}");
+        }
+        assert!(allowed.iter().all(|t| !t.contains("curl")), "no curl entry: {allowed:?}");
+        assert!(denied.iter().all(|t| !t.contains("curl")), "no curl rule either: {denied:?}");
+        // Writing is for the scratch folder; the repository stays read-only by the agent's own rules, not by a tool the station lacks.
+        assert!(!denied.contains(&s("Write")));
+    }
+
+    /// `--json-schema` is read by the Claude CLI; a regex that uses lookahead may be refused by a constrained-output
+    /// grammar. No code-flow schema uses one (the parsers are the authority on what a path may be).
+    #[test]
+    fn no_schema_pattern_uses_lookahead() {
+        fn patterns(v: &serde_json::Value, path: &str, out: &mut Vec<(String, String)>) {
+            match v {
+                serde_json::Value::Object(map) => {
+                    for (k, child) in map {
+                        if k == "pattern" {
+                            out.push((path.to_string(), child.as_str().unwrap().to_string()));
+                        } else {
+                            patterns(child, &format!("{path}/{k}"), out);
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|c| patterns(c, path, out)),
+                _ => {}
+            }
+        }
+        let lookahead = |p: &str| ["(?=", "(?!", "(?<=", "(?<!"].iter().any(|l| p.contains(l)) || p.contains("\\1");
+        for (name, text) in [("implement", treadle_core::code_answers::IMPLEMENT_SCHEMA), ("red", treadle_core::code_answers::RED_TEST_WRITER_SCHEMA)] {
+            // (the owner is checked below)
+            let mut found = Vec::new();
+            patterns(&serde_json::from_str(text).unwrap(), "", &mut found);
+            assert!(!found.is_empty());
+            assert!(found.iter().all(|(_, p)| !lookahead(p)), "{name}: {found:?}");
+        }
+        let mut found = Vec::new();
+        patterns(&serde_json::from_str(treadle_core::accept_verdict::OWNER_SCHEMA).unwrap(), "", &mut found);
+        assert!(found.iter().any(|(path, _)| path.ends_with("/script")));
+        assert!(found.iter().all(|(_, p)| !lookahead(p)), "owner: {found:?}");
+    }
+
     #[test]
     fn no_schema_means_no_json_schema_flag() {
         let cmd = build(Station::Planner, "p", None, &cfg(), "r1", NONCE).unwrap();
@@ -331,7 +449,7 @@ mod tests {
     #[test]
     fn the_planner_is_read_only() {
         assert!(build(Station::Planner, "p", None, &cfg(), "r1", NONCE).is_ok());
-        assert!(build(Station::Implement, "p", None, &cfg(), "r1", NONCE).is_err());
+        assert!(build(Station::Capture, "p", None, &cfg(), "r1", NONCE).is_err());
     }
 
     /// What a writing station may use, written out: a change to the list must change this test.
@@ -358,7 +476,7 @@ mod tests {
 
     #[test]
     fn writing_stations_get_edit_tools_and_no_push() {
-        for station in [Station::Writer, Station::TestWriter, Station::Merge] {
+        for station in [Station::Writer, Station::TestWriter, Station::Merge, Station::Implement] {
             let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
             let allowed_at = argv.iter().position(|a| a == "--allowedTools").unwrap();
             let denied_at = argv.iter().position(|a| a == "--disallowedTools").unwrap();
@@ -375,9 +493,7 @@ mod tests {
         // The configured list is the read-only stations' own, whatever it holds.
         assert_eq!(allowed_tools(Station::Reviewer, &cfg()), allowed());
         // A station the runner does not run is still an error.
-        for station in [Station::Implement, Station::Capture] {
-            assert!(build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).is_err(), "{station:?}");
-        }
+        assert!(build(Station::Capture, "p", Some(SCHEMA), &cfg(), "r1", NONCE).is_err());
     }
 
     #[test]

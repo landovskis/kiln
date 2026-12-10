@@ -9,6 +9,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use treadle_core::import_rules::CommitInfo;
+
 use crate::shell::{Cmd, Shell};
 use crate::source::SecretString;
 
@@ -136,7 +138,18 @@ fn scratch_branch(name: &str) -> bool {
 
 /// `clm-<digits>`: the one folder the evidence publisher stages.
 fn evidence_folder(name: &str) -> bool {
-    name.strip_prefix("clm-").is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()))
+    let issue = |n: &str| n.strip_prefix("clm-").is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.bytes().all(|b| b.is_ascii_digit()));
+    match name.split('/').collect::<Vec<_>>().as_slice() {
+        [n] => issue(n),
+        // An acceptance folder: `clm-<n>/<head>/accept-<k>`.
+        [n, head, round] => {
+            issue(n)
+                && matches!(head.len(), 40 | 64)
+                && head.bytes().all(|b| b.is_ascii_hexdigit())
+                && round.strip_prefix("accept-").is_some_and(|k| !k.is_empty() && k.len() <= 9 && !k.starts_with('0') && k.bytes().all(|b| b.is_ascii_digit()))
+        }
+        _ => false,
+    }
 }
 
 /// `refs/heads/<b>:refs/remotes/origin/<b>`: a fetch of one branch into its remote-tracking ref, never forced.
@@ -144,6 +157,22 @@ fn tracking_refspec(refspec: &str) -> bool {
     refspec
         .split_once(':')
         .is_some_and(|(src, dst)| src.strip_prefix("refs/heads/").is_some_and(|b| branch_ok(b) && dst.strip_prefix("refs/remotes/origin/") == Some(b)))
+}
+
+/// `git log --format` for `commit_messages`: sha, NUL, the raw message, NUL.
+const COMMIT_MESSAGE_FORMAT: &str = "--format=%H%x00%B%x00";
+
+/// `^Factory-Red: CLM-<digits>$`, the one `--grep` pattern the host runs.
+fn red_pattern(pattern: &str) -> bool {
+    pattern
+        .strip_prefix("^Factory-Red: CLM-")
+        .and_then(|rest| rest.strip_suffix('$'))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `<rev>:<path>`: a revision that is data (not an option), a path that is not empty.
+fn blob_object(object: &str) -> bool {
+    plain(object) && object.split_once(':').is_some_and(|(rev, path)| !rev.is_empty() && !path.is_empty())
 }
 
 /// The one allow-list. `args` is the full argument list after `git`.
@@ -182,6 +211,8 @@ fn check(args: &[String]) -> Result<()> {
         ["status", "--porcelain"] => true,
         ["rev-parse", "--verify", rev] => plain(rev),
         ["merge-base", x, y] => plain(x) && plain(y),
+        // `is_ancestor` only: the exit status is the answer (1 is "no"), so a failure of any kind reads as "no".
+        ["merge-base", "--is-ancestor", x, y] => plain(x) && plain(y),
         ["worktree", "add", "-b", branch, dir, start] => branch_ok(branch) && plain(dir) && plain(start),
         // The evidence publisher's scratch worktree: detached, in a directory named for it, removed again.
         ["worktree", "add", "--detach", dir, start] => hooks_off && scratch_dir(dir) && plain(start),
@@ -193,8 +224,13 @@ fn check(args: &[String]) -> Result<()> {
         // Empties the index only (the working tree is never touched): an orphan branch starts with no files.
         ["rm", "-r", "-q", "--cached", "--", "."] => hooks_off,
         ["add", "--", folder] => hooks_off && evidence_folder(folder),
+        // An acceptance folder already on the branch goes first, from the index and the disk of the scratch worktree.
+        ["rm", "-r", "-q", "--", folder] => hooks_off && folder.contains("/accept-") && evidence_folder(folder),
         ["commit", "--no-verify", "-q", "-m", message] => {
-            hooks_off && message.starts_with("Evidence for CLM-") && !message.contains(['\n', '\0']) && message.len() <= 200
+            hooks_off
+                && (message.starts_with("Evidence for CLM-") || message.starts_with("Acceptance "))
+                && !message.contains(['\n', '\0'])
+                && message.len() <= 200
         }
         ["fetch", "-q", "origin", refspec] => tracking_refspec(refspec),
         ["worktree", "list", "--porcelain"] => true,
@@ -207,6 +243,12 @@ fn check(args: &[String]) -> Result<()> {
         ["merge", "--ff-only", to] => plain(to),
         ["ls-tree", "-r", "--name-only", "-z", rev] => plain(rev),
         ["rev-list", "--reverse", range] => plain(range),
+        // The messages of a range, oldest first (`commit_messages` only): NUL-separated, signatures never shown.
+        ["log", "--reverse", "--no-show-signature", COMMIT_MESSAGE_FORMAT, range] => plain(range) && range.contains(".."),
+        // The red commit by its trailer (`last_red_commit` only): the pattern is exactly `^Factory-Red: CLM-<digits>$`.
+        ["log", "-1", "--format=%H", "--grep", pattern, range] => red_pattern(pattern) && plain(range) && range.contains(".."),
+        // One blob by `<rev>:<path>` (`blob_size`, `blob_text`): never `git show`, whose textconv could run a driver.
+        ["cat-file", "-s" | "blob", object] => blob_object(object),
         ["update-ref", "-d", name] => plain(name) && name.starts_with("refs/treadle/"),
         // Only `rebase_onto`'s own conflict path builds this; no public method takes arguments.
         ["rebase", "--abort"] => true,
@@ -318,6 +360,12 @@ impl GitHost<'_> {
         Ok(self.git(&["merge-base", a, b])?.trim().to_string())
     }
 
+    /// Whether `ancestor` is `descendant` or in its history. Anything git cannot answer (a missing commit, a failure) is `false`:
+    /// "cannot tell" is never "kept".
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> bool {
+        self.git(&["merge-base", "--is-ancestor", ancestor, descendant]).is_ok()
+    }
+
     pub fn worktree_add(&self, dir: &Path, branch: &str, start: &str) -> Result<()> {
         self.git(&["worktree", "add", "-b", branch, &dir.to_string_lossy(), start]).map(drop)
     }
@@ -386,6 +434,50 @@ impl GitHost<'_> {
     /// The commits of `range` (`<from>..<to>`), oldest first.
     pub fn rev_list(&self, range: &str) -> Result<Vec<String>> {
         Ok(self.git(&["rev-list", "--reverse", range])?.lines().map(str::to_string).collect())
+    }
+
+    /// The commits of `range` (`<from>..<to>`) with their messages, oldest first. The commits are read twice, as shas
+    /// (`rev_list`) and with their messages, and the two must agree: a message that holds a NUL (git accepts one in a
+    /// commit made by plumbing) would shift the fields of the single listing, so the answer is an error then.
+    pub fn commit_messages(&self, range: &str) -> Result<Vec<CommitInfo>> {
+        let shas = self.rev_list(range)?;
+        let out = self.git(&["log", "--reverse", "--no-show-signature", COMMIT_MESSAGE_FORMAT, range])?;
+        let mut parts: Vec<&str> = out.split('\0').collect();
+        // Each commit ends in NUL and then git's newline: the text after the last NUL is that newline only.
+        if parts.pop().is_none_or(|rest| !rest.trim().is_empty()) || parts.len() != shas.len() * 2 {
+            return Err(GitError("git log: the messages of the commits cannot be told apart".to_string()));
+        }
+        let commits: Vec<CommitInfo> =
+            parts.chunks(2).map(|pair| CommitInfo { sha: pair[0].trim_start_matches('\n').to_string(), message: pair[1].to_string() }).collect();
+        if commits.iter().map(|c| c.sha.as_str()).ne(shas.iter().map(String::as_str)) {
+            return Err(GitError("git log: the commits listed are not the commits of the range".to_string()));
+        }
+        Ok(commits)
+    }
+
+    /// The last commit of `<base>..HEAD` whose message has the line `Factory-Red: <key>` (`None` when there is none). An
+    /// error when `key` is not `CLM-<digits>`: the key goes into a pattern, which the allow-list pins.
+    pub fn last_red_commit(&self, key: &str, base: &str) -> Result<Option<String>> {
+        let pattern = format!("^Factory-Red: {key}$");
+        let sha = self.git(&["log", "-1", "--format=%H", "--grep", &pattern, &format!("{base}..HEAD")])?;
+        Ok(Some(sha.trim().to_string()).filter(|s| !s.is_empty()))
+    }
+
+    /// The size in bytes of the file `path` at `rev`.
+    pub fn blob_size(&self, rev: &str, path: &str) -> Result<u64> {
+        let object = format!("{rev}:{path}");
+        self.git(&["cat-file", "-s", &object])?.trim().parse().map_err(|_| GitError("git cat-file: the size is not a number".to_string()))
+    }
+
+    /// The file `path` at `rev` as text, exactly (no filter runs). A file that is not UTF-8 (or holds a NUL) is an error: the shell
+    /// decodes output lossily, so the bytes git printed cannot be told from the replacement character.
+    pub fn blob_text(&self, rev: &str, path: &str) -> Result<String> {
+        let object = format!("{rev}:{path}");
+        let text = self.git(&["cat-file", "blob", &object])?;
+        if text.contains(['\0', '\u{FFFD}']) {
+            return Err(GitError(format!("{path} is binary or not UTF-8")));
+        }
+        Ok(text)
     }
 
     pub fn ff_only(&self, to: &str) -> Result<()> {
@@ -466,6 +558,12 @@ impl GitHost<'_> {
     pub fn add_evidence_folder(&self, folder: &str) -> Result<()> {
         self.scratch_only()?;
         self.git_no_hooks(&["add", "--", folder]).map(drop)
+    }
+
+    /// Removes one folder of the scratch worktree, from the index and the disk (`git rm -r`).
+    pub fn remove_folder(&self, folder: &str) -> Result<()> {
+        self.scratch_only()?;
+        self.git_no_hooks(&["rm", "-r", "-q", "--", folder]).map(drop)
     }
 
     /// Commits what is staged, with the fixed identity and no hooks (the scratch worktree shares the main checkout's).
@@ -895,6 +993,26 @@ mod tests {
     }
 
     #[test]
+    fn only_an_evidence_or_acceptance_folder_can_be_staged_or_removed() {
+        let h = "0123456789abcdef0123456789abcdef01234567";
+        for good in ["clm-7".to_string(), format!("clm-7/{h}/accept-2")] {
+            assert!(evidence_folder(&good), "{good}");
+        }
+        for bad in [
+            format!("clm-7/{h}"),
+            format!("clm-7/{h}/accept-0"),
+            format!("clm-7/{h}/accept-"),
+            format!("clm-7/{h}/accept-1/x"),
+            format!("../{h}/accept-1"),
+            "clm-7/../accept-1".to_string(),
+            "clm-7/abc/accept-1".to_string(),
+            format!("clm-7/{h}/other"),
+        ] {
+            assert!(!evidence_folder(&bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn a_scratch_path_is_exactly_a_wt_folder_in_a_treadle_evidence_folder_of_the_temporary_directory() {
         let temp = std::env::temp_dir();
         let t = temp.to_string_lossy().trim_end_matches('/').to_string();
@@ -1167,6 +1285,40 @@ mod tests {
     }
 
     #[test]
+    fn an_ancestor_check_failure_carries_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        commit(dir, "a.txt", "a\n", "base");
+        let base = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["checkout", "-q", "-b", "feat"]);
+        commit(dir, "f.txt", "f\n", "feature");
+        let fix = git(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["checkout", "-q", "main"]);
+        commit(dir, "m.txt", "m\n", "main moves");
+        git(dir, &["checkout", "-q", "feat"]);
+        let (shell, repo) = real_host(dir);
+        let g = GitHost { shell: &shell, repo };
+        // Itself and an older commit are in the history; a commit beside it is not.
+        assert!(g.is_ancestor(&base, &fix) && g.is_ancestor(&fix, &fix));
+        assert!(!g.is_ancestor(&fix, &base), "a descendant is no ancestor");
+        let main = git(dir, &["rev-parse", "main"]);
+        assert!(!g.is_ancestor(&fix, &main) && !g.is_ancestor(&main, &fix), "commits on different lines");
+        // A rebase gives the fix a new sha: the old one is no longer in the history.
+        assert_eq!(g.rebase_onto("main").unwrap(), RebaseOutcome::Done);
+        assert!(!g.is_ancestor(&fix, "HEAD"), "the rewritten commit is not the old one");
+        // Everything git cannot answer is "no": a commit that does not exist, an option, an empty or a multi-line name.
+        let missing = "0123456789abcdef0123456789abcdef01234567";
+        for bad in [missing, "--all", "", "HEAD\nHEAD", "no-such-ref"] {
+            assert!(!g.is_ancestor(bad, "HEAD"), "{bad:?}");
+            assert!(!g.is_ancestor("HEAD", bad), "{bad:?}");
+        }
+        let elsewhere = tempfile::tempdir().unwrap();
+        let g = GitHost { shell: &shell, repo: elsewhere.path().to_path_buf() };
+        assert!(!g.is_ancestor("HEAD", "HEAD"), "not a repository");
+    }
+
+    #[test]
     fn rebase_onto_replays_a_branch_on_the_new_base() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -1294,5 +1446,95 @@ mod tests {
         assert_eq!(in_wt.current_branch().unwrap(), "treadle/issue-1");
         let git_dir = in_wt.git_dir().unwrap();
         assert!(git_dir.is_absolute() && git_dir.is_dir() && git_dir != canon.join(".git"), "{git_dir:?}");
+    }
+
+    #[test]
+    fn the_message_and_blob_shapes_are_allowed_exactly() {
+        let ok = |args: &[&str]| check(&strings(args)).is_ok();
+        assert!(ok(&["log", "--reverse", "--no-show-signature", "--format=%H%x00%B%x00", "abc1234..refs/treadle/import/x"]));
+        assert!(ok(&["cat-file", "-s", "abc1234:src/lib.rs"]));
+        assert!(ok(&["cat-file", "blob", "refs/treadle/import/x:src/lib.rs"]));
+        // No other format, no walk without a range, no option as the range, no other cat-file mode (`-p`, `--textconv`, `--filters`).
+        assert!(!ok(&["log", "--reverse", "--no-show-signature", "--format=%H%x00%B%x00", "abc1234"]));
+        assert!(!ok(&["log", "--reverse", "--no-show-signature", "--format=%H%x00%B%x00", "--output=/x..y"]));
+        assert!(!ok(&["log", "--reverse", "--format=%H%x00%B%x00", "a..b"]));
+        assert!(!ok(&["log", "-p", "a..b"]));
+        assert!(ok(&["log", "-1", "--format=%H", "--grep", "^Factory-Red: CLM-12$", "abc1234..HEAD"]));
+        for pattern in ["^Factory-Red: CLM-$", "^Factory-Red: CLM-1|2$", "^Factory-Red: CLM-1.$", "Factory-Red: CLM-1", ".*", "^Factory-Red: CLM-1\n$"] {
+            assert!(!ok(&["log", "-1", "--format=%H", "--grep", pattern, "a..HEAD"]), "{pattern:?}");
+        }
+        assert!(!ok(&["log", "-1", "--format=%H", "--grep", "^Factory-Red: CLM-1$", "HEAD"]));
+        assert!(!ok(&["log", "-1", "--format=%H", "--grep", "^Factory-Red: CLM-1$", "--all..HEAD"]));
+        for bad in [
+            &["cat-file", "-p", "a:b"][..],
+            &["cat-file", "--textconv", "a:b"],
+            &["cat-file", "--filters", "a:b"],
+            &["cat-file", "blob", "--batch"],
+            &["cat-file", "blob", "a"],
+            &["cat-file", "blob", ":path"],
+            &["cat-file", "blob", "a:"],
+            &["cat-file", "blob", "-a:b"],
+            &["cat-file", "blob", "a:b\nc"],
+            &["show", "a:b"],
+        ] {
+            assert!(!ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn commit_messages_and_blobs_are_read_from_a_real_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        init(&dir);
+        commit(&dir, "a.txt", "a\n", "base");
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        commit(&dir, "b.txt", "b\n", "first\n\nbody line\nFactory-Red: CLM-1");
+        let first = git(&dir, &["rev-parse", "HEAD"]);
+        commit(&dir, "c.txt", "c\n", "second");
+        let second = git(&dir, &["rev-parse", "HEAD"]);
+        let (shell, repo) = real_host(&dir);
+        let g = GitHost { shell: &shell, repo };
+        let got = g.commit_messages(&format!("{base}..HEAD")).unwrap();
+        assert_eq!(got.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(), [first.as_str(), second.as_str()]);
+        assert_eq!(got[0].message, "first\n\nbody line\nFactory-Red: CLM-1\n");
+        assert_eq!(got[1].message, "second\n");
+        assert!(g.commit_messages("HEAD..HEAD").unwrap().is_empty());
+        assert_eq!(g.blob_size("HEAD", "b.txt").unwrap(), 2);
+        assert_eq!(g.blob_text("HEAD", "b.txt").unwrap(), "b\n");
+        assert!(g.blob_text(&base, "b.txt").is_err(), "absent at the base");
+        std::fs::write(dir.join("bin"), [0xff_u8, 0x00]).unwrap();
+        git(&dir, &["add", "bin"]);
+        git(&dir, &["commit", "-q", "-m", "binary"]);
+        assert!(g.blob_text("HEAD", "bin").unwrap_err().to_string().contains("binary or not UTF-8"));
+    }
+
+    #[test]
+    fn a_message_with_a_nul_cannot_forge_a_commit_or_a_trailer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("repo");
+        std::fs::create_dir(&dir).unwrap();
+        init(&dir);
+        commit(&dir, "a.txt", "a\n", "base");
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        // A commit made by plumbing whose message carries a NUL and a fake record.
+        let tree = git(&dir, &["rev-parse", "HEAD^{tree}"]);
+        let forged =
+            format!("tree {tree}\nparent {base}\nauthor T <t@e.com> 1 +0000\ncommitter T <t@e.com> 1 +0000\n\nx\0{}\0Factory-Red: CLM-1\n", "a".repeat(40));
+        let mut child = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(["hash-object", "-t", "commit", "-w", "--stdin", "--literally"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), forged.as_bytes()).unwrap();
+        let sha = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string();
+        git(&dir, &["update-ref", "refs/heads/forged", &sha]);
+        let (shell, repo) = real_host(&dir);
+        let g = GitHost { shell: &shell, repo };
+        // Git stops the message at the NUL, so nothing is forged: exactly the one commit, with the cut message.
+        let commits = g.commit_messages(&format!("{base}..refs/heads/forged")).unwrap();
+        assert_eq!(commits, vec![CommitInfo { sha, message: "x".to_string() }]);
     }
 }

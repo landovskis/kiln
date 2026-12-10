@@ -1,5 +1,5 @@
 //! The implement loop's rules: the issue's flow, what is green and reviewed,
-//! the review round, and the next step of the docs and tests flows.
+//! the review round, and the next step of every flow.
 
 use crate::facts::IssueFacts;
 use crate::place::{Loop, Place, PlaceConfig, place};
@@ -34,12 +34,12 @@ pub fn latest_plan<'a>(facts: &'a IssueFacts, trust: &Trust) -> Option<&'a Recor
     counted(facts, trust).into_iter().rev().find(|r| matches!(r.kind, RecordKind::Plan))
 }
 
-/// Whether a counting record of the issue's flow (`Docs` for docs, `Tests` for
-/// tests, as `place` reads it) names `head`; never for the code flow.
+/// Whether a counting record of the issue's flow (`Green` for code, `Docs` for
+/// docs, `Tests` for tests, as `place` reads it) names `head`.
 pub fn green_at(facts: &IssueFacts, trust: &Trust, head: &str) -> bool {
     let flow = issue_flow(facts, trust);
     counted(facts, trust).iter().any(|r| match (&r.kind, flow) {
-        (RecordKind::Docs { sha }, Flow::Docs) | (RecordKind::Tests { sha }, Flow::Tests) => sha == head,
+        (RecordKind::Green { sha, .. }, Flow::Code) | (RecordKind::Docs { sha }, Flow::Docs) | (RecordKind::Tests { sha }, Flow::Tests) => sha == head,
         _ => false,
     })
 }
@@ -71,11 +71,13 @@ pub fn review_round(facts: &IssueFacts, trust: &Trust, rounds_review: u32) -> Ro
     if k > rounds_review { RoundK::Exhausted } else { RoundK::K(k) }
 }
 
-/// What a pass does next for an issue of the docs or tests flow.
+/// What a pass does next for an issue of any flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     CreateWorkspace,
-    Build { findings: bool },
+    Build {
+        findings: bool,
+    },
     Gate,
     Review,
     Evidence,
@@ -83,19 +85,35 @@ pub enum Step {
     Prepare,
     Skip(&'static str),
     HandBack(&'static str),
+    /// Code flow: the red build, the red gate over commits no red record names,
+    /// the implementer (`findings`: sent the review's), the green gate, and the
+    /// build of an unbuilt rejection `k`.
+    RedBuild,
+    RedGate,
+    ImplementBuild {
+        findings: bool,
+    },
+    GreenGate,
+    Rejection {
+        k: u32,
+    },
 }
 
-/// `None` unless the implement loop owns the issue and its flow is docs or tests.
+/// `None` unless the implement loop owns the issue.
 pub fn next_step(facts: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Option<Step> {
     let placement = place(facts, cfg, trust);
-    if placement.owner != Loop::Implement || issue_flow(facts, trust) == Flow::Code {
+    if placement.owner != Loop::Implement {
         return None;
     }
+    let code = issue_flow(facts, trust) == Flow::Code;
     // An open PR in a state that is neither working nor review: place fell to the build steps.
     if facts.pr.as_ref().is_some_and(|pr| pr.open) && facts.state != cfg.working && facts.state != cfg.review {
         return Some(Step::Skip("pr in another state"));
     }
     let head = facts.worktree.as_ref().map(|w| w.head.as_str());
+    if code {
+        return Some(code_step(facts, trust, placement.place, head));
+    }
     Some(match placement.place {
         Place::MakeWorktree => Step::CreateWorkspace,
         Place::BuildFromPlan { gate_first: false } => Step::Build { findings: false },
@@ -124,6 +142,40 @@ pub fn next_step(facts: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Option
         // any other is not this loop's.
         _ => Step::Skip("not this loop's place"),
     })
+}
+
+/// The code flow's step at `place`.
+fn code_step(facts: &IssueFacts, trust: &Trust, place: Place, head: Option<&str>) -> Step {
+    match place {
+        Place::MakeWorktree => Step::CreateWorkspace,
+        Place::BuildFromPlan { gate_first: false } => Step::RedBuild,
+        Place::BuildFromPlan { gate_first: true } => Step::RedGate,
+        // A red record (or the trailer, after a rebase) is in the history and no green names the head. The implementer has
+        // committed when the head is no commit a counting red record names; fail closed: when unsure, the gate judges it.
+        Place::BuildImplement => match head {
+            Some(h) if counted(facts, trust).iter().any(|r| matches!(&r.kind, RecordKind::Red { sha } if sha == h)) => Step::ImplementBuild { findings: false },
+            Some(_) => Step::GreenGate,
+            None => Step::HandBack("the worktree is missing"),
+        },
+        // Findings are judged at the PR's head: a worktree ahead of it holds the implementer's fix, which is gated and pushed first.
+        Place::FindingsAtHead => match (head, facts.pr.as_ref()) {
+            (Some(h), Some(pr)) if h != pr.head => Step::GreenGate,
+            _ => Step::ImplementBuild { findings: true },
+        },
+        Place::RejectedNotBuilt { k } => Step::Rejection { k },
+        Place::Review => Step::Review,
+        Place::EvidenceAndPr => Step::Evidence,
+        Place::ReviewOwed => match head {
+            Some(h) if green_at(facts, trust, h) => Step::Review,
+            Some(_) => Step::GreenGate,
+            None => Step::HandBack("the worktree is missing"),
+        },
+        Place::Prepare => match head {
+            Some(_) => Step::Prepare,
+            None => Step::HandBack("the worktree is missing"),
+        },
+        _ => Step::Skip("not this loop's place"),
+    }
 }
 
 #[cfg(test)]
@@ -267,15 +319,103 @@ mod tests {
         }
     }
 
+    fn code_green(sha: &str) -> Record {
+        mine("g", 10, RecordKind::Green { sha: sha.into(), fixes_rejection: vec![] })
+    }
+
+    fn red(sha: &str) -> Record {
+        mine("red", 5, RecordKind::Red { sha: sha.into() })
+    }
+
+    fn with_history(mut f: IssueFacts, history: &[&str]) -> IssueFacts {
+        f.worktree.as_mut().unwrap().history = history.iter().map(|s| s.to_string()).collect();
+        f
+    }
+
     #[test]
-    fn the_code_flow_is_never_this_loops() {
-        for f in [
-            base("In Progress", Flow::Code, None, false, vec![]),
-            base("In Progress", Flow::Code, Some(false), false, vec![]),
-            base("In Progress", Flow::Code, Some(true), true, vec![]),
-        ] {
-            assert_eq!(step(&f), None);
+    fn a_table_test_for_every_place_of_the_code_flow() {
+        let c = Flow::Code;
+        let rejected = || mine("x", 12, RecordKind::Rejected { k: 2, sha: OLD.into() });
+        let deferred = |author: &str| rec("d", 13, author, RecordKind::Deferred { sha: String::new() });
+        let findings = || vec![code_green(HEAD), review("r", 11, Verdict::Findings, HEAD)];
+        let owed = |green: &str| vec![code_green(green), review("r", 11, Verdict::Findings, OLD)];
+        let mut trailer_only = base("In Progress", c, Some(true), false, vec![]);
+        trailer_only.worktree.as_mut().unwrap().red_trailer = true;
+        let mut no_head_owed = base("In Progress", c, None, true, owed(HEAD));
+        no_head_owed.worktree = None;
+        let rows: Vec<(&str, IssueFacts, Step)> = vec![
+            ("make worktree", base("In Progress", c, None, false, vec![]), Step::CreateWorkspace),
+            ("build from plan", base("In Progress", c, Some(false), false, vec![]), Step::RedBuild),
+            ("commits and no red record", base("In Progress", c, Some(true), false, vec![]), Step::RedGate),
+            (
+                "red at the head, no implementer commits",
+                with_history(base("In Progress", c, Some(true), false, vec![red(HEAD)]), &[HEAD]),
+                Step::ImplementBuild { findings: false },
+            ),
+            ("red, implementer commits, no green", with_history(base("In Progress", c, Some(true), false, vec![red(OLD)]), &[OLD, HEAD]), Step::GreenGate),
+            ("red by trailer only, rebased", trailer_only, Step::GreenGate),
+            ("green at head", base("In Progress", c, Some(true), false, vec![code_green(HEAD)]), Step::Review),
+            ("green for an old head", with_history(base("In Progress", c, Some(true), false, vec![red(OLD), code_green(OLD)]), &[OLD, HEAD]), Step::GreenGate),
+            ("evidence and pr", base("In Progress", c, Some(true), false, vec![code_green(HEAD), review("r", 11, Verdict::Pass, HEAD)]), Step::Evidence),
+            ("findings at head", base("In Progress", c, Some(true), true, findings()), Step::ImplementBuild { findings: true }),
+            (
+                "findings at the pr head, worktree ahead of the pr",
+                {
+                    let mut f = base("In Progress", c, Some(true), true, findings());
+                    f.worktree.as_mut().unwrap().head = "other".into();
+                    f
+                },
+                Step::GreenGate,
+            ),
+            ("rejected not built", base("In Progress", c, Some(true), true, vec![rejected()]), Step::Rejection { k: 2 }),
+            (
+                "a deferred comment from the user blocks the rejection",
+                base("In Progress", c, Some(true), true, vec![rejected(), deferred("alex")]),
+                Step::Prepare,
+            ),
+            (
+                "a deferred comment from anyone blocks the rejection",
+                base("In Progress", c, Some(true), true, vec![rejected(), deferred("mallory")]),
+                Step::Prepare,
+            ),
+            ("review owed, green at head", base("In Progress", c, Some(true), true, owed(HEAD)), Step::Review),
+            ("review owed, no green at head", base("In Progress", c, Some(true), true, owed(OLD)), Step::GreenGate),
+            ("review owed, worktree missing", no_head_owed, Step::HandBack("the worktree is missing")),
+            ("prepare", base("In Progress", c, Some(true), true, vec![code_green(HEAD), review("r", 11, Verdict::Pass, HEAD)]), Step::Prepare),
+            ("prepare, worktree missing", base("In Progress", c, None, true, vec![]), Step::HandBack("the worktree is missing")),
+            ("pr in another state", base("Todo", c, Some(false), true, vec![]), Step::Skip("pr in another state")),
+        ];
+        for (name, facts, expected) in rows {
+            assert_eq!(step(&facts), Some(expected), "{name}");
         }
+        for (name, f) in [
+            ("closed", base("Done", c, Some(true), false, vec![])),
+            ("waiting for a person", {
+                let mut w = base("In Progress", c, Some(true), false, vec![]);
+                w.labels = vec!["needsReview".into()];
+                w
+            }),
+            ("in review", base("In Review", c, Some(true), true, vec![])),
+            ("triage queue", {
+                let mut q = base("Todo", c, None, false, vec![]);
+                q.records.clear();
+                q
+            }),
+        ] {
+            assert_eq!(step(&f), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn green_at_is_true_for_a_code_green_record_at_the_head() {
+        let f = base("In Progress", Flow::Code, Some(true), false, vec![code_green(HEAD)]);
+        assert!(green_at(&f, &trust(), HEAD));
+        assert!(!green_at(&f, &trust(), OLD));
+        let stranger =
+            base("In Progress", Flow::Code, Some(true), false, vec![rec("g", 10, "mallory", RecordKind::Green { sha: HEAD.into(), fixes_rejection: vec![] })]);
+        assert!(!green_at(&stranger, &trust(), HEAD));
+        let docs_flow = base("In Progress", Flow::Docs, Some(true), false, vec![code_green(HEAD)]);
+        assert!(!green_at(&docs_flow, &trust(), HEAD));
     }
 
     #[test]

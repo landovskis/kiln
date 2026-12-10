@@ -3,21 +3,32 @@
 //! issue's worktree fast-forwarded. Any refusal leaves the worktree, its index and every ref but the private one as
 //! they were, and the private ref and the scratch file are removed on every path (a drop guard covers a panic).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-use treadle_core::import_check::{ImportLimits, RawEntry, check_import, parse_raw_diff};
-use treadle_core::record::Flow;
+use treadle_core::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
+use treadle_core::import_rules::{check_green_extras, check_red_commits, is_red_change};
 
 use crate::git_host::GitHost;
+use crate::import_modes::{dependencies_section, is_manifest_or_lock, read_change, version_line_changed};
 
 /// The ref the runner's `git bundle create <base>..HEAD` produces, and the only one an import accepts.
 const BUNDLE_REF: &str = "HEAD";
 /// The header of a bundle (prerequisites and refs) is a few lines; a larger one is not a bundle.
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+
+/// What an import is told besides the bundle: the plan (its `## Dependencies` section names the manifests the green
+/// commits may touch) and the issue key the red commit's `Factory-Red:` line must carry. Both default to nothing, which
+/// refuses: no plan allows no manifest change, no key refuses a red import.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportCtx<'a> {
+    pub plan: &'a str,
+    pub red_key: Option<&'a str>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Imported {
@@ -131,9 +142,17 @@ fn case_collisions(tracked: &[String], entries: &[RawEntry]) -> Vec<String> {
 }
 
 /// Takes the commits of a station's `bundle` into the issue's worktree (`git.repo`) when, and only when, they pass the
-/// checks of `flow`. `expect_head` is the commit the station worked from and the worktree must still be at: the
+/// checks of `mode`. `expect_head` is the commit the station worked from and the worktree must still be at: the
 /// bundle's one prerequisite must be exactly it. `scratch` is an absolute directory for the private bundle file.
-pub fn import_bundle(git: &GitHost, flow: Flow, bundle: &[u8], expect_head: &str, limits: &ImportLimits, scratch: &Path) -> Result<Imported, ImportRefusal> {
+pub fn import_bundle(
+    git: &GitHost,
+    mode: Mode,
+    bundle: &[u8],
+    expect_head: &str,
+    limits: &ImportLimits,
+    scratch: &Path,
+    ctx: &ImportCtx,
+) -> Result<Imported, ImportRefusal> {
     if !is_full_sha(expect_head) {
         return refuse("import failed: the expected head is not a full lowercase sha");
     }
@@ -151,7 +170,7 @@ pub fn import_bundle(git: &GitHost, flow: Flow, bundle: &[u8], expect_head: &str
     // The size of the incoming bundle is the size the limit speaks of; the commits must start at the worktree's head.
     let bytes = bundle.len() as u64;
     let parent_ok = header.prerequisites.as_slice() == [expect_head.to_string()];
-    check_import(flow, &[], bytes, parent_ok, limits).map_err(ImportRefusal)?;
+    check_import(mode, &[], bytes, parent_ok, limits, &|_| false).map_err(ImportRefusal)?;
 
     std::fs::create_dir_all(scratch).map_err(failed("scratch directory"))?;
     let dir = tempfile::Builder::new().prefix("import-").rand_bytes(16).tempdir_in(scratch).map_err(failed("scratch directory"))?;
@@ -192,8 +211,59 @@ pub fn import_bundle(git: &GitHost, flow: Flow, bundle: &[u8], expect_head: &str
     let entries = parse_raw_diff(&raw).map_err(|why| ImportRefusal(vec![format!("the change cannot be read: {why}")]))?;
     let tracked = git.ls_tree(expect_head).map_err(failed("listing the tracked paths"))?;
     let mut faults = case_collisions(&tracked, &entries);
-    if let Err(more) = check_import(flow, &entries, bytes, parent_ok, limits) {
+    // The red commit may change source only by stubs: the host reads the file before (at the worktree's head, empty for a
+    // new file) and after (the imported tip) from its own repository, as text, and `is_red_change` judges the two. Nothing
+    // of the clone is run. A file that cannot be read is no proof, and says why.
+    let unread = RefCell::new(Vec::new());
+    let stub_only = |path: &str| -> bool {
+        if mode != Mode::Red {
+            return false;
+        }
+        match read_change(git, &entries, expect_head, &import_ref, path) {
+            Ok((old, new)) => is_red_change(path, &old, &new),
+            Err(why) => {
+                unread.borrow_mut().push(format!("{path}: cannot be judged as a stub change: {why}"));
+                false
+            }
+        }
+    };
+    if let Err(more) = check_import(mode, &entries, bytes, parent_ok, limits, &stub_only) {
         faults.extend(more);
+    }
+    faults.extend(unread.into_inner());
+    match mode {
+        Mode::Red => {
+            // The commits are on the accepted path: they start at the head the checks above pinned (`parent_ok`, the
+            // fast-forward test). The first one carries the issue's `Factory-Red:` line.
+            match git.commit_messages(&format!("{expect_head}..{import_ref}")) {
+                Ok(commits) => {
+                    if let Err(more) = check_red_commits(&commits, ctx.red_key.unwrap_or(""), true) {
+                        faults.extend(more);
+                    }
+                }
+                Err(e) => faults.push(format!("import failed: reading the commit messages: {e}")),
+            }
+        }
+        Mode::Green => {
+            // The red point of the green gate is the last commit with the trailer: the implementer may not make one.
+            match git.commit_messages(&format!("{expect_head}..{import_ref}")) {
+                Ok(commits) => {
+                    for commit in commits.iter().filter(|c| c.message.lines().any(|l| l.trim_start().starts_with("Factory-Red:"))) {
+                        faults.push(format!("{}: a green commit carries a `Factory-Red:` line, which only the test-writer's red commit may", commit.sha));
+                    }
+                }
+                Err(e) => faults.push(format!("import failed: reading the commit messages: {e}")),
+            }
+            let changed: Vec<String> = entries.iter().filter(|e| is_manifest_or_lock(&e.path)).map(|e| e.path.clone()).collect();
+            let version = version_line_changed(git, &entries, expect_head, &import_ref).unwrap_or_else(|why| {
+                faults.push(why);
+                false
+            });
+            if let Err(more) = check_green_extras(&changed, &dependencies_section(ctx.plan), version) {
+                faults.extend(more);
+            }
+        }
+        Mode::Docs | Mode::Tests => {}
     }
     if !faults.is_empty() {
         return Err(ImportRefusal(faults));
@@ -216,7 +286,6 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use treadle_core::import_check::ImportLimits;
-    use treadle_core::record::Flow;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
@@ -306,15 +375,29 @@ mod tests {
                 .collect()
         }
 
-        fn import(&self, flow: Flow, bundle: &[u8], expect: &str) -> Result<Imported, ImportRefusal> {
+        fn import(&self, mode: Mode, bundle: &[u8], expect: &str) -> Result<Imported, ImportRefusal> {
+            self.import_with(mode, bundle, expect, &ImportCtx::default())
+        }
+
+        fn import_with(&self, mode: Mode, bundle: &[u8], expect: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
             let shell = RealShell { interrupted: || false };
-            import_bundle(&self.host(&shell), flow, bundle, expect, &limits(), &self.scratch)
+            import_bundle(&self.host(&shell), mode, bundle, expect, &limits(), &self.scratch, ctx)
+        }
+
+        /// A new file in the issue's worktree that the station's clone then has too: the new base.
+        fn rebase_on(&mut self, file: &str, content: &str) {
+            self.base = commit_file(&self.repo, file, content, "base file");
+            git(&self.station, &["pull", "-q", "origin", "main"]);
         }
 
         /// Runs the import and, for a refusal, checks nothing of the issue's worktree changed and nothing is left behind.
-        fn refused(&self, flow: Flow, bundle: &[u8], expect: &str) -> Vec<String> {
+        fn refused(&self, mode: Mode, bundle: &[u8], expect: &str) -> Vec<String> {
+            self.refused_with(mode, bundle, expect, &ImportCtx::default())
+        }
+
+        fn refused_with(&self, mode: Mode, bundle: &[u8], expect: &str, ctx: &ImportCtx) -> Vec<String> {
             let before = self.snapshot();
-            let refusal = self.import(flow, bundle, expect).expect_err("the import should be refused");
+            let refusal = self.import_with(mode, bundle, expect, ctx).expect_err("the import should be refused");
             assert_eq!(self.snapshot(), before, "a refused import changed the worktree or its refs");
             assert_eq!(git(&self.repo, &["for-each-ref", "refs/treadle"]), "", "a private ref was left");
             self.assert_scratch_empty();
@@ -342,7 +425,7 @@ mod tests {
         let w = World::new();
         let first = commit_file(&w.station, "docs/new.md", "new\n", "doc one");
         let tip = commit_file(&w.station, "docs/more.md", "more\n", "doc two");
-        let imported = w.import(Flow::Docs, &w.bundle(), &w.base).unwrap();
+        let imported = w.import(Mode::Docs, &w.bundle(), &w.base).unwrap();
         assert_eq!(imported, Imported { head: tip.clone(), commits: vec![first, tip.clone()] });
         assert_eq!(git(&w.repo, &["rev-parse", "HEAD"]), tip);
         assert_eq!(std::fs::read_to_string(w.repo.join("docs/more.md")).unwrap(), "more\n");
@@ -366,28 +449,28 @@ mod tests {
 
     #[test]
     fn a_gitlink_hidden_by_ignore_all_is_refused_as_a_submodule() {
-        for flow in [Flow::Docs, Flow::Tests] {
+        for mode in [Mode::Docs, Mode::Tests] {
             for path in HIDING_PATHS {
                 let w = world_that_hides_gitlinks();
                 git(&w.station, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{path}", w.base)]);
                 git(&w.station, &["commit", "-q", "-m", "hidden gitlink"]);
-                let faults = w.refused(flow, &w.bundle(), &w.base);
-                assert!(mentions(&faults, "submodule"), "{flow:?} {path}: {faults:?}");
+                let faults = w.refused(mode, &w.bundle(), &w.base);
+                assert!(mentions(&faults, "submodule"), "{mode:?} {path}: {faults:?}");
             }
         }
     }
 
     #[test]
     fn a_gitlink_with_a_gitmodules_added_by_the_bundle_itself_is_refused() {
-        for flow in [Flow::Docs, Flow::Tests] {
+        for mode in [Mode::Docs, Mode::Tests] {
             for path in HIDING_PATHS {
                 let w = World::new();
                 let config = format!("[submodule \"x\"]\n\tpath = {path}\n\turl = https://example.invalid/x.git\n\tignore = all\n");
                 commit_plumbing(&w.station, "100644", ".gitmodules", &config, "gitmodules");
                 git(&w.station, &["update-index", "--add", "--cacheinfo", &format!("160000,{},{path}", w.base)]);
                 git(&w.station, &["commit", "-q", "-m", "gitlink"]);
-                let faults = w.refused(flow, &w.bundle(), &w.base);
-                assert!(mentions(&faults, "submodule"), "{flow:?} {path}: {faults:?}");
+                let faults = w.refused(mode, &w.bundle(), &w.base);
+                assert!(mentions(&faults, "submodule"), "{mode:?} {path}: {faults:?}");
             }
         }
     }
@@ -397,7 +480,7 @@ mod tests {
         let w = World::new();
         let tip = commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let spy = Spy { real: RealShell { interrupted: || false }, seen: Default::default(), merges: Default::default() };
-        import_bundle(&w.host(&spy), Flow::Docs, &w.bundle(), &w.base, &limits(), &w.scratch).unwrap();
+        import_bundle(&w.host(&spy), Mode::Docs, &w.bundle(), &w.base, &limits(), &w.scratch, &ImportCtx::default()).unwrap();
         assert_eq!(*spy.merges.borrow(), vec![tip]);
     }
 
@@ -405,7 +488,7 @@ mod tests {
     fn a_symlink_is_refused() {
         let w = World::new();
         commit_plumbing(&w.station, "120000", "docs/link.md", "/etc/passwd", "link");
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "symbolic link"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "symbolic link"));
     }
 
     #[test]
@@ -414,14 +497,14 @@ mod tests {
         commit_plumbing(&w.station, "100644", "docs/ok.md", "ok\n", "ok");
         git(&w.station, &["update-index", "--add", "--cacheinfo", &format!("160000,{},docs/sub", w.base)]);
         git(&w.station, &["commit", "-q", "-m", "submodule"]);
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "submodule"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "submodule"));
     }
 
     #[test]
     fn a_new_executable_file_is_refused() {
         let w = World::new();
         commit_plumbing(&w.station, "100755", "docs/run.md", "x\n", "exec");
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "100755"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "100755"));
     }
 
     #[test]
@@ -429,15 +512,15 @@ mod tests {
         let w = World::new();
         git(&w.station, &["update-index", "--chmod=+x", "docs/guide.md"]);
         git(&w.station, &["commit", "-q", "-m", "chmod"]);
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "mode changes"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "mode changes"));
     }
 
     #[test]
     fn a_guarded_path_is_refused_whatever_the_flow() {
-        for flow in [Flow::Docs, Flow::Tests, Flow::Code] {
+        for mode in [Mode::Docs, Mode::Tests, Mode::Green] {
             let w = World::new();
             commit_file(&w.station, ".github/workflows/x.yml", "on: push\n", "workflow");
-            assert!(mentions(&w.refused(flow, &w.bundle(), &w.base), ".github/workflows/x.yml"), "{flow:?}");
+            assert!(mentions(&w.refused(mode, &w.bundle(), &w.base), ".github/workflows/x.yml"), "{mode:?}");
         }
     }
 
@@ -445,7 +528,7 @@ mod tests {
     fn a_path_that_differs_only_in_case_from_an_existing_one_is_refused() {
         let w = World::new();
         commit_plumbing(&w.station, "100644", "Readme.md", "x\n", "case");
-        let faults = w.refused(Flow::Docs, &w.bundle(), &w.base);
+        let faults = w.refused(Mode::Docs, &w.bundle(), &w.base);
         assert!(mentions(&faults, "Readme.md") && mentions(&faults, "README.md"), "{faults:?}");
     }
 
@@ -453,7 +536,7 @@ mod tests {
     fn a_directory_that_differs_only_in_case_from_an_existing_one_is_refused() {
         let w = World::new();
         commit_plumbing(&w.station, "100644", "Docs/new.md", "x\n", "case");
-        let faults = w.refused(Flow::Docs, &w.bundle(), &w.base);
+        let faults = w.refused(Mode::Docs, &w.bundle(), &w.base);
         assert!(mentions(&faults, "Docs") && mentions(&faults, "docs"), "{faults:?}");
     }
 
@@ -461,7 +544,7 @@ mod tests {
     fn a_case_variant_of_an_existing_test_file_is_refused_in_the_tests_flow() {
         let w = World::new();
         commit_plumbing(&w.station, "100644", "tests/e2e/tests/A.spec.ts", "x\n", "case");
-        assert!(mentions(&w.refused(Flow::Tests, &w.bundle(), &w.base), "A.spec.ts"));
+        assert!(mentions(&w.refused(Mode::Tests, &w.bundle(), &w.base), "A.spec.ts"));
     }
 
     #[test]
@@ -469,7 +552,7 @@ mod tests {
         let w = World::new();
         commit_plumbing(&w.station, "100644", "docs/x/a.md", "1\n", "one");
         commit_plumbing(&w.station, "100644", "docs/X/b.md", "2\n", "two");
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "docs/X"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "docs/X"));
     }
 
     #[test]
@@ -480,7 +563,7 @@ mod tests {
         let base = git(&w.repo, &["rev-parse", "HEAD"]);
         git(&w.station, &["pull", "-q", "origin", "main"]);
         let tip = commit_file(&w.station, "docs/new.md", "new\n", "doc");
-        let imported = w.import(Flow::Docs, &w.bundle_from(&base), &base).unwrap();
+        let imported = w.import(Mode::Docs, &w.bundle_from(&base), &base).unwrap();
         assert_eq!(imported.head, tip);
     }
 
@@ -492,13 +575,13 @@ mod tests {
         let before = w.snapshot();
         let shell = RealShell { interrupted: || false };
         let small = ImportLimits { max_bytes: bundle.len() as u64 - 1, max_files: 500 };
-        let refusal = import_bundle(&w.host(&shell), Flow::Docs, &bundle, &w.base, &small, &w.scratch).unwrap_err();
+        let refusal = import_bundle(&w.host(&shell), Mode::Docs, &bundle, &w.base, &small, &w.scratch, &ImportCtx::default()).unwrap_err();
         assert!(mentions(&refusal.0, "over the limit"), "{refusal:?}");
         assert_eq!(w.snapshot(), before);
         w.assert_scratch_empty();
         // exactly at the limit is fine
         let exact = ImportLimits { max_bytes: bundle.len() as u64, max_files: 500 };
-        import_bundle(&w.host(&shell), Flow::Docs, &bundle, &w.base, &exact, &w.scratch).unwrap();
+        import_bundle(&w.host(&shell), Mode::Docs, &bundle, &w.base, &exact, &w.scratch, &ImportCtx::default()).unwrap();
     }
 
     #[test]
@@ -509,7 +592,7 @@ mod tests {
         let before = w.snapshot();
         let shell = RealShell { interrupted: || false };
         let few = ImportLimits { max_bytes: 5 << 20, max_files: 1 };
-        let refusal = import_bundle(&w.host(&shell), Flow::Docs, &w.bundle(), &w.base, &few, &w.scratch).unwrap_err();
+        let refusal = import_bundle(&w.host(&shell), Mode::Docs, &w.bundle(), &w.base, &few, &w.scratch, &ImportCtx::default()).unwrap_err();
         assert!(mentions(&refusal.0, "files changed"), "{refusal:?}");
         assert_eq!(w.snapshot(), before);
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/treadle"]), "");
@@ -521,7 +604,7 @@ mod tests {
         let older = git(&w.repo, &["rev-parse", "HEAD~1"]);
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         // the station's commits are bundled after an older commit than the worktree head
-        let faults = w.refused(Flow::Docs, &w.bundle_from(&older), &w.base);
+        let faults = w.refused(Mode::Docs, &w.bundle_from(&older), &w.base);
         assert!(mentions(&faults, "start at the worktree's head"), "{faults:?}");
     }
 
@@ -529,7 +612,7 @@ mod tests {
     fn bytes_that_are_not_a_bundle_are_refused() {
         let w = World::new();
         for bytes in [b"".to_vec(), b"not a bundle".to_vec(), b"# v2 git bundle\n".to_vec(), vec![0xff; 64], b"# v9 git bundle\n\n".to_vec()] {
-            w.refused(Flow::Docs, &bytes, &w.base);
+            w.refused(Mode::Docs, &bytes, &w.base);
         }
     }
 
@@ -538,7 +621,7 @@ mod tests {
         let w = World::new();
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let bundle = w.bundle();
-        w.refused(Flow::Docs, &bundle[..bundle.len() - 20], &w.base);
+        w.refused(Mode::Docs, &bundle[..bundle.len() - 20], &w.base);
     }
 
     #[test]
@@ -548,12 +631,12 @@ mod tests {
         git(&w.station, &["branch", "extra"]);
         let file = w.root.join("two.bundle");
         git(&w.station, &["bundle", "create", file.to_str().unwrap(), &format!("{}..HEAD", w.base), "extra", "--not", &w.base]);
-        let faults = w.refused(Flow::Docs, &std::fs::read(&file).unwrap(), &w.base);
+        let faults = w.refused(Mode::Docs, &std::fs::read(&file).unwrap(), &w.base);
         assert!(mentions(&faults, "ref"), "{faults:?}");
         // a named branch instead of HEAD is not the expected ref either
         let named = w.root.join("named.bundle");
         git(&w.station, &["bundle", "create", named.to_str().unwrap(), &format!("{}..extra", w.base)]);
-        w.refused(Flow::Docs, &std::fs::read(&named).unwrap(), &w.base);
+        w.refused(Mode::Docs, &std::fs::read(&named).unwrap(), &w.base);
     }
 
     #[test]
@@ -568,7 +651,7 @@ mod tests {
         let lie = format!("-{}", w.base);
         let at = bundle.windows(honest.len()).position(|win| win == honest.as_bytes()).unwrap();
         bundle[at..at + lie.len()].copy_from_slice(lie.as_bytes());
-        let faults = w.refused(Flow::Docs, &bundle, &w.base);
+        let faults = w.refused(Mode::Docs, &bundle, &w.base);
         assert!(mentions(&faults, "descend"), "{faults:?}");
     }
 
@@ -577,7 +660,7 @@ mod tests {
         let w = World::new();
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         commit_file(&w.repo, "docs/other.md", "other\n", "moved");
-        let faults = w.refused(Flow::Docs, &w.bundle(), &w.base);
+        let faults = w.refused(Mode::Docs, &w.bundle(), &w.base);
         assert!(mentions(&faults, "moved"), "{faults:?}");
     }
 
@@ -587,7 +670,7 @@ mod tests {
         commit_file(&w.station, "docs/new.md", "station\n", "doc");
         std::fs::write(w.repo.join("docs/new.md"), "mine\n").unwrap();
         let before = w.snapshot();
-        assert!(w.import(Flow::Docs, &w.bundle(), &w.base).is_err());
+        assert!(w.import(Mode::Docs, &w.bundle(), &w.base).is_err());
         assert_eq!(w.snapshot(), before);
         assert_eq!(std::fs::read_to_string(w.repo.join("docs/new.md")).unwrap(), "mine\n");
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/treadle"]), "");
@@ -599,9 +682,9 @@ mod tests {
         let w = World::new();
         let tip = commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let bundle = w.bundle();
-        w.import(Flow::Docs, &bundle, &w.base).unwrap();
+        w.import(Mode::Docs, &bundle, &w.base).unwrap();
         let before = w.snapshot();
-        let again = w.import(Flow::Docs, &bundle, &w.base).unwrap();
+        let again = w.import(Mode::Docs, &bundle, &w.base).unwrap();
         assert_eq!(again, Imported { head: tip, commits: vec![] });
         assert_eq!(w.snapshot(), before);
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/treadle"]), "");
@@ -614,7 +697,7 @@ mod tests {
         git(&w.station, &["rm", "-q", "docs/tmp.md"]);
         git(&w.station, &["commit", "-q", "-m", "remove"]);
         let before = w.snapshot();
-        let imported = w.import(Flow::Docs, &w.bundle(), &w.base).unwrap();
+        let imported = w.import(Mode::Docs, &w.bundle(), &w.base).unwrap();
         assert_eq!(imported, Imported { head: w.base.clone(), commits: vec![] });
         assert_eq!(w.snapshot(), before);
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/treadle"]), "");
@@ -626,23 +709,23 @@ mod tests {
         commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "t\n", "test");
         commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n#[cfg(test)]\nmod t {}\n", "inline tests");
         let tip = git(&w.station, &["rev-parse", "HEAD"]);
-        assert_eq!(w.import(Flow::Tests, &w.bundle(), &w.base).unwrap().head, tip);
+        assert_eq!(w.import(Mode::Tests, &w.bundle(), &w.base).unwrap().head, tip);
 
         let w = World::new();
         git(&w.station, &["rm", "-q", "tests/e2e/tests/a.spec.ts"]);
         git(&w.station, &["commit", "-q", "-m", "delete a test"]);
-        assert!(mentions(&w.refused(Flow::Tests, &w.bundle(), &w.base), "may add to but not delete"));
+        assert!(mentions(&w.refused(Mode::Tests, &w.bundle(), &w.base), "may add to but not delete"));
 
         let w = World::new();
         commit_file(&w.station, "docs/new.md", "n\n", "docs");
-        assert!(mentions(&w.refused(Flow::Tests, &w.bundle(), &w.base), "documentation"));
+        assert!(mentions(&w.refused(Mode::Tests, &w.bundle(), &w.base), "documentation"));
     }
 
     #[test]
     fn the_docs_flow_refuses_a_code_file() {
         let w = World::new();
         commit_file(&w.station, "src/lib.rs", "pub fn g() {}\n", "code");
-        assert!(mentions(&w.refused(Flow::Docs, &w.bundle(), &w.base), "not documentation"));
+        assert!(mentions(&w.refused(Mode::Docs, &w.bundle(), &w.base), "not documentation"));
     }
 
     #[test]
@@ -651,9 +734,9 @@ mod tests {
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let shell = RealShell { interrupted: || false };
         let bundle = w.bundle();
-        assert!(import_bundle(&w.host(&shell), Flow::Docs, &bundle, &w.base, &limits(), Path::new("scratch")).is_err());
-        assert!(import_bundle(&w.host(&shell), Flow::Docs, &bundle, &w.base[..10], &limits(), &w.scratch).is_err());
-        assert!(import_bundle(&w.host(&shell), Flow::Docs, &bundle, "HEAD", &limits(), &w.scratch).is_err());
+        assert!(import_bundle(&w.host(&shell), Mode::Docs, &bundle, &w.base, &limits(), Path::new("scratch"), &ImportCtx::default()).is_err());
+        assert!(import_bundle(&w.host(&shell), Mode::Docs, &bundle, &w.base[..10], &limits(), &w.scratch, &ImportCtx::default()).is_err());
+        assert!(import_bundle(&w.host(&shell), Mode::Docs, &bundle, "HEAD", &limits(), &w.scratch, &ImportCtx::default()).is_err());
     }
 
     /// Runs real git and records the scratch file's and directory's modes while git reads the bundle.
@@ -683,7 +766,7 @@ mod tests {
         let w = World::new();
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let spy = Spy { real: RealShell { interrupted: || false }, seen: Default::default(), merges: Default::default() };
-        import_bundle(&w.host(&spy), Flow::Docs, &w.bundle(), &w.base, &limits(), &w.scratch).unwrap();
+        import_bundle(&w.host(&spy), Mode::Docs, &w.bundle(), &w.base, &limits(), &w.scratch, &ImportCtx::default()).unwrap();
         let seen = spy.seen.borrow();
         assert_eq!(seen.len(), 1);
         let (dir_mode, file_mode, file) = &seen[0];
@@ -699,8 +782,8 @@ mod tests {
         commit_file(&w.station, "docs/new.md", "new\n", "doc");
         let spy = Spy { real: RealShell { interrupted: || false }, seen: Default::default(), merges: Default::default() };
         let bundle = w.bundle();
-        import_bundle(&w.host(&spy), Flow::Docs, &bundle, &w.base, &limits(), &w.scratch).unwrap();
-        import_bundle(&w.host(&spy), Flow::Docs, &bundle, &w.base, &limits(), &w.scratch).unwrap();
+        import_bundle(&w.host(&spy), Mode::Docs, &bundle, &w.base, &limits(), &w.scratch, &ImportCtx::default()).unwrap();
+        import_bundle(&w.host(&spy), Mode::Docs, &bundle, &w.base, &limits(), &w.scratch, &ImportCtx::default()).unwrap();
         let seen = spy.seen.borrow();
         assert_eq!(seen.len(), 2);
         assert_ne!(seen[0].2, seen[1].2);
@@ -725,11 +808,184 @@ mod tests {
         let before = w.snapshot();
         let bundle = w.bundle();
         let panicky = Panicky(RealShell { interrupted: || false });
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| import_bundle(&w.host(&panicky), Flow::Docs, &bundle, &w.base, &limits(), &w.scratch)));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            import_bundle(&w.host(&panicky), Mode::Docs, &bundle, &w.base, &limits(), &w.scratch, &ImportCtx::default())
+        }));
         assert!(result.is_err());
         assert_eq!(w.snapshot(), before);
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/treadle"]), "");
         w.assert_scratch_empty();
+    }
+
+    // ---- the red and green modes (Treadle 2f)
+    const RED: &str = "red tests\n\nFactory-Red: CLM-12";
+
+    fn red(key: &str) -> ImportCtx<'_> {
+        ImportCtx { plan: "", red_key: Some(key) }
+    }
+
+    fn green(plan: &str) -> ImportCtx<'_> {
+        ImportCtx { plan, red_key: None }
+    }
+
+    #[test]
+    fn a_red_bundle_with_the_trailer_on_its_first_commit_imports() {
+        let w = World::new();
+        let first = commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "more\n", RED);
+        let tip = commit_file(&w.station, "tests/e2e/tests/c.spec.ts", "more\n", "a second commit needs no trailer");
+        let imported = w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+        assert_eq!(imported, Imported { head: tip.clone(), commits: vec![first, tip.clone()] });
+        assert_eq!(git(&w.repo, &["rev-parse", "HEAD"]), tip);
+    }
+
+    #[test]
+    fn a_red_bundle_without_the_trailer_is_refused() {
+        let w = World::new();
+        commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "more\n", "red tests");
+        let faults = w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12"));
+        assert!(mentions(&faults, "Factory-Red: CLM-12"), "{faults:?}");
+        // The trailer on a later commit is not enough: the first one carries it.
+        let w = World::new();
+        commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "more\n", "red tests");
+        commit_file(&w.station, "tests/e2e/tests/c.spec.ts", "more\n", RED);
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "first new commit"));
+        // Another issue's trailer does not count.
+        let w = World::new();
+        commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "more\n", "red\n\nFactory-Red: CLM-13");
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "Factory-Red: CLM-12"));
+    }
+
+    #[test]
+    fn a_red_import_without_an_issue_key_is_refused() {
+        let w = World::new();
+        commit_file(&w.station, "tests/e2e/tests/b.spec.ts", "more\n", RED);
+        assert!(mentions(&w.refused(Mode::Red, &w.bundle(), &w.base), "issue key"));
+    }
+
+    #[test]
+    fn a_red_bundle_that_edits_non_stub_source_is_refused() {
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { std::process::exit(1) }\n", RED);
+        let faults = w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12"));
+        assert!(mentions(&faults, "src/lib.rs") && mentions(&faults, "beyond stubs"), "{faults:?}");
+    }
+
+    #[test]
+    fn a_red_bundle_that_adds_stubs_to_source_imports() {
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n\npub fn g() -> bool {\n    todo!()\n}\n", RED);
+        commit_file(&w.station, "src/new.rs", "pub fn h() -> u8 {\n    todo!()\n}\n", "a new stub file: the old content is empty");
+        w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/new.rs")).unwrap(), "pub fn h() -> u8 {\n    todo!()\n}\n");
+        // A new file that holds behaviour is no stub, whatever the old content was.
+        let w = World::new();
+        commit_file(&w.station, "src/new.rs", "pub fn h() -> u8 {\n    7\n}\n", RED);
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "src/new.rs"));
+    }
+
+    #[test]
+    fn a_red_bundle_that_rewrites_a_file_over_several_commits_is_judged_against_the_base() {
+        // The first commit changes behaviour, the second only adds a stub: judged against the previous commit the second would
+        // pass, against the base (the worktree's head) the whole change does not.
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { std::process::exit(1) }\n", RED);
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { std::process::exit(1) }\n\npub fn g() -> bool {\n    todo!()\n}\n", "a stub");
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "src/lib.rs"));
+        // Behaviour added and taken out again nets to a stub: judged against the base it imports.
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n\npub fn g() -> bool {\n    std::process::exit(1)\n}\n", RED);
+        commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n\npub fn g() -> bool {\n    todo!()\n}\n", "back to a stub");
+        w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+    }
+
+    const GUARD: &str = "const ALLOWED: &[&str] = &[\n    \"street\",\n];\n";
+    const GUARD_PATH: &str = "crates/cityloom_editor/src/dependency_guard.rs";
+
+    #[test]
+    fn a_red_bundle_adding_a_dependency_guard_entry_imports_and_one_removing_it_is_refused() {
+        let mut w = World::new();
+        w.rebase_on(GUARD_PATH, GUARD);
+        commit_file(&w.station, GUARD_PATH, "const ALLOWED: &[&str] = &[\n    \"street\",\n    \"junction\",\n];\n", RED);
+        w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+
+        let mut w = World::new();
+        w.rebase_on(GUARD_PATH, GUARD);
+        commit_file(&w.station, GUARD_PATH, "const ALLOWED: &[&str] = &[\n];\n", RED);
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), GUARD_PATH));
+    }
+
+    #[test]
+    fn a_red_bundle_with_a_binary_or_oversize_source_is_refused() {
+        let w = World::new();
+        let blob = w.station.join("src/bin.rs");
+        std::fs::write(&blob, [0xff_u8, 0xfe, 0x00, 0x01]).unwrap();
+        git(&w.station, &["add", "src/bin.rs"]);
+        git(&w.station, &["commit", "-q", "-m", RED]);
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "src/bin.rs"));
+
+        let w = World::new();
+        let big = format!("pub fn f() {{}}\n{}", "// padding\n".repeat(60_000));
+        commit_file(&w.station, "src/big.rs", &big, RED);
+        assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), "src/big.rs"));
+    }
+
+    #[test]
+    fn a_green_bundle_touching_tests_is_refused_and_one_changing_source_imports() {
+        let w = World::new();
+        commit_file(&w.station, "tests/e2e/tests/a.spec.ts", "changed\n", "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("")), "tests/e2e/tests/a.spec.ts"));
+        let w = World::new();
+        let tip = commit_file(&w.station, "src/lib.rs", "pub fn f() -> u8 {\n    7\n}\n", "green");
+        assert_eq!(w.import_with(Mode::Green, &w.bundle(), &w.base, &green("")).unwrap().head, tip);
+    }
+
+    #[test]
+    fn a_green_commit_may_not_carry_a_red_trailer() {
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() -> u8 {\n    7\n}\n", "green one");
+        let late = commit_file(&w.station, "src/lib.rs", "pub fn f() -> u8 {\n    8\n}\n", "green two\n\nFactory-Red: CLM-12");
+        let faults = w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(""));
+        assert!(mentions(&faults, &late) && mentions(&faults, "Factory-Red"), "{faults:?}");
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() -> u8 {\n    7\n}\n", "green\n\nFactory-Red: CLM-99");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("")), "Factory-Red"), "any key");
+    }
+
+    #[test]
+    fn a_green_bundle_adding_a_dependency_the_plan_does_not_name_is_refused() {
+        let w = World::new();
+        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
+        let faults = w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("## Dependencies\n\nNone.\n\n## Other\n\n`Cargo.toml` is mentioned here.\n"));
+        assert!(mentions(&faults, "Cargo.toml") && mentions(&faults, "Dependencies"), "{faults:?}");
+        let w = World::new();
+        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("")), "Cargo.toml"));
+        // Named in the Dependencies section: allowed.
+        let w = World::new();
+        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green("## Dependencies\n\n- `Cargo.toml`: serde\n\n## Next\n")).unwrap();
+    }
+
+    #[test]
+    fn a_green_bundle_raising_the_version_line_is_refused_even_when_the_manifest_is_named() {
+        let version_manifest = "crates/cityloom_editor/Cargo.toml";
+        let plan = format!("## Dependencies\n\n- `{version_manifest}`\n");
+        let mut w = World::new();
+        w.rebase_on(version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n");
+        commit_file(&w.station, version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.38.0\"\n", "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(&plan)), "version line"));
+        // A change elsewhere in that manifest is the plan's business.
+        let mut w = World::new();
+        w.rebase_on(version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n");
+        commit_file(&w.station, version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n\n[dependencies]\nserde = \"1\"\n", "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(&plan)).unwrap();
+    }
+
+    #[test]
+    fn dependencies_section_is_cut_at_the_next_heading() {
+        assert_eq!(dependencies_section("# Plan\n\n## Dependencies\n\nA\nB\n\n## Tasks\n\nC\n").trim(), "A\nB");
+        assert_eq!(dependencies_section("## Tasks\n\nC\n"), "");
+        assert_eq!(dependencies_section("## Dependencies\nA").trim(), "A");
+        assert_eq!(dependencies_section("### Dependencies\n\nA\n"), "");
     }
 }

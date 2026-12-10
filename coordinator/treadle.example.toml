@@ -68,11 +68,14 @@ paused = false
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
 
-# The implement loop (docs and tests flows). Optional, and every key has a default: `treadle implement once` is live by
-# default and refuses unless owners.json says "implement": "treadle", enabled is true here, and [implement.sonar] and [runner]
-# are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
-# rounds.green, rounds.review, rounds.evidence, github.base, github.evidenceBranch, linear.team and linear.states.* from
-# .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds.
+# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `treadle implement once` is live by
+# default and refuses unless owners.json says "implement": "treadle" and "merge": "treadle", enabled is true here, and the
+# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
+# rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
+# .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
+# owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
+# comment counts as a person's only when its author is in allowed_authors (every other author is a machine's), and the PR is
+# the GitHub App's.
 # [implement]
 # Leave out, or false, to keep the loop off.
 # enabled = true
@@ -98,3 +101,23 @@ paused = false
 # base_url = "https://sonarcloud.io"
 # project_key = "alandovskis_cityloom"
 # token_file = "/etc/treadle/sonar-token"
+
+# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
+# the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
+# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named treadle-gate-<epoch>-<id>) with its own
+# throwaway Postgres; a pass removes the stale ones of that name when it starts.
+# [implement.gate_sandbox]
+# CPUs and memory (a whole number and m or g) the sandbox gets.
+# cpus = 4
+# memory = "8g"
+# How long the red gate, the green gate and a run of the app may take, in minutes.
+# red_timeout_min = 30
+# green_timeout_min = 90
+# app_timeout_min = 45
+# The trusted script that provisions the sandbox once its network is closed.
+# provision_script = "/srv/cityloom/.claude/factory/coordinator/treadle/sandbox/provision.sh"
+# The network tiles the app's tests read.
+# tiles_dir = "/srv/cityloom/web/data/metro"
+# The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
+# dependencies, and only then; it has no network afterwards.
+# registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]

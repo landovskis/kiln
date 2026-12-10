@@ -5,6 +5,9 @@
 
 use crate::record::Flow;
 
+mod owner;
+pub use owner::{owner_block, with_owner_block};
+
 const ATTRIBUTION: &str = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
 const OWNER_HEADING: &str = "### Product owner";
 const RELEASE_PREFIX: &str = "Release:";

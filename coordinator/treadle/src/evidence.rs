@@ -66,7 +66,7 @@ pub struct Spec {
     pub env: Vec<(String, String)>,
 }
 
-fn spec(program: &str, args: &[&str], cwd: &str) -> Spec {
+pub(crate) fn spec(program: &str, args: &[&str], cwd: &str) -> Spec {
     Spec { program: program.to_string(), args: args.iter().map(|a| a.to_string()).collect(), cwd: cwd.to_string(), env: Vec::new() }
 }
 
@@ -133,7 +133,7 @@ pub enum Capture {
 
 /// Whether `segment` is one name of a path in a URL or a command: ASCII letters, digits, `_`, `-` and `.`, not
 /// starting with `.` (so never `.` or `..`), not empty.
-fn plain_segment(segment: &str) -> bool {
+pub(crate) fn plain_segment(segment: &str) -> bool {
     !segment.is_empty() && !segment.starts_with('.') && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
@@ -276,7 +276,7 @@ fn plain_text_path(path: &str) -> bool {
 }
 
 /// A file name for a capture: its number and what it shows.
-fn file_name(n: usize, what: &str, ext: &str) -> String {
+pub(crate) fn file_name(n: usize, what: &str, ext: &str) -> String {
     let slug: String = what.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     format!("{n:02}-{}.{ext}", slug.trim_matches('-'))
 }
@@ -309,7 +309,8 @@ pub fn plan_capture(flow: Flow, changed: &[String], facts: &Facts, new_tests: &[
         })
         .collect();
     let (what, mut plan) = match flow {
-        Flow::Code => return Plan { captures: vec![Capture::Gap("the code flow's evidence is not captured by this loop".to_string())], skipped: vec![] },
+        // The running app, in the app sandbox (`evidence_app`).
+        Flow::Code => return crate::evidence_app::plan_code(changed, port, scratch_dir),
         Flow::Docs => ("the pages changed, nothing else, the site built", plan_docs(changed, facts, port, scratch_dir)),
         Flow::Tests => ("each new test, the faults it caught and those no new test caught", plan_tests(changed, new_tests, port)),
     };
@@ -644,7 +645,7 @@ fn command(env: &Env, req: &Request, spec: &Spec, timeout: Duration) -> Cmd {
     cmd
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Gap> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Gap> {
     use std::io::Write;
     let mut file =
         OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e| Gap(format!("{} cannot be written: {e}", path.display())))?;
@@ -684,7 +685,7 @@ fn read_inside(worktree: &Path, rel: &str, limit: usize, cut: bool) -> Result<Ve
     Ok(bytes)
 }
 
-fn read_worktree_file(worktree: &Path, rel: &str) -> Result<Vec<u8>, Gap> {
+pub(crate) fn read_worktree_file(worktree: &Path, rel: &str) -> Result<Vec<u8>, Gap> {
     read_inside(worktree, rel, MAX_TEXT, false)
 }
 
@@ -870,7 +871,7 @@ fn capture_all(env: &Env, req: &Request, caps: &[Capture], work: &Path) -> Resul
 }
 
 /// Scans every file of the folder; each file with a secret is deleted, and the gap names the files and patterns.
-fn sweep(dir: &Path, secrets: &[String]) -> Result<(), Gap> {
+pub(crate) fn sweep(dir: &Path, secrets: &[String]) -> Result<(), Gap> {
     let entries = std::fs::read_dir(dir).map_err(|e| Gap(format!("{} cannot be read: {e}", dir.display())))?;
     let mut hits = Vec::new();
     for entry in entries.flatten() {
@@ -1175,7 +1176,8 @@ mod tests {
         let tests = [NewTest::Browser { spec: "street.spec.ts".into(), line: 12 }];
         let caps = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/other.spec.ts"]), &tests, &dir());
         assert!(matches!(&caps[1], Capture::Gap(_)));
-        assert!(matches!(plan_of(Flow::Code, &[], &[], &dir())[0], Capture::Gap(_)));
+        // The code flow's plan is `evidence_app`'s: with no page changed it holds the gate report alone.
+        assert!(matches!(plan_of(Flow::Code, &[], &[], &dir()).as_slice(), [Capture::Text { .. }]));
     }
 
     // ---- the folder

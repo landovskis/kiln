@@ -1,0 +1,443 @@
+//! The code flow's stations on the host (`ClaudeImplementStations`), kept apart from `implement_real.rs`, of which this is a
+//! child module.
+//!
+//! The red test-writer runs the branch's code (it compiles it and sees its tests fail), so its sandbox is provisioned like the
+//! gate's, with the gate's role: registries and fetch first, then the model's provider alone. What provisioning needs of the
+//! host is the gate sandbox's settings (`[implement.gate_sandbox]`), the main checkout (mounted read-only) and the issue's port.
+
+use std::path::Path;
+
+use treadle_core::code_answers::{self, ImplementAnswer, RedAnswer};
+use treadle_core::facts::IssueKey;
+use treadle_core::provider::Station;
+use treadle_core::record::Flow;
+
+use super::{Brief, ClaudeImplementStations, Ran, RedCtx, Written, agent_name, brief_block, ran};
+use crate::config::GateSandboxConfig;
+use crate::runner::{StationJob, StationMode};
+use crate::runner_provision::{Provisioning, Role};
+
+/// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
+fn red_block(brief: &Brief, base: &str, problems: Option<&str>) -> String {
+    let mut block = brief_block(brief, base);
+    block.push_str(&format!("\nE2E_PORT: {}\n", brief.port));
+    if let Some(problems) = problems {
+        block.push_str(&format!("\nThe red gate's problems with your previous attempt; fix them and report again:\n{problems}\n"));
+    }
+    block
+}
+
+/// What the implementer is given: the brief, the issue's port, the red commit and the red gate's report on it, and on a later
+/// round the green gate's problems or the round's findings.
+fn implement_block(brief: &Brief, base: &str, red: &RedCtx, problems: Option<&str>) -> String {
+    let mut block = brief_block(brief, base);
+    block.push_str(&format!("\nE2E_PORT: {}\nRed commit: {}\n\nThe red gate's report:\n{}\n", brief.port, red.sha, red.report));
+    if let Some(problems) = problems {
+        block.push_str(&format!("\nReturned with these problems; fix exactly those and report again:\n{problems}\n"));
+    }
+    block
+}
+
+/// What the reviewer is given: the other flows' block, or for the code flow: the review's brief, and what a review of code (`factory-review`) is asked for beyond the
+/// reviewer's agent file. The gate report holds the red gate's report and the green gate's, and nothing the test-writer or the
+/// implementer said of their work.
+pub(super) fn reviewer_block(brief: &Brief, base: &str, k: u32, report: &str) -> String {
+    if brief.flow != Flow::Code {
+        return super::reviewer_block(brief, base, k, report);
+    }
+    let mut block = brief_block(brief, base);
+    block.push_str(&format!("\nReview round: {k}\n\nGate reports:\n{report}\n\n{CODE_REVIEW}"));
+    block
+}
+
+/// The questions of a review of the code flow.
+const CODE_REVIEW: &str = "\
+This is a review of the code flow: the red commit (the commit with the `Factory-Red:` trailer) holds the tests and stubs, the later commits the implementation.
+Besides the usual checks:
+- Slice dependencies: hold every new `ALLOWED` or `EXCEPTIONS` entry of `dependency_guard.rs` and every new cross-slice use against the plan's `## Slice dependencies`. Is it named there? Does the code use it for the reason it gives, as narrowly as that (the file rather than the slice, the item rather than the module)? Could the change do without it?
+- The red commit's tests against the plan: does each behaviour of the plan's `## Change` have a test that fails without it and checks what the plan says? The implementer may not change tests, so a weak test is a `testNotes` line for a person, not a finding.
+- A finding about what the red commit holds (it removes, replaces or bypasses behaviour of `main`'s, or leaves out a `mod` line or a target) begins its `defect` with `Red commit <sha>:`. No implementer can mend it: a person decides. Use that beginning for no other finding.
+- Stored data: give `changesStoredData` as `true` or `false`, and `true` when unsure.
+";
+
+/// The job of the implementer: a writing station on the issue's worktree, in the default mode, provisioned with the gate's role
+/// (it compiles and runs the branch's code), whose commits after the head come back as a bundle.
+#[allow(clippy::too_many_arguments)]
+fn implement_job<'a>(
+    key: &'a IssueKey,
+    block: &'a str,
+    agent_file: &'a str,
+    brief: &'a Brief,
+    gate: &'a GateSandboxConfig,
+    main: &'a Path,
+    max_bundle_bytes: u64,
+    secrets: &'a [String],
+) -> StationJob<'a> {
+    StationJob {
+        station: Station::Implement,
+        issue: key,
+        issue_block: block,
+        agent_file_text: agent_file,
+        schema: Some(code_answers::IMPLEMENT_SCHEMA),
+        mode: StationMode::Default,
+        provision: Some(Role::Gate),
+        provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
+        secrets,
+        workspace: Some(brief.dir),
+        export_from: Some(brief.head.to_string()),
+        max_bundle_bytes,
+        files: &[],
+    }
+}
+
+/// The job of the red test-writer: a writing station, in `Red` mode, provisioned with the gate's role, whose commits after the
+/// head come back as a bundle.
+#[allow(clippy::too_many_arguments)]
+fn red_job<'a>(
+    key: &'a IssueKey,
+    block: &'a str,
+    agent_file: &'a str,
+    brief: &'a Brief,
+    gate: &'a GateSandboxConfig,
+    main: &'a Path,
+    max_bundle_bytes: u64,
+    secrets: &'a [String],
+) -> StationJob<'a> {
+    StationJob {
+        station: Station::TestWriter,
+        issue: key,
+        issue_block: block,
+        agent_file_text: agent_file,
+        schema: Some(code_answers::RED_TEST_WRITER_SCHEMA),
+        mode: StationMode::Red,
+        provision: Some(Role::Gate),
+        provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
+        secrets,
+        workspace: Some(brief.dir),
+        export_from: Some(brief.head.to_string()),
+        max_bundle_bytes,
+        files: &[],
+    }
+}
+
+impl ClaudeImplementStations<'_> {
+    /// The code flow's red test-writer (`ImplementStations::red_test_writer`).
+    pub(super) fn red(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+        let agent = format!(".claude/agents/{}.md", agent_name(Station::TestWriter));
+        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+            Ok(text) => text,
+            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+        };
+        let implement = match self.cfg.implement() {
+            Ok(implement) => implement,
+            Err(problems) => return Ran::Failed(format!("[implement] does not load: {}", problems.join("; "))),
+        };
+        let Some(gate) = implement.gate_sandbox.as_ref() else {
+            return Ran::Failed("[implement.gate_sandbox] is required: the red test-writer runs the branch's code in a gate sandbox".to_string());
+        };
+        let block = red_block(brief, &self.cfg.github_base, problems);
+        let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
+        let job = red_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
+        ran(self.exec(&job), code_answers::parse_red)
+    }
+
+    /// The code flow's implementer (`ImplementStations::implement`).
+    pub(super) fn green(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+        let agent = format!(".claude/agents/{}.md", agent_name(Station::Implement));
+        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+            Ok(text) => text,
+            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+        };
+        let implement = match self.cfg.implement() {
+            Ok(implement) => implement,
+            Err(problems) => return Ran::Failed(format!("[implement] does not load: {}", problems.join("; "))),
+        };
+        let Some(gate) = implement.gate_sandbox.as_ref() else {
+            return Ran::Failed("[implement.gate_sandbox] is required: the implementer runs the branch's code in a gate sandbox".to_string());
+        };
+        let block = implement_block(brief, &self.cfg.github_base, red, problems);
+        let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
+        let job = implement_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
+        ran(self.exec(&job), code_answers::parse_implement)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use treadle_core::record::{Comment, Flow};
+
+    use super::*;
+    use crate::config::{ImplementConfig, SonarConfig};
+    use crate::implement_pass::ImplementStations;
+    use crate::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
+    use crate::sandbox::{ExecUser, Network};
+    use crate::source::IssueText;
+    use crate::testutil::{config, project};
+
+    const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
+    const RED: &str = "89abcdef0123456789abcdef0123456789abcdef";
+
+    fn gate_settings(dir: &Path) -> GateSandboxConfig {
+        std::fs::write(dir.join("provision.sh"), b"#!/bin/bash\n").unwrap();
+        GateSandboxConfig {
+            cpus: 4,
+            memory: "8g".into(),
+            red_timeout_min: 30,
+            green_timeout_min: 30,
+            app_timeout_min: 30,
+            provision_script: dir.join("provision.sh"),
+            tiles_dir: "/srv/tiles".into(),
+            registries: vec!["index.crates.io".into()],
+        }
+    }
+
+    fn issue() -> IssueText {
+        IssueText {
+            identifier: "CLM-12".into(),
+            title: "Draw a street".into(),
+            description: "Make it".into(),
+            labels: vec![],
+            comments: vec![Comment { id: "c1".into(), author: "a".into(), created_at: 1, body: "**Factory \u{b7} plan**\nthe plan".into() }],
+        }
+    }
+
+    #[test]
+    fn the_red_test_writer_job_is_provisioned_in_red_mode_with_the_gate_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = gate_settings(dir.path());
+        let key = IssueKey { repo: "o/r".into(), identifier: "CLM-12".into() };
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let block = red_block(&brief, "main", None);
+        let secrets = vec!["s3cret".to_string()];
+        let job = red_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
+        assert_eq!((job.station, job.mode, job.provision), (Station::TestWriter, StationMode::Red, Some(Role::Gate)));
+        let provisioning = job.provisioning.expect("the settings provisioning needs");
+        assert_eq!((provisioning.main, provisioning.port), (Path::new("/srv/main"), 20012));
+        assert_eq!(provisioning.gate.registries, ["index.crates.io"]);
+        assert_eq!(job.schema, Some(code_answers::RED_TEST_WRITER_SCHEMA));
+        assert_eq!(job.workspace, Some(work.as_path()), "the issue's worktree is copied into the sandbox, never the source repo");
+        assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(BASE), 4096));
+        assert_eq!(job.secrets, &secrets[..]);
+        assert!(job.files.is_empty());
+        // The block is the brief of every station (no factory record) with the port, and no problems on the first round.
+        assert!(block.contains("Flow: code") && block.contains("## Change") && block.contains("E2E_PORT: 20012"), "{block}");
+        assert!(!block.contains("the plan\n") && !block.contains("previous attempt"), "{block}");
+        let again = red_block(&brief, "main", Some("FAIL red gate: a_test passes"));
+        assert!(again.contains("previous attempt") && again.contains("FAIL red gate: a_test passes"), "{again}");
+    }
+
+    /// The config and the main checkout of a station run: the agents' files, and the gate sandbox's settings unless `without`.
+    fn setup(tmp: &Path, with_gate_settings: bool) -> (crate::config::Config, PathBuf) {
+        let root = tmp.join("main");
+        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
+        std::fs::write(root.join(".claude/agents/test-writer.md"), "---\nname: test-writer\n---\nWrite the red tests.\n").unwrap();
+        std::fs::write(root.join(".claude/agents/reviewer.md"), "---\nname: reviewer\n---\nReview the change.\n").unwrap();
+        std::fs::write(root.join(".claude/agents/implement.md"), "---\nname: implement\n---\nFill in the stubs.\n").unwrap();
+        let mut config = config(vec![project("p1", false)]);
+        config.implement = Ok(ImplementConfig {
+            enabled: true,
+            scratch_dir: tmp.join("scratch"),
+            logs_dir: tmp.join("logs"),
+            tools_dir: tmp.join("tools"),
+            heavy_limit: 5,
+            gate_docs_timeout_min: 30,
+            gate_tests_timeout_min: 60,
+            max_import_bytes: 1 << 20,
+            sonar: Some(SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
+            gate_sandbox: with_gate_settings.then(|| gate_settings(tmp)),
+        });
+        (config, root)
+    }
+
+    /// The red test-writer run on the scripted sandbox: provisioned like a gate, answering `reply`.
+    fn run_red(reply: &str, with_gate_settings: bool) -> (Ran<Written<RedAnswer>>, Fake) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = setup(tmp.path(), with_gate_settings);
+        let (_dir, store) = new_store();
+        let fake = Fake::answering(done(stream(reply, "[]", false, "ok")));
+        let runner = cfg();
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let clock = || 100;
+        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let ran = stations.red(&brief, Some("FAIL red gate: x"));
+        (ran, fake)
+    }
+
+    /// The implementer run on the scripted sandbox, as the red test-writer is.
+    fn run_implement(reply: &str, with_gate_settings: bool) -> (Ran<Written<ImplementAnswer>>, Fake) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = setup(tmp.path(), with_gate_settings);
+        let (_dir, store) = new_store();
+        let fake = Fake::answering(done(stream(reply, "[]", false, "ok")));
+        let runner = cfg();
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let clock = || 100;
+        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
+        let ran = stations.green(&brief, &red, Some("FAIL green gate: b_test"));
+        (ran, fake)
+    }
+
+    #[test]
+    fn the_implementer_job_is_provisioned_with_the_gate_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = gate_settings(dir.path());
+        let key = IssueKey { repo: "o/r".into(), identifier: "CLM-12".into() };
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
+        let block = implement_block(&brief, "main", &red, None);
+        let secrets = vec!["s3cret".to_string()];
+        let job = implement_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
+        assert_eq!((job.station, job.mode, job.provision), (Station::Implement, StationMode::Default, Some(Role::Gate)));
+        let provisioning = job.provisioning.expect("the settings provisioning needs");
+        assert_eq!((provisioning.main, provisioning.port), (Path::new("/srv/main"), 20012));
+        assert_eq!(job.schema, Some(code_answers::IMPLEMENT_SCHEMA));
+        assert_eq!(job.workspace, Some(work.as_path()));
+        assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(BASE), 4096));
+        assert_eq!(job.secrets, &secrets[..]);
+        // The block holds the brief, the port, the red commit and the red gate's report, and no problems on the first round.
+        assert!(block.contains("Flow: code") && block.contains("E2E_PORT: 20012"), "{block}");
+        assert!(block.contains(&format!("Red commit: {RED}")) && block.contains("FAIL red gate: a_test"), "{block}");
+        assert!(!block.contains("Returned with"), "{block}");
+        let again = implement_block(&brief, "main", &red, Some("FAIL green gate: b_test"));
+        assert!(again.contains("Returned with these problems") && again.contains("FAIL green gate: b_test"), "{again}");
+    }
+
+    #[test]
+    fn the_implementer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_implement_answer() {
+        let reply = format!(r#"{{"head":"{RED}","commits":["{RED} Make it"],"checks":"all pass","notes":"n"}}"#);
+        let (ran, fake) = run_implement(&reply, true);
+        let Ran::Done(written) = ran else { panic!("not done: {ran:?}") };
+        assert_eq!(
+            written.answer,
+            ImplementAnswer::Done(treadle_core::code_answers::ImplementDone {
+                head: RED.into(),
+                commits: vec![format!("{RED} Make it")],
+                checks: "all pass".into(),
+                notes: "n".into()
+            })
+        );
+        assert!(written.bundle.is_some());
+        let calls = fake.calls();
+        let networks: Vec<&Network> = calls.iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).collect();
+        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::Provider), "{networks:?}");
+        let claude = calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Exec { user: ExecUser::Uid(_), argv, .. } if argv[0] == "timeout" => Some(argv.join(" ")),
+                _ => None,
+            })
+            .expect("the model ran");
+        assert!(claude.contains("Fill in the stubs.") && claude.contains("FAIL green gate: b_test") && claude.contains("FAIL red gate: a_test"), "{claude}");
+        // A dispute is an answer too.
+        let dispute = r#"{"dispute":{"test":"t","asserts":"a","why":"w","should":"s"}}"#;
+        let (ran, _) = run_implement(dispute, true);
+        let Ran::Done(written) = ran else { panic!("{ran:?}") };
+        assert!(matches!(written.answer, ImplementAnswer::Dispute(_)));
+    }
+
+    #[test]
+    fn the_code_reviewer_is_given_both_gate_reports_and_the_red_commit_rule() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (config, root) = setup(tmp.path(), true);
+        let (_dir, store) = new_store();
+        let reply = r#"{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":false}"#;
+        let fake = Fake::answering(done(stream(reply, "[]", false, "ok")));
+        let runner = cfg();
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let clock = || 100;
+        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let ran = stations.reviewer(&brief, 2, "The red gate's report:\nFAIL red gate: a_test\n\nThe green gate's report at the head:\nPASS green gate");
+        assert!(matches!(ran, Ran::Done(_)), "{ran:?}");
+        let claude = fake
+            .calls()
+            .iter()
+            .find_map(|c| match c {
+                Call::Exec { user: ExecUser::Uid(_), argv, .. } if argv[0] == "timeout" => Some(argv.join(" ")),
+                _ => None,
+            })
+            .expect("the model ran");
+        assert!(claude.contains("Review the change.") && claude.contains("Review round: 2") && claude.contains("Flow: code"), "{claude}");
+        assert!(claude.contains("FAIL red gate: a_test") && claude.contains("PASS green gate"), "{claude}");
+        // What a review of code asks, `factory-review`'s: the red commit rule, the slice dependencies, the red tests, stored data.
+        for asked in ["`Red commit <sha>:`", "Slice dependencies", "`## Slice dependencies`", "red commit's tests against the plan", "changesStoredData"] {
+            assert!(claude.contains(asked), "{asked}: {claude}");
+        }
+        // The other flows' reviewer is not told any of it.
+        let docs = Brief { flow: Flow::Docs, ..brief };
+        assert!(!reviewer_block(&docs, "main", 1, "r").contains("Red commit"));
+        assert!(!reviewer_block(&Brief { flow: Flow::Tests, ..brief }, "main", 1, "r").contains("Slice dependencies"));
+    }
+
+    #[test]
+    fn an_implementer_without_gate_sandbox_settings_runs_nothing() {
+        let (ran, fake) = run_implement("{}", false);
+        let Ran::Failed(why) = ran else { panic!("{ran:?}") };
+        assert!(why.contains("[implement.gate_sandbox]"), "{why}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn the_red_test_writer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_red_answer() {
+        let reply = format!(r#"{{"red":"{RED}","tests":["a::t"],"stubs":["fn a()"],"notes":"n"}}"#);
+        let (ran, fake) = run_red(&reply, true);
+        let Ran::Done(written) = ran else { panic!("not done: {ran:?}") };
+        assert_eq!(
+            written.answer,
+            RedAnswer::Done(treadle_core::code_answers::RedDone {
+                red: RED.into(),
+                tests: vec!["a::t".into()],
+                stubs: vec!["fn a()".into()],
+                notes: "n".into()
+            })
+        );
+        assert!(written.bundle.is_some(), "its commits come back as a bundle");
+        let calls = fake.calls();
+        // The sandbox has the main checkout read-only (provisioning's), and went from registries to the provider alone.
+        let Some(Call::Create(spec)) = calls.first() else { panic!("{calls:?}") };
+        assert!(spec.read_only_mounts.iter().any(|(host, _)| host.ends_with("main")), "{:?}", spec.read_only_mounts);
+        let networks: Vec<&Network> = calls.iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).collect();
+        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::Provider), "{networks:?}");
+        // The model ran with the issue's port and the red schema, and was shown the gate's problems.
+        let claude = calls
+            .iter()
+            .find_map(|c| match c {
+                Call::Exec { user: ExecUser::Uid(_), env, argv, .. } if argv[0] == "timeout" => Some((env.clone(), argv.join(" "))),
+                _ => None,
+            })
+            .expect("the model ran");
+        assert!(claude.0.contains(&("E2E_PORT".to_string(), "20012".to_string())), "{:?}", claude.0);
+        assert!(claude.1.contains("previous attempt") && claude.1.contains("FAIL red gate: x"), "{}", claude.1);
+        assert!(claude.1.contains("Write the red tests."), "the test-writer's own agent file");
+    }
+
+    #[test]
+    fn a_red_test_writer_without_gate_sandbox_settings_runs_nothing() {
+        let (ran, fake) = run_red("{}", false);
+        let Ran::Failed(why) = ran else { panic!("{ran:?}") };
+        assert!(why.contains("[implement.gate_sandbox]"), "{why}");
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_red_reply_that_is_not_valid_is_a_bad_reply_the_pass_asks_again_about() {
+        let (ran, fake) = run_red(r#"{"red":"nope","tests":[],"stubs":[],"notes":""}"#, true);
+        assert!(matches!(ran, Ran::Bad(_)), "{ran:?}");
+        // It was the red, provisioned run whose reply was refused (the runner's validator for `Red`), not some other job's.
+        let calls = fake.calls();
+        assert!(calls.iter().any(|c| matches!(c, Call::SetNetwork(_, Network::Registries(_)))), "provisioned with the gate's registries");
+        assert!(calls.iter().any(|c| matches!(c, Call::Exec { user: ExecUser::Uid(_), argv, .. } if argv[0] == "timeout")), "the model ran");
+    }
+}

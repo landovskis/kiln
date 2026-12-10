@@ -95,11 +95,10 @@ pub(crate) fn host_env(parent: impl Iterator<Item = (String, String)>, extra: &[
 }
 
 /// The setup of a flow: program, arguments and working directory relative to the worktree.
-fn setup_commands(flow: Flow) -> Option<Vec<(&'static str, &'static [&'static str], &'static str)>> {
+fn setup_commands(flow: Flow) -> Vec<(&'static str, &'static [&'static str], &'static str)> {
     match flow {
-        Flow::Docs => Some(vec![("npm", &["ci"], "tests/e2e"), ("just", &["setup-docs"], "")]),
-        Flow::Tests => Some(vec![("just", &["setup"], "")]),
-        Flow::Code => None,
+        Flow::Docs => vec![("npm", &["ci"], "tests/e2e"), ("just", &["setup-docs"], "")],
+        Flow::Tests | Flow::Code => vec![("just", &["setup"], "")],
     }
 }
 
@@ -171,7 +170,7 @@ pub fn ensure_workspace(git: &GitHost, shell: &dyn Shell, store: &mut Store, cfg
     let hand_back = |why: String| Err(WorkspaceProblem::HandBack(why));
     let error = |why: &dyn std::fmt::Display| WorkspaceProblem::Error(why.to_string());
     let Some(number) = issue_number(&issue.key) else { return hand_back(format!("{:?} is not an issue identifier like CLM-12", issue.key)) };
-    let Some(commands) = setup_commands(issue.flow) else { return hand_back(format!("{} is in the code flow, which has no workspace here", issue.key)) };
+    let commands = setup_commands(issue.flow);
     let heavy_limit = cfg.implement().map_err(|problems| WorkspaceProblem::Error(problems.join("; ")))?.heavy_limit;
     let dir = cfg.worktrees.join(format!("clm-{number}"));
 
@@ -356,6 +355,7 @@ mod tests {
             gate_tests_timeout_min: 60,
             max_import_bytes: 5 << 20,
             sonar: None,
+            gate_sandbox: None,
         });
         World { db: root.join("treadle.db"), cfg, root, _tmp: tmp }
     }
@@ -521,12 +521,13 @@ mod tests {
     }
 
     #[test]
-    fn the_code_flow_has_no_workspace_here() {
+    fn a_new_code_workspace_runs_just_setup_only() {
         let w = world();
-        let setup = Recorder::new(vec![]);
-        let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Code));
-        assert!(matches!(got, Err(WorkspaceProblem::HandBack(_))));
-        assert!(!w.dir(7).exists());
+        let setup = Recorder::new(vec![free(), Recorder::ok("")]);
+        ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Code)).unwrap();
+        let ran = calls(&setup);
+        assert_eq!(ran.len(), 2, "{ran:?}");
+        assert_eq!((ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()), ("just", vec!["setup".to_string()], Some(w.dir(7))));
     }
 
     #[test]

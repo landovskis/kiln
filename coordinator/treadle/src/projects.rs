@@ -66,6 +66,7 @@ mod tests {
             runner: Err(Vec::new()),
             intake: Err(Vec::new()),
             merge: Err(Vec::new()),
+            rounds_red: 3,
             rounds_green: 3,
             rounds_review: 3,
             rounds_evidence: 3,

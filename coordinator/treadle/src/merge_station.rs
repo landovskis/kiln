@@ -17,12 +17,12 @@ use treadle_core::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
 use treadle_core::claude::redact;
 use treadle_core::gates::CheckLine;
 use treadle_core::implement_answers::{MergeAnswer, MergeOutcome};
-use treadle_core::import_check::{ImportLimits, parse_raw_diff};
+use treadle_core::import_check::{ImportLimits, Mode, parse_raw_diff};
 use treadle_core::record::Flow;
 
 use crate::git_host::{GitHost, RebaseOutcome};
 use crate::github_write::{Pub, PushOutcome};
-use crate::import::{ImportRefusal, Imported, import_bundle};
+use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::intake_pass::Stop;
 use crate::merge_github::PrState;
 use crate::sonar::{SonarReads, SonarReport};
@@ -86,9 +86,19 @@ impl Pusher for BranchPusher<'_> {
     }
 }
 
+/// The import rules a flow's merge-station fix is held to. Written out flow by flow, with no fallback: a new flow must
+/// choose here.
+fn import_mode(flow: Flow) -> Mode {
+    match flow {
+        Flow::Docs => Mode::Docs,
+        Flow::Tests => Mode::Tests,
+        Flow::Code => Mode::Green,
+    }
+}
+
 /// Takes the station's commits into the worktree through the import checks, never by hand.
 pub trait Importer {
-    fn import(&self, flow: Flow, bundle: &[u8], expect_head: &str) -> Result<Imported, ImportRefusal>;
+    fn import(&self, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
 }
 
 pub struct BundleImporter<'a> {
@@ -98,8 +108,8 @@ pub struct BundleImporter<'a> {
 }
 
 impl Importer for BundleImporter<'_> {
-    fn import(&self, flow: Flow, bundle: &[u8], expect_head: &str) -> Result<Imported, ImportRefusal> {
-        import_bundle(self.git, flow, bundle, expect_head, &self.limits, self.scratch)
+    fn import(&self, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
+        import_bundle(self.git, mode, bundle, expect_head, &self.limits, self.scratch, ctx)
     }
 }
 
@@ -497,7 +507,9 @@ fn fix(env: &PrepEnv, issue: &str, pr: u64, head: &str, failing: &str, summary: 
             let round_now = bump(env, issue, KIND_FIX)?;
             // Only through the import checks, with the flow's rules: a refusal is the stop (a tests-flow fix that needs product code
             // or a guarded path, a symlink, an oversize change).
-            let imported = match env.importer.import(env.flow, &bundle, head) {
+            // The merge station's fix to a code PR may change product code, never tests: the green rules. No plan reaches
+            // here, so a manifest or lock change is refused (the empty text names no dependency).
+            let imported = match env.importer.import(import_mode(env.flow), &bundle, head, &ImportCtx { plan: "", red_key: None }) {
                 Ok(imported) => imported,
                 Err(ImportRefusal(reasons)) => {
                     return hand_back(env, pr, &format!("the fix of round {round_now} was refused, so nothing was imported or pushed: {}", reasons.join("; ")));
@@ -513,9 +525,14 @@ fn fix(env: &PrepEnv, issue: &str, pr: u64, head: &str, failing: &str, summary: 
 
 /// The worktree is at `local`, ahead of the PR by the station's imported commits: the project's checks, then a plain push.
 fn finish_fix(env: &PrepEnv, issue: &str, pr: u64, local: &str) -> Step<PrepOutcome> {
+    let before = env.git.rev_parse("HEAD").ok();
     match env.checks.run(issue, local) {
         CheckState::Running => Ok(PrepOutcome::Waiting(format!("PR #{pr}: the project's checks run on the fix {local}"))),
         CheckState::Failed(text) => hand_back(env, pr, &format!("the fix {local} fails the project's checks, so it was not pushed:\n{text}")),
+        // The push sends HEAD: it must be the commit the checks judged.
+        CheckState::Passed if before.is_none() || env.git.rev_parse("HEAD").ok() != before => {
+            hand_back(env, pr, &format!("the worktree's head moved while the checks of the fix {local} ran, so it was not pushed"))
+        }
         CheckState::Passed => match env.pusher.push(None) {
             PushOutcome::Pushed => {
                 reset_wait(env, issue);
@@ -693,10 +710,18 @@ mod tests {
     struct FakeImporter {
         result: RefCell<Result<Imported, ImportRefusal>>,
         calls: RefCell<Vec<(Flow, String)>>,
+        /// The mode and the context each import was asked with: (mode, plan, red key).
+        modes: RefCell<Vec<(Mode, String, Option<String>)>>,
     }
 
     impl Importer for FakeImporter {
-        fn import(&self, flow: Flow, _: &[u8], expect_head: &str) -> Result<Imported, ImportRefusal> {
+        fn import(&self, mode: Mode, _: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
+            self.modes.borrow_mut().push((mode, ctx.plan.to_string(), ctx.red_key.map(str::to_string)));
+            let flow = match mode {
+                Mode::Docs => Flow::Docs,
+                Mode::Tests => Flow::Tests,
+                Mode::Red | Mode::Green => Flow::Code,
+            };
             self.calls.borrow_mut().push((flow, expect_head.to_string()));
             self.result.borrow().clone()
         }
@@ -732,6 +757,8 @@ mod tests {
         }
     }
 
+    const NEW_HEAD: &str = "1111111111111111111111111111111111111111";
+
     /// Everything a pass touches, with fakes, over a real worktree.
     struct Rig {
         world: World,
@@ -746,8 +773,6 @@ mod tests {
         flow: Flow,
         minutes_waited: u32,
     }
-
-    const NEW_HEAD: &str = "1111111111111111111111111111111111111111";
 
     impl Rig {
         fn new() -> Rig {
@@ -765,6 +790,7 @@ mod tests {
                 importer: FakeImporter {
                     result: RefCell::new(Ok(Imported { head: NEW_HEAD.into(), commits: vec![NEW_HEAD.into()] })),
                     calls: RefCell::default(),
+                    modes: RefCell::default(),
                 },
                 station: FakeStation { answers: RefCell::default(), givens: RefCell::default() },
                 checks: FakeChecks(RefCell::new(CheckState::Passed), RefCell::default()),
@@ -942,6 +968,7 @@ mod tests {
             assert!(given.contains(want), "{want} in {given}");
         }
         assert_eq!(*rig.importer.calls.borrow(), vec![(Flow::Docs, rig.world.head.clone())]);
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Docs, String::new(), None)]);
         assert_eq!(*rig.checks.1.borrow(), vec![NEW_HEAD.to_string()], "the project's checks run on the imported head");
     }
 
@@ -1012,6 +1039,81 @@ mod tests {
     }
 
     #[test]
+    fn a_code_flow_fix_is_imported_under_the_green_rules_with_an_empty_context() {
+        let mut rig = Rig::new();
+        rig.flow = Flow::Code;
+        *rig.sonar.0.borrow_mut() = Ok(issue_report());
+        rig.station.answers.borrow_mut().push(fixed());
+        rig.run();
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Green, String::new(), None)]);
+    }
+
+    /// The station's bundle: `files` committed one by one on a clone of the PR's worktree, as the bundle of what is new.
+    fn station_bundle(rig: &Rig, files: &[(&str, &str)]) -> Vec<u8> {
+        let station = rig._dir.path().join("station");
+        git(rig._dir.path(), &["clone", "-q", rig.world.work.to_str().unwrap(), station.to_str().unwrap()]);
+        identify(&station);
+        for (file, content) in files {
+            commit_file(&station, file, content);
+        }
+        let bundle = rig._dir.path().join("station.bundle");
+        git(&station, &["bundle", "create", "-q", bundle.to_str().unwrap(), &format!("{}..HEAD", rig.world.head)]);
+        std::fs::read(bundle).unwrap()
+    }
+
+    /// One pass like `Rig::run`, but the station's fix goes through the real import checks.
+    fn run_with_real_import(rig: &Rig) -> PrepOutcome {
+        let shell = RealShell { interrupted: || false };
+        let git = GitHost { shell: &shell, repo: rig.world.work.clone() };
+        let scratch = rig._dir.path().join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let importer = BundleImporter { git: &git, limits: ImportLimits { max_bytes: 1 << 20, max_files: 500 }, scratch: &scratch };
+        let env = PrepEnv {
+            git: &git,
+            pr: &rig.pr,
+            sonar: Some(&rig.sonar),
+            pusher: &rig.pusher,
+            importer: &importer,
+            station: &rig.station,
+            checks: &rig.checks,
+            store: &rig.store,
+            flow: rig.flow,
+            base: "main",
+            secrets: &[],
+            minutes_waited: 0,
+        };
+        prepare_pr(&env, SHA_WORD, 7)
+    }
+
+    #[test]
+    fn the_merge_station_may_edit_source_but_not_tests() {
+        let fix = |bundle: Vec<u8>| StationResult { bundle: Some(bundle), ..fixed() };
+        // Product code: imported under the green rules, checked, then pushed plainly.
+        let mut rig = Rig::new();
+        rig.flow = Flow::Code;
+        *rig.sonar.0.borrow_mut() = Ok(issue_report());
+        let bundle = station_bundle(&rig, &[("src/lib.rs", "pub fn f() -> u8 {\n    7\n}\n")]);
+        rig.station.answers.borrow_mut().push(fix(bundle));
+        let outcome = run_with_real_import(&rig);
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("was pushed")), "{outcome:?}");
+        assert_ne!(rig.head(), rig.world.head, "the fix is in the worktree");
+        assert_eq!((rig.checks.1.borrow().len(), rig.pusher.calls.borrow().clone()), (1, vec![None]));
+
+        // A test, or a file that guards the tests: refused, so nothing is imported, checked or pushed.
+        for path in ["crates/x/src/tests.rs", "tests/e2e/tests/a.spec.ts", "crates/x/tests/a.rs"] {
+            let mut rig = Rig::new();
+            rig.flow = Flow::Code;
+            *rig.sonar.0.borrow_mut() = Ok(issue_report());
+            let bundle = station_bundle(&rig, &[("src/lib.rs", "pub fn f() {}\n"), (path, "fn t() {}\n")]);
+            rig.station.answers.borrow_mut().push(fix(bundle));
+            let text = handed_back(run_with_real_import(&rig));
+            assert!(text.contains("refused") && text.contains("test file") && text.contains(path), "{path}: {text}");
+            assert_eq!(rig.head(), rig.world.head, "{path}: nothing was imported");
+            assert!(rig.checks.1.borrow().is_empty() && rig.pusher.calls.borrow().is_empty(), "{path}");
+        }
+    }
+
+    #[test]
     fn a_tests_flow_fix_that_needs_product_code_is_a_stop() {
         // The import refuses it (a guarded path or one the flow bars): nothing imported, checked or pushed.
         let mut rig = Rig::new();
@@ -1022,6 +1124,7 @@ mod tests {
         let text = handed_back(rig.run());
         assert!(text.contains("refused") && text.contains("guarded path") && text.contains("nothing was imported or pushed"), "{text}");
         assert_eq!(*rig.importer.calls.borrow(), vec![(Flow::Tests, rig.world.head.clone())], "the tests flow's rules judge it");
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Tests, String::new(), None)]);
         assert!(rig.checks.1.borrow().is_empty() && rig.pusher.calls.borrow().is_empty());
 
         // The import takes it (product code in an ordinary file) and the tests gate refuses it: not pushed.
@@ -1061,6 +1164,42 @@ mod tests {
         assert_eq!(*rig.pusher.calls.borrow(), vec![None]);
         assert_eq!(*rig.checks.1.borrow(), vec![fix.clone(), fix]);
         assert_eq!(rig.station_calls(), 0);
+    }
+
+    /// Checks that pass, and move the worktree's HEAD while they run.
+    struct MovingChecks(std::path::PathBuf);
+
+    impl ProjectChecks for MovingChecks {
+        fn run(&self, _: &str, _: &str) -> CheckState {
+            commit_file(&self.0, "src/c.rs", "pub fn c() {}\n");
+            CheckState::Passed
+        }
+    }
+
+    #[test]
+    fn a_head_that_moved_while_the_checks_ran_is_not_pushed() {
+        let rig = Rig::new();
+        commit_file(&rig.world.work, "src/b.rs", "pub fn b() {}\n");
+        let checks = MovingChecks(rig.world.work.clone());
+        let shell = RealShell { interrupted: || false };
+        let git = GitHost { shell: &shell, repo: rig.world.work.clone() };
+        let env = PrepEnv {
+            git: &git,
+            pr: &rig.pr,
+            sonar: Some(&rig.sonar),
+            pusher: &rig.pusher,
+            importer: &rig.importer,
+            station: &rig.station,
+            checks: &checks,
+            store: &rig.store,
+            flow: rig.flow,
+            base: "main",
+            secrets: &[],
+            minutes_waited: 0,
+        };
+        let text = handed_back(prepare_pr(&env, SHA_WORD, 7));
+        assert!(text.contains("moved while") && text.contains("not pushed"), "{text}");
+        assert!(rig.pusher.calls.borrow().is_empty(), "nothing is pushed for a head the checks did not judge");
     }
 
     #[test]

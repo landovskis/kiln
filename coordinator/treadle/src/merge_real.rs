@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::gate_cmd::GateVerdict;
 use crate::git_host::GitHost;
 use crate::github_write::Pub;
-use crate::implement_pass::{GateReq, GateState, Gates, PrepareReq, Preparer, TestsReq};
+use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
 use crate::merge_station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome, ProjectChecks, SonarSource, StationResult, prepare_pr,
 };
@@ -47,23 +47,46 @@ pub struct GateChecks<'a> {
     /// The plan's `## Faults`, for the tests gate.
     pub faults: Option<&'a str>,
     pub now: &'a dyn Fn() -> i64,
+    /// Git on the host, to find the red commit by its trailer (the code flow's green gate runs against it).
+    pub shell: &'a dyn Shell,
+    /// The PR's base branch (`main`): the red commit is the last one of `origin/<base>..HEAD` with the issue's trailer.
+    pub base: &'a str,
 }
 
 impl ProjectChecks for GateChecks<'_> {
     fn run(&self, issue: &str, head: &str) -> CheckState {
-        let database_url = match self.gates.database_url(issue, self.port) {
-            Ok(url) => url,
-            Err(e) => return CheckState::Failed(format!("the issue's database cannot be had, so the gate was not run: {e}")),
+        // Only the docs gate uses the host's database; the gates of the sandbox make their own.
+        let database_url = if self.flow == Flow::Docs {
+            match self.gates.database_url(issue, self.port) {
+                Ok(url) => url,
+                Err(e) => return CheckState::Failed(format!("the issue's database cannot be had, so the gate was not run: {e}")),
+            }
+        } else {
+            String::new()
         };
-        let req = GateReq { issue, dir: self.dir, head, round: 0, port: self.port, database_url: &database_url, now: (self.now)() };
+        let req = GateReq { issue, dir: self.dir, head, round: 0, port: self.port, database_url: &database_url, now: (self.now)(), base: None };
         let state = match self.flow {
+            Flow::Code => {
+                // The green gate runs in the gate sandbox, against the red commit as the history has it now (by its trailer: a rebase
+                // gave it a new sha, which no record names), and with the PR's own base.
+                let git = GitHost { shell: self.shell, repo: self.dir.to_path_buf() };
+                let red = match git.last_red_commit(issue, &format!("origin/{}", self.base)) {
+                    Ok(Some(red)) => red,
+                    Ok(None) => {
+                        return CheckState::Failed(format!(
+                            "the branch's history has no commit with the `Factory-Red: {issue}` trailer, so the green gate was not run: it was rewritten or lost it"
+                        ));
+                    }
+                    Err(e) => return CheckState::Failed(format!("the red commit cannot be found, so the green gate was not run: {e}")),
+                };
+                self.gates.green(&GreenReq { gate: &req, red_sha: &red })
+            }
             Flow::Docs => self.gates.docs(&req),
             // No proof is carried over to a fix: the gate proves it again, against the plan's faults.
             Flow::Tests => match self.faults {
                 Some(faults) => self.gates.tests(&TestsReq { gate: &req, faults, proved: None }),
                 None => return CheckState::Failed("the plan has no `## Faults` section, so the tests gate cannot be run on the fix".to_string()),
             },
-            Flow::Code => return CheckState::Failed("the code flow is not this loop's".to_string()),
         };
         match state {
             GateState::Running | GateState::Busy => CheckState::Running,
@@ -99,7 +122,16 @@ impl Preparer for RealPreparer<'_> {
         let pusher = BranchPusher { publisher: self.publisher, issue_dir: req.dir, branch: req.branch };
         let importer = BundleImporter { git: &git, limits: self.limits.clone(), scratch: self.scratch };
         let station = IssueStation { runner: self.runner, issue: req.issue, dir: req.dir };
-        let checks = GateChecks { gates: self.gates, dir: req.dir, flow: req.flow, port: req.port, faults: req.faults.as_deref(), now: self.now };
+        let checks = GateChecks {
+            gates: self.gates,
+            dir: req.dir,
+            flow: req.flow,
+            port: req.port,
+            faults: req.faults.as_deref(),
+            now: self.now,
+            shell: self.shell,
+            base: &self.cfg.github_base,
+        };
         let env = PrepEnv {
             git: &git,
             pr: self.pr,
@@ -128,6 +160,7 @@ mod tests {
 
     use super::*;
     use crate::batch_cmd::Secret;
+    use crate::implement_pass::GreenReq;
     use crate::merge_github::PrState;
     use crate::shell::RealShell;
     use crate::sonar::{SonarIssue, SonarReport};
@@ -146,7 +179,11 @@ mod tests {
         docs_reqs: RefCell<Vec<DocsReq>>,
         tests_reqs: RefCell<Vec<(String, Option<String>)>>,
         released: RefCell<Vec<String>>,
+        /// The (red sha, head, dir, database URL, base) each green gate was asked for.
+        green_reqs: RefCell<Vec<GreenAsked>>,
     }
+
+    type GreenAsked = (String, String, PathBuf, String, Option<String>);
 
     impl Gates for FakeGates {
         fn database_url(&self, _: &str, _: u16) -> Result<String, String> {
@@ -155,6 +192,19 @@ mod tests {
         fn docs(&self, req: &GateReq) -> GateState {
             self.docs_reqs.borrow_mut().push((req.issue.into(), req.dir.to_path_buf(), req.head.into(), req.port, req.database_url.into()));
             self.state.borrow().clone().unwrap()
+        }
+        fn red(&self, _: &GateReq) -> GateState {
+            GateState::Error("not asked".into())
+        }
+        fn green(&self, req: &GreenReq) -> GateState {
+            self.green_reqs.borrow_mut().push((
+                req.red_sha.into(),
+                req.gate.head.into(),
+                req.gate.dir.to_path_buf(),
+                req.gate.database_url.into(),
+                req.gate.base.map(str::to_string),
+            ));
+            self.state.borrow().clone().unwrap_or(GateState::Error("not asked".into()))
         }
         fn tests(&self, req: &TestsReq) -> GateState {
             self.tests_reqs.borrow_mut().push((req.faults.to_string(), req.proved.map(str::to_string)));
@@ -172,10 +222,11 @@ mod tests {
     }
 
     fn checks<'a>(gates: &'a FakeGates, flow: Flow, faults: Option<&'a str>, now: &'a dyn Fn() -> i64) -> GateChecks<'a> {
-        GateChecks { gates, dir: Path::new("/w/clm-7"), flow, port: 20007, faults, now }
+        GateChecks { gates, dir: Path::new("/w/clm-7"), flow, port: 20007, faults, now, shell: &SHELL, base: "main" }
     }
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    static SHELL: RealShell = RealShell { interrupted: || false };
 
     #[test]
     fn the_docs_gate_is_the_projects_check_of_a_docs_fix() {
@@ -217,6 +268,116 @@ mod tests {
         *gates.database.borrow_mut() = Some(Err("docker is down".into()));
         let CheckState::Failed(text) = checks(&gates, Flow::Docs, None, &now).run("CLM-7", HEAD) else { panic!("database") };
         assert!(text.contains("docker is down"), "{text}");
+    }
+
+    #[test]
+    fn a_down_host_database_does_not_stop_the_tests_check() {
+        let now = || 100;
+        let gates = FakeGates::default();
+        *gates.database.borrow_mut() = Some(Err("docker is down".into()));
+        *gates.state.borrow_mut() = Some(GateState::Done { verdict: GateVerdict::Pass, report: "PASS\n".into() });
+        assert_eq!(checks(&gates, Flow::Tests, Some("## Faults\n"), &now).run("CLM-7", HEAD), CheckState::Passed);
+        assert!(matches!(checks(&gates, Flow::Docs, None, &now).run("CLM-7", HEAD), CheckState::Failed(_)), "the docs gate still needs it");
+    }
+
+    #[test]
+    fn a_down_host_database_does_not_stop_a_code_check_and_the_docs_gate_alone_asks_for_it() {
+        let now = || 100;
+        let gates = FakeGates::default();
+        let (world, _, head) = red_then_rebased();
+        *gates.database.borrow_mut() = Some(Err("docker is down".into()));
+        *gates.state.borrow_mut() = Some(GateState::Done { verdict: GateVerdict::Pass, report: "PASS\n".into() });
+        assert_eq!(code_checks(&gates, &world, &now).run("CLM-7", &head), CheckState::Passed, "the green gate makes its own database");
+        assert!(gates.docs_reqs.borrow().is_empty(), "the docs gate never judges a code fix");
+        assert_eq!(gates.green_reqs.borrow()[0].3, "", "no host database goes to the sandbox gate");
+        let CheckState::Failed(text) = checks(&gates, Flow::Docs, None, &now).run("CLM-7", HEAD) else { panic!("docs") };
+        assert!(text.contains("docker is down"), "{text}");
+    }
+
+    // ------------------------------------------------------------------------------------------------ the code flow's check
+
+    /// A worktree whose branch holds a red commit (`Factory-Red: CLM-7`) and a green one, which main then moved away from and a rebase
+    /// replayed: the red commit has a new sha, so no record names it any more. Returns the world, the red sha as the history has it
+    /// now, and the head.
+    fn red_then_rebased() -> (World, String, String) {
+        let world = World::new();
+        let dir = &world.work;
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join("tests/t.rs"), "t\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "red tests\n\nFactory-Red: CLM-7"]);
+        let old_red = git(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("src.rs"), "s\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "green"]);
+        git(dir, &["checkout", "-q", "main"]);
+        std::fs::write(dir.join("m.md"), "m\n").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "main moves"]);
+        git(dir, &["push", "-q", "origin", "main"]);
+        git(dir, &["checkout", "-q", "clm-7-x"]);
+        git(dir, &["rebase", "-q", "origin/main"]);
+        let new_red = git(dir, &["log", "-1", "--format=%H", "--grep", "^Factory-Red: CLM-7$", "origin/main..HEAD"]);
+        assert_ne!(new_red, old_red, "the rebase gave the red commit a new sha");
+        let head = git(dir, &["rev-parse", "HEAD"]);
+        (world, new_red, head)
+    }
+
+    fn code_checks<'a>(gates: &'a FakeGates, world: &'a World, now: &'a dyn Fn() -> i64) -> GateChecks<'a> {
+        GateChecks { gates, dir: &world.work, flow: Flow::Code, port: 20007, faults: None, now, shell: &SHELL, base: "main" }
+    }
+
+    #[test]
+    fn a_code_pr_after_a_rebase_is_regated_with_the_trailer_red_sha() {
+        let now = || 100;
+        let gates = FakeGates::default();
+        let (world, red, head) = red_then_rebased();
+        *gates.state.borrow_mut() = Some(GateState::Done { verdict: GateVerdict::Pass, report: "PASS green\n".into() });
+        assert_eq!(code_checks(&gates, &world, &now).run("CLM-7", &head), CheckState::Passed);
+        // The green gate, in the worktree, at the new head, against the red commit as the history has it now, and the PR's own base.
+        assert_eq!(*gates.green_reqs.borrow(), vec![(red, head, world.work.clone(), String::new(), None)]);
+        assert!(gates.docs_reqs.borrow().is_empty() && gates.tests_reqs.borrow().is_empty());
+        // A gate still running or short of a slot is a wait, not a verdict.
+        for state in [GateState::Running, GateState::Busy] {
+            *gates.state.borrow_mut() = Some(state);
+            assert_eq!(code_checks(&gates, &world, &now).run("CLM-7", &world.head), CheckState::Running);
+        }
+    }
+
+    #[test]
+    fn a_green_fail_after_a_rebase_does_not_merge() {
+        let now = || 100;
+        let gates = FakeGates::default();
+        let (world, _, head) = red_then_rebased();
+        let failing = [
+            GateState::Done { verdict: GateVerdict::Fail("FAIL green\n  problem: a test failed".into()), report: "x".into() },
+            GateState::Done { verdict: GateVerdict::Refused("REFUSED no site".into()), report: "x".into() },
+            GateState::Done { verdict: GateVerdict::NoVerdict, report: "crashed".into() },
+            GateState::Unverified("pid 4 is not ours".into()),
+            GateState::Error("the sandbox cannot start".into()),
+        ];
+        let said = ["a test failed", "REFUSED no site", "no verdict", "pid 4 is not ours", "sandbox cannot start"];
+        for (state, word) in failing.into_iter().zip(said) {
+            *gates.state.borrow_mut() = Some(state);
+            let CheckState::Failed(text) = code_checks(&gates, &world, &now).run("CLM-7", &head) else { panic!("{word}") };
+            assert!(text.contains(word), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_code_check_whose_history_lost_the_red_commit_fails_before_the_gate_runs() {
+        let now = || 100;
+        let gates = FakeGates::default();
+        *gates.state.borrow_mut() = Some(GateState::Done { verdict: GateVerdict::Pass, report: "PASS\n".into() });
+        // A branch with no `Factory-Red:` commit, an issue key that is not one, and a base that is not a plain revision.
+        let world = World::new();
+        let CheckState::Failed(text) = code_checks(&gates, &world, &now).run("CLM-7", &world.head) else { panic!("no red commit") };
+        assert!(text.contains("Factory-Red") && text.contains("CLM-7"), "{text}");
+        let CheckState::Failed(_) = code_checks(&gates, &world, &now).run("../x", &world.head) else { panic!("bad key") };
+        let mut bad = code_checks(&gates, &world, &now);
+        bad.base = "--all";
+        let CheckState::Failed(_) = bad.run("CLM-7", &world.head) else { panic!("bad base") };
+        assert!(gates.green_reqs.borrow().is_empty(), "the gate was never asked");
     }
 
     #[test]

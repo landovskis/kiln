@@ -520,7 +520,7 @@ impl Store {
 }
 
 /// A PR number as SQLite stores it (rusqlite has no `u64`).
-// The implement loop's tables; the implement pass (a later task) is their caller.
+// The implement loop's tables; the implement pass is their caller.
 impl Store {
     /// Records one implement pass; every pass is a row of its own. Returns the row's id.
     pub fn record_implement_pass(&self, p: &ImplementPass) -> Result<i64, StoreError> {

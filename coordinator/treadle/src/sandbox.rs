@@ -11,6 +11,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod net;
+pub use net::Network;
+
 /// What a sandbox is created from and with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSpec {
@@ -18,6 +21,9 @@ pub struct SandboxSpec {
     pub source_repo: PathBuf,
     pub cpus: u32,
     pub memory: String,
+    pub network: Network,
+    /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
+    pub read_only_mounts: Vec<(PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +82,13 @@ pub fn install_signal_handlers() {
 
 pub trait Sandbox {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError>;
+    /// Changes what a sandbox can reach, after the fetch step (`Network::None`, or `Network::Provider` for a model sandbox created with
+    /// registries: RULING 12) or for it (`Network::Registries`).
+    /// An `Err` means the network may be open: the caller must not run branch code in the sandbox. The default
+    /// refuses, so an implementation that cannot do it fails closed.
+    fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
+        Err(SandboxError::Failed("this sandbox cannot change its network".into()))
+    }
     /// Runs `argv` in the sandbox. `env` values are visible in the host process
     /// list for the lifetime of the `sbx` process; that is acceptable only
     /// because callers pass non-secret variables (such as `HOME`). A secret must never
@@ -253,11 +266,13 @@ fn failure(verb: &str, output: &ExecOutput) -> String {
 
 pub struct Sbx<R: CommandRunner> {
     runner: R,
+    /// Which sandboxes this process created with `Network::Registries`, and the hosts allowed to them (RULING 12).
+    registries: Mutex<net::RegistryState>,
 }
 
 impl<R: CommandRunner> Sbx<R> {
     pub fn new(runner: R) -> Sbx<R> {
-        Sbx { runner }
+        Sbx { runner, registries: Mutex::default() }
     }
 
     fn sbx(&self, args: &[&str], timeout: Duration) -> Result<ExecOutput, SandboxError> {
@@ -308,26 +323,16 @@ fn exec_answer(output: ExecOutput) -> Result<ExecOutput, SandboxError> {
 
 impl<R: CommandRunner> Sandbox for Sbx<R> {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
-        let (cpus, source) = (spec.cpus.to_string(), spec.source_repo.to_string_lossy());
         // No `--publish`: a sandbox never opens a port on the host.
-        let args = [
-            "create",
-            "claude",
-            &source,
-            "--clone",
-            "--name",
-            &spec.name,
-            "--skills",
-            "off",
-            "--static-mcp",
-            "none",
-            "--cpus",
-            &cpus,
-            "--memory",
-            &spec.memory,
-            "--no-progress",
-        ];
-        self.succeeds(&args, CREATE_TIMEOUT, true)
+        let args = net::create_args(spec)?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.succeeds(&args, CREATE_TIMEOUT, true)?;
+        self.note_created(spec);
+        Ok(())
+    }
+
+    fn set_network(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
+        self.apply_network(name, network)
     }
 
     fn exec(
@@ -355,6 +360,7 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
     }
 
     fn remove(&self, name: &str) -> Result<(), SandboxError> {
+        self.forget(name);
         let error = match self.succeeds(&["rm", "--force", name], QUICK_TIMEOUT, false) {
             Ok(()) => return Ok(()),
             Err(error @ (SandboxError::Failed(_) | SandboxError::TimedOut)) => error,
@@ -533,7 +539,14 @@ mod tests {
     #[test]
     fn create_uses_the_fixed_flags_and_never_publishes_a_port() {
         let fake = Fake::new(vec![out(0, "", "")]);
-        let spec = SandboxSpec { name: "treadle-clm-12".into(), source_repo: "/src/repo".into(), cpus: 4, memory: "8g".into() };
+        let spec = SandboxSpec {
+            name: "treadle-clm-12".into(),
+            source_repo: "/src/repo".into(),
+            cpus: 4,
+            memory: "8g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+        };
         Sbx::new(&fake).create(&spec).unwrap();
         let calls = fake.calls.borrow();
         assert_eq!(calls[0].0, "sbx");
@@ -563,7 +576,8 @@ mod tests {
     #[test]
     fn a_failing_create_is_failed_with_the_error_text() {
         let fake = Fake::new(vec![out(1, "", "no space\n")]);
-        let spec = SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into() };
+        let spec =
+            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
         assert_eq!(Sbx::new(&fake).create(&spec), Err(SandboxError::Failed("sbx create exited 1: no space".into())));
     }
 
@@ -594,7 +608,8 @@ mod tests {
         let ok = || out(0, "[]", "");
         let fake = Fake::new(vec![ok(), ok(), ok(), ok(), ok()]);
         let sbx = Sbx::new(&fake);
-        let spec = SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into() };
+        let spec =
+            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
         sbx.create(&spec).unwrap();
         sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(1)).unwrap();
         sbx.exec_shielded("n", ExecUser::Root, &[], None, &strings(&["pkill"]), Duration::from_secs(1)).unwrap();
@@ -660,7 +675,8 @@ mod tests {
 
     #[test]
     fn a_failure_names_the_verb_and_status_even_without_stderr() {
-        let spec = SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into() };
+        let spec =
+            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2".into())));
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2: bad".into())));
     }

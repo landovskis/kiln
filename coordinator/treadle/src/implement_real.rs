@@ -12,23 +12,27 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use treadle_core::accept::OwnerInputs;
+use treadle_core::code_answers::{ImplementAnswer, RedAnswer};
 use treadle_core::facts::IssueKey;
 use treadle_core::implement_answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
-use treadle_core::import_check::{ImportLimits, parse_raw_diff};
+use treadle_core::import_check::{ImportLimits, Mode, parse_raw_diff};
 use treadle_core::pr_text::PrInput;
 use treadle_core::provider::{Outcome, Station};
 use treadle_core::record::Flow;
 
-use crate::bgstep::{self, Spawner, StepError, StepState};
+use crate::bgstep::{self, Spawner};
 use crate::config::{Config, RunnerConfig};
 use crate::evidence::{self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts};
 use crate::gate_cmd::{GateCmd, verdict};
+use crate::gate_cmd_sandbox::Steps;
 use crate::git_host::GitHost;
 use crate::github_write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement_pass::{
-    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, ImplementStations, Publisher, Ran, Shot, TestsReq, WorkGit, Written,
+    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot,
+    TestsReq, WorkGit, Written,
 };
-use crate::import::{ImportRefusal, Imported, import_bundle};
+use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::intake_pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
 use crate::merge_real::MergeRunner;
 use crate::merge_station::{Halt, StationResult};
@@ -42,8 +46,6 @@ use crate::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_numbe
 
 /// The step name of the docs gate's lease (the pass names it the same).
 pub const DOCS_STEP: &str = "docs";
-/// The step name of the tests gate's lease.
-pub const TESTS_STEP: &str = "tests";
 /// The step name of an evidence capture's lease (a heavy step held by the pass itself, never spawned).
 pub const CAPTURE_STEP: &str = "capture";
 /// How long a capture holds its heavy slot before the lease may be swept.
@@ -148,6 +150,11 @@ fn evidence_block(brief: &Brief, base: &str, captured: &Captured) -> String {
 
 // ------------------------------------------------------------------------------------------------------ stations
 
+#[path = "implement_real_code.rs"]
+mod code;
+#[path = "implement_real_owner.rs"]
+mod owner;
+
 /// The production stations: each runs in a disposable sandbox through `run_station`.
 pub struct ClaudeImplementStations<'a> {
     pub cfg: &'a Config,
@@ -190,6 +197,9 @@ impl ClaudeImplementStations<'_> {
             issue_block: block,
             agent_file_text: &agent_file,
             schema,
+            mode: crate::runner::StationMode::Default,
+            provision: None,
+            provisioning: None,
             secrets: self.secrets,
             workspace: Some(brief.dir),
             export_from: writes.then(|| brief.head.to_string()),
@@ -234,6 +244,9 @@ fn merge_job<'a>(
         issue_block: given,
         agent_file_text: agent_file,
         schema: Some(answers::MERGE_STATION_SCHEMA),
+        mode: crate::runner::StationMode::Default,
+        provision: None,
+        provisioning: None,
         secrets,
         workspace: Some(dir),
         export_from: Some(head.to_string()),
@@ -279,7 +292,11 @@ fn agent_name(station: Station) -> &'static str {
         Station::EvidenceCheck => "evidence-check",
         Station::TestWriter => "test-writer",
         Station::Planner => "planner",
-        _ => "implement",
+        Station::Implement => "implement",
+        Station::ProductOwner => "product-owner",
+        Station::Triage => "triage",
+        Station::Merge => "merge",
+        Station::Capture => "capture",
     }
 }
 
@@ -304,7 +321,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
     }
 
     fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
-        let block = reviewer_block(brief, &self.cfg.github_base, k, report);
+        let block = code::reviewer_block(brief, &self.cfg.github_base, k, report);
         match ran(self.run(Station::Reviewer, brief, &block, Some(answers::REVIEWER_SCHEMA), false, &[]), answers::parse_reviewer) {
             Ran::Done(written) => Ran::Done(written.answer),
             Ran::Bad(why) => Ran::Bad(why),
@@ -368,6 +385,9 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             issue_block: &block,
             agent_file_text: &instructions,
             schema: None,
+            mode: crate::runner::StationMode::Default,
+            provision: None,
+            provisioning: None,
             secrets: self.secrets,
             workspace: None,
             export_from: None,
@@ -380,6 +400,18 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             Reply { value: Err(Failure::Failed(why)), .. } => Ran::Failed(why),
             Reply { value: Err(Failure::Stop(stop)), .. } => Ran::Stop(stop),
         }
+    }
+
+    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+        self.red(brief, problems)
+    }
+
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+        self.green(brief, red, problems)
+    }
+
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
+        self.owner(inputs, head, port, scratch, dir)
     }
 }
 
@@ -396,85 +428,22 @@ pub struct HostGates<'a> {
     pub database: &'a dyn Fn(&str, u16) -> Result<String, String>,
 }
 
-fn step_failed(e: StepError) -> GateState {
-    match e {
-        StepError::Busy => GateState::Busy,
-        StepError::Unverified(why) => GateState::Unverified(why),
-        other => GateState::Error(format!("{other:?}")),
-    }
-}
-
 impl HostGates<'_> {
-    /// Starts (or, for a dead step, restarts) the lease's command; `Running` when it is on its way.
-    fn launch(&self, req: &GateReq, run: &crate::gate_cmd::GateRun, restart: bool) -> GateState {
-        // `run.cmd.cwd` is the issue's worktree: a restart looks for the dead step's children there.
-        let started = if restart {
-            bgstep::restart(self.spawner, self.store, req.issue, run.step, req.head, &run.cmd, &run.files, true, self.heavy_limit, req.now)
-        } else {
-            bgstep::start(self.spawner, self.store, req.issue, run.step, req.head, &run.cmd, &run.files, true, self.heavy_limit, req.now)
-        };
-        match started {
-            Ok(()) => GateState::Running,
-            Err(e) => step_failed(e),
-        }
+    fn steps(&self) -> Steps<'_> {
+        Steps { store: self.store, spawner: self.spawner, heavy_limit: self.heavy_limit }
     }
 
     fn begin(&self, req: &GateReq, restart: bool) -> GateState {
         let base = format!("origin/{}", self.cfg.github_base);
         match self.gate.docs(req.issue, req.dir, &base, req.round, req.head, req.port, Some(req.database_url)) {
-            Ok(run) => self.launch(req, &run, restart),
+            Ok(run) => self.steps().launch(req, &run, restart),
             Err(e) => GateState::Error(format!("the docs gate cannot be made ready: {e:?}")),
-        }
-    }
-
-    /// The tests gate: the plan's faults go to a file under the issue's scratch folder (never the logs, never the worktree),
-    /// and the gate writes its full report beside it.
-    fn begin_tests(&self, req: &TestsReq, restart: bool) -> GateState {
-        let base = format!("origin/{}", self.cfg.github_base);
-        let g = req.gate;
-        let (faults_file, report_file) = match self.gate.tests_files(g.issue, g.dir, g.head) {
-            Ok(files) => files,
-            Err(e) => return GateState::Error(format!("the tests gate's files cannot be made ready: {e:?}")),
-        };
-        if let Err(e) = write_private(&faults_file, req.faults) {
-            return GateState::Error(format!("the plan's faults cannot be written for the gate: {e}"));
-        }
-        match self.gate.tests(g.issue, g.dir, &base, g.round, g.head, &faults_file, &report_file, req.proved, g.port, Some(g.database_url)) {
-            Ok(run) => self.launch(g, &run, restart),
-            Err(e) => GateState::Error(format!("the tests gate cannot be made ready: {e:?}")),
-        }
-    }
-
-    fn out_of(&self, exit_path: &str) -> String {
-        std::fs::read_to_string(Path::new(exit_path).with_extension("out")).unwrap_or_default()
-    }
-
-    /// Polls the lease `step` and starts, restarts or reads it; `begin` starts the command.
-    fn drive(&self, req: &GateReq, step: &str, begin: &dyn Fn(bool) -> GateState) -> GateState {
-        let lease = match self.store.step(req.issue, step) {
-            Ok(lease) => lease,
-            Err(e) => return GateState::Error(e.to_string()),
-        };
-        match bgstep::poll(self.store, req.issue, step, req.now) {
-            Err(e) => step_failed(e),
-            Ok(StepState::Absent) => begin(false),
-            Ok(StepState::Running) => GateState::Running,
-            Ok(StepState::Dead) => begin(true),
-            Ok(StepState::Finished { exit }) => match lease {
-                // Another head's verdict says nothing about this one: collect it and run the gate again.
-                Some(l) if l.head != req.head => match self.store.finish_step(req.issue, step) {
-                    Ok(_) => begin(false),
-                    Err(e) => GateState::Error(e.to_string()),
-                },
-                Some(l) => finished_state(exit, &self.out_of(l.verdict_path.as_deref().unwrap_or_default())),
-                None => GateState::Error("the gate finished and its lease is gone".to_string()),
-            },
         }
     }
 }
 
 /// A new file only the user can read, replacing any older one (written whole, then moved into place).
-fn write_private(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let temp = path.with_extension("tmp");
@@ -486,7 +455,7 @@ fn write_private(path: &Path, text: &str) -> Result<(), String> {
 
 /// Collects the lease of a gate that has finished (its exit file is written), and only that: a running gate's lease holds the pid
 /// the sweep and the next poll need, and deleting it would leave the process unleased, uncounted and the gate started again.
-fn release_finished(store: &Store, issue: &str, step: &str) {
+pub(crate) fn release_finished(store: &Store, issue: &str, step: &str) {
     let Ok(Some(lease)) = store.step(issue, step) else { return };
     let finished = lease.verdict_path.as_deref().and_then(|path| std::fs::read_to_string(path).ok()).is_some_and(|text| text.trim().parse::<i32>().is_ok());
     if finished {
@@ -500,16 +469,23 @@ impl Gates for HostGates<'_> {
     }
 
     fn docs(&self, req: &GateReq) -> GateState {
-        self.drive(req, DOCS_STEP, &|restart| self.begin(req, restart))
+        self.steps().drive(req, DOCS_STEP, &|restart| self.begin(req, restart))
     }
 
-    fn tests(&self, req: &TestsReq) -> GateState {
-        self.drive(req.gate, TESTS_STEP, &|restart| self.begin_tests(req, restart))
+    fn red(&self, _: &GateReq) -> GateState {
+        GateState::Error("the red gate runs only in the gate sandbox, never on the host".to_string())
     }
 
-    fn full_report(&self, req: &GateReq) -> Result<String, String> {
-        let (_, report) = self.gate.tests_files(req.issue, req.dir, req.head).map_err(|e| format!("{e:?}"))?;
-        std::fs::read_to_string(&report).map_err(|e| format!("{}: {e}", report.display()))
+    fn green(&self, _: &GreenReq) -> GateState {
+        GateState::Error("the green gate runs only in the gate sandbox, never on the host".to_string())
+    }
+
+    fn tests(&self, _: &TestsReq) -> GateState {
+        GateState::Error("the tests gate runs only in the gate sandbox, never on the host".to_string())
+    }
+
+    fn full_report(&self, _: &GateReq) -> Result<String, String> {
+        Err("the host has no tests gate, so no report of one".to_string())
     }
 
     fn release(&self, issue: &str, step: &str) {
@@ -545,9 +521,9 @@ impl WorkGit for HostWork<'_> {
         workspace::owe_setup(self.cfg, &issue.key, dir).map_err(|p| format!("{p:?}"))
     }
 
-    fn import(&self, dir: &Path, flow: Flow, bundle: &[u8], expect_head: &str) -> Result<Imported, ImportRefusal> {
+    fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
         let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
-        import_bundle(&git, flow, bundle, expect_head, &self.limits, self.scratch)
+        import_bundle(&git, mode, bundle, expect_head, &self.limits, self.scratch, ctx)
     }
 
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String> {
@@ -556,6 +532,20 @@ impl WorkGit for HostWork<'_> {
         let fork = git.merge_base(&base, "HEAD").map_err(|e| e.to_string())?;
         let raw = git.diff_raw(&fork, "HEAD").map_err(|e| e.to_string())?;
         existing_changed(&raw)
+    }
+
+    fn last_red_commit(&self, dir: &Path, key: &str) -> Option<String> {
+        let base = format!("origin/{}", self.cfg.github_base);
+        crate::gitfacts::GitFacts::new(self.cfg.worktrees.clone()).last_red_commit(dir, key, &base)
+    }
+
+    fn merge_base(&self, dir: &Path) -> Result<String, String> {
+        let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
+        git.merge_base(&format!("origin/{}", self.cfg.github_base), "HEAD").map_err(|e| e.to_string())
+    }
+
+    fn is_ancestor(&self, dir: &Path, ancestor: &str, descendant: &str) -> bool {
+        GitHost { shell: self.shell, repo: dir.to_path_buf() }.is_ancestor(ancestor, descendant)
     }
 }
 
@@ -656,6 +646,10 @@ impl Publisher for HostPub<'_> {
         self.publisher.publish_evidence(key, head, folder, names)
     }
 
+    fn publish_accept(&self, key: &str, head: &str, k: u32, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
+        self.publisher.publish_accept(key, head, k, folder, names)
+    }
+
     fn find_pr(&self, branch: &str) -> Result<Found, PrError> {
         self.publisher.find_pr(branch)
     }
@@ -667,6 +661,10 @@ impl Publisher for HostPub<'_> {
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError> {
         self.publisher.edit_pr(number, input)
     }
+
+    fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError> {
+        self.publisher.set_owner_block(number, block)
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------ tests
@@ -675,8 +673,23 @@ impl Publisher for HostPub<'_> {
 mod tests {
     use std::cell::RefCell;
     use std::fs::File;
-    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
+
+    #[test]
+    fn agent_names() {
+        // The name each station's agent file carries in its front matter.
+        for (station, name) in [
+            (Station::ProductOwner, "product-owner"),
+            (Station::Implement, "implement"),
+            (Station::TestWriter, "test-writer"),
+            (Station::Writer, "writer"),
+            (Station::Reviewer, "reviewer"),
+            (Station::EvidenceCheck, "evidence-check"),
+            (Station::Planner, "planner"),
+        ] {
+            assert_eq!(agent_name(station), name);
+        }
+    }
 
     use treadle_core::implement_answers::MergeOutcome;
     use treadle_core::record::Comment;
@@ -832,7 +845,7 @@ mod tests {
     }
 
     fn request<'a>(rig: &'a Rig, head: &'a str, now: i64) -> GateReq<'a> {
-        GateReq { issue: "CLM-7", dir: &rig.wt, head, round: 1, port: 3107, database_url: "postgres://x/y", now }
+        GateReq { issue: "CLM-7", dir: &rig.wt, head, round: 1, port: 3107, database_url: "postgres://x/y", now, base: None }
     }
 
     fn database(_: &str, _: u16) -> Result<String, String> {
@@ -887,44 +900,19 @@ mod tests {
         assert_eq!(gates.docs(&request(&rig, &same, 100)), GateState::Done { verdict: GateVerdict::Pass, report: "PASS\n".to_string() });
     }
 
-    struct Args(RefCell<Vec<String>>);
-
-    impl Spawner for Args {
-        fn spawn(&self, wrapper: &Cmd, _out: File, _err: File) -> Result<u32, String> {
-            self.0.borrow_mut().push(wrapper.args.join(" "));
-            Ok(std::os::unix::process::parent_id())
-        }
-    }
-
     #[test]
-    fn the_tests_gate_full_report_is_not_under_logs() {
+    fn the_host_gates_run_no_tests_gate_and_start_nothing() {
         let rig = rig();
-        let spawner = Args(RefCell::default());
+        let spawner = Recording { cwds: RefCell::default() };
         let gates = HostGates { cfg: &rig.cfg, gate: &rig.gate, store: &rig.store, spawner: &spawner, heavy_limit: 2, database: &database };
         let head = "c".repeat(40);
         let gate = request(&rig, &head, 100);
-        let faults = "## Faults\n```json\n{\"rust\":[]}\n```\n".to_string();
-        let req = TestsReq { gate: &gate, faults: &faults, proved: Some("abc123") };
-        assert_eq!(gates.tests(&req), GateState::Running);
-        let scratch = rig.gate.scratch_dir.join("clm-7");
-        let (faults_file, report_file) = (scratch.join(format!("faults-{head}.md")), scratch.join(format!("full-report-{head}.txt")));
-        let argv = spawner.0.borrow()[0].clone();
-        // The gate prints the brief report and writes the full one, and both files are in the issue's scratch folder.
-        assert!(argv.contains("--brief") && argv.contains("--proved abc123"), "{argv}");
-        assert!(argv.contains(&format!("--report {}", report_file.display())) && argv.contains(&format!("--faults {}", faults_file.display())), "{argv}");
-        let lease = rig.store.step("CLM-7", TESTS_STEP).unwrap().unwrap();
-        assert!(Path::new(lease.verdict_path.as_deref().unwrap()).starts_with(&scratch), "{lease:?}");
-        assert!(!argv.contains(&rig.gate.logs_dir.display().to_string()), "{argv}");
-        assert!(!rig.gate.logs_dir.exists(), "nothing of the tests gate is made under the logs");
-        // The faults are in a file only the user reads, and the report is read from its file once the gate wrote it.
-        assert_eq!(std::fs::read_to_string(&faults_file).unwrap(), faults);
-        assert_eq!(std::fs::metadata(&faults_file).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(gates.full_report(&gate).is_err(), "no report before the gate wrote one");
-        std::fs::write(&report_file, "PASS tests gate\n  full\n").unwrap();
-        assert_eq!(gates.full_report(&gate).unwrap(), "PASS tests gate\n  full\n");
-        // Polled again within its lease: running, nothing started a second time, the faults file untouched.
-        assert_eq!(gates.tests(&req), GateState::Running);
-        assert_eq!(spawner.0.borrow().len(), 1);
+        let req = TestsReq { gate: &gate, faults: "## Faults\n", proved: Some("abc123") };
+        assert!(matches!(gates.tests(&req), GateState::Error(_)));
+        assert!(gates.full_report(&gate).is_err());
+        assert!(spawner.cwds.borrow().is_empty());
+        assert!(rig.store.step("CLM-7", "tests").unwrap().is_none(), "no lease either");
+        assert!(!rig.gate.scratch_dir.exists(), "and no faults file is written");
     }
 
     fn issue_with_records() -> IssueText {
@@ -946,7 +934,7 @@ mod tests {
     fn a_station_is_never_shown_the_factorys_own_records_and_the_writer_is_shown_what_to_fix() {
         let text = issue_with_records();
         let dir = PathBuf::from("/w/clm-7");
-        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Docs, dir: &dir, head: "abc" };
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Docs, dir: &dir, head: "abc", port: 20007 };
         let block = writer_block(&brief, "main", Some("FAIL page a.md"));
         assert!(block.contains("a person says hello") && block.contains("## Change"));
         assert!(!block.contains("the implementer's notes") && !block.contains("the plan\n"), "{block}");
@@ -1023,7 +1011,7 @@ mod tests {
     fn the_evidence_check_is_given_each_step_with_the_path_its_file_has_in_the_sandbox() {
         let text = issue_with_records();
         let dir = PathBuf::from("/w/clm-7");
-        let brief = Brief { issue: &text, plan: "p", flow: Flow::Docs, dir: &dir, head: "abc" };
+        let brief = Brief { issue: &text, plan: "p", flow: Flow::Docs, dir: &dir, head: "abc", port: 20007 };
         let captured = Captured {
             dir: PathBuf::from("/s"),
             shots: vec![Shot { n: 1, caption: "The page".to_string(), file: "page-1.png".to_string(), text: None }],

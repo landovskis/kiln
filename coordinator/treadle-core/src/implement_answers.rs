@@ -236,7 +236,7 @@ pub const MERGE_STATION_SCHEMA: &str = r#"{
 }"#;
 
 /// Model text quoted for an error: `{:?}` (one line, escaped), at most 80 chars.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     let cut: String = text.chars().take(80).collect();
     if cut.len() < text.len() { format!("{cut:?} (cut)") } else { format!("{cut:?}") }
 }
@@ -249,11 +249,11 @@ fn string_field<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     }
 }
 
-fn text_field(value: &Value, key: &str) -> Result<String, String> {
+pub(crate) fn text_field(value: &Value, key: &str) -> Result<String, String> {
     string_field(value, key).map(str::to_string)
 }
 
-fn filled_field(value: &Value, key: &str) -> Result<String, String> {
+pub(crate) fn filled_field(value: &Value, key: &str) -> Result<String, String> {
     let s = string_field(value, key)?;
     if s.trim().is_empty() {
         return Err(format!("`{key}` must not be empty"));
@@ -269,7 +269,7 @@ fn array_field<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String
     }
 }
 
-fn strings_field(value: &Value, key: &str) -> Result<Vec<String>, String> {
+pub(crate) fn strings_field(value: &Value, key: &str) -> Result<Vec<String>, String> {
     array_field(value, key)?
         .iter()
         .map(|item| match item {
@@ -279,22 +279,27 @@ fn strings_field(value: &Value, key: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Value, String> {
+pub(crate) fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Value, String> {
     if value.is_object() { Ok(value) } else { Err(format!("{what} must be a JSON object")) }
 }
 
-fn head_field(value: &Value) -> Result<String, String> {
-    let head = string_field(value, "head")?;
-    let hex = head.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if !hex || (head.len() != 40 && head.len() != 64) {
-        return Err(format!("`head` is not a full lowercase commit sha: {}", shown(head)));
+pub(crate) fn head_field(value: &Value) -> Result<String, String> {
+    sha_field(value, "head")
+}
+
+/// A full lowercase commit sha under `key`.
+pub(crate) fn sha_field(value: &Value, key: &str) -> Result<String, String> {
+    let sha = string_field(value, key)?;
+    let hex = sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !hex || (sha.len() != 40 && sha.len() != 64) {
+        return Err(format!("`{key}` is not a full lowercase commit sha: {}", shown(sha)));
     }
-    Ok(head.to_string())
+    Ok(sha.to_string())
 }
 
 /// The `{ "question": ... }` form: `Some` when the key is present, which then
 /// must be a non-blank string and the only key.
-fn question_form(value: &Value) -> Result<Option<String>, String> {
+pub(crate) fn question_form(value: &Value) -> Result<Option<String>, String> {
     let map = value.as_object().ok_or("the answer must be a JSON object")?;
     let Some(q) = map.get("question") else { return Ok(None) };
     let Value::String(q) = q else { return Err("`question` must be a string".to_string()) };
@@ -427,7 +432,7 @@ fn repeated_top_level_key(text: &str) -> Result<Option<String>, String> {
 /// Parses a reply's raw text into a JSON object, refusing a key repeated at
 /// the top level: `serde_json::Value` would keep only the last one, and
 /// `head`, `verdict`, `outcome` and `changesStoredData` drive decisions.
-fn parse_text(text: &str) -> Result<Value, String> {
+pub(crate) fn parse_text(text: &str) -> Result<Value, String> {
     let text = text.trim();
     let value: Value = serde_json::from_str(text).map_err(|e| format!("the reply is not JSON: {e}"))?;
     if let Some(key) = repeated_top_level_key(text)? {

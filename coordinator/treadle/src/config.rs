@@ -45,6 +45,8 @@ pub struct Config {
     pub intake: Result<IntakeConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
     pub merge: Result<MergeConfig, Vec<String>>,
+    /// `rounds.red`: how many times the implement loop sends a failing red gate back (0 when the key is missing, as below).
+    pub rounds_red: u32,
     /// `rounds.green`: how many times the implement loop sends a failing gate back. Needed only by the implement loop:
     /// when the key is missing this is 0 and [`Config::implement`] reports it.
     pub rounds_green: u32,
@@ -123,6 +125,30 @@ pub struct ImplementConfig {
     /// Where to read SonarCloud's findings. Required while the loop is enabled (a live pass refuses without it: the merge station reads
     /// Sonar for the PR's head); a dry run needs none.
     pub sonar: Option<SonarConfig>,
+    /// The sandbox the gates run in. Required while the loop is enabled (a live pass refuses without it: the code flow's gates
+    /// run branch code, which only the sandbox may); a dry run needs none.
+    pub gate_sandbox: Option<GateSandboxConfig>,
+}
+
+/// The sandbox the code flow's gates run in (`[implement.gate_sandbox]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateSandboxConfig {
+    /// CPUs the gate sandbox gets.
+    pub cpus: u32,
+    /// Its memory, as `sbx --memory` takes it (`8g`).
+    pub memory: String,
+    /// How long the red gate may run, in minutes.
+    pub red_timeout_min: u32,
+    /// How long the green gate may run, in minutes.
+    pub green_timeout_min: u32,
+    /// How long a run of the app (the product owner's, the evidence capture's) may take, in minutes.
+    pub app_timeout_min: u32,
+    /// The trusted script that provisions the sandbox once its network is closed (an absolute path).
+    pub provision_script: PathBuf,
+    /// The network tiles the app's tests read (an absolute path).
+    pub tiles_dir: PathBuf,
+    /// The registry hosts (`index.crates.io`, no scheme or path) the sandbox may reach over https while it fetches, and only then.
+    pub registries: Vec<String>,
 }
 
 /// Where the implement loop reads SonarCloud (`[implement.sonar]`).
@@ -584,6 +610,97 @@ const DEFAULT_GATE_TESTS_TIMEOUT_MIN: u32 = 120;
 /// The largest commit bundle a station may hand back, by default.
 const DEFAULT_MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 
+/// A bare host name: dot-separated labels of letters, digits and hyphens, none empty, none starting or ending with a hyphen,
+/// with at least one dot. No scheme, port, path, credentials or wildcard.
+fn valid_host(h: &str) -> bool {
+    h.contains('.')
+        && h.split('.').all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+/// Reads `[implement.gate_sandbox]`: every key is required, one problem per missing or bad key.
+fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<GateSandboxConfig> {
+    let before = problems.len();
+    let whole = |key: &str, problems: &mut Vec<String>| match t.get(key) {
+        Some(toml::Value::Integer(n)) if *n > 0 && *n <= i64::from(u32::MAX) => Some(*n as u32),
+        None => {
+            problems.push(format!("implement.gate_sandbox.{key} is missing"));
+            None
+        }
+        Some(_) => {
+            problems.push(format!("implement.gate_sandbox.{key} must be a whole number above 0"));
+            None
+        }
+    };
+    let absolute = |key: &str, problems: &mut Vec<String>| match t.get(key) {
+        Some(toml::Value::String(s)) if !s.trim().is_empty() && Path::new(s).is_absolute() => Some(PathBuf::from(s)),
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => {
+            problems.push(format!("implement.gate_sandbox.{key} must be an absolute path"));
+            None
+        }
+        None => {
+            problems.push(format!("implement.gate_sandbox.{key} is missing"));
+            None
+        }
+        Some(_) => {
+            problems.push(format!("implement.gate_sandbox.{key} must be a text that is not blank"));
+            None
+        }
+    };
+    let cpus = whole("cpus", problems);
+    let memory = match t.get("memory") {
+        Some(toml::Value::String(s)) if valid_memory(s) => Some(s.clone()),
+        None => {
+            problems.push("implement.gate_sandbox.memory is missing".to_string());
+            None
+        }
+        Some(_) => {
+            problems.push("implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g".to_string());
+            None
+        }
+    };
+    let red_timeout_min = whole("red_timeout_min", problems);
+    let green_timeout_min = whole("green_timeout_min", problems);
+    let app_timeout_min = whole("app_timeout_min", problems);
+    let provision_script = absolute("provision_script", problems);
+    let tiles_dir = absolute("tiles_dir", problems);
+    let registries = match t.get("registries") {
+        None => {
+            problems.push("implement.gate_sandbox.registries is missing".to_string());
+            None
+        }
+        Some(toml::Value::Array(a)) if a.is_empty() => {
+            problems.push("implement.gate_sandbox.registries must hold at least one host".to_string());
+            None
+        }
+        Some(toml::Value::Array(a)) => {
+            let hosts: Vec<String> = a.iter().filter_map(|v| v.as_str().filter(|h| valid_host(h)).map(str::to_string)).collect();
+            if hosts.len() == a.len() {
+                Some(hosts)
+            } else {
+                problems.push("implement.gate_sandbox.registries must be a list of host names".to_string());
+                None
+            }
+        }
+        Some(_) => {
+            problems.push("implement.gate_sandbox.registries must be a list of host names".to_string());
+            None
+        }
+    };
+    if problems.len() > before {
+        return None;
+    }
+    Some(GateSandboxConfig {
+        cpus: cpus?,
+        memory: memory?,
+        red_timeout_min: red_timeout_min?,
+        green_timeout_min: green_timeout_min?,
+        app_timeout_min: app_timeout_min?,
+        provision_script: provision_script?,
+        tiles_dir: tiles_dir?,
+        registries: registries?,
+    })
+}
+
 /// Reads `[implement]`: every key is optional, one problem per bad key, whatever the others hold.
 pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> Result<ImplementConfig, Vec<String>> {
     let mut problems = Vec::new();
@@ -663,8 +780,27 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             None
         }
     };
+    let gate_sandbox = match table.get("gate_sandbox") {
+        None => None,
+        Some(toml::Value::Table(t)) => parse_gate_sandbox(t, &mut problems),
+        Some(_) => {
+            problems.push("implement.gate_sandbox must be a table".to_string());
+            None
+        }
+    };
     if problems.is_empty() {
-        Ok(ImplementConfig { enabled, scratch_dir, logs_dir, tools_dir, heavy_limit, gate_docs_timeout_min, gate_tests_timeout_min, max_import_bytes, sonar })
+        Ok(ImplementConfig {
+            enabled,
+            scratch_dir,
+            logs_dir,
+            tools_dir,
+            heavy_limit,
+            gate_docs_timeout_min,
+            gate_tests_timeout_min,
+            max_import_bytes,
+            sonar,
+            gate_sandbox,
+        })
     } else {
         Err(problems)
     }
@@ -718,6 +854,7 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
 
     // What only the implement loop needs: a missing key is a problem for that loop, not for every command.
     let mut implement_keys = Vec::new();
+    let rounds_red = count(f, "rounds.red", &mut implement_keys);
     let rounds_green = count(f, "rounds.green", &mut implement_keys);
     let rounds_review = count(f, "rounds.review", &mut implement_keys);
     let rounds_evidence = count(f, "rounds.evidence", &mut implement_keys);
@@ -829,6 +966,7 @@ pub fn load(root: &Path, treadle_toml: &Path) -> Result<Config, Vec<String>> {
         runner,
         intake: intake_section,
         merge: merge_section,
+        rounds_red,
         rounds_green,
         rounds_review,
         rounds_evidence,
@@ -1346,6 +1484,74 @@ mod tests {
         assert_eq!(cfg.rounds_accept, 3);
     }
 
+    const GOOD_SANDBOX: &str = "[implement.gate_sandbox]\ncpus = 4\nmemory = \"8g\"\nred_timeout_min = 30\ngreen_timeout_min = 90\napp_timeout_min = 45\n\
+                                provision_script = \"/opt/treadle/provision.sh\"\ntiles_dir = \"/srv/cityloom/tiles\"\n\
+                                registries = [\"index.crates.io\", \"static.crates.io\", \"registry.npmjs.org\"]\n";
+
+    #[test]
+    fn rounds_red_is_read_from_the_factory_config() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert!(cfg.implement().is_ok());
+        assert_eq!(cfg.rounds_red, 3);
+    }
+
+    #[test]
+    fn a_missing_rounds_red_is_reported() {
+        let (dir, token) = setup();
+        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"red\": 3, ", "")).unwrap();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("the other commands still load");
+        assert_eq!(cfg.implement().unwrap_err(), ["rounds.red is missing"]);
+        assert_eq!(cfg.rounds_accept, 3);
+    }
+
+    #[test]
+    fn gate_sandbox_settings_parse() {
+        let i = implement_of(GOOD_SANDBOX).expect("good");
+        let g = i.gate_sandbox.expect("gate_sandbox");
+        assert_eq!((g.cpus, g.memory.as_str()), (4, "8g"));
+        assert_eq!((g.red_timeout_min, g.green_timeout_min, g.app_timeout_min), (30, 90, 45));
+        assert_eq!((g.provision_script, g.tiles_dir), (PathBuf::from("/opt/treadle/provision.sh"), PathBuf::from("/srv/cityloom/tiles")));
+        assert_eq!(g.registries, ["index.crates.io", "static.crates.io", "registry.npmjs.org"]);
+    }
+
+    #[test]
+    fn an_absent_gate_sandbox_is_none_and_each_bad_key_is_one_named_problem() {
+        assert_eq!(implement_of("").expect("good").gate_sandbox, None);
+        let p = |key: &str, value: &str| {
+            GOOD_SANDBOX
+                .lines()
+                .map(|l| if l.starts_with(&format!("{key} = ")) { format!("{key} = {value}") } else { l.to_string() })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (body, problem) in [
+            (p("cpus", "0"), "implement.gate_sandbox.cpus must be a whole number above 0"),
+            (p("cpus", "\"4\""), "implement.gate_sandbox.cpus must be a whole number above 0"),
+            (p("memory", "\"8\""), "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g"),
+            (p("memory", "\"0g\""), "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g"),
+            (p("red_timeout_min", "0"), "implement.gate_sandbox.red_timeout_min must be a whole number above 0"),
+            (p("green_timeout_min", "-1"), "implement.gate_sandbox.green_timeout_min must be a whole number above 0"),
+            (p("app_timeout_min", "0"), "implement.gate_sandbox.app_timeout_min must be a whole number above 0"),
+            (p("provision_script", "\"rel.sh\""), "implement.gate_sandbox.provision_script must be an absolute path"),
+            (p("tiles_dir", "\"rel\""), "implement.gate_sandbox.tiles_dir must be an absolute path"),
+            (p("tiles_dir", "3"), "implement.gate_sandbox.tiles_dir must be a text that is not blank"),
+            (p("registries", "[]"), "implement.gate_sandbox.registries must hold at least one host"),
+            (p("registries", "\"index.crates.io\""), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"https://index.crates.io\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"index.crates.io/x\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"http://index.crates.io\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+        ] {
+            assert_eq!(implement_of(&body).unwrap_err(), [problem], "{body}");
+        }
+        let missing = GOOD_SANDBOX.lines().filter(|l| !l.starts_with("cpus")).collect::<Vec<_>>().join("\n");
+        assert_eq!(implement_of(&missing).unwrap_err(), ["implement.gate_sandbox.cpus is missing"]);
+        assert_eq!(implement_of("gate_sandbox = 3").unwrap_err(), ["implement.gate_sandbox must be a table"]);
+    }
+
     #[test]
     fn a_bad_section_and_a_missing_key_are_both_reported() {
         let (dir, token) = setup();
@@ -1433,6 +1639,9 @@ mod tests {
         assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (5, 30, 120, 5_242_880));
         assert_eq!(i.tools_dir, Path::new("/srv/cityloom/.tools"));
         assert_eq!(i.sonar.as_ref().map(|s| s.project_key.as_str()), Some("alandovskis_cityloom"));
+        let g = i.gate_sandbox.as_ref().expect("gate_sandbox");
+        assert_eq!((g.cpus, g.memory.as_str(), g.red_timeout_min, g.green_timeout_min, g.app_timeout_min), (4, "8g", 30, 90, 45));
+        assert_eq!(g.registries.len(), 3);
         let merge = cfg.runner().expect("runner").for_station(Station::Merge);
         assert_eq!((merge.model.as_str(), merge.timeout_seconds), ("claude-opus-5", 3600));
         assert!(cfg.intake().is_ok() && cfg.merge().is_ok());

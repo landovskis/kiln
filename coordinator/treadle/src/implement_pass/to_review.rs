@@ -81,7 +81,8 @@ pub(super) fn ready(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Next, En
     }
     // A rebase made the record of the old head no proof of this one: the gate runs again (`--proved` for tests, as ever).
     if !green_at(&facts, env.trust, &head) || (cx.flow == Flow::Tests && tests_flow::stale(env, &facts)) {
-        return gate(env, cx);
+        // The code flow's gate is the green gate, run again in the gate sandbox against the red commit the history has now.
+        return if cx.flow == Flow::Code { code_flow::regate(env, cx) } else { gate(env, cx) };
     }
     // The same for the evidence: published for this head and linked from the body, else captured, checked, published and edited in.
     let files = env.accept.evidence_files(id, &head).map_err(|e| read_failed("the evidence branch", e))?;
@@ -95,6 +96,13 @@ pub(super) fn ready(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Next, En
         Zero::Wait(why) => return Err(End::Waiting(why)),
         Zero::Hand(why) => return handed(env, id, &env.cfg.needs_review_label, None, &why),
         Zero::InReview => return Err(End::Skipped("the issue is in review already".to_string())),
+    }
+    // The code flow's product owner stands in for a person's look at the feature: it is asked after the checks above hold and
+    // before the move, and what it finds (or a person's say) decides whether the issue moves at all.
+    if cx.flow == Flow::Code
+        && let Some(next) = accept::run(env, cx, pr)?
+    {
+        return Ok(next);
     }
     interrupted(env)?;
     let review = &env.cfg.place.review;
@@ -186,7 +194,8 @@ fn step_zero(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Zero, End> {
     if !green_at(&facts, env.trust, head) || (cx.flow == Flow::Tests && tests_flow::stale(env, &facts)) {
         return wait(format!("no green record names {head}"));
     }
-    if facts.records.iter().any(|r| matches!(r.kind, RecordKind::Deferred { .. })) {
+    // The code flow's acceptance step is what a `deferred` record sends to review (a person's own or the step's), so it never waits here.
+    if cx.flow != Flow::Code && facts.records.iter().any(|r| matches!(r.kind, RecordKind::Deferred { .. })) {
         return wait(format!("a deferred record is on {id}: the PR is a person's"));
     }
     // The evidence of the head, linked from the body; nobody has asked for changes.
@@ -203,7 +212,7 @@ fn step_zero(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Zero, End> {
 }
 
 /// The issue's state now, from the team's list; `None` when it is in neither state asked for.
-fn fresh_state(env: &ImplementEnv, cx: &Ctx) -> Result<Option<String>, End> {
+pub(super) fn fresh_state(env: &ImplementEnv, cx: &Ctx) -> Result<Option<String>, End> {
     let routes = Projects::new(env.cfg);
     let project = routes.route(cx.raw.project_id.as_deref()).ok_or_else(|| End::Failed(format!("{} belongs to no configured project", cx.id)))?;
     let states = [env.cfg.place.working.clone(), env.cfg.place.review.clone()];

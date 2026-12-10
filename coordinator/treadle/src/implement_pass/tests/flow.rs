@@ -499,6 +499,16 @@ fn findings_at_h1(rig: &Rig, record_body: &str) {
 }
 
 #[test]
+fn a_down_host_database_does_not_stop_the_tests_gate_which_has_its_own() {
+    let rig = tests_rig();
+    rig.w.s.borrow_mut().database_fails = true;
+    rig.run();
+    // The gate ran, with no database of the host's; only the host capture after it needs one.
+    assert_eq!(rig.w.called("gate"), 1);
+    assert_eq!(rig.w.gate_reqs.borrow()[0].1, "");
+}
+
+#[test]
 fn a_full_report_that_cannot_be_read_never_sends_the_test_writer_a_round() {
     // The brief report names a fault in a problem line; without the full report the faults to scrub are not known, so the
     // round is not made (the pass fails, and the green counter takes the issue to a person after rounds.green passes).
@@ -593,6 +603,12 @@ impl Gates for Shared<'_> {
     // One lease serves both, as in the host: the pass's gate for a head reads the verdict the checks of the fix collected.
     fn docs(&self, _: &GateReq) -> GateState {
         self.1.check()
+    }
+    fn red(&self, req: &GateReq) -> GateState {
+        self.0.red(req)
+    }
+    fn green(&self, req: &GreenReq) -> GateState {
+        self.0.green(req)
     }
     fn tests(&self, req: &TestsReq) -> GateState {
         self.0.tests(req)

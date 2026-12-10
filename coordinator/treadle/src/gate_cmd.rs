@@ -1,5 +1,5 @@
-//! The gates as commands: `gate.py docs` and `gate.py tests` built as host commands for the issue's worktree, run as
-//! background steps (`bgstep`), and their verdicts read back. A gate runs on the host with an allow-listed
+//! The gates as commands: `gate.py docs` built as a host command for the issue's worktree, and the red, green and tests gates built as
+//! jobs for the gate sandbox (the only place branch code runs), run as background steps (`bgstep`), and their verdicts read back. A gate runs on the host with an allow-listed
 //! environment (`workspace::host_env`, one filter for every host command), in the issue's own worktree, never inside
 //! the sandbox. The gate script is the main checkout's, not the branch's.
 //!
@@ -12,8 +12,9 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use crate::bgstep::StepFiles;
-use crate::config::Config;
+use crate::config::{Config, GateSandboxConfig};
 use crate::faults_gate;
+use crate::gate_sandbox::{GateSandboxJob, valid_job};
 use crate::shell::Cmd;
 use crate::workspace::{host_env, issue_number, lies_inside};
 
@@ -39,6 +40,29 @@ pub struct GateRun {
     pub step: &'static str,
     pub cmd: Cmd,
     pub files: StepFiles,
+}
+
+/// A gate to run in the gate sandbox: the lease's step name, the validated job the subcommand takes and the files its output goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxRun {
+    pub step: &'static str,
+    pub job: GateSandboxJob,
+    pub files: StepFiles,
+}
+
+/// What the sandboxed gates take from `[implement.gate_sandbox]` and `[runner]`: the minutes each may run and the restricted user's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxLimits {
+    pub red_timeout: Duration,
+    pub green_timeout: Duration,
+    pub restricted_uid: u32,
+}
+
+impl SandboxLimits {
+    pub fn new(cfg: &GateSandboxConfig, restricted_uid: u32) -> SandboxLimits {
+        let minutes = |m: u32| Duration::from_secs(u64::from(m) * 60);
+        SandboxLimits { red_timeout: minutes(cfg.red_timeout_min), green_timeout: minutes(cfg.green_timeout_min), restricted_uid }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,12 +99,8 @@ fn hex(value: &str) -> bool {
 }
 
 /// A base the gate takes as a revision: not empty, not an option, no space or control character.
-fn plain_ref(value: &str) -> bool {
+pub(crate) fn plain_ref(value: &str) -> bool {
     !value.is_empty() && !value.starts_with('-') && !value.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-fn lossless(path: &Path) -> Result<String, GateError> {
-    path.to_str().map(str::to_string).ok_or_else(|| GateError::Invalid(format!("{} is not text", path.display())))
 }
 
 impl GateCmd {
@@ -107,45 +127,104 @@ impl GateCmd {
         Ok(self.run("docs", wt, base, Vec::new(), files, self.docs_timeout, port, database_url))
     }
 
-    /// The tests gate. `faults_file` (the plan's faults) and `report_file` (the full report, written by the gate)
-    /// must be under `<scratch_dir>/clm-<n>/`, which is also where the gate's logs go; `proved` is the head the
-    /// faults were last run at; `database_url` is the issue's database.
-    #[allow(clippy::too_many_arguments)]
-    pub fn tests(
+    /// The red gate for the issue's worktree `wt` at `head`, as a job for the gate sandbox; logs under `<logs_dir>/clm-<n>/`. The issue's
+    /// database is not an argument: the sandbox makes its own.
+    #[allow(clippy::too_many_arguments)] // a gate's whole request
+    pub fn red(&self, limits: &SandboxLimits, issue: &str, wt: &Path, base: &str, round: u32, head: &str, port: u16) -> Result<SandboxRun, GateError> {
+        self.sandbox_run("red", limits, issue, wt, base, round, head, port, None, None)
+    }
+
+    /// The green gate, as `red`, against the red commit `red_sha`.
+    #[allow(clippy::too_many_arguments)] // a gate's whole request
+    pub fn green(
         &self,
+        limits: &SandboxLimits,
+        issue: &str,
+        wt: &Path,
+        base: &str,
+        round: u32,
+        head: &str,
+        red_sha: &str,
+        port: u16,
+    ) -> Result<SandboxRun, GateError> {
+        self.sandbox_run("green", limits, issue, wt, base, round, head, port, Some(red_sha), None)
+    }
+
+    /// The tests gate as a job for the gate sandbox: its logs, the plan's faults (`faults_file`, under `<scratch_dir>/clm-<n>/`, as for
+    /// the host gate) and the full report, which the sandbox hands back as the output `full-report-<head>.txt` of that folder (`tests_files`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sandbox_tests(
+        &self,
+        limits: &SandboxLimits,
         issue: &str,
         wt: &Path,
         base: &str,
         round: u32,
         head: &str,
         faults_file: &Path,
-        report_file: &Path,
         proved: Option<&str>,
         port: u16,
-        database_url: Option<&str>,
-    ) -> Result<GateRun, GateError> {
+    ) -> Result<SandboxRun, GateError> {
+        self.sandbox_run("tests", limits, issue, wt, base, round, head, port, None, Some((faults_file, proved)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sandbox_run(
+        &self,
+        step: &'static str,
+        limits: &SandboxLimits,
+        issue: &str,
+        wt: &Path,
+        base: &str,
+        round: u32,
+        head: &str,
+        port: u16,
+        red: Option<&str>,
+        tests: Option<(&Path, Option<&str>)>,
+    ) -> Result<SandboxRun, GateError> {
         let name = self.check(issue, base, head)?;
-        if proved.is_some_and(|p| !hex(p)) {
-            return Err(invalid("the proved head", proved.unwrap_or_default()));
+        if red.is_some_and(|r| !hex(r)) {
+            return Err(invalid("the red commit", red.unwrap_or_default()));
         }
-        let dir = self.issue_dir(&self.scratch_dir, &name, wt)?;
-        let mut flags = Vec::new();
-        for (flag, file) in [("--faults", faults_file), ("--report", report_file)] {
-            let clean = file.is_absolute() && file.starts_with(&dir) && file.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
-            if !clean {
-                return Err(GateError::Unsafe(format!("{flag} {} is not under {}", file.display(), dir.display())));
+        if let Some((_, Some(proved))) = tests
+            && !hex(proved)
+        {
+            return Err(invalid("the proved head", proved));
+        }
+        let parent = if tests.is_some() { &self.scratch_dir } else { &self.logs_dir };
+        let dir = self.issue_dir(parent, &name, wt)?;
+        let (faults_file, proved, report) = match tests {
+            Some((faults, proved)) => {
+                under(&dir, "--faults", faults)?;
+                (Some(faults.to_path_buf()), proved.map(str::to_string), Some(format!("full-report-{head}.txt")))
             }
-            flags.push(flag.to_string());
-            flags.push(lossless(file)?);
-        }
-        // The gate prints its report without the faults (for the test-writer) and writes the full one to `--report`.
-        flags.push("--brief".to_string());
-        if let Some(proved) = proved {
-            flags.push("--proved".to_string());
-            flags.push(proved.to_string());
-        }
-        let files = free_files(&dir, "tests", round, head)?;
-        Ok(self.run("tests", wt, base, flags, files, self.tests_timeout, port, database_url))
+            None => (None, None, None),
+        };
+        let timeout = match step {
+            "red" => limits.red_timeout,
+            "green" => limits.green_timeout,
+            _ => self.tests_timeout,
+        };
+        let job = GateSandboxJob {
+            issue: issue.to_string(),
+            step: step.to_string(),
+            workspace: wt.to_path_buf(),
+            main: self.main.clone(),
+            head: head.to_string(),
+            base: base.to_string(),
+            red: red.map(str::to_string),
+            port,
+            faults_file,
+            proved,
+            out_dir: dir.clone(),
+            timeout,
+            command: None,
+            restricted_uid: limits.restricted_uid,
+            outputs: report.iter().cloned().collect(),
+            report,
+        };
+        valid_job(&job).map_err(GateError::Invalid)?;
+        Ok(SandboxRun { step, job, files: free_files(&dir, step, round, head)? })
     }
 
     /// The two files of one tests-gate run, both under `<scratch_dir>/clm-<n>/` (made if need be): the plan's faults the gate
@@ -208,6 +287,12 @@ impl GateCmd {
         cmd.env_only = Some(host_env(self.parent_env.iter().cloned(), &extra));
         GateRun { step, cmd, files }
     }
+}
+
+/// `file` is an absolute path of `dir` with no `.` or `..` in it.
+fn under(dir: &Path, flag: &str, file: &Path) -> Result<(), GateError> {
+    let clean = file.is_absolute() && file.starts_with(dir) && file.components().all(|c| !matches!(c, Component::ParentDir | Component::CurDir));
+    if clean { Ok(()) } else { Err(GateError::Unsafe(format!("{flag} {} is not under {}", file.display(), dir.display()))) }
 }
 
 /// The first of `<name>`, `<name>-2`, `<name>-3`, … none of whose three files exists, where `<name>` is
@@ -309,9 +394,13 @@ mod tests {
         fn scratch7(&self) -> PathBuf {
             self.gates.scratch_dir.join("clm-7")
         }
-        fn tests(&self, faults: &Path, report: &Path, proved: Option<&str>, url: Option<&str>) -> Result<GateRun, GateError> {
-            self.gates.tests("CLM-7", &self.wt(), "origin/main", 1, "0123456789abcdef", faults, report, proved, 20007, url)
+        fn tests(&self, faults: &Path, proved: Option<&str>) -> Result<SandboxRun, GateError> {
+            self.gates.sandbox_tests(&limits(), "CLM-7", &self.wt(), "origin/main", 1, "0123456789abcdef", faults, proved, 20007)
         }
+    }
+
+    fn limits() -> SandboxLimits {
+        SandboxLimits { red_timeout: Duration::from_secs(1800), green_timeout: Duration::from_secs(2700), restricted_uid: 2001 }
     }
 
     fn env_of(run: &GateRun) -> BTreeMap<String, String> {
@@ -325,11 +414,8 @@ mod tests {
         let names: Vec<&str> = env.keys().map(String::as_str).collect();
         assert_eq!(names, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "LANG", "NODE_OPTIONS", "PATH", "RUSTUP_HOME", "TMPDIR"]);
         assert_eq!(env["E2E_PORT"], "20007", "the issue's port replaces an inherited one");
-        // The tests gate adds the issue's database; a credential in the url's name would be dropped like any other.
-        let tests = w.tests(&w.scratch7().join("f.json"), &w.scratch7().join("r.txt"), None, Some("postgres://issue")).unwrap();
-        assert_eq!(env_of(&tests)["DATABASE_URL"], "postgres://issue");
-        let keyless = env_of(&w.tests(&w.scratch7().join("f.json"), &w.scratch7().join("r.txt"), None, None).unwrap());
-        assert_eq!(keyless["DATABASE_URL"], "postgres://parent");
+        // Without an issue database the parent's is the one that is kept, as before.
+        assert_eq!(env["DATABASE_URL"], "postgres://parent");
     }
 
     #[test]
@@ -384,8 +470,10 @@ mod tests {
         assert_eq!(faults, w.scratch7().join("faults-0123456789abcdef.md"));
         assert_eq!(report, w.scratch7().join("full-report-0123456789abcdef.txt"));
         assert!(!report.starts_with(&w.gates.logs_dir));
-        // The gate accepts exactly these as its `--faults` and `--report`.
-        assert!(w.tests(&faults, &report, None, None).is_ok());
+        // The sandbox tests job takes exactly these: the faults file in, the report as the output of the same folder.
+        let run = w.tests(&faults, None).unwrap();
+        assert_eq!((run.job.faults_file.as_ref(), run.job.out_dir.as_path()), (Some(&faults), w.scratch7().as_path()));
+        assert_eq!(run.job.report.as_deref(), report.file_name().and_then(|n| n.to_str()));
         assert!(w.gates.tests_files("CLM-7", &w.wt(), "not-hex").is_err());
         assert!(w.gates.tests_files("7", &w.wt(), "0123456789abcdef").is_err());
     }
@@ -393,22 +481,18 @@ mod tests {
     #[test]
     fn tests_gate_files_are_not_under_logs() {
         let w = world();
-        let (faults, report) = (w.scratch7().join("faults.json"), w.scratch7().join("report.txt"));
-        let run = w.tests(&faults, &report, Some("fedcba9876"), None).unwrap();
+        let faults = w.scratch7().join("faults.json");
+        let run = w.tests(&faults, Some("fedcba9876")).unwrap();
         let logs = &w.gates.logs_dir;
-        for path in [&run.files.out, &run.files.err, &run.files.exit] {
+        for path in [&run.files.out, &run.files.err, &run.files.exit, &run.job.out_dir] {
             assert!(path.starts_with(w.scratch7()) && !path.starts_with(logs), "{path:?}");
         }
-        let at = |flag: &str| run.cmd.args.iter().position(|a| a == flag).map(|i| run.cmd.args[i + 1].clone());
-        assert_eq!(at("--faults"), Some(faults.to_string_lossy().into_owned()));
-        assert_eq!(at("--report"), Some(report.to_string_lossy().into_owned()));
-        assert_eq!(at("--proved").as_deref(), Some("fedcba9876"));
-        assert_eq!((at("--base").as_deref(), at("--repo").as_deref(), run.step), (Some("origin/main"), w.wt().to_str(), "tests"));
-        assert_eq!(run.cmd.timeout, Duration::from_secs(7200));
-        assert!(run.cmd.args.iter().any(|a| a == "--brief"), "stdout is the brief report; the full one goes to the file");
+        assert_eq!(run.job.faults_file, Some(faults));
+        assert_eq!(run.job.proved.as_deref(), Some("fedcba9876"));
+        assert_eq!((run.job.base.as_str(), run.job.workspace.as_path(), run.step), ("origin/main", w.wt().as_path(), "tests"));
+        assert_eq!(run.job.timeout, Duration::from_secs(7200));
         assert!(!w.gates.logs_dir.join("clm-7").exists(), "nothing of the tests gate is made under logs");
-        // A report or plan file anywhere but the issue's scratch folder is refused: under logs, beside it, or by `..`.
-        let ok = w.scratch7().join("f");
+        // A plan file anywhere but the issue's scratch folder is refused: under logs, beside it, or by `..`.
         let odd = [
             logs.join("clm-7/report.txt"),
             w.gates.scratch_dir.join("clm-8/report.txt"),
@@ -417,11 +501,10 @@ mod tests {
             w.wt().join("report.txt"),
         ];
         for bad in odd {
-            assert!(w.tests(&ok, &bad, None, None).is_err(), "report {bad:?}");
-            assert!(w.tests(&bad, &ok, None, None).is_err(), "faults {bad:?}");
+            assert!(w.tests(&bad, None).is_err(), "faults {bad:?}");
         }
-        // And without a proved head there is no `--proved`.
-        assert!(!w.tests(&faults, &report, None, None).unwrap().cmd.args.iter().any(|a| a == "--proved"));
+        // And without a proved head there is none.
+        assert_eq!(w.tests(&w.scratch7().join("f"), None).unwrap().job.proved, None);
     }
 
     #[test]
@@ -434,9 +517,7 @@ mod tests {
             gates
         };
         let docs = |gates: &GateCmd| gates.docs("CLM-7", &wt, "origin/main", 1, "abc123", 20007, None);
-        let tests = |gates: &GateCmd| {
-            gates.tests("CLM-7", &wt, "origin/main", 1, "abc123", &gates.scratch_dir.join("clm-7/f"), &gates.scratch_dir.join("clm-7/r"), None, 20007, None)
-        };
+        let tests = |gates: &GateCmd| gates.sandbox_tests(&limits(), "CLM-7", &wt, "origin/main", 1, "abc123", &gates.scratch_dir.join("clm-7/f"), None, 20007);
         assert!(docs(&g(&|_| {})).is_ok() && tests(&g(&|_| {})).is_ok());
         let inside_main = w.gates.main.join("logs");
         assert!(matches!(docs(&g(&|c| c.logs_dir = inside_main.clone())), Err(GateError::Unsafe(_))));
@@ -469,8 +550,8 @@ mod tests {
         for base in ["", "--help", "-x", "a\nb"] {
             assert!(matches!(docs("CLM-7", base, "abc123"), Err(GateError::Invalid(_))), "{base:?}");
         }
-        assert!(w.tests(&ok, &ok, Some("--x"), None).is_err());
-        assert!(w.tests(&ok, &ok, Some("../x"), None).is_err());
+        assert!(w.tests(&ok, Some("--x")).is_err());
+        assert!(w.tests(&ok, Some("../x")).is_err());
         assert!(!w.root.join("x").exists() && !w.gates.logs_dir.join("x").exists());
     }
 

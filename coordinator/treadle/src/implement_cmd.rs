@@ -13,19 +13,24 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use treadle_core::accept::OwnerInputs;
 use treadle_core::approval::Review;
+use treadle_core::code_answers::{ImplementAnswer, RedAnswer};
 use treadle_core::implement_answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
-use treadle_core::import_check::ImportLimits;
+use treadle_core::import_check::{ImportLimits, Mode};
 use treadle_core::pr_text::PrInput;
-use treadle_core::record::Flow;
 use treadle_core::trust::Trust;
 
 use crate::batch_cmd::BatchPy;
 use crate::bgstep::RealSpawner;
-use crate::config::{Config, RunnerConfig};
+use crate::config::{Config, GateSandboxConfig, RunnerConfig};
 use crate::evidence::{self, Timing};
+use crate::evidence_app::{AppCapturer, RoutedCapturer, SandboxRunner};
 use crate::faults_gate::{FaultsCheck, FaultsOutcome, GateFaults};
-use crate::gate_cmd::GateCmd;
+use crate::gate_cmd::{GateCmd, GateVerdict};
+use crate::gate_cmd_accept::{AcceptGates, HostAccept};
+use crate::gate_cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
+use crate::gate_sandbox::sweep_stale;
 use crate::git_host::GitHost;
 use crate::gitfacts::GitFacts;
 use crate::github::{GhRunner, GitHub, ShellGh};
@@ -33,15 +38,15 @@ use crate::github_write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement_gh::AppGh;
 use crate::implement_pass::to_review::{PrReading, ReviewReads};
 use crate::implement_pass::{
-    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, ImplementEnv, ImplementOpts, ImplementReport, ImplementStations,
-    PrepareReq, Preparer, Publisher, Ran, TestsReq, WorkGit, Written, implement_once, render_report,
+    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementEnv, ImplementOpts, ImplementReport, ImplementStations,
+    OwnerRun, PrepareReq, Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
 };
-use crate::implement_real::{ClaudeImplementStations, HostCapturer, HostGates, HostPub, HostWork};
-use crate::import::{ImportRefusal, Imported};
+use crate::implement_real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
+use crate::import::{ImportCtx, ImportRefusal, Imported};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::merge_real::RealPreparer;
 use crate::merge_station::PrepOutcome;
-use crate::sandbox::{self, Process, Sbx};
+use crate::sandbox::{self, Process, Sandbox, Sbx};
 use crate::shell::{Cmd, RealShell, Shell};
 use crate::sonar::SonarReads;
 use crate::source::{SecretString, SourceError};
@@ -81,9 +86,10 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     Ok(Parsed { config, root, opts })
 }
 
-/// Why a command may not run, or `Ok`. A live pass needs `owners.json` to give the implement loop to Treadle, `[implement]
+/// Why a command may not run, or `Ok`. A live pass needs `owners.json` to give the implement loop and the merge loop to Treadle (the skill's
+/// merge loop merges on an `accepted` record), `[implement]
 /// enabled = true`, `[implement.sonar]` (the merge station reads Sonar for the head: without it a PR could be ready on CI
-/// alone) and `[runner]`, so the skill and Treadle never both act; a dry run needs none of them (it writes nothing).
+/// alone), `[implement.gate_sandbox]` and `[runner]`, so the skill and Treadle never both act; a dry run needs none of them (it writes nothing).
 pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
         return Ok(());
@@ -96,6 +102,20 @@ pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(),
             ));
         }
     }
+    // The skill's merge loop merges on an `accepted` record in a person's place; only Treadle's needs a person's approval.
+    match config::owner(root, "merge") {
+        Ok(owner) if owner == "treadle" => {}
+        Ok(owner) => {
+            return Err(format!(
+                "the pass is refused: .claude/factory/owners.json gives the merge loop to \"{owner}\", not \"treadle\", and the skill's merge loop would merge on the product owner's `accepted` with no person's approval; give the merge loop to Treadle first"
+            ));
+        }
+        Err(e) => {
+            return Err(format!(
+                "the pass is refused: the merge loop's owner is not \"treadle\" (the skill's merge loop would merge on `accepted` with no person's approval): {e}"
+            ));
+        }
+    }
     let implement = cfg.implement().map_err(|problems| format!("the pass is refused: the [implement] section has problems: {}", problems.join("; ")))?;
     if !implement.enabled {
         return Err("the pass is refused: [implement] enabled is not true in the configuration".to_string());
@@ -103,6 +123,12 @@ pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(),
     if implement.sonar.is_none() {
         return Err(
             "the pass is refused: [implement.sonar] is required while the implement loop is enabled (the merge station reads Sonar for the head)".to_string()
+        );
+    }
+    if implement.gate_sandbox.is_none() {
+        return Err(
+            "the pass is refused: [implement.gate_sandbox] is required while the implement loop is enabled (the code flow's gates run branch code only in the sandbox)"
+                .to_string(),
         );
     }
     cfg.runner().map_err(|problems| format!("the pass is refused: the [runner] section has problems: {}", problems.join("; ")))?;
@@ -372,6 +398,7 @@ fn dry_pass<R: GhRunner>(
         capture: &idle,
         prepare: &idle,
         accept: &idle,
+        accept_gates: &idle,
         open_prs: &prs,
         store: &store,
         now: &*deps.now,
@@ -384,11 +411,41 @@ fn dry_pass<R: GhRunner>(
     Ok(finish_pass(&report, true, (started_at, ended_at), (deps.interrupted)(), None, out, err))
 }
 
+/// The real pass's gates: the docs gate on the host, red, green and tests in the gate sandbox, all under one limit on heavy steps.
+/// Branch code never runs on the host.
+fn assemble_gates<'a>(
+    cfg: &'a Config,
+    gate: &'a GateCmd,
+    steps: Steps<'a>,
+    database: &'a dyn Fn(&str, u16) -> Result<String, String>,
+    sandbox_cfg: &GateSandboxConfig,
+    restricted_uid: u32,
+    invocation: Invocation,
+) -> RealGates<'a> {
+    real_gates(cfg, gate, steps, database, sandbox_cfg, restricted_uid, invocation)
+}
+
+/// Removes the gate sandboxes a crashed pass left (those of the Treadle prefix and old enough to be dead, as at the start of
+/// every gate job). A failure is written to `err` and goes no further: the next gate job sweeps again.
+fn start_up_sweep(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, now: i64, err: &mut dyn Write) {
+    match sweep_stale(sandbox, now, cfg, Duration::ZERO) {
+        Ok(sweep) => {
+            for (name, why) in &sweep.failed {
+                let _ = writeln!(err, "treadle: stale gate sandbox {name} was not removed: {why}");
+            }
+            let _ = writeln!(err, "stale gate sandboxes: {} removed, {} not removed", sweep.removed.len(), sweep.failed.len());
+        }
+        Err(why) => {
+            let _ = writeln!(err, "treadle: the gate sandboxes could not be listed, so none was swept: {why}");
+        }
+    }
+}
+
 // ------------------------------------------------------------------------------------------------------- the live parts
 
 /// The real parts of the pass, assembled: stations in the sandbox, gates as detached host processes, the worktree, the
 /// captures, the App's pushes and PR writes, the merge station and its GitHub reads, Sonar and the faults gate.
-pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
+pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, String> {
     let cfg = live.cfg;
     let shell = live.shell;
     let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
@@ -413,7 +470,16 @@ pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
     let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox: &sandbox, store: live.store, now: live.now, secrets: live.secrets };
     let just_db = JustDb { shell, dir: live.root, url: RefCell::new(None) };
     let database = |issue: &str, port: u16| just_db.url(issue, port);
-    let gates = HostGates { cfg, gate: &gate, store: live.store, spawner: &RealSpawner, heavy_limit: implement.heavy_limit, database: &database };
+    // Branch code runs only in the gate sandbox: its gates cannot be had without its settings, and the docs gate stays on the host.
+    let sandbox_cfg = implement.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required")?;
+    start_up_sweep(&sandbox, sandbox_cfg, (live.now)(), &mut std::io::stderr());
+    let invocation = Invocation {
+        exe: std::env::current_exe().map_err(|e| format!("Treadle's own executable cannot be found: {e}"))?,
+        config_file: config_file.to_path_buf(),
+        root: live.root.to_path_buf(),
+    };
+    let steps = Steps { store: live.store, spawner: &RealSpawner, heavy_limit: implement.heavy_limit };
+    let gates = assemble_gates(cfg, &gate, steps, &database, sandbox_cfg, runner.restricted_uid, invocation);
     let git = HostWork {
         cfg,
         main_git: main_git(),
@@ -431,7 +497,21 @@ pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
         secrets: live.secrets.to_vec(),
         timing: Timing::default(),
     };
-    let capture = HostCapturer { gate: &gate, env: &evidence_env, store: live.store, heavy_limit: implement.heavy_limit };
+    let host_capture = HostCapturer { gate: &gate, env: &evidence_env, store: live.store, heavy_limit: implement.heavy_limit };
+    // The code flow's evidence is the running app, captured in the app sandbox: the host never runs the branch's code or the app.
+    let app_runner = SandboxRunner { sandbox: &sandbox, cfg: sandbox_cfg, now: live.now };
+    let app_capture = AppCapturer {
+        gate: &gate,
+        runner: &app_runner,
+        store: live.store,
+        heavy_limit: implement.heavy_limit,
+        main: live.root.to_path_buf(),
+        base: format!("origin/{}", cfg.github_base),
+        restricted_uid: runner.restricted_uid,
+        timeout: Duration::from_secs(u64::from(sandbox_cfg.app_timeout_min) * 60),
+        secrets: live.secrets.to_vec(),
+    };
+    let capture = RoutedCapturer { host: &host_capture, app: &app_capture };
     let publisher = Pub { git: main_git(), shell, token: &token, repo: &cfg.repo, base: &cfg.github_base, evidence_branch: &cfg.evidence_branch };
     let pubr = HostPub { publisher: &publisher };
     let app = AppGh { shell, token: &token, repo: &cfg.repo, evidence_branch: &cfg.evidence_branch, main: main_git() };
@@ -453,6 +533,7 @@ pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
+    let accept_gates = HostAccept { main: live.root.to_path_buf(), parent_env: std::env::vars().collect(), shell };
     let env = ImplementEnv {
         cfg,
         trust: &trust,
@@ -470,6 +551,7 @@ pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
         capture: &capture,
         prepare: &prepare,
         accept: &app,
+        accept_gates: &accept_gates,
         open_prs: &prs,
         store: live.store,
         now: live.now,
@@ -484,6 +566,8 @@ pub fn live_pass(live: &Live) -> Result<ImplementReport, String> {
 pub fn run(args: &[String]) -> Result<bool, String> {
     let parsed = parse(args)?;
     let root = std::fs::canonicalize(&parsed.root).map_err(|e| format!("the repository {} cannot be found: {e}", parsed.root.display()))?;
+    // Absolute: the gate sandbox subcommand is started in another directory.
+    let config_file = std::fs::canonicalize(&parsed.config).map_err(|e| format!("the configuration {} cannot be found: {e}", parsed.config.display()))?;
     let cfg = config::load(&root, &parsed.config).map_err(|problems| problems.join("\n"))?;
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     // Every command goes through the one shell, so each has a time limit and an interrupt ends it.
@@ -497,7 +581,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
         interrupted: Box::new(sandbox::interrupted),
         now: Box::new(now),
         prepare_host: Box::new(|runner, err| triage_cmd::prepare_host(runner, &sbx, &Process, &now, err)),
-        live: Box::new(live_pass),
+        live: Box::new(|live| live_pass(live, &config_file)),
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     run_with(&cfg, &root, &parsed.opts, &deps, &mut out, &mut err)
@@ -531,6 +615,27 @@ impl ImplementStations for Idle {
     fn replan(&self, _: &Brief, _: &str) -> Ran<String> {
         Ran::Failed(IDLE.to_string())
     }
+    fn red_test_writer(&self, _: &Brief, _: Option<&str>) -> Ran<Written<RedAnswer>> {
+        Ran::Failed(IDLE.to_string())
+    }
+    fn implement(&self, _: &Brief, _: &RedCtx, _: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+        Ran::Failed(IDLE.to_string())
+    }
+    fn product_owner(&self, _: &OwnerInputs, _: &str, _: u16, _: &Path, _: &Path) -> Ran<OwnerRun> {
+        Ran::Failed(IDLE.to_string())
+    }
+}
+
+impl AcceptGates for Idle {
+    fn accept_scope(&self, _: &str, _: &Path, _: &str) -> GateVerdict {
+        GateVerdict::NoVerdict
+    }
+    fn verdict(&self, _: &Path, _: &Path, _: &Path) -> GateVerdict {
+        GateVerdict::NoVerdict
+    }
+    fn no_past_conflict(&self, _: &Path, _: &str, _: &str, _: &[String]) -> bool {
+        false
+    }
 }
 
 impl WorkGit for Idle {
@@ -540,11 +645,20 @@ impl WorkGit for Idle {
     fn owe_setup(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
         idle()
     }
-    fn import(&self, _: &Path, _: Flow, _: &[u8], _: &str) -> Result<Imported, ImportRefusal> {
+    fn import(&self, _: &Path, _: Mode, _: &[u8], _: &str, _: &ImportCtx) -> Result<Imported, ImportRefusal> {
         Err(ImportRefusal(vec![IDLE.to_string()]))
     }
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
         idle()
+    }
+    fn last_red_commit(&self, _: &Path, _: &str) -> Option<String> {
+        None
+    }
+    fn merge_base(&self, _: &Path) -> Result<String, String> {
+        idle()
+    }
+    fn is_ancestor(&self, _: &Path, _: &str, _: &str) -> bool {
+        false
     }
 }
 
@@ -553,6 +667,12 @@ impl Gates for Idle {
         idle()
     }
     fn docs(&self, _: &GateReq) -> GateState {
+        GateState::Error(IDLE.to_string())
+    }
+    fn red(&self, _: &GateReq) -> GateState {
+        GateState::Error(IDLE.to_string())
+    }
+    fn green(&self, _: &GreenReq) -> GateState {
         GateState::Error(IDLE.to_string())
     }
     fn tests(&self, _: &TestsReq) -> GateState {
@@ -583,6 +703,9 @@ impl Publisher for Idle {
     fn publish_evidence(&self, _: &str, _: &str, _: &Path, _: &[String]) -> Result<Vec<String>, String> {
         idle()
     }
+    fn publish_accept(&self, _: &str, _: &str, _: u32, _: &Path, _: &[String]) -> Result<Vec<String>, String> {
+        idle()
+    }
     fn find_pr(&self, _: &str) -> Result<Found, PrError> {
         Err(PrError::Failed(IDLE.to_string()))
     }
@@ -590,6 +713,9 @@ impl Publisher for Idle {
         Err(PrError::Failed(IDLE.to_string()))
     }
     fn edit_pr(&self, _: u64, _: &PrInput) -> Result<(), PrError> {
+        Err(PrError::Failed(IDLE.to_string()))
+    }
+    fn set_owner_block(&self, _: u64, _: Option<&str>) -> Result<(), PrError> {
         Err(PrError::Failed(IDLE.to_string()))
     }
 }
@@ -692,6 +818,16 @@ mod tests {
             gate_tests_timeout_min: 60,
             max_import_bytes: 1 << 20,
             sonar: sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
+            gate_sandbox: Some(config::GateSandboxConfig {
+                cpus: 4,
+                memory: "8g".into(),
+                red_timeout_min: 30,
+                green_timeout_min: 90,
+                app_timeout_min: 45,
+                provision_script: tmp.join("provision.sh"),
+                tiles_dir: tmp.join("tiles"),
+                registries: vec!["index.crates.io".into()],
+            }),
         }
     }
 
@@ -715,7 +851,7 @@ mod tests {
             let root = std::fs::canonicalize(tmp.path()).unwrap().join("main");
             std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
             if let Some(owner) = owner {
-                std::fs::write(root.join(".claude/factory/owners.json"), format!(r#"{{"implement": "{owner}"}}"#)).unwrap();
+                std::fs::write(root.join(".claude/factory/owners.json"), format!(r#"{{"implement": "{owner}", "merge": "treadle"}}"#)).unwrap();
             }
             let base = std::fs::canonicalize(tmp.path()).unwrap();
             let mut cfg = test_config(vec![project("p1", false)]);
@@ -837,6 +973,8 @@ mod tests {
         bad.cfg.implement = Err(vec!["rounds.green is missing".to_string()]);
         let mut no_sonar = Fixture::new(Some("treadle"));
         no_sonar.cfg.implement = Ok(implement_config(&no_sonar.base(), false));
+        let mut no_sandbox = Fixture::new(Some("treadle"));
+        no_sandbox.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&no_sandbox.base(), true) });
         let mut no_runner = Fixture::new(Some("treadle"));
         no_runner.cfg.runner = Err(vec!["[runner] model is missing".to_string()]);
         let no_owner = Fixture::new(None);
@@ -846,6 +984,7 @@ mod tests {
             (&disabled, "[implement] enabled is not true"),
             (&bad, "rounds.green is missing"),
             (&no_sonar, "[implement.sonar] is required"),
+            (&no_sandbox, "[implement.gate_sandbox] is required"),
             (&no_runner, "[runner] model is missing"),
             (&no_owner, "owners.json"),
         ];
@@ -862,6 +1001,150 @@ mod tests {
             assert!(probe.shell.calls.borrow().is_empty());
             assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
         }
+    }
+
+    #[test]
+    fn a_live_implement_refuses_without_gate_sandbox_settings() {
+        let mut f = Fixture::new(Some("treadle"));
+        f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), true) });
+        let why = implement_refusal(&f.root, &f.cfg, false).unwrap_err();
+        assert!(why.contains("[implement.gate_sandbox] is required"), "{why}");
+    }
+
+    #[test]
+    fn a_live_pass_refuses_without_owner_enabled_and_gate_sandbox() {
+        // Each of the three alone is enough to refuse; the rest are as a live pass needs them.
+        let owner = Fixture::new(Some("skill"));
+        assert!(implement_refusal(&owner.root, &owner.cfg, false).unwrap_err().contains("gives the implement loop to \"skill\""));
+        let mut disabled = Fixture::new(Some("treadle"));
+        disabled.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&disabled.base(), true) });
+        assert!(implement_refusal(&disabled.root, &disabled.cfg, false).unwrap_err().contains("enabled is not true"));
+        let mut boxless = Fixture::new(Some("treadle"));
+        boxless.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&boxless.base(), true) });
+        assert!(implement_refusal(&boxless.root, &boxless.cfg, false).unwrap_err().contains("[implement.gate_sandbox] is required"));
+        let ready = Fixture::new(Some("treadle"));
+        assert_eq!(implement_refusal(&ready.root, &ready.cfg, false), Ok(()));
+    }
+
+    #[test]
+    fn a_live_pass_refuses_unless_the_merge_loop_is_treadles_too() {
+        let write = |f: &Fixture, text: &str| std::fs::write(f.root.join(".claude/factory/owners.json"), text).unwrap();
+        // merge = skill: the skill would merge on an `accepted` record in a person's place.
+        let skill = Fixture::new(Some("treadle"));
+        write(&skill, r#"{"implement": "treadle", "merge": "skill"}"#);
+        let why = implement_refusal(&skill.root, &skill.cfg, false).unwrap_err();
+        assert!(why.contains("merge") && why.contains("\"skill\""), "{why}");
+        // The key missing, or not a value: fail closed.
+        for text in [r#"{"implement": "treadle"}"#, r#"{"implement": "treadle", "merge": 3}"#, r#"{"implement": "treadle", "merge": "other"}"#] {
+            let f = Fixture::new(Some("treadle"));
+            write(&f, text);
+            assert!(implement_refusal(&f.root, &f.cfg, false).unwrap_err().contains("merge"), "{text}");
+        }
+        let both = Fixture::new(Some("treadle"));
+        write(&both, r#"{"implement": "treadle", "merge": "treadle"}"#);
+        assert_eq!(implement_refusal(&both.root, &both.cfg, false), Ok(()));
+        // A dry run needs neither.
+        write(&skill, r#"{"implement": "skill", "merge": "skill"}"#);
+        assert_eq!(implement_refusal(&skill.root, &skill.cfg, true), Ok(()));
+    }
+
+    #[test]
+    fn dry_run_needs_none_of_them() {
+        let mut f = Fixture::new(Some("skill"));
+        f.cfg.implement = Ok(config::ImplementConfig { enabled: false, gate_sandbox: None, ..implement_config(&f.base(), false) });
+        assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
+        // No owners.json at all is no obstacle either.
+        let none = Fixture::new(None);
+        assert_eq!(implement_refusal(&none.root, &none.cfg, true), Ok(()));
+    }
+
+    /// Records what a gate starts; every start is a live process (the test runner's parent).
+    #[derive(Default)]
+    struct Spawns(RefCell<Vec<Vec<String>>>);
+
+    impl crate::bgstep::Spawner for Spawns {
+        fn spawn(&self, wrapper: &Cmd, _out: std::fs::File, _err: std::fs::File) -> Result<u32, String> {
+            self.0.borrow_mut().push(wrapper.args[4..].to_vec());
+            Ok(std::os::unix::process::parent_id())
+        }
+    }
+
+    #[test]
+    fn the_assembly_wires_sandbox_gates_not_host_gates_for_the_code_flow() {
+        use crate::implement_pass::{GateReq, GateState, Gates, GreenReq};
+        let f = Fixture::new(Some("treadle"));
+        let base = f.base();
+        let wt = base.join("worktrees/clm-7");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::create_dir_all(base.join("main")).unwrap();
+        let gate = GateCmd {
+            main: base.join("main"),
+            worktrees: base.join("worktrees"),
+            logs_dir: base.join("logs"),
+            scratch_dir: base.join("scratch"),
+            docs_timeout: Duration::from_secs(600),
+            tests_timeout: Duration::from_secs(7200),
+            parent_env: vec![("PATH".into(), "/usr/bin".into())],
+        };
+        let store = Store::open(&base.join("t.db")).unwrap();
+        let spawner = Spawns::default();
+        let implement = f.cfg.implement().unwrap();
+        let database = |_: &str, _: u16| Ok("postgres://issue7".to_string());
+        // The heavy limit is two: red and green hold it, so a third gate is Busy whatever it is.
+        let steps = Steps { store: &store, spawner: &spawner, heavy_limit: 2 };
+        let invocation = Invocation { exe: "/opt/treadle".into(), config_file: "/etc/treadle.toml".into(), root: base.join("main") };
+        let gates = assemble_gates(&f.cfg, &gate, steps, &database, implement.gate_sandbox.as_ref().unwrap(), 2001, invocation);
+        let head = "c".repeat(40);
+        let req = GateReq { issue: "CLM-7", dir: &wt, head: &head, round: 1, port: 20007, database_url: "postgres://ignored", now: 100, base: None };
+        assert_eq!(gates.red(&req), GateState::Running);
+        assert_eq!(gates.green(&GreenReq { gate: &req, red_sha: &"1".repeat(40) }), GateState::Running);
+        assert_eq!(gates.docs(&req), GateState::Busy, "the host gate shares the same two slots");
+        let started = spawner.0.borrow().clone();
+        assert_eq!(started.len(), 2);
+        for argv in &started {
+            assert_eq!(argv[1..3], ["gate-sandbox", "run"], "{argv:?}");
+            assert!(argv.iter().all(|a| !a.contains("gate.py")), "{argv:?}");
+        }
+        // Both code gates hold a heavy lease: that is what the limit counts.
+        assert_eq!(store.running_heavy(101).unwrap(), 2);
+        // The host's docs gate is still the host's.
+        assert_eq!(store.step("CLM-7", "red").unwrap().map(|s| s.heavy), Some(true));
+        assert_eq!(store.step("CLM-7", "green").unwrap().map(|s| s.heavy), Some(true));
+    }
+
+    #[test]
+    fn start_up_removes_stale_gate_sandboxes() {
+        use crate::runner_testkit::Fake;
+        use crate::sandbox::{ExecOutput, SandboxError};
+        let now = 1_800_000_000;
+        let ok = || Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() });
+        let mut fake = Fake::answering(ok());
+        let cfg = implement_config(Path::new("/x"), true).gate_sandbox.unwrap();
+        fake.listing = vec![
+            format!("treadle-gate-{}-aaaaaaaa", now - 100_000),
+            format!("treadle-gate-{}-bbbbbbbb", now - 30),
+            "treadle-gate-odd".into(),
+            "treadle-triage-1-cccccccc".into(),
+            "p0-claude".into(),
+        ];
+        let mut err = Vec::new();
+        start_up_sweep(&fake, &cfg, now, &mut err);
+        assert_eq!(fake.removed(), [format!("treadle-gate-{}-aaaaaaaa", now - 100_000), "treadle-gate-odd".to_string()]);
+        // A removal that fails is logged and the sweep goes on; a listing that fails aborts nothing.
+        let mut failing = Fake::answering(ok());
+        failing.remove = Err(SandboxError::Failed("busy".into()));
+        failing.listing = vec!["treadle-gate-1-aaaaaaaa".into(), "treadle-gate-2-bbbbbbbb".into()];
+        let mut err = Vec::new();
+        start_up_sweep(&failing, &cfg, now, &mut err);
+        assert_eq!(failing.removed().len(), 2, "the second is tried after the first failed");
+        assert!(String::from_utf8(err).unwrap().contains("not removed"));
+    }
+
+    #[test]
+    fn dry_run_needs_no_gate_sandbox_settings() {
+        let mut f = Fixture::new(Some("skill"));
+        f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), false) });
+        assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
     }
 
     // ---------------------------------------------------------------------------------------------------- dry run

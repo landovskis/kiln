@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use treadle_core::accept::OwnerInputs;
 use treadle_core::approval::Review;
+use treadle_core::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use treadle_core::facts::{IssueKey, PrFacts, WorktreeFacts};
 use treadle_core::implement_answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
 use treadle_core::record::Comment;
@@ -13,6 +15,8 @@ use super::to_review::{PrReading, RollupCheck};
 use super::*;
 use crate::config::{ImplementConfig, SonarConfig};
 use crate::faults_gate::FaultsOutcome;
+use crate::gate_cmd::GateVerdict;
+use crate::gate_cmd_accept::AcceptGates;
 use crate::intake_queue::OpenPrs;
 use crate::source::SourceError;
 use crate::testutil::{config, project};
@@ -67,7 +71,11 @@ struct State {
     pr_url: Option<String>,
     body_pending: bool,
     push_rejected: bool,
+    /// A push moves the open PR's head (GitHub's own doing).
+    pr_follows_push: bool,
     import_refused: bool,
+    /// What a refused import says, when it is not `a symlink`.
+    refusal: Option<String>,
     read_fail: bool,
     worktree_fail: bool,
     open_prs: u32,
@@ -80,11 +88,23 @@ struct State {
     // The tests flow.
     test_writers: VecDeque<Ran<Written<TestWriterAnswer>>>,
     replans: VecDeque<Ran<String>>,
+    /// The code flow's red test-writer.
+    red_writers: VecDeque<Ran<Written<RedAnswer>>>,
+    /// The code flow's implementer.
+    implementers: VecDeque<Ran<Written<ImplementAnswer>>>,
+    /// What the history says of the red commit by its trailer: `None` is the newest red record's sha, `Some(None)` is no such commit.
+    trailer: Option<Option<String>>,
+    /// What `is_ancestor` says of every pair (`None`: yes, the history is a line).
+    ancestor: Option<bool>,
+    /// The (ancestor, descendant) pairs asked.
+    ancestors_asked: Vec<(String, String)>,
     faults: VecDeque<FaultsOutcome>,
     /// The full report the tests gate keeps in its file.
     full_report: Option<String>,
     /// The full report cannot be read.
     full_report_fails: bool,
+    /// The host's database cannot be had (docker is down).
+    database_fails: bool,
     /// Bugs filed so far: title and identifier.
     bugs: Vec<(String, String)>,
     // The move to review.
@@ -94,6 +114,9 @@ struct State {
     prepares: VecDeque<PrepOutcome>,
     /// The heads whose evidence is on the evidence branch, and those the PR's body links.
     published: Vec<String>,
+    /// The acceptance screenshots published: key, head, round and names.
+    #[allow(dead_code)] // Read by the acceptance station's tests (Tasks 20-21).
+    accepted: Vec<(String, String, u32, Vec<String>)>,
     linked: Vec<String>,
     /// An edit of the PR that changes nothing (the body never gets its link).
     edit_noop: bool,
@@ -107,6 +130,16 @@ struct State {
     snapshot: Option<PrReading>,
     reviews: Vec<Review>,
     review_reads_fail: bool,
+    // The acceptance step.
+    /// What the product owner answers, in turn.
+    owners: VecDeque<Ran<OwnerRun>>,
+    /// What `gate.py accept-scope` and `gate.py verdict` say, in turn (a pass when none is left).
+    scopes: VecDeque<GateVerdict>,
+    verdicts: VecDeque<GateVerdict>,
+    /// `batch.py past-conflict` found a conflict that was got past.
+    past_conflict: bool,
+    /// The merge base cannot be read.
+    merge_base_fails: bool,
 }
 
 type Hook = Box<dyn Fn(&World)>;
@@ -118,6 +151,8 @@ struct World {
     calls: RefCell<Vec<String>>,
     gate_reqs: RefCell<Vec<(u32, String, String)>>,
     problems_seen: RefCell<Vec<Option<String>>>,
+    /// The round and the gate report each reviewer call was given.
+    reviewer_seen: RefCell<Vec<(u32, String)>>,
     prepared: RefCell<Vec<u32>>,
     /// Runs when the merge station answers `Ready`: what changes in the world between that answer and the pass's fresh reads.
     on_ready: RefCell<Option<Hook>>,
@@ -127,13 +162,49 @@ struct World {
     /// A kill that fires right AFTER write n was applied (the write is in, the pass's bookkeeping is not).
     kill_after: Cell<Option<usize>>,
     inputs: RefCell<Vec<String>>,
+    /// The PR bodies written (opened or edited), as GitHub would show them.
+    bodies: RefCell<Vec<String>>,
+    /// What each capture was asked: the flow, the database it was given and the gate report.
+    capture_seen: RefCell<Vec<(Flow, String, String)>>,
     /// What the tests gate was asked, each time.
     tests_reqs: RefCell<Vec<TestsSeen>>,
+    /// Every call and every applied write, in order (`C:` and `W:`): what whole-pass tests read the order of.
+    trace: RefCell<Vec<String>>,
+    /// How often the host's database was asked for (code gates never ask).
+    database_asked: Cell<usize>,
     /// Everything handed to the test-writer, as text: the pieces, the job built from them and its command line.
     handed: RefCell<Vec<String>>,
     /// What the planner was given to replace the faults.
     replan_seen: RefCell<Vec<String>>,
     plan_checked: RefCell<Vec<String>>,
+    /// What the red test-writer was asked: the problems it was sent back with, and the brief's head and port.
+    red_asked: RefCell<Vec<(Option<String>, String, u16)>>,
+    /// What the implementer was asked: the problems it was sent back with, the red commit and the red gate's report it was given.
+    implement_asked: RefCell<Vec<(Option<String>, String, String)>>,
+    /// The `base` of each red gate request (`None` is the gate's own `origin/<base>`).
+    gate_bases: RefCell<Vec<Option<String>>>,
+    /// Kills the pass at the next green gate call (once).
+    kill_at_green: Cell<bool>,
+    /// The `--red` of each green gate run.
+    green_reds: RefCell<Vec<String>>,
+    /// Each import: its mode, the plan it was given and the red key.
+    imports: RefCell<Vec<(Mode, String, Option<String>)>>,
+    /// What the product owner was asked: the inputs as text, the head, the port and the scratch folder in its sandbox.
+    owner_asked: RefCell<Vec<(String, String, u16, PathBuf)>>,
+    /// Runs when the product owner has answered: what changes in the world while it was judging.
+    on_owner: RefCell<Option<Hook>>,
+    /// Runs when the verdict gate has answered, and when the screenshots have been published: the world changes between the
+    /// gate and the record.
+    on_gate: RefCell<Option<Hook>>,
+    on_publish: RefCell<Option<Hook>>,
+    /// Runs right after the `accepted` record was posted: the world changes before the PR's block is written.
+    on_accepted: RefCell<Option<Hook>>,
+    /// What the verdict gate was given: the file's text and the folder's file names, read when it ran.
+    verdict_seen: RefCell<Vec<(String, Vec<String>)>>,
+    /// An `accepted` record was posted while no verdict gate had passed.
+    accepted_early: Cell<bool>,
+    /// The verdict gate has said `PASS` at least once.
+    gate_passed: Cell<bool>,
     dir: std::path::PathBuf,
 }
 
@@ -149,6 +220,9 @@ struct TestsSeen {
 const FAULT_MARKER: &str = "FAULT-SECRET-91bc";
 /// A word only the tests gate's full report carries.
 const FULL_MARKER: &str = "FULL-REPORT-ONLY-7d2e";
+
+/// The code flow's plan: it names its release.
+const CODE_PLAN: &str = "**Factory \u{b7} plan**\n\n## Change\nDocument the page.\n\n## Where\nwebsite/docs/a.md\n\n## Release\nminor, a feature\n\n## Out of scope\nNothing else.\n";
 
 /// A tests-flow plan whose `## Faults` holds `faults`.
 fn tests_plan(faults: &str) -> String {
@@ -185,6 +259,7 @@ impl World {
             calls: RefCell::default(),
             gate_reqs: RefCell::default(),
             problems_seen: RefCell::default(),
+            reviewer_seen: RefCell::default(),
             prepared: RefCell::default(),
             on_ready: RefCell::default(),
             nwrites: Cell::new(0),
@@ -192,17 +267,37 @@ impl World {
             kill: Cell::new(false),
             kill_after: Cell::new(None),
             inputs: RefCell::default(),
+            bodies: RefCell::default(),
+            capture_seen: RefCell::default(),
             tests_reqs: RefCell::default(),
+            trace: RefCell::default(),
+            database_asked: Cell::new(0),
             handed: RefCell::default(),
             replan_seen: RefCell::default(),
             plan_checked: RefCell::default(),
+            red_asked: RefCell::default(),
+            implement_asked: RefCell::default(),
+            green_reds: RefCell::default(),
+            gate_bases: RefCell::default(),
+            kill_at_green: Cell::new(false),
+            imports: RefCell::default(),
+            owner_asked: RefCell::default(),
+            on_owner: RefCell::default(),
+            on_gate: RefCell::default(),
+            on_publish: RefCell::default(),
+            on_accepted: RefCell::default(),
+            verdict_seen: RefCell::default(),
+            accepted_early: Cell::new(false),
+            gate_passed: Cell::new(false),
             dir: dir.to_path_buf(),
         };
         w.add_comment("bot", &format!("**Factory \u{b7} triage: feasible**\n{flow_line}\nbuild it"));
         if flow_line == "Flow: tests" {
             w.add_comment("bot", &format!("**Factory \u{b7} plan**\n\n{}", tests_plan(&faults_json(FAULT_MARKER))));
-        } else {
+        } else if flow_line == "Flow: docs" {
             w.add_comment("bot", "**Factory \u{b7} plan**\n\n## Change\nDocument the page.\n\n## Where\nwebsite/docs/a.md\n\n## Out of scope\nNothing else.\n");
+        } else {
+            w.add_comment("bot", CODE_PLAN);
         }
         w
     }
@@ -226,6 +321,7 @@ impl World {
             return Err(format!("write {n} failed"));
         }
         self.writes.borrow_mut().push(what.replace(&sha(1), "H1").replace(&sha(2), "H2").replace(&sha(3), "H3"));
+        self.trace.borrow_mut().push(format!("W:{what}"));
         Ok(())
     }
 
@@ -237,6 +333,7 @@ impl World {
     }
 
     fn call(&self, what: &str) {
+        self.trace.borrow_mut().push(format!("C:{what}"));
         self.calls.borrow_mut().push(what.to_string());
     }
 
@@ -301,11 +398,14 @@ impl GitSource for World {
         if s.worktree_fail {
             return Err(SourceError::Command("not a repository".into()));
         }
+        // The commits of red records are in the history (the red commit stays in the branch), and then it has the trailer too.
+        let reds: Vec<String> =
+            s.comments.iter().filter_map(parse_record).filter_map(|r| if let RecordKind::Red { sha } = r.kind { Some(sha) } else { None }).collect();
         Ok(s.wt.as_ref().map(|head| WorktreeFacts {
             head: head.clone(),
             commits_after_base: *head != sha(0),
-            history: [head.clone()].into(),
-            red_trailer: false,
+            history: std::iter::once(head.clone()).chain(reds.iter().cloned()).collect(),
+            red_trailer: !reds.is_empty(),
         }))
     }
 }
@@ -314,7 +414,16 @@ impl IssueWriter for World {
     fn post_comment(&self, _: &str, body: &str) -> Result<(), SourceError> {
         let first = body.lines().next().unwrap_or_default();
         self.write(&format!("comment {first}")).map_err(SourceError::Command)?;
+        if body.starts_with("**Factory \u{b7} accepted**") && !self.gate_passed.get() {
+            self.accepted_early.set(true);
+        }
         self.add_comment("bot", body);
+        if body.starts_with("**Factory \u{b7} accepted**")
+            && let Some(hook) = self.on_accepted.borrow().as_ref()
+        {
+            hook(self);
+        }
+        self.after_write();
         Ok(())
     }
 
@@ -370,8 +479,9 @@ impl ImplementStations for World {
         })
     }
 
-    fn reviewer(&self, _: &Brief, _: u32, _: &str) -> Ran<ReviewerAnswer> {
+    fn reviewer(&self, _: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
         self.call("reviewer");
+        self.reviewer_seen.borrow_mut().push((k, report.to_string()));
         self.s.borrow_mut().reviewers.pop_front().unwrap_or(Ran::Done(pass_answer()))
     }
 
@@ -425,6 +535,87 @@ impl ImplementStations for World {
         let revised = format!("**Factory \u{b7} plan**\n\nThe faults were revised.\n\n{}", tests_plan(&faults_json("REVISED-FAULT")));
         self.s.borrow_mut().replans.pop_front().unwrap_or(Ran::Done(revised))
     }
+
+    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+        self.call("red_test_writer");
+        self.red_asked.borrow_mut().push((problems.map(str::to_string), brief.head.to_string(), brief.port));
+        assert!(!brief.plan.is_empty());
+        let mut s = self.s.borrow_mut();
+        if let Some(run) = s.red_writers.pop_front() {
+            return run;
+        }
+        let next = sha(s.made + 1);
+        let red = if s.head_lie { sha(99) } else { next };
+        Ran::Done(Written {
+            answer: RedAnswer::Done(RedDone { red, tests: vec!["a_test".into()], stubs: vec!["fn a()".into()], notes: "wrote the red tests".into() }),
+            bundle: Some(vec![1, 2, 3]),
+        })
+    }
+
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+        self.call("implement");
+        self.implement_asked.borrow_mut().push((problems.map(str::to_string), red.sha.to_string(), red.report.to_string()));
+        assert!(!brief.plan.is_empty());
+        let mut s = self.s.borrow_mut();
+        if let Some(run) = s.implementers.pop_front() {
+            return run;
+        }
+        let next = sha(s.made + 1);
+        let head = if s.head_lie { sha(99) } else { next.clone() };
+        Ran::Done(Written {
+            answer: ImplementAnswer::Done(ImplementDone {
+                head,
+                commits: vec![format!("{next} Make it")],
+                checks: "just test: ok".into(),
+                notes: "implemented it".into(),
+            }),
+            bundle: Some(vec![1, 2, 3]),
+        })
+    }
+
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
+        self.call("product_owner");
+        assert_eq!(dir, self.dir, "the owner is run on the issue's worktree");
+        self.owner_asked.borrow_mut().push((inputs.render(), head.to_string(), port, scratch.to_path_buf()));
+        let run = self.s.borrow_mut().owners.pop_front().unwrap_or_else(|| Ran::Failed("no product owner was scripted".into()));
+        if let Some(hook) = self.on_owner.borrow().as_ref() {
+            hook(self);
+        }
+        run
+    }
+}
+
+impl AcceptGates for World {
+    fn accept_scope(&self, issue: &str, wt: &Path, base: &str) -> GateVerdict {
+        self.call("accept_scope");
+        assert_eq!((issue, wt, base), (ID, self.dir.as_path(), sha(0).as_str()));
+        self.s.borrow_mut().scopes.pop_front().unwrap_or(GateVerdict::Pass)
+    }
+
+    fn verdict(&self, wt: &Path, verdict_file: &Path, folder: &Path) -> GateVerdict {
+        self.call("accept_verdict");
+        assert_eq!(wt, self.dir);
+        assert!(verdict_file.is_absolute() && folder.is_absolute() && !folder.starts_with(wt) && !verdict_file.starts_with(wt));
+        let text = std::fs::read_to_string(verdict_file).expect("the verdict file is saved before the gate runs");
+        let mut names: Vec<String> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        self.verdict_seen.borrow_mut().push((text, names));
+        let said = self.s.borrow_mut().verdicts.pop_front().unwrap_or(GateVerdict::Pass);
+        if said == GateVerdict::Pass {
+            self.gate_passed.set(true);
+        }
+        if let Some(hook) = self.on_gate.borrow().as_ref() {
+            hook(self);
+        }
+        said
+    }
+
+    fn no_past_conflict(&self, wt: &Path, main_rev: &str, head: &str, reviewed: &[String]) -> bool {
+        self.call("no_past_conflict");
+        assert_eq!((wt, main_rev), (self.dir.as_path(), "origin/main"));
+        assert!(reviewed.iter().all(|r| r.len() == 40) && !reviewed.is_empty() && head.len() == 40);
+        !self.s.borrow().past_conflict
+    }
 }
 
 impl crate::faults_gate::FaultsCheck for World {
@@ -447,12 +638,13 @@ impl WorkGit for World {
         Ok(())
     }
 
-    fn import(&self, _: &Path, _: Flow, _: &[u8], expect_head: &str) -> Result<Imported, ImportRefusal> {
+    fn import(&self, _: &Path, mode: Mode, _: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
         self.call("import");
+        self.imports.borrow_mut().push((mode, ctx.plan.to_string(), ctx.red_key.map(str::to_string)));
         let mut s = self.s.borrow_mut();
         assert_eq!(s.wt.as_deref(), Some(expect_head));
         if s.import_refused {
-            return Err(ImportRefusal(vec!["a symlink".into()]));
+            return Err(ImportRefusal(vec![s.refusal.clone().unwrap_or_else(|| "a symlink".into())]));
         }
         s.made += 1;
         let head = sha(s.made);
@@ -462,6 +654,28 @@ impl WorkGit for World {
 
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
         Ok(vec!["website/docs/a.md".into()])
+    }
+
+    fn merge_base(&self, _: &Path) -> Result<String, String> {
+        if self.s.borrow().merge_base_fails {
+            return Err("git cannot find a merge base".into());
+        }
+        Ok(sha(0))
+    }
+
+    fn is_ancestor(&self, _: &Path, ancestor: &str, descendant: &str) -> bool {
+        let mut s = self.s.borrow_mut();
+        s.ancestors_asked.push((ancestor.to_string(), descendant.to_string()));
+        s.ancestor.unwrap_or(true)
+    }
+
+    fn last_red_commit(&self, _: &Path, key: &str) -> Option<String> {
+        self.call(&format!("last_red_commit {key}"));
+        let s = self.s.borrow();
+        if let Some(found) = &s.trailer {
+            return found.clone();
+        }
+        s.comments.iter().filter_map(parse_record).filter_map(|r| if let RecordKind::Red { sha } = r.kind { Some(sha) } else { None }).next_back()
     }
 }
 
@@ -478,7 +692,16 @@ impl Publisher for World {
         if let Err(e) = self.write(&format!("push {branch}@{head}")) {
             return PushOutcome::Rejected(e);
         }
-        self.s.borrow_mut().pushed = Some(head);
+        let mut s = self.s.borrow_mut();
+        // An open PR follows its branch, when the test says so.
+        if s.pr_follows_push
+            && let Some(pr) = s.pr.as_mut()
+        {
+            pr.head = head.clone();
+        }
+        s.pushed = Some(head);
+        drop(s);
+        self.after_write();
         PushOutcome::Pushed
     }
 
@@ -487,6 +710,17 @@ impl Publisher for World {
         self.s.borrow_mut().published.push(head.to_string());
         self.after_write();
         Ok(names.iter().map(|n| format!("https://x/{n}")).collect())
+    }
+
+    fn publish_accept(&self, key: &str, head: &str, k: u32, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
+        self.write(&format!("accept {head} {k} {}", names.join(",")))?;
+        assert!(names.iter().all(|n| folder.join(n).is_file()), "every published name is a file of the folder");
+        self.s.borrow_mut().accepted.push((key.to_string(), head.to_string(), k, names.to_vec()));
+        self.after_write();
+        if let Some(hook) = self.on_publish.borrow().as_ref() {
+            hook(self);
+        }
+        Ok(names.iter().map(|n| format!("https://x/accept-{k}/{n}")).collect())
     }
 
     fn find_pr(&self, _: &str) -> Result<Found, PrError> {
@@ -500,8 +734,9 @@ impl Publisher for World {
     fn open_or_edit_pr(&self, _: &str, _: &str, input: &PrInput) -> Result<PrWrite, PrError> {
         self.write("pr open").map_err(PrError::Failed)?;
         self.inputs.borrow_mut().push(format!("{input:?}"));
+        self.bodies.borrow_mut().push(treadle_core::pr_text::pr_body(input));
         let mut s = self.s.borrow_mut();
-        let head = s.pushed.clone().unwrap();
+        let head = s.pushed.clone().or_else(|| s.wt.clone()).unwrap();
         let url = s.pr_url.clone().unwrap_or_else(|| PR_URL.to_string());
         s.pr = Some(PrRef { number: 9, url: url.clone(), head, author_is_bot: true });
         let wt = s.wt.clone().unwrap();
@@ -514,18 +749,38 @@ impl Publisher for World {
 
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError> {
         self.inputs.borrow_mut().push(format!("{input:?}"));
+        self.bodies.borrow_mut().push(treadle_core::pr_text::pr_body(input));
         self.write(&format!("pr edit #{number}")).map_err(PrError::Failed)?;
         let mut s = self.s.borrow_mut();
         if !s.edit_noop {
             let wt = s.wt.clone().unwrap();
             s.linked.push(wt);
         }
+        drop(s);
+        self.after_write();
+        Ok(())
+    }
+
+    fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError> {
+        assert_eq!(number, 9);
+        let held = self.s.borrow().body_extra.clone();
+        // Taking out a block that is not there writes nothing, and neither does setting the one that is.
+        if block.unwrap_or_default() == held {
+            return Ok(());
+        }
+        self.write(if block.is_some() { "owner block set" } else { "owner block removed" }).map_err(PrError::Failed)?;
+        self.s.borrow_mut().body_extra = block.unwrap_or_default().to_string();
+        self.after_write();
         Ok(())
     }
 }
 
 impl Gates for World {
     fn database_url(&self, _: &str, _: u16) -> Result<String, String> {
+        self.database_asked.set(self.database_asked.get() + 1);
+        if self.s.borrow().database_fails {
+            return Err("docker is down".to_string());
+        }
         Ok("postgres://issue7".into())
     }
 
@@ -533,6 +788,23 @@ impl Gates for World {
         self.call("gate");
         self.gate_reqs.borrow_mut().push((req.round, req.database_url.to_string(), req.head.to_string()));
         self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS docs gate\n2 pages".into() })
+    }
+
+    fn red(&self, req: &GateReq) -> GateState {
+        self.call("red");
+        self.gate_bases.borrow_mut().push(req.base.map(str::to_string));
+        self.gate_reqs.borrow_mut().push((req.round, req.database_url.to_string(), req.head.to_string()));
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS red gate\n".into() })
+    }
+
+    fn green(&self, req: &GreenReq) -> GateState {
+        self.call("green");
+        if self.kill_at_green.replace(false) {
+            panic!("killed at the green gate");
+        }
+        self.green_reds.borrow_mut().push(req.red_sha.to_string());
+        self.gate_reqs.borrow_mut().push((req.gate.round, req.gate.database_url.to_string(), req.gate.head.to_string()));
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS green gate\n".into() })
     }
 
     fn tests(&self, req: &TestsReq) -> GateState {
@@ -567,17 +839,16 @@ impl Gates for World {
 impl Capturer for World {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         self.call("capture");
-        assert_eq!(req.database_url, "postgres://issue7");
+        // The code flow's capture runs in the app sandbox, which makes its own database: it is given none.
+        assert_eq!(req.database_url, if req.flow == Flow::Code { "" } else { "postgres://issue7" });
         assert!(req.gate_report.contains("PASS "));
+        self.capture_seen.borrow_mut().push((req.flow, req.database_url.to_string(), req.gate_report.to_string()));
         if let Some(canned) = self.s.borrow_mut().captures.pop_front() {
             return canned;
         }
         let shot = |n: u32, file: &str, text: Option<&str>| Shot { n, caption: format!("step {n}"), file: file.into(), text: text.map(str::to_string) };
-        Ok(Captured {
-            dir: self.dir.clone(),
-            shots: vec![shot(1, "01-gate-report.txt", Some("PASS docs gate")), shot(2, "02-page-en.png", None)],
-            skipped: vec![],
-        })
+        let report = if req.flow == Flow::Code { req.gate_report } else { "PASS docs gate" };
+        Ok(Captured { dir: self.dir.clone(), shots: vec![shot(1, "01-gate-report.txt", Some(report)), shot(2, "02-page-en.png", None)], skipped: vec![] })
     }
 }
 
@@ -680,6 +951,7 @@ impl Rig {
             gate_tests_timeout_min: 60,
             max_import_bytes: 1 << 20,
             sonar: Some(SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
+            gate_sandbox: None,
         });
         let store = Store::open(&tmp.path().join("t.db")).unwrap();
         Rig {
@@ -695,6 +967,11 @@ impl Rig {
     }
 
     fn run_with(&self, opts: ImplementOpts) -> ImplementReport {
+        self.with_env(|env| implement_once(env, &opts))
+    }
+
+    /// Runs `f` over the rig's world as the pass sees it.
+    fn with_env<R>(&self, f: impl FnOnce(&ImplementEnv) -> R) -> R {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
         let secrets = self.secrets.borrow().clone();
@@ -715,13 +992,14 @@ impl Rig {
             capture: &self.w,
             prepare: &self.w,
             accept: &self.w,
+            accept_gates: &self.w,
             open_prs: &self.w,
             store: &self.store,
             now: &now,
             interrupted: &interrupted,
             secrets: &secrets,
         };
-        implement_once(&env, &opts)
+        f(&env)
     }
 
     fn run(&self) -> ImplementReport {
@@ -730,6 +1008,11 @@ impl Rig {
 
     /// One pass over the world, with other gates and another merge station than the world's own.
     fn run_over(&self, gates: &dyn Gates, prepare: &dyn Preparer) -> ImplementReport {
+        self.run_over_all(gates, prepare, &self.w)
+    }
+
+    /// One pass over the world, with the gates, the merge station and the acceptance gates of the caller.
+    fn run_over_all(&self, gates: &dyn Gates, prepare: &dyn Preparer, accept_gates: &dyn AcceptGates) -> ImplementReport {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
         let env = ImplementEnv {
@@ -749,6 +1032,7 @@ impl Rig {
             capture: &self.w,
             prepare,
             accept: &self.w,
+            accept_gates,
             open_prs: &self.w,
             store: &self.store,
             now: &now,
@@ -958,19 +1242,6 @@ fn no_pr_opens_when_awaiting_approval_is_full() {
     rig.w.s.borrow_mut().open_prs = 2;
     rig.run();
     assert_eq!(rig.w.written(), golden());
-}
-
-#[test]
-fn an_issue_in_the_code_flow_is_never_touched() {
-    for flow in ["Flow: code", "no flow line"] {
-        let rig = Rig::with_flow(flow);
-        let report = rig.run();
-        assert!(rig.w.written().is_empty());
-        assert!(report.lines.is_empty() && report.errors.is_empty(), "{report:?}");
-        for call in ["ensure_workspace", "writer", "gate", "import", "capture"] {
-            assert_eq!(rig.w.called(call), 0, "{flow}: {call}");
-        }
-    }
 }
 
 #[test]
@@ -1221,6 +1492,12 @@ fn an_interrupt_before_the_push_pushes_nothing() {
             self.0.stop.set(true);
             state
         }
+        fn red(&self, req: &GateReq) -> GateState {
+            self.0.w.red(req)
+        }
+        fn green(&self, req: &GreenReq) -> GateState {
+            self.0.w.green(req)
+        }
         fn tests(&self, req: &TestsReq) -> GateState {
             self.0.w.tests(req)
         }
@@ -1254,6 +1531,7 @@ fn an_interrupt_before_the_push_pushes_nothing() {
         capture: &rig.w,
         prepare: &rig.w,
         accept: &rig.w,
+        accept_gates: &rig.w,
         open_prs: &rig.w,
         store: &rig.store,
         now: &now,
@@ -1324,6 +1602,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         capture: &rig.w,
         prepare: &rig.w,
         accept: &rig.w,
+        accept_gates: &rig.w,
         open_prs: &rig.w,
         store: &rig.store,
         now: &now,
@@ -1437,5 +1716,34 @@ fn a_kill_after_the_evidence_was_published_and_before_its_mark_publishes_it_agai
     assert_eq!(w.last().unwrap(), &format!("comment **Factory \u{b7} PR** {PR_URL}"));
 }
 
+mod accept;
+mod code_flow;
+mod code_pass;
 mod flow;
+mod prepare;
 mod review_move;
+
+#[test]
+fn accept_names_lists_plain_png_names_sorted_and_refuses_anything_else() {
+    let dir = tempfile::tempdir().unwrap();
+    for n in ["b.png", "a-1.v2.png"] {
+        std::fs::write(dir.path().join(n), b"x").unwrap();
+    }
+    assert_eq!(super::accept_names(dir.path()).unwrap(), ["a-1.v2.png", "b.png"]);
+    // A plain script beside the pictures is the gate's to read: allowed, never named for publishing.
+    std::fs::write(dir.path().join("drive.cjs"), b"x").unwrap();
+    assert_eq!(super::accept_names(dir.path()).unwrap(), ["a-1.v2.png", "b.png"]);
+    std::fs::remove_file(dir.path().join("drive.cjs")).unwrap();
+    for (bad, link) in [("notes.txt", false), (".hidden.png", false), ("a_b.png", false), ("sub", false), ("l.png", true)] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("ok.png"), b"x").unwrap();
+        let p = d.path().join(bad);
+        match (bad, link) {
+            ("sub", _) => std::fs::create_dir(&p).unwrap(),
+            (_, true) => std::os::unix::fs::symlink(d.path().join("ok.png"), &p).unwrap(),
+            _ => std::fs::write(&p, b"x").unwrap(),
+        }
+        assert!(super::accept_names(d.path()).is_err(), "{bad}");
+    }
+    assert!(super::accept_names(&dir.path().join("missing")).is_err());
+}
