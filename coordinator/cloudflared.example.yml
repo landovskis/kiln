@@ -1,0 +1,18 @@
+# An example, not used by anything: the Cloudflare named-tunnel config that carries the webhooks to the Treadle daemon.
+# Create the tunnel and its DNS hostname first (`cloudflared tunnel create <name>`, `cloudflared tunnel route dns <name>
+# <public hostname>`), then copy this to ~/.cloudflared/config.yml and replace the placeholders. Run it with
+# `cloudflared tunnel run <name>`; giving it its own launchd job is yours to set up (Treadle ships none).
+#
+# - Only /hooks/github and /hooks/linear are served; the daemon refuses every other path and host as well.
+# - The receiver binds 127.0.0.1 only, so the tunnel is the only way in.
+# - The public hostname must equal `public_host` in treadle.toml [hooks] (a bare host name).
+# - The tunnel's own credentials file is Cloudflare's, not Treadle's: it is not one of the two webhook secrets, and Treadle
+#   never reads it.
+tunnel: <TUNNEL-ID>
+credentials-file: /path/to/<TUNNEL-ID>.json
+
+ingress:
+  - hostname: <public hostname>
+    service: http://127.0.0.1:8731
+  # cloudflared requires a final catch-all rule.
+  - service: http_status:404

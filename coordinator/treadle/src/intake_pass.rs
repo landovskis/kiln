@@ -14,17 +14,18 @@ use treadle_core::intake_text::{self, handed_back, parse_feasible, triage_feasib
 use treadle_core::place::{Place, place};
 use treadle_core::plan_check::{Reply, check_plan, has_browser_test, parse_reply};
 use treadle_core::provider::{Outcome, Station};
-use treadle_core::queue::QueueConfig;
+use treadle_core::queue::{Candidate, QueueConfig};
 use treadle_core::record::{Record, RecordKind, parse_record};
 use treadle_core::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use treadle_core::trust::Trust;
 
 use crate::config::{Config, RunnerConfig};
 use crate::faults_gate::{FaultsCheck, FaultsOutcome};
-use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, pick};
+use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
+use crate::projects::Scope;
 use crate::runner::{StationJob, run_station};
 use crate::sandbox::Sandbox;
-use crate::source::{IssueReader, IssueText, PrSource};
+use crate::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
 use crate::triage_cmd::{issue_block_all, read_texts, run_result};
 use crate::write::IssueWriter;
@@ -345,10 +346,14 @@ fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct IntakeOpts {
     pub max: Option<u32>,
     pub dry_run: bool,
+    /// Only the issues of the project with this Linear project id.
+    pub project: Option<String>,
+    /// Only this issue (its identifier, in either case).
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -417,7 +422,7 @@ fn owed(env: &IntakeEnv, taken: &Taken, issue: &IssueText) -> Option<Owed> {
 
 /// The team's issues that may be owned: those in the working state, and those in the intake and fallback states
 /// that carry the feasible label.
-fn owned_candidates(env: &IntakeEnv, src: &IntakeSources, team: &str) -> Result<Vec<Taken>, String> {
+fn owned_candidates(env: &IntakeEnv, src: &IntakeSources, scope: &Scope, team: &str) -> Result<Vec<Taken>, String> {
     let waits = &env.cfg.place.wait_labels;
     let working = &env.cfg.place.working;
     let mut listed: Vec<Taken> = src
@@ -425,7 +430,7 @@ fn owned_candidates(env: &IntakeEnv, src: &IntakeSources, team: &str) -> Result<
         .working_issues(team, working)
         .map_err(|e| format!("the issues in {working} could not be listed: {e}"))?
         .into_iter()
-        .filter(|w| !w.labels.iter().any(|l| waits.contains(l)))
+        .filter(|w| !w.labels.iter().any(|l| waits.contains(l)) && scope.admits(&w.identifier, w.project_id.as_deref()))
         .map(|w| Taken { identifier: w.identifier, title: String::new(), branch: w.branch, from_state: working.clone() })
         .collect();
     for state in std::iter::once(&env.cfg.place.intake).chain(&env.cfg.place.fallback) {
@@ -484,8 +489,8 @@ fn triage_and_plan(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken) {
 }
 
 /// Step 1: the issues the pass owns, finished before any new one is taken. Answers the identifiers it looked at.
-fn resume_owned(env: &IntakeEnv, src: &IntakeSources, team: &str, dry_run: bool, report: &mut IntakeReport) -> Result<Vec<String>, String> {
-    let listed = owned_candidates(env, src, team)?;
+fn resume_owned(env: &IntakeEnv, src: &IntakeSources, scope: &Scope, team: &str, dry_run: bool, report: &mut IntakeReport) -> Result<Vec<String>, String> {
+    let listed = owned_candidates(env, src, scope, team)?;
     let mut seen = Vec::new();
     for mut taken in listed {
         if (env.interrupted)() || report.stopped.is_some() {
@@ -523,6 +528,23 @@ fn resume_owned(env: &IntakeEnv, src: &IntakeSources, team: &str, dry_run: bool,
     Ok(seen)
 }
 
+/// The queue as a restricted pass sees it: only the candidates the scope admits. The issues in the working state are
+/// read whole, because they decide the room (`pick`'s in-flight count), which is the loop's and not the restriction's.
+struct ScopedQueue<'a> {
+    inner: &'a dyn QueueSource,
+    scope: &'a Scope<'a>,
+}
+
+impl QueueSource for ScopedQueue<'_> {
+    fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError> {
+        let all = self.inner.candidates(team, state)?;
+        Ok(all.into_iter().filter(|c| self.scope.admits(&c.identifier, c.project_id.as_deref())).collect())
+    }
+    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        self.inner.working_issues(team, working_state)
+    }
+}
+
 /// One pass: the owned issues first, then new ones from the queue, as many as `max` and the room allow.
 pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
     let mut report = IntakeReport::default();
@@ -537,7 +559,12 @@ pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> I
         report.errors.push(format!("intake reads one Linear team; the projects name {} (teams: {named})", teams.len()));
         return report;
     };
-    let mut seen = match resume_owned(env, src, team, opts.dry_run, &mut report) {
+    // The restriction applies to the issues the pass works (the owned ones to resume and the ones it takes). What the
+    // queue's room is made of (the issues in flight) is read unrestricted: the caps are the whole loop's.
+    let scope = Scope::new(env.cfg, opts.project.as_deref(), opts.issue.as_deref());
+    let scoped = ScopedQueue { inner: src.queue, scope: &scope };
+    let src = &IntakeSources { queue: &scoped, prs: src.prs, open: src.open, elsewhere: src.elsewhere };
+    let mut seen = match resume_owned(env, src, &scope, team, opts.dry_run, &mut report) {
         Ok(seen) => seen,
         Err(reason) => {
             report.errors.push(reason);
@@ -1665,6 +1692,7 @@ mod tests {
             status: status.into(),
             priority: 2,
             labels: labels.iter().map(|l| l.to_string()).collect(),
+            project_id: None,
             created_at: i64::from(n),
             has_sub_issues: false,
             open_blockers: vec![],
@@ -1685,6 +1713,8 @@ mod tests {
         writes: Vec<String>,
         calls: Vec<String>,
         queue_asks: usize,
+        /// The issues read from Linear, in order.
+        reads: Vec<String>,
     }
 
     fn pass(
@@ -1707,6 +1737,18 @@ mod tests {
         max: Option<u32>,
         dry_run: bool,
     ) -> Pass {
+        pass_with(projects, queue, issues, triage, plans, IntakeOpts { max, dry_run, ..Default::default() })
+    }
+
+    fn pass_with(
+        projects: Vec<crate::config::ProjectConfig>,
+        queue: FakeQueue,
+        issues: Vec<Vec<IssueText>>,
+        triage: Vec<Ran<Option<TriageResult>>>,
+        plans: Vec<Ran<String>>,
+        opts: IntakeOpts,
+    ) -> Pass {
+        let dry_run = opts.dry_run;
         let mut cfg = config(projects);
         cfg.caps_in_flight = 5;
         let trust = Trust::new([TRUSTED.to_string()]);
@@ -1725,15 +1767,132 @@ mod tests {
             dry_run,
         };
         let src = IntakeSources { queue: &queue, prs: &NoPrs, open: &NoPrs, elsewhere: &NoPrs };
-        let report = intake_once(&env, &src, &IntakeOpts { max, dry_run });
+        let report = intake_once(&env, &src, &opts);
         let writes = writer.calls.borrow().clone();
         let calls = stations.calls.borrow().clone();
         let queue_asks = *queue.asks.borrow();
-        Pass { report, writes, calls, queue_asks }
+        let reads = reader.reads.borrow().clone();
+        Pass { report, writes, calls, queue_asks, reads }
     }
 
     fn working_issue(n: u32, labels: &[&str]) -> WorkingIssue {
-        WorkingIssue { identifier: format!("CLM-{n}"), branch: format!("alex/clm-{n}"), labels: labels.iter().map(|l| l.to_string()).collect() }
+        WorkingIssue {
+            identifier: format!("CLM-{n}"),
+            branch: format!("alex/clm-{n}"),
+            labels: labels.iter().map(|l| l.to_string()).collect(),
+            project_id: None,
+        }
+    }
+
+    /// `c` as an issue of the Linear project `id`.
+    fn in_project(c: Candidate, id: &str) -> Candidate {
+        Candidate { project_id: Some(id.to_string()), ..c }
+    }
+
+    fn two_projects() -> Vec<crate::config::ProjectConfig> {
+        vec![crate::testutil::project("p1", false), crate::testutil::project("p2", false)]
+    }
+
+    fn mentions(writes: &[String], id: &str) -> bool {
+        writes.iter().any(|w| w.contains(id))
+    }
+
+    #[test]
+    fn intake_restricted_to_one_issue_triages_only_that_issue() {
+        // CLM-1 is owned (feasible, no plan yet) and CLM-2 and CLM-3 wait in Todo: only CLM-3 is worked, in either case.
+        let owned = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let mut q = FakeQueue::new(vec![vec![in_project(cand(2, "Todo", &[]), "p1"), in_project(cand(3, "Todo", &[]), "p1")]]);
+        q.working = vec![WorkingIssue { project_id: Some("p1".into()), ..working_issue(1, &["S-feasible"]) }];
+        let opts = IntakeOpts { issue: Some("clm-3".into()), ..Default::default() };
+        let got = pass_with(
+            two_projects(),
+            q,
+            vec![vec![owned], vec![named(2, &[], vec![])], vec![named(3, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE)],
+            opts,
+        );
+        assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (1, 1, 0), "{:?}", got.report);
+        assert!(got.report.errors.is_empty(), "{:?}", got.report.errors);
+        assert_eq!(got.writes.len(), 4, "{:?}", got.writes);
+        assert!(got.writes.iter().all(|w| w.contains("CLM-3")), "{:?}", got.writes);
+        assert_eq!(got.reads.iter().filter(|r| *r != "CLM-3").count(), 0, "no other issue was read: {:?}", got.reads);
+        assert_eq!(got.calls, ["triage", "plan"]);
+    }
+
+    #[test]
+    fn intake_restricted_to_a_project_ignores_the_other_project() {
+        // Four issues of p1 are in flight: the room is the whole loop's (5 - 4 = 1), whatever the restriction.
+        let mut q = FakeQueue::new(vec![vec![
+            in_project(cand(5, "Todo", &[]), "p1"),
+            in_project(cand(6, "Todo", &[]), "p2"),
+            in_project(cand(7, "Todo", &[]), "p2"),
+            cand(8, "Todo", &[]),
+        ]]);
+        q.working = (1..=4).map(|n| WorkingIssue { project_id: Some("p1".into()), ..working_issue(n, &[]) }).collect();
+        let opts = IntakeOpts { project: Some("p2".into()), ..Default::default() };
+        let got = pass_with(
+            two_projects(),
+            q,
+            // The four working issues of p1 are not resumed: reading one would panic (unscripted).
+            vec![vec![named(6, &[], vec![])], vec![named(7, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE)],
+            opts,
+        );
+        assert_eq!((got.report.taken, got.report.planned), (1, 1), "{:?}", got.report);
+        assert_eq!(got.report.room, "room for 1", "the in-flight issues of the other project still count");
+        assert!(got.writes.iter().all(|w| w.contains("CLM-6")), "{:?}", got.writes);
+        assert!(got.reads.iter().all(|r| r == "CLM-6"), "only the one issue was read: {:?}", got.reads);
+        assert!(!mentions(&got.writes, "CLM-5") && !mentions(&got.writes, "CLM-8"));
+    }
+
+    #[test]
+    fn an_unknown_issue_key_is_a_no_op_not_an_error() {
+        let mut q = FakeQueue::new(vec![vec![in_project(cand(2, "Todo", &[]), "p1")]]);
+        q.working = vec![WorkingIssue { project_id: Some("p1".into()), ..working_issue(1, &["S-feasible"]) }];
+        let opts = IntakeOpts { issue: Some("NOPE-99".into()), ..Default::default() };
+        let got = pass_with(two_projects(), q, vec![], vec![], vec![], opts);
+        assert!(got.report.errors.is_empty(), "{:?}", got.report);
+        assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (0, 0, 0));
+        assert!(got.writes.is_empty() && got.calls.is_empty() && got.reads.is_empty());
+        assert!(!crate::loops_work::intake_changed(&got.report, false));
+        let (text, ok) = render_report(&got.report, false);
+        assert!(ok && text.contains("idle"), "{text}");
+        // The same for a project that is not configured.
+        let q = FakeQueue::new(vec![vec![in_project(cand(2, "Todo", &[]), "p1")]]);
+        let got = pass_with(two_projects(), q, vec![], vec![], vec![], IntakeOpts { project: Some("ghost".into()), ..Default::default() });
+        assert!(got.report.errors.is_empty() && got.report.taken == 0 && got.writes.is_empty(), "{:?}", got.report);
+    }
+
+    #[test]
+    fn unrestricted_pass_is_unchanged() {
+        // The scenario of `a_new_issue_is_triaged_and_planned` with every candidate carrying a project, and the same
+        // pass with the default restriction written out: the same report and the same writes.
+        let run = |opts: IntakeOpts| {
+            pass_with(
+                two_projects(),
+                FakeQueue::new(vec![vec![in_project(cand(1, "Todo", &[]), "p2")]]),
+                vec![vec![named(1, &[], vec![])]],
+                vec![Ran::Done(Some(feasible(Flow::Code)))],
+                vec![plan_ok(CODE)],
+                opts,
+            )
+        };
+        let plain = pass(
+            FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]),
+            vec![vec![named(1, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code)))],
+            vec![plan_ok(CODE)],
+            None,
+            false,
+        );
+        let got = run(IntakeOpts::default());
+        assert_eq!(got.report, plain.report);
+        assert_eq!(got.writes, plain.writes);
+        assert_eq!(got.calls, plain.calls);
+        // A candidate in no project at all is still taken, as before.
+        assert_eq!(plain.report.taken, 1);
     }
 
     #[test]
@@ -1909,7 +2068,7 @@ mod tests {
             dry_run: false,
         };
         let src = IntakeSources { queue: &queue, prs: &NoPrs, open: &NoPrs, elsewhere: &NoPrs };
-        let report = intake_once(&env, &src, &IntakeOpts { max: None, dry_run: false });
+        let report = intake_once(&env, &src, &IntakeOpts::default());
         assert_eq!((report.taken, report.planned), (1, 1), "{report:?}");
         assert!(writer.calls.borrow().iter().all(|w| w.contains("CLM-1")), "{:?}", writer.calls.borrow());
     }

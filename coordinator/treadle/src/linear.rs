@@ -295,6 +295,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         status: text("/state/name")?,
         priority: node.get("priority").and_then(Value::as_u64).and_then(|p| u8::try_from(p).ok()).ok_or_else(|| missing("priority"))?,
         labels: label_names(node),
+        project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
         has_sub_issues: !sub_issues.is_empty(),
         open_blockers,
@@ -305,7 +306,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
 impl QueueSource for LinearClient {
     fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError> {
         let fields = format!(
-            "identifier title priority createdAt branchName state {{ name }} labels {{ nodes {{ name }} }} \
+            "identifier title priority createdAt branchName state {{ name }} labels {{ nodes {{ name }} }} project {{ id }} \
              {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }} \
              {RELATIONS_FIELD}(first: {PAGE}) {{ nodes {{ type issue {{ identifier state {{ type }} }} }} pageInfo {{ hasNextPage }} }}"
         );
@@ -313,12 +314,17 @@ impl QueueSource for LinearClient {
     }
 
     fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } }")?;
+        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
         nodes
             .iter()
             .map(|n| {
                 let text = |p: &str| n.get(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
-                Ok(WorkingIssue { identifier: text("identifier")?, branch: text("branchName")?, labels: label_names(n) })
+                Ok(WorkingIssue {
+                    identifier: text("identifier")?,
+                    branch: text("branchName")?,
+                    labels: label_names(n),
+                    project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
+                })
             })
             .collect()
     }
@@ -501,6 +507,22 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_reads_the_project_of_candidates_and_working_issues() {
+        let mut with = queue_node("CLM-31", "Todo", json!([]), json!([]));
+        with["project"] = json!({"id": "proj-1"});
+        let mut none = queue_node("CLM-32", "Todo", json!([]), json!([]));
+        none["project"] = json!(null);
+        let url = serve(move |_, req| {
+            assert!(req["query"].as_str().unwrap().contains("project { id }"), "{}", req["query"]);
+            (200, page(vec![with.clone(), none.clone(), queue_node("CLM-33", "Todo", json!([]), json!([]))], None))
+        });
+        let got = client(url.clone()).candidates("Cityloom", "Todo").unwrap();
+        assert_eq!([got[0].project_id.as_deref(), got[1].project_id.as_deref(), got[2].project_id.as_deref()], [Some("proj-1"), None, None]);
+        let working = client(url).working_issues("Cityloom", "In Progress").unwrap();
+        assert_eq!(working[0].project_id.as_deref(), Some("proj-1"));
+    }
+
+    #[test]
     fn a_blocker_without_a_state_type_is_unreadable() {
         let relations = json!([{"type": "blocks", "issue": {"identifier": "CLM-30", "state": {}}}]);
         let url = serve(move |_, _| (200, page(vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))], None)));
@@ -539,7 +561,7 @@ mod tests {
             (200, page(vec![node], None))
         });
         let got = client(url).working_issues("Cityloom", "In Progress").unwrap();
-        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()] }]);
+        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
     }
 
     #[test]

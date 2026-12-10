@@ -1,0 +1,14 @@
+{
+  "action": "update",
+  "type": "Issue",
+  "createdAt": "2026-12-10T12:00:00.000Z",
+  "organizationId": "org-2",
+  "webhookTimestamp": 1796904000000,
+  "webhookId": "00000000-0000-4000-8000-000000000001",
+  "data": {
+    "id": "00000000-0000-4000-8000-0000000000a1",
+    "identifier": "CLM-12",
+    "projectId": "proj-1",
+    "team": { "id": "00000000-0000-4000-8000-0000000000b1", "key": "CLM" }
+  }
+}

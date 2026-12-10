@@ -121,3 +121,44 @@ paused = false
 # The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
 # dependencies, and only then; it has no network afterwards.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
+
+# The daemon (`treadle daemon`) that runs the loops whose owner is "treadle". Optional, and every key has a default; a bad key
+# stops the daemon from starting. All times are in seconds.
+# [daemon]
+# How often every loop runs even when no webhook arrived. Default 600.
+# sweep_secs = 600
+# How long a wake-up waits for more events about the same issue before the run starts, and the longest it may keep waiting.
+# Defaults 3 and 30.
+# merge_window_secs = 3
+# merge_window_cap_secs = 30
+# How long a stopping daemon lets a running pass finish. Default 60.
+# grace_secs = 60
+# How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
+# lock_retry_secs = 30
+# lock_retry_max = 20
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600 and 7200.
+# deadline_deploy_secs = 1800
+# deadline_merge_secs = 3600
+# deadline_intake_secs = 3600
+# deadline_implement_secs = 7200
+
+# The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
+# no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with
+# mode 0600 (a relative path is taken from the main checkout); the receiver refuses to start if one is missing, empty or
+# readable by others, and the loops keep running on the sweep.
+# [hooks]
+# The local port. Default 8731.
+# listen_port = 8731
+# The public host name the tunnel serves (a bare host name).
+# public_host = "hooks.example.com"
+# github_secret_file = "/etc/treadle/github-webhook-secret"
+# linear_secret_file = "/etc/treadle/linear-webhook-secret"
+# The Linear organisation whose events are accepted.
+# linear_org = "00000000-0000-0000-0000-000000000002"
+# The branch pull requests target. Default "main".
+# default_branch = "main"
+# How long a source may be silent, while a sweep finds changes, before a warning is raised. Default 1800.
+# silent_secs = 1800
+# true keeps the latest verified payload of each event type in a 0600 file, to check the fixtures against real deliveries.
+# Default false.
+# capture = false

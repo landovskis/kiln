@@ -75,7 +75,7 @@ pub(super) fn rig_for(scene: &Scene, flow_line: &str) -> Rig {
 }
 
 fn dry(rig: &Rig) -> ImplementReport {
-    rig.run_with(ImplementOpts { max: None, dry_run: true })
+    rig.run_with(ImplementOpts { dry_run: true, ..Default::default() })
 }
 
 #[test]

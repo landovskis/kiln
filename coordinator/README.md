@@ -381,3 +381,98 @@ leaving no sandbox or database behind. And these known gaps:
   a static read cannot show it finds everything else.
 - Heavy steps: the model stations (test-writer, implementer, reviewer, product owner) and their builds are not counted
   against `heavy_limit`; only the gate sandboxes and the app capture are, so a station can run beside five heavy steps.
+
+## Running the daemon and the webhooks
+
+`treadle daemon --config <treadle.toml> --root <main checkout>` is one long-running process, run by one launchd job
+(`treadle.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
+sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
+into wake-ups for the loops. It runs the same passes `treadle <loop> once` runs, and only the loops `.claude/factory/owners.json`
+gives to Treadle (`--dry-run` runs all four, each dry, whoever owns them). Without `[hooks]`, or while the tunnel is down, the
+sweep alone still moves work. The `once` commands and the per-loop plists keep working; a loop must run from one of them or
+from the daemon, never both. Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
+
+### Set-up, in order
+
+You run every step; `treadle daemon check` sends nothing.
+
+1. **Tunnel.** Create a Cloudflare named tunnel and a DNS hostname for it (`cloudflared tunnel create <name>`,
+   `cloudflared tunnel route dns <name> <public hostname>`). Copy `cloudflared.example.yml` to the tunnel's config, fill in
+   the tunnel id, credentials file and hostname, and run `cloudflared tunnel run <name>`. Its own launchd job is yours to set up.
+2. **Two secrets.** Make one random secret per source, each in its own file with mode 0600, never pasted into a chat, an
+   issue, a log or a command line:
+   `openssl rand -hex 32 > /path/to/github-webhook-secret && chmod 600 /path/to/github-webhook-secret` (the same for the
+   Linear file; `umask 077` first avoids a window with a wider mode). In `treadle.toml` add `[hooks]` with `public_host` (the
+   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `treadle.example.toml` lists every key
+   and its default.
+3. **Register the webhooks.**
+   - GitHub: the factory GitHub App's webhook. URL `https://<public hostname>/hooks/github`, the GitHub secret, events:
+     pull request, pull request review, pull request review comment, check suite, workflow run, push.
+   - Linear: a webhook for the team Cityloom. URL `https://<public hostname>/hooks/linear`, the Linear secret, resources:
+     issues and comments.
+4. **Check.** `treadle daemon check --config <treadle.toml> --root <main checkout>`. It sends nothing. It reads the
+   `[daemon]` and `[hooks]` settings, the two secret files (there, mode 0600, not empty), whether `127.0.0.1:<port>` can be
+   bound (it binds and drops it), `owners.json` (which loops the daemon would run and which it would not), and whether another
+   process holds a loop's lock. It then lists the steps still yours. Exit 0 when every local check passed, 1 when one failed, 2 when the config cannot be loaded.
+5. **Dry run.** `treadle daemon --dry-run --config <treadle.toml> --root <main checkout>` and watch its output. All four
+   loops run in their own dry-run mode, whoever owns them, so nothing is written to Linear, GitHub or git. Trigger a few
+   events (comment on an issue, push a branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
+6. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of
+   each source and event type in `hook-capture/`, beside the database file (`<source>-<event>.json`, mode 0600). Compare
+   them with `treadle/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
+   first: do not flip any owner until then. Then set `capture` back to `false`.
+7. **The switch.** One loop at a time, in this order for each: (a) unload that loop's old launchd job
+   (`launchctl bootout gui/$(id -u)/app.cityloom.treadle.<loop>`) and confirm its process has exited (for example
+   `pgrep -f 'treadle .* once'` shows none, or its log is quiet); (b) flip its entry in `owners.json` to `treadle` (merge
+   first, then implement; Treadle never flips an owner itself); (c) load the daemon job (`launchctl bootstrap gui/$(id -u)
+   <file>`). If the daemon is already running, restart it with `launchctl kickstart -k gui/$(id -u)/app.cityloom.treadle.daemon`
+   (or `bootout` then `bootstrap`): a stop lets a running pass finish for `grace_secs` (60; the plist's `ExitTimeOut` (120) must stay above `grace_secs` plus a clean-up margin, or launchd kills the daemon first and orphans sandboxes), and a loop whose owner was still
+   `skill` is picked up only after that restart. Never leave both running for the same loop.
+
+### Watching it
+
+`treadle daemon status --config <treadle.toml> [--root <repository>]` reads the daemon's database and works with the daemon
+stopped. It shows when the daemon last started (pid, version), and per loop the last run and its outcome, the last sweep, the
+number of unfinished wake-ups, any run of timeouts or panics and a back-off still running, and per webhook source the last
+delivery, whether it is silent as of the last sweep and when it was last warned about. Exit 1 only when the database cannot
+be read.
+
+The log (`treadle-daemon.log` in the plist) holds lines that start `treadle daemon:`:
+
+- `hook <source> <event> <id> -> <outcome>`: one delivery and what became of it (queued, nothing to queue, or why it was refused).
+  No secret, address or payload is logged.
+- `the <loop> loop is not run: <reason>` (at start-up): its owner is not `treadle`, or it is disabled in `treadle.toml`.
+- `the <loop> loop was refused: ...`: the pass itself refused to run (the same refusals as `once`).
+- `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
+- `info: no Linear webhook delivery ...`: the same for Linear, information only.
+- `panic in thread ...`, `loop <loop> exceeded its deadline; exiting`: see below.
+
+**Silent source.** A source is silent when it has delivered nothing for `[hooks] silent_secs` (default 1800) while a sweep
+found changes (a run that acted). A source not heard since the daemon started counts from the start. It is logged once per
+window, and the time survives a restart. GitHub's is a `warning`. Linear's is only an `info`, because whether Linear sends
+events for the factory identity's own changes is not confirmed.
+
+**Kill, sleep, hang.** A killed daemon restarts through KeepAlive (10 s apart), starts a pass again from the records, and
+repeats no write. A pass that panics is recorded and the other loops and the receiver keep going; the loop is backed off
+(60 s, doubling to 10 minutes, back to nothing after a success) and the sweep brings its work back. A pass past its deadline
+(`deadline_<loop>_secs`) makes the daemon exit 70, and launchd restarts it; the timeout is recorded and counts toward the
+loop's back-off. After a sleep the daemon notices the clock jump and runs a sweep. SIGTERM lets a running pass finish for
+`grace_secs` (default 60), then interrupts it.
+
+**Journal mode (a deliberate deviation).** The design asked for SQLite's WAL journal. The store keeps the default rollback
+journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because `treadle daemon status`
+(`Store::open_read_only`) and the phase 4 GUI's read-only reader must work without depending on `-wal` and `-shm` files
+(a read-only open of a WAL database needs them, and cannot create them).
+
+**Config.** `[daemon]` (sweep, merge window and cap, grace, lock retry, per-loop deadlines) and `[hooks]` (port, public host,
+two secret files, Linear organisation, default branch, silent window, capture) are in `treadle.example.toml`, every key with
+its default. A bad key stops the daemon from starting. A missing, empty or group- or world-readable secret file stops the
+receiver only; the loops keep running on the sweep.
+
+### Unproven
+
+- Real payload shapes (the fixtures come from the published schemas, not from deliveries).
+- Linear delivery for the factory identity's own changes.
+- Wake-from-sleep behaviour.
+- Tunnel behaviour across sleep.
+- Everything not watched live.

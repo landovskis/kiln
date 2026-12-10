@@ -5,6 +5,7 @@
   It acts only while .claude/factory/owners.json says "deploy": "treadle"; otherwise
   --apply is refused and the job exits non-zero. Copy it to ~/Library/LaunchAgents/,
   replace the placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
+  A deploy loop must not run from both this job and the daemon job (treadle.daemon.plist.example): unload this one before the daemon takes the deploy loop.
 -->
 <plist version="1.0">
 <dict>

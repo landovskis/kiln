@@ -7,6 +7,7 @@
   The root given to Treadle must be the MAIN checkout (a linked worktree is refused). Copy it to
   ~/Library/LaunchAgents/, replace the placeholders, then
   `launchctl bootstrap gui/$(id -u) <file>` to start it.
+  A merge loop must not run from both this job and the daemon job (treadle.daemon.plist.example): unload this one before the daemon takes the merge loop.
 -->
 <plist version="1.0">
 <dict>

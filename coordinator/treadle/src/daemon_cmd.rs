@@ -1,0 +1,1312 @@
+//! `treadle daemon`, `treadle daemon status` and `treadle daemon check`: the one process that wakes the loops, and the
+//! two commands that look at it without starting it.
+//!
+//! The daemon is built by [`assemble`], which takes everything it touches (the runner, the clocks, the exit, the signal
+//! count) as input, so the tests run the same assembly in-process with fakes; [`run`] only supplies the real ones and
+//! blocks. The process leaves through the supervisor's `exit(0)` or the watchdog's `exit(70)`.
+
+use std::io::Write;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use treadle_core::wake::{LoopKind, Reason, Wake, Window};
+
+use crate::config::{self, Config};
+use crate::config_daemon::{DaemonConfig, HooksConfig, read_secret_0600};
+use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
+use crate::daemon::scheduler::{self, Clock, SystemClock};
+use crate::daemon::status::{DaemonStatus, read_status};
+use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_workers};
+use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
+use crate::loops::{LoopArgs, LoopOutcome, Mode};
+use crate::loops_work::Restrict;
+use crate::store::Store;
+use crate::{USAGE, loops, loops_work};
+
+const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+
+/// How long finished wake-ups and delivery keys are kept.
+const KEEP_SECS: i64 = 7 * 24 * 3600;
+
+/// A parsed `daemon` command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cmd {
+    Run { config: PathBuf, root: PathBuf, dry_run: bool },
+    Status { config: PathBuf, root: PathBuf },
+    Check { config: PathBuf, root: PathBuf },
+}
+
+/// `daemon [--dry-run]`, `daemon status` and `daemon check`, each with `--config <file>` (required) and `--root <dir>`.
+pub fn parse(args: &[String]) -> Result<Cmd, String> {
+    if args.first().map(String::as_str) != Some("daemon") {
+        return Err(USAGE.to_string());
+    }
+    let (sub, skip) = match args.get(1).map(String::as_str) {
+        Some("status") => ("status", 2),
+        Some("check") => ("check", 2),
+        _ => ("run", 1),
+    };
+    let mut rest = args.iter().skip(skip);
+    let (mut config, mut root, mut dry_run) = (None, PathBuf::from("."), false);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
+            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
+            "--dry-run" if sub == "run" => dry_run = true,
+            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
+        }
+    }
+    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
+    Ok(match sub {
+        "status" => Cmd::Status { config, root },
+        "check" => Cmd::Check { config, root },
+        _ => Cmd::Run { config, root, dry_run },
+    })
+}
+
+/// The panic hook and the signal handlers the daemon owns. Called first thing: nothing before it can take long, and
+/// a signal that arrives during start-up is counted, not fatal. The loops call `sandbox::install_signal_handlers` when a
+/// live pass starts; the flag set first makes that a no-op, so the daemon's handlers are never replaced.
+pub fn install_process_handlers() {
+    crate::sandbox::set_daemon_owns_signals();
+    panic_hook::install();
+    shutdown::install();
+}
+
+/// Runs a `daemon` command. `Ok(true)` is exit 0, `Ok(false)` exit 1, `Err` exit 2 (refused to start, bad usage).
+pub fn run(args: &[String]) -> Result<bool, String> {
+    // The serving command takes the handlers before it parses or loads anything; `status` and `check` stay killable.
+    if !matches!(args.get(1).map(String::as_str), Some("status" | "check")) {
+        install_process_handlers();
+    }
+    match parse(args)? {
+        Cmd::Run { config, root, dry_run } => run_daemon(&config, &root, dry_run),
+        Cmd::Status { config, root } => {
+            let cfg = load(&root, &config)?;
+            let (text, ok) = status_text(&cfg.db_path, real_now());
+            print!("{text}");
+            Ok(ok)
+        }
+        Cmd::Check { config, root } => {
+            let cfg = load(&root, &config)?;
+            let (text, ok) = check_report(&cfg, &root);
+            print!("{text}");
+            Ok(ok)
+        }
+    }
+}
+
+fn load(root: &Path, config: &Path) -> Result<Config, String> {
+    config::load(root, config).map_err(|problems| problems.join("\n"))
+}
+
+fn real_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
+}
+
+/// The `[daemon]` and `[hooks]` sections, or the refusal that names every problem.
+fn sections(cfg: &Config) -> Result<(DaemonConfig, Option<HooksConfig>), String> {
+    let daemon = cfg.daemon().map_err(|p| format!("the daemon will not start: [daemon] has problems:\n  {}", p.join("\n  ")))?.clone();
+    let hooks = cfg.hooks().map_err(|p| format!("the daemon will not start: [hooks] has problems:\n  {}", p.join("\n  ")))?.cloned();
+    Ok((daemon, hooks))
+}
+
+/// Why the daemon is not running a loop is said once, at start-up.
+fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String> {
+    let cfg = load(root, config)?;
+    let (daemon, hooks) = sections(&cfg)?;
+    let eligibility = start::eligible_loops(root, &cfg, dry_run)?;
+    if dry_run {
+        eprintln!("treadle daemon: dry run: every loop runs in its own dry-run mode, whoever owns it");
+    }
+    for (kind, reason) in &eligibility.skipped {
+        eprintln!("treadle daemon: the {} loop is not run: {reason}", kind.name());
+    }
+    let mode = if dry_run { Mode::DryRun } else { Mode::Live };
+    let opts = AssembleOpts {
+        db_path: cfg.db_path.clone(),
+        kinds: eligibility.run,
+        daemon,
+        hooks: hooks.map(|cfg_hooks| HooksSetup {
+            cfg: cfg_hooks,
+            repo: cfg.repo.clone(),
+            linear_projects: cfg.projects.iter().map(|p| p.linear_project_id.clone()).collect(),
+        }),
+        runner: Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
+        clock: Arc::new(SystemClock::new()),
+        now: real_now,
+        mono: crate::daemon::worker::real_mono_ms,
+        exit: Arc::new(|code| std::process::exit(code)),
+        signals: stop_signals,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        log: Arc::new(|line| eprintln!("treadle daemon: {line}")),
+    };
+    match assemble(opts) {
+        Err(StartError::AnotherDaemon) => {
+            eprintln!("treadle daemon: another daemon already holds the lock beside {}; this one does not start", cfg.db_path.display());
+            Ok(false)
+        }
+        Err(StartError::Other(message)) => Err(message),
+        Ok(daemon) => {
+            eprintln!("treadle daemon: running {} loop(s); stop it with SIGTERM", daemon.loops_running);
+            // The supervisor (a signal) or the watchdog (a hung run) ends the process; this thread only keeps `daemon` alive.
+            loop {
+                std::thread::park();
+            }
+        }
+    }
+}
+
+/// The stop signals seen so far: the daemon owns the handlers (see [`install_process_handlers`]), so only its own count
+/// matters; the supervisor sets the sandbox interrupt flag itself when it is time.
+fn stop_signals() -> u32 {
+    shutdown::signals()
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The real runner
+
+type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
+
+/// The four loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
+#[derive(Clone, Copy)]
+pub struct Loops {
+    deploy: fn(&LoopArgs, Mode, bool, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
+    merge: fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
+    intake: WorkLoopFn,
+    implement: WorkLoopFn,
+}
+
+impl Loops {
+    const REAL: Loops =
+        Loops { deploy: loops::run_deploy_loop, merge: loops::run_merge_loop, intake: loops_work::run_intake_loop, implement: loops_work::run_implement_loop };
+}
+
+/// Maps a wake-up to the loop's own entry point: the code `treadle <loop> once` runs.
+pub struct RealRunner {
+    args: LoopArgs,
+    mode: Mode,
+    loops: Loops,
+}
+
+impl Runner for RealRunner {
+    fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+        // Unlocked handles: a run lasts for minutes, and a lock held that long would stall the receiver's and the
+        // scheduler's log lines. Each write locks for itself.
+        let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+        let restrict = Restrict { project: wake.project.clone(), issue: wake.issue.clone() };
+        let outcome = match kind {
+            // Deploy and merge are whole-loop: the restriction is for intake and implement.
+            LoopKind::Deploy => (self.loops.deploy)(&self.args, self.mode, self.mode == Mode::Live, &mut out, &mut err),
+            LoopKind::Merge => (self.loops.merge)(&self.args, self.mode, &mut out, &mut err),
+            LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
+            LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
+        };
+        if let LoopOutcome::Refused(message) = &outcome {
+            eprintln!("treadle daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+        }
+        outcome
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The silent-source wiring
+
+/// Wraps a runner: after a sweep-triggered run that really looked (finished, with or without errors) it feeds the
+/// result to the silent-source check. A run a webhook caused does not count, and neither does one that never looked
+/// (lock busy, refused): "found nothing" would clear a silent flag it knows nothing about. A store error is logged
+/// and ignored: it never fails the run.
+struct NotingRunner {
+    inner: Arc<dyn Runner>,
+    db_path: PathBuf,
+    cfg: HooksConfig,
+    started_at: i64,
+    now: fn() -> i64,
+}
+
+impl Runner for NotingRunner {
+    fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+        let outcome = self.inner.run(kind, wake);
+        let looked = matches!(outcome, LoopOutcome::Ok { .. } | LoopOutcome::Errors { .. });
+        if looked && matches!(wake.reason, Reason::Sweep | Reason::Start) {
+            let noted = Store::open(&self.db_path).and_then(|store| {
+                silent::note_sweep_result(&store, silent::outcome_found_changes(&outcome), (self.now)(), self.started_at, &self.cfg, &mut std::io::stderr())
+            });
+            if let Err(e) = noted {
+                eprintln!("treadle daemon: the silent-source check hit a store error: {e}");
+            }
+        }
+        outcome
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The assembly
+
+pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The receiver's settings beyond `[hooks]`: what it accepts comes from the project table.
+pub struct HooksSetup {
+    pub cfg: HooksConfig,
+    pub repo: String,
+    pub linear_projects: Vec<String>,
+}
+
+/// Everything the daemon touches, so a test supplies fakes.
+pub struct AssembleOpts {
+    pub db_path: PathBuf,
+    /// The loops that run (and are woken): no worker exists for another.
+    pub kinds: Vec<LoopKind>,
+    pub daemon: DaemonConfig,
+    /// `None` when `[hooks]` is not configured: no receiver, no silent-source check.
+    pub hooks: Option<HooksSetup>,
+    pub runner: Arc<dyn Runner>,
+    pub clock: Arc<dyn Clock>,
+    pub now: fn() -> i64,
+    /// Monotonic milliseconds, for the watchdog's deadlines.
+    pub mono: fn() -> u64,
+    /// What both the supervisor (0) and the watchdog (70) call to end the process.
+    pub exit: Arc<dyn Fn(i32) + Send + Sync>,
+    pub signals: fn() -> u32,
+    pub version: String,
+    pub pid: u32,
+    pub log: Log,
+}
+
+#[derive(Debug)]
+pub enum StartError {
+    /// Another daemon holds the lock; nothing was touched.
+    AnotherDaemon,
+    Other(String),
+}
+
+impl From<crate::store::StoreError> for StartError {
+    fn from(e: crate::store::StoreError) -> Self {
+        StartError::Other(e.to_string())
+    }
+}
+
+/// A running daemon. The flags are distinct on purpose: `stop` (shared by the supervisor, workers and scheduler) is
+/// set by shutdown, and `disarm` ends only the watchdog; shutdown never sets it, so a run that hangs while the
+/// daemon drains is still killed.
+pub struct Daemon {
+    // What only `stop_and_join` and the tests read; the real daemon leaves through its supervisor or watchdog.
+    #[cfg_attr(not(test), expect(dead_code))]
+    stop: Arc<AtomicBool>,
+    #[cfg_attr(not(test), expect(dead_code))]
+    disarm: Arc<AtomicBool>,
+    #[cfg_attr(not(test), expect(dead_code))]
+    notify: Arc<Notify>,
+    #[cfg_attr(not(test), expect(dead_code))]
+    slots: Slots,
+    #[cfg_attr(not(test), expect(dead_code))]
+    receiver: Option<Receiver>,
+    loops_running: usize,
+    #[cfg_attr(not(test), expect(dead_code))]
+    workers: Vec<JoinHandle<()>>,
+    #[cfg_attr(not(test), expect(dead_code))]
+    scheduler: JoinHandle<()>,
+    #[cfg_attr(not(test), expect(dead_code))]
+    watchdog: JoinHandle<()>,
+    // The supervisor is never joined: it ends by calling `exit`, and a test's fake exit leaves it polling.
+    _supervisor: JoinHandle<()>,
+    _lock: crate::lock::PassLock,
+}
+
+impl Daemon {
+    /// Stops everything and waits for it: the receiver, the workers and the scheduler, then the watchdog (disarmed last,
+    /// so it watches until the runs are gone). For tests and teardown; the real daemon leaves through its supervisor.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn stop_and_join(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.notify.notify();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+        let _ = self.scheduler.join();
+        drop(self.receiver.take());
+        self.disarm.store(true, Ordering::SeqCst);
+        let _ = self.watchdog.join();
+    }
+}
+
+fn read_secrets(h: &HooksConfig) -> Result<Secrets, String> {
+    match (read_secret_0600(&h.github_secret_file), read_secret_0600(&h.linear_secret_file)) {
+        (Ok(github), Ok(linear)) => Ok(Secrets { github, linear }),
+        (g, l) => Err([g.err(), l.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")),
+    }
+}
+
+/// Starts the daemon, in this order: the daemon lock (a second daemon is refused before anything else is touched),
+/// the store, the start-up requeue and purge (BEFORE the scheduler, so a dead predecessor's taken rows are requeued
+/// once ahead of the start sweep), the start record, the held-lock warning, the secrets, the receiver, the scheduler,
+/// the workers, the watchdog and the supervisor. A secret that cannot be used stops the receiver only: the loops run.
+pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
+    let AssembleOpts { db_path, kinds, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log } = opts;
+    if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| StartError::Other(format!("{} cannot be created: {e}", parent.display())))?;
+    }
+    let Some(lock) = start::take_daemon_lock(&db_path).map_err(StartError::Other)? else { return Err(StartError::AnotherDaemon) };
+
+    let started = now();
+    let store = Store::open(&db_path)?;
+    let requeued = store.requeue_taken_at_start(started)?;
+    if requeued > 0 {
+        log(&format!("{requeued} wake-up(s) a stopped daemon had taken run again, once"));
+    }
+    let retired = store.retire_unrun(&kinds, started)?;
+    if retired > 0 {
+        log(&format!("{retired} queued wake-up(s) of loops this daemon does not run were retired"));
+    }
+    store.purge_older_than(started.saturating_sub(KEEP_SECS))?;
+    store.record_daemon_start(started, &version, pid)?;
+    drop(store);
+
+    let held = start::warn_held_locks(&db_path, &kinds).map_err(StartError::Other)?;
+    for kind in held {
+        log(&format!("the {} loop's lock is held by another process; its first runs are put back until it is free", kind.name()));
+    }
+
+    let window = Window { delay: i64::try_from(cfg.merge_window_secs).unwrap_or(i64::MAX), cap: i64::try_from(cfg.merge_window_cap_secs).unwrap_or(i64::MAX) };
+    let notify = Arc::new(Notify::new());
+    let mut runner = runner;
+    let mut receiver = None;
+    if let Some(h) = hooks {
+        runner = Arc::new(NotingRunner { inner: runner, db_path: db_path.clone(), cfg: h.cfg.clone(), started_at: started, now });
+        match read_secrets(&h.cfg) {
+            Err(why) => log(&format!("the webhook receiver is not started: {why}; the loops still run on the sweep")),
+            Ok(secrets) => {
+                let accept = Accept { repo: h.repo, linear_projects: h.linear_projects, window, kinds: kinds.clone() };
+                // The receiver's lines already name the daemon; the log adds its own prefix.
+                let receiver_log = log.clone();
+                let rx_log: receiver::LogFn = Arc::new(move |line| receiver_log(line.strip_prefix("treadle daemon: ").unwrap_or(&line)));
+                match receiver::start(&h.cfg, secrets, &db_path, notify.clone(), clock.clone(), accept, rx_log) {
+                    Ok(r) => {
+                        log(&format!("the webhook receiver listens on {}", r.addr));
+                        receiver = Some(r);
+                    }
+                    Err(why) => log(&format!("the webhook receiver is not started: {why}; the loops still run on the sweep")),
+                }
+            }
+        }
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let disarm = Arc::new(AtomicBool::new(false));
+    let slots = new_slots();
+    let inflight = InFlight::new();
+    let scheduler = scheduler::spawn_scheduler(db_path.clone(), kinds.clone(), cfg.clone(), clock, notify.clone(), stop.clone());
+    let workers = spawn_workers(db_path.clone(), &kinds, runner, cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone(), now, mono);
+    let watchdog_exit = exit.clone();
+    let watchdog =
+        watchdog::spawn_watchdog(db_path, slots.clone(), cfg.deadlines.clone(), now, mono, disarm.clone(), Box::new(move |code| watchdog_exit(code)));
+    let drained_inflight = inflight.clone();
+    let supervisor_exit = exit;
+    let supervisor = shutdown::spawn_supervisor(
+        stop.clone(),
+        notify.clone(),
+        Duration::from_secs(cfg.grace_secs),
+        Box::new(move |code| supervisor_exit(code)),
+        signals,
+        Arc::new(move || drained_inflight.count() == 0),
+    );
+    let loops_running = ALL.iter().filter(|k| kinds.contains(k)).count();
+    Ok(Daemon { stop, disarm, notify, slots, receiver, loops_running, workers, scheduler, watchdog, _supervisor: supervisor, _lock: lock })
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// status
+
+/// "12s ago", "3m ago", "in 2m", "never".
+fn when(t: Option<i64>, now: i64) -> String {
+    let Some(t) = t else { return "never".to_string() };
+    let secs = now.saturating_sub(t);
+    let span = |s: i64| match s {
+        0..=89 => format!("{s}s"),
+        90..=5399 => format!("{}m", (s + 30) / 60),
+        5400..=129_599 => format!("{}h", (s + 1800) / 3600),
+        _ => format!("{}d", (s + 43_200) / 86_400),
+    };
+    if secs >= 0 { format!("{} ago", span(secs)) } else { format!("in {}", span(secs.saturating_neg())) }
+}
+
+/// The status as plain text. Times are relative to `now`.
+pub fn render_status(s: &DaemonStatus, now: i64) -> String {
+    let mut out = String::new();
+    match s.started_at {
+        Some(at) => {
+            out.push_str(&format!("daemon: last started {}", when(Some(at), now)));
+            if let Some(pid) = s.pid {
+                out.push_str(&format!(", pid {pid}"));
+            }
+            if let Some(v) = &s.version {
+                out.push_str(&format!(", version {v}"));
+            }
+            out.push('\n');
+        }
+        None => out.push_str("daemon: no start is recorded in this database\n"),
+    }
+    out.push_str("loops:\n");
+    for l in &s.loops {
+        let queued = s.queue_depth.iter().find(|(k, _)| *k == l.kind).map_or(0, |(_, n)| *n);
+        out.push_str(&format!(
+            "  {:<10} last run {} ({}), last sweep {}, queued {}",
+            l.kind,
+            when(l.last_run_ended.or(l.last_run_started), now),
+            l.last_outcome.as_deref().unwrap_or("none"),
+            when(l.last_sweep, now),
+            queued
+        ));
+        if l.consecutive_timeouts > 0 || l.consecutive_panics > 0 {
+            out.push_str(&format!(", {} timeout(s) and {} panic(s) in a row", l.consecutive_timeouts, l.consecutive_panics));
+        }
+        if let Some(until) = l.backoff_until.filter(|u| *u > now) {
+            out.push_str(&format!(", backed off until {}", when(Some(until), now)));
+        }
+        out.push('\n');
+    }
+    out.push_str("webhook sources:\n");
+    for src in &s.sources {
+        out.push_str(&format!(
+            "  {:<10} last delivery {}, {}",
+            src.source,
+            when(src.last_delivery, now),
+            if src.silent { "silent as of the last sweep" } else { "not silent" }
+        ));
+        if let Some(w) = src.last_warned {
+            out.push_str(&format!(", last warned {}", when(Some(w), now)));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// What `daemon status` prints, and whether it succeeded. It only reads: a missing database is said and is no
+/// failure; a database that cannot be read now (busy, or a journal from a crashed write the daemon has yet to
+/// recover) is explained in one line and is.
+pub fn status_text(db_path: &Path, now: i64) -> (String, bool) {
+    if !db_path.is_file() {
+        return (format!("no daemon database at {}\n", db_path.display()), true);
+    }
+    match Store::open_read_only(db_path).and_then(|store| read_status(&store)) {
+        Ok(status) => (render_status(&status, now), true),
+        Err(e) => (
+            format!(
+                "the daemon database at {} cannot be read now: {e} (it may be busy, or hold a journal from an interrupted write that the daemon recovers when it starts)\n",
+                db_path.display()
+            ),
+            false,
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// check
+
+/// The local checks and what is left for the person. Sends nothing anywhere: it reads files, tries to bind a loopback
+/// port and drops it at once, and tries each existing loop lock once.
+pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
+    let mut out = String::new();
+    let mut failures = 0u32;
+    let mut line = |out: &mut String, ok: bool, text: String| {
+        if !ok {
+            failures += 1;
+        }
+        out.push_str(&format!("{} {text}\n", if ok { "ok  " } else { "FAIL" }));
+    };
+
+    match cfg.daemon() {
+        Ok(_) => line(&mut out, true, "[daemon] settings are valid".to_string()),
+        Err(problems) => line(&mut out, false, format!("[daemon] has problems: {}", problems.join("; "))),
+    }
+    match cfg.hooks() {
+        Err(problems) => line(&mut out, false, format!("[hooks] has problems: {}", problems.join("; "))),
+        Ok(None) => out.push_str("note [hooks] is not configured: no receiver; the loops run on the sweep alone\n"),
+        Ok(Some(h)) => {
+            line(&mut out, true, format!("[hooks] settings are valid (public host {}, port {})", h.public_host, h.listen_port));
+            for (name, path) in [("GitHub", &h.github_secret_file), ("Linear", &h.linear_secret_file)] {
+                match read_secret_0600(path) {
+                    Ok(_) => line(&mut out, true, format!("{name} secret file {} is there, mode 0600, not empty", path.display())),
+                    Err(why) => line(&mut out, false, why),
+                }
+            }
+            if h.listen_port == 0 {
+                out.push_str("note port 0 asks for any free port: not tried\n");
+            } else {
+                match TcpListener::bind(("127.0.0.1", h.listen_port)) {
+                    Ok(listener) => {
+                        drop(listener);
+                        line(&mut out, true, format!("127.0.0.1:{} can be bound", h.listen_port));
+                    }
+                    Err(e) => {
+                        line(&mut out, false, format!("127.0.0.1:{} cannot be bound: {e} (a running daemon holds it, or another program does)", h.listen_port))
+                    }
+                }
+            }
+        }
+    }
+
+    match start::eligible_loops(root, cfg, false) {
+        Err(why) => line(&mut out, false, why),
+        Ok(e) => {
+            line(&mut out, true, "owners.json is readable and names an owner for every loop".to_string());
+            for kind in ALL {
+                match e.skipped.iter().find(|(k, _)| *k == kind) {
+                    Some((_, reason)) => out.push_str(&format!("note the {} loop would not run: {reason}\n", kind.name())),
+                    None => out.push_str(&format!("note the {} loop would run\n", kind.name())),
+                }
+            }
+        }
+    }
+
+    // A lock file that is not there is held by nobody, and `check` creates nothing.
+    let existing: Vec<LoopKind> = ALL.into_iter().filter(|k| start::loop_lock_path(*k, &cfg.db_path).exists()).collect();
+    match start::warn_held_locks(&cfg.db_path, &existing) {
+        Ok(held) if held.is_empty() => out.push_str("note no loop lock is held right now\n"),
+        Ok(held) => {
+            let names: Vec<&str> = held.iter().map(|k| k.name()).collect();
+            out.push_str(&format!(
+                "note the lock of the {} loop is held by another process: the daemon's first runs of it would be put back until it is free\n",
+                names.join(", ")
+            ));
+        }
+        Err(why) => line(&mut out, false, why),
+    }
+
+    out.push_str("\nStill yours to do (this command sent nothing):\n");
+    let host = match cfg.hooks() {
+        Ok(Some(h)) => h.public_host.as_str(),
+        _ => "<your hostname>",
+    };
+    let port = match cfg.hooks() {
+        Ok(Some(h)) => h.listen_port.to_string(),
+        _ => "<port>".to_string(),
+    };
+    out.push_str(&format!("  1. Cloudflare Tunnel: route the hostname {host} to http://127.0.0.1:{port}.\n"));
+    out.push_str("  2. Create the two secret files, mode 0600 (chmod 600), each holding one random secret and nothing else.\n");
+    out.push_str(&format!("  3. Register the GitHub webhook (the factory GitHub App): URL https://{host}/hooks/github, with the GitHub secret.\n"));
+    out.push_str(&format!(
+        "  4. Register the Linear webhook (issues and comments, the configured team): URL https://{host}/hooks/linear, with the Linear secret.\n"
+    ));
+    out.push_str(
+        "  5. Install the launchd job (treadle.daemon.plist.example): unload each loop's old job, flip its owner in owners.json, then load the daemon.\n",
+    );
+
+    if failures == 0 {
+        out.push_str("\nAll local checks passed.\n");
+    } else {
+        out.push_str(&format!("\n{failures} local check(s) failed.\n"));
+    }
+    (out, failures == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicI64, AtomicUsize};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::lock;
+    use crate::testutil;
+
+    fn v(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !cond() {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    type Script = Box<dyn Fn(LoopKind, &Wake) -> LoopOutcome + Send + Sync>;
+
+    /// A runner that records every run and answers by a script.
+    struct Recorder {
+        runs: Mutex<Vec<(LoopKind, Wake)>>,
+        script: Script,
+    }
+
+    impl Recorder {
+        fn new(script: impl Fn(LoopKind, &Wake) -> LoopOutcome + Send + Sync + 'static) -> Arc<Recorder> {
+            Arc::new(Recorder { runs: Mutex::new(Vec::new()), script: Box::new(script) })
+        }
+        fn ok() -> Arc<Recorder> {
+            Recorder::new(|_, _| LoopOutcome::Ok { changed: false })
+        }
+        fn kinds(&self) -> Vec<LoopKind> {
+            self.runs.lock().unwrap().iter().map(|(k, _)| *k).collect()
+        }
+        fn count(&self, kind: LoopKind) -> usize {
+            self.kinds().iter().filter(|k| **k == kind).count()
+        }
+        fn reasons(&self, kind: LoopKind) -> Vec<Reason> {
+            self.runs.lock().unwrap().iter().filter(|(k, _)| *k == kind).map(|(_, w)| w.reason).collect()
+        }
+    }
+
+    impl Runner for Recorder {
+        fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+            self.runs.lock().unwrap().push((kind, wake.clone()));
+            (self.script)(kind, wake)
+        }
+    }
+
+    fn no_signals() -> u32 {
+        0
+    }
+
+    type Exits = Arc<Mutex<Vec<i32>>>;
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    struct Rig {
+        dir: tempfile::TempDir,
+        exits: Exits,
+        lines: Lines,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            Rig { dir: tempfile::tempdir().unwrap(), exits: Arc::default(), lines: Arc::default() }
+        }
+        fn db(&self) -> PathBuf {
+            self.dir.path().join("state").join("treadle.db")
+        }
+        fn opts(&self, kinds: &[LoopKind], runner: Arc<dyn Runner>) -> AssembleOpts {
+            let (exits, lines) = (self.exits.clone(), self.lines.clone());
+            AssembleOpts {
+                db_path: self.db(),
+                kinds: kinds.to_vec(),
+                daemon: DaemonConfig { grace_secs: 1, lock_retry_secs: 1, merge_window_secs: 1, merge_window_cap_secs: 1, ..DaemonConfig::default() },
+                hooks: None,
+                runner,
+                clock: Arc::new(SystemClock::new()),
+                now: real_now,
+                mono: crate::daemon::worker::real_mono_ms,
+                exit: Arc::new(move |code| exits.lock().unwrap().push(code)),
+                signals: no_signals,
+                version: "9.9.9".to_string(),
+                pid: 4242,
+                log: Arc::new(move |l| lines.lock().unwrap().push(l.to_string())),
+            }
+        }
+        fn log(&self) -> String {
+            self.lines.lock().unwrap().join("\n")
+        }
+    }
+
+    fn start(rig: &Rig, kinds: &[LoopKind], runner: Arc<dyn Runner>) -> Daemon {
+        match assemble(rig.opts(kinds, runner)) {
+            Ok(d) => d,
+            Err(e) => panic!("the daemon did not start: {e:?}"),
+        }
+    }
+
+    fn hooks_cfg(dir: &Path, github: &str, linear: &str) -> HooksConfig {
+        HooksConfig {
+            listen_port: 0,
+            public_host: "hooks.example.com".into(),
+            github_secret_file: dir.join(github),
+            linear_secret_file: dir.join(linear),
+            linear_org: "org".into(),
+            default_branch: "main".into(),
+            silent_secs: 0,
+            capture: false,
+        }
+    }
+
+    fn secret(dir: &Path, name: &str, mode: u32) {
+        let path = dir.join(name);
+        std::fs::write(&path, "s3cret\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn setup(h: HooksConfig) -> Option<HooksSetup> {
+        Some(HooksSetup { cfg: h, repo: "o/r".into(), linear_projects: vec!["p1".into()] })
+    }
+
+    // --- parsing
+
+    #[test]
+    fn the_three_subcommands_parse_and_require_a_config() {
+        let run = parse(&v(&["daemon", "--config", "t.toml", "--root", "/r", "--dry-run"])).unwrap();
+        assert_eq!(run, Cmd::Run { config: "t.toml".into(), root: "/r".into(), dry_run: true });
+        assert_eq!(parse(&v(&["daemon", "--config", "t.toml"])).unwrap(), Cmd::Run { config: "t.toml".into(), root: ".".into(), dry_run: false });
+        assert_eq!(parse(&v(&["daemon", "status", "--config", "t.toml"])).unwrap(), Cmd::Status { config: "t.toml".into(), root: ".".into() });
+        assert_eq!(parse(&v(&["daemon", "check", "--config", "t.toml", "--root", "x"])).unwrap(), Cmd::Check { config: "t.toml".into(), root: "x".into() });
+        for args in [&["daemon"][..], &["daemon", "status"], &["daemon", "check"], &["daemon", "--dry-run"]] {
+            assert!(parse(&v(args)).unwrap_err().contains("--config is required"), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_flag_or_word_is_refused_by_every_subcommand() {
+        for args in [
+            &["daemon", "--config", "t", "--bogus"][..],
+            &["daemon", "status", "--config", "t", "--bogus"],
+            &["daemon", "check", "--config", "t", "--bogus"],
+            &["daemon", "status", "--config", "t", "--dry-run"],
+            &["daemon", "check", "--config", "t", "--dry-run"],
+            &["daemon", "restart", "--config", "t"],
+            &["daemon", "--config"],
+        ] {
+            assert!(parse(&v(args)).is_err(), "{args:?}");
+        }
+        assert!(parse(&v(&["daemon", "restart", "--config", "t"])).unwrap_err().contains("unexpected argument restart"));
+    }
+
+    // --- assembly
+
+    #[test]
+    fn the_daemon_starts_without_hooks_and_the_sweep_runs() {
+        let rig = Rig::new();
+        let runner = Recorder::ok();
+        let daemon = start(&rig, &[LoopKind::Merge, LoopKind::Deploy], runner.clone());
+        assert!(daemon.receiver.is_none());
+        wait_until("the start sweep to run both loops", || runner.count(LoopKind::Merge) == 1 && runner.count(LoopKind::Deploy) == 1);
+        assert_eq!(runner.reasons(LoopKind::Merge), vec![Reason::Start]);
+        let (text, ok) = status_text(&rig.db(), real_now());
+        assert!(ok && text.contains("pid 4242") && text.contains("version 9.9.9"), "{text}");
+        daemon.stop_and_join();
+        assert!(rig.exits.lock().unwrap().is_empty(), "stopping is not an exit");
+    }
+
+    #[test]
+    fn a_second_daemon_refuses_to_start() {
+        let rig = Rig::new();
+        let first = start(&rig, &[LoopKind::Merge], Recorder::ok());
+        let mut second = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        second.pid = 999;
+        assert!(matches!(assemble(second).err(), Some(StartError::AnotherDaemon)));
+        let store = Store::open_read_only(&rig.db()).unwrap();
+        assert_eq!(store.get_daemon_meta("pid").unwrap().as_deref(), Some("4242"), "the refused daemon touched the start record");
+        first.stop_and_join();
+    }
+
+    #[test]
+    fn a_missing_secret_file_stops_the_receiver_but_not_the_loops() {
+        let rig = Rig::new();
+        secret(rig.dir.path(), "linear", 0o600);
+        let runner = Recorder::ok();
+        let mut opts = rig.opts(&[LoopKind::Merge], runner.clone());
+        opts.hooks = setup(hooks_cfg(rig.dir.path(), "no-github-secret", "linear"));
+        let daemon = assemble(opts).expect("starts");
+        assert!(daemon.receiver.is_none());
+        wait_until("the sweep to run", || runner.count(LoopKind::Merge) == 1);
+        let log = rig.log();
+        assert!(log.contains("receiver is not started") && log.contains("no-github-secret") && log.contains("is missing"), "{log}");
+        assert!(!log.contains("s3cret"));
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn a_secret_file_with_the_wrong_mode_also_stops_the_receiver() {
+        let rig = Rig::new();
+        secret(rig.dir.path(), "github", 0o644);
+        secret(rig.dir.path(), "linear", 0o600);
+        let mut opts = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        opts.hooks = setup(hooks_cfg(rig.dir.path(), "github", "linear"));
+        let daemon = assemble(opts).expect("starts");
+        assert!(daemon.receiver.is_none());
+        assert!(rig.log().contains("must have mode 0600"), "{}", rig.log());
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn good_secrets_start_the_receiver_on_loopback() {
+        let rig = Rig::new();
+        secret(rig.dir.path(), "github", 0o600);
+        secret(rig.dir.path(), "linear", 0o600);
+        let mut opts = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        opts.hooks = setup(hooks_cfg(rig.dir.path(), "github", "linear"));
+        let daemon = assemble(opts).expect("starts");
+        assert!(daemon.receiver.as_ref().expect("receiver").addr.ip().is_loopback());
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn a_skill_owned_loop_is_never_run_or_woken_outside_dry_run() {
+        let rig = Rig::new();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".claude/factory")).unwrap();
+        std::fs::write(root.path().join(".claude/factory/owners.json"), r#"{"deploy":"treadle","merge":"skill","intake":"skill","implement":"skill"}"#)
+            .unwrap();
+        let eligibility = start::eligible_loops(root.path(), &testutil::config(vec![]), false).unwrap();
+        assert_eq!(eligibility.run, vec![LoopKind::Deploy]);
+        assert_eq!(eligibility.skipped.len(), 3);
+
+        // A row left from when the skill did not yet own the merge loop: retired at start, never run.
+        let store = Store::open(&rig.db()).unwrap();
+        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Github };
+        store.enqueue(wake(LoopKind::Merge), real_now(), Window { delay: 0, cap: 0 }).unwrap();
+        let runner = Recorder::ok();
+        let daemon = start(&rig, &eligibility.run, runner.clone());
+        daemon.notify.notify();
+        wait_until("the deploy loop to run", || runner.count(LoopKind::Deploy) == 1);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(runner.kinds(), vec![LoopKind::Deploy]);
+        assert_eq!(store.unfinished_wakeups(LoopKind::Merge).unwrap(), 0, "no row is queued for a loop the daemon does not run");
+        assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0, "the sweep never queued the skill's loops");
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn rows_for_loops_not_run_are_retired_at_start() {
+        let rig = Rig::new();
+        let now = real_now();
+        let w = Window { delay: 0, cap: 0 };
+        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Manual };
+        {
+            let store = Store::open(&rig.db()).unwrap();
+            store.enqueue(wake(LoopKind::Merge), now, w).unwrap(); // queued
+            store.enqueue(wake(LoopKind::Intake), now, w).unwrap();
+            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some()); // taken
+            store.enqueue(wake(LoopKind::Deploy), now, w).unwrap(); // a loop that runs
+        }
+        let runner = Recorder::ok();
+        let daemon = start(&rig, &[LoopKind::Deploy], runner.clone());
+        assert!(rig.log().contains("2 queued wake-up(s) of loops this daemon does not run were retired"), "{}", rig.log());
+        let store = Store::open_read_only(&rig.db()).unwrap();
+        assert_eq!(store.unfinished_wakeups(LoopKind::Merge).unwrap(), 0);
+        assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0);
+        wait_until("the deploy row to run", || runner.count(LoopKind::Deploy) >= 1);
+        assert_eq!(runner.reasons(LoopKind::Deploy)[0], Reason::Manual, "the running loop's own row was kept");
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn dry_run_runs_every_loop_dry_whoever_owns_it() {
+        use std::cell::RefCell;
+        thread_local! {
+            static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+        fn note(what: String) {
+            CALLS.with(|c| c.borrow_mut().push(what));
+        }
+        fn deploy(_: &LoopArgs, m: Mode, apply: bool, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("deploy {m:?} apply={apply}"));
+            LoopOutcome::Ok { changed: false }
+        }
+        fn merge(_: &LoopArgs, m: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("merge {m:?}"));
+            LoopOutcome::Ok { changed: false }
+        }
+        fn intake(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("intake {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+            LoopOutcome::Ok { changed: false }
+        }
+        fn implement(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("implement {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+            LoopOutcome::Refused("owner says no\nsecond line".to_string())
+        }
+        let fakes = Loops { deploy, merge, intake, implement };
+        let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
+        let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), reason: Reason::Linear };
+
+        // Whoever owns the loops, a dry run makes all four eligible.
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join(".claude/factory")).unwrap();
+        std::fs::write(root.path().join(".claude/factory/owners.json"), r#"{"deploy":"skill","merge":"skill","intake":"skill","implement":"skill"}"#).unwrap();
+        let run = start::eligible_loops(root.path(), &testutil::config(vec![]), true).unwrap().run;
+        assert_eq!(run, ALL.to_vec());
+
+        let dry = RealRunner { args: args.clone(), mode: Mode::DryRun, loops: fakes };
+        for kind in &run {
+            dry.run(*kind, &wake(*kind));
+        }
+        let live = RealRunner { args, mode: Mode::Live, loops: fakes };
+        live.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
+        live.run(LoopKind::Intake, &Wake { kind: LoopKind::Intake, project: None, issue: None, reason: Reason::Sweep });
+        let calls = CALLS.with(|c| c.borrow().clone());
+        assert_eq!(
+            calls,
+            [
+                "deploy DryRun apply=false",
+                "merge DryRun",
+                "implement DryRun Some(\"p1\") Some(\"CLM-7\") None",
+                "intake DryRun Some(\"p1\") Some(\"CLM-7\") None",
+                "deploy Live apply=true",
+                "intake Live None None None",
+            ]
+        );
+
+        // And the assembled daemon wakes all four.
+        let rig = Rig::new();
+        let runner = Recorder::ok();
+        let daemon = start(&rig, &run, runner.clone());
+        wait_until("every loop to run", || ALL.iter().all(|k| runner.count(*k) == 1));
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn daemon_and_a_running_once_command_never_run_a_loop_twice() {
+        let rig = Rig::new();
+        std::fs::create_dir_all(rig.db().parent().unwrap()).unwrap();
+        let db = rig.db();
+        // A `treadle merge once` is running: it holds the loop's lock.
+        let held = lock::try_lock(&start::loop_lock_path(LoopKind::Merge, &db)).unwrap().unwrap();
+        // The daemon's runner takes the same lock the loop takes, and answers LockBusy while it is held.
+        let ran = Arc::new(AtomicUsize::new(0));
+        let tried = Arc::new(AtomicUsize::new(0));
+        let (r2, t2, db2) = (ran.clone(), tried.clone(), db.clone());
+        let runner = Recorder::new(move |kind, _| {
+            t2.fetch_add(1, Ordering::SeqCst);
+            match lock::try_lock(&start::loop_lock_path(kind, &db2)) {
+                Ok(Some(_pass)) => {
+                    r2.fetch_add(1, Ordering::SeqCst);
+                    LoopOutcome::Ok { changed: false }
+                }
+                _ => LoopOutcome::LockBusy,
+            }
+        });
+        let daemon = start(&rig, &[LoopKind::Merge], runner);
+        assert!(rig.log().contains("merge loop's lock is held"), "{}", rig.log());
+        wait_until("the first busy answer", || tried.load(Ordering::SeqCst) >= 1);
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "the daemon ran the loop beside the once command");
+        let store = Store::open_read_only(&db).unwrap();
+        assert_eq!(store.unfinished_wakeups(LoopKind::Merge).unwrap(), 1, "the wake-up was put back, not dropped");
+        drop(held);
+        wait_until("the loop to run once the lock is free", || ran.load(Ordering::SeqCst) >= 1);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "it ran exactly once");
+        wait_until("the row to finish", || store.unfinished_wakeups(LoopKind::Merge).unwrap() == 0);
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn the_assembly_requeues_taken_rows_before_the_start_sweep() {
+        let rig = Rig::new();
+        let now = real_now();
+        let w = Window { delay: 0, cap: 0 };
+        {
+            // Two rows a killed daemon had taken: one for a project (older), one whole-loop.
+            let store = Store::open(&rig.db()).unwrap();
+            let wake = |project: Option<&str>| Wake { kind: LoopKind::Intake, project: project.map(String::from), issue: None, reason: Reason::Manual };
+            store.enqueue(wake(Some("p1")), now - 200, w).unwrap();
+            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some());
+            store.enqueue(wake(None), now - 100, w).unwrap();
+            assert!(store.take_due(LoopKind::Intake, now).unwrap().is_some());
+            assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 2, "both left taken");
+        }
+        // Held in its first run, the worker leaves the other row queued while the start sweep arrives.
+        let gate = Arc::new(AtomicBool::new(false));
+        let g2 = gate.clone();
+        let runner = Recorder::new(move |_, _| {
+            while !g2.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            LoopOutcome::Ok { changed: false }
+        });
+        let daemon = start(&rig, &[LoopKind::Intake], runner.clone());
+        assert!(rig.log().contains("2 wake-up(s) a stopped daemon had taken run again, once"), "{}", rig.log());
+        let store = Store::open(&rig.db()).unwrap();
+        wait_until("the start sweep", || store.last_sweep(LoopKind::Intake).unwrap().is_some());
+        gate.store(true, Ordering::SeqCst);
+        wait_until("both requeued rows to run", || runner.count(LoopKind::Intake) >= 2);
+        std::thread::sleep(Duration::from_millis(1500));
+        // Requeued first, the whole-loop row is still queued when the start sweep arrives, and the sweep merges into
+        // it: two runs, the rows' own. Were the sweep first, it would be a third row beside the requeued one.
+        assert_eq!(runner.reasons(LoopKind::Intake), vec![Reason::Manual, Reason::Manual]);
+        let projects: Vec<Option<String>> = runner.runs.lock().unwrap().iter().map(|(_, w)| w.project.clone()).collect();
+        assert_eq!(projects, vec![Some("p1".to_string()), None]);
+        assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0);
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn the_watchdog_still_fires_after_the_shutdown_flag_is_set() {
+        let rig = Rig::new();
+        // A monotonic fake ten hours on: a run that began at 0 is far past any deadline.
+        fn ten_hours_on() -> u64 {
+            36_000_000
+        }
+        let mut opts = rig.opts(&[LoopKind::Deploy], Recorder::ok());
+        opts.mono = ten_hours_on;
+        let daemon = match assemble(opts) {
+            Ok(d) => d,
+            Err(e) => panic!("the daemon did not start: {e:?}"),
+        };
+        // A run that began at the epoch: far past any deadline.
+        daemon.slots.lock().unwrap()[crate::daemon::worker::slot(LoopKind::Deploy)] =
+            Some(crate::daemon::worker::Running { kind: LoopKind::Deploy, started: 0, started_mono: 0 });
+        // What the supervisor does on the first signal: set the shutdown flag.
+        daemon.stop.store(true, Ordering::SeqCst);
+        daemon.notify.notify();
+        assert!(!daemon.disarm.load(Ordering::SeqCst), "shutdown must not disarm the watchdog");
+        wait_until("the watchdog to exit with 70", || rig.exits.lock().unwrap().contains(&watchdog::EXIT_DEADLINE));
+        assert_eq!(*rig.exits.lock().unwrap(), vec![70]);
+        daemon.stop_and_join();
+    }
+
+    #[test]
+    fn silent_source_note_is_fed_from_sweep_passes_only() {
+        static TICKS: AtomicI64 = AtomicI64::new(0);
+        static BASE: OnceLock<i64> = OnceLock::new();
+        // Every reading is later than the one before, so a run always ends after the daemon started.
+        fn ticking() -> i64 {
+            BASE.get_or_init(real_now) + TICKS.fetch_add(1, Ordering::SeqCst)
+        }
+        let rig = Rig::new();
+        let found = Arc::new(AtomicBool::new(false));
+        let f2 = found.clone();
+        let runner = Recorder::new(move |_, _| LoopOutcome::Ok { changed: f2.load(Ordering::SeqCst) });
+        let mut opts = rig.opts(&[LoopKind::Merge], runner.clone());
+        opts.now = ticking;
+        opts.hooks = setup(hooks_cfg(rig.dir.path(), "missing-g", "missing-l"));
+        let daemon = assemble(opts).expect("starts");
+        let silent_of = || {
+            let store = Store::open_read_only(&rig.db()).unwrap();
+            let s = read_status(&store).unwrap();
+            s.sources.iter().map(|x| x.silent).collect::<Vec<_>>()
+        };
+        // The start sweep found nothing: not silent.
+        wait_until("the start sweep", || runner.count(LoopKind::Merge) == 1);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(silent_of(), [false, false]);
+
+        // A webhook-caused run that found changes does not count.
+        found.store(true, Ordering::SeqCst);
+        let store = Store::open(&rig.db()).unwrap();
+        let wake = |reason| Wake { kind: LoopKind::Merge, project: None, issue: None, reason };
+        store.enqueue(wake(Reason::Github), ticking(), Window { delay: 0, cap: 0 }).unwrap();
+        daemon.notify.notify();
+        wait_until("the webhook run", || runner.count(LoopKind::Merge) == 2);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(silent_of(), [false, false], "a webhook-triggered run fed the silent-source check");
+
+        // A sweep run that found changes does.
+        store.enqueue(wake(Reason::Sweep), ticking(), Window { delay: 0, cap: 0 }).unwrap();
+        daemon.notify.notify();
+        wait_until("the source to be silent", || silent_of() == [true, true]);
+        daemon.stop_and_join();
+    }
+
+    // --- the process-wide hook
+
+    /// Runs `body` in a child copy of this test binary (it replaces the process's panic hook).
+    fn in_own_process(name: &str, expect_panic_line: bool, body: impl FnOnce()) {
+        const CHILD: &str = "TREADLE_TEST_DAEMON_CMD_OWN_PROCESS";
+        if std::env::var_os(CHILD).is_some() {
+            body();
+            return;
+        }
+        let path = format!("daemon_cmd::tests::{name}");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([path.as_str(), "--exact", "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "child test {path} did not pass:\n{text}");
+        assert!(!expect_panic_line || text.contains("panic in thread"), "the daemon's hook line is missing:\n{text}");
+        assert!(!text.contains("TOKEN-IN-THE-PAYLOAD"), "the panic payload reached stderr:\n{text}");
+    }
+
+    #[test]
+    fn the_daemons_handlers_replace_the_default_panic_hook() {
+        in_own_process("the_daemons_handlers_replace_the_default_panic_hook", true, || {
+            install_process_handlers();
+            let result = std::thread::Builder::new().name("worker-x".into()).spawn(|| panic!("TOKEN-IN-THE-PAYLOAD {}", 1)).unwrap().join();
+            assert!(result.is_err());
+        });
+    }
+
+    #[test]
+    fn the_runner_does_not_reinstall_handlers_after_a_run() {
+        in_own_process("the_runner_does_not_reinstall_handlers_after_a_run", false, || {
+            fn merge(_: &LoopArgs, _: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+                // What every live pass does when it starts.
+                crate::sandbox::install_signal_handlers();
+                LoopOutcome::Ok { changed: false }
+            }
+            fn other(_: &LoopArgs, _: Mode, _: &Restrict, _: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
+            fn deploy(_: &LoopArgs, _: Mode, _: bool, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
+            install_process_handlers();
+            let runner = RealRunner {
+                args: LoopArgs { config: "c".into(), root: ".".into() },
+                mode: Mode::Live,
+                loops: Loops { deploy, merge, intake: other, implement: other },
+            };
+            let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+            runner.run(LoopKind::Merge, &wake);
+            // SAFETY: raise(3) to this process, whose handler only increments an atomic.
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert_eq!(shutdown::signals(), 1, "the daemon's handler no longer owns SIGTERM");
+            assert!(!crate::sandbox::interrupted());
+        });
+    }
+
+    // --- status
+
+    #[test]
+    fn status_prints_the_loops_and_sources() {
+        let rig = Rig::new();
+        let now = real_now();
+        {
+            let store = Store::open(&rig.db()).unwrap();
+            store.record_daemon_start(now - 7200, "1.2.3", 77).unwrap();
+            store.record_sweep(LoopKind::Merge, now - 30).unwrap();
+            store.touch_hook_source(treadle_core::hooks::Source::Github, now - 300).unwrap();
+            store.set_hook_source_silence(treadle_core::hooks::Source::Linear, true, Some(now - 60)).unwrap();
+            store.enqueue(Wake { kind: LoopKind::Deploy, project: None, issue: None, reason: Reason::Sweep }, now, Window { delay: 0, cap: 0 }).unwrap();
+        }
+        let (text, ok) = status_text(&rig.db(), now);
+        assert!(ok, "{text}");
+        for want in [
+            "last started 2h ago, pid 77, version 1.2.3",
+            "deploy",
+            "merge",
+            "intake",
+            "implement",
+            "last sweep 30s ago",
+            "queued 1",
+            "github",
+            "last delivery 5m ago, not silent",
+            "linear",
+            "silent as of the last sweep",
+            "last warned 60s ago",
+        ] {
+            assert!(text.contains(want), "{want:?} missing from:\n{text}");
+        }
+    }
+
+    #[test]
+    fn status_says_so_when_no_daemon_ever_started() {
+        let rig = Rig::new();
+        drop(Store::open(&rig.db()).unwrap());
+        let (text, ok) = status_text(&rig.db(), real_now());
+        assert!(ok && text.contains("no start is recorded"), "{text}");
+    }
+
+    #[test]
+    fn status_on_a_missing_database_prints_a_clear_line_and_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("not-yet").join("treadle.db");
+        let (text, ok) = status_text(&db, 0);
+        assert!(ok);
+        assert_eq!(text, format!("no daemon database at {}\n", db.display()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "status created something");
+    }
+
+    #[test]
+    fn status_on_an_unreadable_database_is_one_explained_line_and_exit_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("treadle.db");
+        std::fs::write(&db, "this is not a database, only a file with some text in it, long enough to be read as a header").unwrap();
+        let (text, ok) = status_text(&db, 0);
+        assert!(!ok);
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("cannot be read now"), "{text}");
+    }
+
+    // --- check
+
+    fn check_cfg(dir: &Path, hooks: Option<HooksConfig>) -> Config {
+        let mut cfg = testutil::config(vec![]);
+        cfg.db_path = dir.join("state").join("treadle.db");
+        cfg.hooks = Ok(hooks);
+        std::fs::create_dir_all(dir.join(".claude/factory")).unwrap();
+        std::fs::write(dir.join(".claude/factory/owners.json"), r#"{"deploy":"treadle","merge":"skill","intake":"skill","implement":"skill"}"#).unwrap();
+        cfg
+    }
+
+    #[test]
+    fn check_reports_what_the_person_still_has_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        secret(dir.path(), "github", 0o600);
+        secret(dir.path(), "linear", 0o600);
+        let cfg = check_cfg(dir.path(), Some(hooks_cfg(dir.path(), "github", "linear")));
+        let (text, ok) = check_report(&cfg, dir.path());
+        assert!(ok, "{text}");
+        for want in [
+            "Cloudflare Tunnel",
+            "hooks.example.com",
+            "mode 0600",
+            "GitHub webhook",
+            "https://hooks.example.com/hooks/github",
+            "Linear webhook",
+            "https://hooks.example.com/hooks/linear",
+            "launchd",
+            "the deploy loop would run",
+            "the merge loop would not run",
+            "All local checks passed",
+        ] {
+            assert!(text.contains(want), "{want:?} missing from:\n{text}");
+        }
+        assert!(!text.contains("s3cret"));
+        assert!(!cfg.db_path.parent().unwrap().exists(), "check created the database folder or a lock");
+    }
+
+    #[test]
+    fn check_fails_on_a_bad_secret_a_taken_port_and_a_bad_owners_file() {
+        let dir = tempfile::tempdir().unwrap();
+        secret(dir.path(), "github", 0o640);
+        let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut hooks = hooks_cfg(dir.path(), "github", "missing-linear");
+        hooks.listen_port = taken.local_addr().unwrap().port();
+        let cfg = check_cfg(dir.path(), Some(hooks));
+        std::fs::write(dir.path().join(".claude/factory/owners.json"), "not json").unwrap();
+        let (text, ok) = check_report(&cfg, dir.path());
+        assert!(!ok);
+        for want in ["must have mode 0600", "is missing", "cannot be bound", "not valid JSON", "4 local check(s) failed", "Cloudflare Tunnel"] {
+            assert!(text.contains(want), "{want:?} missing from:\n{text}");
+        }
+    }
+
+    #[test]
+    fn check_names_a_held_loop_lock_without_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = check_cfg(dir.path(), None);
+        std::fs::create_dir_all(cfg.db_path.parent().unwrap()).unwrap();
+        let _held = lock::try_lock(&start::loop_lock_path(LoopKind::Deploy, &cfg.db_path)).unwrap().unwrap();
+        let (text, ok) = check_report(&cfg, dir.path());
+        assert!(ok, "{text}");
+        assert!(text.contains("the lock of the deploy loop is held"), "{text}");
+        assert!(text.contains("[hooks] is not configured"), "{text}");
+    }
+
+    #[test]
+    fn check_reports_bad_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = check_cfg(dir.path(), None);
+        cfg.daemon = Err(vec!["daemon.colour is not a setting".into()]);
+        cfg.hooks = Err(vec!["hooks.public_host is missing".into()]);
+        let (text, ok) = check_report(&cfg, dir.path());
+        assert!(!ok && text.contains("daemon.colour is not a setting") && text.contains("hooks.public_host is missing"), "{text}");
+        assert!(sections(&cfg).unwrap_err().contains("[daemon] has problems"));
+    }
+
+    #[test]
+    fn the_launchd_example_waits_longer_than_the_grace_period_before_it_kills() {
+        let plist = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../treadle.daemon.plist.example")).unwrap();
+        let after = plist.split("<key>ExitTimeOut</key>").nth(1).expect("the plist sets ExitTimeOut");
+        let secs: u64 = after.split("<integer>").nth(1).and_then(|r| r.split("</integer>").next()).and_then(|n| n.trim().parse().ok()).expect("an integer");
+        assert!(secs > DaemonConfig::default().grace_secs, "launchd would SIGKILL the daemon before its grace period ends");
+    }
+
+    #[test]
+    fn the_age_of_a_time_is_said_in_one_unit() {
+        assert_eq!(when(None, 100), "never");
+        assert_eq!(when(Some(100), 100), "0s ago");
+        assert_eq!(when(Some(0), 89), "89s ago");
+        assert_eq!(when(Some(0), 90), "2m ago");
+        assert_eq!(when(Some(0), 7200), "2h ago");
+        assert_eq!(when(Some(0), 3 * 86_400), "3d ago");
+        assert_eq!(when(Some(190), 100), "in 2m");
+        assert_eq!(when(Some(160), 100), "in 60s");
+    }
+}

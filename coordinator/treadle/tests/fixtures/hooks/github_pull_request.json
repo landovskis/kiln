@@ -1,0 +1,11 @@
+{
+  "action": "opened",
+  "number": 42,
+  "pull_request": {
+    "number": 42,
+    "state": "open",
+    "head": { "ref": "clm-12-foo" },
+    "base": { "ref": "main" }
+  },
+  "repository": { "full_name": "landovskis/cityloom" }
+}

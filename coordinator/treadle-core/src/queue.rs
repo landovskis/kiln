@@ -23,6 +23,8 @@ pub struct Candidate {
     /// Linear's priority: 0 none, 1 urgent to 4 low.
     pub priority: u8,
     pub labels: Vec<String>,
+    /// The Linear project of the issue, if it has one.
+    pub project_id: Option<String>,
     pub created_at: i64,
     pub has_sub_issues: bool,
     /// The blockers that are not completed.
@@ -133,6 +135,7 @@ mod tests {
             status: "Todo".into(),
             priority,
             labels: vec![],
+            project_id: None,
             created_at,
             has_sub_issues: false,
             open_blockers: vec![],

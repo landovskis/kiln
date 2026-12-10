@@ -7,6 +7,7 @@
   The root given to Treadle must be the MAIN checkout (a linked worktree is refused). Run the first pass by hand with
   a limit of one issue (see the README) and watch it before scheduling this. Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
   `launchctl bootstrap gui/$(id -u) <file>` to start it.
+  An implement loop must not run from both this job and the daemon job (treadle.daemon.plist.example): unload this one before the daemon takes the implement loop.
 -->
 <plist version="1.0">
 <dict>

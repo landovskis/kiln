@@ -5,6 +5,7 @@
   It acts only while .claude/factory/owners.json says "intake": "treadle"; otherwise
   a live pass is refused and the job exits non-zero. Copy it to ~/Library/LaunchAgents/,
   replace the placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
+  An intake loop must not run from both this job and the daemon job (treadle.daemon.plist.example): unload this one before the daemon takes the intake loop.
 -->
 <plist version="1.0">
 <dict>

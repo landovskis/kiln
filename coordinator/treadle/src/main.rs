@@ -3,6 +3,11 @@ mod bgstep;
 mod claude_cmd;
 mod cleanup;
 mod config;
+mod config_daemon;
+mod daemon;
+mod daemon_cmd;
+#[cfg(test)]
+mod daemon_equivalence_tests;
 mod deploy_github;
 mod deploy_pass;
 mod evidence;
@@ -27,6 +32,8 @@ mod intake_queue;
 mod integrate;
 mod linear;
 mod lock;
+mod loops;
+mod loops_work;
 mod merge_github;
 mod merge_pass;
 mod merge_real;
@@ -48,6 +55,9 @@ mod source;
 mod source_repo;
 mod status;
 mod store;
+mod store_daemon;
+mod store_loops;
+mod store_status;
 #[cfg(test)]
 mod testutil;
 mod triage_cmd;
@@ -60,12 +70,17 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use config::Config;
-use deploy_github::{DeployReads, LocalGit};
-use deploy_pass::{Action, LocalWorktrees, PassReport, Reads, Writes, deploy_once};
+use deploy_pass::{Action, PassReport};
 use shadow::ShadowReport;
-use site::Site;
 use source::SecretString;
 use treadle_core::trust::Trust;
+
+// The merge helpers moved to `loops`; the tests below reach them through here.
+#[cfg(test)]
+use loops::{
+    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_refusal, merge_row, preflight, refused_or,
+    run_merge_with,
+};
 
 const USAGE: &str = "usage:
   treadle shadow once --config <treadle.toml> [--root <repository>]
@@ -73,10 +88,13 @@ const USAGE: &str = "usage:
   treadle deploy once [--apply] --config <treadle.toml> [--root <repository>]
   treadle station run triage <ISSUE> --config <treadle.toml> [--root <repository>]
   treadle triage compare [--limit <N>] --config <treadle.toml> [--root <repository>]
-  treadle intake once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]
+  treadle intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <treadle.toml> [--root <repository>]
   treadle merge once [--dry-run] --config <treadle.toml> [--root <repository>]
   treadle merge clear --config <treadle.toml> [--root <repository>]
-  treadle implement once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]";
+  treadle implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <treadle.toml> [--root <repository>]
+  treadle daemon [--dry-run] --config <treadle.toml> [--root <repository>]
+  treadle daemon status --config <treadle.toml> [--root <repository>]
+  treadle daemon check --config <treadle.toml> [--root <repository>]";
 
 /// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -142,17 +160,19 @@ fn parse_triage(args: &[String]) -> Result<Args, String> {
     Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: Some(triage), intake: None, merge: None })
 }
 
-/// `intake once [--max N] [--dry-run]`.
+/// `intake once [--max N] [--dry-run] [--project ID] [--issue KEY]`.
 fn parse_intake(args: &[String]) -> Result<Args, String> {
     if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("intake"), Some("once"))) {
         return Err(USAGE.to_string());
     }
     let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), intake_pass::IntakeOpts { max: None, dry_run: false });
+    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), intake_pass::IntakeOpts::default());
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
             "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
+            "--project" => opts.project = Some(rest.next().ok_or("--project needs a Linear project id")?.clone()),
+            "--issue" => opts.issue = Some(rest.next().ok_or("--issue needs an issue identifier such as CLM-12")?.clone()),
             "--dry-run" => opts.dry_run = true,
             "--max" => {
                 let n = rest.next().ok_or("--max needs a number")?;
@@ -248,7 +268,7 @@ fn once_result(report: &ShadowReport, cfg: &Config) -> (String, bool) {
 /// Whether this run is a dry run: always, unless `--apply` was given and
 /// `owners.json` gives the deploy loop to Treadle. `--apply` without that is
 /// refused, so the skill and Treadle never both act.
-fn deploy_dry_run(root: &Path, apply: bool) -> Result<bool, String> {
+pub(crate) fn deploy_dry_run(root: &Path, apply: bool) -> Result<bool, String> {
     if !apply {
         return Ok(true);
     }
@@ -319,25 +339,13 @@ fn require_allowed_writer(linear: &linear::LinearClient, allowed_authors: &[Stri
 }
 
 fn run_deploy(args: &Args) -> Result<bool, String> {
-    let dry_run = deploy_dry_run(&args.root, args.apply)?;
-    let cfg = config::load(&args.root, &args.config).map_err(|problems| problems.join("\n"))?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
-    if !dry_run {
-        require_allowed_writer(&linear, &cfg.allowed_authors)?;
+    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    match loops::run_deploy_loop(&largs, loops::Mode::Live, args.apply, &mut out, &mut err) {
+        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
+        loops::LoopOutcome::Errors { .. } => Ok(false),
+        loops::LoopOutcome::Refused(message) => Err(message),
     }
-    let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
-    let deploys = DeployReads::new(cfg.repo.clone(), github::Gh, LocalGit::new(cfg.main_checkout.clone()));
-    let site = Site::new(SITE.to_string());
-    let store = open_store(&cfg.db_path, dry_run)?;
-    let worktrees = LocalWorktrees { main_checkout: cfg.main_checkout.clone(), worktrees: cfg.worktrees.clone() };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
-    let now = i64::try_from(now).map_err(|e| e.to_string())?;
-    let reads = Reads { cfg: &cfg, issues: &linear, prs: &prs, deploys: &deploys, site: &site };
-    let writes = Writes { issues: &linear, worktrees: &worktrees, store: store.as_ref() };
-    let (text, ok) = render_pass(&deploy_once(&reads, &writes, dry_run, now), dry_run);
-    print!("{text}");
-    Ok(ok)
 }
 
 /// The `[runner]` settings a station command needs, or the exit code and the problems (one per line).
@@ -379,7 +387,7 @@ fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String
 
 /// Why a pass may not run, or `Ok`. A live pass needs `owners.json` to give the intake loop to Treadle and
 /// `[intake] enabled = true`, so the skill and Treadle never both act; a dry run needs neither (it writes nothing).
-fn intake_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String> {
+pub(crate) fn intake_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
         return Ok(());
     }
@@ -398,361 +406,19 @@ fn intake_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String
     }
 }
 
-/// Why a merge command may not run, or `Ok`. A live pass needs `owners.json` to give the merge loop to Treadle and
-/// `[merge] enabled = true`, so the skill and Treadle never both act; a dry run needs neither (it takes no lock, opens
-/// no database and runs no command with an effect).
-fn merge_refusal(cfg: &Config, root: &Path, dry_run: bool) -> Result<(), String> {
-    if dry_run {
-        return Ok(());
-    }
-    match config::owner(root, "merge")?.as_str() {
-        "treadle" => {}
-        owner => {
-            return Err(format!(
-                "the pass is refused: .claude/factory/owners.json gives the merge loop to \"{owner}\", not \"treadle\"; run with --dry-run, or change the owner at takeover"
-            ));
-        }
-    }
-    match cfg.merge() {
-        Ok(merge) if merge.enabled => Ok(()),
-        Ok(_) => Err("the pass is refused: [merge] enabled is not true in the configuration".to_string()),
-        Err(problems) => Err(format!("the pass is refused: the [merge] section has problems: {}", problems.join("; "))),
-    }
-}
-
-/// The merge loop's lock sits beside the database, next to the intake loop's.
-fn merge_lock_path(db_path: &Path) -> PathBuf {
-    db_path.with_file_name("merge.lock")
-}
-
-/// Where a finished merge pass is recorded and read back, with the stop a status line shows: the `Store`, or a fake
-/// in the tests.
-trait MergeLog {
-    fn record(&self, pass: &store::MergePass) -> Result<(), String>;
-    fn last(&self) -> Result<Option<store::MergePass>, String>;
-    fn open_stop(&self) -> Result<Option<store::MergeStop>, String>;
-}
-
-impl MergeLog for store::Store {
-    fn record(&self, pass: &store::MergePass) -> Result<(), String> {
-        self.record_merge_pass(pass).map(|_| ()).map_err(|e| e.to_string())
-    }
-    fn last(&self) -> Result<Option<store::MergePass>, String> {
-        self.last_merge_pass().map_err(|e| e.to_string())
-    }
-    fn open_stop(&self) -> Result<Option<store::MergeStop>, String> {
-        store::Store::open_stop(self).map_err(|e| e.to_string())
-    }
-}
-
-/// Why a merge pass ended other than cleanly, as a fixed phrase for the `merge_passes` row (never a PR's or issue's text).
-fn merge_stopped_on(report: &merge_pass::MergeReport, interrupted: bool) -> Option<String> {
-    match (interrupted, report.errors.len()) {
-        (true, _) => Some("interrupted".to_string()),
-        (false, _) if report.stopped.is_some() => report.stopped.clone(),
-        (false, 0) => None,
-        (false, n) => Some(format!("finished with {n} error{}", if n == 1 { "" } else { "s" })),
-    }
-}
-
-/// The longest outcome a row keeps, in characters (the store cuts `stopped_on` the same way).
-const OUTCOME_LIMIT: usize = 200;
-
-/// The row of a finished pass: counts, times and fixed phrases only.
-fn merge_row(report: &merge_pass::MergeReport, (started_at, ended_at): (i64, i64), interrupted: bool) -> store::MergePass {
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    store::MergePass {
-        started_at,
-        ended_at,
-        outcome: report.outcome.as_deref().unwrap_or("no dispatch").chars().take(OUTCOME_LIMIT).collect(),
-        dispatched: report.dispatched,
-        merged: report.merged,
-        records: count(report.records.len()),
-        handed_back: count(report.hand_backs.len()),
-        errors: count(report.errors.len()),
-        stopped_on: merge_stopped_on(report, interrupted),
-    }
-}
-
-/// What follows `merge_once`: prints the report; for a live pass (`log` is `Some`) records its row and prints the
-/// status line. Answers whether the pass succeeded: not when it had errors or stopped, nor when its row could not be
-/// written.
-fn finish_merge_pass(
-    report: &merge_pass::MergeReport,
-    dry_run: bool,
-    times: (i64, i64),
-    interrupted: bool,
-    log: Option<&dyn MergeLog>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> bool {
-    let (text, mut ok) = merge_pass::render_report(report, dry_run);
-    let _ = write!(out, "{text}");
-    // A dry run leaves no row.
-    let Some(log) = log.filter(|_| !dry_run) else { return ok };
-    let row = merge_row(report, times, interrupted);
-    match log.record(&row).and_then(|()| Ok((log.last()?, log.open_stop()?))) {
-        Ok((last, stop)) => {
-            let _ = writeln!(out, "{}", status::last_merge_pass_line(last.as_ref(), stop.as_ref()));
-        }
-        Err(e) => {
-            let _ = writeln!(err, "the pass could not be recorded: {e}");
-            ok = false;
-        }
-    }
-    ok
-}
-
-/// What the merge commands touch outside the repository's files: the real ones from `run_merge`, fakes in the tests.
-struct MergeDeps<'a, R: github::GhRunner> {
-    linear_url: &'a str,
-    /// A fresh `gh` runner for each reader the pass builds.
-    gh: &'a dyn Fn() -> R,
-    shell: &'a dyn shell::Shell,
-    /// Called once, for a live pass only.
-    install_handlers: &'a dyn Fn(),
-    interrupted: &'a dyn Fn() -> bool,
-    sleep: &'a dyn Fn(std::time::Duration),
-    now: &'a dyn Fn() -> i64,
-    /// Where the private scratch directory of a pass is made.
-    tmp: &'a Path,
-}
-
-/// The branch the merge loop merges into.
-const BASE: &str = "main";
-
-/// The main checkout in the output of `git worktree list --porcelain`: its first entry, whichever worktree the
-/// command ran in. The merge loop's git and `batch.py` run there, never in the directory the command was given.
-fn main_dir_from(listed: &str) -> Result<PathBuf, String> {
-    let first = listed.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
-    match first.strip_prefix("worktree ").map(PathBuf::from) {
-        Some(path) if path.is_absolute() => Ok(path),
-        _ => Err(format!("`git worktree list --porcelain` did not name the main checkout (its first line was {first:?})")),
-    }
-}
-
-/// A path with its `.` and `..` components resolved by name, for a path that is already absolute and has no links.
-fn lexically_normal(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// A pass's private scratch directory, removed when the pass is over, however it ended.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(parent: &Path) -> Result<Scratch, String> {
-        // `$TMPDIR` may be relative or a link: the commands run from other directories.
-        let parent = std::fs::canonicalize(parent).map_err(|e| format!("the scratch parent {} cannot be found: {e}", parent.display()))?;
-        integrate::private_scratch(&parent).map(Scratch)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Stands in for the integration run of a dry run, which never dispatches.
-struct NoIntegrate;
-
-impl merge_pass::IntegrateRunner for NoIntegrate {
-    fn run(&self, _: treadle_core::merge_plan::Dispatch, _: &[treadle_core::merge_plan::ApprovedPr]) -> integrate::Progress {
-        integrate::Progress::Idle { why: "a dry run runs no integration".to_string() }
-    }
-}
-
-/// `treadle merge clear`: closes the open stop under the pass lock, so no pass is writing one at the time.
-fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
-    let Some((_lock, store)) = begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, err)? else {
-        let _ = writeln!(err, "nothing was cleared: run `treadle merge clear` again when the pass has ended");
-        return Ok(false);
-    };
-    match store.open_stop().map_err(|e| e.to_string())? {
-        None => {
-            let _ = writeln!(out, "no open stop");
-        }
-        Some(stop) => {
-            store.clear_stop((deps.now)()).map_err(|e| e.to_string())?;
-            let _ = writeln!(out, "closed the open stop: {}", status::stop_phrase(&stop));
-        }
-    }
-    Ok(true)
-}
-
-/// `treadle merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
-/// errors or stopped a batch, Err for a refusal (configuration, owner, key, self-check, usage).
-fn merge_pass_once<R: github::GhRunner>(
-    cfg: &Config,
-    root: &Path,
-    dry_run: bool,
-    deps: &MergeDeps<R>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<bool, String> {
-    let merge = cfg.merge().map_err(|problems| format!("the [merge] section has problems: {}", problems.join("; ")))?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone());
-
-    // A dry run takes no lock, opens no database and installs no handler: it leaves nothing behind. A live pass takes
-    // the lock, then opens the database, then checks that its key may write, then installs the handlers.
-    let (mut _lock, mut store) = (None, None);
-    if !dry_run {
-        match begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, out)? {
-            Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
-            None => return Ok(true),
-        }
-        require_allowed_writer(&linear, &cfg.allowed_authors)?;
-        // An interrupt ends the pass between two steps, never inside one.
-        (deps.install_handlers)();
-    }
-
-    // The refresh of the loop is the pass's own `git fetch`, so there is nothing to refresh here; the self-check is that
-    // the main checkout is where git says and that it holds `batch.py`.
-    let listed =
-        deps.shell.run(&shell::Cmd::new("git", &["-C", &root.to_string_lossy(), "worktree", "list", "--porcelain"], std::time::Duration::from_secs(30)));
-    if listed.status != Some(0) {
-        return Err(format!("`git worktree list` failed in {}: {}", root.display(), listed.stderr.trim()));
-    }
-    let main_dir = main_dir_from(&listed.stdout)?;
-    // The default integration directory is made from `--root`, so a live pass is run with the main checkout as root.
-    if !dry_run && std::fs::canonicalize(&main_dir).unwrap_or_else(|_| main_dir.clone()) != root {
-        return Err(format!(
-            "a live pass must be run with --root set to the main checkout {} (it was given {}): the integration worktree is derived from it",
-            main_dir.display(),
-            root.display()
-        ));
-    }
-    let factory_dir = main_dir.join(".claude").join("factory");
-    if !factory_dir.join("batch.py").is_file() {
-        return Err(format!(
-            "{} is missing: the merge loop runs it for the trial merge and the release level, from the main checkout {}",
-            factory_dir.join("batch.py").display(),
-            main_dir.display()
-        ));
-    }
-    let scratch = Scratch::new(deps.tmp)?;
-
-    let now = (deps.now)();
-    let reads = merge_github::MergeReads::new(cfg.repo.clone(), BASE.to_string(), (deps.gh)(), main_dir.clone()).map_err(|e| e.to_string())?;
-    let batch = batch_cmd::BatchPy { shell: deps.shell, factory_dir };
-    let prs = github::GitHub::new(cfg.repo.clone(), (deps.gh)());
-    let sources =
-        merge_pass::LiveSources { reads, batch: &batch, issues: &linear, prs: &prs, cfg, main_dir: main_dir.clone(), scratch: scratch.0.clone(), now };
-    let real = merge_pass::RealIntegrate {
-        shell: deps.shell,
-        gh: &sources.reads,
-        batch: &batch,
-        main_dir,
-        worktree: lexically_normal(&merge.integration_dir),
-        scratch: scratch.0.clone(),
-        repo: &cfg.repo,
-        clock: deps.now,
-        interrupted: deps.interrupted,
-        sleep: deps.sleep,
-        test_timeout: std::time::Duration::from_secs(u64::from(merge.test_timeout_minutes) * 60),
-        db_path: cfg.db_path.clone(),
-    };
-    let runner: &dyn merge_pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
-    let env = merge_pass::MergeEnv {
-        cfg,
-        reads: &sources,
-        writer: &linear,
-        integrate: runner,
-        store: store.as_ref(),
-        now,
-        interrupted: deps.interrupted,
-        dry_run,
-        preflight: &|| preflight(&batch, deps.shell),
-    };
-    let report = merge_pass::merge_once(&env);
-    let ended_at = (deps.now)();
-    let log = store.as_ref().map(|st| st as &dyn MergeLog);
-    let ok = finish_merge_pass(&report, dry_run, (now, ended_at), (deps.interrupted)(), log, out, err);
-    refused_or(&report, ok)
-}
-
-/// `treadle merge once` and `treadle merge clear` over the given dependencies. Refusal first: before the token, the
-/// lock or any file is touched.
-fn run_merge_with<R: github::GhRunner>(
-    cfg: &Config,
-    root: &Path,
-    command: MergeCmd,
-    deps: &MergeDeps<R>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<bool, String> {
-    let dry_run = matches!(command, MergeCmd::Once { dry_run: true });
-    merge_refusal(cfg, root, dry_run)?;
-    match command {
-        MergeCmd::Once { .. } => merge_pass_once(cfg, root, dry_run, deps, out, err),
-        MergeCmd::Clear => merge_clear(cfg, deps, out, err),
-    }
-}
-
-/// `treadle merge once` and `treadle merge clear` against the real Linear, GitHub, git and clock. A relative `--root`
-/// is made absolute first: the merge loop runs git and `batch.py` from other directories.
+/// `treadle merge once` and `treadle merge clear` against the real Linear, GitHub, git and clock.
 fn run_merge(args: &Args, command: MergeCmd) -> Result<bool, String> {
-    let root = std::fs::canonicalize(&args.root).map_err(|e| format!("the repository {} cannot be found: {e}", args.root.display()))?;
-    let cfg = config::load(&root, &args.config).map_err(|problems| problems.join("\n"))?;
-    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    // Every `gh` read and command goes through the one shell, so each has a time limit and an interrupt ends it.
-    let real_shell = shell::RealShell { interrupted: sandbox::interrupted };
-    let deps = MergeDeps {
-        linear_url: linear::LINEAR_URL,
-        gh: &|| github::ShellGh { shell: &real_shell },
-        shell: &real_shell,
-        install_handlers: &sandbox::install_signal_handlers,
-        interrupted: &sandbox::interrupted,
-        sleep: &std::thread::sleep,
-        now: &now,
-        tmp: &std::env::temp_dir(),
+    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
+    let mode = match command {
+        MergeCmd::Clear => return loops::run_merge_clear(&largs),
+        MergeCmd::Once { dry_run: true } => loops::Mode::DryRun,
+        MergeCmd::Once { dry_run: false } => loops::Mode::Live,
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    run_merge_with(&cfg, &root, command, &deps, &mut out, &mut err)
-}
-
-/// The host tools a batch needs, checked just before one starts (see `MergeEnv::preflight`): the App key, `gh` logged
-/// in as the person, and `just`, `npm` and `docker`. A missing one would cost a full test run and leave a pushed branch
-/// and an open stop. The token is never kept or printed.
-fn preflight(batch: &batch_cmd::BatchPy, shell: &dyn shell::Shell) -> Result<(), String> {
-    use std::time::Duration;
-    batch.app_token().map(|_| ()).map_err(|e| format!("the GitHub App key is unusable, so no batch can be merged: {e}"))?;
-    // As the person who merges: the factory's own tokens are not in the environment.
-    let mut auth = shell::Cmd::new("gh", &["auth", "status"], Duration::from_secs(30));
-    auth.env_remove = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
-    let out = shell.run(&auth);
-    if out.status != Some(0) {
-        return Err(format!("`gh auth status` failed, so the person is not logged in to gh: {}", out.stderr.trim()));
-    }
-    for tool in ["just", "npm"] {
-        if shell.run(&shell::Cmd::new(tool, &["--version"], Duration::from_secs(30))).status != Some(0) {
-            return Err(format!("`{tool}` is not on PATH (`{tool} --version` failed), and the batch's tests need it"));
-        }
-    }
-    // `docker --version` answers without a daemon; `docker info` fails when it is down.
-    if shell.run(&shell::Cmd::new("docker", &["info"], Duration::from_secs(30))).status != Some(0) {
-        return Err("`docker` is not usable (`docker info` failed: not installed, or its daemon is down), and the batch's tests need it".to_string());
-    }
-    Ok(())
-}
-
-/// The command's answer once the report is printed: a refused dispatch is a refusal (exit 2).
-fn refused_or(report: &merge_pass::MergeReport, ok: bool) -> Result<bool, String> {
-    match &report.refused {
-        Some(why) => Err(format!("refused: {why}")),
-        None => Ok(ok),
+    match loops::run_merge_loop(&largs, mode, &mut out, &mut err) {
+        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
+        loops::LoopOutcome::Errors { .. } => Ok(false),
+        loops::LoopOutcome::Refused(message) => Err(message),
     }
 }
 
@@ -768,7 +434,7 @@ fn exit_code(result: &Result<bool, String>, interrupted: bool) -> u8 {
 }
 
 /// The intake lock sits beside the database.
-fn lock_path(db_path: &Path) -> PathBuf {
+pub(crate) fn lock_path(db_path: &Path) -> PathBuf {
     db_path.with_file_name("intake.lock")
 }
 
@@ -878,72 +544,38 @@ impl faults_gate::FaultsCheck for NoStation {
 /// `treadle intake once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
 /// it, Err for a refusal (configuration, owner, self-check, refresh, usage).
 fn run_intake(args: &Args, opts: &intake_pass::IntakeOpts) -> Result<bool, String> {
-    let cfg = config::load(&args.root, &args.config).map_err(|problems| problems.join("\n"))?;
-    intake_refusal(&args.root, &cfg, opts.dry_run)?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
-    let secrets = vec![token.expose().to_string()];
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
-    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
+    let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
+    let mode = if opts.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
+    let restrict = loops_work::Restrict { project: opts.project.clone(), issue: opts.issue.clone() };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(loops_work::run_intake_loop(&largs, mode, &restrict, opts.max, &mut out, &mut err))
+}
 
-    // A dry run opens no database and takes no lock: it leaves nothing behind. A live pass takes the lock, then
-    // opens the database.
-    let (mut _lock, mut store) = (None, None);
-    if !opts.dry_run {
-        match begin_live_pass(&cfg.db_path, &mut out)? {
-            Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
-            None => return Ok(true),
-        }
+/// `treadle implement once`: the same answers as `run_intake`.
+fn run_implement(args: &[String]) -> Result<bool, String> {
+    let parsed = implement_cmd::parse(args)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let mode = if parsed.opts.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
+    let restrict = loops_work::Restrict { project: parsed.opts.project, issue: parsed.opts.issue };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(loops_work::run_implement_loop(&largs, mode, &restrict, parsed.opts.max, &mut out, &mut err))
+}
+
+/// A loop's outcome as the command answers it: another pass holding the lock is no failure.
+fn answer(outcome: loops::LoopOutcome) -> Result<bool, String> {
+    match outcome {
+        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
+        loops::LoopOutcome::Errors { .. } => Ok(false),
+        loops::LoopOutcome::Refused(message) => Err(message),
     }
-
-    let sbx = sandbox::Sbx::new(sandbox::Process);
-    let (mut claude, mut gate) = (None, None);
-    if let Some(store) = &store {
-        let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
-        let intake = cfg.intake().map_err(|problems| problems.join("; "))?;
-        require_allowed_writer(&linear, &cfg.allowed_authors)?;
-        // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
-        sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, &mut err)?;
-        claude = Some(intake_pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: &sbx, store, now: &now, secrets: &secrets });
-        gate = Some(faults_gate::GateFaults {
-            runner: &sandbox::Process,
-            clone: runner.source_repo.clone(),
-            tools_dir: intake.tools_dir.clone(),
-            scratch: cfg.db_path.with_file_name("intake-plans"),
-        });
-    }
-    let idle = NoStation;
-    let stations: &dyn intake_pass::Stations = claude.as_ref().map_or(&idle, |c| c);
-    let faults: &dyn faults_gate::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
-
-    let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let env = intake_pass::IntakeEnv {
-        cfg: &cfg,
-        trust: &trust,
-        issues: &linear,
-        writer: &linear,
-        stations,
-        faults,
-        interrupted: &sandbox::interrupted,
-        secrets: &secrets,
-        dry_run: opts.dry_run,
-    };
-    let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
-    let work =
-        github::LocalWork::new(cfg.worktrees.clone(), github::GitHub::new(cfg.repo.clone(), github::Gh), github::OriginGit::new(cfg.main_checkout.clone()));
-    let sources = intake_pass::IntakeSources { queue: &linear, prs: &prs, open: &prs, elsewhere: &work };
-
-    let started_at = now();
-    let report = intake_pass::intake_once(&env, &sources, opts);
-    let ended_at = now();
-    let log = store.as_ref().map(|st| st as &dyn PassLog);
-    Ok(finish_pass(&report, opts.dry_run, (started_at, ended_at), sandbox::interrupted(), log, &mut out, &mut err))
 }
 
 fn run(args: &[String]) -> Result<bool, String> {
+    if args.first().map(String::as_str) == Some("daemon") {
+        return daemon_cmd::run(args);
+    }
     if args.first().map(String::as_str) == Some("implement") {
-        return implement_cmd::run(args);
+        return run_implement(args);
     }
     if args.first().map(String::as_str) == Some("gate-sandbox") {
         // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
@@ -1227,6 +859,37 @@ mod tests {
         assert!(parse(&v(&["intake", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["intake", "once", "--bogus", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["intake", "once"])).unwrap_err().contains("--config is required"));
+    }
+
+    #[test]
+    fn once_parses_project_and_issue_options() {
+        let intake = parse(&v(&["intake", "once", "--project", "p-1", "--issue", "CLM-12", "--max", "2", "--config", "t.toml"])).unwrap().intake.unwrap();
+        assert_eq!((intake.project.as_deref(), intake.issue.as_deref(), intake.max, intake.dry_run), (Some("p-1"), Some("CLM-12"), Some(2), false));
+        let only_issue = parse(&v(&["intake", "once", "--issue", "clm-3", "--dry-run", "--config", "t.toml"])).unwrap().intake.unwrap();
+        assert_eq!((only_issue.project, only_issue.issue.as_deref(), only_issue.dry_run), (None, Some("clm-3"), true));
+        let none = parse(&v(&["intake", "once", "--config", "t.toml"])).unwrap().intake.unwrap();
+        assert_eq!((none.project, none.issue), (None, None));
+        assert!(parse(&v(&["intake", "once", "--project"])).unwrap_err().contains("--project needs"));
+
+        let p = implement_cmd::parse(&v(&["implement", "once", "--issue", "CLM-4", "--project", "p-2", "--config", "t.toml"])).unwrap();
+        assert_eq!((p.opts.project.as_deref(), p.opts.issue.as_deref(), p.opts.max, p.opts.dry_run), (Some("p-2"), Some("CLM-4"), None, false));
+        let none = implement_cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
+        assert_eq!((none.opts.project, none.opts.issue), (None, None));
+        assert!(implement_cmd::parse(&v(&["implement", "once", "--issue"])).unwrap_err().contains("--issue needs"));
+        assert!(USAGE.contains("treadle intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 2);
+    }
+
+    #[test]
+    fn deploy_and_merge_once_reject_issue_and_project() {
+        for command in [&["deploy", "once"][..], &["merge", "once"][..], &["merge", "clear"][..], &["shadow", "once"][..]] {
+            for option in [["--issue", "CLM-1"], ["--project", "p-1"]] {
+                let mut args: Vec<&str> = command.to_vec();
+                args.extend(option);
+                args.extend(["--config", "t.toml"]);
+                let e = parse(&v(&args)).unwrap_err();
+                assert!(e.contains(&format!("unexpected argument {}", option[0])), "{args:?}: {e}");
+            }
+        }
     }
 
     #[test]

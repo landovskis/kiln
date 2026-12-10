@@ -45,7 +45,7 @@ use crate::intake_pass::Stop;
 use crate::intake_queue::OpenPrs;
 use crate::integrate::pr_number_of;
 use crate::merge_station::PrepOutcome;
-use crate::projects::Projects;
+use crate::projects::{Projects, Scope};
 use crate::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
 use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
@@ -339,10 +339,14 @@ pub struct ImplementEnv<'a> {
     pub secrets: &'a [String],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImplementOpts {
     pub max: Option<u32>,
     pub dry_run: bool,
+    /// Only the issues of the project with this Linear project id.
+    pub project: Option<String>,
+    /// Only this issue (its identifier, in either case).
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -407,7 +411,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
         // A lease that ran out is stopped before it is deleted; a process that cannot be shown to be ours is reported.
         report.errors.extend(env.gates.sweep((env.now)()).into_iter().map(|why| format!("a step that ran out could not be stopped: {why}")));
     }
-    let mut issues = match working_issues(env) {
+    let mut issues = match working_issues(env, opts) {
         Ok(issues) => issues,
         Err(e) => {
             report.errors.push(e);
@@ -468,9 +472,12 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
     report
 }
 
-/// The working issues of every configured project's team that a configured project holds.
-fn working_issues(env: &ImplementEnv) -> Result<Vec<RawIssue>, String> {
+/// The working issues of every configured project's team that a configured project holds, and that the pass's restriction
+/// (`opts.project`, `opts.issue`) admits. This is the pass's only candidate list: the start-up sweep of the gates and each
+/// issue's own steps do not depend on it.
+fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIssue>, String> {
     let routes = Projects::new(env.cfg);
+    let scope = Scope::new(env.cfg, opts.project.as_deref(), opts.issue.as_deref());
     let mut teams: Vec<&str> = Vec::new();
     for project in &env.cfg.projects {
         if !teams.contains(&project.team.as_str()) {
@@ -482,7 +489,11 @@ fn working_issues(env: &ImplementEnv) -> Result<Vec<RawIssue>, String> {
     for team in teams {
         let states = [env.cfg.place.working.clone()];
         let raws = env.issues.issues_for_team(team, &states, &env.cfg.done_state, now).map_err(|e| format!("the issues of {team} could not be read: {e}"))?;
-        found.extend(raws.into_iter().filter(|raw| raw.state == env.cfg.place.working && routes.route(raw.project_id.as_deref()).is_some()));
+        found.extend(raws.into_iter().filter(|raw| {
+            raw.state == env.cfg.place.working
+                && routes.route(raw.project_id.as_deref()).is_some()
+                && scope.admits(&raw.key.identifier, raw.project_id.as_deref())
+        }));
     }
     Ok(found)
 }

@@ -56,6 +56,8 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         linear_team: "Cityloom".to_string(),
         states: StateNames { working: "In Progress".to_string(), review: "In Review".to_string(), triage: "Triage".to_string(), done: "Done".to_string() },
         implement: Err(Vec::new()),
+        daemon: Ok(Default::default()),
+        hooks: Ok(None),
     }
 }
 

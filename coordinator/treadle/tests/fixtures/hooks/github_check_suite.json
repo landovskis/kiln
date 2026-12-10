@@ -1,0 +1,12 @@
+{
+  "action": "completed",
+  "check_suite": {
+    "status": "completed",
+    "conclusion": "success",
+    "head_branch": "clm-12-foo",
+    "pull_requests": [
+      { "number": 42, "head": { "ref": "clm-12-foo" }, "base": { "ref": "main" } }
+    ]
+  },
+  "repository": { "full_name": "landovskis/cityloom" }
+}

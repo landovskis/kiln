@@ -58,6 +58,11 @@ pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
+/// Asks in-flight passes to stop and clean up, as Ctrl-C does. For the daemon, which handles its own signals.
+pub fn request_interrupt() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
 /// The handler: only an atomic store (async-signal-safe). A second signal restores the default action and raises
 /// itself again, so a Treadle stuck outside a command (waiting on the network) still dies on the second Ctrl-C.
 extern "C" fn on_signal(signal: libc::c_int) {
@@ -70,10 +75,23 @@ extern "C" fn on_signal(signal: libc::c_int) {
     }
 }
 
+/// Set once by the daemon, which installs its own handlers and sets this flag itself (`request_interrupt`) when its
+/// grace period ends or a second signal arrives.
+static DAEMON_OWNS_SIGNALS: AtomicBool = AtomicBool::new(false);
+
+/// From now on [`install_signal_handlers`] installs nothing: the passes the daemon runs call it, and it must not
+/// replace the daemon's handlers. The once-commands never call this, so they behave as before.
+pub fn set_daemon_owns_signals() {
+    DAEMON_OWNS_SIGNALS.store(true, Ordering::SeqCst);
+}
+
 /// Makes SIGINT and SIGTERM set the flag instead of ending the process, so a running station's sandbox is removed on
 /// the way out. `sbx` runs in its own process group, so the terminal's SIGINT reaches only Treadle, and without a
 /// handler no `Drop` runs and Claude keeps running in the sandbox. Call only for commands that run stations.
 pub fn install_signal_handlers() {
+    if DAEMON_OWNS_SIGNALS.load(Ordering::SeqCst) {
+        return;
+    }
     for signal in [libc::SIGINT, libc::SIGTERM] {
         // SAFETY: installs a handler that only stores to an atomic.
         unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
@@ -997,6 +1015,35 @@ mod tests {
                 unsafe { libc::raise(signal) };
                 assert!(interrupted(), "signal {signal}");
             }
+            INTERRUPTED.store(false, Ordering::SeqCst);
+        });
+    }
+
+    #[test]
+    fn install_signal_handlers_is_a_no_op_once_the_daemon_owns_signals() {
+        in_own_process("install_signal_handlers_is_a_no_op_once_the_daemon_owns_signals", || {
+            set_daemon_owns_signals();
+            crate::daemon::shutdown::install();
+            install_signal_handlers();
+            // SAFETY: raise(3) to this process, whose handler only increments an atomic.
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert_eq!(crate::daemon::shutdown::signals(), 1);
+            assert!(!interrupted(), "the pass's handler replaced the daemon's");
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert_eq!(crate::daemon::shutdown::signals(), 2, "a second signal must not kill the process");
+            assert!(!interrupted());
+        });
+    }
+
+    #[test]
+    fn install_signal_handlers_still_installs_when_the_daemon_does_not_own_signals() {
+        in_own_process("install_signal_handlers_still_installs_when_the_daemon_does_not_own_signals", || {
+            crate::daemon::shutdown::install();
+            install_signal_handlers();
+            // SAFETY: raise(3) to this process, whose handler only stores to the atomic.
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert!(interrupted());
+            assert_eq!(crate::daemon::shutdown::signals(), 0);
             INTERRUPTED.store(false, Ordering::SeqCst);
         });
     }

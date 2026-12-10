@@ -11,6 +11,8 @@ pub struct WorkingIssue {
     pub identifier: String,
     pub branch: String,
     pub labels: Vec<String>,
+    /// The Linear project of the issue, if it has one.
+    pub project_id: Option<String>,
 }
 
 pub trait QueueSource {
@@ -163,6 +165,7 @@ mod tests {
             status: status.into(),
             priority,
             labels: vec![],
+            project_id: None,
             created_at,
             has_sub_issues: false,
             open_blockers: vec![],
@@ -309,6 +312,7 @@ mod tests {
             identifier: id.into(),
             branch: format!("alex/{}", id.to_lowercase()),
             labels: labels.iter().map(|l| l.to_string()).collect(),
+            project_id: None,
         };
         let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1)]);
         f.working = vec![w("CLM-10", &[]), w("CLM-11", &["needs-review"]), w("CLM-12", &[]), w("CLM-13", &["other"]), w("CLM-14", &[])];
@@ -336,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_closed_or_merged_pr_on_the_branch_does_not_take_the_issue_out_of_flight() {
-        let w = WorkingIssue { identifier: "CLM-10".into(), branch: "alex/clm-10".into(), labels: vec![] };
+        let w = WorkingIssue { identifier: "CLM-10".into(), branch: "alex/clm-10".into(), labels: vec![], project_id: None };
         struct Closed;
         impl PrSource for Closed {
             fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
@@ -346,7 +350,8 @@ mod tests {
         let f = Fake { working: vec![w], ..todo(vec![]) };
         // in flight 1: room = min(5-1, 3-0) = 3
         assert_eq!(pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().room, 3);
-        let f = Fake { working: vec![WorkingIssue { identifier: "CLM-10".into(), branch: "b".into(), labels: vec![] }; 5], ..Fake::default() };
+        let f =
+            Fake { working: vec![WorkingIssue { identifier: "CLM-10".into(), branch: "b".into(), labels: vec![], project_id: None }; 5], ..Fake::default() };
         let why = pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().none_reason.unwrap();
         assert!(why.contains("caps.inFlight"), "five issues with only a closed PR are five in flight: {why}");
     }

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not loaded by anything: runs the Treadle daemon, which stays running. One job runs all four loops (deploy,
+  merge, implement, intake) in-process, woken by webhooks and by its own sweep, so there is no StartInterval. It runs only
+  the loops .claude/factory/owners.json gives to Treadle (with --dry-run it runs all four, each dry, whoever owns them).
+  A loop must not run from both this job and its own per-loop job (treadle.deploy.plist.example, treadle.merge.plist.example,
+  treadle.intake.plist.example, treadle.implement.plist.example): unload that job first, then flip the owner, then load this one.
+  The root given to Treadle must be the MAIN checkout (a linked worktree is refused). The webhook secrets are read from the
+  0600 files named in treadle.toml [hooks]; never put a secret in this file. KeepAlive restarts the daemon whenever it exits,
+  including exit 70, which is how it gives up on a run past its deadline. Copy it to ~/Library/LaunchAgents/, replace the
+  placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.cityloom.treadle.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/treadle</string>
+    <string>daemon</string>
+    <string>--config</string>
+    <string>/path/to/treadle.toml</string>
+    <string>--root</string>
+    <string>/path/to/cityloom</string>
+  </array>
+  <!-- launchd's default PATH lacks Homebrew; Treadle runs `gh`, `git`, `just`, `npm` and `docker` by name. Adjust to where they are (`command -v gh just npm docker`). -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- launchd SIGKILLs a job this many seconds after SIGTERM (default 20). The daemon lets a pass finish for [daemon] grace_secs
+       (default 60), then interrupts it and cleans up its sandboxes: keep this above grace_secs plus a clean-up margin. -->
+  <key>ExitTimeOut</key>
+  <integer>120</integer>
+  <key>WorkingDirectory</key>
+  <string>/path/to/cityloom</string>
+  <key>StandardOutPath</key>
+  <string>/path/to/treadle-daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/treadle-daemon.log</string>
+</dict>
+</plist>

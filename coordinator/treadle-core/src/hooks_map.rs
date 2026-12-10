@@ -1,0 +1,286 @@
+//! The event-to-wake-up map (pure). Payloads are read for identifiers only
+//! (issue key, project id, repository, head ref, event and action); no free
+//! text from a payload reaches a `Wake`.
+
+use crate::wake::{LoopKind, Reason, Wake};
+use serde_json::Value;
+
+/// What the daemon is configured to accept.
+pub struct Expect<'a> {
+    pub repo: &'a str,
+    pub linear_org: &'a str,
+    pub linear_projects: &'a [String],
+    pub default_branch: &'a str,
+}
+
+/// `clm-12-foo` -> `CLM-12`: a case-insensitive `clm-`, digits, then the end or `-`.
+pub fn branch_issue(head_ref: &str) -> Option<String> {
+    let rest = head_ref.get(..4).filter(|p| p.eq_ignore_ascii_case("clm-")).map(|_| &head_ref[4..])?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || rest[digits..].chars().next().is_some_and(|c| c != '-') {
+        return None;
+    }
+    Some(format!("CLM-{}", &rest[..digits]))
+}
+
+fn parse(body: &[u8]) -> Option<Value> {
+    serde_json::from_slice(body).ok()
+}
+
+fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
+    path.iter().try_fold(v, |v, k| v.get(k))?.as_str()
+}
+
+fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
+    Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }.normalised()
+}
+
+/// The implement wakes for pull requests (`prs` holds objects with `head.ref`):
+/// one per distinct issue, or the whole loop when none maps.
+fn implement_wakes<'a>(prs: impl Iterator<Item = &'a Value>) -> Vec<Wake> {
+    let mut issues: Vec<String> = Vec::new();
+    for issue in prs.filter_map(|pr| str_at(pr, &["head", "ref"]).and_then(branch_issue)) {
+        if !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
+    if issues.is_empty() {
+        return vec![wake(LoopKind::Implement, None, None, Reason::Github)];
+    }
+    issues.iter().map(|i| wake(LoopKind::Implement, None, Some(i), Reason::Github)).collect()
+}
+
+/// `event` is the `X-GitHub-Event` value.
+pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
+    let Some(v) = parse(body) else { return vec![] };
+    if str_at(&v, &["repository", "full_name"]) != Some(e.repo) {
+        return vec![];
+    }
+    let g = Reason::Github;
+    let merge = wake(LoopKind::Merge, None, None, g);
+    let deploy = wake(LoopKind::Deploy, None, None, g);
+    match event {
+        "pull_request" | "pull_request_review" | "pull_request_review_comment" => {
+            let mut out = implement_wakes(v.get("pull_request").into_iter());
+            out.push(merge);
+            out
+        }
+        "check_suite" | "workflow_run" => {
+            if str_at(&v, &["action"]) != Some("completed") {
+                return vec![];
+            }
+            let prs = v.get(event).and_then(|o| o.get("pull_requests")).and_then(Value::as_array);
+            let mut out = implement_wakes(prs.into_iter().flatten());
+            out.extend([merge, deploy]);
+            out
+        }
+        "push" => {
+            let on_default = str_at(&v, &["ref"]).and_then(|r| r.strip_prefix("refs/heads/")) == Some(e.default_branch);
+            if !on_default {
+                return vec![];
+            }
+            vec![merge, deploy, wake(LoopKind::Implement, None, None, g)]
+        }
+        _ => vec![],
+    }
+}
+
+/// The issue key is read from `data.issue.identifier` (a Comment's parent
+/// issue), else `data.identifier` (an Issue, and the fixture's Comment). A
+/// Comment's `data.issueId` is an opaque id, not a key, so it is not used. The
+/// project id is `data.projectId`, else `data.project.id`.
+pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
+    let Some(v) = parse(body) else { return vec![] };
+    if str_at(&v, &["organizationId"]) != Some(e.linear_org) {
+        return vec![];
+    }
+    if !matches!(str_at(&v, &["type"]), Some("Issue" | "Comment")) || !matches!(str_at(&v, &["action"]), Some("create" | "update")) {
+        return vec![];
+    }
+    let project = str_at(&v, &["data", "projectId"]).or_else(|| str_at(&v, &["data", "project", "id"]));
+    if project.is_some_and(|p| !e.linear_projects.iter().any(|c| c == p)) {
+        return vec![];
+    }
+    let issue = str_at(&v, &["data", "issue", "identifier"]).or_else(|| str_at(&v, &["data", "identifier"])).filter(|k| is_key(k));
+    let l = Reason::Linear;
+    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
+}
+
+/// An issue key such as `CLM-12`: ASCII letters, `-`, digits.
+fn is_key(s: &str) -> bool {
+    s.split_once('-')
+        .is_some_and(|(team, n)| !team.is_empty() && team.bytes().all(|b| b.is_ascii_alphabetic()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PR: &str = include_str!("../../treadle/tests/fixtures/hooks/github_pull_request.json");
+    const CHECK: &str = include_str!("../../treadle/tests/fixtures/hooks/github_check_suite.json");
+    const PUSH_MAIN: &str = include_str!("../../treadle/tests/fixtures/hooks/github_push_main.json");
+    const PUSH_OTHER: &str = include_str!("../../treadle/tests/fixtures/hooks/github_push_other.json");
+    const L_COMMENT: &str = include_str!("../../treadle/tests/fixtures/hooks/linear_comment_create.json");
+    const L_ISSUE: &str = include_str!("../../treadle/tests/fixtures/hooks/linear_issue_update.json");
+    const L_OTHER_ORG: &str = include_str!("../../treadle/tests/fixtures/hooks/linear_other_org.json");
+
+    fn projects() -> Vec<String> {
+        vec!["proj-1".to_string()]
+    }
+
+    fn expect(projects: &[String]) -> Expect<'_> {
+        Expect { repo: "landovskis/cityloom", linear_org: "org-1", linear_projects: projects, default_branch: "main" }
+    }
+
+    fn w(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }
+    }
+
+    fn gh(event: &str, body: &str) -> Vec<Wake> {
+        let p = projects();
+        map_github(event, body.as_bytes(), &expect(&p))
+    }
+
+    fn lin(body: &str) -> Vec<Wake> {
+        let p = projects();
+        map_linear(body.as_bytes(), &expect(&p))
+    }
+
+    #[test]
+    fn branch_issue_reads_the_clm_prefix() {
+        assert_eq!(branch_issue("clm-12-foo").as_deref(), Some("CLM-12"));
+        assert_eq!(branch_issue("CLM-7").as_deref(), Some("CLM-7"));
+        assert_eq!(branch_issue("Clm-30-x-y").as_deref(), Some("CLM-30"));
+        for bad in ["", "clm-", "clm-x", "clm-12foo", "xclm-12", "feature", "main", "clm12"] {
+            assert_eq!(branch_issue(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn pull_request_wakes_implement_for_its_issue_and_merge() {
+        let g = Reason::Github;
+        let want = vec![w(LoopKind::Implement, None, Some("CLM-12"), g), w(LoopKind::Merge, None, None, g)];
+        for ev in ["pull_request", "pull_request_review", "pull_request_review_comment"] {
+            assert_eq!(gh(ev, PR), want, "{ev}");
+        }
+    }
+
+    #[test]
+    fn check_suite_wakes_implement_merge_and_deploy() {
+        let g = Reason::Github;
+        let want = vec![w(LoopKind::Implement, None, Some("CLM-12"), g), w(LoopKind::Merge, None, None, g), w(LoopKind::Deploy, None, None, g)];
+        assert_eq!(gh("check_suite", CHECK), want);
+        let run = CHECK.replace("\"check_suite\"", "\"workflow_run\"");
+        assert_eq!(gh("workflow_run", &run), want);
+    }
+
+    #[test]
+    fn check_suite_not_completed_wakes_nothing() {
+        assert!(gh("check_suite", &CHECK.replace("\"completed\",\n  \"check_suite\"", "\"requested\",\n  \"check_suite\"")).is_empty());
+    }
+
+    #[test]
+    fn check_suite_without_a_clm_pr_wakes_implement_whole_loop() {
+        let body = CHECK.replace("clm-12-foo", "feature");
+        let g = Reason::Github;
+        let got = gh("check_suite", &body);
+        assert_eq!(got[0], w(LoopKind::Implement, None, None, g));
+        assert_eq!(got.len(), 3);
+    }
+
+    #[test]
+    fn push_to_main_wakes_merge_deploy_and_implement_whole() {
+        let g = Reason::Github;
+        let want = vec![w(LoopKind::Merge, None, None, g), w(LoopKind::Deploy, None, None, g), w(LoopKind::Implement, None, None, g)];
+        assert_eq!(gh("push", PUSH_MAIN), want);
+    }
+
+    #[test]
+    fn push_to_another_branch_wakes_nothing() {
+        assert!(gh("push", PUSH_OTHER).is_empty());
+    }
+
+    #[test]
+    fn pr_without_a_clm_branch_wakes_implement_whole_loop() {
+        let body = PR.replace("clm-12-foo", "feature");
+        let g = Reason::Github;
+        assert_eq!(gh("pull_request", &body), vec![w(LoopKind::Implement, None, None, g), w(LoopKind::Merge, None, None, g)]);
+    }
+
+    #[test]
+    fn linear_issue_update_wakes_intake_and_implement() {
+        let l = Reason::Linear;
+        let want = vec![w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l), w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l)];
+        assert_eq!(lin(L_ISSUE), want);
+        assert_eq!(lin(L_COMMENT), want);
+    }
+
+    #[test]
+    fn linear_comment_takes_the_key_from_the_nested_issue() {
+        let body = L_COMMENT.replace("\"identifier\": \"CLM-12\"", "\"issue\": { \"identifier\": \"CLM-13\" }");
+        assert_eq!(lin(&body)[0], w(LoopKind::Intake, Some("proj-1"), Some("CLM-13"), Reason::Linear));
+    }
+
+    #[test]
+    fn linear_without_a_project_queues_for_every_project() {
+        let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
+        let l = Reason::Linear;
+        assert_eq!(lin(&body), vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]);
+    }
+
+    #[test]
+    fn linear_without_an_issue_key_wakes_the_whole_loops() {
+        let body = L_ISSUE.replace("\"identifier\": \"CLM-12\",", "");
+        let l = Reason::Linear;
+        assert_eq!(lin(&body), vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]);
+    }
+
+    #[test]
+    fn linear_other_type_wakes_nothing() {
+        assert!(lin(&L_ISSUE.replace("\"Issue\"", "\"Project\"")).is_empty());
+    }
+
+    #[test]
+    fn linear_other_org_wakes_nothing() {
+        assert!(lin(L_OTHER_ORG).is_empty());
+    }
+
+    #[test]
+    fn unconfigured_project_wakes_nothing() {
+        assert!(lin(&L_ISSUE.replace("proj-1", "proj-9")).is_empty());
+    }
+
+    #[test]
+    fn other_repository_wakes_nothing() {
+        for (ev, body) in [("pull_request", PR), ("check_suite", CHECK), ("push", PUSH_MAIN)] {
+            assert!(gh(ev, &body.replace("landovskis/cityloom", "someone/else")).is_empty(), "{ev}");
+        }
+    }
+
+    #[test]
+    fn malformed_json_wakes_nothing() {
+        for body in ["", "{", "[]", "null", "{\"repository\": 3}"] {
+            assert!(gh("pull_request", body).is_empty());
+            assert!(gh("push", body).is_empty());
+            assert!(lin(body).is_empty());
+        }
+        let p = projects();
+        assert!(map_github("pull_request", &[0xff, 0xfe], &expect(&p)).is_empty());
+    }
+
+    #[test]
+    fn unknown_event_wakes_nothing() {
+        assert!(gh("issues", PR).is_empty());
+        assert!(gh("", PR).is_empty());
+        assert!(gh("ping", PR).is_empty());
+    }
+
+    #[test]
+    fn deploy_and_merge_wakes_carry_no_project_or_issue() {
+        for wake in gh("check_suite", CHECK).into_iter().chain(gh("push", PUSH_MAIN)) {
+            if wake.kind.is_global() {
+                assert_eq!((wake.project, wake.issue), (None, None));
+            }
+        }
+    }
+}

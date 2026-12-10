@@ -525,7 +525,7 @@ fn a_code_issue_never_touches_the_host_gate_path() {
 fn dry_run_for_a_code_issue_runs_nothing() {
     let rig = accepted_rig();
     let (comments, labels) = (rig.w.s.borrow().comments.len(), rig.w.s.borrow().labels.clone());
-    let report = rig.run_with(ImplementOpts { max: None, dry_run: true });
+    let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert_eq!(report.lines, ["CLM-7: would make the workspace"], "{report:?}");
     assert!(report.errors.is_empty(), "{report:?}");
     // It starts no station and no gate, makes no workspace, writes nothing, holds no lease and bumps no counter.
@@ -545,7 +545,7 @@ fn dry_run_for_a_code_issue_runs_nothing() {
     rig.run();
     let (written, steps) = (rig.w.written(), counts(&rig));
     let trace = rig.w.trace.borrow().len();
-    let report = rig.run_with(ImplementOpts { max: None, dry_run: true });
+    let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert!(report.errors.is_empty(), "{report:?}");
     assert_eq!((rig.w.written(), counts(&rig), rig.w.trace.borrow().len()), (written, steps, trace));
 }

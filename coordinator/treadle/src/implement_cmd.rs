@@ -43,17 +43,17 @@ use crate::implement_pass::{
 };
 use crate::implement_real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
 use crate::import::{ImportCtx, ImportRefusal, Imported};
-use crate::linear::{LINEAR_URL, LinearClient};
+use crate::linear::LinearClient;
 use crate::merge_real::RealPreparer;
 use crate::merge_station::PrepOutcome;
-use crate::sandbox::{self, Process, Sandbox, Sbx};
-use crate::shell::{Cmd, RealShell, Shell};
+use crate::sandbox::{Process, Sandbox, Sbx};
+use crate::shell::{Cmd, Shell};
 use crate::sonar::SonarReads;
 use crate::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
 use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::write::{IssueCreator, IssueWriter};
-use crate::{config, lock, status, triage_cmd};
+use crate::{config, lock, status};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,17 +63,19 @@ pub struct Parsed {
     pub opts: ImplementOpts,
 }
 
-/// `implement once [--dry-run] [--max N] --config <file> [--root <dir>]`.
+/// `implement once [--dry-run] [--max N] [--project ID] [--issue KEY] --config <file> [--root <dir>]`.
 pub fn parse(args: &[String]) -> Result<Parsed, String> {
     if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("implement"), Some("once"))) {
         return Err(crate::USAGE.to_string());
     }
     let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), ImplementOpts { max: None, dry_run: false });
+    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), ImplementOpts::default());
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
             "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
+            "--project" => opts.project = Some(rest.next().ok_or("--project needs a Linear project id")?.clone()),
+            "--issue" => opts.issue = Some(rest.next().ok_or("--issue needs an issue identifier such as CLM-12")?.clone()),
             "--dry-run" => opts.dry_run = true,
             "--max" => {
                 let n = rest.next().ok_or("--max needs a number")?;
@@ -276,7 +278,7 @@ fn require_main_checkout(shell: &dyn Shell, root: &Path) -> Result<(), String> {
     if listed.status != Some(0) {
         return Err(format!("`git worktree list` failed in {}: {}", root.display(), listed.stderr.trim()));
     }
-    let main_dir = crate::main_dir_from(&listed.stdout)?;
+    let main_dir = crate::loops::main_dir_from(&listed.stdout)?;
     if std::fs::canonicalize(&main_dir).unwrap_or_else(|_| main_dir.clone()) != root {
         return Err(format!(
             "a live pass must be run with --root set to the main checkout {} (it was given {}): the worktrees and the gates are derived from it",
@@ -329,8 +331,18 @@ pub struct Live<'a> {
     pub interrupted: &'a dyn Fn() -> bool,
 }
 
+/// How an implement pass ended, when it was not refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImplementEnd {
+    /// Another pass holds the lock (said so on `out`): no failure.
+    LockBusy,
+    /// The pass finished: `ok` is false when it had errors or stopped; `changed` when a live pass moved or handed back an issue.
+    Done { ok: bool, changed: bool },
+}
+
 /// `treadle implement once`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had errors or stopped, Err
 /// for a refusal (configuration, owner, key, host). Refusal first: before the key, the lock or any file is touched.
+#[cfg(test)]
 pub fn run_with<R: GhRunner>(
     cfg: &Config,
     root: &Path,
@@ -339,16 +351,33 @@ pub fn run_with<R: GhRunner>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<bool, String> {
+    run_end(cfg, root, opts, deps, out, err).map(|end| match end {
+        ImplementEnd::LockBusy => true,
+        ImplementEnd::Done { ok, .. } => ok,
+    })
+}
+
+/// `run_with` with how the pass ended, for the loop entry point and the daemon.
+pub fn run_end<R: GhRunner>(
+    cfg: &Config,
+    root: &Path,
+    opts: &ImplementOpts,
+    deps: &ImplementDeps<R>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ImplementEnd, String> {
     implement_refusal(root, cfg, opts.dry_run)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone()).with_triage_state(cfg.states.triage.clone());
     if opts.dry_run {
-        return dry_pass(cfg, &linear, opts, deps, out, err);
+        return dry_pass(cfg, &linear, opts, deps, out, err).map(|ok| ImplementEnd::Done { ok, changed: false });
     }
 
     // The lock first, then the database: a pass that finds the lock held creates and migrates nothing.
-    let Some((_lock, store)) = crate::begin_live_pass_with(&lock::implement_lock_path(&cfg.db_path), &cfg.db_path, out)? else { return Ok(true) };
+    let Some((_lock, store)) = crate::begin_live_pass_with(&lock::implement_lock_path(&cfg.db_path), &cfg.db_path, out)? else {
+        return Ok(ImplementEnd::LockBusy);
+    };
     crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
     require_main_checkout(deps.shell, root)?;
     // A station, a gate or a push is running when an interrupt comes: the handlers let the pass end between two steps.
@@ -363,7 +392,13 @@ pub fn run_with<R: GhRunner>(
     let live = Live { cfg, root, shell: deps.shell, linear: &linear, store: &store, secrets: &secrets, opts, now: &*deps.now, interrupted: &*deps.interrupted };
     let report = (deps.live)(&live)?;
     let ended_at = (deps.now)();
-    Ok(finish_pass(&report, false, (started_at, ended_at), (deps.interrupted)(), Some(&store), out, err))
+    let ok = finish_pass(&report, false, (started_at, ended_at), (deps.interrupted)(), Some(&store), out, err);
+    Ok(ImplementEnd::Done { ok, changed: implement_changed(&report, false) })
+}
+
+/// Whether an implement pass did something: a live pass that moved an issue at least one step or handed one back.
+pub fn implement_changed(report: &ImplementReport, dry_run: bool) -> bool {
+    !dry_run && (report.advanced > 0 || report.handed_back > 0)
 }
 
 /// A dry run: what each working issue would do next, from reads alone. No lock, no database file (the pass is handed a store
@@ -559,32 +594,6 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         secrets: live.secrets,
     };
     Ok(implement_once(&env, live.opts))
-}
-
-/// `treadle implement once` against the real Linear, GitHub, `sbx`, git and clock. A relative `--root` is made absolute first:
-/// the pass runs git, the gates and the factory scripts from other directories.
-pub fn run(args: &[String]) -> Result<bool, String> {
-    let parsed = parse(args)?;
-    let root = std::fs::canonicalize(&parsed.root).map_err(|e| format!("the repository {} cannot be found: {e}", parsed.root.display()))?;
-    // Absolute: the gate sandbox subcommand is started in another directory.
-    let config_file = std::fs::canonicalize(&parsed.config).map_err(|e| format!("the configuration {} cannot be found: {e}", parsed.config.display()))?;
-    let cfg = config::load(&root, &parsed.config).map_err(|problems| problems.join("\n"))?;
-    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    // Every command goes through the one shell, so each has a time limit and an interrupt ends it.
-    let real_shell = RealShell { interrupted: sandbox::interrupted };
-    let sbx = Sbx::new(Process);
-    let deps = ImplementDeps {
-        linear_url: LINEAR_URL,
-        gh: Box::new(|| ShellGh { shell: &real_shell }),
-        shell: &real_shell,
-        install_handlers: Box::new(sandbox::install_signal_handlers),
-        interrupted: Box::new(sandbox::interrupted),
-        now: Box::new(now),
-        prepare_host: Box::new(|runner, err| triage_cmd::prepare_host(runner, &sbx, &Process, &now, err)),
-        live: Box::new(|live| live_pass(live, &config_file)),
-    };
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    run_with(&cfg, &root, &parsed.opts, &deps, &mut out, &mut err)
 }
 
 // ------------------------------------------------------------------------------------------------------ the dry run's parts
@@ -783,9 +792,9 @@ mod tests {
     #[test]
     fn parse_takes_once_dry_run_max_config_and_root() {
         let p = parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
-        assert_eq!(p, Parsed { config: "t.toml".into(), root: ".".into(), opts: ImplementOpts { max: None, dry_run: false } });
+        assert_eq!(p, Parsed { config: "t.toml".into(), root: ".".into(), opts: ImplementOpts::default() });
         let p = parse(&v(&["implement", "once", "--dry-run", "--max", "3", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert_eq!(p, Parsed { config: "t.toml".into(), root: "r".into(), opts: ImplementOpts { max: Some(3), dry_run: true } });
+        assert_eq!(p, Parsed { config: "t.toml".into(), root: "r".into(), opts: ImplementOpts { max: Some(3), dry_run: true, ..Default::default() } });
     }
 
     #[test]
@@ -940,7 +949,7 @@ mod tests {
     }
 
     fn opts(dry_run: bool) -> ImplementOpts {
-        ImplementOpts { max: None, dry_run }
+        ImplementOpts { max: None, dry_run, ..Default::default() }
     }
 
     /// A Linear that answers the key's user and an empty list of issues.

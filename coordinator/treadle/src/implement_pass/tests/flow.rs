@@ -395,10 +395,10 @@ fn a_revised_plan_reaches_the_test_writer_without_its_header_its_revised_line_or
 #[test]
 fn the_tests_flow_dry_run_names_its_own_steps() {
     let rig = tests_rig();
-    let report = rig.run_with(ImplementOpts { max: None, dry_run: true });
+    let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert_eq!(report.lines, ["CLM-7: would make the workspace"]);
     rig.w.s.borrow_mut().wt = Some(sha(0));
-    let report = rig.run_with(ImplementOpts { max: None, dry_run: true });
+    let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert_eq!(report.lines, ["CLM-7: would run the test-writer"]);
     assert!(rig.w.written().is_empty());
 }
