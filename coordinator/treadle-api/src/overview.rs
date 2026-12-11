@@ -1,0 +1,56 @@
+//! The overview page: projects, limits and who is waited for.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Fresh, Waiting};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Overview {
+    pub fresh: Fresh,
+    pub projects: Vec<ProjectSummary>,
+    pub limits: Limits,
+    pub waiting: Vec<WaitingRow>,
+    /// Issues of projects the GUI configuration does not list. Older JSON without it reads as 0.
+    #[serde(default)]
+    pub unlisted_issues: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub name: String,
+    pub paused: bool,
+    pub in_flight: u32,
+    pub prs_awaiting: u32,
+    pub waiting: u32,
+    pub now: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    pub in_flight: Counted,
+    pub prs_awaiting: Counted,
+    pub merging: Option<MergingNote>,
+    /// `None`: not recorded yet.
+    pub heavy_builds: Option<Counted>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counted {
+    pub used: u32,
+    pub of: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MergingNote {
+    pub held: bool,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaitingRow {
+    pub key: String,
+    pub project: String,
+    pub title: Option<String>,
+    pub what: Waiting,
+    pub detail: String,
+}

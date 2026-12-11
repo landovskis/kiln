@@ -1,0 +1,358 @@
+//! Writes a fixture database for looking at the GUI, and a `treadle-gui.fixture.toml` that points at it.
+//!
+//! ```text
+//! cargo run -p treadle-gui-server --example make_fixture --features test-support -- /path/fixture.db [/path/config.toml] [--stale]
+//! ```
+//!
+//! The config defaults to `treadle-gui.fixture.toml` next to the database. Both files must not exist yet; nothing is
+//! overwritten and nothing but those two paths is written. The tables are the store's own, made by the `testdb`
+//! helpers. All times are relative to the moment this runs, so the store reads as recent; `--stale` makes the newest
+//! decision two hours old instead (the GUI then warns that its data may be old). The config has three projects (one
+//! paused), port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `treadle-gui/dist`.
+//! Nothing is read from a real database and nothing touches the network.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, params};
+use treadle_gui_server::testdb;
+
+const REPO: &str = "alandovskis/cityloom";
+const USAGE: &str = "usage: make_fixture <fixture.db> [<config.toml>] [--stale]";
+
+const CITYLOOM: &str = "11111111-1111-4111-8111-111111111111";
+const TREADLE: &str = "22222222-2222-4222-8222-222222222222";
+const DOCS: &str = "33333333-3333-4333-8333-333333333333";
+
+const HOSTILE_IMG: &str = "<img src=x onerror=alert(1)>";
+const HOSTILE_MARKUP: &str = "\"quoted\" & <b>bold</b>";
+
+const MIN: i64 = 60;
+const HOUR: i64 = 3600;
+
+/// One decision row of an issue: where it went and who owned it, `ago` seconds before the newest decision.
+struct Step {
+    ago: i64,
+    place: &'static str,
+    owner: &'static str,
+}
+
+struct Issue {
+    key: &'static str,
+    project: &'static str,
+    title: String,
+    state: &'static str,
+    pr: Option<(i64, &'static str)>,
+    /// Oldest first.
+    steps: Vec<Step>,
+}
+
+fn step(ago: i64, place: &'static str, owner: &'static str) -> Step {
+    Step { ago, place, owner }
+}
+
+/// The issues: every column of the line but Review has a card, and five are in flight (the shared limit).
+fn issues() -> Vec<Issue> {
+    let long = "L".repeat(300);
+    vec![
+        // Triage
+        Issue {
+            key: "CLM-101",
+            project: CITYLOOM,
+            title: "Add a ruler to the street editor".into(),
+            state: "Todo",
+            pr: None,
+            steps: vec![step(20 * HOUR, "TriageQueue", "—")],
+        },
+        Issue {
+            key: "CLM-102",
+            project: CITYLOOM,
+            title: long,
+            state: "Todo",
+            pr: None,
+            steps: vec![step(19 * HOUR, "TriageQueue", "intake"), step(18 * HOUR, "Plan", "—")],
+        },
+        Issue { key: "TRD-25", project: TREADLE, title: HOSTILE_MARKUP.into(), state: "Todo", pr: None, steps: vec![step(5 * HOUR, "Plan", "—")] },
+        Issue {
+            key: "DOC-6",
+            project: DOCS,
+            title: "Explain the junction rules".into(),
+            state: "Todo",
+            pr: None,
+            steps: vec![step(7 * HOUR, "TriageQueue", "—")],
+        },
+        // Implement
+        Issue {
+            key: "CLM-103",
+            project: CITYLOOM,
+            title: "Widen the street editor".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![step(15 * HOUR, "Plan", "intake"), step(14 * HOUR, "MakeWorktree", "implement"), step(13 * HOUR, "BuildImplement", "implement")],
+        },
+        Issue {
+            key: "CLM-104",
+            project: CITYLOOM,
+            title: "Snap junction arms to a grid".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![step(12 * HOUR, "Plan", "intake"), step(11 * HOUR, "BuildFromPlan { gate_first: true }", "—")],
+        },
+        Issue {
+            key: "TRD-21",
+            project: TREADLE,
+            title: "Show the shared limits on the overview".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![
+                step(22 * HOUR, "BuildImplement", "implement"),
+                step(10 * HOUR, "Review", "implement"),
+                step(9 * HOUR, "RejectedNotBuilt { k: 2 }", "implement"),
+            ],
+        },
+        Issue {
+            key: "TRD-23",
+            project: TREADLE,
+            title: "Keep the last data when the store is busy".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![step(8 * HOUR, "Review", "implement"), step(6 * HOUR, "FindingsAtHead", "—")],
+        },
+        Issue {
+            key: "DOC-5",
+            project: DOCS,
+            title: "Write the README".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![step(4 * HOUR, "MakeWorktree", "implement")],
+        },
+        // Merge: two PRs awaiting approval
+        Issue {
+            key: "CLM-105",
+            project: CITYLOOM,
+            title: "Colour the districts by density".into(),
+            state: "In Review",
+            pr: Some((412, "9f3c2ab41d")),
+            steps: vec![step(16 * HOUR, "BuildImplement", "implement"), step(3 * HOUR, "Review", "implement"), step(0, "InReview", "merge")],
+        },
+        Issue {
+            key: "TRD-22",
+            project: TREADLE,
+            title: HOSTILE_IMG.into(),
+            state: "In Review",
+            pr: Some((77, "c5e0971fa2")),
+            steps: vec![step(21 * HOUR, "BuildImplement", "implement"), step(2 * HOUR, "InReview", "merge")],
+        },
+        // Handed back
+        Issue {
+            key: "CLM-106",
+            project: CITYLOOM,
+            title: "Decide the minimum lane width".into(),
+            state: "In Progress",
+            pr: None,
+            steps: vec![step(23 * HOUR, "BuildImplement", "implement"), step(90 * MIN, "WaitingForPerson", "implement")],
+        },
+        // Done
+        Issue {
+            key: "CLM-107",
+            project: CITYLOOM,
+            title: "Fix the bridge tiles".into(),
+            state: "Done",
+            pr: Some((398, "0b77d1e3c9")),
+            steps: vec![step(23 * HOUR + 30 * MIN, "InReview", "merge"), step(22 * HOUR + 30 * MIN, "Closed", "—")],
+        },
+        Issue {
+            key: "CLM-108",
+            project: CITYLOOM,
+            title: "Release 0.37.0 notes".into(),
+            state: "Done",
+            pr: Some((405, "a14d90f6e8")),
+            steps: vec![step(8 * HOUR, "InReview", "merge"), step(5 * HOUR, "WatchDeploy", "—")],
+        },
+        Issue { key: "DOC-8", project: DOCS, title: "Fix the broken links".into(), state: "Done", pr: None, steps: vec![step(17 * HOUR, "Closed", "—")] },
+        // Other: a place this build does not know, and an issue not placed
+        Issue {
+            key: "TRD-24",
+            project: TREADLE,
+            title: "A place from a newer Treadle".into(),
+            state: "Todo",
+            pr: None,
+            steps: vec![step(3 * HOUR, "Banana { ripe: true }", "—")],
+        },
+    ]
+}
+
+/// A station attempt: issue, station, provider, model, outcome, detail, and how long ago it ended (seconds before the newest decision).
+type Attempt = (&'static str, &'static str, &'static str, Option<&'static str>, &'static str, String, i64);
+
+fn attempts() -> Vec<Attempt> {
+    vec![
+        ("CLM-103", "plan", "claude", Some("claude-opus-4-7"), "succeeded", "Plan written.".into(), 15 * HOUR),
+        ("CLM-103", "build", "claude", Some("claude-sonnet-5-5"), "failed", "The gate failed: 2 tests red.".into(), 12 * HOUR),
+        ("CLM-103", "build", "claude", Some("claude-sonnet-5-5"), "limit_reached", "Usage limit reached; resets in 5 hours.".into(), 40 * MIN),
+        ("CLM-104", "build", "codex", None, "login_error", "The provider asked for a new login.".into(), 11 * HOUR),
+        ("CLM-104", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built; the gate is next.".into(), 10 * HOUR),
+        ("CLM-105", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built and gated.".into(), 16 * HOUR),
+        ("CLM-105", "review", "claude", Some("claude-opus-4-7"), "succeeded", "No findings at the head.".into(), 3 * HOUR),
+        ("CLM-106", "build", "claude", Some("claude-sonnet-5-5"), "failed", HOSTILE_IMG.into(), 100 * MIN),
+        ("TRD-21", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built.".into(), 22 * HOUR),
+        ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "Rejected: the limits row hides the merge note.".into(), 10 * HOUR),
+        ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "\"quoted\" & <b>bold</b> notes in the finding.".into(), 9 * HOUR),
+        ("TRD-22", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built and gated.".into(), 21 * HOUR),
+        ("DOC-5", "plan", "claude", Some("claude-sonnet-5-5"), "succeeded", "Plan written.".into(), 5 * HOUR),
+        ("CLM-108", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built.".into(), 9 * HOUR),
+    ]
+}
+
+fn toml_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn write_rows(db: &Connection, now: i64, newest: i64) {
+    let at = |ago: i64| newest - ago;
+    for issue in issues() {
+        let last = issue.steps.len() - 1;
+        for (i, s) in issue.steps.iter().enumerate() {
+            // Only the newest row of an issue carries its PR; earlier rows were before the PR existed.
+            let (pr, head) = match issue.pr {
+                Some((n, h)) if i == last || s.place == "InReview" => (Some(n), Some(h)),
+                _ => (None, None),
+            };
+            db.execute(
+                "INSERT INTO decisions (repo, project_id, identifier, place, owner, at, title, state, pr_number, pr_head) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![REPO, issue.project, issue.key, s.place, s.owner, at(s.ago), issue.title, issue.state, pr, head],
+            )
+            .unwrap();
+        }
+    }
+    for (issue, station, provider, model, outcome, detail, ago) in attempts() {
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, 'worktree', ?6, ?7, ?8, ?9)",
+            params![REPO, issue, station, provider, model, outcome, detail, at(ago) - 8 * MIN, at(ago)],
+        )
+        .unwrap();
+    }
+    for (issue, sha, action, detail, ago) in [
+        ("CLM-108", "a14d90f6e8", "waited", "the deploy workflow was still running", 5 * HOUR + 10 * MIN),
+        ("CLM-108", "a14d90f6e8", "finished", "closed the issue; deleted the branch", 5 * HOUR),
+        ("CLM-107", "0b77d1e3c9", "finished", "closed the issue; deleted the branch", 22 * HOUR + 30 * MIN),
+        ("CLM-106", "7d2e55b0aa", "handed_back", "labelled deploy-failed; posted the handed-back record", 90 * MIN),
+    ] {
+        db.execute(
+            "INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![REPO, issue, sha, action, detail, at(ago)],
+        )
+        .unwrap();
+    }
+    // Intake passes, then merge passes; the latest of each is the newest.
+    for (start_ago, took, taken, planned, handed_back, stopped_on) in
+        [(20 * HOUR, 60, 3, 3, 0, None), (12 * HOUR, 45, 2, 1, 1, None), (4 * HOUR, 70, 1, 1, 0, Some("the Linear queue was unreachable"))]
+    {
+        db.execute(
+            "INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![at(start_ago), at(start_ago) + took, taken, planned, handed_back, stopped_on],
+        )
+        .unwrap();
+    }
+    for (start_ago, outcome, dispatched, merged, records, handed_back, errors, stopped_on) in [
+        (22 * HOUR + 40 * MIN, "Merged: #398 (0.36.1, merge 0b77d1e3c9)", 1, 1, 1, 0, 0, None),
+        (8 * HOUR, "Merged: #405 (0.37.0, merge a14d90f6e8)", 1, 1, 1, 0, 0, None),
+        (2 * HOUR, "Stopped at: step 7.1, main's last deploy", 1, 0, 0, 1, 1, Some("Stopped at: step 7.1, main's last deploy")),
+    ] {
+        db.execute(
+            "INSERT INTO merge_passes (started_at, ended_at, outcome, dispatched, merged, records, handed_back, errors, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![at(start_ago), at(start_ago) + 120, outcome, dispatched, merged, records, handed_back, errors, stopped_on],
+        )
+        .unwrap();
+    }
+    // One open merge stop: the pass above stopped on it.
+    db.execute(
+        "INSERT INTO merge_stops (step, reason, integration_pr, head, at, cleared_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+        params!["step 7.1, main's last deploy", "the deploy of main is still running", Some(412), "9f3c2ab41d", at(2 * HOUR)],
+    )
+    .unwrap();
+    // A stop that was cleared a day ago, for the history.
+    db.execute(
+        "INSERT INTO merge_stops (step, reason, integration_pr, head, at, cleared_at) VALUES ('Start', 'a branch was not up to date', NULL, NULL, ?1, ?2)",
+        params![now - 26 * HOUR, now - 25 * HOUR],
+    )
+    .unwrap();
+}
+
+fn config_text(db: &Path, static_dir: &Path) -> String {
+    format!(
+        "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
+         db_path = {}\nrepo = {}\nport = 8788\nstatic_dir = {}\n\n\
+         [[projects]]\nname = \"CityLoom\"\nlinear_project_id = \"{CITYLOOM}\"\n\n\
+         [[projects]]\nname = \"Treadle\"\nlinear_project_id = \"{TREADLE}\"\n\n\
+         [[projects]]\nname = \"Docs\"\nlinear_project_id = \"{DOCS}\"\npaused = true\n",
+        toml_str(&db.display().to_string()),
+        toml_str(REPO),
+        toml_str(&static_dir.display().to_string()),
+    )
+}
+
+fn run() -> Result<(PathBuf, PathBuf), String> {
+    let mut stale = false;
+    let mut paths = Vec::new();
+    for arg in std::env::args().skip(1) {
+        if arg == "--stale" {
+            stale = true;
+        } else {
+            paths.push(PathBuf::from(arg));
+        }
+    }
+    let (db_path, config_path) = match paths.as_slice() {
+        [db] => (db.clone(), db.parent().unwrap_or(Path::new("")).join("treadle-gui.fixture.toml")),
+        [db, config] => (db.clone(), config.clone()),
+        _ => return Err(USAGE.to_string()),
+    };
+    for path in [&db_path, &config_path] {
+        if path.exists() {
+            return Err(format!("{} already exists; this program never overwrites a file", path.display()));
+        }
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
+    // The newest decision: two minutes old, or two hours with --stale.
+    let newest = now - if stale { 2 * HOUR } else { 2 * MIN };
+
+    // The database is written in a transaction, so a failure leaves a file no GUI could mistake for a full one.
+    let db = testdb::full(&db_path);
+    db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+    write_rows(&db, now, newest);
+    db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+    drop(db);
+
+    let coordinator = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no parent of the crate")?;
+    let static_dir = coordinator.join("treadle-gui").join("dist");
+    let db_abs = std::path::absolute(&db_path).map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&config_path).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    file.write_all(config_text(&db_abs, &static_dir).as_bytes()).map_err(|e| e.to_string())?;
+    Ok((db_abs, config_path))
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok((db, config)) => {
+            println!("wrote {}\nwrote {}", db.display(), config.display());
+            println!("run: treadle-gui --config {}", config.display());
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("make_fixture: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "treadle-gui"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+any_spawner = { version = "0.3.0", features = ["wasm-bindgen"] }
+js-sys = "0.3.107"
+leptos = { version = "0.8.23", features = ["csr"] }
+send_wrapper = "0.6.0"
+serde = "1.0.230"
+serde_json = "1.0.157"
+treadle-api = { version = "0.1.0", path = "../treadle-api" }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = ["AbortController", "AbortSignal", "Document", "Element", "Event", "EventTarget", "Headers", "HtmlElement", "Location", "Request", "RequestCache", "RequestInit", "RequestMode", "Response", "VisibilityState", "Window"] }
+
+[dev-dependencies]
+leptos = { version = "0.8.23", features = ["ssr"] }

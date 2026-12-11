@@ -21,6 +21,8 @@ pub struct Decision {
     pub state: String,
     pub place: Place,
     pub owner: Loop,
+    /// The issue's open PR as `(number, head)`; `None` when it has none open.
+    pub pr: Option<(u64, String)>,
     pub at: i64,
 }
 
@@ -303,6 +305,13 @@ impl Store {
         if !has_rerun_at {
             db.execute_batch("ALTER TABLE merge_batches ADD COLUMN rerun_at INTEGER")?;
         }
+        // Additive: a database made before the decisions kept their title, state and open PR gets those columns.
+        for (name, sql_type) in [("title", "TEXT"), ("state", "TEXT"), ("pr_number", "INTEGER"), ("pr_head", "TEXT")] {
+            let has = db.prepare("SELECT 1 FROM pragma_table_info('decisions') WHERE name = ?1")?.exists([name])?;
+            if !has {
+                db.execute_batch(&format!("ALTER TABLE decisions ADD COLUMN {name} {sql_type}"))?;
+            }
+        }
         crate::store_daemon::create_tables(&db)?;
         Ok(Store { db })
     }
@@ -310,8 +319,19 @@ impl Store {
     /// Records one decision. This is the only write the program makes.
     pub fn record(&self, d: &Decision) -> Result<(), StoreError> {
         self.db.execute(
-            "INSERT OR REPLACE INTO decisions (repo, project_id, identifier, place, owner, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![d.key.repo, d.project, d.key.identifier, format!("{:?}", d.place), loop_name(d.owner), d.at],
+            "INSERT OR REPLACE INTO decisions (repo, project_id, identifier, place, owner, at, title, state, pr_number, pr_head) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                d.key.repo,
+                d.project,
+                d.key.identifier,
+                format!("{:?}", d.place),
+                loop_name(d.owner),
+                d.at,
+                d.title,
+                d.state,
+                d.pr.as_ref().map(|(n, _)| pr_to_sql(*n)).transpose()?,
+                d.pr.as_ref().map(|(_, h)| h.as_str()),
+            ],
         )?;
         Ok(())
     }
@@ -519,6 +539,25 @@ impl Store {
         .collect()
     }
 
+    /// Each stored row's `(identifier, title, state, open PR)`, oldest first.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub fn decision_details(&self) -> Vec<(String, Option<String>, Option<String>, Option<(u64, String)>)> {
+        let mut stmt = self.db.prepare("SELECT identifier, title, state, pr_number, pr_head FROM decisions ORDER BY at, identifier").unwrap();
+        stmt.query_map([], |r| {
+            let number: Option<i64> = r.get(3)?;
+            let head: Option<String> = r.get(4)?;
+            let pr = match (number, head) {
+                (Some(n), Some(h)) => Some((pr_from_sql(n)?, h)),
+                _ => None,
+            };
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, pr))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    }
+
     /// The stored rows as `(project_id, identifier, place, owner, at)`, oldest first.
     #[cfg(test)]
     pub fn rows(&self) -> Vec<(String, String, String, String, i64)> {
@@ -719,6 +758,7 @@ mod tests {
             state: "Todo".into(),
             place: Place::Plan,
             owner: Loop::Intake,
+            pr: None,
             at,
         }
     }
@@ -878,6 +918,39 @@ mod tests {
         // Opened again, with the column there already.
         let again = Store::open(&path).unwrap();
         assert_eq!(again.lineage_for(20).unwrap().unwrap().rerun_at, Some(555));
+    }
+
+    #[test]
+    fn an_old_decisions_table_gains_the_new_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE decisions (repo TEXT NOT NULL, project_id TEXT NOT NULL, identifier TEXT NOT NULL, place TEXT NOT NULL, owner TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, project_id, identifier, at));
+                 INSERT INTO decisions VALUES ('o/r', 'p1', 'CLM-1', 'Plan', 'intake', 100);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.decision_details(), vec![("CLM-1".to_string(), None, None, None)]);
+        let again = Store::open(&path).unwrap();
+        assert_eq!(again.decision_details(), vec![("CLM-1".to_string(), None, None, None)]);
+    }
+
+    #[test]
+    fn a_decision_keeps_its_title_state_and_pr() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let mut d = decision(1, 100);
+        d.title = "Sample".into();
+        d.state = "In Review".into();
+        d.pr = Some((1001, "4be19c2".into()));
+        store.record(&d).unwrap();
+        assert_eq!(
+            store.decision_details(),
+            vec![("CLM-1".to_string(), Some("Sample".to_string()), Some("In Review".to_string()), Some((1001, "4be19c2".to_string())))]
+        );
     }
 
     #[test]
@@ -1053,6 +1126,90 @@ mod tests {
         assert_eq!(b.open_stop().unwrap().unwrap().id, id);
         assert!(b.clear_stop(200).unwrap());
         assert!(a.record_stop(&stop(300)).is_ok());
+    }
+
+    /// The GUI server reads this file with its own SQL; renaming or dropping a column it needs fails here.
+    #[test]
+    fn the_gui_reader_still_understands_the_store() {
+        use treadle_gui_server::reader::Reader;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).unwrap();
+        let mut d = decision(7, 100);
+        d.place = Place::InReview;
+        d.owner = Loop::Merge;
+        d.pr = Some((12, "abc".into()));
+        store.record(&d).unwrap();
+        store
+            .record_deploy_action(&DeployAction {
+                repo: "o/r".into(),
+                identifier: "CLM-7".into(),
+                merge_sha: "sha".into(),
+                action: "deployed".into(),
+                detail: "ok".into(),
+                at: 110,
+            })
+            .unwrap();
+        store
+            .record_attempt(&StationAttempt {
+                repo: "o/r".into(),
+                issue: "CLM-7".into(),
+                station: "build".into(),
+                provider: "claude".into(),
+                model: Some("m".into()),
+                sandbox: "sb".into(),
+                outcome: "succeeded".into(),
+                detail: "d".into(),
+                started_at: 1,
+                ended_at: 2,
+            })
+            .unwrap();
+        store.record_intake_pass(&IntakePass { started_at: 1, ended_at: 2, taken: 3, planned: 2, handed_back: 1, stopped_on: None }).unwrap();
+        store
+            .record_merge_pass(&MergePass {
+                started_at: 1,
+                ended_at: 2,
+                outcome: "merged".into(),
+                dispatched: true,
+                merged: 2,
+                records: 1,
+                handed_back: 0,
+                errors: 0,
+                stopped_on: None,
+            })
+            .unwrap();
+        store.record_stop(&stop(120)).unwrap();
+
+        let reader = Reader::open(&path);
+        let latest = reader.latest_decisions("o/r").unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(
+            (latest[0].identifier.as_str(), latest[0].title.as_deref(), latest[0].state.as_deref(), latest[0].at),
+            ("CLM-7", Some("t"), Some("Todo"), 100)
+        );
+        assert_eq!(latest[0].pr.as_ref().map(|p| (p.number, p.head.as_str())), Some((12, "abc")));
+        assert_eq!((latest[0].place.clone(), latest[0].owner), (treadle_gui_server::reader::PlaceName::InReview, treadle_gui_server::reader::Owner::Merge));
+        assert_eq!(reader.decision_history("o/r", "CLM-7").unwrap().len(), 1);
+        let attempts = reader.attempts("o/r", "CLM-7").unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!((attempts[0].station.as_str(), attempts[0].provider.as_str(), attempts[0].model.as_deref()), ("build", "claude", Some("m")));
+        assert_eq!((attempts[0].sandbox.as_str(), attempts[0].outcome.as_str(), attempts[0].started_at, attempts[0].ended_at), ("sb", "succeeded", 1, 2));
+        let deploys = reader.deploy_actions("o/r", "CLM-7").unwrap();
+        assert_eq!(deploys.len(), 1);
+        assert_eq!((deploys[0].merge_sha.as_str(), deploys[0].action.as_str(), deploys[0].detail.as_str(), deploys[0].at), ("sha", "deployed", "ok", 110));
+        let intake = reader.intake_passes(5).unwrap();
+        assert_eq!(intake.len(), 1);
+        assert_eq!((intake[0].taken, intake[0].planned, intake[0].handed_back, intake[0].stopped_on.clone()), (3, 2, 1, None));
+        let merges = reader.merge_passes(5).unwrap();
+        assert_eq!(merges.len(), 1);
+        assert_eq!((merges[0].outcome.as_str(), merges[0].dispatched, merges[0].merged, merges[0].records), ("merged", true, 2, 1));
+        let open = reader.open_merge_stop().unwrap().unwrap();
+        assert_eq!(
+            (open.step.as_str(), open.reason.as_str(), open.integration_pr, open.head.as_deref(), open.at),
+            ("5.1", "just db failed", Some(42), Some("abc"), 120)
+        );
+        assert_eq!(reader.newest_decision_at("o/r").unwrap(), Some(100));
     }
 
     fn lease(issue: &str, step: &str, heavy: bool, expires_at: i64) -> Step {

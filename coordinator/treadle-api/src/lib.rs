@@ -1,0 +1,134 @@
+//! The wire types shared by the Treadle GUI server and its browser client.
+
+pub mod attention;
+pub mod fresh;
+pub mod health;
+pub mod issue;
+pub mod judging;
+pub mod line;
+pub mod morning;
+pub mod overview;
+pub mod place;
+
+pub use attention::*;
+pub use fresh::*;
+pub use health::*;
+pub use issue::*;
+pub use judging::*;
+pub use line::*;
+pub use morning::*;
+pub use overview::*;
+pub use place::*;
+
+use serde::{Deserialize, Serialize};
+
+/// The body of every error response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Serialize, de::DeserializeOwned};
+    use std::fmt::Debug;
+
+    fn round_trips<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: T) {
+        let json = serde_json::to_string(&value).unwrap();
+        assert_eq!(serde_json::from_str::<T>(&json).unwrap(), value, "{json}");
+    }
+
+    fn fresh_sample() -> Fresh {
+        Fresh { as_of: Some(100), stale: false }
+    }
+
+    fn limits() -> Limits {
+        Limits {
+            in_flight: Counted { used: 2, of: 5 },
+            prs_awaiting: Counted { used: 1, of: 5 },
+            merging: Some(MergingNote { held: true, reason: "deploy pending".into() }),
+            heavy_builds: None,
+        }
+    }
+
+    fn row() -> AttentionRow {
+        AttentionRow { key: Some("CLM-904".into()), title: "t".into(), detail: "d".into(), link: Link { label: "open".into(), href: "#/issue/CLM-904".into() } }
+    }
+
+    #[test]
+    fn an_overview_without_unlisted_issues_still_parses_as_zero() {
+        let mut v = serde_json::to_value(Overview { fresh: fresh_sample(), projects: vec![], limits: limits(), waiting: vec![], unlisted_issues: 4 }).unwrap();
+        v.as_object_mut().unwrap().remove("unlisted_issues");
+        let back: Overview = serde_json::from_value(v).unwrap();
+        assert_eq!(back.unlisted_issues, 0);
+    }
+
+    #[test]
+    fn every_type_round_trips_through_json() {
+        round_trips(Overview {
+            fresh: fresh_sample(),
+            projects: vec![ProjectSummary { name: "cityloom".into(), paused: false, in_flight: 1, prs_awaiting: 2, waiting: 3, now: vec!["CLM-1".into()] }],
+            limits: limits(),
+            waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
+            unlisted_issues: 2,
+        });
+        round_trips(Line {
+            fresh: fresh_sample(),
+            project: "cityloom".into(),
+            columns: vec![LineColumn {
+                column: Column::Merge,
+                cards: vec![IssueCard {
+                    key: "CLM-3".into(),
+                    title: Some("T".into()),
+                    place: PlaceName::InReview,
+                    owner: Owner::Merge,
+                    pr: Some(PrRef { number: 7, head: "abc".into() }),
+                    at: 5,
+                    waits_for: Some("approval".into()),
+                }],
+            }],
+        });
+        round_trips(Issue {
+            fresh: fresh_sample(),
+            key: "CLM-4".into(),
+            project: "cityloom".into(),
+            title: None,
+            state: Some("Todo".into()),
+            place_history: vec![PlacePoint { at: 1, place: PlaceName::Plan, owner: Owner::Intake }],
+            attempts: vec![Attempt {
+                station: "build".into(),
+                provider: "claude".into(),
+                model: Some("m".into()),
+                outcome: AttemptOutcome::LimitReached,
+                detail: "d".into(),
+                started_at: 1,
+                ended_at: 2,
+            }],
+            deploy_actions: vec![DeployStep { at: 3, action: "watch".into(), detail: "d".into() }],
+            records_note: "n".into(),
+            hidden_tests: HiddenTestsAccess::NeedsToken,
+        });
+        round_trips(JudgingRun { key: "CLM-5".into(), project: "cityloom".into(), at: 9, reason: "r".into(), attempt: 1, of: 3 });
+        round_trips(Health {
+            fresh: fresh_sample(),
+            providers: vec![ProviderState { name: "claude".into(), state: "ok".into(), until: Some(10), note: "".into() }],
+            queue: vec![QueueRow { key: "CLM-6".into(), project: "cityloom".into(), next_step: "plan".into(), why: "w".into() }],
+            webhooks: vec![WebhookState { source: "linear".into(), last_delivery: None, state: "idle".into() }],
+            sweep: Some(SweepState { last_at: Some(4), note: "n".into() }),
+            passes: vec![PassNote { loop_name: "intake".into(), ended_at: 8, summary: "s".into() }],
+            judging: vec![],
+            unrecorded: vec!["heavy builds: not recorded yet".into()],
+        });
+        round_trips(Attention { fresh: fresh_sample(), decide: vec![row()], check: vec![], no_action: vec![row()] });
+        round_trips(Morning {
+            fresh: fresh_sample(),
+            summary: "s".into(),
+            totals: limits(),
+            start_here: vec![row()],
+            since: vec![TimelineEntry { at: 1, text: "t".into() }],
+            today: vec![],
+        });
+        round_trips(ApiError { error: "nope".into() });
+    }
+}

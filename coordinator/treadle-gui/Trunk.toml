@@ -1,0 +1,5 @@
+# Build with `trunk build --release` from this folder; the bundle lands in `dist/`.
+[build]
+target = "index.html"
+dist = "dist"
+public_url = "/"

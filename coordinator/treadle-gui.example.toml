@@ -1,0 +1,29 @@
+# Settings of the Treadle GUI (`treadle-gui --config treadle-gui.toml`). It only reads: it never writes the store.
+# The server listens on 127.0.0.1 only; there is no key to change the address, and a `bind` key is refused.
+
+# Treadle's database, as in treadle.toml. It need not exist yet: the GUI shows an empty, stale store until it does.
+db_path = "/var/lib/treadle/treadle.db"
+
+# The GitHub repository the factory works on, as owner/name.
+repo = "alandovskis/cityloom"
+
+# The port on 127.0.0.1 (1-65535).
+port = 8788
+
+# The built front end: the folder build-gui.sh writes (treadle-gui/dist), with index.html and its files. Nothing outside
+# this folder is ever served.
+static_dir = "/path/to/cityloom/.claude/factory/coordinator/treadle-gui/dist"
+
+# Optional. A file (mode 0600, chmod 600) holding the token that unlocks hidden-test details. When this key is set the
+# file must load or the server refuses to start; leave the key out to turn the details off.
+# hidden_token_file = "/etc/treadle/hidden-token"
+
+# Optional, default 1800. How old the newest decision may be, in seconds, before the GUI calls the store stale.
+# stale_after_secs = 1800
+
+# One entry per Linear project, as in treadle.toml.
+[[projects]]
+name = "cityloom"
+linear_project_id = "00000000-0000-0000-0000-000000000000"
+# Optional, default false. true shows the project as paused.
+paused = false

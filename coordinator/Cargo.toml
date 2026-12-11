@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["treadle-core", "treadle"]
+members = ["treadle-core", "treadle", "treadle-api", "treadle-gui-server", "treadle-gui", "treadle-gui-bin"]

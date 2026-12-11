@@ -326,6 +326,7 @@ Running: none
             state: state.into(),
             place,
             owner,
+            pr: None,
             at: 1_796_205_600,
         }
     }

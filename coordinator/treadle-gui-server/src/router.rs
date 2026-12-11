@@ -1,0 +1,346 @@
+//! Routes `GET /api/...` to the views and turns read errors into fixed JSON errors.
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use treadle_api::ApiError;
+
+use crate::hidden::{self, HiddenSource, Token};
+use crate::http::{Guard, Req, Resp};
+use crate::judging::{JudgingSource, Unavailable};
+use crate::reader::{ReadError, Reader};
+use crate::views;
+
+/// The shared limit of issues in flight.
+pub const IN_FLIGHT_LIMIT: u32 = 5;
+/// The shared limit of open pull requests.
+pub const PR_LIMIT: u32 = 5;
+/// Longest route key accepted, in bytes.
+const MAX_KEY: usize = 100;
+
+pub struct GuiConfig {
+    pub repo: String,
+    pub projects: Vec<ProjectEntry>,
+    /// Default 1800.
+    pub stale_after_secs: i64,
+    pub heavy_builds: Option<u32>,
+    /// Where the hidden-test token is read from; the binary calls `hidden::load_token` on it.
+    pub hidden_token_file: Option<PathBuf>,
+}
+
+pub struct ProjectEntry {
+    pub name: String,
+    pub linear_project_id: String,
+    pub paused: bool,
+}
+
+pub struct App {
+    pub(crate) reader: Reader,
+    pub(crate) config: GuiConfig,
+    guard: Guard,
+    now: Box<dyn Fn() -> i64 + Send + Sync>,
+    pub(crate) judging: Box<dyn JudgingSource>,
+    pub(crate) hidden: Box<dyn HiddenSource>,
+    pub(crate) hidden_token: Option<Token>,
+}
+
+impl App {
+    pub fn new(reader: Reader, config: GuiConfig, port: u16, now: Box<dyn Fn() -> i64 + Send + Sync>) -> App {
+        App { reader, config, guard: Guard { port }, now, judging: Box::new(Unavailable), hidden: Box::new(hidden::Unavailable), hidden_token: None }
+    }
+
+    /// Reads judging runs from `judging` instead of reporting none.
+    pub fn with_judging(mut self, judging: Box<dyn JudgingSource>) -> App {
+        self.judging = judging;
+        self
+    }
+
+    /// Reads hidden-test reports from `hidden` instead of reporting none.
+    pub fn with_hidden(mut self, hidden: Box<dyn HiddenSource>) -> App {
+        self.hidden = hidden;
+        self
+    }
+
+    /// Turns the hidden-test endpoint on, for requests that present `token`.
+    pub fn with_hidden_token(mut self, token: Token) -> App {
+        self.hidden_token = Some(token);
+        self
+    }
+
+    pub(crate) fn now(&self) -> i64 {
+        (self.now)()
+    }
+
+    pub fn handle(&self, req: &Req) -> Resp {
+        if let Err(resp) = self.guard.check(req) {
+            return resp;
+        }
+        let path = req.path.split('?').next().unwrap_or("");
+        let parts: Vec<&str> = path.split('/').collect();
+        match parts.as_slice() {
+            ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
+            ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
+            ["", "api", "morning"] => self.respond(views::morning::morning(self).map(Some)),
+            ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
+            ["", "api", "line", raw] => match route_key(raw) {
+                Some(project) => self.respond(views::line::line(self, &project)),
+                None => not_found(),
+            },
+            ["", "api", "issue", raw, "hidden-tests"] => hidden::respond(self, raw, req),
+            ["", "api", "issue", raw] => match route_key(raw) {
+                Some(key) => self.respond(views::issue::issue(self, &key)),
+                None => not_found(),
+            },
+            _ => not_found(),
+        }
+    }
+
+    fn respond<T: Serialize>(&self, result: Result<Option<T>, ReadError>) -> Resp {
+        match result {
+            Ok(Some(body)) => match serde_json::to_vec(&body) {
+                Ok(body) => json(200, body),
+                Err(_) => error(500, "store unreadable"),
+            },
+            Ok(None) => not_found(),
+            Err(ReadError::Busy) => error(503, "store busy"),
+            Err(ReadError::Broken(_)) => error(500, "store unreadable"),
+        }
+    }
+}
+
+/// A path segment, percent-decoded once, if it is a plausible name or key.
+pub(crate) fn route_key(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3)?;
+            // Exactly two hex digits: `from_str_radix` alone would take a leading `+`.
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    let text = String::from_utf8(out).ok()?;
+    let ok = !text.is_empty() && text.len() <= MAX_KEY && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
+    // Dots are allowed in names, but a bare dot segment is a path trick.
+    (ok && text != "." && text != "..").then_some(text)
+}
+
+pub(crate) fn json(status: u16, body: Vec<u8>) -> Resp {
+    Resp {
+        status,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string()), ("X-Content-Type-Options".to_string(), "nosniff".to_string())],
+        body,
+    }
+}
+
+pub(crate) fn error(status: u16, message: &str) -> Resp {
+    json(status, serde_json::to_vec(&ApiError { error: message.to_string() }).unwrap_or_default())
+}
+
+fn not_found() -> Resp {
+    error(404, "not found")
+}
+
+#[cfg(test)]
+pub(crate) mod support {
+    use super::*;
+    use crate::testdb::{self, TempDir};
+
+    pub const REPO: &str = "o/r";
+    pub const NOW: i64 = 10_000;
+
+    pub fn config() -> GuiConfig {
+        GuiConfig {
+            repo: REPO.into(),
+            projects: vec![
+                ProjectEntry { name: "cityloom".into(), linear_project_id: "p1".into(), paused: false },
+                ProjectEntry { name: "my site".into(), linear_project_id: "p2".into(), paused: true },
+                ProjectEntry { name: "third".into(), linear_project_id: "p3".into(), paused: false },
+            ],
+            stale_after_secs: 1800,
+            heavy_builds: None,
+            hidden_token_file: None,
+        }
+    }
+
+    pub fn app(dir: &TempDir) -> App {
+        App::new(Reader::open(&dir.db()), config(), 4321, Box::new(|| NOW))
+    }
+
+    pub fn db(dir: &TempDir) -> rusqlite::Connection {
+        testdb::full(&dir.db())
+    }
+
+    pub fn put(db: &rusqlite::Connection, project: &str, key: &str, place: &str, owner: &str, at: i64, title: Option<&str>) {
+        db.execute(
+            "INSERT INTO decisions (repo, project_id, identifier, place, owner, at, title, state, pr_number, pr_head) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'Todo', NULL, NULL)",
+            rusqlite::params![REPO, project, key, place, owner, at, title],
+        )
+        .unwrap();
+    }
+
+    pub fn put_attempt(db: &rusqlite::Connection, issue: &str, outcome: &str, ended: i64) {
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at) \
+             VALUES (?1, ?2, 'build', 'claude', 'm1', 'x', ?3, 'redacted note', ?4, ?4)",
+            rusqlite::params![REPO, issue, outcome, ended],
+        )
+        .unwrap();
+    }
+
+    pub fn request(path: &str) -> Req {
+        Req { method: "GET".into(), path: path.into(), host: Some("localhost:4321".into()), origin: None, authorization: None }
+    }
+
+    pub fn get(app: &App, path: &str) -> (u16, serde_json::Value) {
+        let resp = app.handle(&request(path));
+        assert!(resp.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"), "{path}");
+        (resp.status, serde_json::from_slice(&resp.body).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::route_key;
+    use super::support::*;
+    use crate::testdb::TempDir;
+
+    #[test]
+    fn odd_keys_are_404_and_never_reach_sql_as_text() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "Plan", "intake", 100, Some("t"));
+        let app = app(&dir);
+        let long = "A".repeat(5000);
+        for key in ["../x", "%2e%2e%2fx", "%00", "%27%20OR%201%3D1", "'%20OR%201=1", "", "%", "%zz", "a%2Fb", "..", ".", "%22", long.as_str()] {
+            for route in ["issue", "line"] {
+                let (status, body) = get(&app, &format!("/api/{route}/{key}"));
+                assert_eq!(status, 404, "{route} {key:.20}");
+                assert_eq!(body["error"], "not found");
+            }
+        }
+        // A project name with a space, percent-encoded, still routes.
+        assert_eq!(get(&app, "/api/line/my%20site").0, 200);
+    }
+
+    #[test]
+    fn route_key_decodes_once_and_validates() {
+        let hundred = "k".repeat(100);
+        let accepted = [("CLM-1", "CLM-1"), ("CLM%2D1", "CLM-1"), ("my%20site", "my site"), ("a.b_c", "a.b_c"), (hundred.as_str(), hundred.as_str())];
+        for (raw, want) in accepted {
+            assert_eq!(route_key(raw).as_deref(), Some(want), "{raw}");
+        }
+        // `%2541` decodes once to `%41`, whose `%` is not allowed.
+        let long = "k".repeat(101);
+        let huge = "k".repeat(5000);
+        for raw in [
+            "",
+            "%2e%2e",
+            "%2E%2E",
+            ".",
+            "..",
+            "%00",
+            "%2F",
+            "%2f",
+            "%5C",
+            "%FF",
+            "%C3%A9",
+            "%4",
+            "%",
+            "%zz",
+            "%+4",
+            "%-4",
+            "% 4",
+            "%2541",
+            "'",
+            "%27",
+            "a/b",
+            long.as_str(),
+            huge.as_str(),
+        ] {
+            assert_eq!(route_key(raw), None, "{raw:.20}");
+        }
+    }
+
+    #[test]
+    fn a_key_matching_only_after_a_naive_decode_is_refused_by_the_router() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        for key in ["a/b", "..", "a b'c", "x\u{0}y"] {
+            put(&db, "p1", key, "Plan", "intake", 100, Some("t"));
+        }
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES (?1, 'p1', 'a/b', 'Plan', 'intake', 101)", [REPO]).unwrap();
+        let app = app(&dir);
+        assert_eq!(get(&app, "/api/issue/a%2Fb").0, 404);
+        assert_eq!(get(&app, "/api/issue/a%2fb").0, 404);
+        assert_eq!(get(&app, "/api/issue/%2e%2e").0, 404);
+        assert_eq!(get(&app, "/api/issue/a%20b%27c").0, 404);
+        assert_eq!(get(&app, "/api/issue/x%00y").0, 404);
+    }
+
+    #[test]
+    fn unknown_routes_are_404_and_a_query_is_ignored() {
+        let dir = TempDir::new();
+        let app = app(&dir);
+        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/line", "/api/line/a/b", "/api/issue/"] {
+            assert_eq!(get(&app, path).0, 404, "{path}");
+        }
+        assert_eq!(get(&app, "/api/overview?x=1").0, 200);
+    }
+
+    #[test]
+    fn the_guard_runs_first() {
+        let dir = TempDir::new();
+        let app = app(&dir);
+        let mut req = request("/api/overview");
+        req.host = Some("evil.test".into());
+        assert_eq!(app.handle(&req).status, 403);
+    }
+
+    #[test]
+    fn busy_store_gives_503() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let app = app(&dir);
+        for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
+            let resp = app.handle(&request(path));
+            assert_eq!(resp.status, 503, "{path}");
+            assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
+        }
+        db.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_store_gives_500_without_detail() {
+        let dir = TempDir::new();
+        std::fs::write(dir.db(), "this is not a database, and it is long enough to be read as one").unwrap();
+        let resp = app(&dir).handle(&request("/api/overview"));
+        assert_eq!(resp.status, 500);
+        assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");
+    }
+
+    #[test]
+    fn every_success_carries_the_newest_decision_time() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
+        put(&db, "p2", "CLM-2", "Plan", "intake", 9_900, None);
+        let app = app(&dir);
+        for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
+            let (status, body) = get(&app, path);
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(body["fresh"], serde_json::json!({"as_of": 9900, "stale": false}), "{path}");
+        }
+    }
+}

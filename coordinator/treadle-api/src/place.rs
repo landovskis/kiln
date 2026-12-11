@@ -1,0 +1,303 @@
+//! Places, owners and who waits, read back from the text the store keeps.
+
+use serde::{Deserialize, Serialize};
+
+/// Where an issue is, as `treadle_core::place::Place` names it, plus
+/// `Unknown` for stored text this build does not know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlaceName {
+    Closed,
+    WatchDeploy,
+    WaitingForPerson,
+    InReview,
+    RejectedNotBuilt { k: u32 },
+    FindingsAtHead,
+    ReviewOwed,
+    Prepare,
+    EvidenceAndPr,
+    Review,
+    BuildImplement,
+    BuildFromPlan { gate_first: bool },
+    MakeWorktree,
+    Plan,
+    TriageQueue,
+    Unplaced,
+    Unknown(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Owner {
+    Intake,
+    Implement,
+    Merge,
+    Deploy,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Column {
+    Triage,
+    Implement,
+    Review,
+    Merge,
+    HandedBack,
+    Done,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Waiting {
+    Decide,
+    Approve,
+}
+
+impl PlaceName {
+    /// Reads the `{:?}` text of a core place; text it cannot read is kept.
+    pub fn parse(stored: &str) -> PlaceName {
+        let unknown = || PlaceName::Unknown(stored.to_string());
+        let text = stored.trim();
+        let (name, fields) = match text.split_once(' ') {
+            Some((name, rest)) => (name, Some(rest)),
+            None => (text, None),
+        };
+        match (name, fields) {
+            ("Closed", None) => PlaceName::Closed,
+            ("WatchDeploy", None) => PlaceName::WatchDeploy,
+            ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
+            ("InReview", None) => PlaceName::InReview,
+            ("FindingsAtHead", None) => PlaceName::FindingsAtHead,
+            ("ReviewOwed", None) => PlaceName::ReviewOwed,
+            ("Prepare", None) => PlaceName::Prepare,
+            ("EvidenceAndPr", None) => PlaceName::EvidenceAndPr,
+            ("Review", None) => PlaceName::Review,
+            ("BuildImplement", None) => PlaceName::BuildImplement,
+            ("MakeWorktree", None) => PlaceName::MakeWorktree,
+            ("Plan", None) => PlaceName::Plan,
+            ("TriageQueue", None) => PlaceName::TriageQueue,
+            ("Unplaced", None) => PlaceName::Unplaced,
+            ("RejectedNotBuilt", Some(rest)) => field(rest, "k").and_then(|v| v.parse().ok()).map_or_else(unknown, |k| PlaceName::RejectedNotBuilt { k }),
+            ("BuildFromPlan", Some(rest)) => {
+                field(rest, "gate_first").and_then(|v| v.parse().ok()).map_or_else(unknown, |gate_first| PlaceName::BuildFromPlan { gate_first })
+            }
+            _ => unknown(),
+        }
+    }
+
+    /// The coordinator's wording (`place_phrase` in `treadle/src/status.rs`).
+    pub fn phrase(&self) -> String {
+        match self {
+            PlaceName::Closed => "closed".to_string(),
+            PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
+            PlaceName::WaitingForPerson => "handed back".to_string(),
+            PlaceName::InReview => "PR in review".to_string(),
+            PlaceName::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
+            PlaceName::FindingsAtHead => "review findings to fix".to_string(),
+            PlaceName::ReviewOwed => "review owed".to_string(),
+            PlaceName::Prepare => "PR to prepare again".to_string(),
+            PlaceName::EvidenceAndPr => "evidence and PR to make".to_string(),
+            PlaceName::Review => "ready for review".to_string(),
+            PlaceName::BuildImplement => "to build".to_string(),
+            PlaceName::BuildFromPlan { gate_first: true } => "built, gate to run".to_string(),
+            PlaceName::BuildFromPlan { gate_first: false } => "planned, to build".to_string(),
+            PlaceName::MakeWorktree => "planned, worktree to make".to_string(),
+            PlaceName::Plan => "triaged, to plan".to_string(),
+            PlaceName::TriageQueue => "to triage".to_string(),
+            PlaceName::Unplaced => "not placed".to_string(),
+            PlaceName::Unknown(_) => "unknown place".to_string(),
+        }
+    }
+
+    pub fn column(&self) -> Column {
+        match self {
+            PlaceName::TriageQueue | PlaceName::Plan => Column::Triage,
+            PlaceName::MakeWorktree
+            | PlaceName::BuildImplement
+            | PlaceName::BuildFromPlan { .. }
+            | PlaceName::RejectedNotBuilt { .. }
+            | PlaceName::FindingsAtHead => Column::Implement,
+            PlaceName::ReviewOwed | PlaceName::Review | PlaceName::Prepare | PlaceName::EvidenceAndPr => Column::Review,
+            PlaceName::InReview => Column::Merge,
+            PlaceName::WaitingForPerson => Column::HandedBack,
+            PlaceName::WatchDeploy | PlaceName::Closed => Column::Done,
+            PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
+        }
+    }
+}
+
+/// The value of `name` in the `{ name: value }` text after a variant name.
+fn field<'a>(rest: &'a str, name: &str) -> Option<&'a str> {
+    let inner = rest.strip_prefix("{ ")?.strip_suffix(" }")?;
+    inner.strip_prefix(name)?.strip_prefix(": ")
+}
+
+impl Owner {
+    /// Reads the loop name the store keeps; `—` and anything else is `None`.
+    pub fn parse(stored: &str) -> Owner {
+        match stored {
+            "intake" => Owner::Intake,
+            "implement" => Owner::Implement,
+            "merge" => Owner::Merge,
+            "deploy" => Owner::Deploy,
+            _ => Owner::None,
+        }
+    }
+}
+
+/// What a person is asked for, if the issue waits for one.
+pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
+    match (place, owner) {
+        (PlaceName::WaitingForPerson, _) => Some(Waiting::Decide),
+        (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use treadle_core::place::Place;
+
+    #[test]
+    fn parse_reads_every_debug_form() {
+        assert_eq!(PlaceName::parse("RejectedNotBuilt { k: 2 }"), PlaceName::RejectedNotBuilt { k: 2 });
+        assert_eq!(PlaceName::parse("BuildFromPlan { gate_first: true }"), PlaceName::BuildFromPlan { gate_first: true });
+        assert_eq!(PlaceName::parse("BuildFromPlan { gate_first: false }"), PlaceName::BuildFromPlan { gate_first: false });
+        assert_eq!(PlaceName::parse("Closed"), PlaceName::Closed);
+    }
+
+    #[test]
+    fn unknown_text_is_kept_not_guessed() {
+        let p = PlaceName::parse("Banana");
+        assert_eq!(p, PlaceName::Unknown("Banana".into()));
+        assert_eq!(p.phrase(), "unknown place");
+        assert_eq!(PlaceName::parse("RejectedNotBuilt { k: x }"), PlaceName::Unknown("RejectedNotBuilt { k: x }".into()));
+    }
+
+    #[test]
+    fn phrase_matches_the_coordinators_wording() {
+        use PlaceName::*;
+        let cases = [
+            (Closed, "closed"),
+            (WatchDeploy, "merged, deploy to watch"),
+            (WaitingForPerson, "handed back"),
+            (InReview, "PR in review"),
+            (RejectedNotBuilt { k: 3 }, "rejected 3 times, to build again"),
+            (FindingsAtHead, "review findings to fix"),
+            (ReviewOwed, "review owed"),
+            (Prepare, "PR to prepare again"),
+            (EvidenceAndPr, "evidence and PR to make"),
+            (Review, "ready for review"),
+            (BuildImplement, "to build"),
+            (BuildFromPlan { gate_first: true }, "built, gate to run"),
+            (BuildFromPlan { gate_first: false }, "planned, to build"),
+            (MakeWorktree, "planned, worktree to make"),
+            (Plan, "triaged, to plan"),
+            (TriageQueue, "to triage"),
+            (Unplaced, "not placed"),
+        ];
+        for (p, phrase) in cases {
+            assert_eq!(p.phrase(), phrase);
+        }
+    }
+
+    #[test]
+    fn owner_parse_reads_the_loop_names() {
+        assert_eq!(Owner::parse("intake"), Owner::Intake);
+        assert_eq!(Owner::parse("implement"), Owner::Implement);
+        assert_eq!(Owner::parse("merge"), Owner::Merge);
+        assert_eq!(Owner::parse("deploy"), Owner::Deploy);
+        assert_eq!(Owner::parse("—"), Owner::None);
+        assert_eq!(Owner::parse("other"), Owner::None);
+    }
+
+    #[test]
+    fn columns_follow_the_mapping() {
+        use Column as C;
+        use PlaceName::*;
+        let cases = [
+            (TriageQueue, C::Triage),
+            (Plan, C::Triage),
+            (MakeWorktree, C::Implement),
+            (BuildImplement, C::Implement),
+            (BuildFromPlan { gate_first: true }, C::Implement),
+            (RejectedNotBuilt { k: 1 }, C::Implement),
+            (FindingsAtHead, C::Implement),
+            (ReviewOwed, C::Review),
+            (Review, C::Review),
+            (Prepare, C::Review),
+            (EvidenceAndPr, C::Review),
+            (InReview, C::Merge),
+            (WaitingForPerson, C::HandedBack),
+            (WatchDeploy, C::Done),
+            (Closed, C::Done),
+            (Unplaced, C::Other),
+            (Unknown("x".into()), C::Other),
+        ];
+        for (p, c) in cases {
+            assert_eq!(p.column(), c, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn waits_for_person_table() {
+        let owners = [Owner::Intake, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
+        for o in owners {
+            assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
+            let expected = (o == Owner::Merge).then_some(Waiting::Approve);
+            assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
+            for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {
+                assert_eq!(waits_for_person(&p, o), None);
+            }
+        }
+    }
+
+    /// Exhaustive on purpose: a new core variant must fail to compile here.
+    fn all() -> Vec<Place> {
+        let seed = Place::Closed;
+        match seed {
+            Place::Closed
+            | Place::WatchDeploy
+            | Place::WaitingForPerson
+            | Place::InReview
+            | Place::RejectedNotBuilt { .. }
+            | Place::FindingsAtHead
+            | Place::ReviewOwed
+            | Place::Prepare
+            | Place::EvidenceAndPr
+            | Place::Review
+            | Place::BuildImplement
+            | Place::BuildFromPlan { .. }
+            | Place::MakeWorktree
+            | Place::Plan
+            | Place::TriageQueue
+            | Place::Unplaced => {}
+        }
+        vec![
+            Place::Closed,
+            Place::WatchDeploy,
+            Place::WaitingForPerson,
+            Place::InReview,
+            Place::RejectedNotBuilt { k: 2 },
+            Place::FindingsAtHead,
+            Place::ReviewOwed,
+            Place::Prepare,
+            Place::EvidenceAndPr,
+            Place::Review,
+            Place::BuildImplement,
+            Place::BuildFromPlan { gate_first: true },
+            Place::BuildFromPlan { gate_first: false },
+            Place::MakeWorktree,
+            Place::Plan,
+            Place::TriageQueue,
+            Place::Unplaced,
+        ]
+    }
+
+    #[test]
+    fn parse_matches_core_place_debug() {
+        for p in all() {
+            let text = format!("{p:?}");
+            assert!(!matches!(PlaceName::parse(&text), PlaceName::Unknown(_)), "{text} parsed as unknown");
+        }
+    }
+}

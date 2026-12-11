@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not loaded by anything: keeps the Treadle GUI server running (it listens on 127.0.0.1 only; the port is
+  in treadle-gui.toml). Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
+  `launchctl bootstrap gui/$(id -u) <file>` to start it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>app.cityloom.treadle.gui</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/path/to/treadle-gui</string>
+    <string>--config</string>
+    <string>/path/to/treadle-gui.toml</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>WorkingDirectory</key>
+  <string>/path/to/cityloom</string>
+  <key>StandardOutPath</key>
+  <string>/path/to/treadle-gui.log</string>
+  <key>StandardErrorPath</key>
+  <string>/path/to/treadle-gui.log</string>
+</dict>
+</plist>

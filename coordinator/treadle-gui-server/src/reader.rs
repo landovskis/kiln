@@ -1,0 +1,503 @@
+//! Reads the coordinator's SQLite store without ever writing to it. Every call opens the file read-only, so a
+//! file that is not there yet is an empty state, and nothing here can create or change it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, params};
+pub use treadle_api::{Owner, PlaceName, PrRef};
+
+/// How long a read waits for a writer's lock before it says the store is busy.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    /// A writer held the store for longer than the busy timeout.
+    Busy,
+    /// Anything else: the file is not a database, or a column is not there.
+    Broken(String),
+}
+
+/// A decision as stored: the issue's latest placement, or one of its history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecisionRow {
+    pub project_id: String,
+    pub identifier: String,
+    pub title: Option<String>,
+    pub state: Option<String>,
+    pub place: PlaceName,
+    pub owner: Owner,
+    pub pr: Option<PrRef>,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptRow {
+    pub id: i64,
+    pub repo: String,
+    pub issue: String,
+    pub station: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub sandbox: String,
+    pub outcome: String,
+    pub detail: String,
+    pub started_at: i64,
+    pub ended_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployRow {
+    pub repo: String,
+    pub identifier: String,
+    pub merge_sha: String,
+    pub action: String,
+    pub detail: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntakePassRow {
+    pub id: i64,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub taken: i64,
+    pub planned: i64,
+    pub handed_back: i64,
+    pub stopped_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergePassRow {
+    pub id: i64,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub outcome: String,
+    pub dispatched: bool,
+    pub merged: i64,
+    pub records: i64,
+    pub handed_back: i64,
+    pub errors: i64,
+    pub stopped_on: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRow {
+    pub id: i64,
+    pub step: String,
+    pub reason: String,
+    pub integration_pr: Option<u64>,
+    pub head: Option<String>,
+    pub at: i64,
+    pub cleared_at: Option<i64>,
+}
+
+pub struct Reader {
+    path: PathBuf,
+}
+
+fn classify(e: rusqlite::Error) -> ReadError {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+    match &e {
+        rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseBusy | DatabaseLocked) => ReadError::Busy,
+        _ => ReadError::Broken(e.to_string()),
+    }
+}
+
+fn missing_table(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table"))
+}
+
+fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
+    let number = u64::try_from(number?).ok()?;
+    Some(PrRef { number, head: head.unwrap_or_default() })
+}
+
+impl Reader {
+    /// Remembers the path; nothing is opened until a read, and the file need not exist.
+    pub fn open(path: &Path) -> Reader {
+        Reader { path: path.to_path_buf() }
+    }
+
+    /// A read-only connection, or `None` when the file is not there.
+    pub(crate) fn connect(&self) -> Result<Option<Connection>, ReadError> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(classify)?;
+        db.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
+        Ok(Some(db))
+    }
+
+    /// Runs one read; a missing file or table gives `T::default()`.
+    fn read<T: Default>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, ReadError> {
+        let Some(db) = self.connect()? else { return Ok(T::default()) };
+        match f(&db) {
+            Ok(v) => Ok(v),
+            Err(e) if missing_table(&e) => Ok(T::default()),
+            Err(e) => Err(classify(e)),
+        }
+    }
+
+    /// The decisions' select list: a database made before a column existed reads it as NULL.
+    fn decision_columns(db: &Connection) -> rusqlite::Result<Option<String>> {
+        let mut stmt = db.prepare("SELECT name FROM pragma_table_info('decisions')")?;
+        let names = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let col = |n: &str| if names.iter().any(|x| x == n) { n.to_string() } else { format!("NULL AS {n}") };
+        Ok(Some(format!("project_id, identifier, {}, {}, place, owner, {}, {}, at", col("title"), col("state"), col("pr_number"), col("pr_head"))))
+    }
+
+    fn decisions(db: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Vec<DecisionRow>> {
+        let Some(cols) = Self::decision_columns(db)? else { return Ok(Vec::new()) };
+        let mut stmt = db.prepare(&format!("SELECT {cols} FROM decisions d {tail}"))?;
+        let rows = stmt.query_map(binds, |r| {
+            let place: String = r.get(4)?;
+            let owner: String = r.get(5)?;
+            Ok(DecisionRow {
+                project_id: r.get(0)?,
+                identifier: r.get(1)?,
+                title: r.get(2)?,
+                state: r.get(3)?,
+                place: PlaceName::parse(&place),
+                owner: Owner::parse(&owner),
+                pr: pr_of(r.get(6)?, r.get(7)?),
+                at: r.get(8)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// The newest row of each issue of `repo`.
+    pub fn latest_decisions(&self, repo: &str) -> Result<Vec<DecisionRow>, ReadError> {
+        self.read(|db| {
+            Self::decisions(
+                db,
+                "WHERE d.repo = ?1 AND d.at = (SELECT MAX(at) FROM decisions WHERE repo = d.repo AND project_id = d.project_id AND identifier = d.identifier) \
+                 ORDER BY d.project_id, d.identifier",
+                &[&repo],
+            )
+        })
+    }
+
+    /// Every row of one issue, oldest first.
+    pub fn decision_history(&self, repo: &str, key: &str) -> Result<Vec<DecisionRow>, ReadError> {
+        self.read(|db| Self::decisions(db, "WHERE d.repo = ?1 AND d.identifier = ?2 ORDER BY d.at, d.project_id", &[&repo, &key]))
+    }
+
+    pub fn attempts(&self, repo: &str, key: &str) -> Result<Vec<AttemptRow>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db.prepare(
+                "SELECT id, repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at \
+                 FROM station_attempts WHERE repo = ?1 AND issue = ?2 ORDER BY started_at, id",
+            )?;
+            let rows = stmt.query_map(params![repo, key], |r| {
+                Ok(AttemptRow {
+                    id: r.get(0)?,
+                    repo: r.get(1)?,
+                    issue: r.get(2)?,
+                    station: r.get(3)?,
+                    provider: r.get(4)?,
+                    model: r.get(5)?,
+                    sandbox: r.get(6)?,
+                    outcome: r.get(7)?,
+                    detail: r.get(8)?,
+                    started_at: r.get(9)?,
+                    ended_at: r.get(10)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The newest `limit` attempts of any issue of `repo`, newest first.
+    pub fn recent_attempts(&self, repo: &str, limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.read(|db| {
+            let mut stmt = db.prepare(
+                "SELECT id, repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at \
+                 FROM station_attempts WHERE repo = ?1 ORDER BY ended_at DESC, id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![repo, limit], |r| {
+                Ok(AttemptRow {
+                    id: r.get(0)?,
+                    repo: r.get(1)?,
+                    issue: r.get(2)?,
+                    station: r.get(3)?,
+                    provider: r.get(4)?,
+                    model: r.get(5)?,
+                    sandbox: r.get(6)?,
+                    outcome: r.get(7)?,
+                    detail: r.get(8)?,
+                    started_at: r.get(9)?,
+                    ended_at: r.get(10)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The newest `limit` deploy actions of any issue of `repo`, newest first.
+    pub fn recent_deploy_actions(&self, repo: &str, limit: usize) -> Result<Vec<DeployRow>, ReadError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.read(|db| {
+            let mut stmt =
+                db.prepare("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions WHERE repo = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2")?;
+            let rows = stmt.query_map(params![repo, limit], |r| {
+                Ok(DeployRow { repo: r.get(0)?, identifier: r.get(1)?, merge_sha: r.get(2)?, action: r.get(3)?, detail: r.get(4)?, at: r.get(5)? })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn deploy_actions(&self, repo: &str, key: &str) -> Result<Vec<DeployRow>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db
+                .prepare("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions WHERE repo = ?1 AND identifier = ?2 ORDER BY at, rowid")?;
+            let rows = stmt.query_map(params![repo, key], |r| {
+                Ok(DeployRow { repo: r.get(0)?, identifier: r.get(1)?, merge_sha: r.get(2)?, action: r.get(3)?, detail: r.get(4)?, at: r.get(5)? })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The newest `limit` intake passes, newest first.
+    pub fn intake_passes(&self, limit: usize) -> Result<Vec<IntakePassRow>, ReadError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.read(|db| {
+            let mut stmt =
+                db.prepare("SELECT id, started_at, ended_at, taken, planned, handed_back, stopped_on FROM intake_passes ORDER BY id DESC LIMIT ?1")?;
+            let rows = stmt.query_map(params![limit], |r| {
+                Ok(IntakePassRow {
+                    id: r.get(0)?,
+                    started_at: r.get(1)?,
+                    ended_at: r.get(2)?,
+                    taken: r.get(3)?,
+                    planned: r.get(4)?,
+                    handed_back: r.get(5)?,
+                    stopped_on: r.get(6)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The newest `limit` merge passes, newest first.
+    pub fn merge_passes(&self, limit: usize) -> Result<Vec<MergePassRow>, ReadError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.read(|db| {
+            let mut stmt = db.prepare(
+                "SELECT id, started_at, ended_at, outcome, dispatched, merged, records, handed_back, errors, stopped_on \
+                 FROM merge_passes ORDER BY id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit], |r| {
+                Ok(MergePassRow {
+                    id: r.get(0)?,
+                    started_at: r.get(1)?,
+                    ended_at: r.get(2)?,
+                    outcome: r.get(3)?,
+                    dispatched: r.get::<_, i64>(4)? != 0,
+                    merged: r.get(5)?,
+                    records: r.get(6)?,
+                    handed_back: r.get(7)?,
+                    errors: r.get(8)?,
+                    stopped_on: r.get(9)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    /// The merge loop's open stop, if it has one.
+    pub fn open_merge_stop(&self) -> Result<Option<StopRow>, ReadError> {
+        self.read(|db| {
+            let mut stmt =
+                db.prepare("SELECT id, step, reason, integration_pr, head, at, cleared_at FROM merge_stops WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1")?;
+            let mut rows = stmt.query_map([], |r| {
+                let pr: Option<i64> = r.get(3)?;
+                Ok(StopRow {
+                    id: r.get(0)?,
+                    step: r.get(1)?,
+                    reason: r.get(2)?,
+                    integration_pr: pr.and_then(|n| u64::try_from(n).ok()),
+                    head: r.get(4)?,
+                    at: r.get(5)?,
+                    cleared_at: r.get(6)?,
+                })
+            })?;
+            rows.next().transpose()
+        })
+    }
+
+    /// When `repo`'s newest decision was made.
+    pub fn newest_decision_at(&self, repo: &str) -> Result<Option<i64>, ReadError> {
+        self.read(|db| db.query_row("SELECT MAX(at) FROM decisions WHERE repo = ?1", params![repo], |r| r.get::<_, Option<i64>>(0)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testdb::{self, TempDir};
+
+    #[test]
+    fn a_missing_file_reads_as_empty_and_is_not_created() {
+        let dir = TempDir::new();
+        let path = dir.path().join("nothing").join("t.db");
+        let reader = Reader::open(&path);
+        assert_eq!(reader.latest_decisions("o/r"), Ok(vec![]));
+        assert_eq!(reader.decision_history("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.recent_attempts("o/r", 5), Ok(vec![]));
+        assert_eq!(reader.recent_deploy_actions("o/r", 5), Ok(vec![]));
+        assert_eq!(reader.intake_passes(5), Ok(vec![]));
+        assert_eq!(reader.merge_passes(5), Ok(vec![]));
+        assert_eq!(reader.open_merge_stop(), Ok(None));
+        assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn an_empty_database_with_no_tables_reads_as_empty() {
+        let dir = TempDir::new();
+        drop(Connection::open(dir.db()).unwrap());
+        rusqlite::Connection::open(dir.db()).unwrap().execute_batch("PRAGMA user_version = 1").unwrap();
+        let reader = Reader::open(&dir.db());
+        assert_eq!(reader.latest_decisions("o/r"), Ok(vec![]));
+        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.intake_passes(5), Ok(vec![]));
+        assert_eq!(reader.merge_passes(5), Ok(vec![]));
+        assert_eq!(reader.open_merge_stop(), Ok(None));
+        assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
+    }
+
+    #[test]
+    fn latest_decisions_keeps_the_newest_row_per_issue() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
+        testdb::decision(&db, "o/r", "CLM-1", "InReview", "merge", 300);
+        testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
+        testdb::decision(&db, "o/r", "CLM-2", "TriageQueue", "intake", 50);
+        db.execute("UPDATE decisions SET pr_number = 9, pr_head = 'abc' WHERE at = 300", []).unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].identifier, "CLM-1");
+        assert_eq!(rows[0].at, 300);
+        assert_eq!(rows[0].place, PlaceName::InReview);
+        assert_eq!(rows[0].owner, Owner::Merge);
+        assert_eq!(rows[0].title.as_deref(), Some("a title"));
+        assert_eq!(rows[0].state.as_deref(), Some("Todo"));
+        assert_eq!(rows[0].pr, Some(PrRef { number: 9, head: "abc".into() }));
+        assert_eq!(rows[1].identifier, "CLM-2");
+        assert_eq!(rows[1].pr, None);
+        assert_eq!(Reader::open(&dir.db()).newest_decision_at("o/r"), Ok(Some(300)));
+    }
+
+    #[test]
+    fn recent_attempts_and_deploys_are_newest_first_limited_and_of_one_repo() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        for (repo, issue, ended) in [("o/r", "CLM-1", 10), ("o/r", "CLM-2", 30), ("o/r", "CLM-1", 20), ("o/other", "CLM-9", 99)] {
+            db.execute(
+                "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) VALUES (?1, ?2, 's', 'p', 'x', 'succeeded', 'd', 1, ?3)",
+                params![repo, issue, ended],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES (?1, ?2, 'sha', 'watch', 'd', ?3)",
+                params![repo, issue, ended],
+            )
+            .unwrap();
+        }
+        let reader = Reader::open(&dir.db());
+        let attempts = reader.recent_attempts("o/r", 2).unwrap();
+        assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![30, 20]);
+        let deploys = reader.recent_deploy_actions("o/r", 10).unwrap();
+        assert_eq!(deploys.iter().map(|d| d.at).collect::<Vec<_>>(), vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn history_is_oldest_first() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/r", "CLM-1", "InReview", "merge", 300);
+        testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
+        testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
+        testdb::decision(&db, "o/r", "CLM-2", "Plan", "intake", 150);
+        let rows = Reader::open(&dir.db()).decision_history("o/r", "CLM-1").unwrap();
+        assert_eq!(rows.iter().map(|r| r.at).collect::<Vec<_>>(), vec![100, 200, 300]);
+    }
+
+    #[test]
+    fn rows_of_another_repo_are_not_returned() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
+        testdb::decision(&db, "o/other", "CLM-1", "Review", "implement", 200);
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) VALUES ('o/other', 'CLM-1', 's', 'p', 'x', 'failed', 'd', 1, 2)",
+            [],
+        )
+        .unwrap();
+        db.execute("INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES ('o/other', 'CLM-1', 'sha', 'deployed', 'd', 1)", [])
+            .unwrap();
+        let reader = Reader::open(&dir.db());
+        assert_eq!(reader.latest_decisions("o/r").unwrap().len(), 1);
+        assert_eq!(reader.latest_decisions("o/r").unwrap()[0].at, 100);
+        assert_eq!(reader.decision_history("o/r", "CLM-1").unwrap().len(), 1);
+        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.newest_decision_at("o/r"), Ok(Some(100)));
+    }
+
+    #[test]
+    fn an_old_database_without_the_new_columns_reads_with_none() {
+        let dir = TempDir::new();
+        let db = testdb::old(&dir.db());
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'Plan', 'intake', 100)", []).unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].title.clone(), rows[0].state.clone(), rows[0].pr.clone()), (None, None, None));
+        assert_eq!(rows[0].place, PlaceName::Plan);
+    }
+
+    #[test]
+    fn a_write_lock_gives_busy_after_the_timeout() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
+        // An exclusive lock keeps even a reader out in rollback-journal mode.
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let started = std::time::Instant::now();
+        let result = Reader::open(&dir.db()).latest_decisions("o/r");
+        assert_eq!(result, Err(ReadError::Busy));
+        assert!(started.elapsed() >= Duration::from_millis(1500), "waited {:?}", started.elapsed());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(Reader::open(&dir.db()).latest_decisions("o/r").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_place_or_owner_this_build_does_not_know_is_kept_not_guessed() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/r", "CLM-1", "Bogus", "somebody", 100);
+        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        assert_eq!(rows[0].place, PlaceName::Unknown("Bogus".into()));
+        assert_eq!(rows[0].owner, Owner::None);
+    }
+
+    #[test]
+    fn the_reader_cannot_write() {
+        let dir = TempDir::new();
+        testdb::full(&dir.db());
+        let db = Reader::open(&dir.db()).connect().unwrap().unwrap();
+        let err = db.execute("INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back) VALUES (1, 2, 0, 0, 0)", []).unwrap_err();
+        assert!(err.to_string().contains("readonly"), "{err}");
+    }
+}

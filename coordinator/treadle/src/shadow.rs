@@ -107,6 +107,7 @@ pub fn shadow_once(
                         state: raw.state.clone(),
                         place: placement.place,
                         owner: placement.owner,
+                        pr: facts.pr.as_ref().filter(|p| p.open).map(|p| (p.number, p.head.clone())),
                         at: now,
                     });
                 }
@@ -132,6 +133,7 @@ fn read_issue(raw: &RawIssue, prs: &dyn PrSource, git: &dyn GitSource) -> Result
 mod tests {
     use super::*;
     use crate::testutil::{FakeIssues, FakeOthers, config, issue, project, project_in};
+    use treadle_core::facts::PrFacts;
     use treadle_core::place::{Loop, Place};
     use treadle_core::record::Comment;
 
@@ -168,6 +170,27 @@ mod tests {
         let other_calls = others.calls.borrow();
         assert_eq!(other_calls.len(), 4, "one PR read and one worktree read per issue");
         assert!(other_calls.iter().all(|c| c.starts_with("prs_for_branch ") || c.starts_with("worktree ")));
+    }
+
+    #[test]
+    fn shadow_records_the_open_pr_of_an_issue() {
+        let cfg = config(vec![project("p1", false)]);
+        let mut issues = FakeIssues::default();
+        issues
+            .by_team
+            .insert("Cityloom".into(), Ok(vec![issue(1, "In Review", Some("p1")), issue(2, "In Review", Some("p1")), issue(3, "In Review", Some("p1"))]));
+        let mut others = FakeOthers::default();
+        others.prs.insert("factory/clm-1".into(), PrFacts { number: 1001, open: true, head: "4be19c2".into() });
+        others.prs.insert("factory/clm-2".into(), PrFacts { number: 1002, open: false, head: "aaaaaaa".into() });
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+
+        run(&cfg, &issues, &others, &store);
+
+        let details = store.decision_details();
+        assert_eq!(details[0], ("CLM-1".to_string(), Some("Title 1".to_string()), Some("In Review".to_string()), Some((1001, "4be19c2".to_string()))));
+        assert_eq!(details[1].3, None, "a closed PR is not stored");
+        assert_eq!(details[2].3, None, "no PR is none");
     }
 
     #[test]

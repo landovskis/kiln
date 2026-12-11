@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use treadle_core::facts::{IssueKey, RawIssue, WorktreeFacts};
+use treadle_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
 use treadle_core::place::PlaceConfig;
 
 use crate::config::{Config, ProjectConfig, StateNames};
@@ -94,12 +94,14 @@ pub struct FakeOthers {
     pub merged: HashSet<String>,
     /// Issue identifiers whose worktree cannot be read.
     pub failing_worktrees: HashSet<String>,
+    /// The factory PR of a branch, open or not.
+    pub prs: HashMap<String, PrFacts>,
 }
 
 impl PrSource for FakeOthers {
     fn prs_for_branch(&self, branch: &str) -> Result<BranchPrs, SourceError> {
         self.calls.borrow_mut().push(format!("prs_for_branch {branch}"));
-        Ok(BranchPrs { pr: None, merged: self.merged.contains(branch) })
+        Ok(BranchPrs { pr: self.prs.get(branch).cloned(), merged: self.merged.contains(branch) })
     }
 }
 

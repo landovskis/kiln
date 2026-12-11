@@ -1,0 +1,239 @@
+//! `GET /api/overview`.
+
+use treadle_api::{Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+
+use super::{in_flight, limits, waiting_detail};
+use crate::reader::ReadError;
+use crate::router::App;
+
+pub fn overview(app: &App) -> Result<Overview, ReadError> {
+    let rows = app.reader.latest_decisions(&app.config.repo)?;
+    let mut projects: Vec<ProjectSummary> = app
+        .config
+        .projects
+        .iter()
+        .map(|p| ProjectSummary { name: p.name.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
+        .collect();
+    let mut waiting = Vec::new();
+    let mut unlisted_issues = 0;
+    for row in &rows {
+        let Some(i) = app.config.projects.iter().position(|p| p.linear_project_id == row.project_id) else {
+            unlisted_issues += 1;
+            continue;
+        };
+        let summary = &mut projects[i];
+        if in_flight(row) {
+            summary.in_flight += 1;
+            summary.now.push(row.place.phrase());
+        }
+        if row.place == PlaceName::InReview {
+            summary.prs_awaiting += 1;
+        }
+        if let Some(what) = waits_for_person(&row.place, row.owner) {
+            summary.waiting += 1;
+            waiting.push(WaitingRow {
+                key: row.identifier.clone(),
+                project: summary.name.clone(),
+                title: row.title.clone(),
+                what,
+                detail: waiting_detail(what).to_string(),
+            });
+        }
+    }
+    let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
+    let newest = app.reader.newest_decision_at(&app.config.repo)?;
+    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, unlisted_issues })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use treadle_api::{Owner, PlaceName, Waiting, waits_for_person};
+
+    use crate::router::support::*;
+    use crate::testdb::TempDir;
+
+    fn body(app: &crate::router::App) -> treadle_api::Overview {
+        let (status, v) = get(app, "/api/overview");
+        assert_eq!(status, 200);
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn overview_counts_per_project_and_shared_limits() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 100, Some("a"));
+        put(&db, "p1", "CLM-2", "InReview", "merge", 100, Some("b"));
+        put(&db, "p1", "CLM-3", "Closed", "—", 100, Some("c"));
+        put(&db, "p1", "CLM-4", "WaitingForPerson", "implement", 100, Some("d"));
+        put(&db, "p1", "CLM-5", "Plan", "—", 100, Some("owned by nobody"));
+        put(&db, "p2", "CLM-6", "Plan", "intake", 100, None);
+        put(&db, "p2", "CLM-7", "InReview", "merge", 100, None);
+        put(&db, "p3", "CLM-8", "Plan", "intake", 100, None);
+        put(&db, "other", "CLM-9", "Plan", "intake", 100, None);
+        // An older row of CLM-1 must not count.
+        put(&db, "p1", "CLM-1", "Plan", "intake", 50, Some("a"));
+        let o = body(&app(&dir));
+        let by = |n: &str| o.projects.iter().find(|p| p.name == n).unwrap().clone();
+        let a = by("cityloom");
+        assert_eq!((a.in_flight, a.prs_awaiting, a.waiting, a.paused), (2, 1, 2, false));
+        assert_eq!(a.now, vec!["to build".to_string(), "PR in review".to_string()]);
+        let b = by("my site");
+        assert_eq!((b.in_flight, b.prs_awaiting, b.waiting, b.paused), (2, 1, 1, true));
+        assert_eq!(by("third").in_flight, 1);
+        assert_eq!(o.limits.in_flight, treadle_api::Counted { used: 5, of: 5 });
+        assert_eq!(o.limits.prs_awaiting, treadle_api::Counted { used: 2, of: 5 });
+    }
+
+    #[test]
+    fn every_configured_project_loop_is_listed_even_with_no_issues_beside_the_shared_limits() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        // Only one of the three projects has any issue.
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 100, Some("a"));
+        let o = body(&app(&dir));
+        let names: Vec<_> = o.projects.iter().map(|p| (p.name.as_str(), p.paused)).collect();
+        assert_eq!(names, [("cityloom", false), ("my site", true), ("third", false)]);
+        assert_eq!(o.projects[1].in_flight, 0);
+        assert_eq!(o.projects[2].in_flight, 0);
+        assert_eq!(o.limits.in_flight, treadle_api::Counted { used: 1, of: 5 });
+        assert_eq!(o.limits.prs_awaiting, treadle_api::Counted { used: 0, of: 5 });
+    }
+
+    #[test]
+    fn waiting_lists_decide_and_approve_rows_and_no_others() {
+        let places = [
+            ("Closed", PlaceName::Closed),
+            ("WatchDeploy", PlaceName::WatchDeploy),
+            ("WaitingForPerson", PlaceName::WaitingForPerson),
+            ("InReview", PlaceName::InReview),
+            ("RejectedNotBuilt { k: 2 }", PlaceName::RejectedNotBuilt { k: 2 }),
+            ("FindingsAtHead", PlaceName::FindingsAtHead),
+            ("ReviewOwed", PlaceName::ReviewOwed),
+            ("Prepare", PlaceName::Prepare),
+            ("EvidenceAndPr", PlaceName::EvidenceAndPr),
+            ("Review", PlaceName::Review),
+            ("BuildImplement", PlaceName::BuildImplement),
+            ("BuildFromPlan { gate_first: true }", PlaceName::BuildFromPlan { gate_first: true }),
+            ("MakeWorktree", PlaceName::MakeWorktree),
+            ("Plan", PlaceName::Plan),
+            ("TriageQueue", PlaceName::TriageQueue),
+            ("Unplaced", PlaceName::Unplaced),
+            ("Banana", PlaceName::Unknown("Banana".into())),
+        ];
+        let owners = [("intake", Owner::Intake), ("implement", Owner::Implement), ("merge", Owner::Merge), ("deploy", Owner::Deploy), ("—", Owner::None)];
+        let dir = TempDir::new();
+        let db = db(&dir);
+        let mut expected = Vec::new();
+        let mut n = 0;
+        for (text, place) in &places {
+            for (otext, owner) in &owners {
+                n += 1;
+                let key = format!("CLM-{n}");
+                put(&db, "p1", &key, text, otext, 100, Some("t"));
+                if let Some(what) = waits_for_person(place, *owner) {
+                    expected.push((key, what));
+                }
+            }
+        }
+        assert!(expected.iter().any(|(_, w)| *w == Waiting::Decide) && expected.iter().any(|(_, w)| *w == Waiting::Approve));
+        let o = body(&app(&dir));
+        let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(got, expected);
+        for r in &o.waiting {
+            assert_eq!(r.project, "cityloom");
+            assert_eq!(
+                r.detail,
+                match r.what {
+                    Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
+                    Waiting::Approve => "PR awaiting your approval on GitHub",
+                }
+            );
+        }
+        assert_eq!(o.projects[0].waiting as usize, expected.len());
+    }
+
+    #[test]
+    fn an_empty_database_gives_no_pass_recorded_yet() {
+        let dir = TempDir::new();
+        let o = body(&app(&dir));
+        assert_eq!(o.limits.merging, None);
+        assert_eq!(o.limits.heavy_builds, None);
+        assert!(o.waiting.is_empty());
+        assert_eq!(o.projects.len(), 3);
+        assert_eq!(o.fresh, treadle_api::Fresh { as_of: None, stale: true });
+    }
+
+    #[test]
+    fn merging_is_held_with_the_stops_reason_else_clear_once_a_pass_exists() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        db.execute(
+            "INSERT INTO merge_passes (started_at, ended_at, outcome, dispatched, merged, records, handed_back, errors) VALUES (1, 2, 'ok', 0, 0, 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let o = body(&app(&dir));
+        assert_eq!(o.limits.merging, Some(treadle_api::MergingNote { held: false, reason: String::new() }));
+        db.execute("INSERT INTO merge_stops (step, reason, at) VALUES ('tests', 'deploy pending', 3)", []).unwrap();
+        let o = body(&app(&dir));
+        assert_eq!(o.limits.merging, Some(treadle_api::MergingNote { held: true, reason: "deploy pending".into() }));
+    }
+
+    #[test]
+    fn heavy_builds_come_from_the_configuration() {
+        let dir = TempDir::new();
+        let mut a = app(&dir);
+        a.config.heavy_builds = Some(1);
+        assert_eq!(body(&a).limits.heavy_builds, Some(treadle_api::Counted { used: 1, of: 5 }));
+    }
+
+    #[test]
+    fn an_old_row_without_a_title_still_lists() {
+        let dir = TempDir::new();
+        let db = crate::testdb::old(&dir.db());
+        db.execute(
+            "INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'WaitingForPerson', 'implement', 100)",
+            [],
+        )
+        .unwrap();
+        let (status, v) = get(&app(&dir), "/api/overview");
+        assert_eq!(status, 200);
+        assert_eq!(v["waiting"][0]["key"], "CLM-1");
+        assert_eq!(v["waiting"][0]["title"], json!(null));
+    }
+
+    #[test]
+    fn an_unknown_place_with_an_owner_counts_as_in_flight() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "Banana", "implement", 100, None);
+        put(&db, "p1", "CLM-2", "Banana", "—", 100, None);
+        let o = body(&app(&dir));
+        assert_eq!(o.projects[0].in_flight, 1);
+        assert_eq!(o.projects[0].now, vec!["unknown place".to_string()]);
+    }
+
+    #[test]
+    fn a_decision_of_an_unconfigured_project_produces_no_waiting_row() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "other", "CLM-1", "WaitingForPerson", "implement", 100, Some("t"));
+        put(&db, "other", "CLM-2", "InReview", "merge", 100, Some("t"));
+        let o = body(&app(&dir));
+        assert!(o.waiting.is_empty());
+        assert_eq!(o.limits.in_flight.used + o.limits.prs_awaiting.used, 0);
+        assert_eq!(o.unlisted_issues, 2);
+    }
+
+    #[test]
+    fn configured_projects_only_leave_no_unlisted_issues() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
+        assert_eq!(body(&app(&dir)).unlisted_issues, 0);
+    }
+}
