@@ -137,7 +137,7 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
     if !valid_repo(repo) {
         return Err(format!("\"{repo}\" is not a repository name (owner/name)"));
     }
-    let (main, _) = repo_dirs(dir, repo);
+    let (main, worktrees) = repo_dirs(dir, repo);
     let main_arg = main.to_string_lossy().into_owned();
     if main.exists() {
         let out = shell.run(&git(&["-C", &main_arg, "remote", "get-url", "origin"], QUERY_TIMEOUT));
@@ -148,6 +148,7 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
             return Err(format!("{} has origin {} instead of {repo}; left untouched", main.display(), shown_origin(&out.stdout)));
         }
         refresh_clone(shell, &main, repo)?;
+        make_worktrees_folder(&worktrees)?;
         return Ok(main);
     }
     if let Some(parent) = main.parent() {
@@ -158,7 +159,13 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
     if out.status != Some(0) {
         return Err(format!("clone of {repo} failed: {}", first_line(&out)));
     }
+    make_worktrees_folder(&worktrees)?;
     Ok(main)
+}
+
+/// The folder beside a clone that holds its worktrees; the implement loop reads it before it makes the first one.
+fn make_worktrees_folder(worktrees: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(worktrees).map_err(|e| format!("cannot create {}: {e}", worktrees.display()))
 }
 
 /// `pairings`; when it refuses, the problems `config::load` finds in the same files, which include its own and the
@@ -361,6 +368,20 @@ mod tests {
         assert_eq!(calls[0].timeout, Duration::from_secs(600));
         assert!(calls[0].env_only.is_none(), "the host's credentials stay visible to git");
         assert!(prompts_off(&calls[0]));
+    }
+
+    #[test]
+    fn a_clone_gets_its_worktrees_folder_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = Recorder::new(vec![Recorder::ok("")]);
+        ensure_clone(&shell, dir.path(), "o/r").unwrap();
+        assert!(dir.path().join("o/r/worktrees").is_dir(), "the implement loop reads it before it makes the first worktree");
+
+        let (dir, main) = with_main();
+        let mut script = vec![Recorder::ok("https://github.com/o/r.git\n")];
+        script.extend(healthy(&main));
+        ensure_clone(&Recorder::new(script), dir.path(), "o/r").unwrap();
+        assert!(dir.path().join("o/r/worktrees").is_dir(), "an existing clone gets it too");
     }
 
     #[test]
