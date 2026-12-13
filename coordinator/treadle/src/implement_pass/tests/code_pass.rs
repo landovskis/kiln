@@ -604,6 +604,7 @@ fn pass_through_real_gates(rig: &Rig) -> Through {
         provision_script: "/opt/provision.sh".into(),
         tiles_dir: "/srv/tiles".into(),
         registries: vec!["index.crates.io".into()],
+        template: None,
     };
     let spawner = Spawns { store: &rig.store, now, started: RefCell::default(), heavy_at_start: RefCell::default() };
     let invocation = Invocation { exe: "/opt/treadle/bin/treadle".into(), config_file: "/etc/treadle.toml".into(), root: root.join("main") };

@@ -190,6 +190,7 @@ mod tests {
             provision_script: dir.join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
+            template: None,
         }
     }
 

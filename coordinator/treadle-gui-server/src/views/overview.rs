@@ -1,6 +1,6 @@
 //! `GET /api/overview`.
 
-use treadle_api::{Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use treadle_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
 
 use super::{in_flight, limits, waiting_detail};
 use crate::reader::ReadError;
@@ -8,6 +8,19 @@ use crate::router::App;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let rows = app.reader.latest_decisions(&app.config.repo)?;
+    let running = app.reader.running_steps(app.now())?;
+    let stations = app.reader.running_stations(&app.config.repo, app.now())?;
+    let attempts = app.reader.recent_attempts(&app.config.repo, 500)?;
+    // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
+    let task_of = |key: &str| -> Option<String> {
+        if let Some((_, station)) = stations.iter().find(|(issue, _)| issue == key) {
+            return Some(format!("{station} running"));
+        }
+        if let Some((_, step)) = running.iter().find(|(issue, _)| issue == key) {
+            return Some(format!("{step} gate running"));
+        }
+        attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
+    };
     let mut projects: Vec<ProjectSummary> = app
         .config
         .projects
@@ -24,7 +37,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         let summary = &mut projects[i];
         if in_flight(row) {
             summary.in_flight += 1;
-            summary.now.push(row.place.phrase());
+            summary.now.push(NowItem { key: row.identifier.clone(), title: row.title.clone(), what: row.place.phrase(), task: task_of(&row.identifier) });
         }
         if row.place == PlaceName::InReview {
             summary.prs_awaiting += 1;
@@ -78,12 +91,35 @@ mod tests {
         let by = |n: &str| o.projects.iter().find(|p| p.name == n).unwrap().clone();
         let a = by("cityloom");
         assert_eq!((a.in_flight, a.prs_awaiting, a.waiting, a.paused), (2, 1, 2, false));
-        assert_eq!(a.now, vec!["to build".to_string(), "PR in review".to_string()]);
+        let whats: Vec<&str> = a.now.iter().map(|n| n.what.as_str()).collect();
+        assert_eq!(whats, ["to build", "PR in review"]);
+        assert!(a.now.iter().all(|n| n.key.starts_with("CLM-")), "{:?}", a.now);
         let b = by("my site");
         assert_eq!((b.in_flight, b.prs_awaiting, b.waiting, b.paused), (2, 1, 1, true));
         assert_eq!(by("third").in_flight, 1);
         assert_eq!(o.limits.in_flight, treadle_api::Counted { used: 5, of: 5 });
         assert_eq!(o.limits.prs_awaiting, treadle_api::Counted { used: 2, of: 5 });
+    }
+
+    #[test]
+    fn a_now_row_names_the_task_within_its_phase() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", 100, Some("a"));
+        put(&db, "p1", "CLM-2", "BuildImplement", "implement", 100, Some("b"));
+        put(&db, "p1", "CLM-3", "BuildImplement", "implement", 100, Some("c"));
+        put_attempt(&db, "CLM-1", "failed", 90);
+        put_attempt(&db, "CLM-2", "failed", 80);
+        // CLM-2 has a gate running now (the lease ends after NOW), CLM-3 one that has expired.
+        db.execute("INSERT INTO steps VALUES ('CLM-2', 'green', 'h', 1, 70, ?1, 1, NULL)", [NOW + 60]).unwrap();
+        db.execute("INSERT INTO steps VALUES ('CLM-3', 'green', 'h', 1, 70, ?1, 1, NULL)", [NOW - 1]).unwrap();
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-1', 'testwriter', 95, ?2)", rusqlite::params![REPO, NOW + 60]).unwrap();
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-3', 'implement', 95, ?2)", rusqlite::params![REPO, NOW - 1]).unwrap();
+        let o = body(&app(&dir));
+        let task = |k: &str| o.projects[0].now.iter().find(|n| n.key == k).unwrap().task.clone();
+        assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");
+        assert_eq!(task("CLM-2").as_deref(), Some("green gate running"), "a running gate wins");
+        assert_eq!(task("CLM-3"), None, "an expired lease is not running");
     }
 
     #[test]
@@ -214,7 +250,7 @@ mod tests {
         put(&db, "p1", "CLM-2", "Banana", "—", 100, None);
         let o = body(&app(&dir));
         assert_eq!(o.projects[0].in_flight, 1);
-        assert_eq!(o.projects[0].now, vec!["unknown place".to_string()]);
+        assert_eq!(o.projects[0].now.iter().map(|n| n.what.as_str()).collect::<Vec<_>>(), ["unknown place"]);
     }
 
     #[test]

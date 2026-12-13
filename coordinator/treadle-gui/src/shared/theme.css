@@ -286,6 +286,12 @@ h4 {
   min-width: 0;
 }
 
+/* An issue key (CLM-106) never breaks: the title beside it wraps instead. */
+.issue-link .key {
+  flex: none;
+  white-space: nowrap;
+}
+
 .note {
   color: var(--muted);
 }

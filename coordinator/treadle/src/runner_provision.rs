@@ -14,10 +14,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::config::{GateSandboxConfig, RunnerConfig};
-use crate::gate_sandbox::Stop;
 use crate::gate_sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must,
+    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, place_workspace,
 };
+use crate::gate_sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
 use crate::runner_scan::{Refusal, build_list};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
@@ -98,6 +98,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         memory: cfg.memory.clone(),
         network: Network::Registries(provisioning.gate.registries.clone()),
         read_only_mounts: vec![(provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()), (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string())],
+        template: provisioning.gate.template.clone(),
     };
     let stopped = |e: &SandboxError| (*e == SandboxError::Interrupted).then(interrupted_run);
     if let Err(e) = sandbox.create(&spec) {
@@ -109,7 +110,6 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     }
     let uid = cfg.restricted_uid;
     let owner = format!("{uid}:{uid}");
-    let workspace_text = workspace.to_string_lossy();
     let root = |step: &str, command: &[String], timeout: Duration| {
         if interrupted() {
             return Err(interrupted_run());
@@ -118,7 +118,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     };
     // The clone lands at the workspace's own path; provision.sh knows it at CLONE.
     let (early, late): (Vec<_>, Vec<_>) = setup_commands(uid, CLONE).into_iter().partition(|step| before_the_fetch(step));
-    let place = [argv(&["mkdir", "-p", "/work"]), vec!["mv".to_string(), workspace_text.into_owned(), CLONE.to_string()]];
+    let place = [argv(&["mkdir", "-p", "/work"]), place_workspace(workspace)];
     for (index, step) in place.iter().chain(&early).enumerate() {
         root(&format!("setup step {index}"), step, SETUP_TIMEOUT)?;
     }
@@ -149,6 +149,8 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         ("E2E_PORT".to_string(), provisioning.port.to_string()),
         ("DATABASE_URL".to_string(), url),
         ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
+        ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
+        ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
     ];
     // The scratch folder of a station that returns pictures: new, owned by the model's user, before the model runs.
     if let Some(dir) = provisioning.out_dir {
@@ -193,6 +195,7 @@ mod tests {
             provision_script: dir.join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: REGISTRIES.iter().map(|h| h.to_string()).collect(),
+            template: None,
         }
     }
 
@@ -474,7 +477,7 @@ mod tests {
         assert_eq!(get(&with, "E2E_PORT").as_deref(), Some("20007"));
         // Exactly what the station got today, plus the database, the port and the browsers' fixed path.
         let extra: Vec<&str> = with.iter().map(|(k, _)| k.as_str()).filter(|k| !without.iter().any(|(w, _)| w == k)).collect();
-        assert_eq!(extra, ["E2E_PORT", "DATABASE_URL", "PLAYWRIGHT_BROWSERS_PATH"]);
+        assert_eq!(extra, ["E2E_PORT", "DATABASE_URL", "PLAYWRIGHT_BROWSERS_PATH", "CARGO_HOME", "RUSTUP_HOME"]);
         assert!(without.iter().all(|e| with.contains(e)));
         assert_eq!(get(&with, "PLAYWRIGHT_BROWSERS_PATH").as_deref(), Some(BROWSERS));
         // No credential, token or sign-in file in any environment or argument vector of the run, and the database URL is not an argument.

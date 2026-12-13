@@ -1,6 +1,6 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
-use treadle_api::{Counted, Fresh, Limits, MergingNote, Overview, ProjectSummary, Waiting, WaitingRow};
+use treadle_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProjectSummary, Waiting, WaitingRow};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
@@ -15,10 +15,25 @@ pub fn overview() -> Overview {
                 in_flight: 2,
                 prs_awaiting: 1,
                 waiting: 2,
-                now: vec!["building CLM-904".into(), "reviewing CLM-901".into()],
+                now: vec![
+                    NowItem {
+                        key: "CLM-904".into(),
+                        title: Some("Widen the street editor".into()),
+                        what: "building".into(),
+                        task: Some("testwriter failed".into()),
+                    },
+                    NowItem { key: "CLM-901".into(), title: None, what: "reviewing".into(), task: None },
+                ],
             },
             ProjectSummary { name: "forge".into(), paused: true, in_flight: 0, prs_awaiting: 0, waiting: 0, now: vec![] },
-            ProjectSummary { name: "tools".into(), paused: false, in_flight: 1, prs_awaiting: 3, waiting: 1, now: vec!["planning TOOLS-6".into()] },
+            ProjectSummary {
+                name: "tools".into(),
+                paused: false,
+                in_flight: 1,
+                prs_awaiting: 3,
+                waiting: 1,
+                now: vec![NowItem { key: "TOOLS-6".into(), title: Some("Plan the thing".into()), what: "planning".into(), task: None }],
+            },
         ],
         limits: Limits {
             in_flight: Counted { used: 3, of: 5 },

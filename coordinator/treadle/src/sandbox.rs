@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 mod net;
 pub use net::Network;
+pub(crate) use net::worktree_common_dir;
 
 /// What a sandbox is created from and with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct SandboxSpec {
     pub network: Network,
     /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
     pub read_only_mounts: Vec<(PathBuf, String)>,
+    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
+    pub template: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +171,20 @@ impl CommandRunner for Process {
 }
 
 impl Process {
+    /// The environment a program is started with, beyond what it inherits.
+    fn prepare_env(command: &mut Command, program: &str) {
+        let name = Path::new(program).file_name();
+        // A host `git` that wants a password must fail, not wait on a terminal until the timeout.
+        if name.is_some_and(|name| name == "git") {
+            command.env("GIT_TERMINAL_PROMPT", "0");
+        }
+        // `sbx` hands its own environment's SSH agent on to the sandbox, where the self-check (rightly) fails: a station
+        // must not reach the host's keys. A daemon started by launchd or from a login shell inherits the variable.
+        if name.is_some_and(|name| name == "sbx") {
+            command.env_remove("SSH_AUTH_SOCK");
+        }
+    }
+
     /// Runs the program, polling every 10 ms for its exit, the deadline and `interrupted`.
     fn run_polling(
         &self,
@@ -184,10 +201,7 @@ impl Process {
         command.args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own process group, so the timeout can stop the program's children too.
         command.process_group(0);
-        // A host `git` that wants a password must fail, not wait on a terminal until the timeout.
-        if Path::new(program).file_name().is_some_and(|name| name == "git") {
-            command.env("GIT_TERMINAL_PROMPT", "0");
-        }
+        Self::prepare_env(&mut command, program);
         let mut child = command.spawn().map_err(|e| SandboxError::Failed(format!("{program} cannot be run: {e}")))?;
         let pid = child.id() as libc::pid_t;
 
@@ -564,6 +578,7 @@ mod tests {
             memory: "8g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
+            template: None,
         };
         Sbx::new(&fake).create(&spec).unwrap();
         let calls = fake.calls.borrow();
@@ -594,8 +609,15 @@ mod tests {
     #[test]
     fn a_failing_create_is_failed_with_the_error_text() {
         let fake = Fake::new(vec![out(1, "", "no space\n")]);
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         assert_eq!(Sbx::new(&fake).create(&spec), Err(SandboxError::Failed("sbx create exited 1: no space".into())));
     }
 
@@ -626,8 +648,15 @@ mod tests {
         let ok = || out(0, "[]", "");
         let fake = Fake::new(vec![ok(), ok(), ok(), ok(), ok()]);
         let sbx = Sbx::new(&fake);
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         sbx.create(&spec).unwrap();
         sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(1)).unwrap();
         sbx.exec_shielded("n", ExecUser::Root, &[], None, &strings(&["pkill"]), Duration::from_secs(1)).unwrap();
@@ -693,8 +722,15 @@ mod tests {
 
     #[test]
     fn a_failure_names_the_verb_and_status_even_without_stderr() {
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2".into())));
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2: bad".into())));
     }
@@ -893,6 +929,19 @@ mod tests {
         assert_eq!(sbx.get_file(&name, "/tmp/treadle-round-trip.bin", 1024).unwrap(), bytes);
         assert!(matches!(sbx.get_file(&name, "/tmp/treadle-round-trip.bin", 10), Err(SandboxError::Failed(_))));
         assert_eq!(sbx.get_file(&name, "/tmp/treadle-does-not-exist", 10), Err(SandboxError::NotFound));
+    }
+
+    #[test]
+    fn sbx_is_started_without_the_hosts_ssh_agent() {
+        let removed = |program: &str| {
+            let mut command = Command::new(program);
+            Process::prepare_env(&mut command, program);
+            command.get_envs().any(|(name, value)| name == "SSH_AUTH_SOCK" && value.is_none())
+        };
+        assert!(removed("sbx"));
+        assert!(removed("/opt/homebrew/bin/sbx"));
+        assert!(!removed("git"), "a host git may need its agent for an ssh remote");
+        assert!(!removed("sh"));
     }
 
     #[test]

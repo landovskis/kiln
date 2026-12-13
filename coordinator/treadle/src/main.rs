@@ -254,16 +254,21 @@ fn parse(args: &[String]) -> Result<Args, String> {
 }
 
 /// The root of the one repository a single-repository command works in (`--repo`, see `repos::root_for`).
-fn single_root(args: &Args) -> Result<PathBuf, String> {
+fn single_root(config: &Path, root: &Path, repo: Option<&str>) -> Result<PathBuf, String> {
     let shell = shell::RealShell { interrupted: sandbox::interrupted };
-    repos::root_for(&args.config, &args.root, args.repo.as_deref(), &shell, &mut std::io::stderr().lock())
+    repos::root_for(config, root, repo, &shell, &mut std::io::stderr().lock())
 }
 
 /// Runs one pass against the real sources. The token is read only once the
 /// configuration, which checks the token file's mode, has loaded.
 fn run_pass(args: &Args) -> Result<(Config, ShadowReport), String> {
-    let root = single_root(args)?;
-    let cfg = team_projects::load_resolved(&root, &args.config)?;
+    shadow_pass(&args.config, &args.root, args.repo.as_deref())
+}
+
+/// `run_pass` for a configuration and root: the daemon records the decisions with it after its loops.
+pub(crate) fn shadow_pass(config: &Path, root: &Path, repo: Option<&str>) -> Result<(Config, ShadowReport), String> {
+    let root = single_root(config, root, repo)?;
+    let cfg = team_projects::load_resolved(&root, config)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let issues = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
@@ -370,7 +375,7 @@ fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, St
 
 /// Runs a triage command against the real Linear, `sbx`, git and clock. Returns the exit code.
 fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String> {
-    let root = single_root(args)?;
+    let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
     let cfg = team_projects::load_resolved(&root, &args.config)?;
     let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
     // The read-only key: Linear is only read.
@@ -426,7 +431,7 @@ pub(crate) fn intake_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result
 fn run_merge(args: &Args, command: MergeCmd) -> Result<bool, String> {
     let mode = match command {
         MergeCmd::Clear => {
-            let largs = loops::LoopArgs { config: args.config.clone(), root: single_root(args)? };
+            let largs = loops::LoopArgs { config: args.config.clone(), root: single_root(&args.config, &args.root, args.repo.as_deref())? };
             return loops::run_merge_clear(&largs);
         }
         MergeCmd::Once { dry_run: true } => loops::Mode::DryRun,

@@ -15,6 +15,8 @@
 //!   `Registries`, remove exactly the registry allow rules and prove that every registry is denied and the provider
 //!   is still allowed. Used by the model sandboxes that are provisioned (they must reach their provider, not the registries).
 
+use std::path::{Path, PathBuf};
+
 use super::{CommandRunner, ExecOutput, QUICK_TIMEOUT, SandboxError, SandboxSpec, Sbx, failure};
 
 /// What a sandbox may reach.
@@ -55,11 +57,29 @@ fn valid_mount_path(path: &str) -> bool {
     path.starts_with('/') && !path.contains([':', '\n', '\0']) && !path.split('/').any(|part| part == "..")
 }
 
+/// The repository's own git directory when `source` is a linked worktree (its `.git` is a file reading
+/// `gitdir: <repo>/.git/worktrees/<name>`), else `None`. `sbx create --clone` refuses a worktree.
+pub(crate) fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(source.join(".git")).ok()?;
+    let gitdir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    let parent = gitdir.parent()?;
+    (parent.file_name()? == "worktrees").then(|| parent.parent().map(Path::to_path_buf)).flatten()
+}
+
 /// The `sbx create` argument vector. A spec with the default network and no mounts gives exactly the vector the
-/// station sandboxes always had.
+/// station sandboxes always had. A linked worktree cannot be cloned by `sbx`, so it is mounted as it is (the station then
+/// writes to it, and to the repository's git directory, which is mounted too: a worktree's `.git` file points there).
 pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
     let mut args: Vec<String> = ["create", "claude"].iter().map(|s| s.to_string()).collect();
     args.push(spec.source_repo.to_string_lossy().into_owned());
+    let common = worktree_common_dir(&spec.source_repo);
+    if let Some(common) = &common {
+        let common = common.to_string_lossy();
+        if !valid_mount_path(&common) {
+            return Err(SandboxError::Failed(format!("the repository's git directory needs an absolute path without ':' or '..': {common}")));
+        }
+        args.push(common.into_owned());
+    }
     for (host, inside) in &spec.read_only_mounts {
         let host = host.to_string_lossy();
         if !valid_mount_path(&host) || !valid_mount_path(inside) {
@@ -67,7 +87,16 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
         }
         args.push(format!("{host}:{inside}:ro"));
     }
-    let tail = ["--clone", "--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
+    if common.is_none() {
+        args.push("--clone".into());
+    }
+    if let Some(template) = &spec.template {
+        if template.starts_with('-') || template.contains(char::is_whitespace) {
+            return Err(SandboxError::Failed(format!("not an image name: {template}")));
+        }
+        args.extend(["--template".to_string(), template.clone(), "--pull".into(), "never".into()]);
+    }
+    let tail = ["--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
     args.extend(tail.iter().map(|s| s.to_string()));
     if spec.network == Network::None {
         args.extend(["--deny-network".to_string(), ALL_HOSTS.to_string()]);
@@ -77,12 +106,21 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
 }
 
 /// What the check of one host in one sandbox says.
+///
+/// `sbx` exits 0 for an allowed host and 1 for a denied one, with the same JSON either way. Exit 1 counts only as the
+/// answer "denied" (JSON `allowed: false`); any other status, or an exit 1 whose JSON says allowed, is an error, so a
+/// failing `sbx` is never read as a denial.
 fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
-    if output.status != 0 {
+    if !matches!(output.status, 0 | 1) {
         return Err(SandboxError::Failed(failure("policy check", output)));
     }
-    let answer: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|e| SandboxError::Failed(format!("sbx policy check gave no answer: {e}")))?;
-    answer["allowed"].as_bool().ok_or_else(|| SandboxError::Failed("sbx policy check did not say allowed or not".into()))
+    let answer: serde_json::Value = serde_json::from_str(&output.stdout)
+        .map_err(|e| SandboxError::Failed(format!("{}: sbx policy check gave no answer: {e}", failure("policy check", output))))?;
+    let allowed = answer["allowed"].as_bool().ok_or_else(|| SandboxError::Failed("sbx policy check did not say allowed or not".into()))?;
+    if allowed && output.status == 1 {
+        return Err(SandboxError::Failed(failure("policy check", output)));
+    }
+    Ok(allowed)
 }
 
 /// The hosts to prove denied: those of the non-editable allow rules (a wildcard's label replaced by a canary name; an
@@ -154,7 +192,7 @@ impl<R: CommandRunner> Sbx<R> {
         };
         for rule in rules.iter().filter(ours) {
             let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-            self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id])?;
+            self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
         }
         for host in &hosts {
             for protocol in ["tcp", "udp"] {
@@ -233,7 +271,7 @@ impl<R: CommandRunner> Sbx<R> {
                 // Then the allow rules Treadle added (editable); the kit's own provider rules are not editable.
                 for rule in rules.iter().filter(|r| r["decision"] == "allow" && r["editable"] == true) {
                     let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-                    self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id])?;
+                    self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
                 }
                 // The proof is what the deny had to override: every host a rule that stays (the kit's provider
                 // allows) lets through, the provider itself, and a registry. All must be denied, on tcp and udp.
@@ -281,7 +319,7 @@ mod tests {
         Ok(ExecOutput { status, stdout: stdout.into(), stderr: String::new() })
     }
     fn spec(network: Network) -> SandboxSpec {
-        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![] }
+        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![], template: None }
     }
     const DENIED: &str = r#"{"allowed": false, "target": "x:443"}"#;
     const ALLOWED: &str = r#"{"allowed": true, "target": "x:443"}"#;
@@ -290,6 +328,57 @@ mod tests {
       {"id": "kit1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": false, "resources": ["api.anthropic.com:443"]},
       {"id": "mine1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": true, "resources": ["registry.npmjs.org"]},
       {"id": "global", "scope": "global", "resource_type": "network", "decision": "deny", "editable": false, "resources": ["**"]}]}"#;
+
+    #[test]
+    fn a_template_is_created_from_without_pulling() {
+        let mut spec = spec(Network::default());
+        spec.template = Some("treadle-toolchain:1".into());
+        let args = create_args(&spec).unwrap();
+        let at = args.iter().position(|a| a == "--template").unwrap();
+        assert_eq!(&args[at..at + 4], ["--template", "treadle-toolchain:1", "--pull", "never"]);
+        spec.template = Some("--evil".into());
+        assert!(create_args(&spec).is_err());
+        spec.template = None;
+        assert!(!create_args(&spec).unwrap().iter().any(|a| a == "--template"));
+    }
+
+    #[test]
+    fn a_denied_check_exits_1_with_its_answer_and_that_is_not_an_error() {
+        let out = |status: i32, allowed: bool| ExecOutput { status, stdout: format!("{{\"allowed\": {allowed}}}"), stderr: String::new() };
+        assert_eq!(allowed(&out(0, true)), Ok(true));
+        assert_eq!(allowed(&out(1, false)), Ok(false));
+        assert!(allowed(&out(1, true)).is_err(), "an exit 1 that says allowed contradicts itself");
+        assert_eq!(allowed(&out(0, false)), Ok(false));
+        assert!(allowed(&out(2, false)).is_err());
+        assert!(allowed(&ExecOutput { status: 1, stdout: String::new(), stderr: "boom".into() }).is_err(), "no JSON is no answer");
+    }
+
+    #[test]
+    fn a_linked_worktree_is_mounted_with_its_git_directory_not_cloned() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("main");
+        let work = dir.path().join("worktrees").join("clm-1");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".git"), format!("gitdir: {}/.git/worktrees/clm-1\n", repo.display())).unwrap();
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: work.clone(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
+        let args = create_args(&spec).unwrap();
+        assert!(!args.iter().any(|a| a == "--clone"), "{args:?}");
+        assert_eq!(args[2], work.to_string_lossy());
+        assert_eq!(args[3], format!("{}/.git", repo.display()));
+        // A plain repository (a `.git` directory) is still cloned.
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(plain.join(".git")).unwrap();
+        let spec = SandboxSpec { source_repo: plain, ..spec };
+        assert!(create_args(&spec).unwrap().iter().any(|a| a == "--clone"));
+    }
 
     #[test]
     fn create_with_no_network_builds_the_deny_all_arguments() {
@@ -357,7 +446,7 @@ mod tests {
             [
                 "policy ls g1 --json --type network",
                 "policy deny network --sandbox g1 ** --protocol tcp,udp",
-                "policy rm network --sandbox g1 --id mine1",
+                "policy rm network --sandbox g1 --id mine1 --force",
                 &format!("{CHECK} tcp api.anthropic.com:443"),
                 &format!("{CHECK} udp api.anthropic.com:443"),
                 &format!("{CHECK} tcp registry.npmjs.org"),
@@ -478,7 +567,7 @@ mod tests {
         // The check precedes everything with a side effect.
         let text = std::fs::read_to_string(&script).unwrap();
         let check = text.find("gate | app) ;;").unwrap();
-        for effect in ["apt-get", "cargo install", "mkdir", "ln -s", "pg_ctl", "npx"] {
+        for effect in ["rustup", "mkdir", "ln -s", "pg_ctl", "rm -rf"] {
             assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
         }
     }
@@ -495,19 +584,15 @@ mod tests {
             if code.starts_with('#') {
                 continue;
             }
-            if code.contains("cargo install") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
+            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
                 seen += 1;
                 assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
             }
         }
-        assert!(seen >= 3, "expected the cargo and npx invocations, saw {seen}");
+        assert!(seen >= 1, "expected the tool check, saw {seen}");
+        let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
         for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
-            assert!(
-                text.lines()
-                    .position(|l| l.starts_with(&format!("export {var}=")))
-                    .is_some_and(|n| n < text.find("cargo install").map(|b| text[..b].lines().count()).unwrap()),
-                "{var}"
-            );
+            assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
         }
         // Every write into the clone goes through the checked helpers.
         for (n, line) in text.lines().enumerate() {
@@ -569,7 +654,7 @@ mod tests {
             argv[before..],
             [
                 "policy ls g1 --json --type network".to_string(),
-                "policy rm network --sandbox g1 --id reg1".to_string(),
+                "policy rm network --sandbox g1 --id reg1 --force".to_string(),
                 format!("{CHECK} tcp registry.npmjs.org"),
                 format!("{CHECK} udp registry.npmjs.org"),
                 format!("{CHECK} tcp crates.io:443"),

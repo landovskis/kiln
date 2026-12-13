@@ -243,7 +243,13 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         daemon,
         hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
         // The loops expand the original arguments per repository themselves.
-        runner: Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
+        runner: Arc::new(RecordingRunner::new(
+            Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
+            LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
+            mode,
+            record_decisions,
+            real_now,
+        )),
         clock: Arc::new(SystemClock::new()),
         now: real_now,
         mono: crate::daemon::worker::real_mono_ms,
@@ -316,6 +322,59 @@ impl Runner for RealRunner {
         };
         if let LoopOutcome::Refused(message) = &outcome {
             eprintln!("treadle daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+        }
+        outcome
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Recording the decisions
+
+/// The least time between two recordings of where every issue is (what the GUI reads).
+const RECORD_EVERY_SECS: i64 = 300;
+
+/// The shadow pass, for the daemon: places every issue and records the decisions. It reads Linear and GitHub and writes
+/// only Treadle's own store.
+fn record_decisions(args: &LoopArgs) -> Result<(), String> {
+    crate::shadow_pass(&args.config, &args.root, None).map(|_| ())
+}
+
+/// Wraps a runner: after a live run of any loop it records where every issue is, at most every [`RECORD_EVERY_SECS`],
+/// so the stored line (and the GUI over it) follows what the loops do. A failed recording is logged and never fails the
+/// run; a dry-run daemon records nothing.
+pub struct RecordingRunner {
+    inner: Arc<dyn Runner>,
+    args: LoopArgs,
+    mode: Mode,
+    record: fn(&LoopArgs) -> Result<(), String>,
+    now: fn() -> i64,
+    last: std::sync::Mutex<Option<i64>>,
+}
+
+impl RecordingRunner {
+    pub fn new(inner: Arc<dyn Runner>, args: LoopArgs, mode: Mode, record: fn(&LoopArgs) -> Result<(), String>, now: fn() -> i64) -> RecordingRunner {
+        RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::new(None) }
+    }
+}
+
+impl Runner for RecordingRunner {
+    fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+        let outcome = self.inner.run(kind, wake);
+        let looked = matches!(outcome, LoopOutcome::Ok { .. } | LoopOutcome::Errors { .. });
+        if self.mode == Mode::Live && looked {
+            let now = (self.now)();
+            // The slot is taken before the recording, so two loops finishing together record once.
+            let due = {
+                let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+                let due = last.is_none_or(|at| now - at >= RECORD_EVERY_SECS);
+                if due {
+                    *last = Some(now);
+                }
+                due
+            };
+            if due && let Err(e) = (self.record)(&self.args) {
+                eprintln!("treadle daemon: the decisions could not be recorded: {}", e.lines().next().unwrap_or_default());
+            }
         }
         outcome
     }
@@ -843,6 +902,41 @@ mod tests {
     }
 
     // --- parsing
+
+    #[test]
+    fn decisions_are_recorded_after_a_live_run_at_most_every_five_minutes() {
+        use std::sync::atomic::{AtomicI64, AtomicU32};
+        static NOW: AtomicI64 = AtomicI64::new(1_000);
+        static RECORDS: AtomicU32 = AtomicU32::new(0);
+        struct Inner(LoopOutcome);
+        impl Runner for Inner {
+            fn run(&self, _: LoopKind, _: &Wake) -> LoopOutcome {
+                self.0.clone()
+            }
+        }
+        fn record(_: &LoopArgs) -> Result<(), String> {
+            RECORDS.fetch_add(1, Ordering::SeqCst);
+            Err("boom\nsecond line".into())
+        }
+        fn now() -> i64 {
+            NOW.load(Ordering::SeqCst)
+        }
+        let args = LoopArgs { config: "c".into(), root: ".".into() };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+        let live = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Ok { changed: false })), args.clone(), Mode::Live, record, now);
+        live.run(LoopKind::Merge, &wake);
+        live.run(LoopKind::Deploy, &wake);
+        assert_eq!(RECORDS.load(Ordering::SeqCst), 1, "a second run within five minutes records nothing");
+        NOW.store(1_000 + RECORD_EVERY_SECS, Ordering::SeqCst);
+        assert_eq!(live.run(LoopKind::Merge, &wake), LoopOutcome::Ok { changed: false }, "a failed recording never changes the outcome");
+        assert_eq!(RECORDS.load(Ordering::SeqCst), 2);
+        // A dry run, and a run that never looked, record nothing.
+        let dry = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Ok { changed: false })), args.clone(), Mode::DryRun, record, now);
+        dry.run(LoopKind::Merge, &wake);
+        let refused = RecordingRunner::new(Arc::new(Inner(LoopOutcome::Refused("no".into()))), args, Mode::Live, record, now);
+        refused.run(LoopKind::Merge, &wake);
+        assert_eq!(RECORDS.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn the_three_subcommands_parse_and_require_a_config() {

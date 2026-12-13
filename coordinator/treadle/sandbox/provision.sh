@@ -41,7 +41,8 @@ cd /
 TRUSTED_HOME=/opt/treadle/home
 export HOME="$TRUSTED_HOME"
 export CARGO_HOME="$TRUSTED_HOME/cargo"
-export RUSTUP_HOME="${RUSTUP_HOME:-/root/.rustup}"
+export RUSTUP_HOME="${RUSTUP_HOME:-/opt/treadle/rustup}"
+export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/opt/treadle/browsers}"
 export npm_config_userconfig="$TRUSTED_HOME/npmrc"
 export npm_config_globalconfig="$TRUSTED_HOME/npmrc-global"
 export npm_config_cache="$TRUSTED_HOME/npm-cache"
@@ -92,45 +93,38 @@ clone_link() {
     ln -sfn "$1" "$2"
 }
 
-log "system packages"
-apt-get update -qq >&2
-apt-get install -y -qq --no-install-recommends nodejs npm postgresql postgresql-client ca-certificates curl git python3 lsof >&2
-
-# The toolchain Treadle pins the fetch to (RUSTUP_TOOLCHAIN in gate_sandbox.rs), so a branch cannot choose one.
-log "Rust toolchain"
-TOOLCHAIN=stable
-rustup toolchain install "$TOOLCHAIN" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown >&2
-rustup default "$TOOLCHAIN" >&2
-
-log "wasm-bindgen at the version the main checkout's Cargo.lock pins"
+# The toolchain is in the image (Dockerfile, build-image.sh): the registries are reachable now only for the fetch that follows,
+# so nothing is installed here. A missing tool is a stale image, and the script says so.
+log "the image's toolchain"
+for tool in rustup cargo rustc just wasm-bindgen node npm npx python3 git lsof; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "provision.sh: $tool is not in the image; build it again (build-image.sh)" >&2
+        exit 69
+    fi
+done
+for path in "$TOOLS_DIR/bin/just" "$TOOLS_DIR/bin/wasm-bindgen" "$PLAYWRIGHT_BROWSERS_PATH"; do
+    if [ ! -e "$path" ]; then
+        echo "provision.sh: $path is not in the image; build it again (build-image.sh)" >&2
+        exit 69
+    fi
+done
 WASM_BINDGEN_VERSION="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$MAIN_MOUNT/Cargo.lock")"
-case "$WASM_BINDGEN_VERSION" in
-    [0-9]*.[0-9]*.[0-9]*) ;;
-    *)
-        echo "provision.sh: no wasm-bindgen version in Cargo.lock" >&2
-        exit 65
-        ;;
-esac
-mkdir -p "$TOOLS_DIR"
-cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --root "$TOOLS_DIR" >&2
-
+if [ "$("$TOOLS_DIR/bin/wasm-bindgen" --version | awk '{print $2}')" != "$WASM_BINDGEN_VERSION" ]; then
+    echo "provision.sh: the image's wasm-bindgen is not the $WASM_BINDGEN_VERSION that Cargo.lock pins; build the image again" >&2
+    exit 69
+fi
 if [ "$ROLE" = gate ]; then
-    log "cargo-mutants $MUTANTS_VERSION"
-    cargo install cargo-mutants --version "$MUTANTS_VERSION" --locked --root "$TOOLS_DIR" >&2
-    # gate.py looks for cargo-mutants in .tools/bin of the checkout; point it at the installed one.
+    if [ ! -e "$TOOLS_DIR/bin/cargo-mutants" ]; then
+        echo "provision.sh: cargo-mutants is not in the image; build it again (build-image.sh)" >&2
+        exit 69
+    fi
     clone_dir "$WORKSPACE_DIR/.tools"
+    # A worktree carries the factory's own (ignored) .tools/bin, host binaries that cannot run here: the image's replace it.
+    if [ -d "$WORKSPACE_DIR/.tools/bin" ] && [ ! -L "$WORKSPACE_DIR/.tools/bin" ]; then
+        rm -rf "$WORKSPACE_DIR/.tools/bin"
+    fi
     clone_link "$TOOLS_DIR/bin" "$WORKSPACE_DIR/.tools/bin"
 fi
-ln -sf "$TOOLS_DIR/bin/wasm-bindgen" /usr/local/bin/wasm-bindgen
-
-# The gates and the app run `just` (not in apt everywhere): the latest release, built as the tools above are.
-log "just"
-cargo install just --locked --root "$TOOLS_DIR" >&2
-ln -sf "$TOOLS_DIR/bin/just" /usr/local/bin/just
-
-log "Chromium for Playwright"
-PLAYWRIGHT_BROWSERS_PATH=/opt/treadle/browsers npx --yes playwright@latest install --with-deps chromium >&2
-chmod -R a+rX /opt/treadle/browsers
 
 log "trusted inputs: the tiles (gate.py runs in place from $MAIN_MOUNT, next to the scripts it imports)"
 clone_dir "$WORKSPACE_DIR/web/data"
@@ -149,7 +143,7 @@ fi
 } >"$PG_DATA_DIR/pg_hba.conf"
 runuser -u postgres -- "$PG_BIN/pg_ctl" -D "$PG_DATA_DIR" -w -l "$PG_DATA_DIR/log" \
     -o "-c listen_addresses='' -c unix_socket_directories=$PG_SOCKET_DIR -c unix_socket_permissions=0777" start >&2
-psql_admin() { runuser -u postgres -- psql -h "$PG_SOCKET_DIR" -v ON_ERROR_STOP=1 -q -d postgres "$@"; }
+psql_admin() { runuser -u postgres -- "$PG_BIN/psql" -h "$PG_SOCKET_DIR" -v ON_ERROR_STOP=1 -q -d postgres "$@"; }
 psql_admin -c "DROP DATABASE IF EXISTS ${PG_DATABASE}" >&2
 psql_admin -c "DROP ROLE IF EXISTS ${PG_ROLE}" >&2
 psql_admin -c "CREATE ROLE ${PG_ROLE} LOGIN NOSUPERUSER NOCREATEROLE CREATEDB" >&2

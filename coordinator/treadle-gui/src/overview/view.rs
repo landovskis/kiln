@@ -4,7 +4,7 @@
 use leptos::prelude::*;
 use treadle_api::Overview;
 
-use crate::overview::vm::{OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
+use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
 use crate::shared::browser::use_feed;
 use crate::shared::limits::LimitsRow;
 use crate::shared::text::show;
@@ -55,7 +55,7 @@ fn ProjectCardView(card: ProjectCard) -> impl IntoView {
     let now = if card.now.is_empty() {
         view! { <p class="muted">"Nothing running now."</p> }.into_any()
     } else {
-        view! { <ul class="now">{card.now.iter().map(|n| view! { <li class="detail">{show(n)}</li> }).collect_view()}</ul> }.into_any()
+        view! { <ul class="now">{card.now.iter().map(|n| view! { <NowRowView row=n.clone() /> }).collect_view()}</ul> }.into_any()
     };
     view! {
         <li class="card">
@@ -73,6 +73,21 @@ fn ProjectCardView(card: ProjectCard) -> impl IntoView {
             </dl>
             <h4>"Now"</h4>
             {now}
+        </li>
+    }
+}
+
+#[component]
+fn NowRowView(row: NowRow) -> impl IntoView {
+    view! {
+        <li class="row">
+            <a class="issue-link" href=row.href.clone()>
+                <span class="mono key">{show(&row.key)}</span>
+                " "
+                <span class="title">{show(&row.title)}</span>
+            </a>
+            <span class="detail">{show(&row.what)}</span>
+            {row.task.clone().map(|task| view! { <span class="detail task">{show(&task)}</span> })}
         </li>
     }
 }
@@ -142,7 +157,12 @@ mod tests {
     fn hostile_text_in_every_stored_field_stays_text() {
         let mut o = sample::overview();
         o.projects[0].name = "<script>alert(1)</script>".into();
-        o.projects[0].now = vec!["<b onclick=x>now</b>".into()];
+        o.projects[0].now = vec![treadle_api::NowItem {
+            key: "<i>k</i>".into(),
+            title: Some("<b onclick=x>now</b>".into()),
+            what: "<u>w</u>".into(),
+            task: Some("<s>t</s>".into()),
+        }];
         o.waiting[0].detail = "&lt;i&gt;<svg onload=x>".into();
         o.limits.merging = Some(treadle_api::MergingNote { held: true, reason: "<iframe src=x>".into() });
         let h = render(&o);
@@ -188,7 +208,9 @@ mod tests {
         let h = render(&sample::overview());
         assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 3);
         let text = said(&h);
-        for want in ["cityloom", "forge", "tools", "2/5", "Loops in flight", "PRs awaiting", "building CLM-904", "Nothing running now."] {
+        for want in
+            ["cityloom", "forge", "tools", "2/5", "Loops in flight", "PRs awaiting", "CLM-904", "Widen the street editor", "building", "Nothing running now."]
+        {
             assert!(text.contains(want), "{want}: {text}");
         }
     }
@@ -205,7 +227,8 @@ mod tests {
     fn waiting_rows_link_to_the_issue_and_show_title_or_key() {
         let h = render(&sample::overview());
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/issue/")).collect();
-        assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
+        // The Now lists first (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools), then the waiting rows.
+        assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
         let titles = texts(&h, "span", "title");
         assert!(titles.contains(&"Widen the street editor".to_string()));
         assert!(titles.contains(&"CLM-901".to_string()), "the key stands in for a missing title: {titles:?}");
