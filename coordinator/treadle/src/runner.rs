@@ -775,7 +775,19 @@ fn field_of(problem: &str) -> String {
 
 /// A tool name made safe for the row: it comes from the model's stream.
 fn tool_name_for_row(name: &str) -> String {
-    name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*' | '(' | ')' | '.')).take(40).collect()
+    // A space is kept only inside the parentheses `Bash(git status)` has, where the stream's own cleaner put it.
+    let mut inside = false;
+    name.chars()
+        .filter(|&c| {
+            match c {
+                '(' => inside = true,
+                ')' => inside = false,
+                _ => {}
+            }
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*' | '(' | ')' | '.') || (c == ' ' && inside)
+        })
+        .take(40)
+        .collect()
 }
 
 /// Reads Claude's answer. `Succeeded` needs Claude's own success, no denied tool and a result the station accepts.
