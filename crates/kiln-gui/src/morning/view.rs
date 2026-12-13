@@ -21,9 +21,7 @@ pub fn MorningScreen() -> impl IntoView {
 pub fn MorningView(page: MorningPage) -> impl IntoView {
     let body = match page.data {
         Some(vm) => view! { <MorningBody vm=vm /> }.into_any(),
-        None => {
-            view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any()
-        }
+        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
     };
     view! {
         <section aria-labelledby="morning-title">
@@ -113,13 +111,7 @@ mod tests {
     #[test]
     fn sections_come_in_order_with_the_summary_first() {
         let text = said(&render(&sample::morning()));
-        let order = [
-            "Two things need you",
-            "In flight",
-            "Start here",
-            "Recent activity",
-            "Today",
-        ];
+        let order = ["Two things need you", "In flight", "Start here", "Recent activity", "Today"];
         let places: Vec<_> = order.iter().map(|w| at(&text, w)).collect();
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}: {text}");
         assert!(text.contains("Nothing scheduled."));
@@ -142,15 +134,8 @@ mod tests {
     fn start_here_is_a_numbered_list_with_links() {
         let h = render(&sample::morning());
         let text = said(&h);
-        assert!(
-            at(&text, "1.") < at(&text, "Widen the street editor")
-                && at(&text, "2.") < at(&text, "Pick a colour"),
-            "{text}"
-        );
-        let hrefs: Vec<_> = tags(&h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .collect();
+        assert!(at(&text, "1.") < at(&text, "Widen the street editor") && at(&text, "2.") < at(&text, "Pick a colour"), "{text}");
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).collect();
         assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-905"]);
     }
 
@@ -158,9 +143,7 @@ mod tests {
     fn recent_activity_shows_utc_times_newest_first() {
         let text = said(&render(&sample::morning()));
         assert!(
-            at(&text, "tie first") < at(&text, "tie second")
-                && at(&text, "tie second") < at(&text, "middle")
-                && at(&text, "middle") < at(&text, "oldest"),
+            at(&text, "tie first") < at(&text, "tie second") && at(&text, "tie second") < at(&text, "middle") && at(&text, "middle") < at(&text, "oldest"),
             "{text}"
         );
         assert!(text.contains("2024-02-29 13:52 UTC"));
@@ -171,11 +154,7 @@ mod tests {
         let mut m = sample::morning();
         m.today = vec![entry(1_709_214_720, "Merging is held: deploy pending")];
         let text = said(&render(&m));
-        assert!(
-            text.contains("Merging is held: deploy pending")
-                && !text.contains("Nothing scheduled."),
-            "{text}"
-        );
+        assert!(text.contains("Merging is held: deploy pending") && !text.contains("Nothing scheduled."), "{text}");
     }
 
     #[test]
@@ -184,10 +163,7 @@ mod tests {
         m.start_here[0].link.href = "javascript:alert(1)".into();
         m.start_here[1].link.href = "https://evil.example/".into();
         let h = render(&m);
-        assert!(
-            tags(&h, "a").is_empty() && !h.contains("javascript:"),
-            "{h}"
-        );
+        assert!(tags(&h, "a").is_empty() && !h.contains("javascript:"), "{h}");
         assert!(said(&h).contains("Open Widen the street editor"));
     }
 
@@ -206,27 +182,16 @@ mod tests {
             assert!(tags(&h, tag).is_empty(), "{tag}");
         }
         assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"D".repeat(5_000)));
-        let classes: Vec<_> = tags(&h, "span")
-            .iter()
-            .chain(tags(&h, "p").iter())
-            .filter_map(|t| attr(t, "class"))
-            .collect();
+        let classes: Vec<_> = tags(&h, "span").iter().chain(tags(&h, "p").iter()).filter_map(|t| attr(t, "class")).collect();
         assert!(classes.iter().any(|c| c.contains("detail")), "{classes:?}");
         for class in ["title", "detail", "key"] {
-            assert!(
-                rule_for(class)
-                    .unwrap()
-                    .replace(' ', "")
-                    .contains("overflow-wrap:anywhere"),
-                "{class}"
-            );
+            assert!(rule_for(class).unwrap().replace(' ', "").contains("overflow-wrap:anywhere"), "{class}");
         }
         // The long unbroken text is in a wrapping element.
         let wrapped = h.find(&"W".repeat(5_000)).unwrap();
         let open = h[..wrapped].rfind('<').unwrap();
         assert!(
-            attr(&h[open..=open + h[open..].find('>').unwrap()], "class")
-                .is_some_and(|c| c.contains("detail") || c.contains("title")),
+            attr(&h[open..=open + h[open..].find('>').unwrap()], "class").is_some_and(|c| c.contains("detail") || c.contains("title")),
             "{}",
             &h[open..open + 40]
         );
@@ -239,16 +204,10 @@ mod tests {
         m.start_here.clear();
         m.since.clear();
         let text = said(&render(&m));
-        for want in [
-            "may be old",
-            "Nothing needs you first.",
-            "No recent activity.",
-        ] {
+        for want in ["may be old", "Nothing needs you first.", "No recent activity."] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        let before = said(&html(|| {
-            view! { <MorningView page=MorningPage { notice: None, data: None } /> }.into_any()
-        }));
+        let before = said(&html(|| view! { <MorningView page=MorningPage { notice: None, data: None } /> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
         assert_eq!(tags(&render(&sample::morning()), "button").len(), 0);
     }

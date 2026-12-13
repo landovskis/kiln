@@ -99,9 +99,7 @@ pub struct Reader {
 fn classify(e: rusqlite::Error) -> ReadError {
     use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
     match &e {
-        rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseBusy | DatabaseLocked) => {
-            ReadError::Busy
-        }
+        rusqlite::Error::SqliteFailure(f, _) if matches!(f.code, DatabaseBusy | DatabaseLocked) => ReadError::Busy,
         _ => ReadError::Broken(e.to_string()),
     }
 }
@@ -112,18 +110,13 @@ fn missing_table(e: &rusqlite::Error) -> bool {
 
 fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
     let number = u64::try_from(number?).ok()?;
-    Some(PrRef {
-        number,
-        head: head.unwrap_or_default(),
-    })
+    Some(PrRef { number, head: head.unwrap_or_default() })
 }
 
 impl Reader {
     /// Remembers the path; nothing is opened until a read, and the file need not exist.
     pub fn open(path: &Path) -> Reader {
-        Reader {
-            path: path.to_path_buf(),
-        }
+        Reader { path: path.to_path_buf() }
     }
 
     /// A read-only connection, or `None` when the file is not there.
@@ -131,20 +124,13 @@ impl Reader {
         if !self.path.exists() {
             return Ok(None);
         }
-        let db = Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(classify)?;
+        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(classify)?;
         db.busy_timeout(BUSY_TIMEOUT).map_err(classify)?;
         Ok(Some(db))
     }
 
     /// Runs one read; a missing file or table gives `T::default()`.
-    fn read<T: Default>(
-        &self,
-        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
-    ) -> Result<T, ReadError> {
+    fn read<T: Default>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, ReadError> {
         let Some(db) = self.connect()? else {
             return Ok(T::default());
         };
@@ -158,33 +144,17 @@ impl Reader {
     /// The decisions' select list: a database made before a column existed reads it as NULL.
     fn decision_columns(db: &Connection) -> rusqlite::Result<Option<String>> {
         let mut stmt = db.prepare("SELECT name FROM pragma_table_info('decisions')")?;
-        let names = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let names = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         if names.is_empty() {
             return Ok(None);
         }
         let col = |n: &str| {
-            if names.iter().any(|x| x == n) {
-                n.to_string()
-            } else {
-                format!("NULL AS {n}")
-            }
+            if names.iter().any(|x| x == n) { n.to_string() } else { format!("NULL AS {n}") }
         };
-        Ok(Some(format!(
-            "project_id, identifier, {}, {}, place, owner, {}, {}, at",
-            col("title"),
-            col("state"),
-            col("pr_number"),
-            col("pr_head")
-        )))
+        Ok(Some(format!("project_id, identifier, {}, {}, place, owner, {}, {}, at", col("title"), col("state"), col("pr_number"), col("pr_head"))))
     }
 
-    fn decisions(
-        db: &Connection,
-        tail: &str,
-        binds: &[&dyn rusqlite::ToSql],
-    ) -> rusqlite::Result<Vec<DecisionRow>> {
+    fn decisions(db: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Vec<DecisionRow>> {
         let Some(cols) = Self::decision_columns(db)? else {
             return Ok(Vec::new());
         };
@@ -220,13 +190,7 @@ impl Reader {
 
     /// Every row of one issue, oldest first.
     pub fn decision_history(&self, repo: &str, key: &str) -> Result<Vec<DecisionRow>, ReadError> {
-        self.read(|db| {
-            Self::decisions(
-                db,
-                "WHERE d.repo = ?1 AND d.identifier = ?2 ORDER BY d.at, d.project_id",
-                &[&repo, &key],
-            )
-        })
+        self.read(|db| Self::decisions(db, "WHERE d.repo = ?1 AND d.identifier = ?2 ORDER BY d.at, d.project_id", &[&repo, &key]))
     }
 
     pub fn attempts(&self, repo: &str, key: &str) -> Result<Vec<AttemptRow>, ReadError> {
@@ -284,11 +248,7 @@ impl Reader {
     /// The gates running now: `(issue, step)` of each lease not yet expired at `now`, oldest first. A database without
     /// the table reads as none.
     /// The stations running now for `repo`: `(issue, station)` of each note not yet expired at `now`.
-    pub fn running_stations(
-        &self,
-        repo: &str,
-        now: i64,
-    ) -> Result<Vec<(String, String)>, ReadError> {
+    pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<(String, String)>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare("SELECT issue, station FROM station_runs WHERE repo = ?1 AND expires_at > ?2 ORDER BY started_at")?;
             let rows = stmt.query_map(params![repo, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -298,20 +258,14 @@ impl Reader {
 
     pub fn running_steps(&self, now: i64) -> Result<Vec<(String, String)>, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare(
-                "SELECT issue, step FROM steps WHERE expires_at > ?1 ORDER BY started_at",
-            )?;
+            let mut stmt = db.prepare("SELECT issue, step FROM steps WHERE expires_at > ?1 ORDER BY started_at")?;
             let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect()
         })
     }
 
     /// The newest `limit` deploy actions of any issue of `repo`, newest first.
-    pub fn recent_deploy_actions(
-        &self,
-        repo: &str,
-        limit: usize,
-    ) -> Result<Vec<DeployRow>, ReadError> {
+    pub fn recent_deploy_actions(&self, repo: &str, limit: usize) -> Result<Vec<DeployRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.read(|db| {
             let mut stmt =
@@ -404,13 +358,7 @@ impl Reader {
 
     /// When `repo`'s newest decision was made.
     pub fn newest_decision_at(&self, repo: &str) -> Result<Option<i64>, ReadError> {
-        self.read(|db| {
-            db.query_row(
-                "SELECT MAX(at) FROM decisions WHERE repo = ?1",
-                params![repo],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-        })
+        self.read(|db| db.query_row("SELECT MAX(at) FROM decisions WHERE repo = ?1", params![repo], |r| r.get::<_, Option<i64>>(0)))
     }
 }
 
@@ -442,10 +390,7 @@ mod tests {
     fn an_empty_database_with_no_tables_reads_as_empty() {
         let dir = TempDir::new();
         drop(Connection::open(dir.db()).unwrap());
-        rusqlite::Connection::open(dir.db())
-            .unwrap()
-            .execute_batch("PRAGMA user_version = 1")
-            .unwrap();
+        rusqlite::Connection::open(dir.db()).unwrap().execute_batch("PRAGMA user_version = 1").unwrap();
         let reader = Reader::open(&dir.db());
         assert_eq!(reader.latest_decisions("o/r"), Ok(vec![]));
         assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
@@ -464,11 +409,7 @@ mod tests {
         testdb::decision(&db, "o/r", "CLM-1", "InReview", "merge", 300);
         testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
         testdb::decision(&db, "o/r", "CLM-2", "TriageQueue", "intake", 50);
-        db.execute(
-            "UPDATE decisions SET pr_number = 9, pr_head = 'abc' WHERE at = 300",
-            [],
-        )
-        .unwrap();
+        db.execute("UPDATE decisions SET pr_number = 9, pr_head = 'abc' WHERE at = 300", []).unwrap();
         let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].identifier, "CLM-1");
@@ -477,31 +418,17 @@ mod tests {
         assert_eq!(rows[0].owner, Owner::Merge);
         assert_eq!(rows[0].title.as_deref(), Some("a title"));
         assert_eq!(rows[0].state.as_deref(), Some("Todo"));
-        assert_eq!(
-            rows[0].pr,
-            Some(PrRef {
-                number: 9,
-                head: "abc".into()
-            })
-        );
+        assert_eq!(rows[0].pr, Some(PrRef { number: 9, head: "abc".into() }));
         assert_eq!(rows[1].identifier, "CLM-2");
         assert_eq!(rows[1].pr, None);
-        assert_eq!(
-            Reader::open(&dir.db()).newest_decision_at("o/r"),
-            Ok(Some(300))
-        );
+        assert_eq!(Reader::open(&dir.db()).newest_decision_at("o/r"), Ok(Some(300)));
     }
 
     #[test]
     fn recent_attempts_and_deploys_are_newest_first_limited_and_of_one_repo() {
         let dir = TempDir::new();
         let db = testdb::full(&dir.db());
-        for (repo, issue, ended) in [
-            ("o/r", "CLM-1", 10),
-            ("o/r", "CLM-2", 30),
-            ("o/r", "CLM-1", 20),
-            ("o/other", "CLM-9", 99),
-        ] {
+        for (repo, issue, ended) in [("o/r", "CLM-1", 10), ("o/r", "CLM-2", 30), ("o/r", "CLM-1", 20), ("o/other", "CLM-9", 99)] {
             db.execute(
                 "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) VALUES (?1, ?2, 's', 'p', 'x', 'succeeded', 'd', 1, ?3)",
                 params![repo, issue, ended],
@@ -515,15 +442,9 @@ mod tests {
         }
         let reader = Reader::open(&dir.db());
         let attempts = reader.recent_attempts("o/r", 2).unwrap();
-        assert_eq!(
-            attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(),
-            vec![30, 20]
-        );
+        assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![30, 20]);
         let deploys = reader.recent_deploy_actions("o/r", 10).unwrap();
-        assert_eq!(
-            deploys.iter().map(|d| d.at).collect::<Vec<_>>(),
-            vec![30, 20, 10]
-        );
+        assert_eq!(deploys.iter().map(|d| d.at).collect::<Vec<_>>(), vec![30, 20, 10]);
     }
 
     #[test]
@@ -534,13 +455,8 @@ mod tests {
         testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
         testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
         testdb::decision(&db, "o/r", "CLM-2", "Plan", "intake", 150);
-        let rows = Reader::open(&dir.db())
-            .decision_history("o/r", "CLM-1")
-            .unwrap();
-        assert_eq!(
-            rows.iter().map(|r| r.at).collect::<Vec<_>>(),
-            vec![100, 200, 300]
-        );
+        let rows = Reader::open(&dir.db()).decision_history("o/r", "CLM-1").unwrap();
+        assert_eq!(rows.iter().map(|r| r.at).collect::<Vec<_>>(), vec![100, 200, 300]);
     }
 
     #[test]
@@ -572,14 +488,7 @@ mod tests {
         db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'Plan', 'intake', 100)", []).unwrap();
         let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (
-                rows[0].title.clone(),
-                rows[0].state.clone(),
-                rows[0].pr.clone()
-            ),
-            (None, None, None)
-        );
+        assert_eq!((rows[0].title.clone(), rows[0].state.clone(), rows[0].pr.clone()), (None, None, None));
         assert_eq!(rows[0].place, PlaceName::Plan);
     }
 
@@ -593,19 +502,9 @@ mod tests {
         let started = std::time::Instant::now();
         let result = Reader::open(&dir.db()).latest_decisions("o/r");
         assert_eq!(result, Err(ReadError::Busy));
-        assert!(
-            started.elapsed() >= Duration::from_millis(1500),
-            "waited {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() >= Duration::from_millis(1500), "waited {:?}", started.elapsed());
         db.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(
-            Reader::open(&dir.db())
-                .latest_decisions("o/r")
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(Reader::open(&dir.db()).latest_decisions("o/r").unwrap().len(), 1);
     }
 
     #[test]

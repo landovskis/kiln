@@ -33,10 +33,7 @@ pub struct LocalGit {
 impl LocalGit {
     /// Git in `dir`, waiting a second between tries on a lock.
     pub fn new(dir: PathBuf) -> LocalGit {
-        LocalGit {
-            dir,
-            pause: Duration::from_secs(1),
-        }
+        LocalGit { dir, pause: Duration::from_secs(1) }
     }
 
     fn git(&self, args: &[String]) -> Result<String, SourceError> {
@@ -44,18 +41,9 @@ impl LocalGit {
     }
 
     fn git_once(&self, args: &[String]) -> Result<String, SourceError> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&self.dir)
-            .args(args)
-            .output()
-            .map_err(|e| SourceError::Command(format!("git cannot be run: {e}")))?;
+        let output = Command::new("git").arg("-C").arg(&self.dir).args(args).output().map_err(|e| SourceError::Command(format!("git cannot be run: {e}")))?;
         if !output.status.success() {
-            return Err(SourceError::Command(format!(
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            return Err(SourceError::Command(format!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&output.stderr).trim())));
         }
         String::from_utf8(output.stdout).map_err(|e| SourceError::Malformed(e.to_string()))
     }
@@ -67,9 +55,7 @@ fn check_sha(sha: &str) -> Result<(), SourceError> {
     if sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
     } else {
-        Err(SourceError::Malformed(format!(
-            "not a full commit sha: {sha}"
-        )))
+        Err(SourceError::Malformed(format!("not a full commit sha: {sha}")))
     }
 }
 
@@ -82,27 +68,11 @@ fn fetch_args() -> Vec<String> {
 }
 
 fn parents_args(merge: &str) -> Vec<String> {
-    args(&[
-        "rev-list",
-        "--parents",
-        "-n",
-        "1",
-        "--end-of-options",
-        merge,
-    ])
+    args(&["rev-list", "--parents", "-n", "1", "--end-of-options", merge])
 }
 
 fn diff_args(merge: &str) -> Vec<String> {
-    args(&[
-        "-c",
-        "core.quotePath=false",
-        "diff",
-        "--no-renames",
-        "--name-only",
-        "--end-of-options",
-        &format!("{merge}^1"),
-        merge,
-    ])
+    args(&["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "--end-of-options", &format!("{merge}^1"), merge])
 }
 
 impl GitDiff for LocalGit {
@@ -160,27 +130,18 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
             "--jq",
             "{state, sha: .mergeCommit.oid, mergedAt}",
         ])?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
         if v.get("state").and_then(Value::as_str) != Some("MERGED") {
             return Ok(None);
         }
         let sha = match v.get("sha").and_then(Value::as_str) {
             Some(sha) if !sha.is_empty() => sha.to_string(),
             _ => {
-                return Err(SourceError::Malformed(format!(
-                    "merged PR #{pr} has no merge commit"
-                )));
+                return Err(SourceError::Malformed(format!("merged PR #{pr} has no merge commit")));
             }
         };
-        let merged_at = v
-            .get("mergedAt")
-            .and_then(Value::as_str)
-            .ok_or_else(|| SourceError::Malformed(format!("merged PR #{pr} has no merge time")))?;
-        Ok(Some(MergedPr {
-            sha,
-            merged_at: parse_time(merged_at)?,
-        }))
+        let merged_at = v.get("mergedAt").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed(format!("merged PR #{pr} has no merge time")))?;
+        Ok(Some(MergedPr { sha, merged_at: parse_time(merged_at)? }))
     }
 
     /// For each PR an integration PR lists: that integration PR. Only a PR
@@ -208,10 +169,7 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
             let malformed = || SourceError::Malformed(format!("unexpected batch line: {line}"));
             let (batch, pr) = line.split_once(' ').ok_or_else(malformed)?;
             let batch: u64 = batch.parse().map_err(|_| malformed())?;
-            let pr: u64 = pr
-                .strip_prefix('#')
-                .and_then(|p| p.parse().ok())
-                .ok_or_else(malformed)?;
+            let pr: u64 = pr.strip_prefix('#').and_then(|p| p.parse().ok()).ok_or_else(malformed)?;
             lines.push((batch, pr));
         }
         let mut bots: BTreeMap<u64, bool> = BTreeMap::new();
@@ -222,28 +180,16 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
                 bots.insert(*batch, kind.trim() == "Bot");
             }
         }
-        Ok(lines
-            .into_iter()
-            .filter(|(batch, _)| bots[batch])
-            .map(|(batch, pr)| (pr, batch))
-            .collect())
+        Ok(lines.into_iter().filter(|(batch, _)| bots[batch]).map(|(batch, pr)| (pr, batch)).collect())
     }
 
     /// The facts of the merge of PR `pr`, whose merge commit is `merge_sha`.
-    pub fn merge_facts(
-        &self,
-        pr: u64,
-        merge_sha: &str,
-        merged_at: i64,
-        after_cleared_failure: bool,
-    ) -> Result<MergeFacts, SourceError> {
+    pub fn merge_facts(&self, pr: u64, merge_sha: &str, merged_at: i64, after_cleared_failure: bool) -> Result<MergeFacts, SourceError> {
         check_sha(merge_sha)?;
         self.git.fetch()?;
         let files = self.files(pr, merge_sha)?;
         if files.is_empty() {
-            return Err(SourceError::Malformed(format!(
-                "the file list of {merge_sha} is empty"
-            )));
+            return Err(SourceError::Malformed(format!("the file list of {merge_sha} is empty")));
         }
         let changes_website = files.iter().any(|f| f.starts_with("website/"));
         let docs_only = files.iter().all(|f| is_documentation(f));
@@ -256,13 +202,9 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
                     let own_facts = self.run_facts(own)?;
                     // Only a completed run that did not deploy and is not a
                     // nothing-to-deploy run can have gone out with a later one.
-                    let needs_later =
-                        own_facts.status == RunStatus::Completed && !is_healthy(&own_facts);
+                    let needs_later = own_facts.status == RunStatus::Completed && !is_healthy(&own_facts);
                     postsubmit = Some(own_facts);
-                    let mut later: Vec<&RawRun> = runs
-                        .iter()
-                        .filter(|r| r.created_at > own.created_at)
-                        .collect();
+                    let mut later: Vec<&RawRun> = runs.iter().filter(|r| r.created_at > own.created_at).collect();
                     later.sort_by_key(|r| r.created_at);
                     // After a cleared failure the newest deploying run carries this merge; else the next one.
                     if after_cleared_failure {
@@ -270,11 +212,7 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
                     }
                     for candidate in later.into_iter().filter(|_| needs_later) {
                         let run = self.run_facts(candidate)?;
-                        if run
-                            .jobs
-                            .iter()
-                            .any(|j| j.name == BUILD && j.conclusion.as_deref() == Some("skipped"))
-                        {
+                        if run.jobs.iter().any(|j| j.name == BUILD && j.conclusion.as_deref() == Some("skipped")) {
                             continue;
                         }
                         later_deploying = Some(run);
@@ -282,12 +220,7 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
                     }
                 }
             }
-            if changes_website
-                && let Some(own) = self
-                    .runs("docs.yml")?
-                    .iter()
-                    .find(|r| r.head_sha == merge_sha)
-            {
+            if changes_website && let Some(own) = self.runs("docs.yml")?.iter().find(|r| r.head_sha == merge_sha) {
                 docs = Some(self.run_facts(own)?);
             }
         }
@@ -309,18 +242,8 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
             return self.git.changed_files(merge_sha);
         }
         let endpoint = format!("repos/{}/pulls/{pr}/files", self.repo);
-        let text = self.gh(&[
-            "api",
-            "--paginate",
-            &endpoint,
-            "--jq",
-            ".[] | .filename, (.previous_filename // empty)",
-        ])?;
-        Ok(text
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect())
+        let text = self.gh(&["api", "--paginate", &endpoint, "--jq", ".[] | .filename, (.previous_filename // empty)"])?;
+        Ok(text.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
     }
 
     fn runs(&self, workflow: &str) -> Result<Vec<RawRun>, SourceError> {
@@ -338,49 +261,23 @@ impl<R: GhRunner, G: GitDiff> DeployReads<R, G> {
             "--json",
             "databaseId,headSha,status,conclusion,createdAt,url",
         ])?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
-        let list = v
-            .as_array()
-            .ok_or_else(|| SourceError::Malformed("gh did not answer with a list".into()))?;
+        let v: Value = serde_json::from_str(&text).map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
+        let list = v.as_array().ok_or_else(|| SourceError::Malformed("gh did not answer with a list".into()))?;
         list.iter().map(RawRun::parse).collect()
     }
 
     fn run_facts(&self, run: &RawRun) -> Result<RunFacts, SourceError> {
-        let text = self.gh(&[
-            "run",
-            "view",
-            &run.id.to_string(),
-            "--repo",
-            &self.repo,
-            "--json",
-            "jobs",
-            "--jq",
-            r#".jobs[] | "\(.name): \(.conclusion)""#,
-        ])?;
+        let text = self.gh(&["run", "view", &run.id.to_string(), "--repo", &self.repo, "--json", "jobs", "--jq", r#".jobs[] | "\(.name): \(.conclusion)""#])?;
         let jobs = text
             .lines()
             .filter(|l| !l.trim().is_empty())
             .map(|line| {
-                let (name, conclusion) = line.rsplit_once(": ").ok_or_else(|| {
-                    SourceError::Malformed(format!("unexpected job line: {line}"))
-                })?;
-                let conclusion = (!conclusion.is_empty() && conclusion != "null")
-                    .then(|| conclusion.to_string());
-                Ok(JobFacts {
-                    name: name.to_string(),
-                    conclusion,
-                })
+                let (name, conclusion) = line.rsplit_once(": ").ok_or_else(|| SourceError::Malformed(format!("unexpected job line: {line}")))?;
+                let conclusion = (!conclusion.is_empty() && conclusion != "null").then(|| conclusion.to_string());
+                Ok(JobFacts { name: name.to_string(), conclusion })
             })
             .collect::<Result<Vec<_>, SourceError>>()?;
-        Ok(RunFacts {
-            id: run.id,
-            url: run.url.clone(),
-            status: run.status,
-            conclusion: run.conclusion.clone(),
-            created_at: run.created_at,
-            jobs,
-        })
+        Ok(RunFacts { id: run.id, url: run.url.clone(), status: run.status, conclusion: run.conclusion.clone(), created_at: run.created_at, jobs })
     }
 }
 
@@ -395,28 +292,17 @@ struct RawRun {
 
 impl RawRun {
     fn parse(v: &Value) -> Result<RawRun, SourceError> {
-        let text = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_str)
-                .ok_or_else(|| SourceError::Malformed(format!("a run has no {k}")))
-        };
+        let text = |k: &str| v.get(k).and_then(Value::as_str).ok_or_else(|| SourceError::Malformed(format!("a run has no {k}")));
         let status = match text("status")? {
             "completed" => RunStatus::Completed,
             "in_progress" => RunStatus::InProgress,
             _ => RunStatus::Queued,
         };
         Ok(RawRun {
-            id: v
-                .get("databaseId")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
+            id: v.get("databaseId").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
             head_sha: text("headSha")?.to_string(),
             status,
-            conclusion: v
-                .get("conclusion")
-                .and_then(Value::as_str)
-                .filter(|c| !c.is_empty())
-                .map(str::to_string),
+            conclusion: v.get("conclusion").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string),
             created_at: parse_time(text("createdAt")?)?,
             url: text("url")?.to_string(),
         })
@@ -425,19 +311,13 @@ impl RawRun {
 
 /// Documentation alone: `website/**`, `docs/**`, `*.md`, `LICENSE*`.
 fn is_documentation(path: &str) -> bool {
-    path.starts_with("website/")
-        || path.starts_with("docs/")
-        || path.ends_with(".md")
-        || (!path.contains('/') && path.starts_with("LICENSE"))
+    path.starts_with("website/") || path.starts_with("docs/") || path.ends_with(".md") || (!path.contains('/') && path.starts_with("LICENSE"))
 }
 
 /// `2026-12-01T10:00:00Z` as epoch seconds.
 fn parse_time(text: &str) -> Result<i64, SourceError> {
     let bad = || SourceError::Malformed(format!("not a UTC time: {text}"));
-    let (date, time) = text
-        .strip_suffix('Z')
-        .and_then(|t| t.split_once('T'))
-        .ok_or_else(bad)?;
+    let (date, time) = text.strip_suffix('Z').and_then(|t| t.split_once('T')).ok_or_else(bad)?;
     let num = |s: Option<&str>| s.and_then(|s| s.parse::<i64>().ok()).ok_or_else(bad);
     let mut d = date.split('-');
     let (y, m, day) = (num(d.next())?, num(d.next())?, num(d.next())?);
@@ -487,30 +367,16 @@ mod tests {
     type Asked = Rc<RefCell<Vec<String>>>;
 
     /// Answers by the argument list joined with spaces; an unlisted call fails.
-    fn reads(
-        parents: usize,
-        files: &[&str],
-        canned: &[(&str, &str)],
-    ) -> (DeployReads<impl GhRunner + use<>, FakeGit>, Asked) {
-        let canned: HashMap<String, String> = canned
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+    fn reads(parents: usize, files: &[&str], canned: &[(&str, &str)]) -> (DeployReads<impl GhRunner + use<>, FakeGit>, Asked) {
+        let canned: HashMap<String, String> = canned.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let asked: Asked = Default::default();
         let log = Rc::clone(&asked);
         let runner = move |args: &[String]| {
             let key = args.join(" ");
             log.borrow_mut().push(key.clone());
-            canned
-                .get(&key)
-                .cloned()
-                .ok_or(SourceError::Command(format!("unexpected: {key}")))
+            canned.get(&key).cloned().ok_or(SourceError::Command(format!("unexpected: {key}")))
         };
-        let git = FakeGit {
-            parents,
-            files: files.iter().map(|f| f.to_string()).collect(),
-            calls: Default::default(),
-        };
+        let git = FakeGit { parents, files: files.iter().map(|f| f.to_string()).collect(), calls: Default::default() };
         (DeployReads::new(REPO.into(), runner, git), asked)
     }
 
@@ -532,24 +398,11 @@ mod tests {
     fn a_two_parent_merge_lists_files_with_git_diff() {
         let list = format!("[{}]", run_json(1, MERGE, "2026-12-01T10:00:00Z"));
         let jobs = jobs_key(1);
-        let (r, asked) = reads(
-            2,
-            &["src/a.rs", "docs/b.md"],
-            &[
-                (RUN_LIST, &list),
-                (
-                    &jobs,
-                    "Build for deploy: success\nDeploy to Railway: success\n",
-                ),
-            ],
-        );
+        let (r, asked) = reads(2, &["src/a.rs", "docs/b.md"], &[(RUN_LIST, &list), (&jobs, "Build for deploy: success\nDeploy to Railway: success\n")]);
         let facts = r.merge_facts(7, MERGE, 100, false).unwrap();
         assert!(!facts.docs_only && !facts.changes_website);
         assert!(!asked.borrow().iter().any(|a| a.contains("/files")));
-        assert_eq!(
-            facts.commit_url,
-            format!("https://github.com/o/r/commit/{MERGE}")
-        );
+        assert_eq!(facts.commit_url, format!("https://github.com/o/r/commit/{MERGE}"));
     }
 
     #[test]
@@ -568,11 +421,7 @@ mod tests {
         let (r, _) = reads(
             2,
             &[],
-            &[
-                (BATCH_LIST, "40 #1\n40 #2\n41 #3\n"),
-                ("api repos/o/r/pulls/40 --jq .user.type", "Bot\n"),
-                ("api repos/o/r/pulls/41 --jq .user.type", "User\n"),
-            ],
+            &[(BATCH_LIST, "40 #1\n40 #2\n41 #3\n"), ("api repos/o/r/pulls/40 --jq .user.type", "Bot\n"), ("api repos/o/r/pulls/41 --jq .user.type", "User\n")],
         );
         assert_eq!(r.batches().unwrap(), BTreeMap::from([(1, 40), (2, 40)]));
     }
@@ -587,39 +436,18 @@ mod tests {
 
     #[test]
     fn the_run_is_the_one_whose_head_sha_is_the_merge_commit() {
-        let list = format!(
-            "[{},{}]",
-            run_json(2, "other", "2026-12-01T11:00:00Z"),
-            run_json(1, MERGE, "2026-12-01T10:00:00Z")
-        );
+        let list = format!("[{},{}]", run_json(2, "other", "2026-12-01T11:00:00Z"), run_json(1, MERGE, "2026-12-01T10:00:00Z"));
         let (j1, j2) = (jobs_key(1), jobs_key(2));
         let (r, _) = reads(
             2,
             &["src/a.rs"],
-            &[
-                (RUN_LIST, &list),
-                (
-                    &j1,
-                    "Build for deploy: success\nDeploy to Railway: in_progress\nTests: \n",
-                ),
-                (&j2, "Build for deploy: skipped\n"),
-            ],
+            &[(RUN_LIST, &list), (&j1, "Build for deploy: success\nDeploy to Railway: in_progress\nTests: \n"), (&j2, "Build for deploy: skipped\n")],
         );
-        let run = r
-            .merge_facts(7, MERGE, 100, false)
-            .unwrap()
-            .postsubmit
-            .unwrap();
+        let run = r.merge_facts(7, MERGE, 100, false).unwrap().postsubmit.unwrap();
         assert_eq!(run.id, 1);
         assert_eq!(run.created_at, 1_796_119_200);
         assert_eq!(run.status, RunStatus::Completed);
-        assert_eq!(
-            run.jobs[1],
-            JobFacts {
-                name: "Deploy to Railway".into(),
-                conclusion: Some("in_progress".into())
-            }
-        );
+        assert_eq!(run.jobs[1], JobFacts { name: "Deploy to Railway".into(), conclusion: Some("in_progress".into()) });
         assert_eq!(run.jobs[2].conclusion, None);
     }
 
@@ -627,12 +455,7 @@ mod tests {
     fn docs_alone_outside_website_has_no_run_requested() {
         let (r, asked) = reads(2, &["docs/a.md", "README.md", "LICENSE"], &[]);
         let facts = r.merge_facts(7, MERGE, 100, false).unwrap();
-        assert!(
-            facts.docs_only
-                && !facts.changes_website
-                && facts.postsubmit.is_none()
-                && facts.docs.is_none()
-        );
+        assert!(facts.docs_only && !facts.changes_website && facts.postsubmit.is_none() && facts.docs.is_none());
         assert!(asked.borrow().is_empty());
     }
 
@@ -652,18 +475,11 @@ mod tests {
             &[
                 (RUN_LIST, &list),
                 (&j1, "Build for deploy: cancelled\n"),
-                (
-                    &j2,
-                    "Build for deploy: skipped\nDeploy to Railway: skipped\n",
-                ),
+                (&j2, "Build for deploy: skipped\nDeploy to Railway: skipped\n"),
                 (&j3, "Build for deploy: success\n"),
             ],
         );
-        let later = r
-            .merge_facts(7, MERGE, 100, false)
-            .unwrap()
-            .later_deploying
-            .unwrap();
+        let later = r.merge_facts(7, MERGE, 100, false).unwrap().later_deploying.unwrap();
         assert_eq!(later.id, 3);
         assert!(!asked.borrow().contains(&jobs_key(4)));
     }
@@ -680,22 +496,10 @@ mod tests {
         let (j1, j2, j3, j4) = (jobs_key(1), jobs_key(2), jobs_key(3), jobs_key(4));
         let canned = [
             (RUN_LIST, list.as_str()),
-            (
-                j1.as_str(),
-                "Build for deploy: success\nDeploy to Railway: failure\n",
-            ),
-            (
-                j2.as_str(),
-                "Build for deploy: success\nDeploy to Railway: failure\n",
-            ),
-            (
-                j3.as_str(),
-                "Build for deploy: success\nDeploy to Railway: success\n",
-            ),
-            (
-                j4.as_str(),
-                "Build for deploy: skipped\nDeploy to Railway: skipped\n",
-            ),
+            (j1.as_str(), "Build for deploy: success\nDeploy to Railway: failure\n"),
+            (j2.as_str(), "Build for deploy: success\nDeploy to Railway: failure\n"),
+            (j3.as_str(), "Build for deploy: success\nDeploy to Railway: success\n"),
+            (j4.as_str(), "Build for deploy: skipped\nDeploy to Railway: skipped\n"),
         ];
         let (r, _) = reads(2, &["src/a.rs"], &canned);
         let facts = r.merge_facts(7, MERGE, 100, true).unwrap();
@@ -713,14 +517,7 @@ mod tests {
     fn a_merge_that_changes_the_website_reads_the_docs_run() {
         let docs = format!("[{}]", run_json(9, MERGE, "2026-12-01T10:00:00Z"));
         let j9 = jobs_key(9);
-        let (r, _) = reads(
-            2,
-            &["website/x.md"],
-            &[
-                (DOCS_LIST, &docs),
-                (&j9, "Deploy the documentation: success\n"),
-            ],
-        );
+        let (r, _) = reads(2, &["website/x.md"], &[(DOCS_LIST, &docs), (&j9, "Deploy the documentation: success\n")]);
         let facts = r.merge_facts(7, MERGE, 100, false).unwrap();
         assert!(facts.changes_website && facts.docs_only && facts.postsubmit.is_none());
         assert_eq!(facts.docs.unwrap().id, 9);
@@ -729,33 +526,14 @@ mod tests {
     #[test]
     fn a_merged_pr_gives_its_commit_and_time_and_an_open_one_none() {
         let key = "pr view 7 --repo o/r --json state,mergeCommit,mergedAt --jq {state, sha: .mergeCommit.oid, mergedAt}";
-        let (r, _) = reads(
-            2,
-            &[],
-            &[(
-                key,
-                r#"{"state":"MERGED","sha":"abc","mergedAt":"2026-12-01T10:00:00Z"}"#,
-            )],
-        );
-        assert_eq!(
-            r.merged_pr(7).unwrap(),
-            Some(MergedPr {
-                sha: "abc".into(),
-                merged_at: 1_796_119_200
-            })
-        );
-        let (r, _) = reads(
-            2,
-            &[],
-            &[(key, r#"{"state":"OPEN","sha":null,"mergedAt":null}"#)],
-        );
+        let (r, _) = reads(2, &[], &[(key, r#"{"state":"MERGED","sha":"abc","mergedAt":"2026-12-01T10:00:00Z"}"#)]);
+        assert_eq!(r.merged_pr(7).unwrap(), Some(MergedPr { sha: "abc".into(), merged_at: 1_796_119_200 }));
+        let (r, _) = reads(2, &[], &[(key, r#"{"state":"OPEN","sha":null,"mergedAt":null}"#)]);
         assert_eq!(r.merged_pr(7).unwrap(), None);
     }
 
     fn lock() -> SourceError {
-        SourceError::Command(
-            "git fetch failed: fatal: cannot lock ref 'refs/remotes/origin/main'".into(),
-        )
+        SourceError::Command("git fetch failed: fatal: cannot lock ref 'refs/remotes/origin/main'".into())
     }
 
     #[test]
@@ -763,11 +541,7 @@ mod tests {
         let mut calls = 0;
         let out = with_retries(Duration::ZERO, || {
             calls += 1;
-            if calls <= 2 {
-                Err(lock())
-            } else {
-                Ok("done".to_string())
-            }
+            if calls <= 2 { Err(lock()) } else { Ok("done".to_string()) }
         });
         assert_eq!(out.unwrap(), "done");
         assert_eq!(calls, 3);
@@ -778,13 +552,7 @@ mod tests {
         let mut calls = 0;
         let out = with_retries(Duration::ZERO, || {
             calls += 1;
-            if calls == 1 {
-                Err(SourceError::Command(
-                    "Unable to create '.git/index.lock': File exists".into(),
-                ))
-            } else {
-                Ok(String::new())
-            }
+            if calls == 1 { Err(SourceError::Command("Unable to create '.git/index.lock': File exists".into())) } else { Ok(String::new()) }
         });
         assert!(out.is_ok());
         assert_eq!(calls, 2);
@@ -814,23 +582,15 @@ mod tests {
 
     #[test]
     fn a_sha_that_is_not_forty_lowercase_hex_runs_nothing() {
-        for bad in [
-            "--output=/tmp/x",
-            "-1234567890abcdef1234567890abcdef1234567",
-            "abc1234",
-            "1234567890ABCDEF1234567890abcdef12345678",
-            &format!("{MERGE}0"),
-        ] {
+        for bad in ["--output=/tmp/x", "-1234567890abcdef1234567890abcdef1234567", "abc1234", "1234567890ABCDEF1234567890abcdef12345678", &format!("{MERGE}0")]
+        {
             let (r, asked) = reads(2, &["src/a.rs"], &[]);
             let err = r.merge_facts(7, bad, 100, false).unwrap_err();
             assert!(format!("{err:?}").contains(bad), "{err:?}");
             assert!(asked.borrow().is_empty());
             assert!(r.git.calls.borrow().is_empty());
             let git = LocalGit::new(PathBuf::from("/does/not/exist"));
-            for e in [
-                git.parents(bad).unwrap_err(),
-                git.changed_files(bad).unwrap_err(),
-            ] {
+            for e in [git.parents(bad).unwrap_err(), git.changed_files(bad).unwrap_err()] {
                 assert!(format!("{e:?}").contains(bad), "{e:?}");
             }
         }
@@ -839,48 +599,16 @@ mod tests {
     #[test]
     fn the_git_commands_are_pinned() {
         assert_eq!(fetch_args(), ["fetch", "-q", "origin", "main"]);
-        assert_eq!(
-            parents_args(MERGE),
-            [
-                "rev-list",
-                "--parents",
-                "-n",
-                "1",
-                "--end-of-options",
-                MERGE
-            ]
-        );
-        assert_eq!(
-            diff_args(MERGE),
-            [
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--no-renames",
-                "--name-only",
-                "--end-of-options",
-                &format!("{MERGE}^1"),
-                MERGE
-            ]
-        );
+        assert_eq!(parents_args(MERGE), ["rev-list", "--parents", "-n", "1", "--end-of-options", MERGE]);
+        assert_eq!(diff_args(MERGE), ["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "--end-of-options", &format!("{MERGE}^1"), MERGE]);
     }
 
     #[test]
     fn the_pinned_git_commands_run_in_a_real_repository() {
         let dir = tempfile::tempdir().unwrap();
         let run = |args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(dir.path())
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let out = Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
         run(&["init", "-q", "-b", "main"]);
@@ -903,14 +631,7 @@ mod tests {
     fn fetch_comes_first_and_parents_only_reads_parents() {
         let (r, _) = reads(2, &["src/a.rs"], &[(RUN_LIST, "[]")]);
         r.merge_facts(7, MERGE, 100, false).unwrap();
-        assert_eq!(
-            *r.git.calls.borrow(),
-            [
-                "fetch".to_string(),
-                format!("parents {MERGE}"),
-                format!("files {MERGE}")
-            ]
-        );
+        assert_eq!(*r.git.calls.borrow(), ["fetch".to_string(), format!("parents {MERGE}"), format!("files {MERGE}")]);
     }
 
     #[test]
@@ -933,68 +654,28 @@ mod tests {
     #[test]
     fn a_merged_pr_without_a_sha_is_an_error() {
         let key = "pr view 7 --repo o/r --json state,mergeCommit,mergedAt --jq {state, sha: .mergeCommit.oid, mergedAt}";
-        let (r, _) = reads(
-            2,
-            &[],
-            &[(
-                key,
-                r#"{"state":"MERGED","sha":null,"mergedAt":"2026-12-01T10:00:00Z"}"#,
-            )],
-        );
+        let (r, _) = reads(2, &[], &[(key, r#"{"state":"MERGED","sha":null,"mergedAt":"2026-12-01T10:00:00Z"}"#)]);
         assert!(r.merged_pr(7).is_err());
     }
 
     #[test]
     fn a_merged_pr_without_a_merge_time_is_an_error() {
         let key = "pr view 7 --repo o/r --json state,mergeCommit,mergedAt --jq {state, sha: .mergeCommit.oid, mergedAt}";
-        let (r, _) = reads(
-            2,
-            &[],
-            &[(key, r#"{"state":"MERGED","sha":"abc","mergedAt":null}"#)],
-        );
+        let (r, _) = reads(2, &[], &[(key, r#"{"state":"MERGED","sha":"abc","mergedAt":null}"#)]);
         assert!(r.merged_pr(7).is_err());
     }
 
     #[test]
     fn a_healthy_own_run_reads_no_later_run() {
-        let list = format!(
-            "[{},{}]",
-            run_json(2, "other", "2026-12-01T11:00:00Z"),
-            run_json(1, MERGE, "2026-12-01T10:00:00Z")
-        );
+        let list = format!("[{},{}]", run_json(2, "other", "2026-12-01T11:00:00Z"), run_json(1, MERGE, "2026-12-01T10:00:00Z"));
         let j1 = jobs_key(1);
-        let (r, asked) = reads(
-            2,
-            &["src/a.rs"],
-            &[
-                (RUN_LIST, &list),
-                (
-                    &j1,
-                    "Build for deploy: success\nDeploy to Railway: success\n",
-                ),
-            ],
-        );
+        let (r, asked) = reads(2, &["src/a.rs"], &[(RUN_LIST, &list), (&j1, "Build for deploy: success\nDeploy to Railway: success\n")]);
         let facts = r.merge_facts(7, MERGE, 100, false).unwrap();
         assert!(facts.later_deploying.is_none());
         assert!(!asked.borrow().contains(&jobs_key(2)));
         // The nothing-to-deploy shape needs no later run either.
-        let (r, asked) = reads(
-            2,
-            &["src/a.rs"],
-            &[
-                (RUN_LIST, &list),
-                (
-                    &j1,
-                    "Changes: success\nBuild for deploy: skipped\nDeploy to Railway: skipped\n",
-                ),
-            ],
-        );
-        assert!(
-            r.merge_facts(7, MERGE, 100, false)
-                .unwrap()
-                .later_deploying
-                .is_none()
-        );
+        let (r, asked) = reads(2, &["src/a.rs"], &[(RUN_LIST, &list), (&j1, "Changes: success\nBuild for deploy: skipped\nDeploy to Railway: skipped\n")]);
+        assert!(r.merge_facts(7, MERGE, 100, false).unwrap().later_deploying.is_none());
         assert!(!asked.borrow().contains(&jobs_key(2)));
     }
 }

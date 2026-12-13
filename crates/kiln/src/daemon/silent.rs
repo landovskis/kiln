@@ -11,58 +11,33 @@ use crate::store::{Store, StoreError};
 
 /// Whether a run found changes the webhooks should have announced: a run that acted, even if it then had errors.
 pub fn outcome_found_changes(o: &LoopOutcome) -> bool {
-    matches!(
-        o,
-        LoopOutcome::Ok { changed: true } | LoopOutcome::Errors { changed: true }
-    )
+    matches!(o, LoopOutcome::Ok { changed: true } | LoopOutcome::Errors { changed: true })
 }
 
 /// The log line for a silent source, `quiet_min` minutes without a delivery. It holds no secret, address or payload.
 fn line(source: Source, quiet_min: i64) -> String {
     match source {
         Source::Github => {
-            format!(
-                "kiln daemon: warning: no GitHub webhook delivery for {quiet_min} min although sweeps found changes; check the webhook and the tunnel"
-            )
+            format!("kiln daemon: warning: no GitHub webhook delivery for {quiet_min} min although sweeps found changes; check the webhook and the tunnel")
         }
         // Linear's signing and payload shape are not confirmed, so its silence is only information.
         Source::Linear => {
-            format!(
-                "kiln daemon: info: no Linear webhook delivery for {quiet_min} min although sweeps found changes (Linear delivery is not yet confirmed)"
-            )
+            format!("kiln daemon: info: no Linear webhook delivery for {quiet_min} min although sweeps found changes (Linear delivery is not yet confirmed)")
         }
     }
 }
 
 /// Records what a sweep found against each webhook source: sets its `silent` flag, and writes one line to `log` (and
 /// remembers it in `last_warned`, which survives a restart) when it is silent and not warned about within the window.
-pub fn note_sweep_result(
-    store: &Store,
-    found_changes: bool,
-    now: i64,
-    started_at: i64,
-    cfg: &HooksConfig,
-    log: &mut dyn Write,
-) -> Result<(), StoreError> {
+pub fn note_sweep_result(store: &Store, found_changes: bool, now: i64, started_at: i64, cfg: &HooksConfig, log: &mut dyn Write) -> Result<(), StoreError> {
     for source in [Source::Github, Source::Linear] {
         let row = store.hook_source(source)?;
-        let is_silent = silent(
-            row.last_delivery,
-            started_at,
-            found_changes,
-            now,
-            cfg.silent_secs,
-        );
+        let is_silent = silent(row.last_delivery, started_at, found_changes, now, cfg.silent_secs);
         let warn = is_silent && should_warn(row.last_warned, now, cfg.silent_secs);
         if warn {
-            let quiet_min =
-                (i128::from(now) - i128::from(row.last_delivery.unwrap_or(started_at))) / 60;
+            let quiet_min = (i128::from(now) - i128::from(row.last_delivery.unwrap_or(started_at))) / 60;
             // A log that cannot be written must not stop the sweep; the flag and the window are still recorded.
-            let _ = writeln!(
-                log,
-                "{}",
-                line(source, i64::try_from(quiet_min).unwrap_or(i64::MAX))
-            );
+            let _ = writeln!(log, "{}", line(source, i64::try_from(quiet_min).unwrap_or(i64::MAX)));
         }
         if is_silent != row.silent || warn {
             store.set_hook_source_silence(source, is_silent, warn.then_some(now))?;
@@ -135,11 +110,7 @@ mod tests {
         assert_eq!(run(&store, true, 2500, 0, 900), "");
         drop(store);
         let store = Store::open(&path).unwrap();
-        assert_eq!(
-            run(&store, true, 2600, 0, 900),
-            "",
-            "a restart must not re-warn within the window"
-        );
+        assert_eq!(run(&store, true, 2600, 0, 900), "", "a restart must not re-warn within the window");
         let later = run(&store, true, 2000 + 900, 0, 900);
         assert_eq!(later.matches("GitHub").count(), 1, "{later}");
     }
@@ -153,10 +124,7 @@ mod tests {
         let row = store.hook_source(Source::Github).unwrap();
         assert_eq!((row.silent, row.last_warned), (false, Some(2000)));
         assert_eq!(run(&store, true, 2200, 0, 900), "");
-        assert_eq!(
-            store.hook_source(Source::Github).unwrap().last_warned,
-            Some(2000)
-        );
+        assert_eq!(store.hook_source(Source::Github).unwrap().last_warned, Some(2000));
     }
 
     #[test]
@@ -178,27 +146,17 @@ mod tests {
         let out = run(&store, true, 5000, 0, 900);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{out}");
-        assert_eq!(
-            lines[0],
-            "kiln daemon: warning: no GitHub webhook delivery for 83 min although sweeps found changes; check the webhook and the tunnel"
-        );
-        assert_eq!(
-            lines[1],
-            "kiln daemon: info: no Linear webhook delivery for 83 min although sweeps found changes (Linear delivery is not yet confirmed)"
-        );
+        assert_eq!(lines[0], "kiln daemon: warning: no GitHub webhook delivery for 83 min although sweeps found changes; check the webhook and the tunnel");
+        assert_eq!(lines[1], "kiln daemon: info: no Linear webhook delivery for 83 min although sweeps found changes (Linear delivery is not yet confirmed)");
         assert!(!out.contains("hooks.example"));
     }
 
     #[test]
     fn outcome_found_changes_only_for_changed_runs() {
         assert!(outcome_found_changes(&LoopOutcome::Ok { changed: true }));
-        assert!(outcome_found_changes(&LoopOutcome::Errors {
-            changed: true
-        }));
+        assert!(outcome_found_changes(&LoopOutcome::Errors { changed: true }));
         assert!(!outcome_found_changes(&LoopOutcome::Ok { changed: false }));
-        assert!(!outcome_found_changes(&LoopOutcome::Errors {
-            changed: false
-        }));
+        assert!(!outcome_found_changes(&LoopOutcome::Errors { changed: false }));
         assert!(!outcome_found_changes(&LoopOutcome::LockBusy));
         assert!(!outcome_found_changes(&LoopOutcome::Refused("x".into())));
     }

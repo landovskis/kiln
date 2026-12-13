@@ -55,14 +55,7 @@ impl fmt::Debug for Cmd {
             .field("cwd", &self.cwd)
             .field("env_remove", &self.env_remove)
             .field("env_names", &names)
-            .field(
-                "env_only_names",
-                &self.env_only.as_ref().map(|vars| {
-                    vars.iter()
-                        .map(|(name, _)| name.as_str())
-                        .collect::<Vec<_>>()
-                }),
-            )
+            .field("env_only_names", &self.env_only.as_ref().map(|vars| vars.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>()))
             .field("timeout", &self.timeout)
             .finish()
     }
@@ -81,8 +74,7 @@ pub trait Shell {
 }
 
 /// What the standard error of a command that Kiln's interrupt ended says.
-pub const INTERRUPTED_MARK: &str =
-    "kiln was interrupted (Ctrl-C or SIGTERM): the command was stopped";
+pub const INTERRUPTED_MARK: &str = "kiln was interrupted (Ctrl-C or SIGTERM): the command was stopped";
 
 /// How long after the program exits its output pipes may stay open.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
@@ -109,10 +101,7 @@ fn drain<T: Read + Send + 'static>(pipe: Option<T>) -> Drain {
                 if n == 0 {
                     break;
                 }
-                shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend_from_slice(&chunk[..n]);
+                shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
             }
         }
         let _ = sender.send(());
@@ -152,18 +141,10 @@ impl Shell for RealShell {
     fn run(&self, cmd: &Cmd) -> CmdOut {
         // An interrupt that is already there starts nothing.
         if !cmd.shielded && (self.interrupted)() {
-            return CmdOut {
-                stdout: String::new(),
-                stderr: INTERRUPTED_MARK.to_string(),
-                status: None,
-            };
+            return CmdOut { stdout: String::new(), stderr: INTERRUPTED_MARK.to_string(), status: None };
         }
         let mut command = Command::new(&cmd.program);
-        command
-            .args(&cmd.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(&cmd.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own process group, so a timeout stops the program's children too.
         command.process_group(0);
         if let Some(cwd) = &cmd.cwd {
@@ -173,11 +154,7 @@ impl Shell for RealShell {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
-                return CmdOut {
-                    stdout: String::new(),
-                    stderr: format!("{} cannot be run: {e}", cmd.program),
-                    status: None,
-                };
+                return CmdOut { stdout: String::new(), stderr: format!("{} cannot be run: {e}", cmd.program), status: None };
             }
         };
         let pid = child.id() as libc::pid_t;
@@ -204,10 +181,7 @@ impl Shell for RealShell {
         }
         // A child of the program may still hold a pipe open: wait a little, then stop it.
         let grace = Instant::now() + DRAIN_GRACE;
-        let finished = [&stdout.done, &stderr.done].iter().all(|done| {
-            done.recv_timeout(grace.saturating_duration_since(Instant::now()))
-                .is_ok()
-        });
+        let finished = [&stdout.done, &stderr.done].iter().all(|done| done.recv_timeout(grace.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
             kill_group(pid);
         }
@@ -215,11 +189,7 @@ impl Shell for RealShell {
         if stopped {
             stderr.push_str(INTERRUPTED_MARK);
         }
-        CmdOut {
-            stdout: text(&stdout.bytes),
-            stderr,
-            status,
-        }
+        CmdOut { stdout: text(&stdout.bytes), stderr, status }
     }
 }
 
@@ -234,18 +204,11 @@ pub struct Recorder {
 #[cfg(test)]
 impl Recorder {
     pub fn new(script: Vec<CmdOut>) -> Recorder {
-        Recorder {
-            calls: Default::default(),
-            script: std::cell::RefCell::new(script.into()),
-        }
+        Recorder { calls: Default::default(), script: std::cell::RefCell::new(script.into()) }
     }
 
     pub fn ok(stdout: &str) -> CmdOut {
-        CmdOut {
-            stdout: stdout.to_string(),
-            stderr: String::new(),
-            status: Some(0),
-        }
+        CmdOut { stdout: stdout.to_string(), stderr: String::new(), status: Some(0) }
     }
 }
 
@@ -253,10 +216,7 @@ impl Recorder {
 impl Shell for Recorder {
     fn run(&self, cmd: &Cmd) -> CmdOut {
         self.calls.borrow_mut().push(cmd.clone());
-        self.script
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or_else(|| panic!("unscripted command: {cmd:?}"))
+        self.script.borrow_mut().pop_front().unwrap_or_else(|| panic!("unscripted command: {cmd:?}"))
     }
 }
 
@@ -267,9 +227,7 @@ mod tests {
 
     /// The real shell with an interrupt that never comes.
     fn real() -> RealShell {
-        RealShell {
-            interrupted: || false,
-        }
+        RealShell { interrupted: || false }
     }
 
     #[test]
@@ -284,11 +242,7 @@ mod tests {
     fn real_shell_kills_the_children_of_a_command_that_times_out() {
         let started = Instant::now();
         // The shell's child holds the pipes; the group kill must free them.
-        let out = real().run(&Cmd::new(
-            "sh",
-            &["-c", "sleep 30 & wait"],
-            Duration::from_secs(1),
-        ));
+        let out = real().run(&Cmd::new("sh", &["-c", "sleep 30 & wait"], Duration::from_secs(1)));
         assert_eq!(out.status, None);
         assert!(started.elapsed() < Duration::from_millis(1900));
     }
@@ -297,14 +251,7 @@ mod tests {
     fn real_shell_removes_the_named_env_vars() {
         // SAFETY: set before the command is spawned; no other test reads this name.
         unsafe { std::env::set_var("KILN_SHELL_TEST_GONE", "present") };
-        let mut cmd = Cmd::new(
-            "sh",
-            &[
-                "-c",
-                "printf '%s|%s' \"${KILN_SHELL_TEST_GONE-unset}\" \"${KILN_SHELL_TEST_ADDED-unset}\"",
-            ],
-            Duration::from_secs(10),
-        );
+        let mut cmd = Cmd::new("sh", &["-c", "printf '%s|%s' \"${KILN_SHELL_TEST_GONE-unset}\" \"${KILN_SHELL_TEST_ADDED-unset}\""], Duration::from_secs(10));
         cmd.env_remove = vec!["KILN_SHELL_TEST_GONE".to_string()];
         cmd.env = vec![("KILN_SHELL_TEST_ADDED".to_string(), "yes".to_string())];
         let out = real().run(&cmd);
@@ -314,28 +261,17 @@ mod tests {
     #[test]
     fn real_shell_gives_output_status_and_cwd() {
         let dir = tempfile::tempdir().unwrap();
-        let mut cmd = Cmd::new(
-            "sh",
-            &["-c", "pwd; echo err >&2; exit 3"],
-            Duration::from_secs(10),
-        );
+        let mut cmd = Cmd::new("sh", &["-c", "pwd; echo err >&2; exit 3"], Duration::from_secs(10));
         cmd.cwd = Some(dir.path().to_path_buf());
         let out = real().run(&cmd);
         assert_eq!(out.status, Some(3));
         assert_eq!(out.stderr.trim(), "err");
-        assert_eq!(
-            std::fs::canonicalize(out.stdout.trim()).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
+        assert_eq!(std::fs::canonicalize(out.stdout.trim()).unwrap(), std::fs::canonicalize(dir.path()).unwrap());
     }
 
     #[test]
     fn a_program_that_cannot_be_run_has_no_status() {
-        let out = real().run(&Cmd::new(
-            "/nonexistent/kiln-program",
-            &[],
-            Duration::from_secs(1),
-        ));
+        let out = real().run(&Cmd::new("/nonexistent/kiln-program", &[], Duration::from_secs(1)));
         assert_eq!(out.status, None);
         assert!(out.stderr.contains("cannot be run"));
     }
@@ -359,42 +295,25 @@ mod tests {
 
     #[test]
     fn an_interrupt_kills_a_running_command_and_its_children_at_once() {
-        let shell = RealShell {
-            interrupted: || STOP.load(Ordering::SeqCst),
-        };
+        let shell = RealShell { interrupted: || STOP.load(Ordering::SeqCst) };
         let stopper = thread::spawn(|| {
             thread::sleep(Duration::from_millis(300));
             STOP.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        let out = shell.run(&Cmd::new(
-            "sh",
-            &["-c", "sleep 30 & wait"],
-            Duration::from_secs(60),
-        ));
+        let out = shell.run(&Cmd::new("sh", &["-c", "sleep 30 & wait"], Duration::from_secs(60)));
         stopper.join().unwrap();
         STOP.store(false, Ordering::SeqCst);
         assert_eq!(out.status, None);
         assert!(out.stderr.contains(INTERRUPTED_MARK), "{}", out.stderr);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
     fn a_command_is_not_started_once_the_interrupt_is_set() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ran");
-        let out = RealShell {
-            interrupted: || true,
-        }
-        .run(&Cmd::new(
-            "touch",
-            &[marker.to_str().unwrap()],
-            Duration::from_secs(5),
-        ));
+        let out = RealShell { interrupted: || true }.run(&Cmd::new("touch", &[marker.to_str().unwrap()], Duration::from_secs(5)));
         assert_eq!(out.status, None);
         assert!(out.stderr.contains(INTERRUPTED_MARK));
         assert!(!marker.exists());
@@ -402,16 +321,9 @@ mod tests {
 
     #[test]
     fn a_shielded_command_runs_to_its_end_whatever_the_interrupt() {
-        let mut cmd = Cmd::new(
-            "sh",
-            &["-c", "sleep 0.3; echo done"],
-            Duration::from_secs(10),
-        );
+        let mut cmd = Cmd::new("sh", &["-c", "sleep 0.3; echo done"], Duration::from_secs(10));
         cmd.shielded = true;
-        let out = RealShell {
-            interrupted: || true,
-        }
-        .run(&cmd);
+        let out = RealShell { interrupted: || true }.run(&cmd);
         assert_eq!((out.status, out.stdout.trim()), (Some(0), "done"));
     }
 }

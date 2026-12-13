@@ -25,41 +25,21 @@ impl ProjectLister for LinearClient {
 pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister) -> Result<Config, String> {
     let mut problems = Vec::new();
     for product in cfg.products.clone() {
-        let found = lister
-            .team_projects(&product.team)
-            .map_err(|e| format!("the projects of team {} cannot be read: {e}", product.team))?;
+        let found = lister.team_projects(&product.team).map_err(|e| format!("the projects of team {} cannot be read: {e}", product.team))?;
         for wanted in &product.paused_projects {
-            if !found
-                .iter()
-                .any(|(_, name)| name.eq_ignore_ascii_case(wanted))
-            {
-                problems.push(format!(
-                    "product {}: paused project {wanted} is not a project of that team",
-                    product.name
-                ));
+            if !found.iter().any(|(_, name)| name.eq_ignore_ascii_case(wanted)) {
+                problems.push(format!("product {}: paused project {wanted} is not a project of that team", product.name));
             }
         }
         for (id, name) in found {
             if cfg.projects.iter().any(|p| p.linear_project_id == id) {
                 continue;
             }
-            let paused = product
-                .paused_projects
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(&name));
-            cfg.projects.push(ProjectConfig {
-                name,
-                linear_project_id: id,
-                team: product.team.clone(),
-                paused,
-            });
+            let paused = product.paused_projects.iter().any(|p| p.eq_ignore_ascii_case(&name));
+            cfg.projects.push(ProjectConfig { name, linear_project_id: id, team: product.team.clone(), paused });
         }
     }
-    if problems.is_empty() {
-        Ok(cfg)
-    } else {
-        Err(problems.join("\n"))
-    }
+    if problems.is_empty() { Ok(cfg) } else { Err(problems.join("\n")) }
 }
 
 /// `config::load`; with a `[workspace]` the products that list the clone's own repository only, its worktrees beside its main checkout.
@@ -67,31 +47,18 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
     let mut cfg = config::load(root, kiln_toml).map_err(|problems| problems.join("\n"))?;
     if let Some(workspace) = &cfg.workspace {
         let repo = cfg.repo.clone();
-        let expected = crate::git::repos::repo_of_root(&workspace.dir, root).ok_or_else(|| {
-            format!(
-                "{} is not a clone under the workspace {} (<dir>/<owner>/<name>/main)",
-                root.display(),
-                workspace.dir.display()
-            )
-        })?;
+        let expected = crate::git::repos::repo_of_root(&workspace.dir, root)
+            .ok_or_else(|| format!("{} is not a clone under the workspace {} (<dir>/<owner>/<name>/main)", root.display(), workspace.dir.display()))?;
         if !expected.eq_ignore_ascii_case(&repo) {
-            return Err(format!(
-                "the clone of {expected} has a factory configuration (github.repo) for {repo}; it must name {expected}"
-            ));
+            return Err(format!("the clone of {expected} has a factory configuration (github.repo) for {repo}; it must name {expected}"));
         }
         // Every repo of a product resolves the team's projects; intake and plan routing (later tasks) decide who works an issue.
-        cfg.products
-            .retain(|p| p.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(&repo)));
+        cfg.products.retain(|p| p.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(&repo)));
         if cfg.products.is_empty() {
-            return Err(format!(
-                "no product of kiln.toml pairs the repository {repo} of this clone's factory configuration"
-            ));
+            return Err(format!("no product of kiln.toml pairs the repository {repo} of this clone's factory configuration"));
         }
         if lexically_normal(&cfg.worktrees) != lexically_normal(&root.join("../worktrees")) {
-            return Err(format!(
-                "a clone managed by a [workspace] must keep its worktrees at ../worktrees (beside main), not {}",
-                cfg.worktrees.display()
-            ));
+            return Err(format!("a clone managed by a [workspace] must keep its worktrees at ../worktrees (beside main), not {}", cfg.worktrees.display()));
         }
     }
     Ok(cfg)
@@ -134,10 +101,7 @@ mod tests {
     }
 
     fn found(list: &[(&str, &str)]) -> Fake {
-        Fake(Ok(list
-            .iter()
-            .map(|(i, n)| (i.to_string(), n.to_string()))
-            .collect()))
+        Fake(Ok(list.iter().map(|(i, n)| (i.to_string(), n.to_string())).collect()))
     }
 
     fn with_product(paused: &[&str]) -> Config {
@@ -146,41 +110,16 @@ mod tests {
             name: "Cityloom".into(),
             team: "Cityloom".into(),
             paused_projects: paused.iter().map(|s| s.to_string()).collect(),
-            repos: vec![ProductRepo {
-                repo: "o/a".into(),
-                site: None,
-            }],
+            repos: vec![ProductRepo { repo: "o/a".into(), site: None }],
         }];
         cfg
     }
 
     #[test]
     fn every_project_of_the_team_runs_unless_named_paused() {
-        let cfg = resolve(
-            with_product(&["docs"]),
-            &found(&[("p1", "CityLoom"), ("p2", "Docs")]),
-        )
-        .unwrap();
-        let got: Vec<_> = cfg
-            .projects
-            .iter()
-            .map(|p| {
-                (
-                    p.linear_project_id.as_str(),
-                    p.name.as_str(),
-                    p.team.as_str(),
-                    p.paused,
-                )
-            })
-            .collect();
-        assert_eq!(
-            got,
-            [
-                ("p1", "CityLoom", "Cityloom", false),
-                ("p2", "Docs", "Cityloom", true)
-            ],
-            "a paused name matches in any case"
-        );
+        let cfg = resolve(with_product(&["docs"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")])).unwrap();
+        let got: Vec<_> = cfg.projects.iter().map(|p| (p.linear_project_id.as_str(), p.name.as_str(), p.team.as_str(), p.paused)).collect();
+        assert_eq!(got, [("p1", "CityLoom", "Cityloom", false), ("p2", "Docs", "Cityloom", true)], "a paused name matches in any case");
     }
 
     #[test]
@@ -189,28 +128,19 @@ mod tests {
         cfg.projects = vec![crate::shared::testutil::project("p1", true)];
         let cfg = resolve(cfg, &found(&[("p1", "CityLoom"), ("p2", "Other")])).unwrap();
         assert_eq!(cfg.projects.len(), 2);
-        assert!(
-            cfg.projects[0].paused && cfg.projects[0].name == "name-p1",
-            "the hand-written entry is untouched"
-        );
+        assert!(cfg.projects[0].paused && cfg.projects[0].name == "name-p1", "the hand-written entry is untouched");
     }
 
     #[test]
     fn a_paused_name_that_matches_nothing_is_refused() {
         let err = resolve(with_product(&["Dcos"]), &found(&[("p2", "Docs")])).unwrap_err();
-        assert!(
-            err.contains("paused project Dcos is not a project of that team"),
-            "{err}"
-        );
+        assert!(err.contains("paused project Dcos is not a project of that team"), "{err}");
     }
 
     #[test]
     fn a_linear_failure_stops_the_pass_instead_of_using_an_old_list() {
         let err = resolve(with_product(&[]), &Fake(Err("down".into()))).unwrap_err();
-        assert!(
-            err.contains("projects of team Cityloom cannot be read") && err.contains("down"),
-            "{err}"
-        );
+        assert!(err.contains("projects of team Cityloom cannot be read") && err.contains("down"), "{err}");
     }
 
     /// A `load_with` factory that hands out `fake`.
@@ -230,19 +160,12 @@ mod tests {
 
     /// A root with a factory config whose `worktrees` is as given, and a kiln.toml with a workspace and `products`
     /// (name, repo); each product's team is its name.
-    fn managed(
-        worktrees: &str,
-        products: &[(&str, &str)],
-    ) -> (tempfile::TempDir, std::path::PathBuf) {
+    fn managed(worktrees: &str, products: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
-        std::fs::write(
-            root.join(".claude/factory/config.json"),
-            FACTORY.replace("WORKTREES", worktrees),
-        )
-        .unwrap();
+        std::fs::write(root.join(".claude/factory/config.json"), FACTORY.replace("WORKTREES", worktrees)).unwrap();
         let token = dir.path().join("token");
         std::fs::write(&token, "secret").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -261,46 +184,20 @@ mod tests {
 
     #[test]
     fn load_resolved_keeps_only_the_products_of_the_clones_repo() {
-        let (dir, toml) = managed(
-            "../worktrees",
-            &[("Mine", "Alandovskis/CityLoom"), ("Other", "o/other")],
-        );
+        let (dir, toml) = managed("../worktrees", &[("Mine", "Alandovskis/CityLoom"), ("Other", "o/other")]);
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &lister(found(&[("p1", "P")]))).unwrap();
-        assert_eq!(
-            cfg.products
-                .iter()
-                .map(|t| t.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Mine"]
-        );
-        assert_eq!(
-            cfg.projects
-                .iter()
-                .map(|p| p.team.as_str())
-                .collect::<Vec<_>>(),
-            ["Mine"]
-        );
+        assert_eq!(cfg.products.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+        assert_eq!(cfg.projects.iter().map(|p| p.team.as_str()).collect::<Vec<_>>(), ["Mine"]);
     }
 
     #[test]
     fn with_no_products_no_lister_is_built() {
         let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
         let body = std::fs::read_to_string(&toml).unwrap();
-        let productless = body
-            .split("[[products]]")
-            .next()
-            .unwrap()
-            .replace("[workspace]", "")
-            .replace(
-                &format!("dir = \"{}\"\n", dir.path().join("ws").display()),
-                "",
-            );
-        std::fs::write(
-            &toml,
-            productless + "[[projects]]\nname = \"p\"\nlinear_project_id = \"p1\"\nteam = \"T\"\n",
-        )
-        .unwrap();
+        let productless =
+            body.split("[[products]]").next().unwrap().replace("[workspace]", "").replace(&format!("dir = \"{}\"\n", dir.path().join("ws").display()), "");
+        std::fs::write(&toml, productless + "[[projects]]\nname = \"p\"\nlinear_project_id = \"p1\"\nteam = \"T\"\n").unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &|_| panic!("no product: no lister")).unwrap();
         assert_eq!(cfg.projects.len(), 1);
@@ -312,17 +209,9 @@ mod tests {
         // The same configuration, in the clone of another repository.
         let elsewhere = dir.path().join("ws/o/other/main");
         std::fs::create_dir_all(elsewhere.join(".claude")).unwrap();
-        std::fs::rename(
-            dir.path()
-                .join("ws/alandovskis/cityloom/main/.claude/factory"),
-            elsewhere.join(".claude/factory"),
-        )
-        .unwrap();
+        std::fs::rename(dir.path().join("ws/alandovskis/cityloom/main/.claude/factory"), elsewhere.join(".claude/factory")).unwrap();
         let err = load_with(&elsewhere, &toml, &lister(found(&[]))).unwrap_err();
-        assert!(
-            err.contains("alandovskis/cityloom") && err.contains("o/other"),
-            "{err}"
-        );
+        assert!(err.contains("alandovskis/cityloom") && err.contains("o/other"), "{err}");
     }
 
     #[test]
@@ -330,11 +219,7 @@ mod tests {
         let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
         let outside = dir.path().join("elsewhere/main");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::rename(
-            dir.path().join("ws/alandovskis/cityloom/main/.claude"),
-            outside.join(".claude"),
-        )
-        .unwrap();
+        std::fs::rename(dir.path().join("ws/alandovskis/cityloom/main/.claude"), outside.join(".claude")).unwrap();
         let err = load_with(&outside, &toml, &lister(found(&[]))).unwrap_err();
         assert!(err.contains("not a clone under the workspace"), "{err}");
     }
@@ -342,16 +227,8 @@ mod tests {
     #[test]
     fn a_clone_whose_factory_repo_pairs_no_product_is_refused() {
         let (dir, toml) = managed("../worktrees", &[("Other", "o/other")]);
-        let err = load_with(
-            &dir.path().join("ws/alandovskis/cityloom/main"),
-            &toml,
-            &lister(found(&[])),
-        )
-        .unwrap_err();
-        assert!(
-            err.contains("no product of kiln.toml pairs the repository alandovskis/cityloom"),
-            "{err}"
-        );
+        let err = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[]))).unwrap_err();
+        assert!(err.contains("no product of kiln.toml pairs the repository alandovskis/cityloom"), "{err}");
     }
 
     #[test]
@@ -366,31 +243,14 @@ mod tests {
         std::fs::write(&toml, both).unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &lister(found(&[("p1", "P")]))).unwrap();
-        assert_eq!(
-            cfg.products
-                .iter()
-                .map(|p| p.name.as_str())
-                .collect::<Vec<_>>(),
-            ["Mine"]
-        );
-        assert_eq!(
-            cfg.projects
-                .iter()
-                .map(|p| (p.linear_project_id.as_str(), p.team.as_str()))
-                .collect::<Vec<_>>(),
-            [("p1", "Mine")]
-        );
+        assert_eq!(cfg.products.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
+        assert_eq!(cfg.projects.iter().map(|p| (p.linear_project_id.as_str(), p.team.as_str())).collect::<Vec<_>>(), [("p1", "Mine")]);
     }
 
     #[test]
     fn a_managed_clone_must_keep_its_worktrees_beside_main() {
         let (dir, toml) = managed("../elsewhere", &[("Mine", "alandovskis/cityloom")]);
-        let err = load_with(
-            &dir.path().join("ws/alandovskis/cityloom/main"),
-            &toml,
-            &lister(found(&[])),
-        )
-        .unwrap_err();
+        let err = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[]))).unwrap_err();
         assert!(err.contains("../worktrees"), "{err}");
     }
 }

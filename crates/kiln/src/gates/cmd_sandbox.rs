@@ -14,9 +14,7 @@ use crate::config::{Config, GateSandboxConfig};
 use crate::gates::cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
 use crate::gates::sandbox::lease_for;
 use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
-use crate::implement::real::{
-    DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private,
-};
+use crate::implement::real::{DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private};
 use crate::implement::workspace::{host_env, issue_number};
 use crate::shared::bgstep::{self, Spawner, StepError, StepState};
 use crate::shared::shell::Cmd;
@@ -47,31 +45,9 @@ impl Steps<'_> {
     pub fn launch(&self, req: &GateReq, run: &GateRun, restart: bool) -> GateState {
         // `run.cmd.cwd` is the issue's worktree: a restart looks for the dead step's children there.
         let started = if restart {
-            bgstep::restart(
-                self.spawner,
-                self.store,
-                req.issue,
-                run.step,
-                req.head,
-                &run.cmd,
-                &run.files,
-                true,
-                self.heavy_limit,
-                req.now,
-            )
+            bgstep::restart(self.spawner, self.store, req.issue, run.step, req.head, &run.cmd, &run.files, true, self.heavy_limit, req.now)
         } else {
-            bgstep::start(
-                self.spawner,
-                self.store,
-                req.issue,
-                run.step,
-                req.head,
-                &run.cmd,
-                &run.files,
-                true,
-                self.heavy_limit,
-                req.now,
-            )
+            bgstep::start(self.spawner, self.store, req.issue, run.step, req.head, &run.cmd, &run.files, true, self.heavy_limit, req.now)
         };
         match started {
             Ok(()) => GateState::Running,
@@ -100,10 +76,7 @@ impl Steps<'_> {
                     Ok(_) => begin(false),
                     Err(e) => GateState::Error(e.to_string()),
                 },
-                Some(l) => finished_state(
-                    exit,
-                    &self.out_of(l.verdict_path.as_deref().unwrap_or_default()),
-                ),
+                Some(l) => finished_state(exit, &self.out_of(l.verdict_path.as_deref().unwrap_or_default())),
                 None => GateState::Error("the gate finished and its lease is gone".to_string()),
             },
         }
@@ -129,21 +102,8 @@ pub struct SandboxGates<'a> {
 
 impl<'a> SandboxGates<'a> {
     /// There is no such thing as sandbox gates without `[implement.gate_sandbox]`: its settings are the argument.
-    pub fn new(
-        cfg: &'a Config,
-        gate: &'a GateCmd,
-        sandbox: &GateSandboxConfig,
-        restricted_uid: u32,
-        steps: Steps<'a>,
-        invocation: Invocation,
-    ) -> Self {
-        SandboxGates {
-            cfg,
-            gate,
-            steps,
-            limits: SandboxLimits::new(sandbox, restricted_uid),
-            invocation,
-        }
+    pub fn new(cfg: &'a Config, gate: &'a GateCmd, sandbox: &GateSandboxConfig, restricted_uid: u32, steps: Steps<'a>, invocation: Invocation) -> Self {
+        SandboxGates { cfg, gate, steps, limits: SandboxLimits::new(sandbox, restricted_uid), invocation }
     }
 }
 
@@ -154,45 +114,21 @@ impl SandboxGates<'_> {
 
     /// The command that runs one job: the job file beside the step's logs (private to the user), then Kiln's own executable on it.
     fn ready(&self, run: SandboxRun) -> Result<GateRun, String> {
-        let text = serde_json::to_string_pretty(&run.job)
-            .map_err(|e| format!("the job cannot be written: {e}"))?;
+        let text = serde_json::to_string_pretty(&run.job).map_err(|e| format!("the job cannot be written: {e}"))?;
         let job_file = run.files.out.with_extension("job");
         write_private(&job_file, &text)?;
-        let text_of = |p: &Path| {
-            p.to_str()
-                .map(str::to_string)
-                .ok_or_else(|| format!("{} is not text", p.display()))
-        };
+        let text_of = |p: &Path| p.to_str().map(str::to_string).ok_or_else(|| format!("{} is not text", p.display()));
         let inv = &self.invocation;
-        let args = [
-            "gate-sandbox",
-            "run",
-            "--job",
-            &text_of(&job_file)?,
-            "--config",
-            &text_of(&inv.config_file)?,
-            "--root",
-            &text_of(&inv.root)?,
-        ];
+        let args = ["gate-sandbox", "run", "--job", &text_of(&job_file)?, "--config", &text_of(&inv.config_file)?, "--root", &text_of(&inv.root)?];
         // The lease must outlast the whole job, or one still provisioning would read as dead and be started a second time.
         let mut cmd = Cmd::new(&text_of(&inv.exe)?, &args, lease_for(run.job.timeout));
         cmd.cwd = Some(run.job.workspace.clone());
         // The host gates' allow-list and nothing added: no token, no database, no port (the sandbox gives its own).
         cmd.env_only = Some(host_env(self.gate.parent_env.iter().cloned(), &[]));
-        Ok(GateRun {
-            step: run.step,
-            cmd,
-            files: run.files,
-        })
+        Ok(GateRun { step: run.step, cmd, files: run.files })
     }
 
-    fn begin(
-        &self,
-        req: &GateReq,
-        step: &str,
-        run: Result<SandboxRun, GateError>,
-        restart: bool,
-    ) -> GateState {
+    fn begin(&self, req: &GateReq, step: &str, run: Result<SandboxRun, GateError>, restart: bool) -> GateState {
         let run = match run {
             Ok(run) => run,
             Err(e) => {
@@ -217,36 +153,14 @@ impl SandboxGates<'_> {
         self.begin(
             req,
             RED_STEP,
-            self.gate.red(
-                &self.limits,
-                req.issue,
-                req.dir,
-                &req.base.map_or_else(|| self.base(), str::to_string),
-                req.round,
-                req.head,
-                req.port,
-            ),
+            self.gate.red(&self.limits, req.issue, req.dir, &req.base.map_or_else(|| self.base(), str::to_string), req.round, req.head, req.port),
             restart,
         )
     }
 
     fn begin_green(&self, req: &GreenReq, restart: bool) -> GateState {
         let g = req.gate;
-        self.begin(
-            g,
-            GREEN_STEP,
-            self.gate.green(
-                &self.limits,
-                g.issue,
-                g.dir,
-                &self.base(),
-                g.round,
-                g.head,
-                req.red_sha,
-                g.port,
-            ),
-            restart,
-        )
+        self.begin(g, GREEN_STEP, self.gate.green(&self.limits, g.issue, g.dir, &self.base(), g.round, g.head, req.red_sha, g.port), restart)
     }
 
     /// The plan's faults go to a file under the issue's scratch folder (never the logs, never the worktree), which the runner reads on the host.
@@ -255,27 +169,13 @@ impl SandboxGates<'_> {
         let (faults_file, _) = match self.gate.tests_files(g.issue, g.dir, g.head) {
             Ok(files) => files,
             Err(e) => {
-                return GateState::Error(format!(
-                    "the tests gate's files cannot be made ready: {e:?}"
-                ));
+                return GateState::Error(format!("the tests gate's files cannot be made ready: {e:?}"));
             }
         };
         if let Err(e) = write_private(&faults_file, req.faults) {
-            return GateState::Error(format!(
-                "the plan's faults cannot be written for the gate: {e}"
-            ));
+            return GateState::Error(format!("the plan's faults cannot be written for the gate: {e}"));
         }
-        let run = self.gate.sandbox_tests(
-            &self.limits,
-            g.issue,
-            g.dir,
-            &self.base(),
-            g.round,
-            g.head,
-            &faults_file,
-            req.proved,
-            g.port,
-        );
+        let run = self.gate.sandbox_tests(&self.limits, g.issue, g.dir, &self.base(), g.round, g.head, &faults_file, req.proved, g.port);
         self.begin(g, TESTS_STEP, run, restart)
     }
 }
@@ -291,27 +191,19 @@ impl Gates for SandboxGates<'_> {
     }
 
     fn red(&self, req: &GateReq) -> GateState {
-        self.steps
-            .drive(req, RED_STEP, &|restart| self.begin_red(req, restart))
+        self.steps.drive(req, RED_STEP, &|restart| self.begin_red(req, restart))
     }
 
     fn green(&self, req: &GreenReq) -> GateState {
-        self.steps.drive(req.gate, GREEN_STEP, &|restart| {
-            self.begin_green(req, restart)
-        })
+        self.steps.drive(req.gate, GREEN_STEP, &|restart| self.begin_green(req, restart))
     }
 
     fn tests(&self, req: &TestsReq) -> GateState {
-        self.steps.drive(req.gate, TESTS_STEP, &|restart| {
-            self.begin_tests(req, restart)
-        })
+        self.steps.drive(req.gate, TESTS_STEP, &|restart| self.begin_tests(req, restart))
     }
 
     fn full_report(&self, req: &GateReq) -> Result<String, String> {
-        let (_, report) = self
-            .gate
-            .tests_files(req.issue, req.dir, req.head)
-            .map_err(|e| format!("{e:?}"))?;
+        let (_, report) = self.gate.tests_files(req.issue, req.dir, req.head).map_err(|e| format!("{e:?}"))?;
         std::fs::read_to_string(&report).map_err(|e| format!("{}: {e}", report.display()))
     }
 
@@ -321,12 +213,7 @@ impl Gates for SandboxGates<'_> {
 
     fn sweep(&self, now: i64) -> Vec<String> {
         let worktrees = &self.cfg.worktrees;
-        sweep_expired(
-            self.steps.store,
-            now,
-            &|issue| issue_number(issue).map(|n| worktrees.join(format!("clm-{n}"))),
-            &bgstep::stop,
-        )
+        sweep_expired(self.steps.store, now, &|issue| issue_number(issue).map(|n| worktrees.join(format!("clm-{n}"))), &bgstep::stop)
     }
 }
 
@@ -357,11 +244,7 @@ impl Gates for RoutedGates<'_> {
         self.sandbox.full_report(req)
     }
     fn release(&self, issue: &str, step: &str) {
-        if step == DOCS_STEP {
-            self.host.release(issue, step)
-        } else {
-            self.sandbox.release(issue, step)
-        }
+        if step == DOCS_STEP { self.host.release(issue, step) } else { self.sandbox.release(issue, step) }
     }
     fn sweep(&self, now: i64) -> Vec<String> {
         self.host.sweep(now)
@@ -376,10 +259,7 @@ pub struct RealGates<'a> {
 
 impl RealGates<'_> {
     fn routed(&self) -> RoutedGates<'_> {
-        RoutedGates {
-            host: &self.host,
-            sandbox: &self.sandbox,
-        }
+        RoutedGates { host: &self.host, sandbox: &self.sandbox }
     }
 }
 
@@ -394,18 +274,8 @@ pub fn real_gates<'a>(
     restricted_uid: u32,
     invocation: Invocation,
 ) -> RealGates<'a> {
-    let host = HostGates {
-        cfg,
-        gate,
-        store: steps.store,
-        spawner: steps.spawner,
-        heavy_limit: steps.heavy_limit,
-        database,
-    };
-    RealGates {
-        host,
-        sandbox: SandboxGates::new(cfg, gate, sandbox, restricted_uid, steps, invocation),
-    }
+    let host = HostGates { cfg, gate, store: steps.store, spawner: steps.spawner, heavy_limit: steps.heavy_limit, database };
+    RealGates { host, sandbox: SandboxGates::new(cfg, gate, sandbox, restricted_uid, steps, invocation) }
 }
 
 impl Gates for RealGates<'_> {
@@ -447,12 +317,7 @@ mod tests {
 
     const HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
     const RED: &str = "1111111111111111111111111111111111111111";
-    const SECRETS: [&str; 4] = [
-        "ghp_secret_token",
-        "lin_api_secret",
-        "sk-ant-secret",
-        "/run/ssh-agent-sock",
-    ];
+    const SECRETS: [&str; 4] = ["ghp_secret_token", "lin_api_secret", "sk-ant-secret", "/run/ssh-agent-sock"];
 
     /// Records every command a gate starts (the wrapper `sh -c … kiln-step <exit file> <program> <args…>`).
     #[derive(Default)]
@@ -468,11 +333,7 @@ mod tests {
             // A pid that lives (the test runner's parent), so the next poll finds the step running.
             let queued = {
                 let mut pids = self.pids.borrow_mut();
-                if pids.is_empty() {
-                    None
-                } else {
-                    Some(pids.remove(0))
-                }
+                if pids.is_empty() { None } else { Some(pids.remove(0)) }
             };
             Ok(queued.unwrap_or_else(std::os::unix::process::parent_id))
         }
@@ -481,11 +342,7 @@ mod tests {
     impl Recorder {
         /// The program and arguments of each command started.
         fn argvs(&self) -> Vec<Vec<String>> {
-            self.started
-                .borrow()
-                .iter()
-                .map(|w| w.args[4..].to_vec())
-                .collect()
+            self.started.borrow().iter().map(|w| w.args[4..].to_vec()).collect()
         }
         fn count(&self) -> usize {
             self.started.borrow().len()
@@ -525,10 +382,7 @@ mod tests {
             scratch_dir: root.join("scratch"),
             docs_timeout: Duration::from_secs(600),
             tests_timeout: Duration::from_secs(7200),
-            parent_env: parent_env
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect(),
+            parent_env: parent_env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         };
         let store = Store::open(&root.join("t.db")).unwrap();
         let sandbox = GateSandboxConfig {
@@ -542,29 +396,12 @@ mod tests {
             registries: vec!["index.crates.io".into()],
             template: None,
         };
-        Rig {
-            _tmp: tmp,
-            root,
-            cfg,
-            gate,
-            store,
-            wt,
-            sandbox,
-        }
+        Rig { _tmp: tmp, root, cfg, gate, store, wt, sandbox }
     }
 
     impl Rig {
         fn request<'a>(&'a self, head: &'a str, now: i64) -> GateReq<'a> {
-            GateReq {
-                issue: "CLM-7",
-                dir: &self.wt,
-                head,
-                round: 1,
-                port: 20007,
-                database_url: "postgres://ignored",
-                now,
-                base: None,
-            }
+            GateReq { issue: "CLM-7", dir: &self.wt, head, round: 1, port: 20007, database_url: "postgres://ignored", now, base: None }
         }
         fn host<'a>(&'a self, spawner: &'a Recorder, limit: u32) -> HostGates<'a> {
             HostGates {
@@ -577,23 +414,8 @@ mod tests {
             }
         }
         fn sandbox_gates<'a>(&'a self, spawner: &'a Recorder, limit: u32) -> SandboxGates<'a> {
-            let invocation = Invocation {
-                exe: "/opt/kiln/bin/kiln".into(),
-                config_file: "/etc/kiln.toml".into(),
-                root: self.root.join("main"),
-            };
-            SandboxGates::new(
-                &self.cfg,
-                &self.gate,
-                &self.sandbox,
-                2001,
-                Steps {
-                    store: &self.store,
-                    spawner,
-                    heavy_limit: limit,
-                },
-                invocation,
-            )
+            let invocation = Invocation { exe: "/opt/kiln/bin/kiln".into(), config_file: "/etc/kiln.toml".into(), root: self.root.join("main") };
+            SandboxGates::new(&self.cfg, &self.gate, &self.sandbox, 2001, Steps { store: &self.store, spawner, heavy_limit: limit }, invocation)
         }
         fn job_file_of(&self, argv: &[String]) -> (PathBuf, GateSandboxJob) {
             let at = argv.iter().position(|a| a == "--job").expect("--job") + 1;
@@ -604,11 +426,7 @@ mod tests {
     }
 
     fn tests_req<'a>(gate: &'a GateReq<'a>) -> TestsReq<'a> {
-        TestsReq {
-            gate,
-            faults: "## Faults\n```json\n{\"rust\":[]}\n```\n",
-            proved: Some("abc123"),
-        }
+        TestsReq { gate, faults: "## Faults\n```json\n{\"rust\":[]}\n```\n", proved: Some("abc123") }
     }
 
     #[test]
@@ -618,101 +436,37 @@ mod tests {
         let gates = rig.sandbox_gates(&spawner, 9);
         let req = rig.request(HEAD, 100);
         assert_eq!(gates.red(&req), GateState::Running);
-        assert_eq!(
-            gates.green(&GreenReq {
-                gate: &req,
-                red_sha: RED
-            }),
-            GateState::Running
-        );
+        assert_eq!(gates.green(&GreenReq { gate: &req, red_sha: RED }), GateState::Running);
         assert_eq!(gates.tests(&tests_req(&req)), GateState::Running);
         let argvs = spawner.argvs();
         assert_eq!(argvs.len(), 3);
         for (argv, step) in argvs.iter().zip(["red", "green", "tests"]) {
-            assert_eq!(
-                argv[..4],
-                ["/opt/kiln/bin/kiln", "gate-sandbox", "run", "--job"],
-                "{argv:?}"
-            );
-            assert_eq!(
-                argv[5..],
-                [
-                    "--config",
-                    "/etc/kiln.toml",
-                    "--root",
-                    rig.root.join("main").to_str().unwrap()
-                ]
-                .map(String::from)[..],
-                "{argv:?}"
-            );
+            assert_eq!(argv[..4], ["/opt/kiln/bin/kiln", "gate-sandbox", "run", "--job"], "{argv:?}");
+            assert_eq!(argv[5..], ["--config", "/etc/kiln.toml", "--root", rig.root.join("main").to_str().unwrap()].map(String::from)[..], "{argv:?}");
             assert!(argv.iter().all(|a| !a.contains("gate.py")), "{argv:?}");
             let (_, job) = rig.job_file_of(argv);
             assert_eq!((job.issue.as_str(), job.step.as_str()), ("CLM-7", step));
-            assert_eq!(
-                (job.workspace.as_path(), job.main.as_path()),
-                (rig.wt.as_path(), rig.gate.main.as_path())
-            );
-            assert_eq!(
-                (
-                    job.head.as_str(),
-                    job.base.as_str(),
-                    job.port,
-                    job.restricted_uid
-                ),
-                (HEAD, "origin/main", 20007, 2001)
-            );
+            assert_eq!((job.workspace.as_path(), job.main.as_path()), (rig.wt.as_path(), rig.gate.main.as_path()));
+            assert_eq!((job.head.as_str(), job.base.as_str(), job.port, job.restricted_uid), (HEAD, "origin/main", 20007, 2001));
             assert!(job.command.is_none());
         }
         let jobs: Vec<GateSandboxJob> = argvs.iter().map(|a| rig.job_file_of(a).1).collect();
         // red and green: the logs' folder, the configured minutes, no outputs; green names the red commit.
         let logs = rig.gate.logs_dir.join("clm-7");
-        assert_eq!(
-            (
-                jobs[0].timeout,
-                jobs[0].red.clone(),
-                jobs[0].out_dir.clone()
-            ),
-            (Duration::from_secs(30 * 60), None, logs.clone())
-        );
-        assert_eq!(
-            (
-                jobs[1].timeout,
-                jobs[1].red.as_deref(),
-                jobs[1].out_dir.clone()
-            ),
-            (Duration::from_secs(45 * 60), Some(RED), logs)
-        );
-        assert!(
-            jobs[0].outputs.is_empty() && jobs[1].outputs.is_empty() && jobs[0].report.is_none()
-        );
+        assert_eq!((jobs[0].timeout, jobs[0].red.clone(), jobs[0].out_dir.clone()), (Duration::from_secs(30 * 60), None, logs.clone()));
+        assert_eq!((jobs[1].timeout, jobs[1].red.as_deref(), jobs[1].out_dir.clone()), (Duration::from_secs(45 * 60), Some(RED), logs));
+        assert!(jobs[0].outputs.is_empty() && jobs[1].outputs.is_empty() && jobs[0].report.is_none());
         // tests: the faults file and the proved head, and the full report as the one output, in the scratch folder.
         let scratch = rig.gate.scratch_dir.join("clm-7");
         let report = format!("full-report-{HEAD}.txt");
-        assert_eq!(
-            jobs[2].faults_file,
-            Some(scratch.join(format!("faults-{HEAD}.md")))
-        );
-        assert_eq!(
-            (
-                jobs[2].proved.as_deref(),
-                jobs[2].timeout,
-                jobs[2].out_dir.clone()
-            ),
-            (Some("abc123"), Duration::from_secs(7200), scratch)
-        );
-        assert_eq!(
-            (jobs[2].outputs.clone(), jobs[2].report.clone()),
-            (vec![report.clone()], Some(report))
-        );
+        assert_eq!(jobs[2].faults_file, Some(scratch.join(format!("faults-{HEAD}.md"))));
+        assert_eq!((jobs[2].proved.as_deref(), jobs[2].timeout, jobs[2].out_dir.clone()), (Some("abc123"), Duration::from_secs(7200), scratch));
+        assert_eq!((jobs[2].outputs.clone(), jobs[2].report.clone()), (vec![report.clone()], Some(report)));
         // Every lease outlasts the gate it holds: the provisioning and fetch come first.
         for (step, job) in ["red", "green", "tests"].into_iter().zip(&jobs) {
             let lease = rig.store.step("CLM-7", step).unwrap().unwrap();
             assert!(lease.heavy);
-            assert_eq!(
-                lease.expires_at - lease.started_at,
-                i64::try_from(lease_for(job.timeout).as_secs()).unwrap(),
-                "{step}"
-            );
+            assert_eq!(lease.expires_at - lease.started_at, i64::try_from(lease_for(job.timeout).as_secs()).unwrap(), "{step}");
         }
     }
 
@@ -721,10 +475,7 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let gates = rig.sandbox_gates(&spawner, 9);
-        let req = GateReq {
-            base: Some(RED),
-            ..rig.request(HEAD, 100)
-        };
+        let req = GateReq { base: Some(RED), ..rig.request(HEAD, 100) };
         assert_eq!(gates.red(&req), GateState::Running);
         let (_, job) = rig.job_file_of(&spawner.argvs()[0]);
         assert_eq!((job.step.as_str(), job.base.as_str()), ("red", RED));
@@ -735,30 +486,17 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let (host, sandbox) = (rig.host(&spawner, 9), rig.sandbox_gates(&spawner, 9));
-        let routed = RoutedGates {
-            host: &host,
-            sandbox: &sandbox,
-        };
+        let routed = RoutedGates { host: &host, sandbox: &sandbox };
         assert_eq!(routed.docs(&rig.request(HEAD, 100)), GateState::Running);
         let argvs = spawner.argvs();
         assert_eq!(argvs.len(), 1);
         assert_eq!(argvs[0][0], "python3");
-        assert!(
-            argvs[0][1].ends_with(".claude/factory/gate.py") && argvs[0][2] == "docs",
-            "{:?}",
-            argvs[0]
-        );
+        assert!(argvs[0][1].ends_with(".claude/factory/gate.py") && argvs[0][2] == "docs", "{:?}", argvs[0]);
         // The docs gate and the issue's database are the host's.
-        assert_eq!(
-            routed.database_url("CLM-7", 20007),
-            Ok("postgres://issue7".to_string())
-        );
+        assert_eq!(routed.database_url("CLM-7", 20007), Ok("postgres://issue7".to_string()));
         // The sandbox gates have no database to give, and never run the docs gate.
         assert_eq!(sandbox.database_url("CLM-7", 20007), Ok(String::new()));
-        assert!(matches!(
-            sandbox.docs(&rig.request(HEAD, 100)),
-            GateState::Error(_)
-        ));
+        assert!(matches!(sandbox.docs(&rig.request(HEAD, 100)), GateState::Error(_)));
         assert_eq!(spawner.count(), 1);
     }
 
@@ -770,11 +508,7 @@ mod tests {
         assert_eq!(gates.red(&rig.request(HEAD, 100)), GateState::Running);
         assert_eq!(gates.red(&rig.request(HEAD, 101)), GateState::Running);
         assert_eq!(gates.red(&rig.request(HEAD, 102)), GateState::Running);
-        assert_eq!(
-            spawner.count(),
-            1,
-            "polled within its lease, never started a second time"
-        );
+        assert_eq!(spawner.count(), 1, "polled within its lease, never started a second time");
     }
 
     #[test]
@@ -788,19 +522,12 @@ mod tests {
         let later = 100 + 10_000_000;
         assert_eq!(gates.red(&rig.request(HEAD, later)), GateState::Running);
         assert_eq!(spawner.count(), 2);
-        assert_eq!(
-            spawner.started.borrow()[1].cwd,
-            Some(rig.wt.clone()),
-            "the restart runs in, and looks for the old step in, the worktree"
-        );
+        assert_eq!(spawner.started.borrow()[1].cwd, Some(rig.wt.clone()), "the restart runs in, and looks for the old step in, the worktree");
         // The restarted job has a job file and a log of its own: the first run's are not reused.
         let (first, second) = (spawner.argvs()[0].clone(), spawner.argvs()[1].clone());
         let (a, b) = (rig.job_file_of(&first).0, rig.job_file_of(&second).0);
         assert_ne!(a, b);
-        assert!(
-            a.exists() && b.exists() && b.to_string_lossy().ends_with("-2.job"),
-            "{a:?} {b:?}"
-        );
+        assert!(a.exists() && b.exists() && b.to_string_lossy().ends_with("-2.job"), "{a:?} {b:?}");
         let lease = rig.store.step("CLM-7", "red").unwrap().unwrap();
         assert!(lease.verdict_path.unwrap().ends_with("-2.exit"));
         // The restarted step is within its new lease: not restarted again.
@@ -812,22 +539,10 @@ mod tests {
         rig.store
             .begin_step(&Step {
                 pid: std::process::id(),
-                ..Step {
-                    issue: "CLM-7".into(),
-                    step: "red".into(),
-                    head: HEAD.into(),
-                    pid: 0,
-                    started_at: 1,
-                    expires_at: 50,
-                    heavy: true,
-                    verdict_path: None,
-                }
+                ..Step { issue: "CLM-7".into(), step: "red".into(), head: HEAD.into(), pid: 0, started_at: 1, expires_at: 50, heavy: true, verdict_path: None }
             })
             .unwrap();
-        assert!(matches!(
-            gates.red(&rig.request(HEAD, 200)),
-            GateState::Unverified(_)
-        ));
+        assert!(matches!(gates.red(&rig.request(HEAD, 200)), GateState::Unverified(_)));
         assert_eq!(spawner.count(), 2);
     }
 
@@ -836,44 +551,19 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let (host, sandbox) = (rig.host(&spawner, 1), rig.sandbox_gates(&spawner, 1));
-        let routed = RoutedGates {
-            host: &host,
-            sandbox: &sandbox,
-        };
+        let routed = RoutedGates { host: &host, sandbox: &sandbox };
         let req = rig.request(HEAD, 100);
         assert_eq!(routed.docs(&req), GateState::Running);
-        assert_eq!(
-            routed.red(&req),
-            GateState::Busy,
-            "the docs gate holds the one heavy slot"
-        );
-        let job_files = |dir: &Path| {
-            std::fs::read_dir(dir)
-                .map(|d| {
-                    d.flatten()
-                        .filter(|e| e.path().extension().is_some_and(|x| x == "job"))
-                        .count()
-                })
-                .unwrap_or(0)
-        };
-        assert_eq!(
-            job_files(&rig.gate.logs_dir.join("clm-7")),
-            0,
-            "a gate that was not started leaves no job file, however often it is asked"
-        );
+        assert_eq!(routed.red(&req), GateState::Busy, "the docs gate holds the one heavy slot");
+        let job_files =
+            |dir: &Path| std::fs::read_dir(dir).map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "job")).count()).unwrap_or(0);
+        assert_eq!(job_files(&rig.gate.logs_dir.join("clm-7")), 0, "a gate that was not started leaves no job file, however often it is asked");
         assert_eq!(routed.red(&req), GateState::Busy);
         assert_eq!(job_files(&rig.gate.logs_dir.join("clm-7")), 0);
         assert_eq!(routed.tests(&tests_req(&req)), GateState::Busy);
         assert_eq!(spawner.count(), 1);
         // A finished docs gate frees its slot once collected; then red holds it against docs.
-        let exit = PathBuf::from(
-            rig.store
-                .step("CLM-7", DOCS_STEP)
-                .unwrap()
-                .unwrap()
-                .verdict_path
-                .unwrap(),
-        );
+        let exit = PathBuf::from(rig.store.step("CLM-7", DOCS_STEP).unwrap().unwrap().verdict_path.unwrap());
         std::fs::write(&exit, "0\n").unwrap();
         routed.release("CLM-7", DOCS_STEP);
         assert_eq!(routed.red(&req), GateState::Running);
@@ -886,29 +576,14 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let (host, sandbox) = (rig.host(&spawner, 9), rig.sandbox_gates(&spawner, 9));
-        let routed = RoutedGates {
-            host: &host,
-            sandbox: &sandbox,
-        };
+        let routed = RoutedGates { host: &host, sandbox: &sandbox };
         let req = rig.request(HEAD, 100);
         // The host gates themselves refuse red and green, and so is the host launch itself closed to them.
         assert!(matches!(host.red(&req), GateState::Error(_)));
-        assert!(matches!(
-            host.green(&GreenReq {
-                gate: &req,
-                red_sha: RED
-            }),
-            GateState::Error(_)
-        ));
+        assert!(matches!(host.green(&GreenReq { gate: &req, red_sha: RED }), GateState::Error(_)));
         assert_eq!(spawner.count(), 0);
         assert_eq!(routed.red(&req), GateState::Running);
-        assert_eq!(
-            routed.green(&GreenReq {
-                gate: &req,
-                red_sha: RED
-            }),
-            GateState::Running
-        );
+        assert_eq!(routed.green(&GreenReq { gate: &req, red_sha: RED }), GateState::Running);
         assert_eq!(routed.tests(&tests_req(&req)), GateState::Running);
         assert_eq!(spawner.count(), 3);
         // The host gates alone cannot run any of the three either: nothing is started.
@@ -921,45 +596,19 @@ mod tests {
     }
 
     #[test]
-    fn the_real_pass_gates_route_docs_to_the_host_and_the_rest_to_the_sandbox_even_with_the_host_database_down()
-     {
+    fn the_real_pass_gates_route_docs_to_the_host_and_the_rest_to_the_sandbox_even_with_the_host_database_down() {
         let rig = rig();
         let spawner = Recorder::default();
-        let invocation = Invocation {
-            exe: "/opt/kiln/bin/kiln".into(),
-            config_file: "/etc/kiln.toml".into(),
-            root: rig.root.join("main"),
-        };
+        let invocation = Invocation { exe: "/opt/kiln/bin/kiln".into(), config_file: "/etc/kiln.toml".into(), root: rig.root.join("main") };
         let down = |_: &str, _: u16| Err("docker is down".to_string());
-        let steps = Steps {
-            store: &rig.store,
-            spawner: &spawner,
-            heavy_limit: 9,
-        };
-        let gates = real_gates(
-            &rig.cfg,
-            &rig.gate,
-            steps,
-            &down,
-            &rig.sandbox,
-            2001,
-            invocation,
-        );
+        let steps = Steps { store: &rig.store, spawner: &spawner, heavy_limit: 9 };
+        let gates = real_gates(&rig.cfg, &rig.gate, steps, &down, &rig.sandbox, 2001, invocation);
         let req = rig.request(HEAD, 100);
         // The code and tests gates start without the host's database; the docs gate and the capture are the ones that ask for it.
         assert_eq!(gates.red(&req), GateState::Running);
-        assert_eq!(
-            gates.green(&GreenReq {
-                gate: &req,
-                red_sha: RED
-            }),
-            GateState::Running
-        );
+        assert_eq!(gates.green(&GreenReq { gate: &req, red_sha: RED }), GateState::Running);
         assert_eq!(gates.tests(&tests_req(&req)), GateState::Running);
-        assert_eq!(
-            gates.database_url("CLM-7", 20007),
-            Err("docker is down".to_string())
-        );
+        assert_eq!(gates.database_url("CLM-7", 20007), Err("docker is down".to_string()));
         assert_eq!(gates.docs(&req), GateState::Running);
         let argvs = spawner.argvs();
         assert_eq!(argvs.len(), 4);
@@ -967,20 +616,10 @@ mod tests {
             assert_eq!(argv[1..3], ["gate-sandbox", "run"], "{argv:?}");
         }
         assert_eq!(argvs[3][0], "python3");
-        assert!(
-            argvs[3][1].ends_with("gate.py") && argvs[3][2] == "docs",
-            "{:?}",
-            argvs[3]
-        );
+        assert!(argvs[3][1].ends_with("gate.py") && argvs[3][2] == "docs", "{:?}", argvs[3]);
         // `gate.py red|green|tests` was never started, by any of them.
         for argv in &argvs {
-            assert!(
-                !argv.iter().any(|a| a.ends_with("gate.py")
-                    && argv
-                        .iter()
-                        .any(|b| ["red", "green", "tests"].contains(&b.as_str()))),
-                "{argv:?}"
-            );
+            assert!(!argv.iter().any(|a| a.ends_with("gate.py") && argv.iter().any(|b| ["red", "green", "tests"].contains(&b.as_str()))), "{argv:?}");
         }
     }
 
@@ -989,57 +628,27 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let (host, sandbox) = (rig.host(&spawner, 9), rig.sandbox_gates(&spawner, 9));
-        let routed = RoutedGates {
-            host: &host,
-            sandbox: &sandbox,
-        };
+        let routed = RoutedGates { host: &host, sandbox: &sandbox };
         let req = rig.request(HEAD, 100);
         assert_eq!(routed.tests(&tests_req(&req)), GateState::Running);
         let argvs = spawner.argvs();
         assert_eq!(argvs.len(), 1);
         assert_eq!(argvs[0][1..3], ["gate-sandbox", "run"]);
-        assert!(
-            argvs[0].iter().all(|a| !a.contains("gate.py")),
-            "{:?}",
-            argvs[0]
-        );
+        assert!(argvs[0].iter().all(|a| !a.contains("gate.py")), "{:?}", argvs[0]);
         // The faults went to a private file for the runner to read, not to a host `--faults` flag.
-        let faults = rig
-            .gate
-            .scratch_dir
-            .join("clm-7")
-            .join(format!("faults-{HEAD}.md"));
-        assert_eq!(
-            std::fs::read_to_string(&faults).unwrap(),
-            tests_req(&req).faults
-        );
-        assert_eq!(
-            std::fs::metadata(&faults).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        let faults = rig.gate.scratch_dir.join("clm-7").join(format!("faults-{HEAD}.md"));
+        assert_eq!(std::fs::read_to_string(&faults).unwrap(), tests_req(&req).faults);
+        assert_eq!(std::fs::metadata(&faults).unwrap().permissions().mode() & 0o777, 0o600);
         // The full report is the file the sandbox's output was written to; none before the gate ran.
         assert!(routed.full_report(&req).is_err());
-        std::fs::write(
-            rig.gate
-                .scratch_dir
-                .join("clm-7")
-                .join(format!("full-report-{HEAD}.txt")),
-            "PASS tests gate\n  full\n",
-        )
-        .unwrap();
-        assert_eq!(
-            routed.full_report(&req).unwrap(),
-            "PASS tests gate\n  full\n"
-        );
+        std::fs::write(rig.gate.scratch_dir.join("clm-7").join(format!("full-report-{HEAD}.txt")), "PASS tests gate\n  full\n").unwrap();
+        assert_eq!(routed.full_report(&req).unwrap(), "PASS tests gate\n  full\n");
         // A finished run is read from the subcommand's `.out`, by its first line and the exit status.
         let lease = rig.store.step("CLM-7", TESTS_STEP).unwrap().unwrap();
         let exit = PathBuf::from(lease.verdict_path.unwrap());
         std::fs::write(&exit, "0\n").unwrap();
         std::fs::write(exit.with_extension("out"), "PASS tests gate\n").unwrap();
-        assert_eq!(
-            routed.tests(&tests_req(&req)),
-            finished_state(0, "PASS tests gate\n")
-        );
+        assert_eq!(routed.tests(&tests_req(&req)), finished_state(0, "PASS tests gate\n"));
     }
 
     #[test]
@@ -1053,37 +662,19 @@ mod tests {
         assert_eq!(spawner.count(), 2);
         for (wrapper, argv) in spawner.started.borrow().iter().zip(spawner.argvs()) {
             let (path, _) = rig.job_file_of(&argv);
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600,
-                "{path:?}"
-            );
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600, "{path:?}");
             let text = std::fs::read_to_string(&path).unwrap();
             let seen = format!("{text}\n{}", argv.join("\n"));
             for secret in SECRETS {
                 assert!(!seen.contains(secret), "{secret} in {seen}");
             }
-            assert!(
-                !seen.contains("postgres://") && !text.to_lowercase().contains("token"),
-                "{text}"
-            );
+            assert!(!seen.contains("postgres://") && !text.to_lowercase().contains("token"), "{text}");
             // The subcommand's environment is the host gates' allow-list: no token, no database, no port.
-            let env = wrapper
-                .env_only
-                .clone()
-                .expect("an allow-listed environment");
+            let env = wrapper.env_only.clone().expect("an allow-listed environment");
             let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
             assert!(
                 names.contains(&"PATH")
-                    && names.iter().all(|n| ![
-                        "GH_TOKEN",
-                        "LINEAR_API_KEY",
-                        "ANTHROPIC_API_KEY",
-                        "SSH_AUTH_SOCK",
-                        "DATABASE_URL",
-                        "E2E_PORT"
-                    ]
-                    .contains(n)),
+                    && names.iter().all(|n| !["GH_TOKEN", "LINEAR_API_KEY", "ANTHROPIC_API_KEY", "SSH_AUTH_SOCK", "DATABASE_URL", "E2E_PORT"].contains(n)),
                 "{names:?}"
             );
         }
@@ -1094,17 +685,8 @@ mod tests {
         let rig = rig();
         let spawner = Recorder::default();
         let gates = rig.sandbox_gates(&spawner, 9);
-        assert!(matches!(
-            gates.red(&rig.request("not-hex", 100)),
-            GateState::Error(_)
-        ));
-        assert!(matches!(
-            gates.green(&GreenReq {
-                gate: &rig.request(HEAD, 100),
-                red_sha: "--upload-pack=x"
-            }),
-            GateState::Error(_)
-        ));
+        assert!(matches!(gates.red(&rig.request("not-hex", 100)), GateState::Error(_)));
+        assert!(matches!(gates.green(&GreenReq { gate: &rig.request(HEAD, 100), red_sha: "--upload-pack=x" }), GateState::Error(_)));
         assert_eq!(spawner.count(), 0);
     }
 }

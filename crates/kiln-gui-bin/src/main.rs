@@ -30,21 +30,11 @@ fn main() -> ExitCode {
 }
 
 fn run(file: PathBuf) -> Result<(), String> {
-    let text = std::fs::read_to_string(&file)
-        .map_err(|e| format!("cannot read {}: {}", file.display(), e.kind()))?;
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {}", file.display(), e.kind()))?;
     let config = Config::parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let now = Box::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    });
+    let now = Box::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
     let app = build_app(&config, now)?;
     let addr = bind_addr(&config);
-    eprintln!(
-        "kiln-gui listening on http://{}:{}/",
-        addr.ip(),
-        addr.port()
-    );
+    eprintln!("kiln-gui listening on http://{}:{}/", addr.ip(), addr.port());
     serve(addr, handler(app, config.static_dir)).map_err(|e| e.to_string())
 }

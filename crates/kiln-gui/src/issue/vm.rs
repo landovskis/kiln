@@ -18,16 +18,14 @@ pub const HIDDEN_UNAVAILABLE: &str = "Hidden-test details are not available for 
 pub const NOT_RECORDED: &str = "not recorded";
 pub const UNKNOWN_STATE: &str = "unknown";
 pub const NO_RESULT_NOTE: &str = "Not counted as a failed test.";
-pub const ATTEMPT_COLUMNS: [&str; 6] =
-    ["Time", "Station", "Provider", "Model", "Outcome", "Detail"];
+pub const ATTEMPT_COLUMNS: [&str; 6] = ["Time", "Station", "Provider", "Model", "Outcome", "Detail"];
 
 pub const SHOW_DETAILS: &str = "Show hidden-test details";
 pub const HIDE_DETAILS: &str = "Hide hidden-test details";
 pub const TOKEN_LABEL: &str = "Hidden-test token";
 pub const SUBMIT: &str = "Show";
 pub const CHECKING: &str = "Checking the token.";
-pub const EXPOSURE_WARNING: &str =
-    "This is the judge's private report. Do not paste it into the writer's context or share it.";
+pub const EXPOSURE_WARNING: &str = "This is the judge's private report. Do not paste it into the writer's context or share it.";
 pub const TOKEN_REFUSED: &str = "That token was not accepted.";
 pub const NO_REPORT: &str = "No hidden-test report for this issue.";
 pub const COULD_NOT_READ: &str = "Could not read the hidden-test details.";
@@ -95,17 +93,11 @@ pub fn hidden_path(key: &str) -> String {
 pub fn page(feed: &Feed<Issue>) -> IssuePage {
     let state = match feed.data() {
         Some(issue) => IssueState::Ready(Box::new(IssueVm::from_api(issue).aged(feed.aged()))),
-        None if feed.not_found() => IssueState::NotFound {
-            back: Route::Overview.href(),
-        },
+        None if feed.not_found() => IssueState::NotFound { back: Route::Overview.href() },
         None => IssueState::Loading,
     };
     // A 404 before any data is the answer, not a failed poll.
-    let notice = if matches!(state, IssueState::NotFound { .. }) {
-        None
-    } else {
-        feed.notice()
-    };
+    let notice = if matches!(state, IssueState::NotFound { .. }) { None } else { feed.notice() };
     IssuePage { notice, state }
 }
 
@@ -139,22 +131,9 @@ impl IssueVm {
             title: issue.title.clone(),
             project: issue.project.clone(),
             project_href: Route::Line(issue.project.clone()).href(),
-            state: issue
-                .state
-                .clone()
-                .unwrap_or_else(|| UNKNOWN_STATE.to_string()),
+            state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
             freshness: freshness(&issue.fresh),
-            history: places
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{} - {} - {}",
-                        utc_text(p.at),
-                        owner(p.owner),
-                        p.place.phrase()
-                    )
-                })
-                .collect(),
+            history: places.iter().map(|p| format!("{} - {} - {}", utc_text(p.at), owner(p.owner), p.place.phrase())).collect(),
             attempts: issue
                 .attempts
                 .iter()
@@ -172,11 +151,7 @@ impl IssueVm {
                 .deploy_actions
                 .iter()
                 .map(|d| {
-                    if d.detail.is_empty() {
-                        format!("{} - {}", utc_text(d.at), d.action)
-                    } else {
-                        format!("{} - {} - {}", utc_text(d.at), d.action, d.detail)
-                    }
+                    if d.detail.is_empty() { format!("{} - {}", utc_text(d.at), d.action) } else { format!("{} - {} - {}", utc_text(d.at), d.action, d.detail) }
                 })
                 .collect(),
             records_note: issue.records_note.clone(),
@@ -206,9 +181,7 @@ impl fmt::Debug for HiddenState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             HiddenState::Closed => f.write_str("Closed"),
-            HiddenState::Asking { message } => {
-                f.debug_struct("Asking").field("message", message).finish()
-            }
+            HiddenState::Asking { message } => f.debug_struct("Asking").field("message", message).finish(),
             HiddenState::Checking => f.write_str("Checking"),
             HiddenState::Showing(_) => f.write_str("Showing(<report not printed>)"),
             HiddenState::NoReport => f.write_str("NoReport"),
@@ -247,9 +220,7 @@ impl HiddenState {
             return;
         }
         // Only fixed words are ever shown for a failure: nothing the server said is repeated.
-        let ask_again = |message| HiddenState::Asking {
-            message: Some(message),
-        };
+        let ask_again = |message| HiddenState::Asking { message: Some(message) };
         *self = match result {
             Ok(body) => match serde_json::from_str::<ReportBody>(&body) {
                 Ok(parsed) => HiddenState::Showing(parsed.report),
@@ -283,12 +254,7 @@ impl StateCell for std::cell::RefCell<HiddenState> {
 /// The whole submit step. `take_token` reads the field AND empties it in one step; it is called
 /// before anything else, so the field is clear before the request is sent. The token is then only
 /// this function's local and the argument of the one request; it is dropped when that ends.
-pub async fn submit<A: Api, S: StateCell>(
-    api: &A,
-    key: &str,
-    state: &S,
-    take_token: impl FnOnce() -> String,
-) {
+pub async fn submit<A: Api, S: StateCell>(api: &A, key: &str, state: &S, take_token: impl FnOnce() -> String) {
     let token = take_token();
     if !can_submit(&token) || !state.with_state(HiddenState::begin).unwrap_or(false) {
         return;
@@ -338,45 +304,15 @@ impl fmt::Debug for ReportVm {
 }
 
 pub fn panel(state: &HiddenState) -> PanelVm {
-    let none = PanelVm {
-        open: None,
-        form: None,
-        busy: None,
-        message: None,
-        report: None,
-        close: None,
-    };
+    let none = PanelVm { open: None, form: None, busy: None, message: None, report: None, close: None };
     match state {
-        HiddenState::Closed => PanelVm {
-            open: Some(SHOW_DETAILS),
-            ..none
-        },
-        HiddenState::Asking { message } => PanelVm {
-            form: Some(FormVm {
-                label: TOKEN_LABEL,
-                submit: SUBMIT,
-            }),
-            message: *message,
-            close: Some(HIDE_DETAILS),
-            ..none
-        },
-        HiddenState::Checking => PanelVm {
-            busy: Some(CHECKING),
-            ..none
-        },
-        HiddenState::Showing(text) => PanelVm {
-            report: Some(ReportVm {
-                warning: EXPOSURE_WARNING,
-                text: text.clone(),
-            }),
-            close: Some(HIDE_DETAILS),
-            ..none
-        },
-        HiddenState::NoReport => PanelVm {
-            message: Some(NO_REPORT),
-            close: Some(HIDE_DETAILS),
-            ..none
-        },
+        HiddenState::Closed => PanelVm { open: Some(SHOW_DETAILS), ..none },
+        HiddenState::Asking { message } => {
+            PanelVm { form: Some(FormVm { label: TOKEN_LABEL, submit: SUBMIT }), message: *message, close: Some(HIDE_DETAILS), ..none }
+        }
+        HiddenState::Checking => PanelVm { busy: Some(CHECKING), ..none },
+        HiddenState::Showing(text) => PanelVm { report: Some(ReportVm { warning: EXPOSURE_WARNING, text: text.clone() }), close: Some(HIDE_DETAILS), ..none },
+        HiddenState::NoReport => PanelVm { message: Some(NO_REPORT), close: Some(HIDE_DETAILS), ..none },
     }
 }
 
@@ -419,10 +355,7 @@ mod tests {
     #[test]
     fn the_header_has_key_title_project_link_and_state() {
         let vm = ready(&sample::issue());
-        assert_eq!(
-            (vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()),
-            ("CLM-904", Some("Widen the street editor"), "cityloom")
-        );
+        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "cityloom"));
         assert_eq!(vm.project_href, "#/line/cityloom");
         assert_eq!(vm.state, "implementing");
         let mut i = sample::issue();
@@ -449,34 +382,19 @@ mod tests {
     fn attempts_use_words_and_a_missing_model_says_so() {
         let vm = ready(&sample::issue());
         let outcomes: Vec<_> = vm.attempts.iter().map(|a| a.outcome).collect();
-        assert_eq!(
-            outcomes,
-            [
-                "Succeeded",
-                "Limit reached",
-                "Login error",
-                "Failed",
-                "No result"
-            ]
-        );
+        assert_eq!(outcomes, ["Succeeded", "Limit reached", "Login error", "Failed", "No result"]);
         assert_eq!(vm.attempts[0].time, "2024-02-29 13:40 UTC");
         assert_eq!(vm.attempts[1].model, "not recorded");
         assert_eq!(vm.attempts[0].model, "sonnet");
         assert!(vm.attempts[..4].iter().all(|a| a.note.is_none()));
         assert_eq!(vm.attempts[4].note, Some("Not counted as a failed test."));
-        assert_eq!(
-            vm.attempts[4].detail,
-            "the judge gave no result (timed out), try 2 of 3"
-        );
+        assert_eq!(vm.attempts[4].detail, "the judge gave no result (timed out), try 2 of 3");
     }
 
     #[test]
     fn deploy_actions_say_time_action_and_detail() {
         let vm = ready(&sample::issue());
-        assert_eq!(
-            vm.deploy,
-            ["2024-02-29 13:48 UTC - watch - deploy to staging"]
-        );
+        assert_eq!(vm.deploy, ["2024-02-29 13:48 UTC - watch - deploy to staging"]);
         let mut i = sample::issue();
         i.deploy_actions[0].detail.clear();
         assert_eq!(ready(&i).deploy, ["2024-02-29 13:48 UTC - watch"]);
@@ -487,12 +405,7 @@ mod tests {
         let mut feed = Feed::<Issue>::default();
         feed.apply(Err(ApiFailure::Status(404)), 1);
         let page = page(&feed);
-        assert_eq!(
-            page.state,
-            IssueState::NotFound {
-                back: "#/overview".into()
-            }
-        );
+        assert_eq!(page.state, IssueState::NotFound { back: "#/overview".into() });
         assert_eq!(page.notice, None);
         assert_eq!(hidden_access(&feed), None);
     }
@@ -509,15 +422,9 @@ mod tests {
     #[test]
     fn the_panel_is_wanted_only_when_a_token_is_needed() {
         let mut i = sample::issue();
-        assert_eq!(
-            hidden_access(&feed_of(&i)),
-            Some(HiddenTestsAccess::NeedsToken)
-        );
+        assert_eq!(hidden_access(&feed_of(&i)), Some(HiddenTestsAccess::NeedsToken));
         i.hidden_tests = HiddenTestsAccess::Unavailable;
-        assert_eq!(
-            hidden_access(&feed_of(&i)),
-            Some(HiddenTestsAccess::Unavailable)
-        );
+        assert_eq!(hidden_access(&feed_of(&i)), Some(HiddenTestsAccess::Unavailable));
     }
 
     fn run(state: &mut HiddenState, api: &FakeApi, token: &str) {
@@ -533,9 +440,7 @@ mod tests {
     #[test]
     fn a_closed_panel_opens_asks_and_closing_clears_the_report() {
         let api = FakeApi::default();
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(report_json("the judge says no")));
+        api.answers.borrow_mut().push_back(Ok(report_json("the judge says no")));
         let mut state = HiddenState::default();
         assert_eq!(state, HiddenState::Closed);
         assert!(!state.begin(), "nothing to submit before it is opened");
@@ -555,56 +460,20 @@ mod tests {
         let mut state = HiddenState::default();
         state.open();
         run(&mut state, &api, TOKEN);
-        assert_eq!(
-            *api.bearer_calls.borrow(),
-            [(
-                "/api/issue/CLM-904/hidden-tests".to_string(),
-                format!("Bearer {TOKEN}")
-            )]
-        );
+        assert_eq!(*api.bearer_calls.borrow(), [("/api/issue/CLM-904/hidden-tests".to_string(), format!("Bearer {TOKEN}"))]);
         assert_eq!(*api.asked.borrow(), ["/api/issue/CLM-904/hidden-tests"]);
     }
 
     #[test]
     fn each_failure_has_its_own_fixed_words_and_keeps_the_field_unless_there_is_no_report() {
         let cases = [
-            (
-                ApiFailure::Status(401),
-                HiddenState::Asking {
-                    message: Some(TOKEN_REFUSED),
-                },
-            ),
+            (ApiFailure::Status(401), HiddenState::Asking { message: Some(TOKEN_REFUSED) }),
             (ApiFailure::Status(404), HiddenState::NoReport),
-            (
-                ApiFailure::Unreachable,
-                HiddenState::Asking {
-                    message: Some(UNREACHABLE),
-                },
-            ),
-            (
-                ApiFailure::Busy,
-                HiddenState::Asking {
-                    message: Some(UNREACHABLE),
-                },
-            ),
-            (
-                ApiFailure::Status(500),
-                HiddenState::Asking {
-                    message: Some(COULD_NOT_READ),
-                },
-            ),
-            (
-                ApiFailure::Status(403),
-                HiddenState::Asking {
-                    message: Some(COULD_NOT_READ),
-                },
-            ),
-            (
-                ApiFailure::Malformed,
-                HiddenState::Asking {
-                    message: Some(COULD_NOT_READ),
-                },
-            ),
+            (ApiFailure::Unreachable, HiddenState::Asking { message: Some(UNREACHABLE) }),
+            (ApiFailure::Busy, HiddenState::Asking { message: Some(UNREACHABLE) }),
+            (ApiFailure::Status(500), HiddenState::Asking { message: Some(COULD_NOT_READ) }),
+            (ApiFailure::Status(403), HiddenState::Asking { message: Some(COULD_NOT_READ) }),
+            (ApiFailure::Malformed, HiddenState::Asking { message: Some(COULD_NOT_READ) }),
         ];
         for (failure, want) in cases {
             let mut state = HiddenState::default();
@@ -618,12 +487,7 @@ mod tests {
         state.open();
         assert!(state.begin());
         state.finish(Ok("<html>not json</html>".into()));
-        assert_eq!(
-            state,
-            HiddenState::Asking {
-                message: Some(COULD_NOT_READ)
-            }
-        );
+        assert_eq!(state, HiddenState::Asking { message: Some(COULD_NOT_READ) });
     }
 
     #[test]
@@ -647,16 +511,8 @@ mod tests {
     #[test]
     fn debug_never_prints_the_report() {
         let showing = HiddenState::Showing(format!("{HOSTILE} private"));
-        for text in [
-            format!("{showing:?}"),
-            format!("{showing:#?}"),
-            format!("{:?}", panel(&showing)),
-            format!("{:#?}", panel(&showing)),
-        ] {
-            assert!(
-                !text.contains("private") && !text.contains(HOSTILE),
-                "{text}"
-            );
+        for text in [format!("{showing:?}"), format!("{showing:#?}"), format!("{:?}", panel(&showing)), format!("{:#?}", panel(&showing))] {
+            assert!(!text.contains("private") && !text.contains(HOSTILE), "{text}");
         }
         assert!(format!("{showing:?}").contains("Showing"));
     }
@@ -664,52 +520,17 @@ mod tests {
     #[test]
     fn the_panel_vm_for_each_state() {
         let closed = panel(&HiddenState::Closed);
-        assert_eq!(
-            (
-                closed.open,
-                closed.form.is_some(),
-                closed.report.is_some(),
-                closed.close
-            ),
-            (Some("Show hidden-test details"), false, false, None)
-        );
-        let asking = panel(&HiddenState::Asking {
-            message: Some(TOKEN_REFUSED),
-        });
-        assert_eq!(
-            asking.form,
-            Some(FormVm {
-                label: "Hidden-test token",
-                submit: "Show"
-            })
-        );
-        assert_eq!(
-            (asking.open, asking.message, asking.close),
-            (
-                None,
-                Some("That token was not accepted."),
-                Some("Hide hidden-test details")
-            )
-        );
+        assert_eq!((closed.open, closed.form.is_some(), closed.report.is_some(), closed.close), (Some("Show hidden-test details"), false, false, None));
+        let asking = panel(&HiddenState::Asking { message: Some(TOKEN_REFUSED) });
+        assert_eq!(asking.form, Some(FormVm { label: "Hidden-test token", submit: "Show" }));
+        assert_eq!((asking.open, asking.message, asking.close), (None, Some("That token was not accepted."), Some("Hide hidden-test details")));
         let checking = panel(&HiddenState::Checking);
-        assert_eq!(
-            (checking.busy, checking.form.is_some(), checking.close),
-            (Some("Checking the token."), false, None)
-        );
+        assert_eq!((checking.busy, checking.form.is_some(), checking.close), (Some("Checking the token."), false, None));
         let showing = panel(&HiddenState::Showing("text".into()));
-        assert_eq!(
-            showing.report,
-            Some(ReportVm {
-                warning: EXPOSURE_WARNING,
-                text: "text".into()
-            })
-        );
+        assert_eq!(showing.report, Some(ReportVm { warning: EXPOSURE_WARNING, text: "text".into() }));
         assert_eq!(showing.close, Some("Hide hidden-test details"));
         let none = panel(&HiddenState::NoReport);
-        assert_eq!(
-            (none.message, none.report.is_some()),
-            (Some("No hidden-test report for this issue."), false)
-        );
+        assert_eq!((none.message, none.report.is_some()), (Some("No hidden-test report for this issue."), false));
     }
 
     // The submit step, driven through the fake port.
@@ -726,9 +547,7 @@ mod tests {
 
     fn issue_answers(api: &FakeApi, n: usize) {
         for _ in 0..n {
-            api.answers
-                .borrow_mut()
-                .push_back(Ok(serde_json::to_string(&sample::issue()).unwrap()));
+            api.answers.borrow_mut().push_back(Ok(serde_json::to_string(&sample::issue()).unwrap()));
         }
     }
 
@@ -749,9 +568,7 @@ mod tests {
     #[test]
     fn a_poll_while_the_report_is_open_refetches_only_the_issue() {
         let api = FakeApi::default();
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(report_json("findings")));
+        api.answers.borrow_mut().push_back(Ok(report_json("findings")));
         let state = asking();
         block_on(submit(&api, "CLM-904", &state, || TOKEN.to_string()));
         issue_answers(&api, 3);
@@ -760,21 +577,10 @@ mod tests {
             feed.apply(block_on(api.get_json(&issue_path("CLM-904"))), now);
         }
         let asked = api.asked.borrow();
-        assert_eq!(
-            asked
-                .iter()
-                .filter(|p| p.ends_with("/hidden-tests"))
-                .count(),
-            1,
-            "{asked:?}"
-        );
+        assert_eq!(asked.iter().filter(|p| p.ends_with("/hidden-tests")).count(), 1, "{asked:?}");
         assert_eq!(asked[1..], vec!["/api/issue/CLM-904"; 3]);
         assert_eq!(api.bearer_calls.borrow().len(), 1);
-        assert_eq!(
-            *state.borrow(),
-            HiddenState::Showing("findings".into()),
-            "polls leave the open report alone"
-        );
+        assert_eq!(*state.borrow(), HiddenState::Showing("findings".into()), "polls leave the open report alone");
     }
 
     #[test]
@@ -787,13 +593,7 @@ mod tests {
             TOKEN.to_string()
         }));
         assert_eq!(*api.events.borrow(), ["input cleared", "request sent"]);
-        assert_eq!(
-            *api.bearer_calls.borrow(),
-            [(
-                "/api/issue/CLM-904/hidden-tests".to_string(),
-                format!("Bearer {TOKEN}")
-            )]
-        );
+        assert_eq!(*api.bearer_calls.borrow(), [("/api/issue/CLM-904/hidden-tests".to_string(), format!("Bearer {TOKEN}"))]);
         assert_eq!(*state.borrow(), HiddenState::Showing("r".into()));
     }
 
@@ -823,9 +623,7 @@ mod tests {
     fn a_late_200_does_not_repopulate_a_closed_panel() {
         let api = FakeApi::default();
         api.hold.set(true);
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(report_json("late secret")));
+        api.answers.borrow_mut().push_back(Ok(report_json("late secret")));
         let state = asking();
         let mut request = pin!(submit(&api, "CLM-904", &state, || TOKEN.to_string()));
         assert!(poll(request.as_mut()).is_pending());
@@ -842,32 +640,14 @@ mod tests {
     #[test]
     fn a_401_then_a_retry_works_and_an_empty_field_sends_nothing() {
         let api = FakeApi::default();
-        api.answers
-            .borrow_mut()
-            .push_back(Err(ApiFailure::Status(401)));
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(report_json("findings")));
+        api.answers.borrow_mut().push_back(Err(ApiFailure::Status(401)));
+        api.answers.borrow_mut().push_back(Ok(report_json("findings")));
         let state = asking();
         block_on(submit(&api, "CLM-904", &state, || "wrong".to_string()));
-        assert_eq!(
-            *state.borrow(),
-            HiddenState::Asking {
-                message: Some(TOKEN_REFUSED)
-            }
-        );
+        assert_eq!(*state.borrow(), HiddenState::Asking { message: Some(TOKEN_REFUSED) });
         block_on(submit(&api, "CLM-904", &state, String::new));
-        assert_eq!(
-            api.bearer_calls.borrow().len(),
-            1,
-            "an empty field is not sent"
-        );
-        assert_eq!(
-            *state.borrow(),
-            HiddenState::Asking {
-                message: Some(TOKEN_REFUSED)
-            }
-        );
+        assert_eq!(api.bearer_calls.borrow().len(), 1, "an empty field is not sent");
+        assert_eq!(*state.borrow(), HiddenState::Asking { message: Some(TOKEN_REFUSED) });
         block_on(submit(&api, "CLM-904", &state, || TOKEN.to_string()));
         assert_eq!(*state.borrow(), HiddenState::Showing("findings".into()));
         assert_eq!(api.bearer_calls.borrow()[1].1, format!("Bearer {TOKEN}"));

@@ -68,11 +68,7 @@ fn decode(segment: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = segment.get(i + 1..i + 3)?;
-            out.push(
-                u8::from_str_radix(hex, 16)
-                    .ok()
-                    .filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?,
-            );
+            out.push(u8::from_str_radix(hex, 16).ok().filter(|_| hex.bytes().all(|b| b.is_ascii_hexdigit()))?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -87,14 +83,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Route> {
-        vec![
-            Route::Overview,
-            Route::Morning,
-            Route::Attention,
-            Route::Line("cityloom".into()),
-            Route::Issue("CLM-904".into()),
-            Route::Health,
-        ]
+        vec![Route::Overview, Route::Morning, Route::Attention, Route::Line("cityloom".into()), Route::Issue("CLM-904".into()), Route::Health]
     }
 
     #[test]
@@ -102,56 +91,24 @@ mod tests {
         for route in all() {
             assert_eq!(Route::parse(&route.href()), route, "{}", route.href());
         }
-        assert_eq!(
-            Route::parse("#/line/street%20editor"),
-            Route::Line("street editor".into())
-        );
-        assert_eq!(
-            Route::Line("street editor".into()).href(),
-            "#/line/street%20editor"
-        );
-        assert_eq!(
-            Route::parse(&Route::Line(String::new()).href()),
-            Route::Line(String::new())
-        );
+        assert_eq!(Route::parse("#/line/street%20editor"), Route::Line("street editor".into()));
+        assert_eq!(Route::Line("street editor".into()).href(), "#/line/street%20editor");
+        assert_eq!(Route::parse(&Route::Line(String::new()).href()), Route::Line(String::new()));
     }
 
     #[test]
     fn segments_with_slashes_and_odd_bytes_round_trip() {
-        for name in [
-            "a/b",
-            "../x",
-            "100%",
-            "caf\u{e9}",
-            "' OR 1=1",
-            "a#b?c",
-            "\u{0}",
-        ] {
+        for name in ["a/b", "../x", "100%", "caf\u{e9}", "' OR 1=1", "a#b?c", "\u{0}"] {
             let route = Route::Issue(name.to_string());
             let href = route.href();
-            assert!(
-                href.starts_with("#/issue/") && !href[8..].contains('/'),
-                "{href}"
-            );
+            assert!(href.starts_with("#/issue/") && !href[8..].contains('/'), "{href}");
             assert_eq!(Route::parse(&href), route, "{href}");
         }
     }
 
     #[test]
     fn unknown_or_malformed_hashes_fall_back_to_the_overview() {
-        for hash in [
-            "",
-            "#",
-            "#/",
-            "#/nowhere",
-            "#/issue",
-            "#/issue/",
-            "#/line/a/b",
-            "#/issue/%zz",
-            "#/issue/%ff",
-            "#/morning/extra",
-            "overview",
-        ] {
+        for hash in ["", "#", "#/", "#/nowhere", "#/issue", "#/issue/", "#/line/a/b", "#/issue/%zz", "#/issue/%ff", "#/morning/extra", "overview"] {
             assert_eq!(Route::parse(hash), Route::Overview, "{hash:?}");
         }
     }

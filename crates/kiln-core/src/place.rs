@@ -59,9 +59,7 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
 
     // 1. A merged PR without a `deployed` record is watched; otherwise a
     // closed issue is done.
-    let deployed = counted
-        .iter()
-        .any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
+    let deployed = counted.iter().any(|r| matches!(r.kind, RecordKind::Deployed { .. }));
     if f.merged_pr && !deployed && !waiting {
         return placed(Place::WatchDeploy, Loop::Deploy);
     }
@@ -90,12 +88,7 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
 
 /// Steps 4 to 10.
 fn place_build(f: &IssueFacts, cfg: &PlaceConfig, counted: &[&Record]) -> Placement {
-    let triage = latest(
-        counted
-            .iter()
-            .copied()
-            .filter(|r| matches!(r.kind, RecordKind::TriageFeasible { .. })),
-    );
+    let triage = latest(counted.iter().copied().filter(|r| matches!(r.kind, RecordKind::TriageFeasible { .. })));
     let flow = match triage.map(|r| &r.kind) {
         Some(RecordKind::TriageFeasible { flow }) => *flow,
         _ => Flow::Code,
@@ -106,9 +99,9 @@ fn place_build(f: &IssueFacts, cfg: &PlaceConfig, counted: &[&Record]) -> Placem
     if let Some(wt) = &f.worktree {
         let green_at = |sha: &str| {
             counted.iter().any(|r| match (&r.kind, flow) {
-                (RecordKind::Green { sha: s, .. }, Flow::Code)
-                | (RecordKind::Docs { sha: s }, Flow::Docs)
-                | (RecordKind::Tests { sha: s }, Flow::Tests) => s == sha,
+                (RecordKind::Green { sha: s, .. }, Flow::Code) | (RecordKind::Docs { sha: s }, Flow::Docs) | (RecordKind::Tests { sha: s }, Flow::Tests) => {
+                    s == sha
+                }
                 _ => false,
             })
         };
@@ -116,24 +109,8 @@ fn place_build(f: &IssueFacts, cfg: &PlaceConfig, counted: &[&Record]) -> Placem
 
         // 4. A green record at the HEAD, and the latest review at that HEAD
         // passes.
-        let review_at_head = latest(
-            counted
-                .iter()
-                .copied()
-                .filter(|r| matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == wt.head)),
-        );
-        if green_at_head
-            && matches!(
-                review_at_head,
-                Some(Record {
-                    kind: RecordKind::Review {
-                        verdict: Verdict::Pass,
-                        ..
-                    },
-                    ..
-                })
-            )
-        {
+        let review_at_head = latest(counted.iter().copied().filter(|r| matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == wt.head)));
+        if green_at_head && matches!(review_at_head, Some(Record { kind: RecordKind::Review { verdict: Verdict::Pass, .. }, .. })) {
             return placed(Place::EvidenceAndPr, Loop::Implement);
         }
 
@@ -145,9 +122,7 @@ fn place_build(f: &IssueFacts, cfg: &PlaceConfig, counted: &[&Record]) -> Placem
         // 6. Code flow: a red record in the history, or, after a rebase, the
         // trailer.
         if flow == Flow::Code {
-            let red_in_history = counted
-                .iter()
-                .any(|r| matches!(&r.kind, RecordKind::Red { sha } if wt.history.contains(sha)));
+            let red_in_history = counted.iter().any(|r| matches!(&r.kind, RecordKind::Red { sha } if wt.history.contains(sha)));
             if red_in_history || wt.red_trailer {
                 return placed(Place::BuildImplement, Loop::Implement);
             }
@@ -197,30 +172,14 @@ fn latest<'a>(records: impl Iterator<Item = &'a Record>) -> Option<&'a Record> {
 /// 3a to 3d, evaluated in that order; the first that holds says where it is.
 fn open_pr_in_working(f: &IssueFacts, counted: &[&Record], head: &str) -> Place {
     // Any `deferred` comment, from anyone, stops 3a and 3c's rejection clause.
-    let deferred = f
-        .records
-        .iter()
-        .any(|r| matches!(r.kind, RecordKind::Deferred { .. }));
+    let deferred = f.records.iter().any(|r| matches!(r.kind, RecordKind::Deferred { .. }));
 
-    let latest_judgment = latest(counted.iter().copied().filter(|r| {
-        matches!(
-            r.kind,
-            RecordKind::Accepted { .. } | RecordKind::Rejected { .. }
-        )
-    }));
-    let latest_review = latest(
-        counted
-            .iter()
-            .copied()
-            .filter(|r| matches!(r.kind, RecordKind::Review { .. })),
-    );
+    let latest_judgment = latest(counted.iter().copied().filter(|r| matches!(r.kind, RecordKind::Accepted { .. } | RecordKind::Rejected { .. })));
+    let latest_review = latest(counted.iter().copied().filter(|r| matches!(r.kind, RecordKind::Review { .. })));
 
     // 3a. Rejected, not built.
     let unbuilt_rejection = match latest_judgment {
-        Some(Record {
-            kind: RecordKind::Rejected { k, .. },
-            ..
-        }) if !deferred => {
+        Some(Record { kind: RecordKind::Rejected { k, .. }, .. }) if !deferred => {
             let built = counted.iter().any(|r| matches!(&r.kind, RecordKind::Green { fixes_rejection, .. } if fixes_rejection.contains(k)));
             (!built).then_some(*k)
         }
@@ -232,11 +191,7 @@ fn open_pr_in_working(f: &IssueFacts, counted: &[&Record], head: &str) -> Place 
 
     // 3b. Findings at the head.
     let findings_for = latest_review.and_then(|r| match &r.kind {
-        RecordKind::Review {
-            verdict: Verdict::Findings,
-            sha,
-            ..
-        } => Some(sha.as_str()),
+        RecordKind::Review { verdict: Verdict::Findings, sha, .. } => Some(sha.as_str()),
         _ => None,
     });
     if findings_for == Some(head) {
@@ -246,17 +201,8 @@ fn open_pr_in_working(f: &IssueFacts, counted: &[&Record], head: &str) -> Place 
     // 3c. A review owed: findings for an earlier head, or a rejection newer
     // than every review.
     let rejection_newer = !deferred
-        && latest(
-            counted
-                .iter()
-                .copied()
-                .filter(|r| matches!(r.kind, RecordKind::Rejected { .. })),
-        )
-        .is_some_and(|rej| {
-            latest_review.is_none_or(|rev| {
-                (rej.created_at, &rej.comment_id) > (rev.created_at, &rev.comment_id)
-            })
-        });
+        && latest(counted.iter().copied().filter(|r| matches!(r.kind, RecordKind::Rejected { .. })))
+            .is_some_and(|rej| latest_review.is_none_or(|rev| (rej.created_at, &rej.comment_id) > (rev.created_at, &rev.comment_id)));
     if findings_for.is_some() || rejection_newer {
         return Place::ReviewOwed;
     }
@@ -281,12 +227,7 @@ mod tests {
             working: "In Progress".into(),
             review: "In Review".into(),
             closed: vec!["Done".into(), "Canceled".into(), "Duplicate".into()],
-            wait_labels: vec![
-                "needsReview".into(),
-                "needsSetup".into(),
-                "deployFailed".into(),
-                "blocked".into(),
-            ],
+            wait_labels: vec!["needsReview".into(), "needsSetup".into(), "deployFailed".into(), "blocked".into()],
         }
     }
 
@@ -296,10 +237,7 @@ mod tests {
 
     fn facts(state: &str) -> IssueFacts {
         IssueFacts {
-            key: IssueKey {
-                repo: "cityloom".into(),
-                identifier: "CLM-7".into(),
-            },
+            key: IssueKey { repo: "cityloom".into(), identifier: "CLM-7".into() },
             state: state.into(),
             labels: vec![],
             records: vec![],
@@ -311,34 +249,16 @@ mod tests {
 
     fn open_pr(state: &str) -> IssueFacts {
         let mut f = facts(state);
-        f.pr = Some(PrFacts {
-            number: 9,
-            open: true,
-            head: HEAD.into(),
-        });
+        f.pr = Some(PrFacts { number: 9, open: true, head: HEAD.into() });
         f
     }
 
     fn rec(id: &str, at: i64, author: &str, kind: RecordKind) -> Record {
-        Record {
-            comment_id: id.into(),
-            author: author.into(),
-            created_at: at,
-            kind,
-        }
+        Record { comment_id: id.into(), author: author.into(), created_at: at, kind }
     }
 
     fn review(id: &str, at: i64, verdict: Verdict, sha: &str) -> Record {
-        rec(
-            id,
-            at,
-            "alex",
-            RecordKind::Review {
-                k: 1,
-                verdict,
-                sha: sha.into(),
-            },
-        )
+        rec(id, at, "alex", RecordKind::Review { k: 1, verdict, sha: sha.into() })
     }
 
     fn rejected(id: &str, at: i64, k: u32) -> Record {
@@ -346,15 +266,7 @@ mod tests {
     }
 
     fn green(id: &str, at: i64, sha: &str, fixes: Vec<u32>) -> Record {
-        rec(
-            id,
-            at,
-            "alex",
-            RecordKind::Green {
-                sha: sha.into(),
-                fixes_rejection: fixes,
-            },
-        )
+        rec(id, at, "alex", RecordKind::Green { sha: sha.into(), fixes_rejection: fixes })
     }
 
     fn deferred(id: &str, at: i64, author: &str) -> Record {
@@ -370,12 +282,7 @@ mod tests {
     }
 
     fn worktree(commits: bool, history: &[&str], trailer: bool) -> WorktreeFacts {
-        WorktreeFacts {
-            head: HEAD.into(),
-            commits_after_base: commits,
-            history: history.iter().map(|s| s.to_string()).collect(),
-            red_trailer: trailer,
-        }
+        WorktreeFacts { head: HEAD.into(), commits_after_base: commits, history: history.iter().map(|s| s.to_string()).collect(), red_trailer: trailer }
     }
 
     fn building(state: &str, wt: Option<WorktreeFacts>, records: Vec<Record>) -> IssueFacts {
@@ -411,13 +318,9 @@ mod tests {
 
     #[test]
     fn a_deployed_record_with_trailing_words_still_counts() {
-        let body = "**Factory \u{b7} deployed** https://github.com/alandovskis/cityloom/actions/runs/46292014168 (nothing to deploy)\n\n#344 merged as `3b9266b1`.";
-        let comment = Comment {
-            id: "c1".into(),
-            author: "alex".into(),
-            created_at: 1,
-            body: body.into(),
-        };
+        let body =
+            "**Factory \u{b7} deployed** https://github.com/alandovskis/cityloom/actions/runs/46292014168 (nothing to deploy)\n\n#344 merged as `3b9266b1`.";
+        let comment = Comment { id: "c1".into(), author: "alex".into(), created_at: 1, body: body.into() };
         let record = parse_record(&comment).expect("the deployed record parses");
         for state in ["Done", "In Review"] {
             let mut f = facts(state);
@@ -437,56 +340,26 @@ mod tests {
 
         let mut merged = facts("Done");
         merged.merged_pr = true;
-        rows.push((
-            "merged without deployed",
-            merged,
-            p(Place::WatchDeploy, Loop::Deploy),
-        ));
+        rows.push(("merged without deployed", merged, p(Place::WatchDeploy, Loop::Deploy)));
 
         let mut merged_open_state = facts("In Review");
         merged_open_state.merged_pr = true;
-        rows.push((
-            "merged, whatever the state",
-            merged_open_state,
-            p(Place::WatchDeploy, Loop::Deploy),
-        ));
+        rows.push(("merged, whatever the state", merged_open_state, p(Place::WatchDeploy, Loop::Deploy)));
 
         let mut merged_wait = facts("In Progress");
         merged_wait.merged_pr = true;
         merged_wait.labels = vec!["blocked".into()];
-        rows.push((
-            "merged with a wait label",
-            merged_wait,
-            p(Place::WaitingForPerson, Loop::None),
-        ));
+        rows.push(("merged with a wait label", merged_wait, p(Place::WaitingForPerson, Loop::None)));
 
         let mut deployed = facts("Done");
         deployed.merged_pr = true;
-        deployed.records = vec![rec(
-            "c1",
-            1,
-            "alex",
-            RecordKind::Deployed { url: "u".into() },
-        )];
-        rows.push((
-            "merged and deployed, closed",
-            deployed,
-            p(Place::Closed, Loop::None),
-        ));
+        deployed.records = vec![rec("c1", 1, "alex", RecordKind::Deployed { url: "u".into() })];
+        rows.push(("merged and deployed, closed", deployed, p(Place::Closed, Loop::None)));
 
         let mut deployed_by_stranger = facts("In Review");
         deployed_by_stranger.merged_pr = true;
-        deployed_by_stranger.records = vec![rec(
-            "c1",
-            1,
-            "mallory",
-            RecordKind::Deployed { url: "u".into() },
-        )];
-        rows.push((
-            "a deployed record that does not count",
-            deployed_by_stranger,
-            p(Place::WatchDeploy, Loop::Deploy),
-        ));
+        deployed_by_stranger.records = vec![rec("c1", 1, "mallory", RecordKind::Deployed { url: "u".into() })];
+        rows.push(("a deployed record that does not count", deployed_by_stranger, p(Place::WatchDeploy, Loop::Deploy)));
 
         for name in ["Done", "Canceled", "Duplicate"] {
             rows.push((name, facts(name), p(Place::Closed, Loop::None)));
@@ -494,11 +367,7 @@ mod tests {
 
         let mut closed_wait = facts("Done");
         closed_wait.labels = vec!["needsReview".into()];
-        rows.push((
-            "closed beats a wait label",
-            closed_wait,
-            p(Place::Closed, Loop::None),
-        ));
+        rows.push(("closed beats a wait label", closed_wait, p(Place::Closed, Loop::None)));
 
         for label in ["needsReview", "needsSetup", "deployFailed", "blocked"] {
             let mut f = open_pr("In Progress");
@@ -506,86 +375,37 @@ mod tests {
             rows.push((label, f, p(Place::WaitingForPerson, Loop::None)));
         }
 
-        rows.push((
-            "open PR in review",
-            open_pr("In Review"),
-            p(Place::InReview, Loop::Merge),
-        ));
+        rows.push(("open PR in review", open_pr("In Review"), p(Place::InReview, Loop::Merge)));
 
         let mut closed_pr = facts("In Review");
-        closed_pr.pr = Some(PrFacts {
-            number: 9,
-            open: false,
-            head: HEAD.into(),
-        });
-        rows.push((
-            "closed PR is not step 3",
-            closed_pr,
-            p(Place::Unplaced, Loop::None),
-        ));
+        closed_pr.pr = Some(PrFacts { number: 9, open: false, head: HEAD.into() });
+        rows.push(("closed PR is not step 3", closed_pr, p(Place::Unplaced, Loop::None)));
 
-        rows.push((
-            "open PR in working, nothing else",
-            open_pr("In Progress"),
-            p(Place::Prepare, Loop::Implement),
-        ));
+        rows.push(("open PR in working, nothing else", open_pr("In Progress"), p(Place::Prepare, Loop::Implement)));
 
         let mut merged_wait_closed = facts("Done");
         merged_wait_closed.merged_pr = true;
         merged_wait_closed.labels = vec!["needsSetup".into()];
-        rows.push((
-            "merged, wait label, closed state",
-            merged_wait_closed,
-            p(Place::Closed, Loop::None),
-        ));
+        rows.push(("merged, wait label, closed state", merged_wait_closed, p(Place::Closed, Loop::None)));
 
-        rows.push((
-            "open PR in another state continues to step 10",
-            open_pr("Todo"),
-            p(Place::TriageQueue, Loop::Intake),
-        ));
+        rows.push(("open PR in another state continues to step 10", open_pr("Todo"), p(Place::TriageQueue, Loop::Intake)));
         let mut other_state = open_pr("Backlog");
         other_state.records = vec![triage(Flow::Code)];
-        rows.push((
-            "open PR in a fallback state, triaged: step 9 first",
-            other_state,
-            p(Place::Plan, Loop::Intake),
-        ));
+        rows.push(("open PR in a fallback state, triaged: step 9 first", other_state, p(Place::Plan, Loop::Intake)));
         let mut other_planned = open_pr("Odd");
         other_planned.records = vec![triage(Flow::Code), plan()];
-        rows.push((
-            "open PR in another state, planned",
-            other_planned,
-            p(Place::MakeWorktree, Loop::Implement),
-        ));
+        rows.push(("open PR in another state, planned", other_planned, p(Place::MakeWorktree, Loop::Implement)));
 
-        for (flow, green_rec) in [
-            (Flow::Code, green("g", 4, HEAD, vec![])),
-            (Flow::Docs, docs(HEAD)),
-            (Flow::Tests, tests_rec(HEAD)),
-        ] {
+        for (flow, green_rec) in [(Flow::Code, green("g", 4, HEAD, vec![])), (Flow::Docs, docs(HEAD)), (Flow::Tests, tests_rec(HEAD))] {
             let name = format!("{flow:?}");
             rows.push((
                 leak(format!("{name}: green and a passing review")),
-                building(
-                    "In Progress",
-                    Some(worktree(true, &[], false)),
-                    vec![
-                        triage(flow),
-                        plan(),
-                        green_rec.clone(),
-                        review("r", 5, Verdict::Pass, HEAD),
-                    ],
-                ),
+                building("In Progress", Some(worktree(true, &[], false)), vec![triage(flow), plan(), green_rec.clone(), review("r", 5, Verdict::Pass, HEAD)]),
                 p(Place::EvidenceAndPr, Loop::Implement),
             ));
             rows.push((
                 leak(format!("{name}: green, no review")),
-                building(
-                    "In Progress",
-                    Some(worktree(true, &[], false)),
-                    vec![triage(flow), plan(), green_rec.clone()],
-                ),
+                building("In Progress", Some(worktree(true, &[], false)), vec![triage(flow), plan(), green_rec.clone()]),
                 p(Place::Review, Loop::Implement),
             ));
             rows.push((
@@ -593,27 +413,13 @@ mod tests {
                 building(
                     "In Progress",
                     Some(worktree(true, &[], false)),
-                    vec![
-                        triage(flow),
-                        plan(),
-                        green_rec.clone(),
-                        review("r", 5, Verdict::Findings, HEAD),
-                    ],
+                    vec![triage(flow), plan(), green_rec.clone(), review("r", 5, Verdict::Findings, HEAD)],
                 ),
                 p(Place::Review, Loop::Implement),
             ));
             rows.push((
                 leak(format!("{name}: green, pass for another head")),
-                building(
-                    "In Progress",
-                    Some(worktree(true, &[], false)),
-                    vec![
-                        triage(flow),
-                        plan(),
-                        green_rec,
-                        review("r", 5, Verdict::Pass, OLD),
-                    ],
-                ),
+                building("In Progress", Some(worktree(true, &[], false)), vec![triage(flow), plan(), green_rec, review("r", 5, Verdict::Pass, OLD)]),
                 p(Place::Review, Loop::Implement),
             ));
         }
@@ -621,34 +427,17 @@ mod tests {
         // A green of the wrong kind for the flow is not step 4 or 5.
         rows.push((
             "docs flow ignores green",
-            building(
-                "In Progress",
-                Some(worktree(true, &[], false)),
-                vec![triage(Flow::Docs), plan(), green("g", 4, HEAD, vec![])],
-            ),
+            building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Docs), plan(), green("g", 4, HEAD, vec![])]),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
             "code flow ignores docs",
-            building(
-                "In Progress",
-                Some(worktree(true, &[], false)),
-                vec![triage(Flow::Code), plan(), docs(HEAD)],
-            ),
+            building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Code), plan(), docs(HEAD)]),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
             "green for an old head",
-            building(
-                "In Progress",
-                Some(worktree(true, &[OLD], false)),
-                vec![
-                    triage(Flow::Code),
-                    plan(),
-                    red(OLD),
-                    green("g", 4, OLD, vec![]),
-                ],
-            ),
+            building("In Progress", Some(worktree(true, &[OLD], false)), vec![triage(Flow::Code), plan(), red(OLD), green("g", 4, OLD, vec![])]),
             p(Place::BuildImplement, Loop::Implement),
         ));
         rows.push((
@@ -656,139 +445,67 @@ mod tests {
             building(
                 "In Progress",
                 Some(worktree(true, &[], false)),
-                vec![
-                    triage(Flow::Code),
-                    plan(),
-                    rec(
-                        "g",
-                        4,
-                        "mallory",
-                        RecordKind::Green {
-                            sha: HEAD.into(),
-                            fixes_rejection: vec![],
-                        },
-                    ),
-                ],
+                vec![triage(Flow::Code), plan(), rec("g", 4, "mallory", RecordKind::Green { sha: HEAD.into(), fixes_rejection: vec![] })],
             ),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
 
         rows.push((
             "red in history",
-            building(
-                "In Progress",
-                Some(worktree(true, &[OLD, HEAD], false)),
-                vec![triage(Flow::Code), plan(), red(OLD)],
-            ),
+            building("In Progress", Some(worktree(true, &[OLD, HEAD], false)), vec![triage(Flow::Code), plan(), red(OLD)]),
             p(Place::BuildImplement, Loop::Implement),
         ));
         rows.push((
             "red not in history, no trailer",
-            building(
-                "In Progress",
-                Some(worktree(true, &[HEAD], false)),
-                vec![triage(Flow::Code), plan(), red(OLD)],
-            ),
+            building("In Progress", Some(worktree(true, &[HEAD], false)), vec![triage(Flow::Code), plan(), red(OLD)]),
             p(Place::BuildFromPlan { gate_first: false }, Loop::Implement),
         ));
         rows.push((
             "red in history in the docs flow",
-            building(
-                "In Progress",
-                Some(worktree(true, &[OLD], false)),
-                vec![triage(Flow::Docs), plan(), red(OLD)],
-            ),
+            building("In Progress", Some(worktree(true, &[OLD], false)), vec![triage(Flow::Docs), plan(), red(OLD)]),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
             "no triage record is the code flow",
-            building(
-                "In Progress",
-                Some(worktree(true, &[OLD], false)),
-                vec![plan(), red(OLD)],
-            ),
+            building("In Progress", Some(worktree(true, &[OLD], false)), vec![plan(), red(OLD)]),
             p(Place::BuildImplement, Loop::Implement),
         ));
 
         rows.push((
             "plan, commits, no red",
-            building(
-                "In Progress",
-                Some(worktree(true, &[], false)),
-                vec![triage(Flow::Code), plan()],
-            ),
+            building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Code), plan()]),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
             "plan, no commits",
-            building(
-                "In Progress",
-                Some(worktree(false, &[], false)),
-                vec![triage(Flow::Code), plan()],
-            ),
+            building("In Progress", Some(worktree(false, &[], false)), vec![triage(Flow::Code), plan()]),
             p(Place::BuildFromPlan { gate_first: false }, Loop::Implement),
         ));
         rows.push((
             "docs: commits, docs record for an old head",
-            building(
-                "In Progress",
-                Some(worktree(true, &[], false)),
-                vec![triage(Flow::Docs), plan(), docs(OLD)],
-            ),
+            building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Docs), plan(), docs(OLD)]),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
             "tests: no commits",
-            building(
-                "In Progress",
-                Some(worktree(false, &[], false)),
-                vec![triage(Flow::Tests), plan()],
-            ),
+            building("In Progress", Some(worktree(false, &[], false)), vec![triage(Flow::Tests), plan()]),
             p(Place::BuildFromPlan { gate_first: false }, Loop::Implement),
         ));
         rows.push((
             "worktree without a plan",
-            building(
-                "In Progress",
-                Some(worktree(true, &[], false)),
-                vec![triage(Flow::Code)],
-            ),
+            building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Code)]),
             p(Place::Plan, Loop::Intake),
         ));
-        rows.push((
-            "plan and no worktree",
-            building("In Progress", None, vec![triage(Flow::Code), plan()]),
-            p(Place::MakeWorktree, Loop::Implement),
-        ));
-        rows.push((
-            "feasible and no plan",
-            building("Todo", None, vec![triage(Flow::Code)]),
-            p(Place::Plan, Loop::Intake),
-        ));
+        rows.push(("plan and no worktree", building("In Progress", None, vec![triage(Flow::Code), plan()]), p(Place::MakeWorktree, Loop::Implement)));
+        rows.push(("feasible and no plan", building("Todo", None, vec![triage(Flow::Code)]), p(Place::Plan, Loop::Intake)));
         rows.push((
             "plan from a stranger",
-            building(
-                "In Progress",
-                None,
-                vec![triage(Flow::Code), rec("p", 2, "mallory", RecordKind::Plan)],
-            ),
+            building("In Progress", None, vec![triage(Flow::Code), rec("p", 2, "mallory", RecordKind::Plan)]),
             p(Place::Plan, Loop::Intake),
         ));
-        rows.push((
-            "the intake state",
-            facts("Todo"),
-            p(Place::TriageQueue, Loop::Intake),
-        ));
-        rows.push((
-            "a fallback state",
-            facts("Backlog"),
-            p(Place::TriageQueue, Loop::Intake),
-        ));
-        rows.push((
-            "no known state",
-            facts("Mystery"),
-            p(Place::Unplaced, Loop::None),
-        ));
+        rows.push(("the intake state", facts("Todo"), p(Place::TriageQueue, Loop::Intake)));
+        rows.push(("a fallback state", facts("Backlog"), p(Place::TriageQueue, Loop::Intake)));
+        rows.push(("no known state", facts("Mystery"), p(Place::Unplaced, Loop::None)));
 
         for (name, f, want) in rows {
             assert_eq!(at(&f), want, "{name}");
@@ -807,11 +524,7 @@ mod tests {
     #[test]
     fn a_rebased_branch_places_at_step_6() {
         // Review Focus 3: the red sha is gone from history after a rebase.
-        let f = building(
-            "In Progress",
-            Some(worktree(true, &[HEAD], true)),
-            vec![triage(Flow::Code), plan(), red(OLD)],
-        );
+        let f = building("In Progress", Some(worktree(true, &[HEAD], true)), vec![triage(Flow::Code), plan(), red(OLD)]);
         assert_eq!(at_head(&f), p(Place::BuildImplement, Loop::Implement));
     }
 
@@ -820,17 +533,7 @@ mod tests {
         let mut f = building(
             "In Progress",
             Some(worktree(true, &[], false)),
-            vec![
-                rec(
-                    "t2",
-                    9,
-                    "alex",
-                    RecordKind::TriageFeasible { flow: Flow::Docs },
-                ),
-                plan(),
-                docs(HEAD),
-                triage(Flow::Code),
-            ],
+            vec![rec("t2", 9, "alex", RecordKind::TriageFeasible { flow: Flow::Docs }), plan(), docs(HEAD), triage(Flow::Code)],
         );
         assert_eq!(at(&f), p(Place::Review, Loop::Implement));
         f.records.reverse();
@@ -842,17 +545,7 @@ mod tests {
         let f = building(
             "In Progress",
             Some(worktree(true, &[], false)),
-            vec![
-                triage(Flow::Code),
-                rec(
-                    "t2",
-                    9,
-                    "mallory",
-                    RecordKind::TriageFeasible { flow: Flow::Docs },
-                ),
-                plan(),
-                green("g", 4, HEAD, vec![]),
-            ],
+            vec![triage(Flow::Code), rec("t2", 9, "mallory", RecordKind::TriageFeasible { flow: Flow::Docs }), plan(), green("g", 4, HEAD, vec![])],
         );
         assert_eq!(at(&f), p(Place::Review, Loop::Implement));
     }
@@ -860,11 +553,7 @@ mod tests {
     #[test]
     fn rejection_not_built_comes_first() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            green("g", 1, OLD, vec![]),
-            review("r", 2, Verdict::Findings, HEAD),
-            rejected("x", 3, 2),
-        ];
+        f.records = vec![green("g", 1, OLD, vec![]), review("r", 2, Verdict::Findings, HEAD), rejected("x", 3, 2)];
         assert_eq!(at(&f), p(Place::RejectedNotBuilt { k: 2 }, Loop::Implement));
     }
 
@@ -887,43 +576,21 @@ mod tests {
     #[test]
     fn a_green_from_a_stranger_builds_nothing() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            rejected("x", 1, 2),
-            rec(
-                "g",
-                2,
-                "mallory",
-                RecordKind::Green {
-                    sha: HEAD.into(),
-                    fixes_rejection: vec![2],
-                },
-            ),
-        ];
+        f.records = vec![rejected("x", 1, 2), rec("g", 2, "mallory", RecordKind::Green { sha: HEAD.into(), fixes_rejection: vec![2] })];
         assert_eq!(at(&f), p(Place::RejectedNotBuilt { k: 2 }, Loop::Implement));
     }
 
     #[test]
     fn a_rejection_from_a_stranger_does_not_count() {
         let mut f = open_pr("In Progress");
-        f.records = vec![rec(
-            "x",
-            1,
-            "mallory",
-            RecordKind::Rejected {
-                k: 2,
-                sha: OLD.into(),
-            },
-        )];
+        f.records = vec![rec("x", 1, "mallory", RecordKind::Rejected { k: 2, sha: OLD.into() })];
         assert_eq!(at(&f), p(Place::Prepare, Loop::Implement));
     }
 
     #[test]
     fn a_later_accepted_ends_the_rejection() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            rejected("x", 1, 2),
-            rec("a", 2, "alex", RecordKind::Accepted { sha: HEAD.into() }),
-        ];
+        f.records = vec![rejected("x", 1, 2), rec("a", 2, "alex", RecordKind::Accepted { sha: HEAD.into() })];
         // 3c's rejection clause: a rejected record newer than every review
         // (there is none) still holds, accepted or not.
         assert_eq!(at(&f), p(Place::ReviewOwed, Loop::Implement));
@@ -940,10 +607,7 @@ mod tests {
         assert_eq!(at(&f), p(Place::FindingsAtHead, Loop::Implement));
 
         // Not the findings clause of 3c either.
-        f.records = vec![
-            deferred("d", 2, "mallory"),
-            review("r", 3, Verdict::Findings, OLD),
-        ];
+        f.records = vec![deferred("d", 2, "mallory"), review("r", 3, Verdict::Findings, OLD)];
         assert_eq!(at(&f), p(Place::ReviewOwed, Loop::Implement));
     }
 
@@ -957,26 +621,14 @@ mod tests {
     #[test]
     fn only_the_latest_review_is_read() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            review("r1", 1, Verdict::Findings, HEAD),
-            review("r2", 2, Verdict::Pass, HEAD),
-        ];
+        f.records = vec![review("r1", 1, Verdict::Findings, HEAD), review("r2", 2, Verdict::Pass, HEAD)];
         assert_eq!(at(&f), p(Place::Prepare, Loop::Implement));
     }
 
     #[test]
     fn a_review_from_a_stranger_does_not_count() {
         let mut f = open_pr("In Progress");
-        f.records = vec![rec(
-            "r",
-            1,
-            "mallory",
-            RecordKind::Review {
-                k: 1,
-                verdict: Verdict::Findings,
-                sha: HEAD.into(),
-            },
-        )];
+        f.records = vec![rec("r", 1, "mallory", RecordKind::Review { k: 1, verdict: Verdict::Findings, sha: HEAD.into() })];
         assert_eq!(at(&f), p(Place::Prepare, Loop::Implement));
     }
 
@@ -991,22 +643,14 @@ mod tests {
     fn a_rejection_newer_than_every_review_is_3c() {
         let mut f = open_pr("In Progress");
         // Built (the green carries the fix), so 3a does not hold.
-        f.records = vec![
-            review("r", 1, Verdict::Pass, HEAD),
-            rejected("x", 2, 3),
-            green("g", 3, HEAD, vec![3]),
-        ];
+        f.records = vec![review("r", 1, Verdict::Pass, HEAD), rejected("x", 2, 3), green("g", 3, HEAD, vec![3])];
         assert_eq!(at(&f), p(Place::ReviewOwed, Loop::Implement));
     }
 
     #[test]
     fn a_review_newer_than_the_rejection_is_not_3c() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            rejected("x", 1, 3),
-            green("g", 2, HEAD, vec![3]),
-            review("r", 3, Verdict::Pass, HEAD),
-        ];
+        f.records = vec![rejected("x", 1, 3), green("g", 2, HEAD, vec![3]), review("r", 3, Verdict::Pass, HEAD)];
         assert_eq!(at(&f), p(Place::Prepare, Loop::Implement));
     }
 
@@ -1036,10 +680,7 @@ mod tests {
     #[test]
     fn the_comment_id_breaks_a_tie_between_accepted_and_rejected() {
         let mut f = open_pr("In Progress");
-        f.records = vec![
-            rec("a", 5, "alex", RecordKind::Accepted { sha: HEAD.into() }),
-            rejected("b", 5, 1),
-        ];
+        f.records = vec![rec("a", 5, "alex", RecordKind::Accepted { sha: HEAD.into() }), rejected("b", 5, 1)];
         let want = at(&f);
         assert_eq!(want, p(Place::RejectedNotBuilt { k: 1 }, Loop::Implement));
         f.records.reverse();

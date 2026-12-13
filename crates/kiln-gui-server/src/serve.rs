@@ -41,19 +41,12 @@ impl Handle {
 }
 
 /// Binds `addr` (loopback only) and answers requests on a thread.
-pub fn serve_on(
-    addr: SocketAddr,
-    handler: impl Fn(Req) -> Resp + Send + Sync + 'static,
-) -> Result<Handle, ServeError> {
+pub fn serve_on(addr: SocketAddr, handler: impl Fn(Req) -> Resp + Send + Sync + 'static) -> Result<Handle, ServeError> {
     if !addr.ip().is_loopback() {
         return Err(ServeError("refusing to bind a non-loopback address".into()));
     }
     let server = tiny_http::Server::http(addr).map_err(|e| ServeError(e.to_string()))?;
-    let port = server
-        .server_addr()
-        .to_ip()
-        .ok_or_else(|| ServeError("no IP address bound".into()))?
-        .port();
+    let port = server.server_addr().to_ip().ok_or_else(|| ServeError("no IP address bound".into()))?.port();
     let server = Arc::new(server);
     let guard = Guard { port };
     let thread = {
@@ -65,18 +58,11 @@ pub fn serve_on(
             }
         })
     };
-    Ok(Handle {
-        server,
-        port,
-        thread,
-    })
+    Ok(Handle { server, port, thread })
 }
 
 /// Binds `addr` (loopback only) and serves until the process ends.
-pub fn serve(
-    addr: SocketAddr,
-    handler: impl Fn(Req) -> Resp + Send + Sync + 'static,
-) -> Result<(), ServeError> {
+pub fn serve(addr: SocketAddr, handler: impl Fn(Req) -> Resp + Send + Sync + 'static) -> Result<(), ServeError> {
     let handle = serve_on(addr, handler)?;
     let _ = handle.thread.join();
     Ok(())
@@ -85,11 +71,7 @@ pub fn serve(
 /// The first header of that name wins (names are case-insensitive). That is
 /// safe because the handler sees only the reduced `Req`, never the raw headers.
 fn header(request: &tiny_http::Request, name: &'static str) -> Option<String> {
-    request
-        .headers()
-        .iter()
-        .find(|h| h.field.equiv(name))
-        .map(|h| h.value.as_str().to_string())
+    request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
 
 fn handle(guard: &Guard, handler: &impl Fn(Req) -> Resp, request: &tiny_http::Request) -> Resp {
@@ -124,11 +106,7 @@ mod tests {
     use std::net::TcpStream;
 
     fn ok(_: Req) -> Resp {
-        Resp {
-            status: 200,
-            headers: vec![],
-            body: b"hello".to_vec(),
-        }
+        Resp { status: 200, headers: vec![], body: b"hello".to_vec() }
     }
 
     #[test]
@@ -147,10 +125,7 @@ mod tests {
     }
 
     fn get(port: u16, host: &str) -> String {
-        raw(
-            port,
-            &format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
-        )
+        raw(port, &format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"))
     }
 
     #[test]
@@ -174,23 +149,12 @@ mod tests {
         let responses = [
             ("200", get(p, &host)),
             ("403", get(p, "evil.test")),
-            (
-                "405",
-                raw(
-                    p,
-                    &format!(
-                        "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    ),
-                ),
-            ),
+            ("405", raw(p, &format!("POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))),
         ];
         for (what, r) in responses {
             let head = r.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
             assert!(head.contains("x-frame-options: deny"), "{what}: {head}");
-            assert!(
-                head.contains("content-security-policy: frame-ancestors 'none'"),
-                "{what}: {head}"
-            );
+            assert!(head.contains("content-security-policy: frame-ancestors 'none'"), "{what}: {head}");
         }
         h.stop();
     }
@@ -201,43 +165,22 @@ mod tests {
         let p = h.port();
         let host = format!("localhost:{p}");
 
-        let r = raw(
-            p,
-            &format!(
-                "GET / HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.test\r\nConnection: close\r\n\r\n"
-            ),
-        );
+        let r = raw(p, &format!("GET / HTTP/1.1\r\nHost: {host}\r\nOrigin: https://evil.test\r\nConnection: close\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
         assert!(!r.contains("evil"));
 
-        let r = raw(
-            p,
-            &format!(
-                "POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            ),
-        );
+        let r = raw(p, &format!("POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 405"), "{r}");
         assert!(r.to_ascii_lowercase().contains("allow: get"), "{r}");
 
         let r = raw(p, "GET / HTTP/1.0\r\n\r\n");
-        assert!(
-            r.starts_with("HTTP/1.0 403") || r.starts_with("HTTP/1.1 403"),
-            "{r}"
-        );
+        assert!(r.starts_with("HTTP/1.0 403") || r.starts_with("HTTP/1.1 403"), "{r}");
 
-        let r = raw(
-            p,
-            &format!("GET / HTTP/1.1\r\nhost: {host}\r\nConnection: close\r\n\r\n"),
-        );
+        let r = raw(p, &format!("GET / HTTP/1.1\r\nhost: {host}\r\nConnection: close\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
 
         // Duplicate Host: the first wins (current behaviour).
-        let r = raw(
-            p,
-            &format!(
-                "GET / HTTP/1.1\r\nHost: {host}\r\nHost: evil.test\r\nConnection: close\r\n\r\n"
-            ),
-        );
+        let r = raw(p, &format!("GET / HTTP/1.1\r\nHost: {host}\r\nHost: evil.test\r\nConnection: close\r\n\r\n"));
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         h.stop();
     }

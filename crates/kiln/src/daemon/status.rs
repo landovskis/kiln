@@ -6,12 +6,7 @@ use serde::Serialize;
 
 use crate::store::{Store, StoreError};
 
-const KINDS: [LoopKind; 4] = [
-    LoopKind::Deploy,
-    LoopKind::Merge,
-    LoopKind::Implement,
-    LoopKind::Intake,
-];
+const KINDS: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoopStatus {
@@ -50,9 +45,7 @@ pub struct DaemonStatus {
 /// `Store` with `Store::open_read_only`, which creates and migrates nothing; a database from an older build that lacks
 /// a table this needs gives an error, never a panic or a write.
 pub fn read_status(store: &Store) -> Result<DaemonStatus, StoreError> {
-    let meta_number = |k: &str| -> Result<Option<i64>, StoreError> {
-        Ok(store.get_daemon_meta(k)?.and_then(|v| v.parse().ok()))
-    };
+    let meta_number = |k: &str| -> Result<Option<i64>, StoreError> { Ok(store.get_daemon_meta(k)?.and_then(|v| v.parse().ok())) };
     let mut loops = Vec::new();
     let mut queue_depth = Vec::new();
     for kind in KINDS {
@@ -84,12 +77,7 @@ pub fn read_status(store: &Store) -> Result<DaemonStatus, StoreError> {
     let mut sources = Vec::new();
     for source in [Source::Github, Source::Linear] {
         let row = store.hook_source(source)?;
-        sources.push(SourceStatus {
-            source: source.name().to_string(),
-            last_delivery: row.last_delivery,
-            silent: row.silent,
-            last_warned: row.last_warned,
-        });
+        sources.push(SourceStatus { source: source.name().to_string(), last_delivery: row.last_delivery, silent: row.silent, last_warned: row.last_warned });
     }
     Ok(DaemonStatus {
         started_at: meta_number("started_at")?,
@@ -116,51 +104,28 @@ mod tests {
     }
 
     fn wake(kind: LoopKind, issue: &str) -> Wake {
-        Wake {
-            kind,
-            project: None,
-            issue: Some(issue.into()),
-            reason: Reason::Github,
-        }
+        Wake { kind, project: None, issue: Some(issue.into()), reason: Reason::Github }
     }
 
     fn write_state(store: &Store) {
         store.record_daemon_start(1_000, "0.1.0", 4242).unwrap();
         store.record_run_start(LoopKind::Merge, 1_100).unwrap();
-        store
-            .record_run_end(LoopKind::Merge, 1_110, Recorded::Panic)
-            .unwrap();
+        store.record_run_end(LoopKind::Merge, 1_110, Recorded::Panic).unwrap();
         store.record_sweep(LoopKind::Intake, 1_200).unwrap();
         store.touch_hook_source(Source::Github, 1_300).unwrap();
-        store
-            .set_hook_source_silence(Source::Linear, true, Some(1_400))
-            .unwrap();
+        store.set_hook_source_silence(Source::Linear, true, Some(1_400)).unwrap();
         let w = Window { delay: 0, cap: 0 };
-        store
-            .enqueue(wake(LoopKind::Implement, "A-1"), 1_000, w)
-            .unwrap();
-        store
-            .enqueue(wake(LoopKind::Implement, "A-2"), 1_000, w)
-            .unwrap();
+        store.enqueue(wake(LoopKind::Implement, "A-1"), 1_000, w).unwrap();
+        store.enqueue(wake(LoopKind::Implement, "A-2"), 1_000, w).unwrap();
         store.take_due(LoopKind::Implement, 2_000).unwrap();
     }
 
     fn check(s: &DaemonStatus) {
-        assert_eq!(
-            (s.started_at, s.version.as_deref(), s.pid),
-            (Some(1_000), Some("0.1.0"), Some(4242))
-        );
+        assert_eq!((s.started_at, s.version.as_deref(), s.pid), (Some(1_000), Some("0.1.0"), Some(4242)));
         let kinds: Vec<&str> = s.loops.iter().map(|l| l.kind.as_str()).collect();
         assert_eq!(kinds, ["deploy", "merge", "implement", "intake"]);
         let merge = &s.loops[1];
-        assert_eq!(
-            (
-                merge.last_run_started,
-                merge.last_run_ended,
-                merge.consecutive_panics
-            ),
-            (Some(1_100), Some(1_110), 1)
-        );
+        assert_eq!((merge.last_run_started, merge.last_run_ended, merge.consecutive_panics), (Some(1_100), Some(1_110), 1));
         assert_eq!(merge.last_outcome.as_deref(), Some("panic"));
         assert!(merge.backoff_until.is_some());
         assert_eq!(
@@ -178,33 +143,10 @@ mod tests {
         );
         assert_eq!(s.loops[3].last_sweep, Some(1_200));
         assert_eq!(s.sources.len(), 2);
-        assert_eq!(
-            s.sources[0],
-            SourceStatus {
-                source: "github".into(),
-                last_delivery: Some(1_300),
-                silent: false,
-                last_warned: None
-            }
-        );
-        assert_eq!(
-            s.sources[1],
-            SourceStatus {
-                source: "linear".into(),
-                last_delivery: None,
-                silent: true,
-                last_warned: Some(1_400)
-            }
-        );
-        let depth: Vec<(&str, u32)> = s
-            .queue_depth
-            .iter()
-            .map(|(k, n)| (k.as_str(), *n))
-            .collect();
-        assert_eq!(
-            depth,
-            [("deploy", 0), ("merge", 0), ("implement", 2), ("intake", 0)]
-        );
+        assert_eq!(s.sources[0], SourceStatus { source: "github".into(), last_delivery: Some(1_300), silent: false, last_warned: None });
+        assert_eq!(s.sources[1], SourceStatus { source: "linear".into(), last_delivery: None, silent: true, last_warned: Some(1_400) });
+        let depth: Vec<(&str, u32)> = s.queue_depth.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        assert_eq!(depth, [("deploy", 0), ("merge", 0), ("implement", 2), ("intake", 0)]);
     }
 
     #[test]
@@ -225,17 +167,11 @@ mod tests {
         let (_d2, _p2, empty) = open();
         let s = read_status(&empty).unwrap();
         assert_eq!((s.started_at, s.version, s.pid), (None, None, None));
-        assert_eq!(
-            (s.loops.len(), s.sources.len(), s.queue_depth.len()),
-            (4, 2, 4)
-        );
+        assert_eq!((s.loops.len(), s.sources.len(), s.queue_depth.len()), (4, 2, 4));
     }
 
     fn bytes_and_mtime(p: &std::path::Path) -> (Vec<u8>, std::time::SystemTime) {
-        (
-            std::fs::read(p).unwrap(),
-            std::fs::metadata(p).unwrap().modified().unwrap(),
-        )
+        (std::fs::read(p).unwrap(), std::fs::metadata(p).unwrap().modified().unwrap())
     }
 
     #[test]
@@ -248,10 +184,7 @@ mod tests {
         check(&read_status(&ro).unwrap());
         drop(ro);
         assert_eq!(bytes_and_mtime(&path), before);
-        let listing: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let listing: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(listing.len(), 1, "no journal or side file: {listing:?}");
     }
 
@@ -260,9 +193,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("absent");
         let path = folder.join("t.db");
-        let err = Store::open_read_only(&path)
-            .err()
-            .expect("a missing database is an error");
+        let err = Store::open_read_only(&path).err().expect("a missing database is an error");
         assert!(err.to_string().contains("no daemon database"), "{err}");
         assert!(!path.exists() && !folder.exists());
     }
@@ -281,10 +212,7 @@ mod tests {
     fn an_old_database_without_the_daemon_tables_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.db");
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute_batch("CREATE TABLE decisions (x INTEGER)")
-            .unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE TABLE decisions (x INTEGER)").unwrap();
         let ro = Store::open_read_only(&path).unwrap();
         assert!(read_status(&ro).is_err());
     }
@@ -296,52 +224,17 @@ mod tests {
         let v = serde_json::to_value(read_status(&store).unwrap()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(
-            keys,
-            [
-                "loops",
-                "pid",
-                "queue_depth",
-                "sources",
-                "started_at",
-                "version"
-            ]
-        );
-        let mut loop_keys: Vec<&str> = v["loops"][0]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
+        assert_eq!(keys, ["loops", "pid", "queue_depth", "sources", "started_at", "version"]);
+        let mut loop_keys: Vec<&str> = v["loops"][0].as_object().unwrap().keys().map(String::as_str).collect();
         loop_keys.sort_unstable();
         assert_eq!(
             loop_keys,
-            [
-                "backoff_until",
-                "consecutive_panics",
-                "consecutive_timeouts",
-                "kind",
-                "last_outcome",
-                "last_run_ended",
-                "last_run_started",
-                "last_sweep"
-            ]
+            ["backoff_until", "consecutive_panics", "consecutive_timeouts", "kind", "last_outcome", "last_run_ended", "last_run_started", "last_sweep"]
         );
-        let mut src_keys: Vec<&str> = v["sources"][0]
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
+        let mut src_keys: Vec<&str> = v["sources"][0].as_object().unwrap().keys().map(String::as_str).collect();
         src_keys.sort_unstable();
-        assert_eq!(
-            src_keys,
-            ["last_delivery", "last_warned", "silent", "source"]
-        );
+        assert_eq!(src_keys, ["last_delivery", "last_warned", "silent", "source"]);
         let text = v.to_string();
-        assert!(
-            !text.contains("A-1") && !text.contains("A-2"),
-            "issue ids are not status: {text}"
-        );
+        assert!(!text.contains("A-1") && !text.contains("A-2"), "issue ids are not status: {text}");
     }
 }

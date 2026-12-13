@@ -19,9 +19,7 @@ pub fn HealthScreen() -> impl IntoView {
 pub fn HealthView(page: HealthPage) -> impl IntoView {
     let body = match page.data {
         Some(vm) => view! { <HealthBody vm=vm /> }.into_any(),
-        None => {
-            view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any()
-        }
+        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
     };
     view! {
         <section aria-labelledby="health-title">
@@ -45,8 +43,7 @@ fn HealthBody(vm: HealthVm) -> impl IntoView {
 fn PanelView(panel: PanelVm) -> impl IntoView {
     let body = match panel.body {
         PanelBody::Unrecorded { reason } => {
-            let reason =
-                (!reason.is_empty()).then(|| view! { <span class="detail">{show(&reason)}</span> });
+            let reason = (!reason.is_empty()).then(|| view! { <span class="detail">{show(&reason)}</span> });
             view! {
                 <p>
                     <span class="chip mono">"Not recorded yet"</span>
@@ -67,11 +64,8 @@ fn PanelView(panel: PanelVm) -> impl IntoView {
 
 #[component]
 fn JudgingView(judging: JudgingVm) -> impl IntoView {
-    let body = if judging.runs.is_empty() {
-        view! { <p class="muted">{judging.empty}</p> }.into_any()
-    } else {
-        view! { <Items items=judging.runs /> }.into_any()
-    };
+    let body =
+        if judging.runs.is_empty() { view! { <p class="muted">{judging.empty}</p> }.into_any() } else { view! { <Items items=judging.runs /> }.into_any() };
     view! {
         <h2>{judging.heading}</h2>
         <p class="note">{judging.note}</p>
@@ -117,9 +111,7 @@ mod tests {
 
     /// The text of the part of the page from heading `from` to the next heading (or the end).
     fn section(h: &str, from: &str) -> String {
-        let start = h
-            .find(&format!(">{from}</h2>"))
-            .unwrap_or_else(|| panic!("{from}: {h}"));
+        let start = h.find(&format!(">{from}</h2>")).unwrap_or_else(|| panic!("{from}: {h}"));
         let rest = &h[start + 1..];
         let end = rest.find("<h2").unwrap_or(rest.len());
         said(&rest[..end])
@@ -130,18 +122,8 @@ mod tests {
         let h = render(&sample::recorded());
         assert_eq!(tags(&h, "h2").len(), 6);
         let text = said(&h);
-        let order = [
-            "Providers",
-            "Queue",
-            "Webhooks",
-            "Sweep",
-            "Intake and merge passes",
-            "Judging with no result",
-        ];
-        let places: Vec<_> = order
-            .iter()
-            .map(|w| text.find(w).unwrap_or_else(|| panic!("{w}")))
-            .collect();
+        let order = ["Providers", "Queue", "Webhooks", "Sweep", "Intake and merge passes", "Judging with no result"];
+        let places: Vec<_> = order.iter().map(|w| text.find(w).unwrap_or_else(|| panic!("{w}"))).collect();
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
     }
 
@@ -150,16 +132,10 @@ mod tests {
         let h = render(&sample::unrecorded());
         for name in ["Providers", "Queue", "Webhooks", "Sweep"] {
             let text = section(&h, name);
-            assert!(
-                text.contains("Not recorded yet") && text.contains(REASON),
-                "{name}: {text}"
-            );
+            assert!(text.contains("Not recorded yet") && text.contains(REASON), "{name}: {text}");
         }
         let passes = section(&h, "Intake and merge passes");
-        assert!(
-            !passes.contains("Not recorded yet") && passes.contains("Merge pass: 0 merged"),
-            "{passes}"
-        );
+        assert!(!passes.contains("Not recorded yet") && passes.contains("Merge pass: 0 merged"), "{passes}");
         assert_eq!(said(&h).matches("Not recorded yet").count(), 4);
     }
 
@@ -167,21 +143,10 @@ mod tests {
     fn the_provider_reset_time_is_shown_when_recorded() {
         let h = render(&sample::recorded());
         let text = section(&h, "Providers");
-        for want in [
-            "claude",
-            "limited",
-            "Resets at 2024-02-29 14:52 UTC",
-            "usage limit",
-            "codex",
-            "available",
-        ] {
+        for want in ["claude", "limited", "Resets at 2024-02-29 14:52 UTC", "usage limit", "codex", "available"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert_eq!(
-            text.matches("Resets").count(),
-            1,
-            "only the provider with a reset time shows one: {text}"
-        );
+        assert_eq!(text.matches("Resets").count(), 1, "only the provider with a reset time shows one: {text}");
         let mut none = sample::recorded();
         none.providers[0].until = None;
         assert!(!said(&render(&none)).contains("Resets"));
@@ -191,42 +156,17 @@ mod tests {
     fn recorded_queue_webhooks_sweep_and_passes_are_text() {
         let h = render(&sample::recorded());
         for (name, wants) in [
-            (
-                "Queue",
-                vec![
-                    "CLM-904",
-                    "cityloom",
-                    "Next step: review",
-                    "waiting for a slot",
-                ],
-            ),
-            (
-                "Webhooks",
-                vec!["github", "healthy", "Last delivery 2024-02-29 13:40 UTC"],
-            ),
-            (
-                "Sweep",
-                vec!["Last sweep 2024-02-29 13:23 UTC", "3 stale items"],
-            ),
-            (
-                "Intake and merge passes",
-                vec![
-                    "merge",
-                    "intake",
-                    "2024-02-29 13:52 UTC",
-                    "Intake pass: 2 taken",
-                ],
-            ),
+            ("Queue", vec!["CLM-904", "cityloom", "Next step: review", "waiting for a slot"]),
+            ("Webhooks", vec!["github", "healthy", "Last delivery 2024-02-29 13:40 UTC"]),
+            ("Sweep", vec!["Last sweep 2024-02-29 13:23 UTC", "3 stale items"]),
+            ("Intake and merge passes", vec!["merge", "intake", "2024-02-29 13:52 UTC", "Intake pass: 2 taken"]),
         ] {
             let text = section(&h, name);
             for want in wants {
                 assert!(text.contains(want), "{name} {want}: {text}");
             }
         }
-        assert_eq!(
-            tags(&h, "a").len() + tags(&h, "button").len() + tags(&h, "form").len(),
-            0
-        );
+        assert_eq!(tags(&h, "a").len() + tags(&h, "button").len() + tags(&h, "form").len(), 0);
     }
 
     #[test]
@@ -246,31 +186,11 @@ mod tests {
             assert!(text.contains(want), "{want}: {text}");
         }
         // The one mandated sentence aside, the section never says "failed" and the page has no failed outcome word or count.
-        assert!(
-            !text
-                .replace("These are not counted as failed tests.", "")
-                .to_lowercase()
-                .contains("fail"),
-            "{text}"
-        );
+        assert!(!text.replace("These are not counted as failed tests.", "").to_lowercase().contains("fail"), "{text}");
         assert!(!said(&h).contains("Failed"), "{}", said(&h));
-        assert!(
-            !said(&h)
-                .to_lowercase()
-                .replace("these are not counted as failed tests.", "")
-                .contains("failed")
-        );
-        for other in [
-            "Providers",
-            "Queue",
-            "Webhooks",
-            "Sweep",
-            "Intake and merge passes",
-        ] {
-            assert!(
-                !section(&h, other).contains("try 2 of 3"),
-                "judging runs stay in their own section"
-            );
+        assert!(!said(&h).to_lowercase().replace("these are not counted as failed tests.", "").contains("failed"));
+        for other in ["Providers", "Queue", "Webhooks", "Sweep", "Intake and merge passes"] {
+            assert!(!section(&h, other).contains("try 2 of 3"), "judging runs stay in their own section");
         }
         let none = section(&render(&sample::unrecorded()), "Judging with no result");
         assert!(none.contains("No judging runs without a result."), "{none}");
@@ -300,21 +220,10 @@ mod tests {
             let at = out.find(&run).unwrap_or_else(|| panic!("{long}"));
             let open = out[..at].rfind('<').unwrap();
             let tag = &out[open..=open + out[open..].find('>').unwrap()];
-            assert!(
-                attr(tag, "class").is_some_and(|c| c.contains("detail")
-                    || c.contains("title")
-                    || c.contains("key")),
-                "{long}: {tag}"
-            );
+            assert!(attr(tag, "class").is_some_and(|c| c.contains("detail") || c.contains("title") || c.contains("key")), "{long}: {tag}");
         }
         for class in ["title", "detail", "key"] {
-            assert!(
-                rule_for(class)
-                    .unwrap()
-                    .replace(' ', "")
-                    .contains("overflow-wrap:anywhere"),
-                "{class}"
-            );
+            assert!(rule_for(class).unwrap().replace(' ', "").contains("overflow-wrap:anywhere"), "{class}");
         }
         // The hostile unrecorded reason too.
         let mut u = sample::unrecorded();
@@ -328,10 +237,7 @@ mod tests {
         let mut h = sample::recorded();
         h.fresh.stale = true;
         assert!(said(&render(&h)).contains("may be old"));
-        let before = said(&html(|| {
-            view! { <HealthView page=HealthPage { notice: Some("n".into()), data: None } /> }
-                .into_any()
-        }));
+        let before = said(&html(|| view! { <HealthView page=HealthPage { notice: Some("n".into()), data: None } /> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
     }
 }

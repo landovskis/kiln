@@ -45,28 +45,16 @@ fn valid_host(host: &str) -> bool {
         Some((name, port)) => (name, Some(port)),
         None => (host, None),
     };
-    let port_ok = port.is_none_or(|p| {
-        !p.is_empty()
-            && p.len() <= 5
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && matches!(p.parse::<u32>(), Ok(1..=65535))
-    });
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()) && matches!(p.parse::<u32>(), Ok(1..=65535)));
     let labels: Vec<&str> = name.split('.').collect();
     port_ok
         && labels.len() >= 2
-        && labels.iter().all(|l| {
-            !l.is_empty()
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+        && labels.iter().all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// A path `sbx create` takes as `HOST:TARGET:ro`: absolute, and without the `:` that separates the parts.
 fn valid_mount_path(path: &str) -> bool {
-    path.starts_with('/')
-        && !path.contains([':', '\n', '\0'])
-        && !path.split('/').any(|part| part == "..")
+    path.starts_with('/') && !path.contains([':', '\n', '\0']) && !path.split('/').any(|part| part == "..")
 }
 
 /// The repository's own git directory when `source` is a linked worktree (its `.git` is a file reading
@@ -75,9 +63,7 @@ pub(crate) fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(source.join(".git")).ok()?;
     let gitdir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     let parent = gitdir.parent()?;
-    (parent.file_name()? == "worktrees")
-        .then(|| parent.parent().map(Path::to_path_buf))
-        .flatten()
+    (parent.file_name()? == "worktrees").then(|| parent.parent().map(Path::to_path_buf)).flatten()
 }
 
 /// The `sbx create` argument vector. A spec with the default network and no mounts gives exactly the vector the
@@ -90,18 +76,14 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
     if let Some(common) = &common {
         let common = common.to_string_lossy();
         if !valid_mount_path(&common) {
-            return Err(SandboxError::Failed(format!(
-                "the repository's git directory needs an absolute path without ':' or '..': {common}"
-            )));
+            return Err(SandboxError::Failed(format!("the repository's git directory needs an absolute path without ':' or '..': {common}")));
         }
         args.push(common.into_owned());
     }
     for (host, inside) in &spec.read_only_mounts {
         let host = host.to_string_lossy();
         if !valid_mount_path(&host) || !valid_mount_path(inside) {
-            return Err(SandboxError::Failed(format!(
-                "a read-only mount needs absolute paths without ':' or '..': {host} -> {inside}"
-            )));
+            return Err(SandboxError::Failed(format!("a read-only mount needs absolute paths without ':' or '..': {host} -> {inside}")));
         }
         args.push(format!("{host}:{inside}:ro"));
     }
@@ -110,29 +92,11 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
     }
     if let Some(template) = &spec.template {
         if template.starts_with('-') || template.contains(char::is_whitespace) {
-            return Err(SandboxError::Failed(format!(
-                "not an image name: {template}"
-            )));
+            return Err(SandboxError::Failed(format!("not an image name: {template}")));
         }
-        args.extend([
-            "--template".to_string(),
-            template.clone(),
-            "--pull".into(),
-            "never".into(),
-        ]);
+        args.extend(["--template".to_string(), template.clone(), "--pull".into(), "never".into()]);
     }
-    let tail = [
-        "--name",
-        &spec.name,
-        "--skills",
-        "off",
-        "--static-mcp",
-        "none",
-        "--cpus",
-        &spec.cpus.to_string(),
-        "--memory",
-        &spec.memory,
-    ];
+    let tail = ["--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
     args.extend(tail.iter().map(|s| s.to_string()));
     if spec.network == Network::None {
         args.extend(["--deny-network".to_string(), ALL_HOSTS.to_string()]);
@@ -150,15 +114,9 @@ fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
     if !matches!(output.status, 0 | 1) {
         return Err(SandboxError::Failed(failure("policy check", output)));
     }
-    let answer: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|e| {
-        SandboxError::Failed(format!(
-            "{}: sbx policy check gave no answer: {e}",
-            failure("policy check", output)
-        ))
-    })?;
-    let allowed = answer["allowed"].as_bool().ok_or_else(|| {
-        SandboxError::Failed("sbx policy check did not say allowed or not".into())
-    })?;
+    let answer: serde_json::Value = serde_json::from_str(&output.stdout)
+        .map_err(|e| SandboxError::Failed(format!("{}: sbx policy check gave no answer: {e}", failure("policy check", output))))?;
+    let allowed = answer["allowed"].as_bool().ok_or_else(|| SandboxError::Failed("sbx policy check did not say allowed or not".into()))?;
     if allowed && output.status == 1 {
         return Err(SandboxError::Failed(failure("policy check", output)));
     }
@@ -169,18 +127,9 @@ fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
 /// entry that is still a pattern is skipped), `PROVIDER_HOST` and the registry canary. In order, without repeats.
 fn surviving_targets(rules: &[serde_json::Value]) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
-    let kit = rules
-        .iter()
-        .filter(|r| r["decision"] == "allow" && r["editable"] != true);
-    for resource in kit
-        .filter_map(|r| r["resources"].as_array())
-        .flatten()
-        .filter_map(|v| v.as_str())
-    {
-        let concrete = match resource
-            .strip_prefix("**.")
-            .or_else(|| resource.strip_prefix("*."))
-        {
+    let kit = rules.iter().filter(|r| r["decision"] == "allow" && r["editable"] != true);
+    for resource in kit.filter_map(|r| r["resources"].as_array()).flatten().filter_map(|v| v.as_str()) {
+        let concrete = match resource.strip_prefix("**.").or_else(|| resource.strip_prefix("*.")) {
             Some(rest) => format!("kiln-canary.{rest}"),
             None => resource.to_string(),
         };
@@ -230,119 +179,56 @@ impl<R: CommandRunner> Sbx<R> {
         let hosts = {
             let mut state = self.state();
             if !state.created.remove(name) {
-                return Err(SandboxError::Failed(
-                    "the provider-only network is set only on a sandbox created with registries"
-                        .into(),
-                ));
+                return Err(SandboxError::Failed("the provider-only network is set only on a sandbox created with registries".into()));
             }
             // Allowed to this sandbox by this process, or it is not one whose registries are known to be the ones to remove.
-            state.allowed.remove(name).ok_or_else(|| {
-                SandboxError::Failed("no registries were allowed to this sandbox".into())
-            })?
+            state.allowed.remove(name).ok_or_else(|| SandboxError::Failed("no registries were allowed to this sandbox".into()))?
         };
         let rules = self.scoped_rules(name)?;
         let ours = |rule: &&serde_json::Value| {
             rule["decision"] == "allow"
                 && rule["editable"] == true
-                && rule["resources"].as_array().is_some_and(|l| {
-                    !l.is_empty()
-                        && l.iter()
-                            .all(|r| r.as_str().is_some_and(|r| hosts.iter().any(|h| h == r)))
-                })
+                && rule["resources"].as_array().is_some_and(|l| !l.is_empty() && l.iter().all(|r| r.as_str().is_some_and(|r| hosts.iter().any(|h| h == r))))
         };
         for rule in rules.iter().filter(ours) {
-            let id = rule["id"]
-                .as_str()
-                .ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-            self.ok(&[
-                "policy",
-                "rm",
-                "network",
-                "--sandbox",
-                name,
-                "--id",
-                id,
-                "--force",
-            ])?;
+            let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
+            self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
         }
         for host in &hosts {
             for protocol in ["tcp", "udp"] {
                 if self.host_allowed_on(name, host, protocol)? {
-                    return Err(SandboxError::Failed(format!(
-                        "the sandbox can still reach {host} over {protocol} after the registries were removed"
-                    )));
+                    return Err(SandboxError::Failed(format!("the sandbox can still reach {host} over {protocol} after the registries were removed")));
                 }
             }
         }
         if !self.host_allowed_on(name, PROVIDER_HOST, "tcp")? {
-            return Err(SandboxError::Failed(format!(
-                "the sandbox cannot reach {PROVIDER_HOST} after the registries were removed"
-            )));
+            return Err(SandboxError::Failed(format!("the sandbox cannot reach {PROVIDER_HOST} after the registries were removed")));
         }
         Ok(())
     }
 
     fn ok(&self, args: &[&str]) -> Result<ExecOutput, SandboxError> {
         let output = self.sbx(args, QUICK_TIMEOUT)?;
-        if output.status == 0 {
-            Ok(output)
-        } else {
-            Err(SandboxError::Failed(failure(args[0], &output)))
-        }
+        if output.status == 0 { Ok(output) } else { Err(SandboxError::Failed(failure(args[0], &output))) }
     }
 
     fn host_allowed(&self, name: &str, host: &str) -> Result<bool, SandboxError> {
-        allowed(&self.sbx(
-            &[
-                "policy",
-                "check",
-                "network",
-                "--json",
-                "--sandbox",
-                name,
-                host,
-            ],
-            QUICK_TIMEOUT,
-        )?)
+        allowed(&self.sbx(&["policy", "check", "network", "--json", "--sandbox", name, host], QUICK_TIMEOUT)?)
     }
 
     /// Whether `host` is allowed for the sandbox on `protocol` (`tcp` or `udp`).
-    fn host_allowed_on(
-        &self,
-        name: &str,
-        host: &str,
-        protocol: &str,
-    ) -> Result<bool, SandboxError> {
-        allowed(&self.sbx(
-            &[
-                "policy",
-                "check",
-                "network",
-                "--json",
-                "--sandbox",
-                name,
-                "--protocol",
-                protocol,
-                host,
-            ],
-            QUICK_TIMEOUT,
-        )?)
+    fn host_allowed_on(&self, name: &str, host: &str, protocol: &str) -> Result<bool, SandboxError> {
+        allowed(&self.sbx(&["policy", "check", "network", "--json", "--sandbox", name, "--protocol", protocol, host], QUICK_TIMEOUT)?)
     }
 
     /// The sandbox-scoped network rules that apply to `name`.
     fn scoped_rules(&self, name: &str) -> Result<Vec<serde_json::Value>, SandboxError> {
         let output = self.ok(&["policy", "ls", name, "--json", "--type", "network"])?;
-        let listing: serde_json::Value = serde_json::from_str(&output.stdout)
-            .map_err(|e| SandboxError::Failed(format!("sbx policy ls gave no listing: {e}")))?;
+        let listing: serde_json::Value =
+            serde_json::from_str(&output.stdout).map_err(|e| SandboxError::Failed(format!("sbx policy ls gave no listing: {e}")))?;
         let scope = format!("sandbox:{name}");
-        let rules = listing["rules"]
-            .as_array()
-            .ok_or_else(|| SandboxError::Failed("sbx policy ls gave no rules".into()))?;
-        Ok(rules
-            .iter()
-            .filter(|r| r["scope"] == scope.as_str() && r["resource_type"] == "network")
-            .cloned()
-            .collect())
+        let rules = listing["rules"].as_array().ok_or_else(|| SandboxError::Failed("sbx policy ls gave no rules".into()))?;
+        Ok(rules.iter().filter(|r| r["scope"] == scope.as_str() && r["resource_type"] == "network").cloned().collect())
     }
 
     pub(super) fn apply_network(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
@@ -353,9 +239,7 @@ impl<R: CommandRunner> Sbx<R> {
                     return Err(SandboxError::Failed("the registry hosts must be host or host:port names of at least two labels (no wildcards)".into()));
                 }
                 if self.state().allowed.contains_key(name) {
-                    return Err(SandboxError::Failed(
-                        "registries are allowed to a sandbox once".into(),
-                    ));
+                    return Err(SandboxError::Failed("registries are allowed to a sandbox once".into()));
                 }
                 // Registries is only as strict as the GLOBAL default: sbx has no per-sandbox default mode, so the allow
                 // rules add to whatever the global policy and the sandbox's kit (provider) rules already let through.
@@ -364,14 +248,7 @@ impl<R: CommandRunner> Sbx<R> {
                 if self.host_allowed(name, CANARY_UNLISTED)? {
                     return Err(SandboxError::Failed("the global network policy does not deny by default: no registries-only sandbox".into()));
                 }
-                self.ok(&[
-                    "policy",
-                    "allow",
-                    "network",
-                    "--sandbox",
-                    name,
-                    &hosts.join(","),
-                ])?;
+                self.ok(&["policy", "allow", "network", "--sandbox", name, &hosts.join(",")])?;
                 self.state().allowed.insert(name.to_string(), hosts.clone());
                 Ok(())
             }
@@ -382,56 +259,26 @@ impl<R: CommandRunner> Sbx<R> {
                 let denied_all = |protocol: &str| {
                     rules.iter().any(|r| {
                         r["decision"] == "deny"
-                            && r["resources"]
-                                .as_array()
-                                .is_some_and(|l| l.iter().any(|h| h == ALL_HOSTS))
-                            && r["actions"].as_array().is_some_and(|a| {
-                                a.iter()
-                                    .any(|x| x == format!("net:connect:{protocol}").as_str())
-                            })
+                            && r["resources"].as_array().is_some_and(|l| l.iter().any(|h| h == ALL_HOSTS))
+                            && r["actions"].as_array().is_some_and(|a| a.iter().any(|x| x == format!("net:connect:{protocol}").as_str()))
                     })
                 };
                 // The deny first: from that moment nothing is reachable, whatever else fails. A deny of one protocol
                 // does not stand in for the other.
                 if !(denied_all("tcp") && denied_all("udp")) {
-                    self.ok(&[
-                        "policy",
-                        "deny",
-                        "network",
-                        "--sandbox",
-                        name,
-                        ALL_HOSTS,
-                        "--protocol",
-                        "tcp,udp",
-                    ])?;
+                    self.ok(&["policy", "deny", "network", "--sandbox", name, ALL_HOSTS, "--protocol", "tcp,udp"])?;
                 }
                 // Then the allow rules Kiln added (editable); the kit's own provider rules are not editable.
-                for rule in rules
-                    .iter()
-                    .filter(|r| r["decision"] == "allow" && r["editable"] == true)
-                {
-                    let id = rule["id"]
-                        .as_str()
-                        .ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-                    self.ok(&[
-                        "policy",
-                        "rm",
-                        "network",
-                        "--sandbox",
-                        name,
-                        "--id",
-                        id,
-                        "--force",
-                    ])?;
+                for rule in rules.iter().filter(|r| r["decision"] == "allow" && r["editable"] == true) {
+                    let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
+                    self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
                 }
                 // The proof is what the deny had to override: every host a rule that stays (the kit's provider
                 // allows) lets through, the provider itself, and a registry. All must be denied, on tcp and udp.
                 for target in surviving_targets(&rules) {
                     for protocol in ["tcp", "udp"] {
                         if self.host_allowed_on(name, &target, protocol)? {
-                            return Err(SandboxError::Failed(format!(
-                                "the sandbox can still reach {target} over {protocol} after set_network none"
-                            )));
+                            return Err(SandboxError::Failed(format!("the sandbox can still reach {target} over {protocol} after set_network none")));
                         }
                     }
                 }
@@ -455,48 +302,24 @@ mod tests {
     }
     impl Fake {
         fn new(answers: Vec<Result<ExecOutput, SandboxError>>) -> Fake {
-            Fake {
-                calls: RefCell::default(),
-                answers: RefCell::new(answers.into()),
-            }
+            Fake { calls: RefCell::default(), answers: RefCell::new(answers.into()) }
         }
         fn argv(&self) -> Vec<String> {
             self.calls.borrow().iter().map(|c| c.join(" ")).collect()
         }
     }
     impl CommandRunner for &Fake {
-        fn run(
-            &self,
-            program: &str,
-            args: &[String],
-            _: Option<&str>,
-            _: Duration,
-        ) -> Result<ExecOutput, SandboxError> {
+        fn run(&self, program: &str, args: &[String], _: Option<&str>, _: Duration) -> Result<ExecOutput, SandboxError> {
             assert_eq!(program, "sbx");
             self.calls.borrow_mut().push(args.to_vec());
-            self.answers
-                .borrow_mut()
-                .pop_front()
-                .expect("an unexpected extra call")
+            self.answers.borrow_mut().pop_front().expect("an unexpected extra call")
         }
     }
     fn out(status: i32, stdout: &str) -> Result<ExecOutput, SandboxError> {
-        Ok(ExecOutput {
-            status,
-            stdout: stdout.into(),
-            stderr: String::new(),
-        })
+        Ok(ExecOutput { status, stdout: stdout.into(), stderr: String::new() })
     }
     fn spec(network: Network) -> SandboxSpec {
-        SandboxSpec {
-            name: "g1".into(),
-            source_repo: "/src/repo".into(),
-            cpus: 2,
-            memory: "4g".into(),
-            network,
-            read_only_mounts: vec![],
-            template: None,
-        }
+        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![], template: None }
     }
     const DENIED: &str = r#"{"allowed": false, "target": "x:443"}"#;
     const ALLOWED: &str = r#"{"allowed": true, "target": "x:443"}"#;
@@ -512,45 +335,22 @@ mod tests {
         spec.template = Some("kiln-toolchain:1".into());
         let args = create_args(&spec).unwrap();
         let at = args.iter().position(|a| a == "--template").unwrap();
-        assert_eq!(
-            &args[at..at + 4],
-            ["--template", "kiln-toolchain:1", "--pull", "never"]
-        );
+        assert_eq!(&args[at..at + 4], ["--template", "kiln-toolchain:1", "--pull", "never"]);
         spec.template = Some("--evil".into());
         assert!(create_args(&spec).is_err());
         spec.template = None;
-        assert!(
-            !create_args(&spec)
-                .unwrap()
-                .iter()
-                .any(|a| a == "--template")
-        );
+        assert!(!create_args(&spec).unwrap().iter().any(|a| a == "--template"));
     }
 
     #[test]
     fn a_denied_check_exits_1_with_its_answer_and_that_is_not_an_error() {
-        let out = |status: i32, allowed: bool| ExecOutput {
-            status,
-            stdout: format!("{{\"allowed\": {allowed}}}"),
-            stderr: String::new(),
-        };
+        let out = |status: i32, allowed: bool| ExecOutput { status, stdout: format!("{{\"allowed\": {allowed}}}"), stderr: String::new() };
         assert_eq!(allowed(&out(0, true)), Ok(true));
         assert_eq!(allowed(&out(1, false)), Ok(false));
-        assert!(
-            allowed(&out(1, true)).is_err(),
-            "an exit 1 that says allowed contradicts itself"
-        );
+        assert!(allowed(&out(1, true)).is_err(), "an exit 1 that says allowed contradicts itself");
         assert_eq!(allowed(&out(0, false)), Ok(false));
         assert!(allowed(&out(2, false)).is_err());
-        assert!(
-            allowed(&ExecOutput {
-                status: 1,
-                stdout: String::new(),
-                stderr: "boom".into()
-            })
-            .is_err(),
-            "no JSON is no answer"
-        );
+        assert!(allowed(&ExecOutput { status: 1, stdout: String::new(), stderr: "boom".into() }).is_err(), "no JSON is no answer");
     }
 
     #[test]
@@ -559,11 +359,7 @@ mod tests {
         let repo = dir.path().join("main");
         let work = dir.path().join("worktrees").join("clm-1");
         std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(
-            work.join(".git"),
-            format!("gitdir: {}/.git/worktrees/clm-1\n", repo.display()),
-        )
-        .unwrap();
+        std::fs::write(work.join(".git"), format!("gitdir: {}/.git/worktrees/clm-1\n", repo.display())).unwrap();
         let spec = SandboxSpec {
             name: "n".into(),
             source_repo: work.clone(),
@@ -580,10 +376,7 @@ mod tests {
         // A plain repository (a `.git` directory) is still cloned.
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(plain.join(".git")).unwrap();
-        let spec = SandboxSpec {
-            source_repo: plain,
-            ..spec
-        };
+        let spec = SandboxSpec { source_repo: plain, ..spec };
         assert!(create_args(&spec).unwrap().iter().any(|a| a == "--clone"));
     }
 
@@ -594,24 +387,10 @@ mod tests {
         assert!(text.contains("--deny-network **"), "{text}");
         assert!(!text.contains("--allow-network") && !text.contains("--publish"));
         assert_eq!(args.last().unwrap(), "--no-progress");
-        let mounted = SandboxSpec {
-            read_only_mounts: vec![("/opt/main".into(), "/opt/kiln/main".into())],
-            ..spec(Network::None)
-        };
-        assert_eq!(
-            create_args(&mounted).unwrap()[3],
-            "/opt/main:/opt/kiln/main:ro"
-        );
-        for bad in [
-            ("rel", "/in"),
-            ("/h:x", "/in"),
-            ("/h", "/in:rw"),
-            ("/h", "/in/../x"),
-        ] {
-            let bad = SandboxSpec {
-                read_only_mounts: vec![(bad.0.into(), bad.1.into())],
-                ..spec(Network::None)
-            };
+        let mounted = SandboxSpec { read_only_mounts: vec![("/opt/main".into(), "/opt/kiln/main".into())], ..spec(Network::None) };
+        assert_eq!(create_args(&mounted).unwrap()[3], "/opt/main:/opt/kiln/main:ro");
+        for bad in [("rel", "/in"), ("/h:x", "/in"), ("/h", "/in:rw"), ("/h", "/in/../x")] {
+            let bad = SandboxSpec { read_only_mounts: vec![(bad.0.into(), bad.1.into())], ..spec(Network::None) };
             assert!(create_args(&bad).is_err());
         }
     }
@@ -625,73 +404,35 @@ mod tests {
         assert_eq!(create_args(&spec(Network::Provider)).unwrap(), expected);
         assert_eq!(Network::default(), Network::Provider);
         // And a registries sandbox is created the same way: its allow rules come from set_network.
-        assert_eq!(
-            create_args(&spec(Network::Registries(vec![
-                "registry.npmjs.org".into()
-            ])))
-            .unwrap(),
-            expected
-        );
+        assert_eq!(create_args(&spec(Network::Registries(vec!["registry.npmjs.org".into()]))).unwrap(), expected);
     }
 
     #[test]
     fn registries_are_allowed_only_while_fetching() {
         let fake = Fake::new(vec![out(0, DENIED), out(0, "")]);
         let sbx = Sbx::new(&fake);
-        sbx.set_network(
-            "g1",
-            &Network::Registries(vec!["registry.npmjs.org".into(), "crates.io:443".into()]),
-        )
-        .unwrap();
+        sbx.set_network("g1", &Network::Registries(vec!["registry.npmjs.org".into(), "crates.io:443".into()])).unwrap();
         assert_eq!(
             fake.argv(),
-            [
-                "policy check network --json --sandbox g1 kiln-canary.invalid",
-                "policy allow network --sandbox g1 registry.npmjs.org,crates.io:443"
-            ]
+            ["policy check network --json --sandbox g1 kiln-canary.invalid", "policy allow network --sandbox g1 registry.npmjs.org,crates.io:443"]
         );
         // A global policy that allows the canary is not deny-by-default: refused, and nothing is allowed.
         let fake = Fake::new(vec![out(0, ALLOWED)]);
-        assert!(matches!(
-            Sbx::new(&fake).set_network("g1", &Network::Registries(vec!["crates.io".into()])),
-            Err(SandboxError::Failed(_))
-        ));
+        assert!(matches!(Sbx::new(&fake).set_network("g1", &Network::Registries(vec!["crates.io".into()])), Err(SandboxError::Failed(_))));
         assert_eq!(fake.calls.borrow().len(), 1);
         // Hosts that widen the rule or split the argument are refused before any call.
-        for bad in [
-            "**",
-            "*.io",
-            "a b.com",
-            "-x.com",
-            "a,b.com",
-            "",
-            "localhost",
-        ] {
+        for bad in ["**", "*.io", "a b.com", "-x.com", "a,b.com", "", "localhost"] {
             let fake = Fake::new(vec![]);
-            assert!(
-                Sbx::new(&fake)
-                    .set_network("g1", &Network::Registries(vec![bad.into()]))
-                    .is_err(),
-                "{bad}"
-            );
+            assert!(Sbx::new(&fake).set_network("g1", &Network::Registries(vec![bad.into()])).is_err(), "{bad}");
         }
-        assert!(
-            Sbx::new(&Fake::new(vec![]))
-                .set_network("g1", &Network::Registries(vec![]))
-                .is_err()
-        );
+        assert!(Sbx::new(&Fake::new(vec![])).set_network("g1", &Network::Registries(vec![])).is_err());
     }
 
     const CHECK: &str = "policy check network --json --sandbox g1 --protocol";
 
     /// Four denied answers: api.anthropic.com and registry.npmjs.org, tcp and udp.
     fn all_denied() -> Vec<Result<ExecOutput, SandboxError>> {
-        vec![
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-        ]
+        vec![out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, DENIED)]
     }
 
     #[test]
@@ -713,52 +454,23 @@ mod tests {
             ]
         );
         // The kit's rule (not editable) and the global one are never removed.
-        assert!(
-            !fake
-                .argv()
-                .iter()
-                .any(|a| a.contains("rm") && (a.contains("kit1") || a.contains("global")))
-        );
+        assert!(!fake.argv().iter().any(|a| a.contains("rm") && (a.contains("kit1") || a.contains("global"))));
     }
 
     #[test]
     fn a_failed_set_network_fails_closed() {
         // The deny cannot be added: an error, so the caller must not run branch code.
         let fake = Fake::new(vec![out(0, RULES), out(1, "")]);
-        assert!(matches!(
-            Sbx::new(&fake).set_network("g1", &Network::None),
-            Err(SandboxError::Failed(_))
-        ));
+        assert!(matches!(Sbx::new(&fake).set_network("g1", &Network::None), Err(SandboxError::Failed(_))));
         // A rule that cannot be removed.
         let fake = Fake::new(vec![out(0, RULES), out(0, ""), out(1, "")]);
         assert!(Sbx::new(&fake).set_network("g1", &Network::None).is_err());
         // An unreadable listing or check, and a timeout.
-        assert!(
-            Sbx::new(&Fake::new(vec![out(0, "not json")]))
-                .set_network("g1", &Network::None)
-                .is_err()
-        );
-        assert!(
-            Sbx::new(&Fake::new(vec![
-                out(0, RULES),
-                out(0, ""),
-                out(0, ""),
-                out(0, "{}")
-            ]))
-            .set_network("g1", &Network::None)
-            .is_err()
-        );
-        assert_eq!(
-            Sbx::new(&Fake::new(vec![Err(SandboxError::TimedOut)]))
-                .set_network("g1", &Network::None),
-            Err(SandboxError::TimedOut)
-        );
+        assert!(Sbx::new(&Fake::new(vec![out(0, "not json")])).set_network("g1", &Network::None).is_err());
+        assert!(Sbx::new(&Fake::new(vec![out(0, RULES), out(0, ""), out(0, ""), out(0, "{}")])).set_network("g1", &Network::None).is_err());
+        assert_eq!(Sbx::new(&Fake::new(vec![Err(SandboxError::TimedOut)])).set_network("g1", &Network::None), Err(SandboxError::TimedOut));
         // The provider is not a state a sandbox never created with registries can be put into (RULING 12).
-        assert!(
-            Sbx::new(&Fake::new(vec![]))
-                .set_network("g1", &Network::Provider)
-                .is_err()
-        );
+        assert!(Sbx::new(&Fake::new(vec![])).set_network("g1", &Network::Provider).is_err());
     }
 
     #[test]
@@ -767,29 +479,13 @@ mod tests {
         for allowed_at in [0, 1] {
             let mut answers = vec![out(0, RULES), out(0, ""), out(0, "")];
             answers.extend((0..2).map(|i| out(0, if i == allowed_at { ALLOWED } else { DENIED })));
-            let err = Sbx::new(&Fake::new(answers))
-                .set_network("g1", &Network::None)
-                .unwrap_err();
-            assert!(
-                matches!(&err, SandboxError::Failed(m) if m.contains("api.anthropic.com")),
-                "{err:?}"
-            );
+            let err = Sbx::new(&Fake::new(answers)).set_network("g1", &Network::None).unwrap_err();
+            assert!(matches!(&err, SandboxError::Failed(m) if m.contains("api.anthropic.com")), "{err:?}");
         }
         // The registry canary alone being allowed is an error too.
-        let mut answers = vec![
-            out(0, RULES),
-            out(0, ""),
-            out(0, ""),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, ALLOWED),
-        ];
+        let mut answers = vec![out(0, RULES), out(0, ""), out(0, ""), out(0, DENIED), out(0, DENIED), out(0, ALLOWED)];
         answers.truncate(6);
-        assert!(
-            Sbx::new(&Fake::new(answers))
-                .set_network("g1", &Network::None)
-                .is_err()
-        );
+        assert!(Sbx::new(&Fake::new(answers)).set_network("g1", &Network::None).is_err());
     }
 
     #[test]
@@ -797,35 +493,16 @@ mod tests {
         let rules = r#"{"rules": [
           {"id": "k", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": false,
            "actions": ["net:connect:tcp"], "resources": ["foo.example.com", "*.wild.example.org:443", "**", "a?.x.com"]}]}"#;
-        let targets = surviving_targets(
-            &serde_json::from_str::<serde_json::Value>(rules).unwrap()["rules"]
-                .as_array()
-                .unwrap()
-                .clone(),
-        );
-        assert_eq!(
-            targets,
-            [
-                "foo.example.com",
-                "kiln-canary.wild.example.org:443",
-                "api.anthropic.com:443",
-                "registry.npmjs.org"
-            ]
-        );
+        let targets = surviving_targets(&serde_json::from_str::<serde_json::Value>(rules).unwrap()["rules"].as_array().unwrap().clone());
+        assert_eq!(targets, ["foo.example.com", "kiln-canary.wild.example.org:443", "api.anthropic.com:443", "registry.npmjs.org"]);
         let fake = Fake::new(vec![out(0, rules), out(0, ""), out(0, ALLOWED)]);
-        let err = Sbx::new(&fake)
-            .set_network("g1", &Network::None)
-            .unwrap_err();
-        assert!(
-            matches!(&err, SandboxError::Failed(m) if m.contains("foo.example.com")),
-            "{err:?}"
-        );
+        let err = Sbx::new(&fake).set_network("g1", &Network::None).unwrap_err();
+        assert!(matches!(&err, SandboxError::Failed(m) if m.contains("foo.example.com")), "{err:?}");
         assert_eq!(fake.argv()[2], format!("{CHECK} tcp foo.example.com"));
     }
 
     #[test]
-    fn a_none_sandbox_already_denied_on_both_protocols_is_not_denied_twice_but_a_tcp_only_deny_is_added_to()
-     {
+    fn a_none_sandbox_already_denied_on_both_protocols_is_not_denied_twice_but_a_tcp_only_deny_is_added_to() {
         let deny = |actions: &str| {
             format!(
                 r#"{{"rules": [{{"id": "d", "scope": "sandbox:g1", "resource_type": "network", "decision": "deny", "editable": true, "actions": {actions}, "resources": ["**"]}}]}}"#
@@ -840,19 +517,12 @@ mod tests {
         answers.extend(all_denied());
         let fake = Fake::new(answers);
         Sbx::new(&fake).set_network("g1", &Network::None).unwrap();
-        assert!(
-            fake.argv()[1].starts_with("policy deny network --sandbox g1 ** --protocol tcp,udp")
-        );
+        assert!(fake.argv()[1].starts_with("policy deny network --sandbox g1 ** --protocol tcp,udp"));
     }
 
     #[test]
     fn registry_hosts_are_host_or_host_port_names() {
-        for good in [
-            "registry.npmjs.org",
-            "crates.io:443",
-            "static.crates.io",
-            "a-b.c1.io:65535",
-        ] {
+        for good in ["registry.npmjs.org", "crates.io:443", "static.crates.io", "a-b.c1.io:65535"] {
             assert!(valid_host(good), "{good}");
         }
         for bad in [
@@ -879,60 +549,26 @@ mod tests {
     #[test]
     fn provision_sh_has_valid_bash_syntax() {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
-        let out = std::process::Command::new("bash")
-            .arg("-n")
-            .arg(&script)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = std::process::Command::new("bash").arg("-n").arg(&script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let text = std::fs::read_to_string(&script).unwrap();
         assert!(text.contains("set -euo pipefail"));
-        assert!(
-            text.lines()
-                .last()
-                .unwrap()
-                .starts_with("echo \"DATABASE_URL=")
-        );
+        assert!(text.lines().last().unwrap().starts_with("echo \"DATABASE_URL="));
     }
 
     #[test]
     fn provision_sh_takes_only_a_role_and_checks_it_first() {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
-        for args in [
-            vec![],
-            vec!["other"],
-            vec!["gate", "extra"],
-            vec![""],
-            vec!["gate;id"],
-        ] {
-            let out = std::process::Command::new("bash")
-                .arg(&script)
-                .args(&args)
-                .output()
-                .unwrap();
-            assert_eq!(
-                out.status.code(),
-                Some(64),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            assert!(
-                out.stdout.is_empty(),
-                "no output on stdout for a refused argument"
-            );
+        for args in [vec![], vec!["other"], vec!["gate", "extra"], vec![""], vec!["gate;id"]] {
+            let out = std::process::Command::new("bash").arg(&script).args(&args).output().unwrap();
+            assert_eq!(out.status.code(), Some(64), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.stdout.is_empty(), "no output on stdout for a refused argument");
         }
         // The check precedes everything with a side effect.
         let text = std::fs::read_to_string(&script).unwrap();
         let check = text.find("gate | app) ;;").unwrap();
         for effect in ["rustup", "mkdir", "ln -s", "pg_ctl", "rm -rf"] {
-            assert!(
-                text.find(effect).unwrap() > check,
-                "{effect} before the role check"
-            );
+            assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
         }
     }
 
@@ -940,10 +576,7 @@ mod tests {
     fn provision_sh_leaves_the_clone_before_any_tool_and_never_writes_through_a_symlink() {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
         let text = std::fs::read_to_string(&script).unwrap();
-        let cd = text
-            .lines()
-            .position(|l| l == "cd /")
-            .expect("the script leaves the clone with `cd /`");
+        let cd = text.lines().position(|l| l == "cd /").expect("the script leaves the clone with `cd /`");
         // EVERY invocation of a tool that reads configuration from the working directory is after the `cd /`.
         let mut seen = 0;
         for (n, line) in text.lines().enumerate() {
@@ -951,45 +584,23 @@ mod tests {
             if code.starts_with('#') {
                 continue;
             }
-            if code.contains("cargo ")
-                || code.contains("npx ")
-                || code.contains("npm ")
-                || code.contains("rustup ")
-                || code.contains("rustc ")
-            {
+            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
                 seen += 1;
                 assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
             }
         }
         assert!(seen >= 1, "expected the tool check, saw {seen}");
-        let first_tool = text
-            .lines()
-            .position(|l| l.contains("the image's toolchain"))
-            .expect("the toolchain check");
-        for var in [
-            "CARGO_HOME",
-            "RUSTUP_HOME",
-            "npm_config_userconfig",
-            "npm_config_cache",
-        ] {
-            assert!(
-                text.lines()
-                    .position(|l| l.starts_with(&format!("export {var}=")))
-                    .is_some_and(|n| n < first_tool),
-                "{var}"
-            );
+        let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
+        for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
+            assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
         }
         // Every write into the clone goes through the checked helpers.
         for (n, line) in text.lines().enumerate() {
-            if line.contains("WORKSPACE_DIR")
-                && (line.contains("ln -s") || line.contains("mkdir") || line.contains("install "))
-            {
+            if line.contains("WORKSPACE_DIR") && (line.contains("ln -s") || line.contains("mkdir") || line.contains("install ")) {
                 panic!("line {} writes into the clone directly: {line}", n + 1);
             }
         }
-        assert!(
-            text.contains("-L \"$path\"") && text.contains("clone_dir \"$WORKSPACE_DIR/web/data\"")
-        );
+        assert!(text.contains("-L \"$path\"") && text.contains("clone_dir \"$WORKSPACE_DIR/web/data\""));
     }
 
     #[test]
@@ -998,38 +609,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".cargo")).unwrap();
         let config = dir.path().join(".cargo/config.toml");
-        std::fs::write(
-            &config,
-            "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join(".npmrc"),
-            "registry=http://hostile.invalid/\n",
-        )
-        .unwrap();
-        let out = std::process::Command::new("bash")
-            .arg(&script)
-            .arg("bad")
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
+        std::fs::write(&config, "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n").unwrap();
+        std::fs::write(dir.path().join(".npmrc"), "registry=http://hostile.invalid/\n").unwrap();
+        let out = std::process::Command::new("bash").arg(&script).arg("bad").current_dir(dir.path()).output().unwrap();
         assert_eq!(out.status.code(), Some(64));
         assert!(out.stdout.is_empty());
-        let mut names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
-        assert_eq!(
-            names,
-            [".cargo", ".npmrc"],
-            "nothing was added to the directory"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&config).unwrap(),
-            "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n"
-        );
+        assert_eq!(names, [".cargo", ".npmrc"], "nothing was added to the directory");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n");
     }
 
     // ---- RULING 12: Registries -> Provider, for the model sandboxes that are provisioned.
@@ -1056,15 +644,7 @@ mod tests {
     #[test]
     fn set_network_provider_from_registries_removes_only_the_registry_rules_and_proves_it() {
         // ls, rm reg1 only, then every registry host denied on tcp and udp, then the provider allowed.
-        let fake = with_registries(vec![
-            out(0, REG_RULES),
-            out(0, ""),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, ALLOWED),
-        ]);
+        let fake = with_registries(vec![out(0, REG_RULES), out(0, ""), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, ALLOWED)]);
         let sbx = Sbx::new(&fake);
         made_with_registries(&sbx);
         let before = fake.calls.borrow().len();
@@ -1083,11 +663,7 @@ mod tests {
             ]
         );
         // No deny is added (the provider must stay reachable), and neither the kit's rule nor an unrelated one is removed.
-        assert!(
-            !argv[before..]
-                .iter()
-                .any(|a| a.contains("policy deny") || a.contains("kit1") || a.contains("other"))
-        );
+        assert!(!argv[before..].iter().any(|a| a.contains("policy deny") || a.contains("kit1") || a.contains("other")));
         // The transition happens once.
         assert!(sbx.set_network("g1", &Network::Provider).is_err());
     }
@@ -1095,39 +671,18 @@ mod tests {
     #[test]
     fn set_network_provider_fails_closed_when_a_registry_stays_reachable() {
         // Over tcp, or over udp only, on the first or the second host.
-        for (at, host) in [
-            (0, "registry.npmjs.org"),
-            (1, "registry.npmjs.org"),
-            (2, "crates.io:443"),
-            (3, "crates.io:443"),
-        ] {
-            let checks: Vec<_> = (0..4)
-                .map(|i| out(0, if i == at { ALLOWED } else { DENIED }))
-                .collect();
-            let fake = with_registries(
-                [
-                    vec![out(0, REG_RULES), out(0, "")],
-                    checks,
-                    vec![out(0, ALLOWED)],
-                ]
-                .concat(),
-            );
+        for (at, host) in [(0, "registry.npmjs.org"), (1, "registry.npmjs.org"), (2, "crates.io:443"), (3, "crates.io:443")] {
+            let checks: Vec<_> = (0..4).map(|i| out(0, if i == at { ALLOWED } else { DENIED })).collect();
+            let fake = with_registries([vec![out(0, REG_RULES), out(0, "")], checks, vec![out(0, ALLOWED)]].concat());
             let sbx = Sbx::new(&fake);
             made_with_registries(&sbx);
             let err = sbx.set_network("g1", &Network::Provider).unwrap_err();
-            assert!(
-                matches!(&err, SandboxError::Failed(m) if m.contains(host)),
-                "{at}: {err:?}"
-            );
+            assert!(matches!(&err, SandboxError::Failed(m) if m.contains(host)), "{at}: {err:?}");
             // A failed transition cannot be retried into success.
             assert!(sbx.set_network("g1", &Network::Provider).is_err());
         }
         // A rule that cannot be removed, an unreadable listing and a timeout are errors as well.
-        for answers in [
-            vec![out(0, REG_RULES), out(1, "")],
-            vec![out(0, "not json")],
-            vec![Err(SandboxError::TimedOut)],
-        ] {
+        for answers in [vec![out(0, REG_RULES), out(1, "")], vec![out(0, "not json")], vec![Err(SandboxError::TimedOut)]] {
             let fake = with_registries(answers);
             let sbx = Sbx::new(&fake);
             made_with_registries(&sbx);
@@ -1137,32 +692,13 @@ mod tests {
 
     #[test]
     fn set_network_provider_fails_closed_when_the_provider_is_blocked() {
-        let fake = with_registries(vec![
-            out(0, REG_RULES),
-            out(0, ""),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-        ]);
+        let fake = with_registries(vec![out(0, REG_RULES), out(0, ""), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, DENIED)]);
         let sbx = Sbx::new(&fake);
         made_with_registries(&sbx);
         let err = sbx.set_network("g1", &Network::Provider).unwrap_err();
-        assert!(
-            matches!(&err, SandboxError::Failed(m) if m.contains("api.anthropic.com")),
-            "{err:?}"
-        );
+        assert!(matches!(&err, SandboxError::Failed(m) if m.contains("api.anthropic.com")), "{err:?}");
         // An answer that says neither way is not a yes.
-        let fake = with_registries(vec![
-            out(0, REG_RULES),
-            out(0, ""),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, DENIED),
-            out(0, "{}"),
-        ]);
+        let fake = with_registries(vec![out(0, REG_RULES), out(0, ""), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, DENIED), out(0, "{}")]);
         let sbx = Sbx::new(&fake);
         made_with_registries(&sbx);
         assert!(sbx.set_network("g1", &Network::Provider).is_err());
@@ -1172,25 +708,13 @@ mod tests {
     fn set_network_provider_from_any_other_sandbox_is_refused() {
         // Never created here.
         let fake = Fake::new(vec![]);
-        assert!(
-            Sbx::new(&fake)
-                .set_network("g1", &Network::Provider)
-                .is_err()
-        );
+        assert!(Sbx::new(&fake).set_network("g1", &Network::Provider).is_err());
         assert!(fake.calls.borrow().is_empty(), "nothing is asked of sbx");
         // Created as a station sandbox, as a none sandbox, or with registries under another name.
         for network in [Network::Provider, Network::None, registries()] {
             let fake = Fake::new(vec![out(0, ""), out(0, DENIED), out(0, "")]);
             let sbx = Sbx::new(&fake);
-            sbx.create(&SandboxSpec {
-                name: if network == registries() {
-                    "other".into()
-                } else {
-                    "g1".into()
-                },
-                ..spec(network)
-            })
-            .unwrap();
+            sbx.create(&SandboxSpec { name: if network == registries() { "other".into() } else { "g1".into() }, ..spec(network) }).unwrap();
             let before = fake.calls.borrow().len();
             assert!(sbx.set_network("g1", &Network::Provider).is_err());
             assert_eq!(fake.calls.borrow().len(), before, "refused before any call");
@@ -1208,11 +732,7 @@ mod tests {
         let sbx = Sbx::new(&fake);
         sbx.create(&spec(registries())).unwrap();
         assert!(sbx.set_network("g1", &Network::Provider).is_err());
-        assert_eq!(
-            fake.calls.borrow().len(),
-            1,
-            "refused before any policy call"
-        );
+        assert_eq!(fake.calls.borrow().len(), 1, "refused before any policy call");
     }
 
     #[test]
@@ -1221,15 +741,8 @@ mod tests {
         let sbx = Sbx::new(&fake);
         made_with_registries(&sbx);
         let before = fake.calls.borrow().len();
-        assert!(
-            sbx.set_network("g1", &Network::Registries(vec!["crates.io".into()]))
-                .is_err()
-        );
-        assert_eq!(
-            fake.calls.borrow().len(),
-            before,
-            "refused before any policy call"
-        );
+        assert!(sbx.set_network("g1", &Network::Registries(vec!["crates.io".into()])).is_err());
+        assert_eq!(fake.calls.borrow().len(), before, "refused before any policy call");
     }
 
     #[test]
@@ -1241,14 +754,7 @@ mod tests {
         sbx.remove("g1").unwrap();
         assert!(sbx.set_network("g1", &Network::Provider).is_err());
         // none
-        let mut answers = vec![
-            out(0, ""),
-            out(0, DENIED),
-            out(0, ""),
-            out(0, RULES),
-            out(0, ""),
-            out(0, ""),
-        ];
+        let mut answers = vec![out(0, ""), out(0, DENIED), out(0, ""), out(0, RULES), out(0, ""), out(0, "")];
         answers.extend(all_denied());
         let fake = Fake::new(answers);
         let sbx = Sbx::new(&fake);

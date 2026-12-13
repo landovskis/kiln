@@ -23,8 +23,7 @@ use kiln_core::record::RecordKind;
 use super::{Judged, capped, defused, judged, load_notes, notes_path, push, save_notes};
 use crate::implement::import::{ImportCtx, ImportRefusal};
 use crate::implement::pass::{
-    Ctx, End, GREEN, GREEN_GUARDED, GateReq, GreenReq, ImplementEnv, NO_VERDICT, Next, RedCtx, ask,
-    bump, handed, interrupted, reset, round_of,
+    Ctx, End, GREEN, GREEN_GUARDED, GateReq, GreenReq, ImplementEnv, NO_VERDICT, Next, RedCtx, ask, bump, handed, interrupted, reset, round_of,
 };
 use crate::shared::source::IssueText;
 
@@ -41,26 +40,18 @@ fn notes_file(head: &str) -> String {
 /// (`Gate.green`: `<path>: changed since the red commit, and only the test-writer may change it` and
 /// `<path>: a #[cfg(test)] block changed since the red commit`). The implementer is never to fix one by changing it back by hand,
 /// so the first time it is sent back and the second time it is a person's.
-const CHANGED_WORDINGS: [&str; 2] = [
-    "changed since the red commit, and only the test-writer may change it",
-    "a #[cfg(test)] block changed since the red commit",
-];
+const CHANGED_WORDINGS: [&str; 2] =
+    ["changed since the red commit, and only the test-writer may change it", "a #[cfg(test)] block changed since the red commit"];
 
 /// Whether the gate's output has a problem that says a test or a guarded file changed since the red commit: a line of the report's
 /// own form, `  problem: <path>: <wording>` (the path has no space), so that text only influenced by the branch (a failing test's name,
 /// a tool's error) cannot pass for it.
 pub(in crate::implement::pass) fn changed_since_red(output: &str) -> bool {
-    output
-        .lines()
-        .filter_map(|line| line.trim_start().strip_prefix("problem: "))
-        .any(|problem| {
-            CHANGED_WORDINGS.iter().any(|wording| {
-                problem
-                    .strip_suffix(wording)
-                    .and_then(|path| path.strip_suffix(": "))
-                    .is_some_and(|path| !path.is_empty() && !path.contains(char::is_whitespace))
-            })
+    output.lines().filter_map(|line| line.trim_start().strip_prefix("problem: ")).any(|problem| {
+        CHANGED_WORDINGS.iter().any(|wording| {
+            problem.strip_suffix(wording).and_then(|path| path.strip_suffix(": ")).is_some_and(|path| !path.is_empty() && !path.contains(char::is_whitespace))
         })
+    })
 }
 
 /// The newest counting red record's sha and the gate's report it holds (between its fences).
@@ -74,17 +65,9 @@ fn red_record(env: &ImplementEnv, cx: &Ctx) -> Option<(String, String)> {
     let RecordKind::Red { sha } = &record.kind else {
         return None;
     };
-    let body = &cx
-        .text
-        .comments
-        .iter()
-        .find(|c| c.id == record.comment_id)?
-        .body;
+    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
     // A rejection round's record has its `For rejection:` line (`implement_text::red_record_for_rejection`) before the report.
-    let mut lines = body
-        .lines()
-        .skip(1)
-        .skip_while(|l| l.trim().is_empty() || l.trim_start().starts_with("For rejection: "));
+    let mut lines = body.lines().skip(1).skip_while(|l| l.trim().is_empty() || l.trim_start().starts_with("For rejection: "));
     let fence = lines.next()?.trim().to_string();
     if !fence.starts_with("```") {
         return None;
@@ -99,13 +82,7 @@ fn red_shas(env: &ImplementEnv, cx: &Ctx) -> Vec<String> {
         .records
         .iter()
         .filter(|r| env.trust.counts(r))
-        .filter_map(|r| {
-            if let RecordKind::Red { sha } = &r.kind {
-                Some(sha.clone())
-            } else {
-                None
-            }
-        })
+        .filter_map(|r| if let RecordKind::Red { sha } = &r.kind { Some(sha.clone()) } else { None })
         .collect()
 }
 
@@ -117,14 +94,9 @@ fn red_note(env: &ImplementEnv, cx: &Ctx, red: &str) -> Option<String> {
         return None;
     }
     if red_shas(env, cx).iter().any(|sha| sha == red) {
-        return Some(format!(
-            "The red commit is {}.",
-            red.chars().take(12).collect::<String>()
-        ));
+        return Some(format!("The red commit is {}.", red.chars().take(12).collect::<String>()));
     }
-    Some(format!(
-        "The red commit is now {red}; the red record names {newest} (the branch was rebased)."
-    ))
+    Some(format!("The red commit is now {red}; the red record names {newest} (the branch was rebased)."))
 }
 
 /// The red commit as the history has it now, or the hand-back that says there is none.
@@ -153,34 +125,18 @@ pub(super) fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Res
 pub(super) type NoCommit<'a> = &'a dyn Fn(&str) -> Result<Next, End>;
 
 /// `build`, and in a rejection round `no_commit` answers an implementer that made no new commit.
-pub(super) fn build_round(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    problems: Option<&str>,
-    no_commit: Option<NoCommit>,
-) -> Result<Next, End> {
+pub(super) fn build_round(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>, no_commit: Option<NoCommit>) -> Result<Next, End> {
     let label = &env.cfg.needs_review_label;
     interrupted(env)?;
     let red = red_commit(env, cx)?;
     let Some((_, report)) = red_record(env, cx) else {
-        return handed(
-            env,
-            cx.id,
-            label,
-            None,
-            "The red record's gate report cannot be found, so the implementer was not given what the red gate saw.",
-        );
+        return handed(env, cx.id, label, None, "The red record's gate report cannot be found, so the implementer was not given what the red gate saw.");
     };
     let brief = cx.brief();
-    let given = RedCtx {
-        sha: &red,
-        report: &report,
-    };
+    let given = RedCtx { sha: &red, report: &report };
     // The gate's output is bounded before it goes into the implementer's prompt.
     let problems = problems.map(capped);
-    let written = ask(env, cx.id, "implementer", || {
-        env.stations.implement(&brief, &given, problems.as_deref())
-    })?;
+    let written = ask(env, cx.id, "implementer", || env.stations.implement(&brief, &given, problems.as_deref()))?;
     let done = match written.answer {
         ImplementAnswer::Dispute(dispute) => {
             return handed(env, cx.id, label, None, &defused(&dispute_text(&dispute)));
@@ -188,10 +144,7 @@ pub(super) fn build_round(
         ImplementAnswer::Done(done) => done,
     };
     let Some(bundle) = written.bundle else {
-        let text = defused(&format!(
-            "The implementer made no commits. Its notes: {}",
-            done.notes
-        ));
+        let text = defused(&format!("The implementer made no commits. Its notes: {}", done.notes));
         return match no_commit {
             Some(answer) => answer(&text),
             None => handed(env, cx.id, label, None, &text),
@@ -199,14 +152,8 @@ pub(super) fn build_round(
     };
     // Kept before the import: a pass killed between the two asks the implementer again and keeps its newer notes.
     save_notes(env, cx.id, &notes_file(&done.head), &capped(&done.notes))?;
-    let ctx = ImportCtx {
-        plan: &cx.plan,
-        red_key: None,
-    };
-    let imported = match env
-        .git
-        .import(&cx.ws.dir, Mode::Green, &bundle, &cx.head, &ctx)
-    {
+    let ctx = ImportCtx { plan: &cx.plan, red_key: None };
+    let imported = match env.git.import(&cx.ws.dir, Mode::Green, &bundle, &cx.head, &ctx) {
         Ok(imported) => imported,
         Err(ImportRefusal(reasons)) => {
             return handed(
@@ -214,18 +161,12 @@ pub(super) fn build_round(
                 cx.id,
                 label,
                 None,
-                &defused(&format!(
-                    "The implementer's commits were refused, so nothing was imported:\n- {}",
-                    reasons.join("\n- ")
-                )),
+                &defused(&format!("The implementer's commits were refused, so nothing was imported:\n- {}", reasons.join("\n- "))),
             );
         }
     };
     if imported.commits.is_empty() {
-        let text = defused(&format!(
-            "The implementer's commits changed nothing. Its notes: {}",
-            done.notes
-        ));
+        let text = defused(&format!("The implementer's commits changed nothing. Its notes: {}", done.notes));
         return match no_commit {
             Some(answer) => answer(&text),
             None => handed(env, cx.id, label, None, &text),
@@ -238,52 +179,23 @@ pub(super) fn build_round(
             cx.id,
             label,
             None,
-            &format!(
-                "The implementer reported the head {} but the worktree is at {}; nothing was gated or pushed.",
-                done.head, imported.head
-            ),
+            &format!("The implementer reported the head {} but the worktree is at {}; nothing was gated or pushed.", done.head, imported.head),
         );
     }
-    Ok(Next::Again(format!(
-        "the implementer's {} commit(s) imported, head {}",
-        imported.commits.len(),
-        imported.head
-    )))
+    Ok(Next::Again(format!("the implementer's {} commit(s) imported, head {}", imported.commits.len(), imported.head)))
 }
 
 /// Step 4: the green gate, in the gate sandbox. A pass is pushed and recorded; a failure goes back to the implementer within
 /// `rounds.green`, with the gate's problems. `fixes` are the `Fixes rejection:` lines of the record: the rejections this round
 /// answers and those the branch's earlier green records carried. `lead` is what a rejection round says before the gate's problems
 /// when it sends the implementer back (its findings), so the implementer never sees the problems without them.
-pub(super) fn gate(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    fixes: &[u32],
-    lead: Option<&str>,
-) -> Result<Next, End> {
+pub(super) fn gate(env: &ImplementEnv, cx: &Ctx, fixes: &[u32], lead: Option<&str>) -> Result<Next, End> {
     let id = cx.id;
     let red = red_commit(env, cx)?;
     let round = round_of(env, id, GREEN)? + 1;
     // The green gate runs in the gate sandbox, which makes its own database: none is asked of the host.
-    let gate = GateReq {
-        issue: id,
-        dir: &cx.ws.dir,
-        head: &cx.head,
-        round,
-        port: cx.ws.port,
-        database_url: "",
-        now: (env.now)(),
-        base: None,
-    };
-    match judged(
-        env,
-        id,
-        GATE,
-        env.gates.green(&GreenReq {
-            gate: &gate,
-            red_sha: &red,
-        }),
-    )? {
+    let gate = GateReq { issue: id, dir: &cx.ws.dir, head: &cx.head, round, port: cx.ws.port, database_url: "", now: (env.now)(), base: None };
+    match judged(env, id, GATE, env.gates.green(&GreenReq { gate: &gate, red_sha: &red }))? {
         Judged::Pass(report) => pass(env, cx, &report, &red, fixes),
         Judged::Fail(out) => {
             let n = bump(env, id, GREEN)?;
@@ -291,10 +203,7 @@ pub(super) fn gate(
             let label = &env.cfg.needs_review_label;
             if n > env.cfg.rounds_green {
                 let limit = env.cfg.rounds_green;
-                let why = format!(
-                    "The green gate failed {n} times, which is past the {limit} rounds allowed. Its last report:\n{}",
-                    defused(&out)
-                );
+                let why = format!("The green gate failed {n} times, which is past the {limit} rounds allowed. Its last report:\n{}", defused(&out));
                 return handed(env, id, label, Some(n), &why);
             }
             // A test or a guarded file that changed is never put right by the implementer changing it back by hand: it goes back
@@ -308,14 +217,7 @@ pub(super) fn gate(
             }
             // Round n of the fix: the implementer gets the gate's problems.
             match lead {
-                Some(lead) => build(
-                    env,
-                    cx,
-                    Some(&format!(
-                        "{lead}\n\nThe green gate's report:\n{}",
-                        defused(&out)
-                    )),
-                ),
+                Some(lead) => build(env, cx, Some(&format!("{lead}\n\nThe green gate's report:\n{}", defused(&out)))),
                 None => build(env, cx, Some(&out)),
             }
         }
@@ -333,46 +235,26 @@ fn recorded(env: &ImplementEnv, cx: &Ctx, now: &IssueText) -> bool {
     now.comments
         .iter()
         .filter_map(kiln_core::record::parse_record)
-        .any(|r| {
-            env.trust.counts(&r)
-                && matches!(&r.kind, RecordKind::Green { sha, .. } if *sha == cx.head)
-        })
+        .any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Green { sha, .. } if *sha == cx.head))
 }
 
 /// The gate passed: push the branch (the first push) and post the `green` record, each once. `red` is the red commit as the history
 /// has it; when it is not the commit the red record names (a rebase gave it a new sha) the record says so. `fixes` are the
 /// rejections the round answered: one `Fixes rejection:` line each (Task 22 passes them: it knows the round).
-pub(in crate::implement::pass) fn pass(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    report: &str,
-    red: &str,
-    fixes: &[u32],
-) -> Result<Next, End> {
+pub(in crate::implement::pass) fn pass(env: &ImplementEnv, cx: &Ctx, report: &str, red: &str, fixes: &[u32]) -> Result<Next, End> {
     let id = cx.id;
     interrupted(env)?;
     // Read again: the record may be there (a pass killed after it), and then nothing is written; the push before it is skipped when
     // origin already has the head.
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     if !recorded(env, cx, &now) {
         push(env, cx)?;
         interrupted(env)?;
         let note = red_note(env, cx, red);
         let notes = load_notes(env, id, &notes_file(&cx.head))?;
-        let body = implement_text::green_record(
-            &cx.head,
-            fixes,
-            &redact(report, env.secrets),
-            &redact(&notes, env.secrets),
-            note.as_deref(),
-        )
-        .map_err(End::Failed)?;
-        env.writer
-            .post_comment(id, &redact(&body, env.secrets))
-            .map_err(|e| End::Failed(format!("{id}: the green record could not be posted: {e}")))?;
+        let body =
+            implement_text::green_record(&cx.head, fixes, &redact(report, env.secrets), &redact(&notes, env.secrets), note.as_deref()).map_err(End::Failed)?;
+        env.writer.post_comment(id, &redact(&body, env.secrets)).map_err(|e| End::Failed(format!("{id}: the green record could not be posted: {e}")))?;
     }
     if let Ok(path) = notes_path(env, id, &notes_file(&cx.head)) {
         // A leftover file only holds notes the next record would overwrite.
@@ -380,8 +262,5 @@ pub(in crate::implement::pass) fn pass(
     }
     reset(env, id, &[GREEN, GREEN_GUARDED, NO_VERDICT]);
     env.gates.release(id, GATE);
-    Ok(Next::Again(format!(
-        "the green gate passed at {}; pushed and recorded",
-        cx.head
-    )))
+    Ok(Next::Again(format!("the green gate passed at {}; pushed and recorded", cx.head)))
 }

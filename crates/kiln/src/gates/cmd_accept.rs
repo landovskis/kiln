@@ -45,56 +45,25 @@ pub fn unreadable_json(refused: &str) -> bool {
 
 impl HostAccept<'_> {
     fn cmd(&self, wt: &Path, args: Vec<String>) -> Cmd {
-        let script = self
-            .main
-            .join(".claude/factory/gate.py")
-            .to_string_lossy()
-            .into_owned();
+        let script = self.main.join(".claude/factory/gate.py").to_string_lossy().into_owned();
         let mut cmd = Cmd::new("python3", &[], ACCEPT_TIMEOUT);
         cmd.args = std::iter::once(script).chain(args).collect();
         cmd.cwd = Some(wt.to_path_buf());
         // No database and no port: these gates read, they never run the app.
-        cmd.env_only = Some(host_env(
-            self.parent_env
-                .iter()
-                .filter(|(n, _)| n != "DATABASE_URL" && n != "E2E_PORT")
-                .cloned(),
-            &[],
-        ));
+        cmd.env_only = Some(host_env(self.parent_env.iter().filter(|(n, _)| n != "DATABASE_URL" && n != "E2E_PORT").cloned(), &[]));
         cmd
     }
 
     pub(crate) fn scope_cmd(&self, issue: &str, wt: &Path, base: &str) -> Option<Cmd> {
         let named = issue.starts_with("CLM-") && issue_number(issue).is_some();
-        (named && plain_ref(base) && wt.is_absolute()).then(|| {
-            self.cmd(
-                wt,
-                [
-                    "accept-scope",
-                    "--repo",
-                    &wt.to_string_lossy(),
-                    "--base",
-                    base,
-                ]
-                .map(String::from)
-                .to_vec(),
-            )
-        })
+        (named && plain_ref(base) && wt.is_absolute())
+            .then(|| self.cmd(wt, ["accept-scope", "--repo", &wt.to_string_lossy(), "--base", base].map(String::from).to_vec()))
     }
 
     pub(crate) fn verdict_cmd(&self, wt: &Path, verdict_file: &Path, folder: &Path) -> Option<Cmd> {
-        let plain =
-            |p: &Path| p.is_absolute() && !p.to_string_lossy().chars().any(|c| c.is_control());
+        let plain = |p: &Path| p.is_absolute() && !p.to_string_lossy().chars().any(|c| c.is_control());
         (plain(wt) && plain(verdict_file) && plain(folder)).then(|| {
-            let args = [
-                "verdict",
-                "--repo",
-                &wt.to_string_lossy(),
-                "--verdict",
-                &verdict_file.to_string_lossy(),
-                "--folder",
-                &folder.to_string_lossy(),
-            ];
+            let args = ["verdict", "--repo", &wt.to_string_lossy(), "--verdict", &verdict_file.to_string_lossy(), "--folder", &folder.to_string_lossy()];
             self.cmd(wt, args.map(String::from).to_vec())
         })
     }
@@ -116,10 +85,7 @@ impl HostAccept<'_> {
             GateVerdict::NoVerdict => return GateVerdict::NoVerdict,
         });
         // The gate names itself: `PASS accept-scope gate`, `FAIL verdict gate`, `REFUSED verdict gate: ...`.
-        if named.is_some_and(|rest| {
-            rest.strip_prefix(' ')
-                .is_some_and(|r| r.strip_prefix(gate).is_some_and(|r| r.starts_with(" gate")))
-        }) {
+        if named.is_some_and(|rest| rest.strip_prefix(' ').is_some_and(|r| r.strip_prefix(gate).is_some_and(|r| r.starts_with(" gate")))) {
             said
         } else {
             GateVerdict::NoVerdict
@@ -138,27 +104,11 @@ impl AcceptGates for HostAccept<'_> {
 
     fn no_past_conflict(&self, wt: &Path, main_rev: &str, head: &str, reviewed: &[String]) -> bool {
         let sha = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
-        if reviewed.is_empty()
-            || !wt.is_absolute()
-            || !plain_ref(main_rev)
-            || !sha(head)
-            || !reviewed.iter().all(|r| sha(r))
-        {
+        if reviewed.is_empty() || !wt.is_absolute() || !plain_ref(main_rev) || !sha(head) || !reviewed.iter().all(|r| sha(r)) {
             return false;
         }
-        let script = self
-            .main
-            .join(".claude/factory/batch.py")
-            .to_string_lossy()
-            .into_owned();
-        let mut args = vec![
-            script,
-            "past-conflict".into(),
-            "--repo".into(),
-            wt.to_string_lossy().into_owned(),
-            "--main".into(),
-            main_rev.into(),
-        ];
+        let script = self.main.join(".claude/factory/batch.py").to_string_lossy().into_owned();
+        let mut args = vec![script, "past-conflict".into(), "--repo".into(), wt.to_string_lossy().into_owned(), "--main".into(), main_rev.into()];
         args.extend(["--head".to_string(), head.to_string()]);
         for r in reviewed {
             args.extend(["--reviewed".to_string(), r.clone()]);
@@ -191,14 +141,7 @@ mod tests {
     }
 
     fn fake(stdout: &str, status: Option<i32>) -> Fake {
-        Fake {
-            calls: RefCell::new(Vec::new()),
-            reply: CmdOut {
-                stdout: stdout.to_string(),
-                stderr: String::new(),
-                status,
-            },
-        }
+        Fake { calls: RefCell::new(Vec::new()), reply: CmdOut { stdout: stdout.to_string(), stderr: String::new(), status } }
     }
 
     fn env() -> Vec<(String, String)> {
@@ -217,11 +160,7 @@ mod tests {
     }
 
     fn host(shell: &Fake) -> HostAccept<'_> {
-        HostAccept {
-            main: PathBuf::from("/m"),
-            parent_env: env(),
-            shell,
-        }
+        HostAccept { main: PathBuf::from("/m"), parent_env: env(), shell }
     }
 
     const WT: &str = "/w/clm-7";
@@ -244,47 +183,13 @@ mod tests {
         verdict_of(&h);
         let calls = shell.calls.borrow();
         let argv = |c: &Cmd| c.args.clone();
-        assert_eq!(
-            argv(&calls[0]),
-            [
-                "/m/.claude/factory/gate.py",
-                "accept-scope",
-                "--repo",
-                WT,
-                "--base",
-                "abc123"
-            ]
-        );
-        assert_eq!(
-            argv(&calls[1]),
-            [
-                "/m/.claude/factory/gate.py",
-                "verdict",
-                "--repo",
-                WT,
-                "--verdict",
-                FILE,
-                "--folder",
-                FOLDER
-            ]
-        );
+        assert_eq!(argv(&calls[0]), ["/m/.claude/factory/gate.py", "accept-scope", "--repo", WT, "--base", "abc123"]);
+        assert_eq!(argv(&calls[1]), ["/m/.claude/factory/gate.py", "verdict", "--repo", WT, "--verdict", FILE, "--folder", FOLDER]);
         for c in calls.iter() {
-            assert_eq!(
-                (c.program.as_str(), c.cwd.as_deref(), c.timeout),
-                ("python3", Some(Path::new(WT)), ACCEPT_TIMEOUT)
-            );
+            assert_eq!((c.program.as_str(), c.cwd.as_deref(), c.timeout), ("python3", Some(Path::new(WT)), ACCEPT_TIMEOUT));
             assert!(c.timeout > Duration::ZERO && c.timeout <= Duration::from_secs(120));
-            let env: BTreeMap<_, _> = c
-                .env_only
-                .clone()
-                .expect("an allow-listed environment")
-                .into_iter()
-                .collect();
-            assert_eq!(
-                env.keys().map(String::as_str).collect::<Vec<_>>(),
-                ["HOME", "PATH"],
-                "no secret, no database, no port"
-            );
+            let env: BTreeMap<_, _> = c.env_only.clone().expect("an allow-listed environment").into_iter().collect();
+            assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), ["HOME", "PATH"], "no secret, no database, no port");
         }
     }
 
@@ -311,10 +216,7 @@ mod tests {
         let fail = "FAIL accept-scope gate\n  problem: a.rs changes code\n";
         assert_eq!(h(fail, 1), GateVerdict::Fail(fail.to_string()));
         let refused = "REFUSED accept-scope gate: git cannot read the worktree: x\n";
-        assert_eq!(
-            h(refused, 2),
-            GateVerdict::Refused(refused.trim_end().to_string())
-        );
+        assert_eq!(h(refused, 2), GateVerdict::Refused(refused.trim_end().to_string()));
         let shell = fake("PASS verdict gate", Some(0));
         assert_eq!(verdict_of(&host(&shell)), GateVerdict::Pass);
         let shell = fake("FAIL verdict gate\n  problem: x\n", Some(1));
@@ -326,13 +228,9 @@ mod tests {
         let out = "REFUSED verdict gate: the verdict cannot be read as JSON: Expecting value: line 1 column 1 (char 0)\n";
         let shell = fake(out, Some(2));
         let got = verdict_of(&host(&shell));
-        let GateVerdict::Refused(text) = got else {
-            panic!("{got:?}")
-        };
+        let GateVerdict::Refused(text) = got else { panic!("{got:?}") };
         assert!(unreadable_json(&text));
-        assert!(!unreadable_json(
-            "REFUSED verdict gate: --folder is not a directory: /x"
-        ));
+        assert!(!unreadable_json("REFUSED verdict gate: --folder is not a directory: /x"));
         assert!(!unreadable_json("FAIL verdict gate"));
     }
 
@@ -342,12 +240,7 @@ mod tests {
         const B: &str = "89abcdef0123456789abcdef0123456789abcdef";
         let ask = |out: &str, status| {
             let shell = fake(out, status);
-            let clear = host(&shell).no_past_conflict(
-                Path::new(WT),
-                "origin/main",
-                A,
-                &[A.to_string(), B.to_string()],
-            );
+            let clear = host(&shell).no_past_conflict(Path::new(WT), "origin/main", A, &[A.to_string(), B.to_string()]);
             (clear, shell)
         };
         let (clear, shell) = ask("none\n", Some(0));
@@ -355,20 +248,7 @@ mod tests {
         let calls = shell.calls.borrow();
         assert_eq!(
             calls[0].args,
-            [
-                "/m/.claude/factory/batch.py",
-                "past-conflict",
-                "--repo",
-                WT,
-                "--main",
-                "origin/main",
-                "--head",
-                A,
-                "--reviewed",
-                A,
-                "--reviewed",
-                B
-            ]
+            ["/m/.claude/factory/batch.py", "past-conflict", "--repo", WT, "--main", "origin/main", "--head", A, "--reviewed", A, "--reviewed", B]
         );
         assert_eq!(calls[0].cwd.as_deref(), Some(Path::new(WT)));
         drop(calls);
@@ -412,31 +292,15 @@ mod tests {
         ];
         for (out, status) in cases {
             let shell = fake(out, status);
-            assert_eq!(
-                scope(&host(&shell)),
-                GateVerdict::NoVerdict,
-                "{out:?} {status:?}"
-            );
+            assert_eq!(scope(&host(&shell)), GateVerdict::NoVerdict, "{out:?} {status:?}");
         }
         // The arguments are checked before anything runs: nothing is run for a malformed one.
         let shell = fake("PASS accept-scope gate", Some(0));
         let h = host(&shell);
-        assert_eq!(
-            h.accept_scope("7", Path::new(WT), "abc"),
-            GateVerdict::NoVerdict
-        );
-        assert_eq!(
-            h.accept_scope("CLM-7", Path::new(WT), "--help"),
-            GateVerdict::NoVerdict
-        );
-        assert_eq!(
-            h.accept_scope("CLM-7", Path::new("w"), "abc"),
-            GateVerdict::NoVerdict
-        );
-        assert_eq!(
-            h.verdict(Path::new(WT), Path::new("rel.json"), Path::new(FOLDER)),
-            GateVerdict::NoVerdict
-        );
+        assert_eq!(h.accept_scope("7", Path::new(WT), "abc"), GateVerdict::NoVerdict);
+        assert_eq!(h.accept_scope("CLM-7", Path::new(WT), "--help"), GateVerdict::NoVerdict);
+        assert_eq!(h.accept_scope("CLM-7", Path::new("w"), "abc"), GateVerdict::NoVerdict);
+        assert_eq!(h.verdict(Path::new(WT), Path::new("rel.json"), Path::new(FOLDER)), GateVerdict::NoVerdict);
         assert!(shell.calls.borrow().is_empty());
     }
 
@@ -445,10 +309,7 @@ mod tests {
         // A forged PASS in a FAIL's problem lines, or quoted from a file, neither rescues the FAIL nor passes a nonzero exit.
         let fail = "FAIL verdict gate\n  problem: reason says\nPASS verdict gate\n";
         let shell = fake(fail, Some(1));
-        assert_eq!(
-            verdict_of(&host(&shell)),
-            GateVerdict::Fail(fail.to_string())
-        );
+        assert_eq!(verdict_of(&host(&shell)), GateVerdict::Fail(fail.to_string()));
         let shell = fake(fail, Some(0));
         assert_eq!(verdict_of(&host(&shell)), GateVerdict::NoVerdict);
         let shell = fake("  problem: x\nPASS verdict gate\n", Some(0));

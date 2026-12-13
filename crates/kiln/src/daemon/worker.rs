@@ -34,13 +34,7 @@ pub struct Running {
 /// The real monotonic clock in milliseconds: it does not count system sleep (see `scheduler::SystemClock`).
 pub fn real_mono_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    u64::try_from(
-        START
-            .get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
+    u64::try_from(START.get_or_init(std::time::Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// How many worker attempts are in flight, from before a row is taken until its outcome is written. The shutdown
@@ -99,10 +93,7 @@ pub struct Notify {
 
 impl Notify {
     pub fn new() -> Notify {
-        Notify {
-            epoch: Mutex::new(0),
-            cv: Condvar::new(),
-        }
+        Notify { epoch: Mutex::new(0), cv: Condvar::new() }
     }
 
     pub fn notify(&self) {
@@ -119,10 +110,7 @@ impl Notify {
     /// Returns the current epoch, to pass as `seen` next time.
     pub fn wait_since(&self, seen: u64, timeout: Duration) -> u64 {
         let guard = lock(&self.epoch);
-        let (guard, _) = self
-            .cv
-            .wait_timeout_while(guard, timeout, |epoch| *epoch <= seen)
-            .unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = self.cv.wait_timeout_while(guard, timeout, |epoch| *epoch <= seen).unwrap_or_else(|e| e.into_inner());
         *guard
     }
 }
@@ -161,22 +149,14 @@ pub fn run_one(
 ) -> Result<Ran, StoreError> {
     // Held over the whole attempt: from before the row is taken until its outcome is written (or an error returns).
     let _attempt = inflight.guard();
-    if store
-        .loop_state(kind)?
-        .and_then(|s| s.backoff_until)
-        .is_some_and(|until| until > now)
-    {
+    if store.loop_state(kind)?.and_then(|s| s.backoff_until).is_some_and(|until| until > now) {
         return Ok(Ran::BackedOff);
     }
     let Some((id, wake)) = store.take_due(kind, now)? else {
         return Ok(Ran::Idle);
     };
     store.record_run_start(kind, now)?;
-    lock(slots)[slot(kind)] = Some(Running {
-        kind,
-        started: now,
-        started_mono: mono_ms,
-    });
+    lock(slots)[slot(kind)] = Some(Running { kind, started: now, started_mono: mono_ms });
     let result = catch_unwind(AssertUnwindSafe(|| runner.run(kind, &wake)));
     lock(slots)[slot(kind)] = None;
     let ended = clock();
@@ -199,11 +179,7 @@ pub fn run_one(
         Ok(LoopOutcome::LockBusy) => {
             store.record_run_end(kind, ended, Recorded::LockBusy)?;
             if !store.requeue_busy(id, ended, cfg.lock_retry_secs, cfg.lock_retry_max)? {
-                eprintln!(
-                    "kiln daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries",
-                    kind.name(),
-                    cfg.lock_retry_max
-                );
+                eprintln!("kiln daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries", kind.name(), cfg.lock_retry_max);
             }
             Ok(Ran::Busy)
         }
@@ -244,20 +220,9 @@ pub fn spawn_workers(
     distinct
         .into_iter()
         .map(|kind| {
-            let (db_path, runner, cfg, notify, stop, slots, inflight) = (
-                db_path.clone(),
-                runner.clone(),
-                cfg.clone(),
-                notify.clone(),
-                stop.clone(),
-                slots.clone(),
-                inflight.clone(),
-            );
-            std::thread::spawn(move || {
-                work(
-                    &db_path, kind, &*runner, &cfg, &notify, &stop, &slots, &inflight, now, mono,
-                )
-            })
+            let (db_path, runner, cfg, notify, stop, slots, inflight) =
+                (db_path.clone(), runner.clone(), cfg.clone(), notify.clone(), stop.clone(), slots.clone(), inflight.clone());
+            std::thread::spawn(move || work(&db_path, kind, &*runner, &cfg, &notify, &stop, &slots, &inflight, now, mono))
         })
         .collect()
 }
@@ -303,10 +268,7 @@ fn work(
             Ok(_) => {}
             Err(e) => {
                 // The error text names the store, never a wake-up's contents.
-                eprintln!(
-                    "kiln daemon: the {} worker hit a store error: {e}",
-                    kind.name()
-                );
+                eprintln!("kiln daemon: the {} worker hit a store error: {e}", kind.name());
                 pause(stop, ERROR_PAUSE);
             }
         }
@@ -360,12 +322,7 @@ mod tests {
     }
 
     fn wake(kind: LoopKind, project: Option<&str>) -> Wake {
-        Wake {
-            kind,
-            project: project.map(String::from),
-            issue: None,
-            reason: Reason::Sweep,
-        }
+        Wake { kind, project: project.map(String::from), issue: None, reason: Reason::Sweep }
     }
 
     fn enqueue(store: &Store, kind: LoopKind, project: Option<&str>, now: i64) {
@@ -378,28 +335,11 @@ mod tests {
     }
 
     fn step(store: &Store, r: &dyn Runner, kind: LoopKind, now: i64, slots: &Slots) -> Ran {
-        run_one(
-            store,
-            r,
-            kind,
-            now,
-            &DaemonConfig::default(),
-            slots,
-            &InFlight::new(),
-            &|| now,
-            7,
-        )
-        .unwrap()
+        run_one(store, r, kind, now, &DaemonConfig::default(), slots, &InFlight::new(), &|| now, 7).unwrap()
     }
 
     fn real_now() -> i64 {
-        i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs(),
-        )
-        .unwrap()
+        i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()
     }
 
     #[test]
@@ -416,11 +356,7 @@ mod tests {
         let slots = new_slots();
         let cases = [
             (LoopOutcome::Ok { changed: true }, Ran::Done, "ok"),
-            (
-                LoopOutcome::Errors { changed: false },
-                Ran::Failed,
-                "errors",
-            ),
+            (LoopOutcome::Errors { changed: false }, Ran::Failed, "errors"),
             (LoopOutcome::Refused("no".into()), Ran::Done, "refused"),
         ];
         for (i, (outcome, ran, word)) in cases.into_iter().enumerate() {
@@ -429,19 +365,8 @@ mod tests {
             let r = fake(move |_, _| outcome.clone());
             assert_eq!(step(&s, &r, LoopKind::Merge, now, &slots), ran);
             let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
-            assert_eq!(
-                (
-                    st.last_outcome.as_deref(),
-                    st.last_run_started,
-                    st.last_run_ended,
-                    st.backoff_until
-                ),
-                (Some(word), Some(now), Some(now), None)
-            );
-            assert!(
-                !queued(&s, LoopKind::Merge, now + 1000),
-                "the row is finished"
-            );
+            assert_eq!((st.last_outcome.as_deref(), st.last_run_started, st.last_run_ended, st.backoff_until), (Some(word), Some(now), Some(now), None));
+            assert!(!queued(&s, LoopKind::Merge, now + 1000), "the row is finished");
         }
     }
 
@@ -457,14 +382,7 @@ mod tests {
             LoopOutcome::Ok { changed: false }
         });
         step(&s, &r, LoopKind::Intake, 50, &slots);
-        assert_eq!(
-            *lock(&seen),
-            Some(Some(Running {
-                kind: LoopKind::Intake,
-                started: 50,
-                started_mono: 7
-            }))
-        );
+        assert_eq!(*lock(&seen), Some(Some(Running { kind: LoopKind::Intake, started: 50, started_mono: 7 })));
         assert_eq!(*lock(&slots), [None; 4]);
     }
 
@@ -474,39 +392,16 @@ mod tests {
         let slots = new_slots();
         enqueue(&s, LoopKind::Merge, None, 100);
         enqueue(&s, LoopKind::Deploy, None, 100);
-        let r = fake(|kind, _| {
-            if kind == LoopKind::Merge {
-                panic!("boom")
-            } else {
-                LoopOutcome::Ok { changed: true }
-            }
-        });
+        let r = fake(|kind, _| if kind == LoopKind::Merge { panic!("boom") } else { LoopOutcome::Ok { changed: true } });
 
         assert_eq!(step(&s, &r, LoopKind::Merge, 100, &slots), Ran::Panicked);
         let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
-        assert_eq!(
-            (
-                st.consecutive_panics,
-                st.last_outcome.as_deref(),
-                st.backoff_until
-            ),
-            (1, Some("panic"), Some(160))
-        );
+        assert_eq!((st.consecutive_panics, st.last_outcome.as_deref(), st.backoff_until), (1, Some("panic"), Some(160)));
         assert_eq!(*lock(&slots), [None; 4], "a panic clears the slot");
-        assert!(
-            !queued(&s, LoopKind::Merge, 10_000),
-            "the panicked row is not requeued"
-        );
+        assert!(!queued(&s, LoopKind::Merge, 10_000), "the panicked row is not requeued");
 
         assert_eq!(step(&s, &r, LoopKind::Deploy, 100, &slots), Ran::Done);
-        assert_eq!(
-            s.loop_state(LoopKind::Deploy)
-                .unwrap()
-                .unwrap()
-                .last_outcome
-                .as_deref(),
-            Some("ok")
-        );
+        assert_eq!(s.loop_state(LoopKind::Deploy).unwrap().unwrap().last_outcome.as_deref(), Some("ok"));
     }
 
     #[test]
@@ -515,13 +410,7 @@ mod tests {
         let slots = new_slots();
         let panics = Arc::new(AtomicBool::new(true));
         let p2 = panics.clone();
-        let r = fake(move |_, _| {
-            if p2.load(Ordering::SeqCst) {
-                panic!("x")
-            } else {
-                LoopOutcome::Ok { changed: false }
-            }
-        });
+        let r = fake(move |_, _| if p2.load(Ordering::SeqCst) { panic!("x") } else { LoopOutcome::Ok { changed: false } });
 
         let mut now = 1000;
         for want in [60, 120, 240, 480, 600, 600] {
@@ -540,32 +429,18 @@ mod tests {
         panics.store(true, Ordering::SeqCst);
         enqueue(&s, LoopKind::Merge, None, now);
         step(&s, &r, LoopKind::Merge, now, &slots);
-        assert_eq!(
-            s.loop_state(LoopKind::Merge)
-                .unwrap()
-                .unwrap()
-                .backoff_until,
-            Some(now + 60),
-            "the streak starts again"
-        );
+        assert_eq!(s.loop_state(LoopKind::Merge).unwrap().unwrap().backoff_until, Some(now + 60), "the streak starts again");
     }
 
     #[test]
     fn a_backed_off_loop_takes_no_row_until_the_time_passes() {
         let (_d, _p, s) = open();
         let slots = new_slots();
-        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic)
-            .unwrap();
+        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic).unwrap();
         enqueue(&s, LoopKind::Merge, None, 100);
         let r = fake(|_, _| LoopOutcome::Ok { changed: false });
         assert_eq!(step(&s, &r, LoopKind::Merge, 159, &slots), Ran::BackedOff);
-        assert_eq!(
-            s.loop_state(LoopKind::Merge)
-                .unwrap()
-                .unwrap()
-                .last_run_started,
-            None
-        );
+        assert_eq!(s.loop_state(LoopKind::Merge).unwrap().unwrap().last_run_started, None);
         assert_eq!(step(&s, &r, LoopKind::Merge, 160, &slots), Ran::Done);
     }
 
@@ -583,29 +458,14 @@ mod tests {
         for i in 0..20 {
             let now = 30 * i;
             if i > 0 {
-                assert_eq!(
-                    step(&s, &r, LoopKind::Merge, now - 1, &slots),
-                    Ran::Idle,
-                    "not due 1 s early"
-                );
+                assert_eq!(step(&s, &r, LoopKind::Merge, now - 1, &slots), Ran::Idle, "not due 1 s early");
             }
             assert_eq!(step(&s, &r, LoopKind::Merge, now, &slots), Ran::Busy);
         }
         assert_eq!(runs.load(Ordering::SeqCst), 20);
-        assert_eq!(
-            step(&s, &r, LoopKind::Merge, 30 * 40, &slots),
-            Ran::Idle,
-            "dropped after 20 tries"
-        );
+        assert_eq!(step(&s, &r, LoopKind::Merge, 30 * 40, &slots), Ran::Idle, "dropped after 20 tries");
         let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
-        assert_eq!(
-            (
-                st.last_outcome.as_deref(),
-                st.backoff_until,
-                st.consecutive_panics
-            ),
-            (Some("lock_busy"), None, 0)
-        );
+        assert_eq!((st.last_outcome.as_deref(), st.backoff_until, st.consecutive_panics), (Some("lock_busy"), None, 0));
     }
 
     #[test]
@@ -613,17 +473,11 @@ mod tests {
         let (dir, _p, s) = open();
         enqueue(&s, LoopKind::Merge, None, 100);
         let r = fake(|_, _| panic!("{}", "SECRET-TOKEN-1234"));
-        assert_eq!(
-            step(&s, &r, LoopKind::Merge, 100, &new_slots()),
-            Ran::Panicked
-        );
+        assert_eq!(step(&s, &r, LoopKind::Merge, 100, &new_slots()), Ran::Panicked);
         drop(s);
         for entry in std::fs::read_dir(dir.path()).unwrap() {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-            assert!(
-                !bytes.windows(6).any(|w| w == b"SECRET"),
-                "the payload text is in the database files"
-            );
+            assert!(!bytes.windows(6).any(|w| w == b"SECRET"), "the payload text is in the database files");
         }
     }
 
@@ -636,23 +490,9 @@ mod tests {
     impl Spawned {
         fn start(path: PathBuf, kinds: &[LoopKind], runner: Arc<dyn Runner>) -> Spawned {
             let (stop, notify) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
-            let handles = spawn_workers(
-                path,
-                kinds,
-                runner,
-                DaemonConfig::default(),
-                notify.clone(),
-                stop.clone(),
-                new_slots(),
-                InFlight::new(),
-                real_now,
-                real_mono_ms,
-            );
-            Spawned {
-                handles,
-                stop,
-                notify,
-            }
+            let handles =
+                spawn_workers(path, kinds, runner, DaemonConfig::default(), notify.clone(), stop.clone(), new_slots(), InFlight::new(), real_now, real_mono_ms);
+            Spawned { handles, stop, notify }
         }
 
         fn stop(self) {
@@ -667,10 +507,7 @@ mod tests {
     fn wait_until(what: &str, f: impl Fn() -> bool) {
         let start = Instant::now();
         while !f() {
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "timed out waiting for {what}"
-            );
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -681,11 +518,7 @@ mod tests {
         for p in ["a", "b", "c", "d"] {
             enqueue(&s, LoopKind::Intake, Some(p), real_now());
         }
-        let (active, peak, done) = (
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-        );
+        let (active, peak, done) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (a, p, d) = (active.clone(), peak.clone(), done.clone());
         let r = Arc::new(fake(move |_, _| {
             let now = a.fetch_add(1, Ordering::SeqCst) + 1;
@@ -696,11 +529,7 @@ mod tests {
             LoopOutcome::Ok { changed: false }
         }));
         let w = Spawned::start(path, &[LoopKind::Intake, LoopKind::Intake], r);
-        assert_eq!(
-            w.handles.len(),
-            1,
-            "one worker per kind, however often the kind is listed"
-        );
+        assert_eq!(w.handles.len(), 1, "one worker per kind, however often the kind is listed");
         wait_until("all four runs", || done.load(Ordering::SeqCst) == 4);
         w.stop();
         assert_eq!(peak.load(Ordering::SeqCst), 1);
@@ -723,10 +552,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         w.stop();
         assert_eq!(*lock(&ran), [LoopKind::Merge]);
-        assert!(
-            queued(&s, LoopKind::Implement, real_now()),
-            "the skill-owned row is still queued"
-        );
+        assert!(queued(&s, LoopKind::Implement, real_now()), "the skill-owned row is still queued");
     }
 
     #[test]
@@ -735,18 +561,7 @@ mod tests {
         enqueue(&s, LoopKind::Merge, None, 0);
         let r = Arc::new(fake(|_, _| panic!("a stopped worker must not run")));
         let (stop, notify) = (Arc::new(AtomicBool::new(true)), Arc::new(Notify::new()));
-        let handles = spawn_workers(
-            path,
-            &[LoopKind::Merge],
-            r,
-            DaemonConfig::default(),
-            notify,
-            stop,
-            new_slots(),
-            InFlight::new(),
-            real_now,
-            real_mono_ms,
-        );
+        let handles = spawn_workers(path, &[LoopKind::Merge], r, DaemonConfig::default(), notify, stop, new_slots(), InFlight::new(), real_now, real_mono_ms);
         for h in handles {
             h.join().unwrap();
         }
@@ -806,38 +621,15 @@ mod tests {
     fn stopping_wakes_idle_workers_promptly() {
         let (_d, path, _s) = open();
         let r = Arc::new(fake(|_, _| LoopOutcome::Ok { changed: false }));
-        let w = Spawned::start(
-            path,
-            &[
-                LoopKind::Deploy,
-                LoopKind::Merge,
-                LoopKind::Intake,
-                LoopKind::Implement,
-            ],
-            r,
-        );
+        let w = Spawned::start(path, &[LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Implement], r);
         std::thread::sleep(Duration::from_millis(200)); // every worker is now waiting on an empty queue
         let start = Instant::now();
         w.stop();
-        assert!(
-            start.elapsed() < Duration::from_millis(300),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
     }
 
     fn attempt(store: &Store, r: &dyn Runner, inflight: &InFlight) -> Result<Ran, StoreError> {
-        run_one(
-            store,
-            r,
-            LoopKind::Merge,
-            100,
-            &DaemonConfig::default(),
-            &new_slots(),
-            inflight,
-            &|| 100,
-            0,
-        )
+        run_one(store, r, LoopKind::Merge, 100, &DaemonConfig::default(), &new_slots(), inflight, &|| 100, 0)
     }
 
     #[test]
@@ -870,8 +662,7 @@ mod tests {
         enqueue(&s, LoopKind::Merge, None, 100);
         let r = fake(move |_, _| {
             let db = rusqlite::Connection::open(&path).unwrap();
-            db.execute_batch("ALTER TABLE daemon_loops RENAME TO daemon_loops_gone")
-                .unwrap();
+            db.execute_batch("ALTER TABLE daemon_loops RENAME TO daemon_loops_gone").unwrap();
             LoopOutcome::Ok { changed: false }
         });
         assert!(attempt(&s, &r, &inflight).is_err());

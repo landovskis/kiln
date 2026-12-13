@@ -26,12 +26,8 @@ use kiln_core::accept::OwnerInputs;
 use kiln_core::claude::redact;
 use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
 use kiln_core::facts::{IssueFacts, RawIssue};
-use kiln_core::implement::{
-    RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round,
-};
-use kiln_core::implement_answers::{
-    EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WriterAnswer,
-};
+use kiln_core::implement::{RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round};
+use kiln_core::implement_answers::{EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use kiln_core::implement_text::{self, Finding};
 use kiln_core::import_check::Mode;
 use kiln_core::pr_text::{PrInput, ProofItem, Release, RiskLevel, evidence_url};
@@ -52,9 +48,7 @@ use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge::integrate::pr_number_of;
 use crate::merge::station::PrepOutcome;
-use crate::shared::source::{
-    BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts,
-};
+use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
 use to_review::ReviewReads;
 
@@ -81,20 +75,8 @@ pub const ACCEPT: &str = "accept";
 /// Code flow: green gate failures that say a test or a guarded file changed since the red commit (sent back once, then handed back).
 pub const GREEN_GUARDED: &str = "green-guarded";
 /// Every counter a person's "continue" resets (the merge station's included).
-const COUNTERS: [&str; 12] = [
-    GREEN,
-    EVIDENCE,
-    SITE_SETUP,
-    NO_VERDICT,
-    NOCATCH,
-    RED,
-    ACCEPT,
-    GREEN_GUARDED,
-    "merge-fix",
-    "merge-main",
-    "merge-rerun",
-    "merge-wait",
-];
+const COUNTERS: [&str; 12] =
+    [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
 
 // ------------------------------------------------------------------------------------------------------- the seams
 
@@ -165,12 +147,7 @@ pub trait ImplementStations {
     /// The tests flow's test-writer. The pass hands it a `brief` whose plan is cut of its `## Faults` and whose issue text holds
     /// none of the factory's records; `brief_report` is the tests gate's brief report and `findings` the review's, either may
     /// be empty. It is never given the faults or the full report.
-    fn test_writer(
-        &self,
-        brief: &Brief,
-        brief_report: &str,
-        findings: &str,
-    ) -> Ran<Written<TestWriterAnswer>>;
+    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Ran<Written<TestWriterAnswer>>;
     /// The planner, asked to replace the plan's `## Faults` once: `brief.plan` is the whole plan and `full_report` the tests
     /// gate's full report. Answers the plan text (or `QUESTION: ...`).
     fn replan(&self, brief: &Brief, full_report: &str) -> Ran<String>;
@@ -179,22 +156,10 @@ pub trait ImplementStations {
     fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>>;
     /// The code flow's implementer (green): fills in the red commit's stubs. `problems` is the green gate's report or the round's
     /// findings (the review's, the evidence's gaps or a rejection's), `None` on the first round.
-    fn implement(
-        &self,
-        brief: &Brief,
-        red: &RedCtx,
-        problems: Option<&str>,
-    ) -> Ran<Written<ImplementAnswer>>;
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>>;
     /// The code flow's product owner (`factory-accept` step 6): runs the app built from `head` in a sandbox, on `port`, and writes
     /// into `scratch`, a NEW folder inside that sandbox. `dir` is the issue's worktree. It is given `inputs` and nothing else.
-    fn product_owner(
-        &self,
-        inputs: &OwnerInputs,
-        head: &str,
-        port: u16,
-        scratch: &Path,
-        dir: &Path,
-    ) -> Ran<OwnerRun>;
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun>;
 }
 
 /// What the implementer is given of the red step: the red commit and the red gate's report on it.
@@ -208,14 +173,7 @@ pub trait WorkGit {
     fn ensure_workspace(&self, issue: &WorkIssue, now: i64) -> Result<Workspace, WorkspaceProblem>;
     /// Owes the workspace's setup again (a gate found the site not set up).
     fn owe_setup(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String>;
-    fn import(
-        &self,
-        dir: &Path,
-        mode: Mode,
-        bundle: &[u8],
-        expect_head: &str,
-        ctx: &ImportCtx,
-    ) -> Result<Imported, ImportRefusal>;
+    fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
     /// The paths the branch changes against `origin/<base>` that exist at the head: a deleted path is not in it.
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String>;
     /// The last commit of the branch (after `origin/<base>`) whose message has the line `Factory-Red: <key>`: the red commit as it is
@@ -320,29 +278,11 @@ pub trait Publisher {
     /// The head the branch has on origin (after a fetch); `None` when it is not there.
     fn remote_head(&self, dir: &Path, branch: &str) -> Result<Option<String>, String>;
     fn push_branch(&self, dir: &Path, branch: &str) -> PushOutcome;
-    fn publish_evidence(
-        &self,
-        key: &str,
-        head: &str,
-        folder: &Path,
-        names: &[String],
-    ) -> Result<Vec<String>, String>;
+    fn publish_evidence(&self, key: &str, head: &str, folder: &Path, names: &[String]) -> Result<Vec<String>, String>;
     /// The acceptance screenshots `names` of `folder`, under `accept-<k>/` next to the evidence of `head`.
-    fn publish_accept(
-        &self,
-        key: &str,
-        head: &str,
-        k: u32,
-        folder: &Path,
-        names: &[String],
-    ) -> Result<Vec<String>, String>;
+    fn publish_accept(&self, key: &str, head: &str, k: u32, folder: &Path, names: &[String]) -> Result<Vec<String>, String>;
     fn find_pr(&self, branch: &str) -> Result<Found, PrError>;
-    fn open_or_edit_pr(
-        &self,
-        branch: &str,
-        what: &str,
-        input: &PrInput,
-    ) -> Result<PrWrite, PrError>;
+    fn open_or_edit_pr(&self, branch: &str, what: &str, input: &PrInput) -> Result<PrWrite, PrError>;
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError>;
     /// Sets (`Some`) or removes (`None`) the PR body's `### Product owner` block and changes nothing else of the body.
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError>;
@@ -458,10 +398,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
     let implement = match env.cfg.implement() {
         Ok(implement) => implement,
         Err(problems) => {
-            report.errors.push(format!(
-                "[implement] does not load: {}",
-                problems.join("; ")
-            ));
+            report.errors.push(format!("[implement] does not load: {}", problems.join("; ")));
             return report;
         }
     };
@@ -472,12 +409,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
     }
     if !opts.dry_run {
         // A lease that ran out is stopped before it is deleted; a process that cannot be shown to be ours is reported.
-        report.errors.extend(
-            env.gates
-                .sweep((env.now)())
-                .into_iter()
-                .map(|why| format!("a step that ran out could not be stopped: {why}")),
-        );
+        report.errors.extend(env.gates.sweep((env.now)()).into_iter().map(|why| format!("a step that ran out could not be stopped: {why}")));
     }
     let mut issues = match working_issues(env, opts) {
         Ok(issues) => issues,
@@ -486,9 +418,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
             return report;
         }
     };
-    issues.sort_by_key(|i| {
-        crate::implement::workspace::issue_number(&i.key.identifier).unwrap_or(u32::MAX)
-    });
+    issues.sort_by_key(|i| crate::implement::workspace::issue_number(&i.key.identifier).unwrap_or(u32::MAX));
     let cap = env.cfg.caps_in_flight.max(1);
     let mut taken = 0;
     for raw in issues {
@@ -534,10 +464,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
             End::Skipped(_) => {}
             End::Failed(why) => report.errors.push(format!("{id}: {why}")),
             End::Stop(stop) => {
-                report.errors.push(format!(
-                    "{id}: {}; nothing more was written, and the pass stops",
-                    stop.detail
-                ));
+                report.errors.push(format!("{id}: {}; nothing more was written, and the pass stops", stop.detail));
                 report.stopped = Some(stop.phrase.to_string());
             }
         }
@@ -561,10 +488,7 @@ fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIss
     let mut found = Vec::new();
     for team in teams {
         let states = [env.cfg.place.working.clone()];
-        let raws = env
-            .issues
-            .issues_for_team(team, &states, &env.cfg.done_state, now)
-            .map_err(|e| format!("the issues of {team} could not be read: {e}"))?;
+        let raws = env.issues.issues_for_team(team, &states, &env.cfg.done_state, now).map_err(|e| format!("the issues of {team} could not be read: {e}"))?;
         found.extend(raws.into_iter().filter(|raw| {
             raw.state == env.cfg.place.working
                 && routes.route(raw.project_id.as_deref()).is_some()
@@ -580,34 +504,25 @@ fn dry_line(env: &ImplementEnv, raw: &RawIssue) -> Result<Option<String>, String
     let (facts, _) = read_facts(env, raw)?;
     let id = &raw.key.identifier;
     let flow = issue_flow(&facts, env.trust);
-    Ok(next_step(&facts, &env.cfg.place, env.trust)
-        .map(|step| format!("{id}: would {}", describe(step, flow))))
+    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(step, flow))))
 }
 
 fn describe(step: Step, flow: Flow) -> String {
-    let (writer, gate) = if flow == Flow::Tests {
-        ("test-writer", "tests")
-    } else {
-        ("writer", "docs")
-    };
+    let (writer, gate) = if flow == Flow::Tests { ("test-writer", "tests") } else { ("writer", "docs") };
     match step {
         Step::CreateWorkspace => "make the workspace".to_string(),
         Step::Build { findings: false } => format!("run the {writer}"),
         Step::Build { findings: true } => format!("send the review's findings to the {writer}"),
         Step::Gate => format!("run the {gate} gate"),
         Step::Review => "run the reviewer".to_string(),
-        Step::Evidence | Step::OpenOrEditPr => {
-            "capture the evidence and open or edit the PR".to_string()
-        }
+        Step::Evidence | Step::OpenOrEditPr => "capture the evidence and open or edit the PR".to_string(),
         Step::Prepare => "prepare the PR with the merge station".to_string(),
         Step::Skip(why) => format!("leave it ({why})"),
         Step::HandBack(why) => format!("hand it back ({why})"),
         Step::RedBuild => "write the red tests".to_string(),
         Step::RedGate => "run the red gate".to_string(),
         Step::ImplementBuild { findings: false } => "run the implementer".to_string(),
-        Step::ImplementBuild { findings: true } => {
-            "send the review's findings to the implementer".to_string()
-        }
+        Step::ImplementBuild { findings: true } => "send the review's findings to the implementer".to_string(),
         Step::GreenGate => "run the green gate".to_string(),
         Step::Rejection { k } => format!("build the fixes of rejection {k}"),
     }
@@ -616,23 +531,10 @@ fn describe(step: Step, flow: Flow) -> String {
 /// Reads the issue, its PR and its worktree afresh; any failure is the issue's alone (nothing is written for it).
 fn read_facts(env: &ImplementEnv, raw: &RawIssue) -> Result<(IssueFacts, IssueText), String> {
     let id = &raw.key.identifier;
-    let text = env
-        .reader
-        .issue(id)
-        .map_err(|e| format!("{id} could not be read from Linear: {e}"))?;
-    let BranchPrs { pr, merged } = env
-        .prs
-        .prs_for_branch(&raw.branch)
-        .map_err(|e| format!("the PR of {id} could not be read: {e}"))?;
-    let wt = env
-        .worktrees
-        .worktree(id)
-        .map_err(|e| format!("the worktree of {id} could not be read: {e}"))?;
-    let fresh = RawIssue {
-        labels: text.labels.clone(),
-        comments: text.comments.clone(),
-        ..raw.clone()
-    };
+    let text = env.reader.issue(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))?;
+    let BranchPrs { pr, merged } = env.prs.prs_for_branch(&raw.branch).map_err(|e| format!("the PR of {id} could not be read: {e}"))?;
+    let wt = env.worktrees.worktree(id).map_err(|e| format!("the worktree of {id} could not be read: {e}"))?;
+    let fresh = RawIssue { labels: text.labels.clone(), comments: text.comments.clone(), ..raw.clone() };
     Ok((to_facts(&fresh, pr, merged, wt), text))
 }
 
@@ -640,10 +542,7 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
     let mut actions = Vec::new();
     for round in 0..MAX_ACTIONS {
         if (env.interrupted)() {
-            return (
-                End::Waiting("the pass was interrupted".to_string()),
-                actions,
-            );
+            return (End::Waiting("the pass was interrupted".to_string()), actions);
         }
         let (facts, text) = match read_facts(env, raw) {
             Ok(read) => read,
@@ -655,24 +554,16 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             return (End::Failed(why), actions);
         }
         let Some(step) = next_step(&facts, &env.cfg.place, env.trust) else {
-            return (
-                End::Skipped("not the implement loop's".to_string()),
-                actions,
-            );
+            return (End::Skipped("not the implement loop's".to_string()), actions);
         };
         let flow = issue_flow(&facts, env.trust);
         // A `tests` record that is older than the newest plan was made under other faults: the gate runs again.
-        let step = if flow == Flow::Tests
-            && matches!(
-                step,
-                Step::Review | Step::Evidence | Step::OpenOrEditPr | Step::Prepare
-            )
-            && tests_flow::stale(env, &facts)
-        {
-            Step::Gate
-        } else {
-            step
-        };
+        let step =
+            if flow == Flow::Tests && matches!(step, Step::Review | Step::Evidence | Step::OpenOrEditPr | Step::Prepare) && tests_flow::stale(env, &facts) {
+                Step::Gate
+            } else {
+                step
+            };
         match act(env, raw, &facts, &text, step, flow) {
             Next::Again(what) => actions.push(what),
             Next::Moved(what) => {
@@ -682,20 +573,13 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             Next::End(end) => return (end, actions),
         }
     }
-    (
-        End::Waiting(format!(
-            "{MAX_ACTIONS} actions in one pass; the next pass goes on"
-        )),
-        actions,
-    )
+    (End::Waiting(format!("{MAX_ACTIONS} actions in one pass; the next pass goes on")), actions)
 }
 
 /// A "continue" is a plain comment of an allowed author (the person who runs the factory, who may share Kiln's own account):
 /// not a factory record, which Kiln itself writes, and not a stranger's word, which lifts no bound.
 fn is_continue(env: &ImplementEnv, c: &kiln_core::record::Comment) -> bool {
-    env.cfg.allowed_authors.contains(&c.author)
-        && parse_record(c).is_none()
-        && !c.body.trim_start().starts_with(RECORD_START)
+    env.cfg.allowed_authors.contains(&c.author) && parse_record(c).is_none() && !c.body.trim_start().starts_with(RECORD_START)
 }
 
 /// A person's comment later than the newest hand-back is a "continue" (see `is_continue`): every counter of the issue starts again, once per such
@@ -703,22 +587,11 @@ fn is_continue(env: &ImplementEnv, c: &kiln_core::record::Comment) -> bool {
 /// be taken up again.
 fn continue_check(env: &ImplementEnv, facts: &IssueFacts, text: &IssueText) -> Result<(), String> {
     let id = &facts.key.identifier;
-    let Some(handed) = facts
-        .records
-        .iter()
-        .filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::HandedBack { .. }))
-        .map(|r| r.created_at)
-        .max()
+    let Some(handed) = facts.records.iter().filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::HandedBack { .. })).map(|r| r.created_at).max()
     else {
         return Ok(());
     };
-    let Some(person) = text
-        .comments
-        .iter()
-        .filter(|c| c.created_at > handed && is_continue(env, c))
-        .map(|c| c.created_at)
-        .max()
-    else {
+    let Some(person) = text.comments.iter().filter(|c| c.created_at > handed && is_continue(env, c)).map(|c| c.created_at).max() else {
         return Ok(());
     };
     let seen = env.store.mark(id, "continued").map_err(|e| e.to_string())?;
@@ -726,21 +599,12 @@ fn continue_check(env: &ImplementEnv, facts: &IssueFacts, text: &IssueText) -> R
         for kind in COUNTERS {
             env.store.reset_round(id, kind).map_err(|e| e.to_string())?;
         }
-        env.store
-            .set_mark(id, "continued", person)
-            .map_err(|e| e.to_string())?;
+        env.store.set_mark(id, "continued", person).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
-fn act(
-    env: &ImplementEnv,
-    raw: &RawIssue,
-    facts: &IssueFacts,
-    text: &IssueText,
-    step: Step,
-    flow: Flow,
-) -> Next {
+fn act(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow) -> Next {
     match act_inner(env, raw, facts, text, step, flow) {
         Ok(next) => next,
         Err(end) => Next::End(end),
@@ -762,83 +626,43 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn brief(&self) -> Brief<'_> {
-        Brief {
-            issue: self.text,
-            plan: &self.plan,
-            flow: self.flow,
-            dir: &self.ws.dir,
-            head: &self.head,
-            port: self.ws.port,
-        }
+        Brief { issue: self.text, plan: &self.plan, flow: self.flow, dir: &self.ws.dir, head: &self.head, port: self.ws.port }
     }
 
     /// The name of the flow's gate: its lease's step name and its words.
     fn gate_name(&self) -> &'static str {
-        if self.flow == Flow::Tests {
-            "tests"
-        } else {
-            "docs"
-        }
+        if self.flow == Flow::Tests { "tests" } else { "docs" }
     }
 }
 
-fn act_inner(
-    env: &ImplementEnv,
-    raw: &RawIssue,
-    facts: &IssueFacts,
-    text: &IssueText,
-    step: Step,
-    flow: Flow,
-) -> Result<Next, End> {
+fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow) -> Result<Next, End> {
     let id = raw.key.identifier.as_str();
     match step {
         Step::Skip(why) => return Err(End::Skipped(why.to_string())),
         Step::HandBack(why) => {
-            return hand_back(env, id, &env.cfg.needs_review_label, None, why)
-                .map(|()| Next::End(End::HandedBack(why.to_string())));
+            return hand_back(env, id, &env.cfg.needs_review_label, None, why).map(|()| Next::End(End::HandedBack(why.to_string())));
         }
         _ => {}
     }
-    let work = WorkIssue {
-        key: id.to_string(),
-        branch: raw.branch.clone(),
-        flow,
-    };
+    let work = WorkIssue { key: id.to_string(), branch: raw.branch.clone(), flow };
     let ws = match env.git.ensure_workspace(&work, (env.now)()) {
         Ok(ws) => ws,
         Err(WorkspaceProblem::HandBack(why)) => {
-            return hand_back(env, id, &env.cfg.needs_review_label, None, &why)
-                .map(|()| Next::End(End::HandedBack(why)));
+            return hand_back(env, id, &env.cfg.needs_review_label, None, &why).map(|()| Next::End(End::HandedBack(why)));
         }
         Err(WorkspaceProblem::Busy) => {
-            return Err(End::Waiting(
-                "the heavy steps are at their limit; the workspace is set up next pass".to_string(),
-            ));
+            return Err(End::Waiting("the heavy steps are at their limit; the workspace is set up next pass".to_string()));
         }
         Err(WorkspaceProblem::Error(why)) => return failed(why),
     };
     if step == Step::CreateWorkspace {
-        return Ok(Next::Again(format!(
-            "workspace ready at {}",
-            ws.dir.display()
-        )));
+        return Ok(Next::Again(format!("workspace ready at {}", ws.dir.display())));
     }
     let Some(head) = facts.worktree.as_ref().map(|w| w.head.clone()) else {
         return failed("the worktree has no head");
     };
-    let plan = plan_body(facts, text, env.trust)
-        .ok_or_else(|| End::Failed("the plan record's comment cannot be found".to_string()))?;
-    let cx = Ctx {
-        id,
-        raw,
-        facts,
-        text,
-        plan,
-        ws,
-        head,
-        work,
-        flow,
-    };
+    let plan = plan_body(facts, text, env.trust).ok_or_else(|| End::Failed("the plan record's comment cannot be found".to_string()))?;
+    let cx = Ctx { id, raw, facts, text, plan, ws, head, work, flow };
     // A finished gate that nobody needs any more frees its heavy slot. The gate step and Prepare keep theirs: the first collects
     // its own, and Prepare may be driving one (the merge station's project checks of a fix, or the recheck after a rebase) that
     // runs until a later pass reads it.
@@ -851,15 +675,9 @@ fn act_inner(
     }
     match step {
         Step::Build { findings } => {
-            let problems = if findings {
-                Some(findings_text(env, &cx)?)
-            } else {
-                None
-            };
+            let problems = if findings { Some(findings_text(env, &cx)?) } else { None };
             if flow == Flow::Tests {
-                let back = problems
-                    .as_deref()
-                    .map_or(tests_flow::Back::Nothing, tests_flow::Back::Findings);
+                let back = problems.as_deref().map_or(tests_flow::Back::Nothing, tests_flow::Back::Findings);
                 return tests_flow::build_tests(env, &cx, back);
             }
             build(env, &cx, problems.as_deref())
@@ -868,91 +686,53 @@ fn act_inner(
         Step::Review => review(env, &cx),
         Step::Evidence | Step::OpenOrEditPr => evidence(env, &cx),
         Step::Prepare => prepare(env, &cx),
-        Step::RedBuild
-        | Step::RedGate
-        | Step::ImplementBuild { .. }
-        | Step::GreenGate
-        | Step::Rejection { .. } => Err(End::Failed(
-            "a code-flow step reached a station of another flow".to_string(),
-        )),
+        Step::RedBuild | Step::RedGate | Step::ImplementBuild { .. } | Step::GreenGate | Step::Rejection { .. } => {
+            Err(End::Failed("a code-flow step reached a station of another flow".to_string()))
+        }
         Step::CreateWorkspace | Step::Skip(_) | Step::HandBack(_) => unreachable!("handled above"),
     }
 }
 
 fn plan_body(facts: &IssueFacts, text: &IssueText, trust: &Trust) -> Option<String> {
     let record = latest_plan(facts, trust)?;
-    text.comments
-        .iter()
-        .find(|c| c.id == record.comment_id)
-        .map(|c| c.body.clone())
+    text.comments.iter().find(|c| c.id == record.comment_id).map(|c| c.body.clone())
 }
 
 // ----------------------------------------------------------------------------------------------------- hand-backs
 
 /// A person decides: the comment first, then the label, so that a pass killed between the two finds the same hand-back as the
 /// newest comment next time and only adds the label. The issue is read again first. Text is redacted.
-fn hand_back(
-    env: &ImplementEnv,
-    id: &str,
-    label: &str,
-    round: Option<u32>,
-    text: &str,
-) -> Result<(), End> {
+fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<(), End> {
     let text = redact(&shown(text), env.secrets);
     let body = implement_text::handed_back_implement(STATION, round, &text);
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let asked = now
         .comments
         .iter()
         .filter_map(|c| parse_record(c).map(|r| (r, c)))
         .filter(|(r, _)| env.trust.counts(r) && matches!(r.kind, RecordKind::HandedBack { .. }))
         .max_by_key(|(r, _)| (r.created_at, r.comment_id.clone()))
-        .is_some_and(|(r, c)| {
-            c.body.trim_end() == body.trim_end()
-                && !now
-                    .comments
-                    .iter()
-                    .any(|other| other.created_at > r.created_at)
-        });
+        .is_some_and(|(r, c)| c.body.trim_end() == body.trim_end() && !now.comments.iter().any(|other| other.created_at > r.created_at));
     if !asked {
-        env.writer
-            .post_comment(id, &body)
-            .map_err(|e| End::Failed(format!("{id}: the hand-back could not be posted: {e}")))?;
+        env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the hand-back could not be posted: {e}")))?;
     }
     if !now.labels.iter().any(|l| l == label) {
-        env.writer
-            .add_label(id, label)
-            .map_err(|e| End::Failed(format!("{id}: the label could not be added: {e}")))?;
+        env.writer.add_label(id, label).map_err(|e| End::Failed(format!("{id}: the label could not be added: {e}")))?;
     }
     Ok(())
 }
 
-fn handed(
-    env: &ImplementEnv,
-    id: &str,
-    label: &str,
-    round: Option<u32>,
-    text: &str,
-) -> Result<Next, End> {
+fn handed(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<Next, End> {
     hand_back(env, id, label, round, text)?;
-    Ok(Next::End(End::HandedBack(
-        shown(text).lines().next().unwrap_or_default().to_string(),
-    )))
+    Ok(Next::End(End::HandedBack(shown(text).lines().next().unwrap_or_default().to_string())))
 }
 
 fn bump(env: &ImplementEnv, id: &str, kind: &str) -> Result<u32, End> {
-    env.store
-        .bump_round(id, kind)
-        .map_err(|e| End::Failed(format!("the {kind} counter cannot be written: {e}")))
+    env.store.bump_round(id, kind).map_err(|e| End::Failed(format!("the {kind} counter cannot be written: {e}")))
 }
 
 fn round_of(env: &ImplementEnv, id: &str, kind: &str) -> Result<u32, End> {
-    env.store
-        .round(id, kind)
-        .map_err(|e| End::Failed(format!("the {kind} counter cannot be read: {e}")))
+    env.store.round(id, kind).map_err(|e| End::Failed(format!("the {kind} counter cannot be read: {e}")))
 }
 
 fn reset(env: &ImplementEnv, id: &str, kinds: &[&str]) {
@@ -963,13 +743,7 @@ fn reset(env: &ImplementEnv, id: &str, kinds: &[&str]) {
 }
 
 fn interrupted(env: &ImplementEnv) -> Result<(), End> {
-    if (env.interrupted)() {
-        Err(End::Waiting(
-            "the pass was interrupted before an irreversible step".to_string(),
-        ))
-    } else {
-        Ok(())
-    }
+    if (env.interrupted)() { Err(End::Waiting("the pass was interrupted before an irreversible step".to_string())) } else { Ok(()) }
 }
 
 /// The station's result, or why the issue ends here.
@@ -983,12 +757,7 @@ fn ran<T>(run: Ran<T>) -> Result<Option<T>, End> {
 }
 
 /// Asks the station, and once more when its reply was invalid; `Err` carries the second bad reply's reason as a hand-back.
-fn ask<T>(
-    env: &ImplementEnv,
-    id: &str,
-    what: &str,
-    mut call: impl FnMut() -> Ran<T>,
-) -> Result<T, End> {
+fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Ran<T>) -> Result<T, End> {
     let mut last = String::new();
     for _ in 0..2 {
         match call() {
@@ -997,16 +766,8 @@ fn ask<T>(
             other => return ran(other).map(|_| unreachable!("a bad reply is handled above")),
         }
     }
-    hand_back(
-        env,
-        id,
-        &env.cfg.needs_review_label,
-        None,
-        &format!("The {what} gave no valid answer twice: {last}"),
-    )?;
-    Err(End::HandedBack(format!(
-        "the {what} gave no valid answer twice"
-    )))
+    hand_back(env, id, &env.cfg.needs_review_label, None, &format!("The {what} gave no valid answer twice: {last}"))?;
+    Err(End::HandedBack(format!("the {what} gave no valid answer twice")))
 }
 
 // -------------------------------------------------------------------------------------------------------- the writer
@@ -1018,9 +779,7 @@ fn findings_text(env: &ImplementEnv, cx: &Ctx) -> Result<String, End> {
         .iter()
         .filter(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Review { verdict: Verdict::Findings, sha, .. } if *sha == cx.head))
         .max_by_key(|r| (r.created_at, r.comment_id.clone()));
-    let body = review
-        .and_then(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id))
-        .map(|c| c.body.clone());
+    let body = review.and_then(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id)).map(|c| c.body.clone());
     body.ok_or_else(|| End::Failed("the review's findings cannot be found".to_string()))
 }
 
@@ -1028,9 +787,7 @@ fn findings_text(env: &ImplementEnv, cx: &Ctx) -> Result<String, End> {
 fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Result<Next, End> {
     interrupted(env)?;
     let brief = cx.brief();
-    let written = ask(env, cx.id, "writer", || {
-        env.stations.writer(&brief, problems)
-    })?;
+    let written = ask(env, cx.id, "writer", || env.stations.writer(&brief, problems))?;
     let done = match written.answer {
         WriterAnswer::Question(question) => {
             return handed(env, cx.id, &env.cfg.needs_review_label, None, &question);
@@ -1038,31 +795,13 @@ fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Result<Next, E
         WriterAnswer::Done(done) => done,
     };
     let Some(bundle) = written.bundle else {
-        return handed(
-            env,
-            cx.id,
-            &env.cfg.needs_review_label,
-            None,
-            &format!("The writer made no commits. Its notes: {}", done.notes),
-        );
+        return handed(env, cx.id, &env.cfg.needs_review_label, None, &format!("The writer made no commits. Its notes: {}", done.notes));
     };
     // The code flow has two stations (red, green) and is not this loop's; no flow reaches an import without a mode.
     let Some(mode) = Mode::of(cx.flow) else {
-        return Err(End::Failed(format!(
-            "the {:?} flow has no single import mode",
-            cx.flow
-        )));
+        return Err(End::Failed(format!("the {:?} flow has no single import mode", cx.flow)));
     };
-    let imported = match env.git.import(
-        &cx.ws.dir,
-        mode,
-        &bundle,
-        &cx.head,
-        &ImportCtx {
-            plan: &cx.plan,
-            red_key: None,
-        },
-    ) {
+    let imported = match env.git.import(&cx.ws.dir, mode, &bundle, &cx.head, &ImportCtx { plan: &cx.plan, red_key: None }) {
         Ok(imported) => imported,
         Err(ImportRefusal(reasons)) => {
             return handed(
@@ -1070,24 +809,12 @@ fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Result<Next, E
                 cx.id,
                 &env.cfg.needs_review_label,
                 None,
-                &format!(
-                    "The writer's commits were refused, so nothing was imported:\n- {}",
-                    reasons.join("\n- ")
-                ),
+                &format!("The writer's commits were refused, so nothing was imported:\n- {}", reasons.join("\n- ")),
             );
         }
     };
     if imported.commits.is_empty() {
-        return handed(
-            env,
-            cx.id,
-            &env.cfg.needs_review_label,
-            None,
-            &format!(
-                "The writer's commits changed nothing. Its notes: {}",
-                done.notes
-            ),
-        );
+        return handed(env, cx.id, &env.cfg.needs_review_label, None, &format!("The writer's commits changed nothing. Its notes: {}", done.notes));
     }
     // The station's own word for where it stands must be where the host's worktree now is.
     if done.head != imported.head {
@@ -1096,17 +823,10 @@ fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Result<Next, E
             cx.id,
             &env.cfg.needs_review_label,
             None,
-            &format!(
-                "The writer reported the head {} but the worktree is at {}; nothing was gated or pushed.",
-                done.head, imported.head
-            ),
+            &format!("The writer reported the head {} but the worktree is at {}; nothing was gated or pushed.", done.head, imported.head),
         );
     }
-    Ok(Next::Again(format!(
-        "the writer's {} commit(s) imported, head {}",
-        imported.commits.len(),
-        imported.head
-    )))
+    Ok(Next::Again(format!("the writer's {} commit(s) imported, head {}", imported.commits.len(), imported.head)))
 }
 
 // --------------------------------------------------------------------------------------------------------- the gate
@@ -1121,34 +841,17 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
     }
     // Only the docs gate uses the host's database; the gates of the sandbox make their own.
     let database_url = if cx.flow == Flow::Docs {
-        env.gates
-            .database_url(id, cx.ws.port)
-            .map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
+        env.gates.database_url(id, cx.ws.port).map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
     } else {
         String::new()
     };
     let round = round_of(env, id, GREEN)? + 1;
-    let req = GateReq {
-        issue: id,
-        dir: &cx.ws.dir,
-        head: &cx.head,
-        round,
-        port: cx.ws.port,
-        database_url: &database_url,
-        now: (env.now)(),
-        base: None,
-    };
-    let state = if tests {
-        tests_flow::run_gate(env, cx, &req)?
-    } else {
-        env.gates.docs(&req)
-    };
+    let req = GateReq { issue: id, dir: &cx.ws.dir, head: &cx.head, round, port: cx.ws.port, database_url: &database_url, now: (env.now)(), base: None };
+    let state = if tests { tests_flow::run_gate(env, cx, &req)? } else { env.gates.docs(&req) };
     let (verdict, report) = match state {
         GateState::Running => return Err(End::Waiting(format!("the {name} gate is running"))),
         GateState::Busy => {
-            return Err(End::Waiting(
-                "the heavy steps are at their limit; the gate starts next pass".to_string(),
-            ));
+            return Err(End::Waiting("the heavy steps are at their limit; the gate starts next pass".to_string()));
         }
         GateState::Unverified(why) => {
             return handed(
@@ -1156,9 +859,7 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                 id,
                 &env.cfg.needs_review_label,
                 None,
-                &format!(
-                    "The {name} gate's old process cannot be shown to be Kiln's own, so nothing was stopped or started: {why}"
-                ),
+                &format!("The {name} gate's old process cannot be shown to be Kiln's own, so nothing was stopped or started: {why}"),
             );
         }
         GateState::Error(why) => return failed(format!("the {name} gate: {why}")),
@@ -1167,13 +868,8 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
     match verdict {
         GateVerdict::Pass => {
             // The tests record holds the FULL report; the gate's own output is the brief one.
-            let report = if tests {
-                env.gates.full_report(&req).map_err(|e| {
-                    End::Failed(format!("the tests gate's full report cannot be read: {e}"))
-                })?
-            } else {
-                report
-            };
+            let report =
+                if tests { env.gates.full_report(&req).map_err(|e| End::Failed(format!("the tests gate's full report cannot be read: {e}")))? } else { report };
             pass_gate(env, cx, &report)
         }
         GateVerdict::Fail(out) => {
@@ -1188,10 +884,7 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                     id,
                     &env.cfg.needs_review_label,
                     Some(n),
-                    &format!(
-                        "The {name} gate failed {n} times, which is past the {} rounds allowed. Its last report:\n{out}",
-                        env.cfg.rounds_green
-                    ),
+                    &format!("The {name} gate failed {n} times, which is past the {} rounds allowed. Its last report:\n{out}", env.cfg.rounds_green),
                 );
             }
             // Round n of the fix: the writer gets the gate's problems.
@@ -1205,34 +898,15 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                     id,
                     &env.cfg.needs_setup_label,
                     None,
-                    &format!(
-                        "The {name} gate was refused and needs a tool installed. Install it with: {command}\n{why}"
-                    ),
+                    &format!("The {name} gate was refused and needs a tool installed. Install it with: {command}\n{why}"),
                 );
             }
-            if why.contains(if tests {
-                "just setup"
-            } else {
-                "just setup-docs"
-            }) && bump(env, id, SITE_SETUP)? == 1
-            {
-                env.git
-                    .owe_setup(&cx.work, &cx.ws.dir)
-                    .map_err(|e| End::Failed(format!("the setup cannot be owed: {e}")))?;
-                env.git
-                    .ensure_workspace(&cx.work, (env.now)())
-                    .map_err(|e| {
-                        End::Failed(format!("the site could not be set up again: {e:?}"))
-                    })?;
+            if why.contains(if tests { "just setup" } else { "just setup-docs" }) && bump(env, id, SITE_SETUP)? == 1 {
+                env.git.owe_setup(&cx.work, &cx.ws.dir).map_err(|e| End::Failed(format!("the setup cannot be owed: {e}")))?;
+                env.git.ensure_workspace(&cx.work, (env.now)()).map_err(|e| End::Failed(format!("the site could not be set up again: {e:?}")))?;
                 return Ok(Next::Again("the site was set up again".to_string()));
             }
-            handed(
-                env,
-                id,
-                &env.cfg.needs_review_label,
-                None,
-                &format!("The {name} gate was refused:\n{why}"),
-            )
+            handed(env, id, &env.cfg.needs_review_label, None, &format!("The {name} gate was refused:\n{why}"))
         }
         GateVerdict::NoVerdict => {
             env.gates.release(id, name);
@@ -1242,14 +916,10 @@ fn gate(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                     id,
                     &env.cfg.needs_review_label,
                     None,
-                    &format!(
-                        "The {name} gate gave no verdict twice (it crashed, was killed, or said one thing and exited another)."
-                    ),
+                    &format!("The {name} gate gave no verdict twice (it crashed, was killed, or said one thing and exited another)."),
                 );
             }
-            Err(End::Waiting(format!(
-                "the {name} gate gave no verdict; it runs again next pass"
-            )))
+            Err(End::Waiting(format!("the {name} gate gave no verdict; it runs again next pass")))
         }
     }
 }
@@ -1260,32 +930,24 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
     let id = cx.id;
     interrupted(env)?;
     // Read again: the record may be there (a pass killed after it), and then nothing is written.
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = tests_flow::recorded(env, cx, &now);
     if !recorded {
         match env.pubr.remote_head(&cx.ws.dir, &cx.raw.branch) {
             Ok(Some(head)) if head == cx.head => {}
             Ok(_) => {
-                if let PushOutcome::Rejected(why) = env.pubr.push_branch(&cx.ws.dir, &cx.raw.branch)
-                {
+                if let PushOutcome::Rejected(why) = env.pubr.push_branch(&cx.ws.dir, &cx.raw.branch) {
                     return handed(
                         env,
                         id,
                         &env.cfg.needs_review_label,
                         None,
-                        &format!(
-                            "The branch could not be pushed (a rejected push is never forced): {why}"
-                        ),
+                        &format!("The branch could not be pushed (a rejected push is never forced): {why}"),
                     );
                 }
             }
             Err(why) => {
-                return failed(format!(
-                    "the branch on origin cannot be read, so nothing was pushed: {why}"
-                ));
+                return failed(format!("the branch on origin cannot be read, so nothing was pushed: {why}"));
             }
         }
         interrupted(env)?;
@@ -1295,20 +957,11 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
         } else {
             implement_text::docs_record(&cx.head, &report, "").map_err(End::Failed)?
         };
-        env.writer.post_comment(id, &body).map_err(|e| {
-            End::Failed(format!(
-                "{id}: the {} record could not be posted: {e}",
-                cx.gate_name()
-            ))
-        })?;
+        env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the {} record could not be posted: {e}", cx.gate_name())))?;
     }
     reset(env, id, &[GREEN, SITE_SETUP, NO_VERDICT, NOCATCH]);
     env.gates.release(id, cx.gate_name());
-    Ok(Next::Again(format!(
-        "the {} gate passed at {}; pushed and recorded",
-        cx.gate_name(),
-        cx.head
-    )))
+    Ok(Next::Again(format!("the {} gate passed at {}; pushed and recorded", cx.gate_name(), cx.head)))
 }
 
 // ------------------------------------------------------------------------------------------------------- the review
@@ -1333,19 +986,14 @@ fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
                 id,
                 &env.cfg.needs_review_label,
                 None,
-                &format!(
-                    "The review did not converge in {} rounds: the writer's changes keep drawing findings.",
-                    env.cfg.rounds_review
-                ),
+                &format!("The review did not converge in {} rounds: the writer's changes keep drawing findings.", env.cfg.rounds_review),
             );
         }
     };
     interrupted(env)?;
     let report = report_of(env, cx).unwrap_or_default();
     let brief = cx.brief();
-    let answer = ask(env, id, "reviewer", || {
-        env.stations.reviewer(&brief, k, &report)
-    })?;
+    let answer = ask(env, id, "reviewer", || env.stations.reviewer(&brief, k, &report))?;
     let verdict = match answer.verdict {
         ReviewVerdict::Pass => Verdict::Pass,
         ReviewVerdict::Findings => Verdict::Findings,
@@ -1361,70 +1009,35 @@ fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
             fix: f.fix.clone(),
         })
         .collect();
-    let body = implement_text::review_record(
-        k,
-        verdict,
-        &cx.head,
-        answer.changes_stored_data,
-        &findings,
-        &answer.test_notes,
-    )
-    .map_err(|e| End::Failed(format!("the review cannot be recorded: {e}")))?;
+    let body = implement_text::review_record(k, verdict, &cx.head, answer.changes_stored_data, &findings, &answer.test_notes)
+        .map_err(|e| End::Failed(format!("the review cannot be recorded: {e}")))?;
     let body = redact(&body, env.secrets);
     interrupted(env)?;
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = now
         .comments
         .iter()
         .filter_map(parse_record)
         .any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Review { k: rk, sha, .. } if *rk == k && *sha == cx.head));
     if !recorded {
-        env.writer.post_comment(id, &body).map_err(|e| {
-            End::Failed(format!("{id}: the review record could not be posted: {e}"))
-        })?;
+        env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the review record could not be posted: {e}")))?;
     }
-    Ok(Next::Again(format!(
-        "review {k}: {}",
-        if verdict == Verdict::Pass {
-            "pass"
-        } else {
-            "findings"
-        }
-    )))
+    Ok(Next::Again(format!("review {k}: {}", if verdict == Verdict::Pass { "pass" } else { "findings" })))
 }
 
 /// What the gate(s) of the issue's flow said, for the reviewer and the evidence: the code flow's is both its gates' (red and green).
 fn report_of(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
-    if cx.flow == Flow::Code {
-        code_flow::review::gate_report(env, cx)
-    } else {
-        gate_report(cx)
-    }
+    if cx.flow == Flow::Code { code_flow::review::gate_report(env, cx) } else { gate_report(cx) }
 }
 
 /// The gate's report as the newest `docs` (or, in the tests flow, `tests`) record at the head holds it (between its fences).
 fn gate_report(cx: &Ctx) -> Option<String> {
     let at_head = |r: &&kiln_core::record::Record| match (&r.kind, cx.flow) {
-        (RecordKind::Docs { sha }, Flow::Docs) | (RecordKind::Tests { sha }, Flow::Tests) => {
-            *sha == cx.head
-        }
+        (RecordKind::Docs { sha }, Flow::Docs) | (RecordKind::Tests { sha }, Flow::Tests) => *sha == cx.head,
         _ => false,
     };
-    let record = cx
-        .facts
-        .records
-        .iter()
-        .filter(at_head)
-        .max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
-    let body = &cx
-        .text
-        .comments
-        .iter()
-        .find(|c| c.id == record.comment_id)?
-        .body;
+    let record = cx.facts.records.iter().filter(at_head).max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
+    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
     let mut lines = body.lines().skip(1).skip_while(|l| l.trim().is_empty());
     let fence = lines.next()?.trim().to_string();
     if !fence.starts_with("```") {
@@ -1448,41 +1061,29 @@ struct Saved {
 }
 
 fn saved_path(env: &ImplementEnv, id: &str, head: &str) -> Result<PathBuf, End> {
-    let implement = env
-        .cfg
-        .implement()
-        .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::implement::workspace::issue_number(id)
-        .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
+    let implement = env.cfg.implement().map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
+    let number = crate::implement::workspace::issue_number(id).ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
     if head.is_empty() || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
         return failed(format!("{head:?} is not a commit id"));
     }
-    Ok(implement
-        .scratch_dir
-        .join(format!("clm-{number}"))
-        .join(format!("evidence-{head}.json")))
+    Ok(implement.scratch_dir.join(format!("clm-{number}")).join(format!("evidence-{head}.json")))
 }
 
 fn load_saved(path: &Path) -> Result<Option<Saved>, End> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| End::Failed(format!("{} is not readable: {e}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| End::Failed(format!("{} is not readable: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => failed(format!("{} cannot be read: {e}", path.display())),
     }
 }
 
 fn save(path: &Path, saved: &Saved) -> Result<(), End> {
-    let fail = |e: &dyn std::fmt::Display| {
-        End::Failed(format!("{} cannot be written: {e}", path.display()))
-    };
+    let fail = |e: &dyn std::fmt::Display| End::Failed(format!("{} cannot be written: {e}", path.display()));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| fail(&e))?;
     }
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_string(saved).map_err(|e| fail(&e))?)
-        .map_err(|e| fail(&e))?;
+    std::fs::write(&temp, serde_json::to_string(saved).map_err(|e| fail(&e))?).map_err(|e| fail(&e))?;
     std::fs::rename(&temp, path).map_err(|e| fail(&e))
 }
 
@@ -1491,20 +1092,13 @@ fn flat_names(shots: &[Shot]) -> Result<Vec<String>, String> {
     let mut seen: Vec<String> = Vec::new();
     for shot in shots {
         let name = &shot.file;
-        let flat = !name.is_empty()
-            && !name.contains(['/', '\\'])
-            && !name.starts_with('.')
-            && name.is_ascii();
+        let flat = !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.') && name.is_ascii();
         if !flat {
-            return Err(format!(
-                "the evidence file name {name:?} is not a flat plain name"
-            ));
+            return Err(format!("the evidence file name {name:?} is not a flat plain name"));
         }
         let lower = name.to_lowercase();
         if seen.contains(&lower) {
-            return Err(format!(
-                "the evidence file name {name:?} differs from another only in case, which a Mac cannot keep apart"
-            ));
+            return Err(format!("the evidence file name {name:?} differs from another only in case, which a Mac cannot keep apart"));
         }
         seen.push(lower);
     }
@@ -1516,41 +1110,24 @@ fn flat_names(shots: &[Shot]) -> Result<Vec<String>, String> {
 /// `.cjs` one; the `.png` names are returned, sorted. Any other entry (a folder, a link, a hidden file, another kind of file) is an
 /// error: nothing is published past it.
 fn accept_names(folder: &Path) -> Result<Vec<String>, String> {
-    let entries = std::fs::read_dir(folder).map_err(|e| {
-        format!(
-            "the acceptance folder {} cannot be read: {e}",
-            folder.display()
-        )
-    })?;
+    let entries = std::fs::read_dir(folder).map_err(|e| format!("the acceptance folder {} cannot be read: {e}", folder.display()))?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("the acceptance folder cannot be listed: {e}"))?;
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            return Err(format!(
-                "the acceptance folder holds a name that is not text: {:?}",
-                entry.file_name()
-            ));
+            return Err(format!("the acceptance folder holds a name that is not text: {:?}", entry.file_name()));
         };
         let plain = [".png", ".cjs"].iter().any(|ext| {
             name.strip_suffix(ext).is_some_and(|stem| {
-                stem.starts_with(|c: char| c.is_ascii_alphanumeric())
-                    && stem
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+                stem.starts_with(|c: char| c.is_ascii_alphanumeric()) && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
             })
         }) && !name.contains("..");
         if !plain {
-            return Err(format!(
-                "the acceptance folder holds {name:?}, which is not a plain .png or .cjs name"
-            ));
+            return Err(format!("the acceptance folder holds {name:?}, which is not a plain .png or .cjs name"));
         }
-        let meta = entry
-            .metadata()
-            .map_err(|e| format!("{name:?} cannot be read: {e}"))?;
+        let meta = entry.metadata().map_err(|e| format!("{name:?} cannot be read: {e}"))?;
         if !meta.file_type().is_file() {
-            return Err(format!(
-                "{name:?} in the acceptance folder is not a regular file"
-            ));
+            return Err(format!("{name:?} in the acceptance folder is not a regular file"));
         }
         if name.ends_with(".png") {
             names.push(name);
@@ -1565,9 +1142,7 @@ fn proof_within(answer: &EvidenceAnswer, shots: &[Shot]) -> Result<(), String> {
     let known: Vec<u64> = shots.iter().map(|s| u64::from(s.n)).collect();
     for proof in &answer.proof {
         if let Some(bad) = proof.steps.iter().find(|n| !known.contains(n)) {
-            return Err(format!(
-                "invalid result: the proof names step {bad}, but only steps {known:?} were captured"
-            ));
+            return Err(format!("invalid result: the proof names step {bad}, but only steps {known:?} were captured"));
         }
     }
     Ok(())
@@ -1587,29 +1162,15 @@ fn evidence(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
 }
 
 /// Capture, then the evidence-check station. `Err(next)` leaves the step for this action (gaps, a wait, a hand-back).
-fn capture_and_check(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    path: &Path,
-) -> Result<Result<Saved, Next>, End> {
+fn capture_and_check(env: &ImplementEnv, cx: &Ctx, path: &Path) -> Result<Result<Saved, Next>, End> {
     let id = cx.id;
-    let report = report_of(env, cx).ok_or_else(|| {
-        End::Failed(format!(
-            "the {} record at the head holds no report to show",
-            cx.gate_name()
-        ))
-    })?;
-    let changed = env
-        .git
-        .changed_files(&cx.ws.dir)
-        .map_err(|e| End::Failed(format!("the changed files cannot be read: {e}")))?;
+    let report = report_of(env, cx).ok_or_else(|| End::Failed(format!("the {} record at the head holds no report to show", cx.gate_name())))?;
+    let changed = env.git.changed_files(&cx.ws.dir).map_err(|e| End::Failed(format!("the changed files cannot be read: {e}")))?;
     // The code flow's capture runs in the app sandbox, which makes its own database: the host's is never asked for.
     let database_url = if cx.flow == Flow::Code {
         String::new()
     } else {
-        env.gates
-            .database_url(id, cx.ws.port)
-            .map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
+        env.gates.database_url(id, cx.ws.port).map_err(|e| End::Failed(format!("the issue's database cannot be had: {e}")))?
     };
     interrupted(env)?;
     let req = CaptureReq {
@@ -1626,20 +1187,10 @@ fn capture_and_check(
     let captured = match env.capture.capture(&req) {
         Ok(captured) => captured,
         Err(CaptureError::Busy) => {
-            return Err(End::Waiting(
-                "the heavy steps are at their limit; the evidence is captured next pass"
-                    .to_string(),
-            ));
+            return Err(End::Waiting("the heavy steps are at their limit; the evidence is captured next pass".to_string()));
         }
         Err(CaptureError::Gap(why)) => {
-            return handed(
-                env,
-                id,
-                &env.cfg.needs_review_label,
-                None,
-                &format!("The evidence cannot be had:\n{why}"),
-            )
-            .map(Err);
+            return handed(env, id, &env.cfg.needs_review_label, None, &format!("The evidence cannot be had:\n{why}")).map(Err);
         }
     };
     if let Err(why) = flat_names(&captured.shots) {
@@ -1647,50 +1198,34 @@ fn capture_and_check(
     }
     interrupted(env)?;
     let brief = cx.brief();
-    let answer = ask(env, id, "evidence-check station", || {
-        match env.stations.evidence_check(&brief, &captured) {
-            Ran::Done(answer) => match proof_within(&answer, &captured.shots) {
-                Ok(()) => Ran::Done(answer),
-                Err(why) => Ran::Bad(why),
-            },
-            other => other,
-        }
+    let answer = ask(env, id, "evidence-check station", || match env.stations.evidence_check(&brief, &captured) {
+        Ran::Done(answer) => match proof_within(&answer, &captured.shots) {
+            Ok(()) => Ran::Done(answer),
+            Err(why) => Ran::Bad(why),
+        },
+        other => other,
     })?;
     if answer.verdict == EvidenceVerdict::Gaps {
         let n = bump(env, id, EVIDENCE)?;
-        let gaps = answer
-            .gaps
-            .iter()
-            .map(|g| format!("- {g}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let gaps = answer.gaps.iter().map(|g| format!("- {g}")).collect::<Vec<_>>().join("\n");
         if n > env.cfg.rounds_evidence {
             return handed(
                 env,
                 id,
                 &env.cfg.needs_review_label,
                 Some(n),
-                &format!(
-                    "The evidence still has gaps after {} rounds:\n{gaps}",
-                    env.cfg.rounds_evidence
-                ),
+                &format!("The evidence still has gaps after {} rounds:\n{gaps}", env.cfg.rounds_evidence),
             )
             .map(Err);
         }
-        return Ok(Err(Next::Again(format!(
-            "evidence round {n} has gaps; captured again next"
-        ))));
+        return Ok(Err(Next::Again(format!("evidence round {n} has gaps; captured again next"))));
     }
     let saved = Saved {
         head: cx.head.clone(),
         dir: captured.dir.clone(),
         shots: captured.shots.clone(),
         skipped: captured.skipped.clone(),
-        proof: answer
-            .proof
-            .iter()
-            .map(|p| (p.behaviour.clone(), p.steps.clone()))
-            .collect(),
+        proof: answer.proof.iter().map(|p| (p.behaviour.clone(), p.steps.clone())).collect(),
     };
     save(path, &saved)?;
     Ok(Ok(saved))
@@ -1704,29 +1239,18 @@ fn publish_and_open(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<Next,
     let found = env.pubr.find_pr(&cx.raw.branch).map_err(|e| pr_end(&e))?;
     let forks = found.ignored_forks.clone();
     let (number, url) = match found.pr {
-        Some(PrRef {
-            author_is_bot: false,
-            number,
-            ..
-        }) => {
+        Some(PrRef { author_is_bot: false, number, .. }) => {
             return handed(
                 env,
                 id,
                 &env.cfg.needs_review_label,
                 None,
-                &format!(
-                    "PR #{number} holds the issue's branch but was not opened by the App, so it is not edited."
-                ),
+                &format!("PR #{number} holds the issue's branch but was not opened by the App, so it is not edited."),
             );
         }
         Some(pr) => (pr.number, pr.url),
         None => {
-            if env
-                .open_prs
-                .open_factory_prs()
-                .map_err(|e| End::Failed(format!("the open PRs cannot be counted: {e}")))?
-                >= env.cfg.caps_awaiting_approval
-            {
+            if env.open_prs.open_factory_prs().map_err(|e| End::Failed(format!("the open PRs cannot be counted: {e}")))? >= env.cfg.caps_awaiting_approval {
                 return Err(End::Waiting(format!(
                     "{} factory PRs await approval, which is the most: no PR opens until one is merged",
                     env.cfg.caps_awaiting_approval
@@ -1735,24 +1259,11 @@ fn publish_and_open(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<Next,
             interrupted(env)?;
             // The mark comes BEFORE the open: a pass killed after the PR exists and before it could note a half-written body
             // still finds the mark. It is cleared once the open says the body is whole.
-            env.store
-                .set_mark(id, "pr-body-pending", 1)
-                .map_err(|e| End::Failed(e.to_string()))?;
-            match env
-                .pubr
-                .open_or_edit_pr(&cx.raw.branch, &cx.raw.title_or(cx), &input)
-                .map_err(|e| pr_end(&e))?
-            {
-                PrWrite::Opened {
-                    number,
-                    url,
-                    body_pending,
-                    ..
-                } => {
+            env.store.set_mark(id, "pr-body-pending", 1).map_err(|e| End::Failed(e.to_string()))?;
+            match env.pubr.open_or_edit_pr(&cx.raw.branch, &cx.raw.title_or(cx), &input).map_err(|e| pr_end(&e))? {
+                PrWrite::Opened { number, url, body_pending, .. } => {
                     if !body_pending {
-                        env.store
-                            .set_mark(id, "pr-body-pending", 0)
-                            .map_err(|e| End::Failed(e.to_string()))?;
+                        env.store.set_mark(id, "pr-body-pending", 0).map_err(|e| End::Failed(e.to_string()))?;
                     }
                     (number, url)
                 }
@@ -1766,18 +1277,9 @@ fn publish_and_open(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<Next,
     let ignored = if forks.is_empty() {
         String::new()
     } else {
-        format!(
-            " (ignored the fork PR(s) {})",
-            forks
-                .iter()
-                .map(|n| format!("#{n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+        format!(" (ignored the fork PR(s) {})", forks.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))
     };
-    Ok(Next::Again(format!(
-        "evidence published; PR #{number} recorded{ignored}"
-    )))
+    Ok(Next::Again(format!("evidence published; PR #{number} recorded{ignored}")))
 }
 
 /// The evidence files onto the evidence branch, once per head (`force` again when the branch no longer holds them).
@@ -1785,29 +1287,19 @@ fn publish_once(env: &ImplementEnv, cx: &Ctx, saved: &Saved, force: bool) -> Res
     let id = cx.id;
     let names = flat_names(&saved.shots).map_err(End::Failed)?;
     let mark = format!("evidence-published:{}", cx.head);
-    if force
-        || env
-            .store
-            .mark(id, &mark)
-            .map_err(|e| End::Failed(e.to_string()))?
-            .is_none()
-    {
+    if force || env.store.mark(id, &mark).map_err(|e| End::Failed(e.to_string()))?.is_none() {
         interrupted(env)?;
-        env.pubr
-            .publish_evidence(id, &cx.head, &saved.dir, &names)
-            .map_err(|e| End::Failed(format!("the evidence could not be published: {e}")))?;
-        env.store
-            .set_mark(id, &mark, (env.now)())
-            .map_err(|e| End::Failed(e.to_string()))?;
+        env.pubr.publish_evidence(id, &cx.head, &saved.dir, &names).map_err(|e| End::Failed(format!("the evidence could not be published: {e}")))?;
+        env.store.set_mark(id, &mark, (env.now)()).map_err(|e| End::Failed(e.to_string()))?;
     }
     Ok(())
 }
 
 fn pr_end(e: &PrError) -> End {
     match e {
-        PrError::Multiple(numbers) => End::Failed(format!(
-            "more than one open PR holds the issue's branch ({numbers:?}): the issue is left as it is for a person to look"
-        )),
+        PrError::Multiple(numbers) => {
+            End::Failed(format!("more than one open PR holds the issue's branch ({numbers:?}): the issue is left as it is for a person to look"))
+        }
         PrError::Failed(why) => End::Failed(format!("the PR cannot be read or written: {why}")),
     }
 }
@@ -1816,23 +1308,12 @@ fn pr_end(e: &PrError) -> End {
 fn post_pr_record(env: &ImplementEnv, cx: &Ctx, number: u64, url: &str) -> Result<(), End> {
     let id = cx.id;
     if pr_number_of(url, &env.cfg.repo) != Some(number) {
-        return failed(format!(
-            "{url:?} is not the address of PR #{number} in {}, so no record names it",
-            env.cfg.repo
-        ));
+        return failed(format!("{url:?} is not the address of PR #{number} in {}, so no record names it", env.cfg.repo));
     }
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
-    let recorded =
-        now.comments.iter().filter_map(parse_record).any(|r| {
-            env.trust.counts(&r) && matches!(&r.kind, RecordKind::Pr { url: u } if u == url)
-        });
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let recorded = now.comments.iter().filter_map(parse_record).any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Pr { url: u } if u == url));
     if !recorded {
-        env.writer
-            .post_comment(id, &implement_text::pr_record(url))
-            .map_err(|e| End::Failed(format!("{id}: the PR record could not be posted: {e}")))?;
+        env.writer.post_comment(id, &implement_text::pr_record(url)).map_err(|e| End::Failed(format!("{id}: the PR record could not be posted: {e}")))?;
     }
     Ok(())
 }
@@ -1844,11 +1325,7 @@ trait TitleOr {
 impl TitleOr for RawIssue {
     /// The issue's title as the PR's: what it does.
     fn title_or(&self, cx: &Ctx) -> String {
-        if cx.text.title.trim().is_empty() {
-            self.title.clone()
-        } else {
-            cx.text.title.clone()
-        }
+        if cx.text.title.trim().is_empty() { self.title.clone() } else { cx.text.title.clone() }
     }
 }
 
@@ -1865,12 +1342,7 @@ fn section(plan: &str, name: &str) -> Vec<String> {
             continue;
         }
         if inside && !line.trim().is_empty() {
-            lines.push(
-                line.trim()
-                    .trim_start_matches(['-', '*'])
-                    .trim()
-                    .to_string(),
-            );
+            lines.push(line.trim().trim_start_matches(['-', '*']).trim().to_string());
         }
     }
     lines
@@ -1883,17 +1355,8 @@ fn pr_input(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<PrInput, End>
     let r = |t: &str| redact(t, env.secrets);
     let url_of = |file: &str| evidence_url(&env.cfg.repo, base, cx.id, &cx.head, file);
     let proof_of = |n: u32| -> String {
-        let behaviours: Vec<&str> = saved
-            .proof
-            .iter()
-            .filter(|(_, steps)| steps.contains(&u64::from(n)))
-            .map(|(b, _)| b.as_str())
-            .collect();
-        if behaviours.is_empty() {
-            String::new()
-        } else {
-            format!(" (shows: {})", r(&behaviours.join("; ")))
-        }
+        let behaviours: Vec<&str> = saved.proof.iter().filter(|(_, steps)| steps.contains(&u64::from(n))).map(|(b, _)| b.as_str()).collect();
+        if behaviours.is_empty() { String::new() } else { format!(" (shows: {})", r(&behaviours.join("; "))) }
     };
     let mut proof: Vec<ProofItem> = saved
         .shots
@@ -1901,39 +1364,18 @@ fn pr_input(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<PrInput, End>
         .map(|shot| {
             let caption = format!("{}{}", r(&shot.caption), proof_of(shot.n));
             let url = url_of(&shot.file);
-            let is_image = shot.file.rsplit('.').next().is_some_and(|ext| {
-                matches!(
-                    ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "gif" | "webp"
-                )
-            });
+            let is_image = shot.file.rsplit('.').next().is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"));
             match (&shot.text, is_image) {
-                (None, _) | (_, true) => ProofItem::Image {
-                    step: Some(shot.n),
-                    caption,
-                    url,
-                },
-                (Some(text), false) if shot.n == 1 => ProofItem::Report {
-                    caption,
-                    text: r(text),
-                    url,
-                },
-                (Some(text), false) => ProofItem::Text {
-                    step: Some(shot.n),
-                    caption,
-                    text: r(text),
-                    url,
-                },
+                (None, _) | (_, true) => ProofItem::Image { step: Some(shot.n), caption, url },
+                (Some(text), false) if shot.n == 1 => ProofItem::Report { caption, text: r(text), url },
+                (Some(text), false) => ProofItem::Text { step: Some(shot.n), caption, text: r(text), url },
             }
         })
         .collect();
     let behaviours: Vec<String> = section(&cx.plan, "Change").iter().map(|b| r(b)).collect();
     let mut unknowns = Vec::new();
     let mut risk_surface = "Documentation pages only; no product code changes";
-    let (mut release, mut risk_level) = (
-        Release::for_new(cx.flow).unwrap_or(Release::None),
-        RiskLevel::Low,
-    );
+    let (mut release, mut risk_level) = (Release::for_new(cx.flow).unwrap_or(Release::None), RiskLevel::Low);
     if cx.flow == Flow::Code {
         // The plan's level, the diff's surface and the review's notes.
         let parts = code_flow::evidence::pr_parts(env, cx, &saved.shots)?;
@@ -1946,10 +1388,7 @@ fn pr_input(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<PrInput, End>
         proof.splice(
             0..0,
             extra.proof.into_iter().map(|item| match item {
-                ProofItem::TestFault { test, fault } => ProofItem::TestFault {
-                    test: r(&test),
-                    fault: r(&fault),
-                },
+                ProofItem::TestFault { test, fault } => ProofItem::TestFault { test: r(&test), fault: r(&fault) },
                 ProofItem::Uncaught { fault } => ProofItem::Uncaught { fault: r(&fault) },
                 other => other,
             }),
@@ -1958,34 +1397,20 @@ fn pr_input(env: &ImplementEnv, cx: &Ctx, saved: &Saved) -> Result<PrInput, End>
         risk_surface = "Tests only; no product code changes";
     }
     if !saved.skipped.is_empty() {
-        unknowns.push(r(&format!(
-            "Not shown, as not evidence-bearing: {}",
-            saved.skipped.join(", ")
-        )));
+        unknowns.push(r(&format!("Not shown, as not evidence-bearing: {}", saved.skipped.join(", "))));
     }
     let out_of_scope = r(&section(&cx.plan, "Out of scope").join("\n"));
     Ok(PrInput {
         key: cx.id.to_string(),
         issue_title: r(&cx.text.title),
         flow: cx.flow,
-        what_it_does: behaviours
-            .first()
-            .cloned()
-            .unwrap_or_else(|| r(&cx.text.title)),
-        behaviours: if behaviours.is_empty() {
-            vec![r(&cx.text.title)]
-        } else {
-            behaviours
-        },
+        what_it_does: behaviours.first().cloned().unwrap_or_else(|| r(&cx.text.title)),
+        behaviours: if behaviours.is_empty() { vec![r(&cx.text.title)] } else { behaviours },
         proof,
         risk_surface: risk_surface.to_string(),
         risk_level,
         unknowns,
-        out_of_scope: if out_of_scope.is_empty() {
-            "Nothing else is changed.".to_string()
-        } else {
-            out_of_scope
-        },
+        out_of_scope: if out_of_scope.is_empty() { "Nothing else is changed.".to_string() } else { out_of_scope },
         release,
         pr_number_hint: None,
     })
@@ -2006,48 +1431,22 @@ fn prepare(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
             id,
             &env.cfg.needs_review_label,
             None,
-            &format!(
-                "PR #{} holds the issue's branch but was not opened by the App, so it is not prepared.",
-                pr.number
-            ),
+            &format!("PR #{} holds the issue's branch but was not opened by the App, so it is not prepared.", pr.number),
         );
     }
     post_pr_record(env, cx, pr.number, &pr.url)?;
     // A body the open left half written is written again before anything relies on it.
-    if env
-        .store
-        .mark(id, "pr-body-pending")
-        .map_err(|e| End::Failed(e.to_string()))?
-        .is_some_and(|n| n > 0)
+    if env.store.mark(id, "pr-body-pending").map_err(|e| End::Failed(e.to_string()))?.is_some_and(|n| n > 0)
         && let Some(saved) = load_saved(&saved_path(env, id, &cx.head)?)?
     {
-        env.pubr
-            .edit_pr(pr.number, &pr_input(env, cx, &saved)?)
-            .map_err(|e| pr_end(&e))?;
-        env.store
-            .set_mark(id, "pr-body-pending", 0)
-            .map_err(|e| End::Failed(e.to_string()))?;
+        env.pubr.edit_pr(pr.number, &pr_input(env, cx, &saved)?).map_err(|e| pr_end(&e))?;
+        env.store.set_mark(id, "pr-body-pending", 0).map_err(|e| End::Failed(e.to_string()))?;
     }
-    let first = env
-        .store
-        .mark_once(id, &format!("prepared:{}", pr.head), (env.now)())
-        .map_err(|e| End::Failed(e.to_string()))?;
+    let first = env.store.mark_once(id, &format!("prepared:{}", pr.head), (env.now)()).map_err(|e| End::Failed(e.to_string()))?;
     let minutes = u32::try_from(((env.now)() - first).max(0) / 60).unwrap_or(u32::MAX);
-    let faults = if cx.flow == Flow::Tests {
-        tests_flow::faults_section(&cx.plan)
-    } else {
-        None
-    };
-    let req = PrepareReq {
-        issue: id,
-        flow: cx.flow,
-        pr: pr.number,
-        dir: &cx.ws.dir,
-        branch: &cx.raw.branch,
-        minutes_waited: minutes,
-        port: cx.ws.port,
-        faults,
-    };
+    let faults = if cx.flow == Flow::Tests { tests_flow::faults_section(&cx.plan) } else { None };
+    let req =
+        PrepareReq { issue: id, flow: cx.flow, pr: pr.number, dir: &cx.ws.dir, branch: &cx.raw.branch, minutes_waited: minutes, port: cx.ws.port, faults };
     match env.prepare.prepare(&req) {
         PrepOutcome::Ready => to_review::ready(env, cx, &pr),
         PrepOutcome::Waiting(why) => Err(End::Waiting(why)),
@@ -2062,18 +1461,11 @@ fn prepare(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
 /// The report as text, and whether the pass went without an error (the exit code is 0).
 pub fn render_report(r: &ImplementReport, dry_run: bool) -> (String, bool) {
     let mut out = String::new();
-    let mode = if dry_run {
-        "Implement (dry run)"
-    } else {
-        "Implement"
-    };
+    let mode = if dry_run { "Implement (dry run)" } else { "Implement" };
     if r.lines.is_empty() && r.errors.is_empty() {
         out.push_str(&format!("{mode}: idle, nothing to do\n"));
     } else {
-        out.push_str(&format!(
-            "{mode}: {} advanced, {} handed back, {} waiting\n",
-            r.advanced, r.handed_back, r.waiting
-        ));
+        out.push_str(&format!("{mode}: {} advanced, {} handed back, {} waiting\n", r.advanced, r.handed_back, r.waiting));
         for line in &r.lines {
             out.push_str(&format!("  {line}\n"));
         }

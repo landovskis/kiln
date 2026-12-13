@@ -91,10 +91,7 @@ pub fn shadow_once(
             Ok(raws) => raws,
             Err(e) => {
                 for project in cfg.projects.iter().filter(|p| p.team == team) {
-                    errors.push(ProjectError {
-                        project: project.name.clone(),
-                        message: e.to_string(),
-                    });
+                    errors.push(ProjectError { project: project.name.clone(), message: e.to_string() });
                 }
                 continue;
             }
@@ -114,39 +111,23 @@ pub fn shadow_once(
                         state: raw.state.clone(),
                         place: placement.place,
                         owner: placement.owner,
-                        pr: facts
-                            .pr
-                            .as_ref()
-                            .filter(|p| p.open)
-                            .map(|p| (p.number, p.head.clone())),
+                        pr: facts.pr.as_ref().filter(|p| p.open).map(|p| (p.number, p.head.clone())),
                         at: now,
                     });
                 }
                 // The issue has no decision; the others of its project go on.
-                Err(e) => errors.push(ProjectError {
-                    project: project.name.clone(),
-                    message: format!("{}: {e}", raw.key.identifier),
-                }),
+                Err(e) => errors.push(ProjectError { project: project.name.clone(), message: format!("{}: {e}", raw.key.identifier) }),
             }
         }
     }
     for d in &decisions {
         store.record(d)?;
     }
-    Ok(ShadowReport {
-        decisions,
-        unplaced,
-        errors,
-        at: now,
-    })
+    Ok(ShadowReport { decisions, unplaced, errors, at: now })
 }
 
 /// One issue with what the other sources know of it.
-fn read_issue(
-    raw: &RawIssue,
-    prs: &dyn PrSource,
-    git: &dyn GitSource,
-) -> Result<IssueFacts, SourceError> {
+fn read_issue(raw: &RawIssue, prs: &dyn PrSource, git: &dyn GitSource) -> Result<IssueFacts, SourceError> {
     let BranchPrs { pr, merged } = prs.prs_for_branch(&raw.branch)?;
     let wt = git.worktree(&raw.key.identifier)?;
     Ok(to_facts(raw, pr, merged, wt))
@@ -174,13 +155,7 @@ mod tests {
     fn shadow_once_writes_only_to_its_own_store() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(1, "Todo", Some("p1")),
-                issue(2, "In Progress", Some("p1")),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), issue(2, "In Progress", Some("p1"))]));
         let others = FakeOthers::default();
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
@@ -195,67 +170,29 @@ mod tests {
         // Every call to a source was a read method; the traits have no others.
         let calls = issues.calls.borrow();
         assert_eq!(calls.len(), 1);
-        assert_eq!(
-            calls[0],
-            "issues_for_team Cityloom Todo,Triage,Backlog,In Progress,In Review done Done since 1795600800"
-        );
+        assert_eq!(calls[0], "issues_for_team Cityloom Todo,Triage,Backlog,In Progress,In Review done Done since 1795600800");
         let other_calls = others.calls.borrow();
-        assert_eq!(
-            other_calls.len(),
-            4,
-            "one PR read and one worktree read per issue"
-        );
-        assert!(
-            other_calls
-                .iter()
-                .all(|c| c.starts_with("prs_for_branch ") || c.starts_with("worktree "))
-        );
+        assert_eq!(other_calls.len(), 4, "one PR read and one worktree read per issue");
+        assert!(other_calls.iter().all(|c| c.starts_with("prs_for_branch ") || c.starts_with("worktree ")));
     }
 
     #[test]
     fn shadow_records_the_open_pr_of_an_issue() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(1, "In Review", Some("p1")),
-                issue(2, "In Review", Some("p1")),
-                issue(3, "In Review", Some("p1")),
-            ]),
-        );
+        issues
+            .by_team
+            .insert("Cityloom".into(), Ok(vec![issue(1, "In Review", Some("p1")), issue(2, "In Review", Some("p1")), issue(3, "In Review", Some("p1"))]));
         let mut others = FakeOthers::default();
-        others.prs.insert(
-            "factory/clm-1".into(),
-            PrFacts {
-                number: 1001,
-                open: true,
-                head: "4be19c2".into(),
-            },
-        );
-        others.prs.insert(
-            "factory/clm-2".into(),
-            PrFacts {
-                number: 1002,
-                open: false,
-                head: "aaaaaaa".into(),
-            },
-        );
+        others.prs.insert("factory/clm-1".into(), PrFacts { number: 1001, open: true, head: "4be19c2".into() });
+        others.prs.insert("factory/clm-2".into(), PrFacts { number: 1002, open: false, head: "aaaaaaa".into() });
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
 
         run(&cfg, &issues, &others, &store);
 
         let details = store.decision_details();
-        assert_eq!(
-            details[0],
-            (
-                "CLM-1".to_string(),
-                Some("Title 1".to_string()),
-                Some("In Review".to_string()),
-                Some((1001, "4be19c2".to_string()))
-            )
-        );
+        assert_eq!(details[0], ("CLM-1".to_string(), Some("Title 1".to_string()), Some("In Review".to_string()), Some((1001, "4be19c2".to_string()))));
         assert_eq!(details[1].3, None, "a closed PR is not stored");
         assert_eq!(details[2].3, None, "no PR is none");
     }
@@ -264,13 +201,7 @@ mod tests {
     fn an_empty_or_missing_database_changes_no_placement() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(1, "Todo", Some("p1")),
-                issue(2, "In Review", Some("p1")),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), issue(2, "In Review", Some("p1"))]));
         let others = FakeOthers::default();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
@@ -290,9 +221,7 @@ mod tests {
     fn a_paused_project_is_still_placed() {
         let cfg = config(vec![project("p1", true)]);
         let mut issues = FakeIssues::default();
-        issues
-            .by_team
-            .insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1"))]));
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1"))]));
         let dir = tempfile::tempdir().unwrap();
         let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
         assert_eq!(report.decisions.len(), 1);
@@ -304,41 +233,22 @@ mod tests {
     fn an_unconfigured_project_issue_is_listed_not_placed() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(1, "Todo", Some("p1")),
-                issue(2, "Todo", Some("elsewhere")),
-                issue(3, "Todo", None),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), issue(2, "Todo", Some("elsewhere")), issue(3, "Todo", None)]));
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
         let report = run(&cfg, &issues, &FakeOthers::default(), &store);
         assert_eq!(report.decisions.len(), 1);
-        let unplaced: Vec<&str> = report
-            .unplaced
-            .iter()
-            .map(|k| k.identifier.as_str())
-            .collect();
+        let unplaced: Vec<&str> = report.unplaced.iter().map(|k| k.identifier.as_str()).collect();
         assert_eq!(unplaced, ["CLM-2", "CLM-3"]);
         assert_eq!(store.rows().len(), 1);
     }
 
     #[test]
     fn a_failing_team_read_is_recorded_against_each_of_its_projects_and_the_other_teams_go_on() {
-        let cfg = config(vec![
-            project("p1", false),
-            project_in("p3", "Cityloom"),
-            project_in("p2", "Other"),
-        ]);
+        let cfg = config(vec![project("p1", false), project_in("p3", "Cityloom"), project_in("p2", "Other")]);
         let mut issues = FakeIssues::default();
-        issues
-            .by_team
-            .insert("Cityloom".into(), Err(SourceError::Status(500)));
-        issues
-            .by_team
-            .insert("Other".into(), Ok(vec![issue(5, "Todo", Some("p2"))]));
+        issues.by_team.insert("Cityloom".into(), Err(SourceError::Status(500)));
+        issues.by_team.insert("Other".into(), Ok(vec![issue(5, "Todo", Some("p2"))]));
         let dir = tempfile::tempdir().unwrap();
         let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
         assert_eq!(report.decisions.len(), 1);
@@ -353,30 +263,15 @@ mod tests {
     fn issues_of_the_other_projects_of_a_team_are_not_read_further() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(1, "Todo", Some("p1")),
-                issue(2, "Todo", Some("elsewhere")),
-                issue(3, "Todo", None),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), issue(2, "Todo", Some("elsewhere")), issue(3, "Todo", None)]));
         let others = FakeOthers::default();
         let dir = tempfile::tempdir().unwrap();
         run(&cfg, &issues, &others, &store_in(&dir));
-        assert!(others.calls.borrow().iter().all(|c| !c.contains("clm-2")
-            && !c.contains("clm-3")
-            && !c.contains("CLM-2")
-            && !c.contains("CLM-3")));
+        assert!(others.calls.borrow().iter().all(|c| !c.contains("clm-2") && !c.contains("clm-3") && !c.contains("CLM-2") && !c.contains("CLM-3")));
     }
 
     fn deployed_by(author: &str) -> Comment {
-        Comment {
-            id: "d1".into(),
-            author: author.into(),
-            created_at: 1,
-            body: "**Factory \u{b7} deployed** https://github.com/o/r/actions/runs/1".into(),
-        }
+        Comment { id: "d1".into(), author: author.into(), created_at: 1, body: "**Factory \u{b7} deployed** https://github.com/o/r/actions/runs/1".into() }
     }
 
     #[test]
@@ -389,31 +284,15 @@ mod tests {
             i
         });
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![waiting.clone(), deployed.clone()]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![waiting.clone(), deployed.clone()]));
         let mut others = FakeOthers::default();
         others.merged.insert(waiting.branch.clone());
         others.merged.insert(deployed.branch.clone());
         let dir = tempfile::tempdir().unwrap();
         let report = run(&cfg, &issues, &others, &store_in(&dir));
-        let placed: Vec<(&str, Place, Loop)> = report
-            .decisions
-            .iter()
-            .map(|d| (d.key.identifier.as_str(), d.place, d.owner))
-            .collect();
-        assert_eq!(
-            placed,
-            [
-                ("CLM-7", Place::WatchDeploy, Loop::Deploy),
-                ("CLM-8", Place::Closed, Loop::None)
-            ]
-        );
-        assert!(
-            issues.calls.borrow()[0].ends_with("done Done since 1795600800"),
-            "Done issues updated in the last seven days are read"
-        );
+        let placed: Vec<(&str, Place, Loop)> = report.decisions.iter().map(|d| (d.key.identifier.as_str(), d.place, d.owner)).collect();
+        assert_eq!(placed, [("CLM-7", Place::WatchDeploy, Loop::Deploy), ("CLM-8", Place::Closed, Loop::None)]);
+        assert!(issues.calls.borrow()[0].ends_with("done Done since 1795600800"), "Done issues updated in the last seven days are read");
     }
 
     #[test]
@@ -423,9 +302,7 @@ mod tests {
         let mut i = issue(9, "Done", Some("p1"));
         i.comments.push(deployed_by("stranger"));
         let mut issues = FakeIssues::default();
-        issues
-            .by_team
-            .insert("Cityloom".into(), Ok(vec![i.clone()]));
+        issues.by_team.insert("Cityloom".into(), Ok(vec![i.clone()]));
         let mut others = FakeOthers::default();
         others.merged.insert(i.branch.clone());
         let dir = tempfile::tempdir().unwrap();
@@ -443,56 +320,29 @@ mod tests {
         }
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues
-            .by_team
-            .insert("Cityloom".into(), Ok(vec![issue(12, "Todo", Some("p1"))]));
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(12, "Todo", Some("p1"))]));
         let dir = tempfile::tempdir().unwrap();
-        let report = shadow_once(
-            &cfg,
-            &issues,
-            &BadPrs,
-            &FakeOthers::default(),
-            &store_in(&dir),
-            NOW,
-        )
-        .unwrap();
+        let report = shadow_once(&cfg, &issues, &BadPrs, &FakeOthers::default(), &store_in(&dir), NOW).unwrap();
         assert_eq!(report.errors[0].project, "name-p1");
         assert_eq!(report.errors[0].message, "CLM-12: command failed: gh broke");
-        assert!(
-            report.decisions.is_empty(),
-            "the issue with the error has no decision"
-        );
+        assert!(report.decisions.is_empty(), "the issue with the error has no decision");
     }
 
     #[test]
     fn one_bad_issue_does_not_blind_its_project() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                issue(11, "Todo", Some("p1")),
-                issue(12, "Todo", Some("p1")),
-                issue(13, "In Progress", Some("p1")),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(11, "Todo", Some("p1")), issue(12, "Todo", Some("p1")), issue(13, "In Progress", Some("p1"))]));
         let mut others = FakeOthers::default();
         others.failing_worktrees.insert("CLM-12".into());
         let dir = tempfile::tempdir().unwrap();
         let store = store_in(&dir);
         let report = run(&cfg, &issues, &others, &store);
-        let placed: Vec<&str> = report
-            .decisions
-            .iter()
-            .map(|d| d.key.identifier.as_str())
-            .collect();
+        let placed: Vec<&str> = report.decisions.iter().map(|d| d.key.identifier.as_str()).collect();
         assert_eq!(placed, ["CLM-11", "CLM-13"]);
         assert_eq!(report.errors.len(), 1);
         assert_eq!(report.errors[0].project, "name-p1");
-        assert_eq!(
-            report.errors[0].message,
-            "CLM-12: command failed: CLM-12 is not a repository"
-        );
+        assert_eq!(report.errors[0].message, "CLM-12: command failed: CLM-12 is not a repository");
         assert_eq!(store.rows().len(), 2);
     }
 
@@ -500,9 +350,7 @@ mod tests {
     fn a_new_issue_is_placed_for_the_intake_loop() {
         let cfg = config(vec![project("p1", false)]);
         let mut issues = FakeIssues::default();
-        issues
-            .by_team
-            .insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1"))]));
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1"))]));
         let dir = tempfile::tempdir().unwrap();
         let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
         assert_eq!(report.decisions[0].owner, Loop::Intake);

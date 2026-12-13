@@ -71,9 +71,7 @@ pub fn validate(value: &Value) -> Result<TriageResult, String> {
         "needs-review" => Verdict::NeedsReview,
         "needs-setup" => Verdict::NeedsSetup,
         other => {
-            return Err(format!(
-                "`verdict` is not feasible, needs-review or needs-setup: {other}"
-            ));
+            return Err(format!("`verdict` is not feasible, needs-review or needs-setup: {other}"));
         }
     };
     let flow = match string_field(value, "flow")? {
@@ -92,19 +90,9 @@ pub fn validate(value: &Value) -> Result<TriageResult, String> {
         Some(_) => return Err("`question` must be a string".to_string()),
     };
     if verdict != Verdict::Feasible && question.is_none() {
-        return Err(
-            "`question` is required and must not be empty for needs-review and needs-setup"
-                .to_string(),
-        );
+        return Err("`question` is required and must not be empty for needs-review and needs-setup".to_string());
     }
-    Ok(TriageResult {
-        verdict,
-        flow,
-        how_to_build,
-        how_to_test,
-        how_to_exercise,
-        question,
-    })
+    Ok(TriageResult { verdict, flow, how_to_build, how_to_test, how_to_exercise, question })
 }
 
 #[cfg(test)]
@@ -161,40 +149,18 @@ mod tests {
             };
             assert!(validate(&v).unwrap_err().contains("question"));
         }
-        let ok = validate(&with(
-            base("needs-setup"),
-            "question",
-            json!("run is blank"),
-        ))
-        .unwrap();
+        let ok = validate(&with(base("needs-setup"), "question", json!("run is blank"))).unwrap();
         assert_eq!(ok.verdict, Verdict::NeedsSetup);
     }
 
     #[test]
     fn an_unknown_flow_or_verdict_is_invalid() {
-        assert!(
-            validate(&with(base("feasible"), "flow", json!("deploy")))
-                .unwrap_err()
-                .contains("flow")
-        );
+        assert!(validate(&with(base("feasible"), "flow", json!("deploy"))).unwrap_err().contains("flow"));
         assert!(validate(&with(base("feasible"), "flow", json!("Code"))).is_err());
-        assert!(
-            validate(&base("needs_review"))
-                .unwrap_err()
-                .contains("verdict")
-        );
+        assert!(validate(&base("needs_review")).unwrap_err().contains("verdict"));
         assert!(validate(&base("Feasible")).is_err());
-        for (f, want) in [
-            ("code", Flow::Code),
-            ("docs", Flow::Docs),
-            ("tests", Flow::Tests),
-        ] {
-            assert_eq!(
-                validate(&with(base("feasible"), "flow", json!(f)))
-                    .unwrap()
-                    .flow,
-                want
-            );
+        for (f, want) in [("code", Flow::Code), ("docs", Flow::Docs), ("tests", Flow::Tests)] {
+            assert_eq!(validate(&with(base("feasible"), "flow", json!(f))).unwrap().flow, want);
         }
     }
 
@@ -211,28 +177,13 @@ mod tests {
     fn extra_fields_are_ignored_but_wrong_types_are_invalid() {
         assert!(validate(&with(base("feasible"), "confidence", json!(0.9))).is_ok());
         assert!(validate(&json!([1])).is_err());
-        for key in [
-            "verdict",
-            "flow",
-            "howToBuild",
-            "howToTest",
-            "howToExercise",
-        ] {
-            assert!(
-                validate(&with(base("feasible"), key, json!(3)))
-                    .unwrap_err()
-                    .contains(key),
-                "{key}"
-            );
+        for key in ["verdict", "flow", "howToBuild", "howToTest", "howToExercise"] {
+            assert!(validate(&with(base("feasible"), key, json!(3))).unwrap_err().contains(key), "{key}");
             let mut v = base("feasible");
             v.as_object_mut().unwrap().remove(key);
             assert!(validate(&v).unwrap_err().contains(key), "missing {key}");
         }
-        assert!(
-            validate(&with(base("feasible"), "question", json!(3)))
-                .unwrap_err()
-                .contains("question")
-        );
+        assert!(validate(&with(base("feasible"), "question", json!(3))).unwrap_err().contains("question"));
         assert!(validate(&with(base("feasible"), "question", Value::Null)).is_err());
     }
 
@@ -241,9 +192,7 @@ mod tests {
     /// `allOf` of `if`/`then`. Anything else in the schema panics, so a
     /// feature the checker does not know cannot pass silently.
     fn check(schema: &Value, v: &Value) -> bool {
-        let Some(obj) = schema.as_object() else {
-            panic!("schema node must be an object")
-        };
+        let Some(obj) = schema.as_object() else { panic!("schema node must be an object") };
         for (key, rule) in obj {
             let ok = match key.as_str() {
                 "type" => match rule.as_str().unwrap() {
@@ -251,24 +200,13 @@ mod tests {
                     "string" => v.is_string(),
                     t => panic!("unknown type {t}"),
                 },
-                "required" => rule
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|k| v.get(k.as_str().unwrap()).is_some()),
+                "required" => rule.as_array().unwrap().iter().all(|k| v.get(k.as_str().unwrap()).is_some()),
                 "enum" => rule.as_array().unwrap().contains(v),
-                "properties" => rule
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .all(|(k, sub)| v.get(k).is_none_or(|x| check(sub, x))),
-                "minLength" => v
-                    .as_str()
-                    .is_none_or(|s| s.chars().count() >= rule.as_u64().unwrap() as usize),
+                "properties" => rule.as_object().unwrap().iter().all(|(k, sub)| v.get(k).is_none_or(|x| check(sub, x))),
+                "minLength" => v.as_str().is_none_or(|s| s.chars().count() >= rule.as_u64().unwrap() as usize),
                 "pattern" => {
                     assert_eq!(rule, "\\S", "checker only knows the pattern \\S");
-                    v.as_str()
-                        .is_none_or(|s| s.chars().any(|c| !c.is_whitespace()))
+                    v.as_str().is_none_or(|s| s.chars().any(|c| !c.is_whitespace()))
                 }
                 "allOf" => rule.as_array().unwrap().iter().all(|s| check(s, v)),
                 "if" => true, // handled with "then"
@@ -314,16 +252,8 @@ mod tests {
         ];
         let schema = schema();
         for (i, (sample, valid)) in samples.iter().enumerate() {
-            assert_eq!(
-                validate(sample).is_ok(),
-                *valid,
-                "validate, sample {i}: {sample}"
-            );
-            assert_eq!(
-                check(&schema, sample),
-                *valid,
-                "schema, sample {i}: {sample}"
-            );
+            assert_eq!(validate(sample).is_ok(), *valid, "validate, sample {i}: {sample}");
+            assert_eq!(check(&schema, sample), *valid, "schema, sample {i}: {sample}");
         }
     }
 
@@ -338,9 +268,6 @@ mod tests {
         // A narrowed enum rejects a sample the real schema accepts.
         let mut narrow = schema();
         narrow["properties"]["flow"]["enum"] = json!(["code"]);
-        assert!(!check(
-            &narrow,
-            &with(base("feasible"), "flow", json!("docs"))
-        ));
+        assert!(!check(&narrow, &with(base("feasible"), "flow", json!("docs"))));
     }
 }

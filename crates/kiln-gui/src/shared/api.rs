@@ -33,11 +33,7 @@ pub trait Api {
     /// The same GET with the secret presented as `Authorization: Bearer <token>` (see
     /// `bearer_header`). The token is only this call's argument: implementations must not keep it,
     /// log it or put it in the URL.
-    fn get_json_with_bearer(
-        &self,
-        path: &str,
-        token: &str,
-    ) -> impl Future<Output = Result<String, ApiFailure>>;
+    fn get_json_with_bearer(&self, path: &str, token: &str) -> impl Future<Output = Result<String, ApiFailure>>;
 }
 
 /// The value of the `Authorization` header that presents `token`.

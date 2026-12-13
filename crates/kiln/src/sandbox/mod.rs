@@ -118,9 +118,7 @@ pub trait Sandbox {
     /// An `Err` means the network may be open: the caller must not run branch code in the sandbox. The default
     /// refuses, so an implementation that cannot do it fails closed.
     fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
-        Err(SandboxError::Failed(
-            "this sandbox cannot change its network".into(),
-        ))
+        Err(SandboxError::Failed("this sandbox cannot change its network".into()))
     }
     /// Runs `argv` in the sandbox. `env` values are visible in the host process
     /// list for the lifetime of the `sbx` process; that is acceptable only
@@ -160,22 +158,10 @@ pub trait Sandbox {
 
 /// Runs a program with an argument vector (no shell) and a hard timeout.
 pub trait CommandRunner {
-    fn run(
-        &self,
-        program: &str,
-        args: &[String],
-        stdin: Option<&str>,
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError>;
+    fn run(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError>;
     /// `run`, but an interrupt of Kiln kills the program and gives `Interrupted`. Runners that cannot be
     /// interrupted (the test fakes) need not override it.
-    fn run_interruptible(
-        &self,
-        program: &str,
-        args: &[String],
-        stdin: Option<&str>,
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError> {
+    fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         self.run(program, args, stdin, timeout)
     }
 }
@@ -185,23 +171,11 @@ pub trait CommandRunner {
 pub struct Process;
 
 impl CommandRunner for Process {
-    fn run(
-        &self,
-        program: &str,
-        args: &[String],
-        stdin: Option<&str>,
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError> {
+    fn run(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         self.run_polling(program, args, stdin, timeout, &|| false)
     }
 
-    fn run_interruptible(
-        &self,
-        program: &str,
-        args: &[String],
-        stdin: Option<&str>,
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError> {
+    fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         self.run_polling(program, args, stdin, timeout, &interrupted)
     }
 }
@@ -234,21 +208,11 @@ impl Process {
             return Err(SandboxError::Interrupted);
         }
         let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own process group, so the timeout can stop the program's children too.
         command.process_group(0);
         Self::prepare_env(&mut command, program);
-        let mut child = command
-            .spawn()
-            .map_err(|e| SandboxError::Failed(format!("{program} cannot be run: {e}")))?;
+        let mut child = command.spawn().map_err(|e| SandboxError::Failed(format!("{program} cannot be run: {e}")))?;
         let pid = child.id() as libc::pid_t;
 
         // Every pipe is served from its own thread, so a full pipe never blocks the program.
@@ -281,35 +245,22 @@ impl Process {
             unsafe { libc::kill(-pid, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
-            return Err(if was_interrupted {
-                SandboxError::Interrupted
-            } else {
-                SandboxError::TimedOut
-            });
+            return Err(if was_interrupted { SandboxError::Interrupted } else { SandboxError::TimedOut });
         };
         // The program is gone, but a child of it may still hold a pipe open. Wait a
         // little for the ends, then keep what was read and stop the leftovers.
         let drain_deadline = Instant::now() + DRAIN_GRACE;
         let (stdout, out_done) = (stdout.bytes, stdout.done);
         let (stderr, err_done) = (stderr.bytes, stderr.done);
-        let finished = [out_done, err_done].iter().all(|done| {
-            done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now()))
-                .is_ok()
-        });
+        let finished = [out_done, err_done].iter().all(|done| done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
             // SAFETY: kill(2) on the group this call created; no memory is touched.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
         drop(writer);
-        let text = |bytes: Arc<Mutex<Vec<u8>>>| {
-            String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
-        };
+        let text = |bytes: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
         // A signal gives no code; -1 keeps it distinct from a command's own statuses.
-        Ok(ExecOutput {
-            status: status.code().unwrap_or(-1),
-            stdout: text(stdout),
-            stderr: text(stderr),
-        })
+        Ok(ExecOutput { status: status.code().unwrap_or(-1), stdout: text(stdout), stderr: text(stderr) })
     }
 }
 
@@ -334,10 +285,7 @@ fn drain<T: Read + Send + 'static>(pipe: Option<T>) -> Drain {
                 if n == 0 {
                     break;
                 }
-                shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend_from_slice(&chunk[..n]);
+                shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
             }
         }
         let _ = sender.send(());
@@ -355,11 +303,7 @@ const SBX_COULD_NOT_RUN: i32 = 125;
 /// What a failed `sbx` verb says: the verb, its status and (trimmed) stderr.
 fn failure(verb: &str, output: &ExecOutput) -> String {
     let stderr = output.stderr.trim();
-    if stderr.is_empty() {
-        format!("sbx {verb} exited {}", output.status)
-    } else {
-        format!("sbx {verb} exited {}: {stderr}", output.status)
-    }
+    if stderr.is_empty() { format!("sbx {verb} exited {}", output.status) } else { format!("sbx {verb} exited {}: {stderr}", output.status) }
 }
 
 pub struct Sbx<R: CommandRunner> {
@@ -370,10 +314,7 @@ pub struct Sbx<R: CommandRunner> {
 
 impl<R: CommandRunner> Sbx<R> {
     pub fn new(runner: R) -> Sbx<R> {
-        Sbx {
-            runner,
-            registries: Mutex::default(),
-        }
+        Sbx { runner, registries: Mutex::default() }
     }
 
     fn sbx(&self, args: &[&str], timeout: Duration) -> Result<ExecOutput, SandboxError> {
@@ -383,34 +324,19 @@ impl<R: CommandRunner> Sbx<R> {
 
     /// Runs an `sbx` verb that has no answer but success. Only `create` may be interrupted: `rm` and `ls` are the
     /// cleanup after one.
-    fn succeeds(
-        &self,
-        args: &[&str],
-        timeout: Duration,
-        interruptible: bool,
-    ) -> Result<(), SandboxError> {
+    fn succeeds(&self, args: &[&str], timeout: Duration, interruptible: bool) -> Result<(), SandboxError> {
         let output = if interruptible {
             let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
             self.runner.run_interruptible("sbx", &args, None, timeout)?
         } else {
             self.sbx(args, timeout)?
         };
-        if output.status == 0 {
-            Ok(())
-        } else {
-            Err(SandboxError::Failed(failure(args[0], &output)))
-        }
+        if output.status == 0 { Ok(()) } else { Err(SandboxError::Failed(failure(args[0], &output))) }
     }
 }
 
 /// The `sbx exec` argument vector.
-fn exec_args(
-    name: &str,
-    user: ExecUser,
-    env: &[(String, String)],
-    workdir: Option<&str>,
-    argv: &[String],
-) -> Vec<String> {
+fn exec_args(name: &str, user: ExecUser, env: &[(String, String)], workdir: Option<&str>, argv: &[String]) -> Vec<String> {
     let mut args = vec![
         "exec".to_string(),
         "--user".to_string(),
@@ -434,11 +360,7 @@ fn exec_args(
 
 /// `sbx exec` exits 125 when it could not run the command: that is not the command's own status.
 fn exec_answer(output: ExecOutput) -> Result<ExecOutput, SandboxError> {
-    if output.status == SBX_COULD_NOT_RUN {
-        Err(SandboxError::NotFound)
-    } else {
-        Ok(output)
-    }
+    if output.status == SBX_COULD_NOT_RUN { Err(SandboxError::NotFound) } else { Ok(output) }
 }
 
 impl<R: CommandRunner> Sandbox for Sbx<R> {
@@ -464,12 +386,7 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
-        exec_answer(self.runner.run_interruptible(
-            "sbx",
-            &exec_args(name, user, env, workdir, argv),
-            None,
-            timeout,
-        )?)
+        exec_answer(self.runner.run_interruptible("sbx", &exec_args(name, user, env, workdir, argv), None, timeout)?)
     }
 
     fn exec_shielded(
@@ -481,12 +398,7 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
-        exec_answer(self.runner.run(
-            "sbx",
-            &exec_args(name, user, env, workdir, argv),
-            None,
-            timeout,
-        )?)
+        exec_answer(self.runner.run("sbx", &exec_args(name, user, env, workdir, argv), None, timeout)?)
     }
 
     fn remove(&self, name: &str) -> Result<(), SandboxError> {
@@ -498,11 +410,7 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
         };
         // sbx has no stable "not found" text; ask the listing instead of guessing at it.
         // A removal that failed or hung is a removal only if the sandbox is gone.
-        if self.list_named(name)?.iter().any(|n| n == name) {
-            Err(error)
-        } else {
-            Ok(())
-        }
+        if self.list_named(name)?.iter().any(|n| n == name) { Err(error) } else { Ok(()) }
     }
 
     fn list_named(&self, prefix: &str) -> Result<Vec<String>, SandboxError> {
@@ -518,28 +426,17 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
                 .map_err(|e| SandboxError::Failed(format!("sbx ls gave no listing: {e}")))?
                 .unwrap_or_default()
         };
-        Ok(listing
-            .iter()
-            .filter_map(|s| s["name"].as_str())
-            .filter(|n| n.starts_with(prefix))
-            .map(str::to_string)
-            .collect())
+        Ok(listing.iter().filter_map(|s| s["name"].as_str()).filter(|n| n.starts_with(prefix)).map(str::to_string).collect())
     }
     fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError> {
         check_transfer(name, dest)?;
         let dir = private_dir()?;
         let host = dir.path().join(HOST_FILE);
-        std::fs::write(&host, bytes).map_err(|e| {
-            SandboxError::Failed(format!("cannot stage the file for the sandbox: {e}"))
-        })?;
+        std::fs::write(&host, bytes).map_err(|e| SandboxError::Failed(format!("cannot stage the file for the sandbox: {e}")))?;
         let target = format!("{name}:{dest}");
         let output = self.copy(&host.to_string_lossy(), &target)?;
         // Never NotFound: a failed upload is not evidence about any file, and "no such file" may be a missing directory or a dead daemon.
-        if output.status == 0 {
-            Ok(())
-        } else {
-            Err(SandboxError::Failed(failure("cp", &output)))
-        }
+        if output.status == 0 { Ok(()) } else { Err(SandboxError::Failed(failure("cp", &output))) }
     }
 
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
@@ -551,9 +448,7 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
             // Only the source path itself being absent is NotFound. Any other "no such file" (the daemon's socket, a missing
             // `sbx`) is an outage and stays Failed. The wording is unproven until the live test has run.
             let stderr = output.stderr.to_lowercase();
-            if stderr.contains(&src.to_lowercase())
-                && (stderr.contains("no such file") || stderr.contains("not found"))
-            {
+            if stderr.contains(&src.to_lowercase()) && (stderr.contains("no such file") || stderr.contains("not found")) {
                 return Err(SandboxError::NotFound);
             }
             return Err(SandboxError::Failed(failure("cp", &output)));
@@ -570,25 +465,18 @@ pub(crate) const TRANSFER_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A fresh directory only this user can enter (mode 0700); it and what is in it are removed on drop.
 fn private_dir() -> Result<tempfile::TempDir, SandboxError> {
-    tempfile::Builder::new()
-        .prefix("kiln-cp-")
-        .tempdir()
-        .map_err(|e| SandboxError::Failed(format!("cannot make a private directory: {e}")))
+    tempfile::Builder::new().prefix("kiln-cp-").tempdir().map_err(|e| SandboxError::Failed(format!("cannot make a private directory: {e}")))
 }
 
 /// Refuses a sandbox name or path that `sbx cp` could read as a flag or as another `SANDBOX:PATH` split.
 fn check_transfer(name: &str, path: &str) -> Result<(), SandboxError> {
     let odd = |text: &str| text.chars().any(|c| c == '\0' || c == '\n' || c == '\r');
     if name.is_empty() || name.starts_with('-') || name.contains(':') || odd(name) {
-        return Err(SandboxError::Failed(
-            "the sandbox name cannot be used for a file copy".into(),
-        ));
+        return Err(SandboxError::Failed("the sandbox name cannot be used for a file copy".into()));
     }
     // `sbx cp` takes only an absolute sandbox path, which also rules out a leading `-`.
     if !path.starts_with('/') || odd(path) {
-        return Err(SandboxError::Failed(
-            "the sandbox path must be absolute and on one line".into(),
-        ));
+        return Err(SandboxError::Failed("the sandbox path must be absolute and on one line".into()));
     }
     Ok(())
 }
@@ -604,8 +492,7 @@ impl<R: CommandRunner> Sbx<R> {
 /// file, a directory or a FIFO, judged before opening so nothing blocks), and at most `max` bytes, the cap and the read in one step.
 fn read_regular(host: &Path, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
     use std::os::unix::fs::OpenOptionsExt;
-    let meta = std::fs::symlink_metadata(host)
-        .map_err(|e| SandboxError::Failed(format!("sbx cp left no file: {e}")))?;
+    let meta = std::fs::symlink_metadata(host).map_err(|e| SandboxError::Failed(format!("sbx cp left no file: {e}")))?;
     if !meta.file_type().is_file() {
         return Err(SandboxError::Failed(format!("{src} is not a regular file")));
     }
@@ -616,13 +503,9 @@ fn read_regular(host: &Path, src: &str, max: u64) -> Result<Vec<u8>, SandboxErro
         .open(host)
         .map_err(|e| SandboxError::Failed(format!("cannot read the copied file: {e}")))?;
     let mut bytes = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| SandboxError::Failed(format!("cannot read the copied file: {e}")))?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| SandboxError::Failed(format!("cannot read the copied file: {e}")))?;
     if bytes.len() as u64 > max {
-        return Err(SandboxError::Failed(format!(
-            "{src} is too large: the limit is {max} bytes"
-        )));
+        return Err(SandboxError::Failed(format!("{src} is too large: the limit is {max} bytes")));
     }
     Ok(bytes)
 }
@@ -644,20 +527,10 @@ mod tests {
             return;
         }
         let path = format!("sandbox::tests::{name}");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([path.as_str(), "--exact", "--test-threads=1"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.status.success() && text.contains("1 passed"),
-            "child test {path} did not pass:\n{text}"
-        );
+        let out =
+            std::process::Command::new(std::env::current_exe().unwrap()).args([path.as_str(), "--exact", "--test-threads=1"]).env(CHILD, "1").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "child test {path} did not pass:\n{text}");
     }
 
     /// Program, arguments and stdin of one call.
@@ -673,50 +546,23 @@ mod tests {
 
     impl Fake {
         fn new(answers: Vec<Result<ExecOutput, SandboxError>>) -> Fake {
-            Fake {
-                calls: RefCell::default(),
-                answers: RefCell::new(answers.into()),
-                interruptible: RefCell::default(),
-            }
+            Fake { calls: RefCell::default(), answers: RefCell::new(answers.into()), interruptible: RefCell::default() }
         }
     }
 
     impl CommandRunner for &Fake {
-        fn run_interruptible(
-            &self,
-            program: &str,
-            args: &[String],
-            stdin: Option<&str>,
-            timeout: Duration,
-        ) -> Result<ExecOutput, SandboxError> {
+        fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
             self.interruptible.borrow_mut().push(args[0].clone());
             self.run(program, args, stdin, timeout)
         }
-        fn run(
-            &self,
-            program: &str,
-            args: &[String],
-            stdin: Option<&str>,
-            _timeout: Duration,
-        ) -> Result<ExecOutput, SandboxError> {
-            self.calls.borrow_mut().push((
-                program.to_string(),
-                args.to_vec(),
-                stdin.map(str::to_string),
-            ));
-            self.answers
-                .borrow_mut()
-                .pop_front()
-                .expect("an unexpected extra call")
+        fn run(&self, program: &str, args: &[String], stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
+            self.calls.borrow_mut().push((program.to_string(), args.to_vec(), stdin.map(str::to_string)));
+            self.answers.borrow_mut().pop_front().expect("an unexpected extra call")
         }
     }
 
     fn out(status: i32, stdout: &str, stderr: &str) -> Result<ExecOutput, SandboxError> {
-        Ok(ExecOutput {
-            status,
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        })
+        Ok(ExecOutput { status, stdout: stdout.into(), stderr: stderr.into() })
     }
 
     fn strings(parts: &[&str]) -> Vec<String> {
@@ -782,10 +628,7 @@ mod tests {
             read_only_mounts: vec![],
             template: None,
         };
-        assert_eq!(
-            Sbx::new(&fake).create(&spec),
-            Err(SandboxError::Failed("sbx create exited 1: no space".into()))
-        );
+        assert_eq!(Sbx::new(&fake).create(&spec), Err(SandboxError::Failed("sbx create exited 1: no space".into())));
     }
 
     #[test]
@@ -793,49 +636,11 @@ mod tests {
         let fake = Fake::new(vec![out(0, "hi", ""), out(0, "", "")]);
         let sbx = Sbx::new(&fake);
         let env = vec![("GIT_AUTHOR_NAME".to_string(), "kiln".to_string())];
-        let result = sbx
-            .exec(
-                "n",
-                ExecUser::Uid(1001),
-                &env,
-                Some("/work"),
-                &strings(&["git", "status"]),
-                Duration::from_secs(5),
-            )
-            .unwrap();
-        assert_eq!(
-            result,
-            ExecOutput {
-                status: 0,
-                stdout: "hi".into(),
-                stderr: String::new()
-            }
-        );
-        sbx.exec(
-            "n",
-            ExecUser::Root,
-            &[],
-            None,
-            &strings(&["id"]),
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let result = sbx.exec("n", ExecUser::Uid(1001), &env, Some("/work"), &strings(&["git", "status"]), Duration::from_secs(5)).unwrap();
+        assert_eq!(result, ExecOutput { status: 0, stdout: "hi".into(), stderr: String::new() });
+        sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(5)).unwrap();
         let calls = fake.calls.borrow();
-        assert_eq!(
-            calls[0].1,
-            strings(&[
-                "exec",
-                "--user",
-                "1001",
-                "--env",
-                "GIT_AUTHOR_NAME=kiln",
-                "--workdir",
-                "/work",
-                "n",
-                "git",
-                "status"
-            ])
-        );
+        assert_eq!(calls[0].1, strings(&["exec", "--user", "1001", "--env", "GIT_AUTHOR_NAME=kiln", "--workdir", "/work", "n", "git", "status"]));
         assert_eq!(calls[1].1, strings(&["exec", "--user", "root", "n", "id"]));
         // The variable's value is only ever the right-hand side of an --env pair.
         for (_, args, stdin) in calls.iter() {
@@ -863,68 +668,26 @@ mod tests {
             template: None,
         };
         sbx.create(&spec).unwrap();
-        sbx.exec(
-            "n",
-            ExecUser::Root,
-            &[],
-            None,
-            &strings(&["id"]),
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        sbx.exec_shielded(
-            "n",
-            ExecUser::Root,
-            &[],
-            None,
-            &strings(&["pkill"]),
-            Duration::from_secs(1),
-        )
-        .unwrap();
+        sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(1)).unwrap();
+        sbx.exec_shielded("n", ExecUser::Root, &[], None, &strings(&["pkill"]), Duration::from_secs(1)).unwrap();
         sbx.remove("n").unwrap();
         sbx.list_named("t").unwrap();
         assert_eq!(*fake.interruptible.borrow(), ["create", "exec"]);
         // The shielded exec is the same sbx command line as exec.
-        assert_eq!(
-            fake.calls.borrow()[2].1,
-            strings(&["exec", "--user", "root", "n", "pkill"])
-        );
+        assert_eq!(fake.calls.borrow()[2].1, strings(&["exec", "--user", "root", "n", "pkill"]));
     }
 
     #[test]
     fn an_interrupted_exec_is_interrupted_not_a_failure() {
         let fake = Fake::new(vec![Err(SandboxError::Interrupted)]);
-        assert_eq!(
-            Sbx::new(&fake).exec(
-                "n",
-                ExecUser::Root,
-                &[],
-                None,
-                &strings(&["x"]),
-                Duration::from_secs(1)
-            ),
-            Err(SandboxError::Interrupted)
-        );
+        assert_eq!(Sbx::new(&fake).exec("n", ExecUser::Root, &[], None, &strings(&["x"]), Duration::from_secs(1)), Err(SandboxError::Interrupted));
     }
 
     #[test]
     fn exec_exit_125_is_not_found_and_a_timeout_is_timed_out() {
-        let fake = Fake::new(vec![
-            out(125, "", "no such sandbox"),
-            Err(SandboxError::TimedOut),
-            out(7, "", "boom"),
-        ]);
+        let fake = Fake::new(vec![out(125, "", "no such sandbox"), Err(SandboxError::TimedOut), out(7, "", "boom")]);
         let sbx = Sbx::new(&fake);
-        let run = || {
-            sbx.exec(
-                "n",
-                ExecUser::Root,
-                &[],
-                None,
-                &strings(&["x"]),
-                Duration::from_secs(1),
-            )
-        };
+        let run = || sbx.exec("n", ExecUser::Root, &[], None, &strings(&["x"]), Duration::from_secs(1));
         assert_eq!(run(), Err(SandboxError::NotFound));
         assert_eq!(run(), Err(SandboxError::TimedOut));
         // The command's own status is data, not an error.
@@ -948,19 +711,13 @@ mod tests {
     #[test]
     fn remove_that_fails_while_the_sandbox_exists_is_failed() {
         let fake = Fake::new(vec![out(1, "", "in use"), out(0, LISTING, "")]);
-        assert_eq!(
-            Sbx::new(&fake).remove("p0-claude"),
-            Err(SandboxError::Failed("sbx rm exited 1: in use".into()))
-        );
+        assert_eq!(Sbx::new(&fake).remove("p0-claude"), Err(SandboxError::Failed("sbx rm exited 1: in use".into())));
     }
 
     #[test]
     fn remove_that_times_out_is_ok_only_if_the_sandbox_is_gone() {
         let fake = Fake::new(vec![Err(SandboxError::TimedOut), out(0, LISTING, "")]);
-        assert_eq!(
-            Sbx::new(&fake).remove("p0-claude"),
-            Err(SandboxError::TimedOut)
-        );
+        assert_eq!(Sbx::new(&fake).remove("p0-claude"), Err(SandboxError::TimedOut));
         let fake = Fake::new(vec![Err(SandboxError::TimedOut), out(0, "[]", "")]);
         assert_eq!(Sbx::new(&fake).remove("p0-claude"), Ok(()));
     }
@@ -969,11 +726,7 @@ mod tests {
     fn list_named_takes_null_or_nothing_as_an_empty_list() {
         for text in ["null", "", "  \n"] {
             let fake = Fake::new(vec![out(0, text, "")]);
-            assert_eq!(
-                Sbx::new(&fake).list_named("t").unwrap(),
-                Vec::<String>::new(),
-                "{text:?}"
-            );
+            assert_eq!(Sbx::new(&fake).list_named("t").unwrap(), Vec::<String>::new(), "{text:?}");
         }
     }
 
@@ -988,38 +741,23 @@ mod tests {
             read_only_mounts: vec![],
             template: None,
         };
-        assert_eq!(
-            Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec),
-            Err(SandboxError::Failed("sbx create exited 2".into()))
-        );
-        assert_eq!(
-            Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec),
-            Err(SandboxError::Failed("sbx create exited 2: bad".into()))
-        );
+        assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2".into())));
+        assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2: bad".into())));
     }
 
     #[test]
     fn list_named_returns_only_the_prefix() {
         let fake = Fake::new(vec![out(0, LISTING, ""), out(0, "[]", "")]);
         let sbx = Sbx::new(&fake);
-        assert_eq!(
-            sbx.list_named("kiln-").unwrap(),
-            vec!["kiln-clm-12".to_string()]
-        );
+        assert_eq!(sbx.list_named("kiln-").unwrap(), vec!["kiln-clm-12".to_string()]);
         assert_eq!(sbx.list_named("kiln-").unwrap(), Vec::<String>::new());
-        assert_eq!(
-            fake.calls.borrow()[0].1,
-            strings(&["ls", "--format", "json"])
-        );
+        assert_eq!(fake.calls.borrow()[0].1, strings(&["ls", "--format", "json"]));
     }
 
     #[test]
     fn list_named_rejects_output_that_is_not_a_listing() {
         let fake = Fake::new(vec![out(0, "not json", "")]);
-        assert!(matches!(
-            Sbx::new(&fake).list_named("t"),
-            Err(SandboxError::Failed(_))
-        ));
+        assert!(matches!(Sbx::new(&fake).list_named("t"), Err(SandboxError::Failed(_))));
     }
 
     /// What a download leaves at the host path.
@@ -1039,13 +777,7 @@ mod tests {
     }
 
     impl CommandRunner for &CpFake {
-        fn run(
-            &self,
-            program: &str,
-            args: &[String],
-            stdin: Option<&str>,
-            _timeout: Duration,
-        ) -> Result<ExecOutput, SandboxError> {
+        fn run(&self, program: &str, args: &[String], stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
             assert_eq!((program, args[0].as_str(), stdin), ("sbx", "cp", None));
             self.argvs.borrow_mut().push(args.to_vec());
             if let Some((status, stderr)) = self.fail.borrow().clone() {
@@ -1055,9 +787,7 @@ mod tests {
             if let Some((_, path)) = to.split_once(":/") {
                 let host = PathBuf::from(from);
                 self.host_paths.borrow_mut().push(host.clone());
-                self.files
-                    .borrow_mut()
-                    .insert(format!("/{path}"), std::fs::read(host).unwrap());
+                self.files.borrow_mut().insert(format!("/{path}"), std::fs::read(host).unwrap());
                 return out(0, "", "");
             }
             let (_, path) = from.split_once(":/").expect("one side is a sandbox path");
@@ -1070,11 +800,7 @@ mod tests {
                     }
                     out(0, "", "")
                 }
-                None => out(
-                    1,
-                    "",
-                    &format!("Error: stat /{path}: no such file or directory"),
-                ),
+                None => out(1, "", &format!("Error: stat /{path}: no such file or directory")),
             }
         }
     }
@@ -1082,31 +808,17 @@ mod tests {
     #[test]
     fn get_file_returns_the_bytes_and_refuses_over_the_cap() {
         let fake = CpFake::default();
-        fake.files
-            .borrow_mut()
-            .insert("/work/out.bundle".into(), b"0123456789".to_vec());
+        fake.files.borrow_mut().insert("/work/out.bundle".into(), b"0123456789".to_vec());
         let sbx = Sbx::new(&fake);
-        assert_eq!(
-            sbx.get_file("n", "/work/out.bundle", 10),
-            Ok(b"0123456789".to_vec())
-        );
+        assert_eq!(sbx.get_file("n", "/work/out.bundle", 10), Ok(b"0123456789".to_vec()));
         let args = fake.argvs.borrow()[0].clone();
-        assert_eq!(
-            (args[0].as_str(), args[1].as_str()),
-            ("cp", "n:/work/out.bundle")
-        );
+        assert_eq!((args[0].as_str(), args[1].as_str()), ("cp", "n:/work/out.bundle"));
         let refused = sbx.get_file("n", "/work/out.bundle", 9);
-        assert!(
-            matches!(&refused, Err(SandboxError::Failed(text)) if text.contains("too large") && text.contains('9')),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(SandboxError::Failed(text)) if text.contains("too large") && text.contains('9')), "{refused:?}");
         // The temporary host file is gone on both paths.
         for path in fake.host_paths.borrow().iter() {
             assert!(!path.exists(), "{path:?} was left behind");
-            assert!(
-                !path.parent().unwrap().exists(),
-                "{path:?}'s directory was left behind"
-            );
+            assert!(!path.parent().unwrap().exists(), "{path:?}'s directory was left behind");
         }
     }
 
@@ -1119,10 +831,7 @@ mod tests {
         assert_eq!(fake.files.borrow()["/work/in.txt"], secret.to_vec());
         *fake.fail.borrow_mut() = Some((1, "Error: permission denied".into()));
         let error = sbx.put_file("n", "/work/in.txt", secret).unwrap_err();
-        assert_eq!(
-            error,
-            SandboxError::Failed("sbx cp exited 1: Error: permission denied".into())
-        );
+        assert_eq!(error, SandboxError::Failed("sbx cp exited 1: Error: permission denied".into()));
         for argv in fake.argvs.borrow().iter() {
             assert_eq!(argv.len(), 3);
             for arg in argv {
@@ -1134,12 +843,7 @@ mod tests {
         for path in fake.host_paths.borrow().iter() {
             assert!(!path.exists(), "{path:?} was left behind");
         }
-        assert!(
-            fake.argvs
-                .borrow()
-                .iter()
-                .all(|argv| !argv[1].contains("in.txt"))
-        );
+        assert!(fake.argvs.borrow().iter().all(|argv| !argv[1].contains("in.txt")));
     }
 
     #[test]
@@ -1149,19 +853,13 @@ mod tests {
         let sbx = Sbx::new(&fake);
         sbx.put_file("n", "/tmp/blob.bin", &bytes).unwrap();
         assert_eq!(sbx.get_file("n", "/tmp/blob.bin", 4096), Ok(bytes));
-        assert_eq!(
-            sbx.get_file("n", "/tmp/empty", 4096),
-            Err(SandboxError::NotFound)
-        );
+        assert_eq!(sbx.get_file("n", "/tmp/empty", 4096), Err(SandboxError::NotFound));
     }
 
     #[test]
     fn a_missing_source_file_is_not_found_and_nothing_else_is() {
         let fake = CpFake::default();
-        assert_eq!(
-            Sbx::new(&fake).get_file("n", "/work/none", 10),
-            Err(SandboxError::NotFound)
-        );
+        assert_eq!(Sbx::new(&fake).get_file("n", "/work/none", 10), Err(SandboxError::NotFound));
         // Outages that also say "no such file" or "not found" stay Failed, for get and for put.
         let outages = [
             "Error: dial unix /Users/a/.sbx/sandboxd.sock: connect: no such file or directory",
@@ -1174,28 +872,14 @@ mod tests {
             let sbx = Sbx::new(&fake);
             let wanted = SandboxError::Failed(format!("sbx cp exited 1: {text}"));
             // The last text names /work/out, not the file asked for.
-            assert_eq!(
-                sbx.get_file("n", "/work/none", 10),
-                Err(wanted.clone()),
-                "{text}"
-            );
+            assert_eq!(sbx.get_file("n", "/work/none", 10), Err(wanted.clone()), "{text}");
             assert_eq!(sbx.put_file("n", "/work/none", b"x"), Err(wanted), "{text}");
         }
         // A put into a missing sandbox-side directory is Failed even when the text names the path.
-        let fake = Fake::new(vec![out(
-            1,
-            "",
-            "Error: stat /missing/dir/f: no such file or directory",
-        )]);
-        assert!(matches!(
-            Sbx::new(&fake).put_file("n", "/missing/dir/f", b"x"),
-            Err(SandboxError::Failed(_))
-        ));
+        let fake = Fake::new(vec![out(1, "", "Error: stat /missing/dir/f: no such file or directory")]);
+        assert!(matches!(Sbx::new(&fake).put_file("n", "/missing/dir/f", b"x"), Err(SandboxError::Failed(_))));
         let fake = Fake::new(vec![out(1, "", "disk full")]);
-        assert_eq!(
-            Sbx::new(&fake).get_file("n", "/work/none", 10),
-            Err(SandboxError::Failed("sbx cp exited 1: disk full".into()))
-        );
+        assert_eq!(Sbx::new(&fake).get_file("n", "/work/none", 10), Err(SandboxError::Failed("sbx cp exited 1: disk full".into())));
     }
 
     #[test]
@@ -1204,41 +888,27 @@ mod tests {
         let target = outside.path().join("host-secret");
         std::fs::write(&target, b"HOST SECRET").unwrap();
         let fake = CpFake::default();
-        fake.files
-            .borrow_mut()
-            .insert("/work/f".into(), b"x".to_vec());
+        fake.files.borrow_mut().insert("/work/f".into(), b"x".to_vec());
         let sbx = Sbx::new(&fake);
         let link = target.clone();
-        *fake.leave.borrow_mut() = Some(Box::new(move |to| {
-            std::os::unix::fs::symlink(&link, to).unwrap()
-        }));
+        *fake.leave.borrow_mut() = Some(Box::new(move |to| std::os::unix::fs::symlink(&link, to).unwrap()));
         let refused = sbx.get_file("n", "/work/f", 100);
-        assert!(
-            matches!(&refused, Err(SandboxError::Failed(t)) if t.contains("not a regular file")),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(SandboxError::Failed(t)) if t.contains("not a regular file")), "{refused:?}");
         assert!(!format!("{refused:?}").contains("SECRET"));
         *fake.leave.borrow_mut() = Some(Box::new(|to| std::fs::create_dir(to).unwrap()));
-        assert!(
-            matches!(sbx.get_file("n", "/work/f", 100), Err(SandboxError::Failed(t)) if t.contains("not a regular file"))
-        );
+        assert!(matches!(sbx.get_file("n", "/work/f", 100), Err(SandboxError::Failed(t)) if t.contains("not a regular file")));
         // A FIFO is judged before it is opened, so this returns instead of waiting for a writer.
         *fake.leave.borrow_mut() = Some(Box::new(|to| {
             let path = std::ffi::CString::new(to.to_str().unwrap()).unwrap();
             // SAFETY: mkfifo(3) on a NUL-terminated path in our own temp directory.
             assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
         }));
-        assert!(
-            matches!(sbx.get_file("n", "/work/f", 100), Err(SandboxError::Failed(t)) if t.contains("not a regular file"))
-        );
+        assert!(matches!(sbx.get_file("n", "/work/f", 100), Err(SandboxError::Failed(t)) if t.contains("not a regular file")));
         // The link's target is untouched, and an over-cap file is refused by the bounded read.
         assert_eq!(std::fs::read(&target).unwrap(), b"HOST SECRET");
         *fake.leave.borrow_mut() = Some(Box::new(|to| std::fs::write(to, vec![7u8; 11]).unwrap()));
         let big = sbx.get_file("n", "/work/f", 10);
-        assert!(
-            matches!(&big, Err(SandboxError::Failed(t)) if t.contains("too large")),
-            "{big:?}"
-        );
+        assert!(matches!(&big, Err(SandboxError::Failed(t)) if t.contains("too large")), "{big:?}");
         assert_eq!(sbx.get_file("n", "/work/f", 11), Ok(vec![7u8; 11]));
     }
 
@@ -1247,29 +917,14 @@ mod tests {
         let fake = CpFake::default();
         let sbx = Sbx::new(&fake);
         for bad in ["", "-n", "a:b", "a\nb", "a\0b"] {
-            assert!(
-                matches!(sbx.put_file(bad, "/x", b""), Err(SandboxError::Failed(_))),
-                "name {bad:?}"
-            );
-            assert!(
-                matches!(sbx.get_file(bad, "/x", 1), Err(SandboxError::Failed(_))),
-                "name {bad:?}"
-            );
+            assert!(matches!(sbx.put_file(bad, "/x", b""), Err(SandboxError::Failed(_))), "name {bad:?}");
+            assert!(matches!(sbx.get_file(bad, "/x", 1), Err(SandboxError::Failed(_))), "name {bad:?}");
         }
         for bad in ["", "x", "-x", "/a\nb", "/a\0b"] {
-            assert!(
-                matches!(sbx.put_file("n", bad, b""), Err(SandboxError::Failed(_))),
-                "path {bad:?}"
-            );
-            assert!(
-                matches!(sbx.get_file("n", bad, 1), Err(SandboxError::Failed(_))),
-                "path {bad:?}"
-            );
+            assert!(matches!(sbx.put_file("n", bad, b""), Err(SandboxError::Failed(_))), "path {bad:?}");
+            assert!(matches!(sbx.get_file("n", bad, 1), Err(SandboxError::Failed(_))), "path {bad:?}");
         }
-        assert!(
-            fake.argvs.borrow().is_empty(),
-            "nothing is run for a refused name"
-        );
+        assert!(fake.argvs.borrow().is_empty(), "nothing is run for a refused name");
     }
 
     /// Needs a real `sbx` and a running sandbox named by KILN_LIVE_SANDBOX; unproven until run by hand:
@@ -1277,25 +932,13 @@ mod tests {
     #[test]
     #[ignore]
     fn sbx_file_round_trip_live() {
-        let name =
-            std::env::var("KILN_LIVE_SANDBOX").expect("KILN_LIVE_SANDBOX names a running sandbox");
+        let name = std::env::var("KILN_LIVE_SANDBOX").expect("KILN_LIVE_SANDBOX names a running sandbox");
         let sbx = Sbx::new(Process);
         let bytes: Vec<u8> = (0..=255u8).collect();
-        sbx.put_file(&name, "/tmp/kiln-round-trip.bin", &bytes)
-            .unwrap();
-        assert_eq!(
-            sbx.get_file(&name, "/tmp/kiln-round-trip.bin", 1024)
-                .unwrap(),
-            bytes
-        );
-        assert!(matches!(
-            sbx.get_file(&name, "/tmp/kiln-round-trip.bin", 10),
-            Err(SandboxError::Failed(_))
-        ));
-        assert_eq!(
-            sbx.get_file(&name, "/tmp/kiln-does-not-exist", 10),
-            Err(SandboxError::NotFound)
-        );
+        sbx.put_file(&name, "/tmp/kiln-round-trip.bin", &bytes).unwrap();
+        assert_eq!(sbx.get_file(&name, "/tmp/kiln-round-trip.bin", 1024).unwrap(), bytes);
+        assert!(matches!(sbx.get_file(&name, "/tmp/kiln-round-trip.bin", 10), Err(SandboxError::Failed(_))));
+        assert_eq!(sbx.get_file(&name, "/tmp/kiln-does-not-exist", 10), Err(SandboxError::NotFound));
     }
 
     #[test]
@@ -1303,93 +946,41 @@ mod tests {
         let removed = |program: &str| {
             let mut command = Command::new(program);
             Process::prepare_env(&mut command, program);
-            command
-                .get_envs()
-                .any(|(name, value)| name == "SSH_AUTH_SOCK" && value.is_none())
+            command.get_envs().any(|(name, value)| name == "SSH_AUTH_SOCK" && value.is_none())
         };
         assert!(removed("sbx"));
         assert!(removed("/opt/homebrew/bin/sbx"));
-        assert!(
-            !removed("git"),
-            "a host git may need its agent for an ssh remote"
-        );
+        assert!(!removed("git"), "a host git may need its agent for an ssh remote");
         assert!(!removed("sh"));
     }
 
     #[test]
     fn process_captures_output_status_and_stdin() {
-        let result = Process
-            .run(
-                "sh",
-                &strings(&["-c", "cat; echo err >&2; exit 3"]),
-                Some("in"),
-                Duration::from_secs(10),
-            )
-            .unwrap();
-        assert_eq!(
-            result,
-            ExecOutput {
-                status: 3,
-                stdout: "in".into(),
-                stderr: "err\n".into()
-            }
-        );
+        let result = Process.run("sh", &strings(&["-c", "cat; echo err >&2; exit 3"]), Some("in"), Duration::from_secs(10)).unwrap();
+        assert_eq!(result, ExecOutput { status: 3, stdout: "in".into(), stderr: "err\n".into() });
     }
 
     #[test]
     fn process_does_not_deadlock_on_large_output() {
-        let result = Process
-            .run(
-                "sh",
-                &strings(&[
-                    "-c",
-                    "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2",
-                ]),
-                None,
-                Duration::from_secs(20),
-            )
-            .unwrap();
-        assert_eq!(
-            (result.stdout.len(), result.stderr.len()),
-            (1_000_000, 1_000_000)
-        );
+        let result = Process.run("sh", &strings(&["-c", "head -c 1000000 /dev/zero; head -c 1000000 /dev/zero >&2"]), None, Duration::from_secs(20)).unwrap();
+        assert_eq!((result.stdout.len(), result.stderr.len()), (1_000_000, 1_000_000));
     }
 
     #[test]
     fn process_kills_at_the_timeout_including_its_children() {
         let started = Instant::now();
         // The shell's child holds the pipes open; the group kill must reach it.
-        let result = Process.run(
-            "sh",
-            &strings(&["-c", "sleep 30 & sleep 30"]),
-            None,
-            Duration::from_millis(300),
-        );
+        let result = Process.run("sh", &strings(&["-c", "sleep 30 & sleep 30"]), None, Duration::from_millis(300));
         assert_eq!(result, Err(SandboxError::TimedOut));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
     }
 
     #[test]
     fn process_returns_when_a_child_keeps_the_pipes_open_after_the_program_exits() {
         let started = Instant::now();
-        let result = Process
-            .run(
-                "sh",
-                &strings(&["-c", "sleep 30 & echo hi"]),
-                None,
-                Duration::from_secs(20),
-            )
-            .unwrap();
+        let result = Process.run("sh", &strings(&["-c", "sleep 30 & echo hi"]), None, Duration::from_secs(20)).unwrap();
         assert_eq!((result.status, result.stdout.as_str()), (0, "hi\n"));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
     }
 
     #[test]
@@ -1405,26 +996,12 @@ mod tests {
             raised.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        let result = Process.run_polling(
-            "sh",
-            &strings(&["-c", &script]),
-            None,
-            Duration::from_secs(30),
-            &|| flag.load(Ordering::SeqCst),
-        );
+        let result = Process.run_polling("sh", &strings(&["-c", &script]), None, Duration::from_secs(30), &|| flag.load(Ordering::SeqCst));
         raiser.join().unwrap();
         assert_eq!(result, Err(SandboxError::Interrupted));
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
         // The background `sleep` is gone too: the whole process group was killed.
-        let pid: libc::pid_t = std::fs::read_to_string(&pidfile)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let pid: libc::pid_t = std::fs::read_to_string(&pidfile).unwrap().trim().parse().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         // SAFETY: signal 0 only checks that the process exists.
         // A killed orphan can linger as a zombie when PID 1 never reaps (a CI container): that is dead.
@@ -1434,11 +1011,7 @@ mod tests {
                 return false;
             }
             match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-                Ok(stat) => stat
-                    .rsplit(')')
-                    .next()
-                    .map(|rest| !rest.trim_start().starts_with('Z'))
-                    .unwrap_or(true),
+                Ok(stat) => stat.rsplit(')').next().map(|rest| !rest.trim_start().starts_with('Z')).unwrap_or(true),
                 Err(_) => true,
             }
         };
@@ -1455,22 +1028,14 @@ mod tests {
         // Stand-ins named like the programs: they print the variable instead of doing anything.
         let make = |name: &str| {
             let path = dir.path().join(name);
-            std::fs::write(
-                &path,
-                "#!/bin/sh\necho \"[${GIT_TERMINAL_PROMPT-unset}]\"\n",
-            )
-            .unwrap();
+            std::fs::write(&path, "#!/bin/sh\necho \"[${GIT_TERMINAL_PROMPT-unset}]\"\n").unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path.to_string_lossy().to_string()
         };
-        let git = Process
-            .run(&make("git"), &[], None, Duration::from_secs(5))
-            .unwrap();
+        let git = Process.run(&make("git"), &[], None, Duration::from_secs(5)).unwrap();
         assert_eq!(git.stdout.trim(), "[0]");
         if std::env::var_os("GIT_TERMINAL_PROMPT").is_none() {
-            let other = Process
-                .run(&make("sbx"), &[], None, Duration::from_secs(5))
-                .unwrap();
+            let other = Process.run(&make("sbx"), &[], None, Duration::from_secs(5)).unwrap();
             assert_eq!(other.stdout.trim(), "[unset]");
         }
     }
@@ -1479,114 +1044,71 @@ mod tests {
     fn a_program_is_not_started_once_the_interrupt_is_already_set() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ran");
-        let result = Process.run_polling(
-            "touch",
-            &strings(&[marker.to_str().unwrap()]),
-            None,
-            Duration::from_secs(5),
-            &|| true,
-        );
+        let result = Process.run_polling("touch", &strings(&[marker.to_str().unwrap()]), None, Duration::from_secs(5), &|| true);
         assert_eq!(result, Err(SandboxError::Interrupted));
         assert!(!marker.exists());
     }
 
     #[test]
     fn plain_run_ignores_the_interrupt_flag_so_cleanup_can_still_run() {
-        let result = Process
-            .run_polling(
-                "sh",
-                &strings(&["-c", "exit 0"]),
-                None,
-                Duration::from_secs(5),
-                &|| false,
-            )
-            .unwrap();
+        let result = Process.run_polling("sh", &strings(&["-c", "exit 0"]), None, Duration::from_secs(5), &|| false).unwrap();
         assert_eq!(result.status, 0);
         // `run` (rm, ls, the shielded exec) passes a flag that is never set.
-        in_own_process(
-            "plain_run_ignores_the_interrupt_flag_so_cleanup_can_still_run",
-            || {
-                INTERRUPTED.store(true, Ordering::SeqCst);
-                let plain = Process.run(
-                    "sh",
-                    &strings(&["-c", "exit 4"]),
-                    None,
-                    Duration::from_secs(5),
-                );
-                let interruptible = Process.run_interruptible(
-                    "sh",
-                    &strings(&["-c", "exit 4"]),
-                    None,
-                    Duration::from_secs(5),
-                );
-                INTERRUPTED.store(false, Ordering::SeqCst);
-                assert_eq!(plain.unwrap().status, 4);
-                assert_eq!(interruptible, Err(SandboxError::Interrupted));
-            },
-        );
+        in_own_process("plain_run_ignores_the_interrupt_flag_so_cleanup_can_still_run", || {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+            let plain = Process.run("sh", &strings(&["-c", "exit 4"]), None, Duration::from_secs(5));
+            let interruptible = Process.run_interruptible("sh", &strings(&["-c", "exit 4"]), None, Duration::from_secs(5));
+            INTERRUPTED.store(false, Ordering::SeqCst);
+            assert_eq!(plain.unwrap().status, 4);
+            assert_eq!(interruptible, Err(SandboxError::Interrupted));
+        });
     }
 
     #[test]
     fn sigterm_and_sigint_set_the_flag_through_the_installed_handlers() {
-        in_own_process(
-            "sigterm_and_sigint_set_the_flag_through_the_installed_handlers",
-            || {
-                install_signal_handlers();
-                for signal in [libc::SIGTERM, libc::SIGINT] {
-                    INTERRUPTED.store(false, Ordering::SeqCst);
-                    // SAFETY: raise(3) to this process, whose handler only stores to the atomic.
-                    unsafe { libc::raise(signal) };
-                    assert!(interrupted(), "signal {signal}");
-                }
+        in_own_process("sigterm_and_sigint_set_the_flag_through_the_installed_handlers", || {
+            install_signal_handlers();
+            for signal in [libc::SIGTERM, libc::SIGINT] {
                 INTERRUPTED.store(false, Ordering::SeqCst);
-            },
-        );
+                // SAFETY: raise(3) to this process, whose handler only stores to the atomic.
+                unsafe { libc::raise(signal) };
+                assert!(interrupted(), "signal {signal}");
+            }
+            INTERRUPTED.store(false, Ordering::SeqCst);
+        });
     }
 
     #[test]
     fn install_signal_handlers_is_a_no_op_once_the_daemon_owns_signals() {
-        in_own_process(
-            "install_signal_handlers_is_a_no_op_once_the_daemon_owns_signals",
-            || {
-                set_daemon_owns_signals();
-                crate::daemon::shutdown::install();
-                install_signal_handlers();
-                // SAFETY: raise(3) to this process, whose handler only increments an atomic.
-                unsafe { libc::raise(libc::SIGTERM) };
-                assert_eq!(crate::daemon::shutdown::signals(), 1);
-                assert!(!interrupted(), "the pass's handler replaced the daemon's");
-                unsafe { libc::raise(libc::SIGTERM) };
-                assert_eq!(
-                    crate::daemon::shutdown::signals(),
-                    2,
-                    "a second signal must not kill the process"
-                );
-                assert!(!interrupted());
-            },
-        );
+        in_own_process("install_signal_handlers_is_a_no_op_once_the_daemon_owns_signals", || {
+            set_daemon_owns_signals();
+            crate::daemon::shutdown::install();
+            install_signal_handlers();
+            // SAFETY: raise(3) to this process, whose handler only increments an atomic.
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert_eq!(crate::daemon::shutdown::signals(), 1);
+            assert!(!interrupted(), "the pass's handler replaced the daemon's");
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert_eq!(crate::daemon::shutdown::signals(), 2, "a second signal must not kill the process");
+            assert!(!interrupted());
+        });
     }
 
     #[test]
     fn install_signal_handlers_still_installs_when_the_daemon_does_not_own_signals() {
-        in_own_process(
-            "install_signal_handlers_still_installs_when_the_daemon_does_not_own_signals",
-            || {
-                crate::daemon::shutdown::install();
-                install_signal_handlers();
-                // SAFETY: raise(3) to this process, whose handler only stores to the atomic.
-                unsafe { libc::raise(libc::SIGTERM) };
-                assert!(interrupted());
-                assert_eq!(crate::daemon::shutdown::signals(), 0);
-                INTERRUPTED.store(false, Ordering::SeqCst);
-            },
-        );
+        in_own_process("install_signal_handlers_still_installs_when_the_daemon_does_not_own_signals", || {
+            crate::daemon::shutdown::install();
+            install_signal_handlers();
+            // SAFETY: raise(3) to this process, whose handler only stores to the atomic.
+            unsafe { libc::raise(libc::SIGTERM) };
+            assert!(interrupted());
+            assert_eq!(crate::daemon::shutdown::signals(), 0);
+            INTERRUPTED.store(false, Ordering::SeqCst);
+        });
     }
 
     #[test]
     fn a_missing_program_is_failed() {
-        assert!(matches!(
-            Process.run("kiln-no-such-program", &[], None, Duration::from_secs(1)),
-            Err(SandboxError::Failed(_))
-        ));
+        assert!(matches!(Process.run("kiln-no-such-program", &[], None, Duration::from_secs(1)), Err(SandboxError::Failed(_))));
     }
 }

@@ -60,16 +60,8 @@ pub fn parse_merge(stdout: &str, exit: i32) -> MergeOutcome {
             _ => unreadable(),
         },
         1 => {
-            let paths: Vec<String> = stdout
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-            if paths.is_empty()
-                || paths
-                    .iter()
-                    .any(|p| p.starts_with("merged ") || p.starts_with("REFUSED"))
-            {
+            let paths: Vec<String> = stdout.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+            if paths.is_empty() || paths.iter().any(|p| p.starts_with("merged ") || p.starts_with("REFUSED")) {
                 unreadable()
             } else {
                 MergeOutcome::Conflicts(paths)
@@ -87,10 +79,7 @@ pub fn parse_merge(stdout: &str, exit: i32) -> MergeOutcome {
 pub fn parse_bump(stdout: &str, exit: i32) -> BumpOutcome {
     let trimmed = stdout.trim();
     let parts: Vec<&str> = trimmed.split('.').collect();
-    let version = parts.len() == 3
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let version = parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
     if exit == 0 && version && !stdout.contains("Traceback") {
         BumpOutcome::Version(trimmed.to_string())
     } else {
@@ -172,19 +161,9 @@ impl BatchPy<'_> {
 
     pub fn conflicts(&self, repo: &Path, ours: &str, theirs: &str) -> ConflictOutcome {
         let repo = repo.to_string_lossy();
-        let (out, exit) = self.batch(&[
-            "conflicts",
-            "--repo",
-            &repo,
-            "--ours",
-            ours,
-            "--theirs",
-            theirs,
-        ]);
+        let (out, exit) = self.batch(&["conflicts", "--repo", &repo, "--ours", ours, "--theirs", theirs]);
         match parse_conflicts(&out.stdout, exit) {
-            ConflictOutcome::Unreadable(m) => {
-                ConflictOutcome::Unreadable(with_stderr(m, &out.stderr))
-            }
+            ConflictOutcome::Unreadable(m) => ConflictOutcome::Unreadable(with_stderr(m, &out.stderr)),
             other => other,
         }
     }
@@ -195,30 +174,12 @@ impl BatchPy<'_> {
 
     /// `level`, with the first line `batch.py level` printed: the words that decided a hand-back
     /// (`the release level is none ...`), which a caller quotes. Empty when it printed nothing.
-    pub fn level_decided(
-        &self,
-        repo: &Path,
-        base: &str,
-        head: &str,
-        body_file: &Path,
-    ) -> (LevelOutcome, String) {
+    pub fn level_decided(&self, repo: &Path, base: &str, head: &str, body_file: &Path) -> (LevelOutcome, String) {
         let (repo, body) = (repo.to_string_lossy(), body_file.to_string_lossy());
-        let (out, exit) = self.batch(&[
-            "level",
-            "--repo",
-            &repo,
-            "--base",
-            base,
-            "--head",
-            head,
-            "--body-file",
-            &body,
-        ]);
+        let (out, exit) = self.batch(&["level", "--repo", &repo, "--base", base, "--head", head, "--body-file", &body]);
         let first = redact(out.stdout.lines().next().unwrap_or("").trim(), &[]);
         match parse_level(&out.stdout, exit) {
-            LevelOutcome::Unreadable(m) => {
-                (LevelOutcome::Unreadable(with_stderr(m, &out.stderr)), first)
-            }
+            LevelOutcome::Unreadable(m) => (LevelOutcome::Unreadable(with_stderr(m, &out.stderr)), first),
             other => (other, first),
         }
     }
@@ -226,15 +187,7 @@ impl BatchPy<'_> {
     /// `message` is one argv entry: nothing interprets it.
     pub fn merge(&self, repo: &Path, head: &str, message: &str) -> MergeOutcome {
         let repo = repo.to_string_lossy();
-        let (out, exit) = self.batch(&[
-            "merge",
-            "--repo",
-            &repo,
-            "--head",
-            head,
-            "--message",
-            message,
-        ]);
+        let (out, exit) = self.batch(&["merge", "--repo", &repo, "--head", head, "--message", message]);
         match parse_merge(&out.stdout, exit) {
             MergeOutcome::Unreadable(m) => MergeOutcome::Unreadable(with_stderr(m, &out.stderr)),
             other => other,
@@ -257,18 +210,11 @@ impl BatchPy<'_> {
 
     /// An installation token of the GitHub App (`factory.py token`). The error never holds the output's stdout.
     pub fn app_token(&self) -> Result<Secret, String> {
-        let out = self
-            .shell
-            .run(&self.cmd("factory.py", &["token"], TOKEN_TIMEOUT));
+        let out = self.shell.run(&self.cmd("factory.py", &["token"], TOKEN_TIMEOUT));
         let token = out.stdout.trim();
         match out.status {
-            Some(0) if !token.is_empty() && !token.contains(char::is_whitespace) => {
-                Ok(Secret(token.to_string()))
-            }
-            status => Err(format!(
-                "factory.py token failed (status {status:?}): {}",
-                redact(out.stderr.trim(), &[token.to_string()])
-            )),
+            Some(0) if !token.is_empty() && !token.contains(char::is_whitespace) => Ok(Secret(token.to_string())),
+            status => Err(format!("factory.py token failed (status {status:?}): {}", redact(out.stderr.trim(), &[token.to_string()]))),
         }
     }
 }
@@ -281,20 +227,12 @@ mod tests {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn batch(shell: &Recorder) -> BatchPy<'_> {
-        BatchPy {
-            shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        }
+        BatchPy { shell, factory_dir: PathBuf::from("/m/.claude/factory") }
     }
 
     #[test]
     fn batch_py_is_run_from_the_factory_dir_not_the_worktree() {
-        let shell = Recorder::new(vec![
-            Recorder::ok("clean"),
-            Recorder::ok("patch"),
-            Recorder::ok(&format!("merged {SHA}")),
-            Recorder::ok("1.2.3"),
-        ]);
+        let shell = Recorder::new(vec![Recorder::ok("clean"), Recorder::ok("patch"), Recorder::ok(&format!("merged {SHA}")), Recorder::ok("1.2.3")]);
         let b = batch(&shell);
         let w = Path::new("/w/integration");
         b.conflicts(w, "main", SHA);
@@ -310,46 +248,9 @@ mod tests {
             let at = call.args.iter().position(|a| a == "--repo").unwrap();
             assert_eq!(call.args[at + 1], "/w/integration");
         }
-        assert_eq!(
-            calls[0].args[1..],
-            [
-                "conflicts",
-                "--repo",
-                "/w/integration",
-                "--ours",
-                "main",
-                "--theirs",
-                SHA
-            ]
-        );
-        assert_eq!(
-            calls[1].args[1..],
-            [
-                "level",
-                "--repo",
-                "/w/integration",
-                "--base",
-                "start",
-                "--head",
-                SHA,
-                "--body-file",
-                "/tmp/body"
-            ]
-        );
-        assert_eq!(
-            calls[3].args[1..],
-            [
-                "bump",
-                "--repo",
-                "/w/integration",
-                "--base",
-                "start",
-                "--level",
-                "patch",
-                "--level",
-                "none"
-            ]
-        );
+        assert_eq!(calls[0].args[1..], ["conflicts", "--repo", "/w/integration", "--ours", "main", "--theirs", SHA]);
+        assert_eq!(calls[1].args[1..], ["level", "--repo", "/w/integration", "--base", "start", "--head", SHA, "--body-file", "/tmp/body"]);
+        assert_eq!(calls[3].args[1..], ["bump", "--repo", "/w/integration", "--base", "start", "--level", "patch", "--level", "none"]);
     }
 
     #[test]
@@ -358,26 +259,14 @@ mod tests {
         let message = "Merge #7 (CLM-9); \"rm -rf\" $(x)";
         batch(&shell).merge(Path::new("/w"), SHA, message);
         let calls = shell.calls.borrow();
-        assert_eq!(
-            calls[0].args[1..],
-            ["merge", "--repo", "/w", "--head", SHA, "--message", message]
-        );
+        assert_eq!(calls[0].args[1..], ["merge", "--repo", "/w", "--head", SHA, "--message", message]);
     }
 
     #[test]
     fn parse_merge_reads_the_runbook_table() {
-        assert_eq!(
-            parse_merge(&format!("merged {SHA}\n"), 0),
-            MergeOutcome::Merged(SHA.to_string())
-        );
-        assert_eq!(
-            parse_merge("a.rs\nb/c.rs\n", 1),
-            MergeOutcome::Conflicts(vec!["a.rs".into(), "b/c.rs".into()])
-        );
-        assert_eq!(
-            parse_merge("REFUSED git merge fails: x\n", 2),
-            MergeOutcome::Refused("git merge fails: x".into())
-        );
+        assert_eq!(parse_merge(&format!("merged {SHA}\n"), 0), MergeOutcome::Merged(SHA.to_string()));
+        assert_eq!(parse_merge("a.rs\nb/c.rs\n", 1), MergeOutcome::Conflicts(vec!["a.rs".into(), "b/c.rs".into()]));
+        assert_eq!(parse_merge("REFUSED git merge fails: x\n", 2), MergeOutcome::Refused("git merge fails: x".into()));
         for (out, exit) in [
             ("Traceback (most recent call last):\n", 1),
             ("Traceback\nmerged x", 0),
@@ -388,36 +277,18 @@ mod tests {
             ("x", 2),
             ("merged ".to_string().as_str(), 3),
         ] {
-            assert!(
-                matches!(parse_merge(out, exit), MergeOutcome::Unreadable(_)),
-                "{out:?} {exit}"
-            );
+            assert!(matches!(parse_merge(out, exit), MergeOutcome::Unreadable(_)), "{out:?} {exit}");
         }
-        assert!(matches!(
-            parse_merge(&format!("merged {SHA}"), -1),
-            MergeOutcome::Unreadable(_)
-        ));
+        assert!(matches!(parse_merge(&format!("merged {SHA}"), -1), MergeOutcome::Unreadable(_)));
     }
 
     #[test]
     fn parse_bump_reads_a_version_only() {
-        assert_eq!(
-            parse_bump("0.38.0\n", 0),
-            BumpOutcome::Version("0.38.0".into())
-        );
-        for (out, exit) in [
-            ("0.38.0", 1),
-            ("0.38", 0),
-            ("a major release is not made by a batch", 1),
-            ("REFUSED x", 2),
-            ("Traceback\n1.2.3", 0),
-            ("", 0),
-            ("1.2.3\n1.2.4", 0),
-        ] {
-            assert!(
-                matches!(parse_bump(out, exit), BumpOutcome::Unreadable(_)),
-                "{out:?} {exit}"
-            );
+        assert_eq!(parse_bump("0.38.0\n", 0), BumpOutcome::Version("0.38.0".into()));
+        for (out, exit) in
+            [("0.38.0", 1), ("0.38", 0), ("a major release is not made by a batch", 1), ("REFUSED x", 2), ("Traceback\n1.2.3", 0), ("", 0), ("1.2.3\n1.2.4", 0)]
+        {
+            assert!(matches!(parse_bump(out, exit), BumpOutcome::Unreadable(_)), "{out:?} {exit}");
         }
     }
 
@@ -437,11 +308,7 @@ mod tests {
         ] {
             assert!(refusal_is_whole_checkout(why), "{why}");
         }
-        for why in [
-            "unknown revision abc",
-            "git cannot list what changed",
-            "unknown release level: x",
-        ] {
+        for why in ["unknown revision abc", "git cannot list what changed", "unknown release level: x"] {
             assert!(!refusal_is_whole_checkout(why), "{why}");
         }
     }
@@ -449,10 +316,7 @@ mod tests {
     #[test]
     fn the_app_token_is_never_in_any_recorded_argv_or_debug_output() {
         let token = "ghs_TOPSECRET";
-        let shell = Recorder::new(vec![
-            Recorder::ok(&format!("{token}\n")),
-            Recorder::ok("clean"),
-        ]);
+        let shell = Recorder::new(vec![Recorder::ok(&format!("{token}\n")), Recorder::ok("clean")]);
         let b = batch(&shell);
         let secret = b.app_token().unwrap();
         assert_eq!(secret.expose(), token);
@@ -460,19 +324,12 @@ mod tests {
         let all = format!("{:?}", shell.calls.borrow());
         assert!(!all.contains(token));
         assert_eq!(shell.calls.borrow()[0].args[1..], ["token"]);
-        assert_eq!(
-            shell.calls.borrow()[0].args[0],
-            "/m/.claude/factory/factory.py"
-        );
+        assert_eq!(shell.calls.borrow()[0].args[0], "/m/.claude/factory/factory.py");
     }
 
     #[test]
     fn a_failed_token_command_is_an_error_without_the_output() {
-        let failed = CmdOut {
-            stdout: "ghs_LEAK".into(),
-            stderr: "boom ghs_LEAK".into(),
-            status: Some(1),
-        };
+        let failed = CmdOut { stdout: "ghs_LEAK".into(), stderr: "boom ghs_LEAK".into(), status: Some(1) };
         let shell = Recorder::new(vec![failed, Recorder::ok(""), Recorder::ok("two words")]);
         let b = batch(&shell);
         let err = b.app_token().err().unwrap();
@@ -483,24 +340,13 @@ mod tests {
 
     #[test]
     fn a_timed_out_batch_command_is_unreadable() {
-        let shell = Recorder::new(vec![CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: None,
-        }]);
-        assert!(matches!(
-            batch(&shell).merge(Path::new("/w"), SHA, "m"),
-            MergeOutcome::Unreadable(_)
-        ));
+        let shell = Recorder::new(vec![CmdOut { stdout: String::new(), stderr: String::new(), status: None }]);
+        assert!(matches!(batch(&shell).merge(Path::new("/w"), SHA, "m"), MergeOutcome::Unreadable(_)));
     }
 
     #[test]
     fn an_unreadable_answer_carries_the_redacted_stderr() {
-        let out = CmdOut {
-            stdout: "REFUSED x".into(),
-            stderr: "boom ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n".into(),
-            status: Some(7),
-        };
+        let out = CmdOut { stdout: "REFUSED x".into(), stderr: "boom ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n".into(), status: Some(7) };
         let shell = Recorder::new(vec![out.clone(), out.clone(), out.clone(), out]);
         let b = batch(&shell);
         let w = Path::new("/w");
@@ -523,10 +369,7 @@ mod tests {
             },
         ];
         for m in texts {
-            assert!(
-                m.starts_with("exit 7: REFUSED x") && m.contains(&format!("{STDERR_MARK}boom")),
-                "{m}"
-            );
+            assert!(m.starts_with("exit 7: REFUSED x") && m.contains(&format!("{STDERR_MARK}boom")), "{m}");
             assert!(!m.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"), "{m}");
         }
     }

@@ -16,10 +16,7 @@ use std::path::PathBuf;
 
 use kiln_core::implement::Step;
 
-use super::{
-    Ctx, End, GateState, ImplementEnv, NO_VERDICT, Next, PushOutcome, bump, failed, hand_back,
-    shown,
-};
+use super::{Ctx, End, GateState, ImplementEnv, NO_VERDICT, Next, PushOutcome, bump, failed, hand_back, shown};
 use crate::gates::cmd::GateVerdict;
 
 pub(super) mod evidence;
@@ -62,8 +59,7 @@ pub(super) fn act_code(env: &ImplementEnv, cx: &Ctx, step: Step) -> Result<Next,
         _ => {}
     }
     let why = format!("code flow: {} is not built yet", name(step));
-    hand_back(env, cx.id, &env.cfg.needs_review_label, None, &why)
-        .map(|()| Next::End(End::HandedBack(why)))
+    hand_back(env, cx.id, &env.cfg.needs_review_label, None, &why).map(|()| Next::End(End::HandedBack(why)))
 }
 
 /// The green gate on the head as it is, answering no rejection: it carries the `Fixes rejection:` lines of the branch's last green
@@ -86,16 +82,9 @@ pub(super) fn capped(notes: &str) -> String {
 
 /// Where a station's notes of its last round are kept between the actions, because the record is posted by a later one.
 pub(super) fn notes_path(env: &ImplementEnv, id: &str, file: &str) -> Result<PathBuf, End> {
-    let implement = env
-        .cfg
-        .implement()
-        .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::implement::workspace::issue_number(id)
-        .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
-    Ok(implement
-        .scratch_dir
-        .join(format!("clm-{number}"))
-        .join(file))
+    let implement = env.cfg.implement().map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
+    let number = crate::implement::workspace::issue_number(id).ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
+    Ok(implement.scratch_dir.join(format!("clm-{number}")).join(file))
 }
 
 /// The notes kept in `file` (none when it left none).
@@ -110,9 +99,7 @@ fn load_notes(env: &ImplementEnv, id: &str, file: &str) -> Result<String, End> {
 
 fn save_notes(env: &ImplementEnv, id: &str, file: &str, notes: &str) -> Result<(), End> {
     let path = notes_path(env, id, file)?;
-    let fail = |e: &dyn std::fmt::Display| {
-        End::Failed(format!("{} cannot be written: {e}", path.display()))
-    };
+    let fail = |e: &dyn std::fmt::Display| End::Failed(format!("{} cannot be written: {e}", path.display()));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| fail(&e))?;
     }
@@ -122,16 +109,7 @@ fn save_notes(env: &ImplementEnv, id: &str, file: &str, notes: &str) -> Result<(
 /// Text of a gate's output that cannot forge a factory record line or ping anyone: a line that opens a record is quoted and an `@`
 /// is followed by a zero-width space.
 pub(super) fn defused(text: &str) -> String {
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| {
-            if l.trim_start().starts_with("**Factory") {
-                format!("> {l}")
-            } else {
-                l.to_string()
-            }
-        })
-        .collect();
+    let lines: Vec<String> = text.lines().map(|l| if l.trim_start().starts_with("**Factory") { format!("> {l}") } else { l.to_string() }).collect();
     lines.join("\n").replace('@', "@\u{200b}")
 }
 
@@ -154,68 +132,37 @@ pub(super) enum Judged {
 /// lease is collected.
 ///
 /// A refusal is never answered by owing the workspace's setup again (see the module's words): it is handed back, whatever it says.
-pub(super) fn judged(
-    env: &ImplementEnv,
-    id: &str,
-    name: &str,
-    state: GateState,
-) -> Result<Judged, End> {
+pub(super) fn judged(env: &ImplementEnv, id: &str, name: &str, state: GateState) -> Result<Judged, End> {
     let label = &env.cfg.needs_review_label;
     match state {
         GateState::Running => Err(End::Waiting(format!("the {name} gate is running"))),
-        GateState::Busy => Err(End::Waiting(
-            "the heavy steps are at their limit; the gate starts next pass".to_string(),
-        )),
+        GateState::Busy => Err(End::Waiting("the heavy steps are at their limit; the gate starts next pass".to_string())),
         GateState::Unverified(why) => Err(ends(
             env,
             id,
             label,
-            &format!(
-                "The {name} gate's old process cannot be shown to be Kiln's own, so nothing was stopped or started: {}",
-                defused(&why)
-            ),
+            &format!("The {name} gate's old process cannot be shown to be Kiln's own, so nothing was stopped or started: {}", defused(&why)),
         )),
         GateState::Error(why) => Err(End::Failed(format!("the {name} gate: {why}"))),
-        GateState::Done {
-            verdict: GateVerdict::Pass,
-            report,
-        } => Ok(Judged::Pass(report)),
-        GateState::Done {
-            verdict: GateVerdict::Fail(out),
-            ..
-        } => Ok(Judged::Fail(out)),
-        GateState::Done {
-            verdict: GateVerdict::Refused(why),
-            ..
-        } => {
+        GateState::Done { verdict: GateVerdict::Pass, report } => Ok(Judged::Pass(report)),
+        GateState::Done { verdict: GateVerdict::Fail(out), .. } => Ok(Judged::Fail(out)),
+        GateState::Done { verdict: GateVerdict::Refused(why), .. } => {
             // Every refusal goes to a person for review with the gate's own words, defused: the gate's output is branch-influenced
             // text, never a command to paste (no setup label, no install command lifted from it).
             env.gates.release(id, name);
-            Err(ends(
-                env,
-                id,
-                label,
-                &defused(&format!("The {name} gate was refused:\n{why}")),
-            ))
+            Err(ends(env, id, label, &defused(&format!("The {name} gate was refused:\n{why}"))))
         }
-        GateState::Done {
-            verdict: GateVerdict::NoVerdict,
-            ..
-        } => {
+        GateState::Done { verdict: GateVerdict::NoVerdict, .. } => {
             env.gates.release(id, name);
             if bump(env, id, NO_VERDICT)? > 1 {
                 return Err(ends(
                     env,
                     id,
                     label,
-                    &format!(
-                        "The {name} gate gave no verdict twice (it crashed, was killed, or said one thing and exited another)."
-                    ),
+                    &format!("The {name} gate gave no verdict twice (it crashed, was killed, or said one thing and exited another)."),
                 ));
             }
-            Err(End::Waiting(format!(
-                "the {name} gate gave no verdict; it runs again next pass"
-            )))
+            Err(End::Waiting(format!("the {name} gate gave no verdict; it runs again next pass")))
         }
     }
 }
@@ -226,16 +173,11 @@ pub(super) fn push(env: &ImplementEnv, cx: &Ctx) -> Result<(), End> {
     match env.pubr.remote_head(&cx.ws.dir, &cx.raw.branch) {
         Ok(Some(head)) if head == cx.head => Ok(()),
         Ok(_) => match env.pubr.push_branch(&cx.ws.dir, &cx.raw.branch) {
-            PushOutcome::Rejected(why) => Err(ends(
-                env,
-                cx.id,
-                &env.cfg.needs_review_label,
-                &format!("The branch could not be pushed (a rejected push is never forced): {why}"),
-            )),
+            PushOutcome::Rejected(why) => {
+                Err(ends(env, cx.id, &env.cfg.needs_review_label, &format!("The branch could not be pushed (a rejected push is never forced): {why}")))
+            }
             _ => Ok(()),
         },
-        Err(why) => Err(End::Failed(format!(
-            "the branch on origin cannot be read, so nothing was pushed: {why}"
-        ))),
+        Err(why) => Err(End::Failed(format!("the branch on origin cannot be read, so nothing was pushed: {why}"))),
     }
 }

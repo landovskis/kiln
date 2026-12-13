@@ -10,9 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use kiln_core::hooks::{
-    Expect, Reject, Source, map_github, map_linear, verify_github, verify_linear,
-};
+use kiln_core::hooks::{Expect, Reject, Source, map_github, map_linear, verify_github, verify_linear};
 use kiln_core::wake::{LoopKind, Reason, Window};
 
 use crate::config::daemon::HooksConfig;
@@ -62,11 +60,7 @@ struct Limits {
 
 impl Limits {
     /// Deliveries are tiny, so ten seconds is generous.
-    const DEFAULT: Limits = Limits {
-        read: Duration::from_secs(5),
-        lifetime: Duration::from_secs(10),
-        max_conns: 64,
-    };
+    const DEFAULT: Limits = Limits { read: Duration::from_secs(5), lifetime: Duration::from_secs(10), max_conns: 64 };
 }
 
 /// A running receiver. Dropping it (or `stop`) ends its threads.
@@ -119,16 +113,7 @@ pub fn start(
     accept: Accept,
     log: LogFn,
 ) -> Result<Receiver, String> {
-    start_with(
-        cfg,
-        secrets,
-        store_path,
-        notify,
-        clock,
-        accept,
-        log,
-        Limits::DEFAULT,
-    )
+    start_with(cfg, secrets, store_path, notify, clock, accept, log, Limits::DEFAULT)
 }
 
 struct Ctx {
@@ -157,25 +142,11 @@ fn start_with(
     log: LogFn,
     limits: Limits,
 ) -> Result<Receiver, String> {
-    let front = TcpListener::bind(("127.0.0.1", cfg.listen_port))
-        .map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", cfg.listen_port))?;
-    let addr = front
-        .local_addr()
-        .map_err(|e| format!("cannot read the listening address: {e}"))?;
-    let inner = Arc::new(
-        tiny_http::Server::http(("127.0.0.1", 0))
-            .map_err(|e| format!("cannot start the HTTP server: {e}"))?,
-    );
-    let inner_addr = inner
-        .server_addr()
-        .to_ip()
-        .ok_or("the HTTP server has no address")?;
-    let capture_dir = cfg.capture.then(|| {
-        store_path
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-            .join("hook-capture")
-    });
+    let front = TcpListener::bind(("127.0.0.1", cfg.listen_port)).map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", cfg.listen_port))?;
+    let addr = front.local_addr().map_err(|e| format!("cannot read the listening address: {e}"))?;
+    let inner = Arc::new(tiny_http::Server::http(("127.0.0.1", 0)).map_err(|e| format!("cannot start the HTTP server: {e}"))?);
+    let inner_addr = inner.server_addr().to_ip().ok_or("the HTTP server has no address")?;
+    let capture_dir = cfg.capture.then(|| store_path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("hook-capture"));
     let ctx = Arc::new(Ctx {
         public_host: cfg.public_host.clone(),
         linear_org: cfg.linear_org.clone(),
@@ -195,9 +166,7 @@ fn start_with(
         // Each handler has its own connection; open them here so a bad database path fails the start.
         let store = Store::open(store_path).map_err(|e| e.to_string())?;
         let (ctx, inner, stop) = (ctx.clone(), inner.clone(), stop.clone());
-        threads.push(std::thread::spawn(move || {
-            handler_loop(&ctx, &store, &inner, &stop)
-        }));
+        threads.push(std::thread::spawn(move || handler_loop(&ctx, &store, &inner, &stop)));
     }
     let front_stop = stop.clone();
     threads.push(std::thread::spawn(move || {
@@ -262,17 +231,8 @@ enum Got {
 }
 
 /// Reads once with a timeout of `read` or what is left of the lifetime, whichever is shorter.
-fn read_within(
-    from: &mut TcpStream,
-    buf: &mut [u8],
-    read: Duration,
-    deadline: Instant,
-    stop: &AtomicBool,
-) -> Got {
-    let Some(left) = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-    else {
+fn read_within(from: &mut TcpStream, buf: &mut [u8], read: Duration, deadline: Instant, stop: &AtomicBool) -> Got {
+    let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else {
         return Got::Cut;
     };
     if stop.load(Ordering::SeqCst) || from.set_read_timeout(Some(read.min(left))).is_err() {
@@ -290,9 +250,7 @@ const HEAD_LIMIT: usize = 8192;
 
 /// Whether `head` has a line ended by LF alone: such a request is refused, never forwarded.
 fn bare_lf(head: &[u8]) -> bool {
-    head.iter()
-        .position(|b| *b == b'\n')
-        .is_some_and(|i| i == 0 || head[i - 1] != b'\r')
+    head.iter().position(|b| *b == b'\n').is_some_and(|i| i == 0 || head[i - 1] != b'\r')
 }
 
 /// `head` with a `Connection: close` header line added after its first line (the request line or the status line); `None`
@@ -320,12 +278,9 @@ fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: L
     let _ = client.set_write_timeout(write_timeout);
     let _ = upstream.set_write_timeout(write_timeout);
     let deadline = Instant::now() + limits.lifetime;
-    let (Ok(mut client_r), Ok(mut upstream_w), Ok(client_w), Ok(upstream_r)) = (
-        client.try_clone(),
-        upstream.try_clone(),
-        client.try_clone(),
-        upstream.try_clone(),
-    ) else {
+    let (Ok(mut client_r), Ok(mut upstream_w), Ok(client_w), Ok(upstream_r)) =
+        (client.try_clone(), upstream.try_clone(), client.try_clone(), upstream.try_clone())
+    else {
         return;
     };
     // Client to server on a helper thread. A client that finishes sending only half-closes the server's side.
@@ -375,18 +330,8 @@ fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: L
     let (mut from, mut to) = (upstream_r, client_w);
     let mut buf = [0u8; 8192];
     let mut first = true;
-    while let Got::Data(n) = read_within(
-        &mut from,
-        &mut buf,
-        limits.read.max(Duration::from_secs(5)),
-        deadline,
-        stop,
-    ) {
-        let chunk = if std::mem::take(&mut first) {
-            with_connection_close(&buf[..n])
-        } else {
-            None
-        };
+    while let Got::Data(n) = read_within(&mut from, &mut buf, limits.read.max(Duration::from_secs(5)), deadline, stop) {
+        let chunk = if std::mem::take(&mut first) { with_connection_close(&buf[..n]) } else { None };
         if to.write_all(chunk.as_deref().unwrap_or(&buf[..n])).is_err() {
             break;
         }
@@ -419,79 +364,43 @@ fn status_text(status: u16) -> &'static str {
 }
 
 fn header<'a>(req: &'a tiny_http::Request, name: &str) -> Option<&'a str> {
-    req.headers()
-        .iter()
-        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
-        .map(|h| h.value.as_str())
+    req.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str())
 }
 
 /// The host part of a `Host` header value, without a port.
 fn host_of(value: &str) -> &str {
-    if value.starts_with('[') {
-        value
-            .split_once(']')
-            .map_or(value, |(h, _)| &value[..=h.len()])
-    } else {
-        value.split(':').next().unwrap_or(value)
-    }
+    if value.starts_with('[') { value.split_once(']').map_or(value, |(h, _)| &value[..=h.len()]) } else { value.split(':').next().unwrap_or(value) }
 }
 
 /// Letters, digits, `_` and `-`, at most 40 of them; anything else is `unknown`.
 fn clean_event(s: Option<&str>) -> String {
     match s {
-        Some(e)
-            if !e.is_empty()
-                && e.len() <= 40
-                && e.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') =>
-        {
-            e.to_string()
-        }
+        Some(e) if !e.is_empty() && e.len() <= 40 && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') => e.to_string(),
         _ => "unknown".to_string(),
     }
 }
 
 /// A delivery id: at most 64 characters of letters, digits and `-`.
 fn clean_id(s: Option<&str>) -> Option<&str> {
-    s.filter(|i| {
-        !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    })
+    s.filter(|i| !i.is_empty() && i.len() <= 64 && i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 fn handle(ctx: &Ctx, store: &Store, mut req: tiny_http::Request) {
-    let source = if req.url() == "/hooks/linear" {
-        Source::Linear
-    } else {
-        Source::Github
-    };
+    let source = if req.url() == "/hooks/linear" { Source::Linear } else { Source::Github };
     // A panic on hostile input must not take the handler thread with it: answer 500 and say only that it happened.
-    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        process(ctx, store, &mut req)
-    }))
-    .unwrap_or_else(|_| Answer {
-        status: 500,
-        log: Some((source, "?".to_string(), "?".to_string(), "panic")),
-    });
+    let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(ctx, store, &mut req)))
+        .unwrap_or_else(|_| Answer { status: 500, log: Some((source, "?".to_string(), "?".to_string(), "panic")) });
     if let Some((source, event, id, outcome)) = &answer.log {
-        (ctx.log)(format!(
-            "kiln daemon: hook {} {event} {id} -> {outcome}",
-            source.name()
-        ));
+        (ctx.log)(format!("kiln daemon: hook {} {event} {id} -> {outcome}", source.name()));
     }
-    let response = tiny_http::Response::from_string(status_text(answer.status))
-        .with_status_code(answer.status);
+    let response = tiny_http::Response::from_string(status_text(answer.status)).with_status_code(answer.status);
     // (tiny_http ignores a `Connection` header set on a response: the front door adds it, see `relay`.)
     let _ = req.respond(response);
 }
 
 /// What the daemon accepts for one paired repository.
 fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
-    Expect {
-        repo,
-        linear_org: &ctx.linear_org,
-        linear_projects: &ctx.accept.linear_projects,
-        default_branch: &ctx.default_branch,
-    }
+    Expect { repo, linear_org: &ctx.linear_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
 }
 
 fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
@@ -500,9 +409,7 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
         panic!("injected fault");
     }
     let host = header(req, "Host").map(host_of);
-    let host_ok = host.is_some_and(|h| {
-        h.eq_ignore_ascii_case(&ctx.public_host) || matches!(h, "127.0.0.1" | "localhost" | "[::1]")
-    });
+    let host_ok = host.is_some_and(|h| h.eq_ignore_ascii_case(&ctx.public_host) || matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
     let source = match req.url() {
         "/hooks/github" => Source::Github,
         "/hooks/linear" => Source::Linear,
@@ -519,49 +426,22 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
         return too_big;
     }
     let mut body = Vec::new();
-    if req
-        .as_reader()
-        .take(BODY_LIMIT as u64 + 1)
-        .read_to_end(&mut body)
-        .is_err()
-    {
+    if req.as_reader().take(BODY_LIMIT as u64 + 1).read_to_end(&mut body).is_err() {
         return plain(400);
     }
     if body.len() > BODY_LIMIT {
         return too_big;
     }
     let now = ctx.clock.wall();
-    let id_header = header(
-        req,
-        if source == Source::Github {
-            "X-GitHub-Delivery"
-        } else {
-            "Linear-Delivery"
-        },
-    );
-    let sig_header = header(
-        req,
-        if source == Source::Github {
-            "X-Hub-Signature-256"
-        } else {
-            "Linear-Signature"
-        },
-    );
+    let id_header = header(req, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" });
+    let sig_header = header(req, if source == Source::Github { "X-Hub-Signature-256" } else { "Linear-Signature" });
     let github_event = header(req, "X-GitHub-Event");
     let id_for_log = clean_id(id_header).unwrap_or("?").to_string();
-    let refuse = |status: u16, event: &str, outcome: &'static str| Answer {
-        status,
-        log: Some((source, event.to_string(), id_for_log.clone(), outcome)),
-    };
+    let refuse = |status: u16, event: &str, outcome: &'static str| Answer { status, log: Some((source, event.to_string(), id_for_log.clone(), outcome)) };
 
     let verified = match source {
         Source::Github => verify_github(&ctx.secrets.github, &body, sig_header),
-        Source::Linear => verify_linear(
-            &ctx.secrets.linear,
-            &body,
-            sig_header,
-            now.saturating_mul(1000),
-        ),
+        Source::Linear => verify_linear(&ctx.secrets.linear, &body, sig_header, now.saturating_mul(1000)),
     };
     match verified {
         Ok(()) => {}
@@ -573,21 +453,12 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     // Only now, with the signature good, is the body parsed.
     let event = match source {
         Source::Github => clean_event(github_event),
-        Source::Linear => clean_event(
-            serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .as_ref()
-                .and_then(|v| v.get("type"))
-                .and_then(|t| t.as_str()),
-        ),
+        Source::Linear => clean_event(serde_json::from_slice::<serde_json::Value>(&body).ok().as_ref().and_then(|v| v.get("type")).and_then(|t| t.as_str())),
     };
     if let Some(dir) = &ctx.capture_dir
         && capture(dir, source, &event, &body).is_err()
     {
-        (ctx.log)(format!(
-            "kiln daemon: hook {} {event} {id_for_log} -> capture failed",
-            source.name()
-        ));
+        (ctx.log)(format!("kiln daemon: hook {} {event} {id_for_log} -> capture failed", source.name()));
     }
     let Some(id) = clean_id(id_header) else {
         return refuse(400, &event, "no delivery id");
@@ -599,37 +470,17 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     }
     let wakes = match source {
         // A delivery names one repository; it is accepted when that is any of the paired ones, compared exactly.
-        Source::Github => ctx
-            .accept
-            .repos
-            .iter()
-            .flat_map(|repo| map_github(github_event.unwrap_or(""), &body, &expect_for(ctx, repo)))
-            .collect(),
+        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), &body, &expect_for(ctx, repo))).collect(),
         // Linear's mapping never reads the repository.
         Source::Linear => map_linear(&body, &expect_for(ctx, "")),
     };
-    let reason = if source == Source::Github {
-        Reason::Github
-    } else {
-        Reason::Linear
-    };
+    let reason = if source == Source::Github { Reason::Github } else { Reason::Linear };
     // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run are dropped.
-    let wakes: Vec<_> = wakes
-        .into_iter()
-        .filter(|w| ctx.accept.kinds.contains(&w.kind))
-        .collect();
+    let wakes: Vec<_> = wakes.into_iter().filter(|w| ctx.accept.kinds.contains(&w.kind)).collect();
     let queued = !wakes.is_empty();
     let stored = wakes
         .into_iter()
-        .try_for_each(|w| {
-            store
-                .enqueue(
-                    kiln_core::wake::Wake { reason, ..w },
-                    now,
-                    ctx.accept.window,
-                )
-                .map(drop)
-        })
+        .try_for_each(|w| store.enqueue(kiln_core::wake::Wake { reason, ..w }, now, ctx.accept.window).map(drop))
         .and_then(|()| store.touch_hook_source(source, now))
         .and_then(|()| store.record_delivery(source, id, now).map(drop));
     if stored.is_err() {
@@ -638,28 +489,16 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     if queued {
         ctx.notify.notify();
     }
-    refuse(
-        200,
-        &event,
-        if queued { "queued" } else { "nothing to queue" },
-    )
+    refuse(200, &event, if queued { "queued" } else { "nothing to queue" })
 }
 
 /// Writes the verified raw body to `<dir>/<source>-<event>.json`, mode 0600, in a 0700 folder.
 fn capture(dir: &Path, source: Source, event: &str, body: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?; // a folder that already existed too
     let path = dir.join(format!("{}-{event}.json", source.name()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&path)?;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
     file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     file.write_all(body)
 }
@@ -681,12 +520,7 @@ mod tests {
     const NOW: i64 = 1_796_904_000; // the fixtures' webhookTimestamp, in seconds
     const W: Window = Window { delay: 3, cap: 30 };
 
-    const ALL: [LoopKind; 4] = [
-        LoopKind::Deploy,
-        LoopKind::Merge,
-        LoopKind::Intake,
-        LoopKind::Implement,
-    ];
+    const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Implement];
     const PUSH_MAIN: &str = include_str!("../../tests/fixtures/hooks/github_push_main.json");
     const PR: &str = include_str!("../../tests/fixtures/hooks/github_pull_request.json");
     const L_COMMENT: &str = include_str!("../../tests/fixtures/hooks/linear_comment_create.json");
@@ -733,20 +567,10 @@ mod tests {
         }
 
         fn with_setup(capture: bool, limits: Limits, kinds: Vec<LoopKind>) -> Harness {
-            Harness::with_repos(
-                capture,
-                limits,
-                kinds,
-                vec!["landovskis/cityloom".to_string()],
-            )
+            Harness::with_repos(capture, limits, kinds, vec!["landovskis/cityloom".to_string()])
         }
 
-        fn with_repos(
-            capture: bool,
-            limits: Limits,
-            kinds: Vec<LoopKind>,
-            repos: Vec<String>,
-        ) -> Harness {
+        fn with_repos(capture: bool, limits: Limits, kinds: Vec<LoopKind>, repos: Vec<String>) -> Harness {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("state").join("t.db");
             crate::store::Store::open(&db).unwrap();
@@ -765,40 +589,11 @@ mod tests {
             let logs = Arc::new(Mutex::new(Vec::new()));
             let sink = logs.clone();
             let log: LogFn = Arc::new(move |l| sink.lock().unwrap().push(l));
-            let accept = Accept {
-                repos,
-                linear_projects: vec!["proj-1".to_string()],
-                window: W,
-                kinds,
-            };
-            let secrets = Secrets {
-                github: GH_SECRET.to_vec(),
-                linear: LIN_SECRET.to_vec(),
-            };
-            let rx = start_with(
-                &cfg,
-                secrets,
-                &db,
-                notify.clone(),
-                clock.clone(),
-                accept,
-                log,
-                limits,
-            )
-            .unwrap();
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .build()
-                .into();
-            Harness {
-                _dir: dir,
-                db,
-                rx: Some(rx),
-                clock,
-                notify,
-                logs,
-                agent,
-            }
+            let accept = Accept { repos, linear_projects: vec!["proj-1".to_string()], window: W, kinds };
+            let secrets = Secrets { github: GH_SECRET.to_vec(), linear: LIN_SECRET.to_vec() };
+            let rx = start_with(&cfg, secrets, &db, notify.clone(), clock.clone(), accept, log, limits).unwrap();
+            let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+            Harness { _dir: dir, db, rx: Some(rx), clock, notify, logs, agent }
         }
 
         fn addr(&self) -> SocketAddr {
@@ -817,33 +612,16 @@ mod tests {
 
         fn github(&self, event: &str, id: &str, body: &str) -> u16 {
             let sig = format!("sha256={}", sign(GH_SECRET, body.as_bytes()));
-            self.send(
-                "POST",
-                "/hooks/github",
-                &[
-                    ("X-GitHub-Event", event),
-                    ("X-GitHub-Delivery", id),
-                    ("X-Hub-Signature-256", &sig),
-                ],
-                body.as_bytes(),
-            )
+            self.send("POST", "/hooks/github", &[("X-GitHub-Event", event), ("X-GitHub-Delivery", id), ("X-Hub-Signature-256", &sig)], body.as_bytes())
         }
 
         fn linear(&self, id: &str, body: &str) -> u16 {
             let sig = sign(LIN_SECRET, body.as_bytes());
-            self.send(
-                "POST",
-                "/hooks/linear",
-                &[("Linear-Delivery", id), ("Linear-Signature", &sig)],
-                body.as_bytes(),
-            )
+            self.send("POST", "/hooks/linear", &[("Linear-Delivery", id), ("Linear-Signature", &sig)], body.as_bytes())
         }
 
         fn count(&self, table: &str) -> i64 {
-            Connection::open(&self.db)
-                .unwrap()
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap()
+            Connection::open(&self.db).unwrap().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
         }
 
         fn log_lines(&self) -> Vec<String> {
@@ -860,27 +638,12 @@ mod tests {
         assert_eq!(h.count("wakeups"), 3);
         assert_eq!(h.count("deliveries"), 1);
         let db = Connection::open(&h.db).unwrap();
-        let last: i64 = db
-            .query_row(
-                "SELECT last_delivery FROM hook_sources WHERE source = 'github'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let last: i64 = db.query_row("SELECT last_delivery FROM hook_sources WHERE source = 'github'", [], |r| r.get(0)).unwrap();
         assert_eq!(last, NOW);
-        let reasons: i64 = db
-            .query_row(
-                "SELECT COUNT(*) FROM wakeups WHERE reason = 'github' AND not_before = ?1",
-                [NOW + 3],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let reasons: i64 = db.query_row("SELECT COUNT(*) FROM wakeups WHERE reason = 'github' AND not_before = ?1", [NOW + 3], |r| r.get(0)).unwrap();
         assert_eq!(reasons, 3);
         assert!(h.notify.epoch() > seen, "the workers are told");
-        assert_eq!(
-            h.log_lines(),
-            vec!["kiln daemon: hook github push 11111111-aaaa -> queued".to_string()]
-        );
+        assert_eq!(h.log_lines(), vec!["kiln daemon: hook github push 11111111-aaaa -> queued".to_string()]);
     }
 
     #[test]
@@ -888,38 +651,9 @@ mod tests {
         let h = Harness::new(false);
         let body = PUSH_MAIN.as_bytes();
         let wrong = format!("sha256={}", sign(b"not-the-secret", body));
-        assert_eq!(
-            h.send(
-                "POST",
-                "/hooks/github",
-                &[
-                    ("X-GitHub-Event", "push"),
-                    ("X-GitHub-Delivery", "d1"),
-                    ("X-Hub-Signature-256", &wrong)
-                ],
-                body
-            ),
-            401
-        );
-        assert_eq!(
-            h.send(
-                "POST",
-                "/hooks/github",
-                &[("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "d1")],
-                body
-            ),
-            401,
-            "no signature header"
-        );
-        assert_eq!(
-            h.send(
-                "POST",
-                "/hooks/linear",
-                &[("Linear-Delivery", "d2"), ("Linear-Signature", "00")],
-                L_COMMENT.as_bytes()
-            ),
-            401
-        );
+        assert_eq!(h.send("POST", "/hooks/github", &[("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "d1"), ("X-Hub-Signature-256", &wrong)], body), 401);
+        assert_eq!(h.send("POST", "/hooks/github", &[("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "d1")], body), 401, "no signature header");
+        assert_eq!(h.send("POST", "/hooks/linear", &[("Linear-Delivery", "d2"), ("Linear-Signature", "00")], L_COMMENT.as_bytes()), 401);
         for t in ["wakeups", "deliveries", "hook_sources"] {
             assert_eq!(h.count(t), 0, "{t}");
         }
@@ -954,19 +688,9 @@ mod tests {
         let h = Harness::with_setup(false, Limits::DEFAULT, vec![LoopKind::Merge]);
         assert_eq!(h.github("push", "d-1", PUSH_MAIN), 200);
         assert_eq!(h.count("deliveries"), 1);
-        let kinds: Vec<String> = Connection::open(&h.db)
-            .unwrap()
-            .prepare("SELECT kind FROM wakeups")
-            .unwrap()
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(
-            kinds,
-            vec!["merge".to_string()],
-            "only the loop the daemon runs was woken"
-        );
+        let kinds: Vec<String> =
+            Connection::open(&h.db).unwrap().prepare("SELECT kind FROM wakeups").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(kinds, vec!["merge".to_string()], "only the loop the daemon runs was woken");
         // A delivery that wakes only loops not run queues nothing, still 200 and recorded.
         let h = Harness::with_setup(false, Limits::DEFAULT, vec![LoopKind::Deploy]);
         let seen = h.notify.epoch();
@@ -974,12 +698,7 @@ mod tests {
         assert_eq!(h.count("wakeups"), 0);
         assert_eq!(h.count("deliveries"), 1);
         assert_eq!(h.notify.epoch(), seen, "nothing to wake");
-        assert!(
-            h.log_lines()
-                .last()
-                .unwrap()
-                .ends_with("-> nothing to queue")
-        );
+        assert!(h.log_lines().last().unwrap().ends_with("-> nothing to queue"));
     }
 
     #[test]
@@ -996,11 +715,7 @@ mod tests {
     fn other_paths_methods_and_hosts_are_refused() {
         let h = Harness::new(false);
         let sig = format!("sha256={}", sign(GH_SECRET, PUSH_MAIN.as_bytes()));
-        let good = [
-            ("X-GitHub-Event", "push"),
-            ("X-GitHub-Delivery", "d1"),
-            ("X-Hub-Signature-256", sig.as_str()),
-        ];
+        let good = [("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "d1"), ("X-Hub-Signature-256", sig.as_str())];
         let body = PUSH_MAIN.as_bytes();
         assert_eq!(h.send("POST", "/", &good, body), 404);
         assert_eq!(h.send("POST", "/hooks/other", &good, body), 404);
@@ -1016,16 +731,8 @@ mod tests {
         assert_eq!(h.send("POST", "/hooks/github", &loopback_name, body), 200);
         let mut public = good.to_vec();
         public.push(("Host", "Hooks.Example.com"));
-        assert_eq!(
-            h.send("POST", "/hooks/github", &public, body),
-            200,
-            "the public host, with any case"
-        );
-        assert_eq!(
-            h.count("deliveries"),
-            1,
-            "only the two good ones were taken, and they share an id"
-        );
+        assert_eq!(h.send("POST", "/hooks/github", &public, body), 200, "the public host, with any case");
+        assert_eq!(h.count("deliveries"), 1, "only the two good ones were taken, and they share an id");
     }
 
     #[test]
@@ -1048,17 +755,10 @@ mod tests {
         // A lying Content-Length cannot get past the cap either: the read itself is bounded.
         let mut s = TcpStream::connect(h.addr()).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        write!(
-            s,
-            "POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n"
-        )
-        .unwrap();
+        write!(s, "POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
         let chunk = vec![b'a'; 64 * 1024];
         for _ in 0..17 {
-            if write!(s, "{:x}\r\n", chunk.len()).is_err()
-                || s.write_all(&chunk).is_err()
-                || s.write_all(b"\r\n").is_err()
-            {
+            if write!(s, "{:x}\r\n", chunk.len()).is_err() || s.write_all(&chunk).is_err() || s.write_all(b"\r\n").is_err() {
                 break; // the receiver already refused and closed
             }
         }
@@ -1073,45 +773,19 @@ mod tests {
         let raw = |head: &str, body: &str| -> String {
             let mut s = TcpStream::connect(h.addr()).unwrap();
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            write!(
-                s,
-                "{head}Host: hooks.example.com\r\nContent-Length: {}\r\n\r\n{body}",
-                if body.is_empty() {
-                    2_000_000
-                } else {
-                    body.len()
-                }
-            )
-            .unwrap();
+            write!(s, "{head}Host: hooks.example.com\r\nContent-Length: {}\r\n\r\n{body}", if body.is_empty() { 2_000_000 } else { body.len() }).unwrap();
             let mut reply = String::new();
             let _ = s.read_to_string(&mut reply);
             reply
         };
         let sig = format!("sha256={}", sign(GH_SECRET, PUSH_MAIN.as_bytes()));
-        let ok = raw(
-            &format!(
-                "POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-1\r\nX-Hub-Signature-256: {sig}\r\n"
-            ),
-            PUSH_MAIN,
-        );
-        let bad = raw(
-            "POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-2\r\nX-Hub-Signature-256: sha256=00\r\n",
-            "{}",
-        );
+        let ok = raw(&format!("POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-1\r\nX-Hub-Signature-256: {sig}\r\n"), PUSH_MAIN);
+        let bad = raw("POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-2\r\nX-Hub-Signature-256: sha256=00\r\n", "{}");
         let missing = raw("POST /nope HTTP/1.1\r\n", "{}");
-        let big = raw(
-            "POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-3\r\n",
-            "",
-        );
+        let big = raw("POST /hooks/github HTTP/1.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: c-3\r\n", "");
         for (reply, status) in [(ok, "200"), (bad, "401"), (missing, "404"), (big, "413")] {
-            assert!(
-                reply.starts_with(&format!("HTTP/1.1 {status}")),
-                "{reply:?}"
-            );
-            assert!(
-                reply.to_ascii_lowercase().contains("connection: close"),
-                "{status} does not close the connection: {reply:?}"
-            );
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{reply:?}");
+            assert!(reply.to_ascii_lowercase().contains("connection: close"), "{status} does not close the connection: {reply:?}");
         }
     }
 
@@ -1141,11 +815,7 @@ mod tests {
                 Err(_) => break,
             }
         }
-        (
-            String::from_utf8_lossy(&reply).to_string(),
-            started.elapsed(),
-            eof,
-        )
+        (String::from_utf8_lossy(&reply).to_string(), started.elapsed(), eof)
     }
 
     /// A signed `POST /hooks/github` for delivery `id`, with `extra` header lines (each ending in CRLF).
@@ -1165,20 +835,11 @@ mod tests {
     #[test]
     fn a_client_sent_keep_alive_or_upgrade_cannot_keep_the_connection_open() {
         let h = Harness::new(false);
-        for (id, extra) in [
-            ("k-1", "Connection: keep-alive\r\n"),
-            ("k-2", "Upgrade: websocket\r\nConnection: Upgrade\r\n"),
-        ] {
+        for (id, extra) in [("k-1", "Connection: keep-alive\r\n"), ("k-2", "Upgrade: websocket\r\nConnection: Upgrade\r\n")] {
             let (reply, took, eof) = exchange(&h, &[&signed_post(id, extra)]);
             assert!(reply.starts_with("HTTP/1.1 200"), "{extra:?}: {reply:?}");
-            assert!(
-                reply.to_ascii_lowercase().contains("connection: close"),
-                "{extra:?}: {reply:?}"
-            );
-            assert!(
-                eof && took < Duration::from_secs(3),
-                "{extra:?}: ended by eof={eof} after {took:?}"
-            );
+            assert!(reply.to_ascii_lowercase().contains("connection: close"), "{extra:?}: {reply:?}");
+            assert!(eof && took < Duration::from_secs(3), "{extra:?}: ended by eof={eof} after {took:?}");
         }
         assert_eq!(h.count("deliveries"), 2);
     }
@@ -1190,10 +851,7 @@ mod tests {
         both.extend(signed_post("p-2", ""));
         let (reply, took, eof) = exchange(&h, &[&both]);
         assert_eq!(answers(&reply), 1, "{reply:?}");
-        assert!(
-            eof && took < Duration::from_secs(3),
-            "eof={eof} after {took:?}"
-        );
+        assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
         assert_eq!(h.count("deliveries"), 1, "the second request was served");
     }
 
@@ -1202,15 +860,8 @@ mod tests {
         let h = Harness::new(false);
         let lf = "POST /hooks/github HTTP/1.1\nHost: hooks.example.com\nX-GitHub-Event: push\nX-GitHub-Delivery: lf-1\nContent-Length: 2\n\n{}";
         let (reply, took, eof) = exchange(&h, &[lf.as_bytes()]);
-        assert_eq!(
-            answers(&reply),
-            0,
-            "a bare-LF request was forwarded: {reply:?}"
-        );
-        assert!(
-            eof && took < Duration::from_secs(3),
-            "eof={eof} after {took:?}"
-        );
+        assert_eq!(answers(&reply), 0, "a bare-LF request was forwarded: {reply:?}");
+        assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
         assert_eq!((h.count("deliveries"), h.count("wakeups")), (0, 0));
         // The same without any CR in the first chunk but a body that holds a CRLF: still not forwarded.
         let sneaky = "POST /hooks/github HTTP/1.1\nHost: x\n\nbody\r\n";
@@ -1228,14 +879,8 @@ mod tests {
         let (reply, took, eof) = exchange(&h, &[first, rest]);
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
         assert_eq!(answers(&reply), 1);
-        assert!(
-            reply.to_ascii_lowercase().contains("connection: close"),
-            "{reply:?}"
-        );
-        assert!(
-            eof && took < Duration::from_secs(3),
-            "eof={eof} after {took:?}"
-        );
+        assert!(reply.to_ascii_lowercase().contains("connection: close"), "{reply:?}");
+        assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
         assert_eq!(h.count("deliveries"), 1);
     }
 
@@ -1244,10 +889,7 @@ mod tests {
         let h = Harness::new(false);
         let (reply, took, eof) = exchange(&h, &[&vec![b'a'; HEAD_LIMIT + 1]]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
-        assert!(
-            eof && took < Duration::from_secs(3),
-            "eof={eof} after {took:?}"
-        );
+        assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
     }
 
     #[test]
@@ -1255,19 +897,8 @@ mod tests {
         let h = Harness::new(false);
         assert_eq!(h.linear("l1", L_OTHER_ORG), 200);
         assert_eq!(h.count("wakeups"), 0);
-        assert_eq!(
-            h.count("deliveries"),
-            1,
-            "it was a good delivery, only it reaches nothing"
-        );
-        assert_eq!(
-            h.github(
-                "pull_request",
-                "g1",
-                &PR.replace("landovskis/cityloom", "someone/else")
-            ),
-            200
-        );
+        assert_eq!(h.count("deliveries"), 1, "it was a good delivery, only it reaches nothing");
+        assert_eq!(h.github("pull_request", "g1", &PR.replace("landovskis/cityloom", "someone/else")), 200);
         assert_eq!(h.count("wakeups"), 0);
         assert_eq!(h.github("ping", "g2", "{}"), 200, "an unknown event");
         assert_eq!(h.count("wakeups"), 0);
@@ -1278,44 +909,17 @@ mod tests {
         let repos = vec!["a/x".to_string(), "b/y".to_string()];
         let h = Harness::with_repos(false, Limits::DEFAULT, ALL.to_vec(), repos);
         for (i, repo) in ["a/x", "b/y"].into_iter().enumerate() {
-            assert_eq!(
-                h.github(
-                    "pull_request",
-                    &format!("m{i}"),
-                    &PR.replace("landovskis/cityloom", repo)
-                ),
-                200
-            );
-            assert!(
-                h.log_lines().last().unwrap().ends_with("-> queued"),
-                "{repo}: {:?}",
-                h.log_lines()
-            );
+            assert_eq!(h.github("pull_request", &format!("m{i}"), &PR.replace("landovskis/cityloom", repo)), 200);
+            assert!(h.log_lines().last().unwrap().ends_with("-> queued"), "{repo}: {:?}", h.log_lines());
         }
-        assert_eq!(
-            h.github(
-                "pull_request",
-                "m9",
-                &PR.replace("landovskis/cityloom", "c/z")
-            ),
-            200
-        );
-        assert!(
-            h.log_lines()
-                .last()
-                .unwrap()
-                .ends_with("-> nothing to queue"),
-            "c/z is not a paired repository"
-        );
+        assert_eq!(h.github("pull_request", "m9", &PR.replace("landovskis/cityloom", "c/z")), 200);
+        assert!(h.log_lines().last().unwrap().ends_with("-> nothing to queue"), "c/z is not a paired repository");
     }
 
     #[test]
     fn a_store_error_is_500_and_the_id_is_not_recorded() {
         let h = Harness::new(false);
-        Connection::open(&h.db)
-            .unwrap()
-            .execute_batch("DROP TABLE wakeups")
-            .unwrap();
+        Connection::open(&h.db).unwrap().execute_batch("DROP TABLE wakeups").unwrap();
         assert_eq!(h.github("push", "retry-me", PUSH_MAIN), 500);
         assert_eq!(h.count("deliveries"), 0);
         assert_eq!(h.count("hook_sources"), 0);
@@ -1329,18 +933,10 @@ mod tests {
 
     #[test]
     fn a_slow_client_is_cut_off_and_does_not_block_the_next() {
-        let h = Harness::with_limits(
-            false,
-            Limits {
-                read: Duration::from_millis(400),
-                lifetime: Duration::from_secs(5),
-                max_conns: 64,
-            },
-        );
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_secs(5), max_conns: 64 });
         // One client stops in the middle of its headers, another in the middle of its body.
         let mut a = TcpStream::connect(h.addr()).unwrap();
-        a.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nX-GitHub-Ev")
-            .unwrap();
+        a.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nX-GitHub-Ev").unwrap();
         let mut b = TcpStream::connect(h.addr()).unwrap();
         b.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 500\r\n\r\n{\"half\":").unwrap();
         std::thread::sleep(Duration::from_millis(100));
@@ -1351,11 +947,7 @@ mod tests {
             let started = std::time::Instant::now();
             let mut sink = Vec::new();
             let _ = s.read_to_end(&mut sink);
-            assert!(
-                started.elapsed() < Duration::from_secs(4),
-                "still open after {:?}",
-                started.elapsed()
-            );
+            assert!(started.elapsed() < Duration::from_secs(4), "still open after {:?}", started.elapsed());
         }
         assert_eq!(h.github("push", "good-2", PUSH_MAIN), 200);
     }
@@ -1372,33 +964,15 @@ mod tests {
         assert_eq!(on.linear("c2", L_COMMENT), 200);
         assert_eq!(on.github("pull_request", "c3", PR), 200);
         let dir = on.db.parent().unwrap().join("hook-capture");
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         let file = dir.join("github-push.json");
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), PUSH_MAIN);
-        assert_eq!(
-            std::fs::read_to_string(dir.join("linear-Comment.json")).unwrap(),
-            L_COMMENT
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("linear-Comment.json")).unwrap(), L_COMMENT);
         assert!(dir.join("github-pull_request.json").exists());
         // An unverified delivery is never captured.
         assert_eq!(
-            on.send(
-                "POST",
-                "/hooks/github",
-                &[
-                    ("X-GitHub-Event", "evil"),
-                    ("X-GitHub-Delivery", "c4"),
-                    ("X-Hub-Signature-256", "sha256=00")
-                ],
-                b"{}"
-            ),
+            on.send("POST", "/hooks/github", &[("X-GitHub-Event", "evil"), ("X-GitHub-Delivery", "c4"), ("X-Hub-Signature-256", "sha256=00")], b"{}"),
             401
         );
         assert!(!dir.join("github-evil.json").exists());
@@ -1411,10 +985,7 @@ mod tests {
     fn logs_and_rows_hold_no_payload_text_or_secret() {
         let h = Harness::new(true);
         let marker = "PAYLOAD-TEXT-MARKER";
-        let body = PUSH_MAIN.replace(
-            "\"commits\": []",
-            &format!("\"commits\": [], \"note\": \"{marker}\""),
-        );
+        let body = PUSH_MAIN.replace("\"commits\": []", &format!("\"commits\": [], \"note\": \"{marker}\""));
         assert!(body.contains(marker));
         assert_eq!(h.github("push", "log-1", &body), 200);
         let sig = format!("sha256={}", sign(GH_SECRET, body.as_bytes()));
@@ -1422,26 +993,13 @@ mod tests {
             h.send(
                 "POST",
                 "/hooks/github",
-                &[
-                    ("X-GitHub-Event", "push"),
-                    ("X-GitHub-Delivery", "log-2"),
-                    ("X-Hub-Signature-256", "sha256=ab")
-                ],
+                &[("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "log-2"), ("X-Hub-Signature-256", "sha256=ab")],
                 body.as_bytes()
             ),
             401
         );
         assert_eq!(
-            h.send(
-                "POST",
-                "/hooks/github",
-                &[
-                    ("X-GitHub-Event", "push"),
-                    ("X-GitHub-Delivery", "bad id!"),
-                    ("X-Hub-Signature-256", &sig)
-                ],
-                body.as_bytes()
-            ),
+            h.send("POST", "/hooks/github", &[("X-GitHub-Event", "push"), ("X-GitHub-Delivery", "bad id!"), ("X-Hub-Signature-256", &sig)], body.as_bytes()),
             400
         );
         assert_eq!(h.linear("log-3", L_COMMENT), 200);
@@ -1449,24 +1007,11 @@ mod tests {
         assert_eq!(lines.len(), 4);
         for l in &lines {
             assert!(l.starts_with("kiln daemon: hook "), "{l}");
-            for bad in [
-                marker,
-                "gh-secret",
-                "lin-secret",
-                "sha256",
-                sig.as_str(),
-                "landovskis",
-                "proj-1",
-                "CLM-12",
-            ] {
+            for bad in [marker, "gh-secret", "lin-secret", "sha256", sig.as_str(), "landovskis", "proj-1", "CLM-12"] {
                 assert!(!l.contains(bad), "{l} holds {bad}");
             }
         }
-        assert!(
-            lines[2].contains(" ? -> "),
-            "an unusable delivery id is logged as ?: {}",
-            lines[2]
-        );
+        assert!(lines[2].contains(" ? -> "), "an unusable delivery id is logged as ?: {}", lines[2]);
         // The database holds ids, kinds and times only.
         let db = Connection::open(&h.db).unwrap();
         let mut dump = String::new();
@@ -1491,11 +1036,7 @@ mod tests {
             let Ok(mut s) = TcpStream::connect(addr) else {
                 return;
             };
-            if s.write_all(
-                b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n",
-            )
-            .is_err()
-            {
+            if s.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100\r\n\r\n").is_err() {
                 return;
             }
             while !stop.load(Ordering::SeqCst) {
@@ -1510,26 +1051,13 @@ mod tests {
     #[test]
     fn a_trickling_client_is_cut_off_at_the_lifetime_and_frees_the_handler() {
         // Each byte arrives well inside the read timeout, so only the lifetime can end these connections.
-        let h = Harness::with_limits(
-            false,
-            Limits {
-                read: Duration::from_secs(2),
-                lifetime: Duration::from_millis(1500),
-                max_conns: 64,
-            },
-        );
+        let h = Harness::with_limits(false, Limits { read: Duration::from_secs(2), lifetime: Duration::from_millis(1500), max_conns: 64 });
         let done = Arc::new(AtomicBool::new(false));
-        let tricklers: Vec<_> = (0..HANDLERS)
-            .map(|_| trickler(h.addr(), done.clone()))
-            .collect();
+        let tricklers: Vec<_> = (0..HANDLERS).map(|_| trickler(h.addr(), done.clone())).collect();
         std::thread::sleep(Duration::from_millis(300)); // all four handlers are now waiting on a body
         let started = Instant::now();
         assert_eq!(h.github("push", "after-trickle", PUSH_MAIN), 200);
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "answered after {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(15), "answered after {:?}", started.elapsed());
         done.store(true, Ordering::SeqCst);
         for t in tricklers {
             t.join().unwrap();
@@ -1539,16 +1067,9 @@ mod tests {
     #[test]
     fn a_panic_in_the_handler_answers_500_and_the_receiver_keeps_serving() {
         let h = Harness::new(false);
-        h.rx.as_ref()
-            .unwrap()
-            .ctx
-            .panic_next
-            .store(true, Ordering::SeqCst);
+        h.rx.as_ref().unwrap().ctx.panic_next.store(true, Ordering::SeqCst);
         assert_eq!(h.github("push", "boom", PUSH_MAIN), 500);
-        assert_eq!(
-            h.log_lines(),
-            vec!["kiln daemon: hook github ? ? -> panic".to_string()]
-        );
+        assert_eq!(h.log_lines(), vec!["kiln daemon: hook github ? ? -> panic".to_string()]);
         assert_eq!(h.count("deliveries"), 0);
         // All four handlers still work: more requests than handlers, in a row.
         for i in 0..(HANDLERS * 2) {
@@ -1558,30 +1079,15 @@ mod tests {
 
     #[test]
     fn stop_returns_promptly_even_with_a_stalled_client() {
-        let h = Harness::with_limits(
-            false,
-            Limits {
-                read: Duration::from_millis(400),
-                lifetime: Duration::from_secs(30),
-                max_conns: 64,
-            },
-        );
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_secs(30), max_conns: 64 });
         let mut stalled = TcpStream::connect(h.addr()).unwrap();
-        stalled
-            .write_all(
-                b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 500\r\n\r\n{",
-            )
-            .unwrap();
+        stalled.write_all(b"POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 500\r\n\r\n{").unwrap();
         std::thread::sleep(Duration::from_millis(150));
         let mut h = h;
         let rx = h.rx.take().unwrap();
         let started = Instant::now();
         rx.stop();
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "stop took {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < Duration::from_secs(5), "stop took {:?}", started.elapsed());
         drop(stalled);
     }
 
@@ -1593,10 +1099,7 @@ mod tests {
         std::fs::create_dir(&cap).unwrap();
         std::fs::set_permissions(&cap, std::fs::Permissions::from_mode(0o755)).unwrap();
         capture(&cap, Source::Github, "push", b"{}").unwrap();
-        assert_eq!(
-            std::fs::metadata(&cap).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&cap).unwrap().permissions().mode() & 0o777, 0o700);
     }
 
     #[test]
@@ -1613,26 +1116,9 @@ mod tests {
             silent_secs: 1800,
             capture: false,
         };
-        let accept = Accept {
-            repos: vec!["a/b".to_string()],
-            linear_projects: vec![],
-            window: W,
-            kinds: ALL.to_vec(),
-        };
-        let secrets = Secrets {
-            github: b"g".to_vec(),
-            linear: b"l".to_vec(),
-        };
-        let rx = start(
-            &cfg,
-            secrets,
-            &db,
-            Arc::new(Notify::new()),
-            Arc::new(FakeClock(AtomicI64::new(NOW))),
-            accept,
-            Arc::new(|_| {}),
-        )
-        .unwrap();
+        let accept = Accept { repos: vec!["a/b".to_string()], linear_projects: vec![], window: W, kinds: ALL.to_vec() };
+        let secrets = Secrets { github: b"g".to_vec(), linear: b"l".to_vec() };
+        let rx = start(&cfg, secrets, &db, Arc::new(Notify::new()), Arc::new(FakeClock(AtomicI64::new(NOW))), accept, Arc::new(|_| {})).unwrap();
         let addr = rx.addr;
         assert!(addr.ip().is_loopback() && addr.port() != 0);
         assert!(TcpStream::connect(addr).is_ok());
@@ -1642,10 +1128,7 @@ mod tests {
 
     #[test]
     fn the_secrets_are_redacted_in_debug() {
-        let s = Secrets {
-            github: b"topsecret".to_vec(),
-            linear: b"alsosecret".to_vec(),
-        };
+        let s = Secrets { github: b"topsecret".to_vec(), linear: b"alsosecret".to_vec() };
         let shown = format!("{s:?}");
         assert!(!shown.contains("secret") || shown.contains("redacted"));
         assert!(!shown.contains("topsecret") && !shown.contains("alsosecret"));

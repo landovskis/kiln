@@ -4,10 +4,7 @@
 use kiln_api::{Line, Overview};
 use leptos::prelude::*;
 
-use crate::line::vm::{
-    CardVm, ChoosePage, ChooseVm, ColumnVm, LinePage, LineState, LineVm, choose_page, line_path,
-    page,
-};
+use crate::line::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, LinePage, LineState, LineVm, choose_page, line_path, page};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
 use crate::shared::widgets::{FreshnessLine, Notice};
@@ -17,11 +14,7 @@ const FIRST_READING: &str = "Waiting for the first reading from the line.";
 /// The Line screen: a project's line, or (for `#/line`) the list of projects to choose from.
 #[component]
 pub fn LineScreen(project: String) -> AnyView {
-    if project.is_empty() {
-        view! { <ChooseScreen /> }.into_any()
-    } else {
-        view! { <ProjectScreen project=project /> }.into_any()
-    }
+    if project.is_empty() { view! { <ChooseScreen /> }.into_any() } else { view! { <ProjectScreen project=project /> }.into_any() }
 }
 
 #[component]
@@ -90,9 +83,7 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
 
 #[component]
 fn CardView(card: CardVm) -> impl IntoView {
-    let title = card
-        .title
-        .map(|t| view! { <span class="title">{show(&t)}</span> });
+    let title = card.title.map(|t| view! { <span class="title">{show(&t)}</span> });
     let pr = card.pr.map(|pr| view! { <span class="mono">{pr}</span> });
     let waits = card.waits.map(|w| view! { <p class="note">{show(&w)}</p> });
     view! {
@@ -166,31 +157,16 @@ mod tests {
     }
 
     fn hrefs(h: &str) -> Vec<&str> {
-        tags(h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .collect()
+        tags(h, "a").iter().filter_map(|t| attr(t, "href")).collect()
     }
 
     #[test]
     fn seven_columns_each_with_a_heading_and_a_count() {
         let h = render(&sample::line());
-        let headings: Vec<_> = h
-            .split("<h3")
-            .skip(1)
-            .map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()])))
-            .collect();
+        let headings: Vec<_> = h.split("<h3").skip(1).map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()]))).collect();
         assert_eq!(
             headings,
-            [
-                "Triage 1 issue",
-                "Implement 2 issues",
-                "Review 1 issue",
-                "Merge 1 issue",
-                "Handed back 1 issue",
-                "Done 0 issues",
-                "Other 0 issues"
-            ]
+            ["Triage 1 issue", "Implement 2 issues", "Review 1 issue", "Merge 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]
         );
         assert_eq!(said(&h).matches("Nothing waiting here.").count(), 2);
     }
@@ -199,28 +175,10 @@ mod tests {
     fn a_card_shows_title_key_link_owner_place_and_pr_as_text() {
         let h = render(&sample::line());
         let text = said(&h);
-        for want in [
-            "Widen the street editor",
-            "CLM-904",
-            "Implement loop",
-            "to build",
-            "PR #7",
-            "PR #8",
-            "rejected 2 times, to build again",
-        ] {
+        for want in ["Widen the street editor", "CLM-904", "Implement loop", "to build", "PR #7", "PR #8", "rejected 2 times, to build again"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert_eq!(
-            hrefs(&h),
-            [
-                "#/issue/CLM-910",
-                "#/issue/CLM-904",
-                "#/issue/CLM-905",
-                "#/issue/CLM-901",
-                "#/issue/CLM-902",
-                "#/issue/CLM-903"
-            ]
-        );
+        assert_eq!(hrefs(&h), ["#/issue/CLM-910", "#/issue/CLM-904", "#/issue/CLM-905", "#/issue/CLM-901", "#/issue/CLM-902", "#/issue/CLM-903"]);
     }
 
     #[test]
@@ -234,26 +192,11 @@ mod tests {
     fn waiting_cards_say_so_in_plain_text_and_nothing_acts() {
         let h = render(&sample::line());
         let text = said(&h);
-        assert_eq!(
-            text.matches("Waiting for you: approve the PR on GitHub")
-                .count(),
-            1
-        );
-        assert_eq!(
-            text.matches("Waiting for you: decide whether the code, the plan or a test is wrong")
-                .count(),
-            1
-        );
-        assert_eq!(
-            tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(),
-            0
-        );
+        assert_eq!(text.matches("Waiting for you: approve the PR on GitHub").count(), 1);
+        assert_eq!(text.matches("Waiting for you: decide whether the code, the plan or a test is wrong").count(), 1);
+        assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         assert!(hrefs(&h).iter().all(|h| h.starts_with("#/issue/")));
-        assert!(
-            tags(&h, "a")
-                .iter()
-                .all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none())
-        );
+        assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
     }
 
     #[test]
@@ -266,10 +209,7 @@ mod tests {
         let h = render(&line);
         assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;"), "{h}");
         assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{h}");
-        assert!(
-            h.contains("&amp;lt;i&amp;gt;"),
-            "an entity in the data is shown as typed"
-        );
+        assert!(h.contains("&amp;lt;i&amp;gt;"), "an entity in the data is shown as typed");
         for tag in ["img", "script", "svg", "b", "i", "iframe"] {
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
@@ -281,39 +221,20 @@ mod tests {
         line.columns[1].cards[0].title = Some("W".repeat(5_000));
         let h = render(&line);
         assert!(h.contains(&"W".repeat(5_000)));
-        assert!(
-            tags(&h, "span")
-                .iter()
-                .any(|t| attr(t, "class").is_some_and(|c| c.split(' ').any(|c| c == "title"))),
-            "{h}"
-        );
+        assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c.split(' ').any(|c| c == "title"))), "{h}");
         let css = rule_for("title").expect("a .title rule");
-        assert!(
-            css.replace(' ', "").contains("overflow-wrap:anywhere"),
-            "{css}"
-        );
+        assert!(css.replace(' ', "").contains("overflow-wrap:anywhere"), "{css}");
     }
 
     #[test]
     fn the_freshness_line_and_a_poll_failure_notice_show_with_the_last_data() {
         let mut feed = Feed::<Line>::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::line()).unwrap()),
-            1_709_214_720,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::line()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let page = page(&feed);
         let text = said(&html(move || view! { <LineView page=page /> }.into_any()));
-        assert!(
-            text.contains("Last recorded 2024-02-29 13:52 UTC"),
-            "{text}"
-        );
-        assert!(
-            text.contains(
-                "Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."
-            ),
-            "{text}"
-        );
+        assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"), "{text}");
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
         assert!(text.contains("Widen the street editor"));
         let mut stale = sample::line();
         stale.fresh.stale = true;
@@ -322,13 +243,8 @@ mod tests {
 
     #[test]
     fn loading_says_so() {
-        let text = said(&html(|| {
-            view! { <LineView page=page(&Feed::default()) /> }.into_any()
-        }));
-        assert!(
-            text.contains("Waiting for the first reading from the line."),
-            "{text}"
-        );
+        let text = said(&html(|| view! { <LineView page=page(&Feed::default()) /> }.into_any()));
+        assert!(text.contains("Waiting for the first reading from the line."), "{text}");
     }
 
     #[test]
@@ -353,10 +269,7 @@ mod tests {
         let mut o = crate::overview::sample::overview();
         let h = render_choose(&o);
         assert!(said(&h).contains("Choose a project"));
-        assert_eq!(
-            hrefs(&h),
-            ["#/line/cityloom", "#/line/forge", "#/line/tools"]
-        );
+        assert_eq!(hrefs(&h), ["#/line/cityloom", "#/line/forge", "#/line/tools"]);
         o.projects.truncate(1);
         let h = render_choose(&o);
         assert_eq!(hrefs(&h), ["#/line/cityloom"]);
@@ -379,12 +292,7 @@ mod tests {
 
     #[test]
     fn nothing_before_the_first_poll_of_the_choice() {
-        let text = said(&html(|| {
-            view! { <ChooseView page=choose_page(&Feed::default()) /> }.into_any()
-        }));
-        assert!(
-            text.contains("Waiting for the first reading from the line."),
-            "{text}"
-        );
+        let text = said(&html(|| view! { <ChooseView page=choose_page(&Feed::default()) /> }.into_any()));
+        assert!(text.contains("Waiting for the first reading from the line."), "{text}");
     }
 }

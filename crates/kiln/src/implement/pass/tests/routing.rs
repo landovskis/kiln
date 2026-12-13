@@ -17,28 +17,18 @@ fn rig_as(repo: &str, plan: Option<&str>) -> Rig {
 }
 
 fn dry(rig: &Rig) -> ImplementReport {
-    rig.run_with(ImplementOpts {
-        dry_run: true,
-        ..Default::default()
-    })
+    rig.run_with(ImplementOpts { dry_run: true, ..Default::default() })
 }
 
 #[test]
 fn implement_takes_only_its_repos_issues() {
     let plan = format!("Repo: o/site\n{PLAN}");
     let primary = rig_as("o/r", Some(&plan));
-    assert!(
-        dry(&primary).lines.is_empty(),
-        "the primary does not take a plan for o/site"
-    );
+    assert!(dry(&primary).lines.is_empty(), "the primary does not take a plan for o/site");
     primary.run();
     assert!(primary.w.written().is_empty(), "nothing is written for it");
     let site = rig_as("o/SITE", Some(&plan));
-    assert_eq!(
-        dry(&site).lines,
-        ["CLM-7: would make the workspace"],
-        "the name is matched without regard to case"
-    );
+    assert_eq!(dry(&site).lines, ["CLM-7: would make the workspace"], "the name is matched without regard to case");
 }
 
 #[test]
@@ -54,10 +44,7 @@ fn a_plan_naming_a_foreign_repo_is_taken_by_nobody_implement() {
     for repo in ["o/r", "o/site"] {
         let rig = rig_as(repo, Some(&format!("Repo: x/y\n{PLAN}")));
         let report = dry(&rig);
-        assert!(
-            report.lines.is_empty() && report.errors.is_empty(),
-            "{repo}: {report:?}"
-        );
+        assert!(report.lines.is_empty() && report.errors.is_empty(), "{repo}: {report:?}");
     }
 }
 

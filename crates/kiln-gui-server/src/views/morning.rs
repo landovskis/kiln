@@ -23,11 +23,7 @@ fn attempt_text(outcome: &str) -> &'static str {
 }
 
 fn with_detail(text: String, detail: &str) -> String {
-    if detail.is_empty() {
-        text
-    } else {
-        format!("{text} {detail}")
-    }
+    if detail.is_empty() { text } else { format!("{text} {detail}") }
 }
 
 pub fn morning(app: &App) -> Result<Morning, ReadError> {
@@ -39,73 +35,30 @@ pub fn morning(app: &App) -> Result<Morning, ReadError> {
         1 => "1 thing needs you before the line moves again.".to_string(),
         n => format!("{n} things need you before the line moves again."),
     };
-    let in_flight_count =
-        u32::try_from(rows.iter().filter(|r| in_flight(r)).count()).unwrap_or(u32::MAX);
-    let prs = u32::try_from(
-        rows.iter()
-            .filter(|r| r.place == PlaceName::InReview)
-            .count(),
-    )
-    .unwrap_or(u32::MAX);
+    let in_flight_count = u32::try_from(rows.iter().filter(|r| in_flight(r)).count()).unwrap_or(u32::MAX);
+    let prs = u32::try_from(rows.iter().filter(|r| r.place == PlaceName::InReview).count()).unwrap_or(u32::MAX);
     let totals = limits(app, in_flight_count, prs)?;
 
     let mut since = Vec::new();
     for a in app.reader.recent_attempts(repo, SINCE_LIMIT)? {
-        let text = format!(
-            "{} {} with {} {}.",
-            a.issue,
-            a.station,
-            a.provider,
-            attempt_text(&a.outcome)
-        );
-        since.push(TimelineEntry {
-            at: a.ended_at,
-            text: with_detail(text, &a.detail),
-        });
+        let text = format!("{} {} with {} {}.", a.issue, a.station, a.provider, attempt_text(&a.outcome));
+        since.push(TimelineEntry { at: a.ended_at, text: with_detail(text, &a.detail) });
     }
     for d in app.reader.recent_deploy_actions(repo, SINCE_LIMIT)? {
-        since.push(TimelineEntry {
-            at: d.at,
-            text: with_detail(format!("{} deploy: {}.", d.identifier, d.action), &d.detail),
-        });
+        since.push(TimelineEntry { at: d.at, text: with_detail(format!("{} deploy: {}.", d.identifier, d.action), &d.detail) });
     }
     for p in app.reader.intake_passes(SINCE_LIMIT)? {
-        since.push(TimelineEntry {
-            at: p.ended_at,
-            text: intake_summary(&p),
-        });
+        since.push(TimelineEntry { at: p.ended_at, text: intake_summary(&p) });
     }
     for p in app.reader.merge_passes(SINCE_LIMIT)? {
-        since.push(TimelineEntry {
-            at: p.ended_at,
-            text: merge_summary(&p),
-        });
+        since.push(TimelineEntry { at: p.ended_at, text: merge_summary(&p) });
     }
     since.sort_by_key(|e| Reverse(e.at));
     since.truncate(SINCE_LIMIT);
 
-    let today = app
-        .reader
-        .open_merge_stop()?
-        .map(|s| TimelineEntry {
-            at: s.at,
-            text: format!("Merging is held: {}", s.reason),
-        })
-        .into_iter()
-        .collect();
-    let fresh = fresh(
-        app.reader.newest_decision_at(repo)?,
-        app.now(),
-        app.config.stale_after_secs,
-    );
-    Ok(Morning {
-        fresh,
-        summary,
-        totals,
-        start_here,
-        since,
-        today,
-    })
+    let today = app.reader.open_merge_stop()?.map(|s| TimelineEntry { at: s.at, text: format!("Merging is held: {}", s.reason) }).into_iter().collect();
+    let fresh = fresh(app.reader.newest_decision_at(repo)?, app.now(), app.config.stale_after_secs);
+    Ok(Morning { fresh, summary, totals, start_here, since, today })
 }
 
 #[cfg(test)]
@@ -126,25 +79,9 @@ mod tests {
     fn morning_orders_since_by_time_newest_first_and_names_the_start_here_items() {
         let dir = TempDir::new();
         let db = db(&dir);
-        put(
-            &db,
-            "p1",
-            "CLM-1",
-            "WaitingForPerson",
-            "implement",
-            9_900,
-            Some("t"),
-        );
+        put(&db, "p1", "CLM-1", "WaitingForPerson", "implement", 9_900, Some("t"));
         put(&db, "p1", "CLM-2", "InReview", "merge", 9_900, Some("t"));
-        put(
-            &db,
-            "p1",
-            "CLM-3",
-            "BuildImplement",
-            "implement",
-            9_900,
-            None,
-        );
+        put(&db, "p1", "CLM-3", "BuildImplement", "implement", 9_900, None);
         put_attempt(&db, "CLM-3", "succeeded", 200);
         db.execute(
             "INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES (?1, 'CLM-3', 'sha', 'watch', 'site is up', 300)",
@@ -159,30 +96,14 @@ mod tests {
         .unwrap();
         let m = body(&app(&dir));
         assert_eq!(m.summary, "2 things need you before the line moves again.");
-        let mut keys: Vec<_> = m
-            .start_here
-            .iter()
-            .map(|r| r.key.clone().unwrap())
-            .collect();
+        let mut keys: Vec<_> = m.start_here.iter().map(|r| r.key.clone().unwrap()).collect();
         keys.sort();
         assert_eq!(keys, vec!["CLM-1", "CLM-2"]);
-        assert_eq!(
-            m.since.iter().map(|e| e.at).collect::<Vec<_>>(),
-            vec![300, 250, 200, 150]
-        );
+        assert_eq!(m.since.iter().map(|e| e.at).collect::<Vec<_>>(), vec![300, 250, 200, 150]);
         assert_eq!(m.since[0].text, "CLM-3 deploy: watch. site is up");
-        assert_eq!(
-            m.since[1].text,
-            "Intake pass: 2 taken, 1 planned, 0 handed back."
-        );
-        assert_eq!(
-            m.since[2].text,
-            "CLM-3 build with claude succeeded. redacted note"
-        );
-        assert_eq!(
-            m.since[3].text,
-            "Merge pass: 1 merged, 0 handed back, 0 errors."
-        );
+        assert_eq!(m.since[1].text, "Intake pass: 2 taken, 1 planned, 0 handed back.");
+        assert_eq!(m.since[2].text, "CLM-3 build with claude succeeded. redacted note");
+        assert_eq!(m.since[3].text, "Merge pass: 1 merged, 0 handed back, 0 errors.");
         assert_eq!(m.totals.in_flight, kiln_api::Counted { used: 2, of: 5 });
         assert_eq!(m.totals.prs_awaiting, kiln_api::Counted { used: 1, of: 5 });
         assert!(m.today.is_empty());
@@ -199,19 +120,12 @@ mod tests {
             )
             .unwrap();
         }
-        db.execute(
-            "INSERT INTO merge_stops (step, reason, at) VALUES ('tests', 'deploy pending', 500)",
-            [],
-        )
-        .unwrap();
+        db.execute("INSERT INTO merge_stops (step, reason, at) VALUES ('tests', 'deploy pending', 500)", []).unwrap();
         let m = body(&app(&dir));
         assert_eq!(m.since.len(), 30);
         assert_eq!(m.since[0].at, 139);
         assert_eq!(m.today.len(), 1);
-        assert_eq!(
-            (m.today[0].at, m.today[0].text.as_str()),
-            (500, "Merging is held: deploy pending")
-        );
+        assert_eq!((m.today[0].at, m.today[0].text.as_str()), (500, "Merging is held: deploy pending"));
         assert_eq!(m.summary, "Nothing needs you.");
     }
 
@@ -219,35 +133,15 @@ mod tests {
     fn one_thing_is_singular() {
         let dir = TempDir::new();
         let db = db(&dir);
-        put(
-            &db,
-            "p1",
-            "CLM-1",
-            "WaitingForPerson",
-            "implement",
-            9_900,
-            None,
-        );
-        assert_eq!(
-            body(&app(&dir)).summary,
-            "1 thing needs you before the line moves again."
-        );
+        put(&db, "p1", "CLM-1", "WaitingForPerson", "implement", 9_900, None);
+        assert_eq!(body(&app(&dir)).summary, "1 thing needs you before the line moves again.");
     }
 
     #[test]
     fn each_known_outcome_has_its_words_and_an_unknown_one_is_not_called_failed() {
         let dir = TempDir::new();
         let db = db(&dir);
-        for (n, outcome) in [
-            "succeeded",
-            "limit_reached",
-            "login_error",
-            "failed",
-            "banana",
-        ]
-        .iter()
-        .enumerate()
-        {
+        for (n, outcome) in ["succeeded", "limit_reached", "login_error", "failed", "banana"].iter().enumerate() {
             db.execute(
                 "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) VALUES (?1, 'CLM-1', 'build', 'claude', 'x', ?2, '', 1, ?3)",
                 params![REPO, outcome, 100 + n as i64],

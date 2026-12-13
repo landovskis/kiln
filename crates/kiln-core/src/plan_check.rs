@@ -19,9 +19,7 @@ pub fn parse_reply(text: &str) -> Result<Reply, String> {
         return Err("the reply is blank".to_string());
     };
     match first.trim().strip_prefix("QUESTION:") {
-        Some(question) if question.trim().is_empty() => {
-            Err("the reply's question is empty".to_string())
-        }
+        Some(question) if question.trim().is_empty() => Err("the reply's question is empty".to_string()),
         Some(question) => Ok(Reply::Question(question.trim().to_string())),
         None => Ok(Reply::Plan(text.to_string())),
     }
@@ -30,24 +28,9 @@ pub fn parse_reply(text: &str) -> Result<Reply, String> {
 /// The `## ` headings a flow's plan must have, in order.
 fn required(flow: Flow) -> &'static [&'static str] {
     match flow {
-        Flow::Code => &[
-            "Change",
-            "Where",
-            "Slice dependencies",
-            "Tests",
-            "Strings",
-            "Release",
-            "Out of scope",
-        ],
+        Flow::Code => &["Change", "Where", "Slice dependencies", "Tests", "Strings", "Release", "Out of scope"],
         Flow::Docs => &["Change", "Where", "Facts", "Translation", "Out of scope"],
-        Flow::Tests => &[
-            "Change",
-            "Where",
-            "Tests",
-            "Faults",
-            "Release",
-            "Out of scope",
-        ],
+        Flow::Tests => &["Change", "Where", "Tests", "Faults", "Release", "Out of scope"],
     }
 }
 
@@ -69,10 +52,7 @@ fn sections(plan: &str) -> (Vec<Section<'_>>, bool) {
         if is_fence(line) {
             in_fence = !in_fence;
         } else if !in_fence && let Some(heading) = line.strip_prefix("## ") {
-            found.push(Section {
-                heading: heading.trim(),
-                body: Vec::new(),
-            });
+            found.push(Section { heading: heading.trim(), body: Vec::new() });
             continue;
         }
         if let Some(section) = found.last_mut() {
@@ -147,10 +127,8 @@ fn mentions(text: &str, word: &str) -> bool {
     text.to_lowercase().contains(&word.to_lowercase())
 }
 
-const KNOWN_EXTENSIONS: [&str; 19] = [
-    "rs", "toml", "md", "mdx", "json", "ts", "tsx", "js", "css", "ftl", "py", "sh", "yml", "yaml",
-    "html", "sql", "lock", "txt", "mjs",
-];
+const KNOWN_EXTENSIONS: [&str; 19] =
+    ["rs", "toml", "md", "mdx", "json", "ts", "tsx", "js", "css", "ftl", "py", "sh", "yml", "yaml", "html", "sql", "lock", "txt", "mjs"];
 
 /// A word that looks like a file: a path whose last segment has an extension,
 /// or a bare name with a known extension.
@@ -171,9 +149,7 @@ fn names_a_file(item: &str) -> bool {
             return false;
         }
         if token.contains('/') {
-            (1..=6).contains(&ext.len())
-                && ext.chars().all(|c| c.is_ascii_alphanumeric())
-                && ext.chars().any(|c| c.is_ascii_alphabetic())
+            (1..=6).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic())
         } else {
             KNOWN_EXTENSIONS.contains(&ext)
         }
@@ -183,11 +159,7 @@ fn names_a_file(item: &str) -> bool {
 /// A heading short enough to show: plan text is data.
 fn shown(heading: &str) -> String {
     let short: String = heading.chars().take(30).collect();
-    if short.len() < heading.len() {
-        format!("{short}...")
-    } else {
-        short
-    }
+    if short.len() < heading.len() { format!("{short}...") } else { short }
 }
 
 /// The problems of a plan for a flow; empty means it passes.
@@ -237,21 +209,14 @@ fn section_problems(flow: Flow, section: &Section, problems: &mut Vec<String>) {
         }
         "Slice dependencies" => {
             let none = listed.first().is_some_and(|first| {
-                let word: String = first
-                    .trim_start_matches(|c: char| "*_`".contains(c) || c.is_whitespace())
-                    .chars()
-                    .take_while(|c| c.is_alphabetic())
-                    .collect();
+                let word: String =
+                    first.trim_start_matches(|c: char| "*_`".contains(c) || c.is_whitespace()).chars().take_while(|c| c.is_alphabetic()).collect();
                 word.eq_ignore_ascii_case("none")
             });
             if !none {
                 need(!listed.is_empty(), "must say None or list its dependencies");
                 need(
-                    listed.iter().all(|i| {
-                        ["ALLOWED", "EXCEPTIONS", "SLICES"]
-                            .iter()
-                            .any(|t| i.contains(t))
-                    }),
+                    listed.iter().all(|i| ["ALLOWED", "EXCEPTIONS", "SLICES"].iter().any(|t| i.contains(t))),
                     "has a line that names none of ALLOWED, EXCEPTIONS, SLICES",
                 );
             }
@@ -259,53 +224,32 @@ fn section_problems(flow: Flow, section: &Section, problems: &mut Vec<String>) {
         "Tests" => need(!listed.is_empty(), "must list at least one test"),
         "Facts" => {
             need(!listed.is_empty(), "must list at least one fact");
-            need(
-                listed.iter().all(|i| names_a_file(i)),
-                "has a fact that names no file",
-            );
+            need(listed.iter().all(|i| names_a_file(i)), "has a fact that names no file");
         }
         "Faults" => {
-            let blocks = body
-                .iter()
-                .filter(|line| line.trim_start().starts_with("```json"))
-                .count();
+            let blocks = body.iter().filter(|line| line.trim_start().starts_with("```json")).count();
             need(blocks == 1, "must hold exactly one json block");
         }
         "Release" => {
             let text = body.join("\n");
             if flow == Flow::Tests {
-                need(
-                    mentions(&text, "patch")
-                        && !mentions(&text, "minor")
-                        && !mentions(&text, "major"),
-                    "must say patch",
-                );
+                need(mentions(&text, "patch") && !mentions(&text, "minor") && !mentions(&text, "major"), "must say patch");
             } else {
-                need(
-                    mentions(&text, "minor") || mentions(&text, "patch"),
-                    "must say minor or patch",
-                );
+                need(mentions(&text, "minor") || mentions(&text, "patch"), "must say minor or patch");
             }
         }
         _ => {}
     }
     if flow == Flow::Docs && name == "Where" {
         let text = body.join("\n");
-        need(
-            text.contains("website/docs/") && text.contains("website/i18n/fr-CA/"),
-            "must give both the English and the fr-CA path",
-        );
+        need(text.contains("website/docs/") && text.contains("website/i18n/fr-CA/"), "must give both the English and the fr-CA path");
     }
 }
 
 /// Whether a `## Tests` item names a browser test.
 pub fn has_browser_test(plan: &str) -> bool {
     let (found, _) = sections(plan);
-    found
-        .iter()
-        .filter(|s| s.heading == "Tests")
-        .flat_map(|s| items(&s.body))
-        .any(|item| is_browser_item(&item))
+    found.iter().filter(|s| s.heading == "Tests").flat_map(|s| items(&s.body)).any(|item| is_browser_item(&item))
 }
 
 /// An item whose kind (its text before the first `:` or `,`) is `browser`, or
@@ -315,9 +259,7 @@ fn is_browser_item(item: &str) -> bool {
     let kind = kind.trim_matches(|c: char| "*_`".contains(c) || c.is_whitespace());
     kind.eq_ignore_ascii_case("browser")
         || mentions(item, "tests/e2e/")
-        || item
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|word| word.eq_ignore_ascii_case("playwright"))
+        || item.split(|c: char| !c.is_alphanumeric()).any(|word| word.eq_ignore_ascii_case("playwright"))
 }
 
 #[cfg(test)]
@@ -341,10 +283,7 @@ mod tests {
 
     #[test]
     fn a_question_line_is_a_question() {
-        assert_eq!(
-            parse_reply("\n  QUESTION: Which page?\nmore"),
-            Ok(Reply::Question("Which page?".to_string()))
-        );
+        assert_eq!(parse_reply("\n  QUESTION: Which page?\nmore"), Ok(Reply::Question("Which page?".to_string())));
     }
 
     #[test]
@@ -399,10 +338,7 @@ mod tests {
     #[test]
     fn a_duplicate_heading_fails() {
         let plan = format!("{CODE}\n## Where\nagain\n");
-        assert!(has(
-            &check_plan(Flow::Code, &plan),
-            "## Where appears more than once"
-        ));
+        assert!(has(&check_plan(Flow::Code, &plan), "## Where appears more than once"));
     }
 
     #[test]
@@ -419,11 +355,7 @@ mod tests {
         let plan = replace(CODE, "## Strings\nNone\n\n", "```\n## Strings\n```\n\n");
         assert!(has(&check_plan(Flow::Code, &plan), "## Strings is missing"));
         // and a fenced extra heading is no extra heading
-        let plan = replace(
-            CODE,
-            "None\n\n## Tests",
-            "None\n```\n## Extra\n```\n\n## Tests",
-        );
+        let plan = replace(CODE, "None\n\n## Tests", "None\n```\n## Extra\n```\n\n## Tests");
         assert_eq!(check_plan(Flow::Code, &plan), Vec::<String>::new());
     }
 
@@ -442,17 +374,9 @@ mod tests {
 
     #[test]
     fn a_dependency_line_must_name_a_table() {
-        let plan = replace(
-            CODE,
-            "None\n\n## Tests",
-            "- street uses city::store\n\n## Tests",
-        );
+        let plan = replace(CODE, "None\n\n## Tests", "- street uses city::store\n\n## Tests");
         assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"));
-        let plan = replace(
-            CODE,
-            "None\n\n## Tests",
-            "- street uses city::store (ALLOWED): why\n\n## Tests",
-        );
+        let plan = replace(CODE, "None\n\n## Tests", "- street uses city::store (ALLOWED): why\n\n## Tests");
         assert!(check_plan(Flow::Code, &plan).is_empty());
         let plan = replace(CODE, "None\n\n## Tests", "Some prose only.\n\n## Tests");
         assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"));
@@ -461,10 +385,7 @@ mod tests {
     #[test]
     fn tests_must_list_at_least_one_test() {
         let plan = replace(CODE, "- model: a.rs, a_test\n", "");
-        assert_eq!(
-            check_plan(Flow::Code, &plan),
-            vec!["## Tests must list at least one test"]
-        );
+        assert_eq!(check_plan(Flow::Code, &plan), vec!["## Tests must list at least one test"]);
         let plan = replace(CODE, "- model: a.rs, a_test", "1. model: a.rs");
         assert!(check_plan(Flow::Code, &plan).is_empty());
     }
@@ -479,11 +400,7 @@ mod tests {
 
     #[test]
     fn a_docs_plan_needs_both_language_paths() {
-        let plan = replace(
-            DOCS,
-            " and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md",
-            "",
-        );
+        let plan = replace(DOCS, " and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md", "");
         assert!(has(&check_plan(Flow::Docs, &plan), "## Where"));
         let plan = replace(DOCS, "website/docs/a.md and ", "");
         assert!(has(&check_plan(Flow::Docs, &plan), "## Where"));
@@ -491,15 +408,8 @@ mod tests {
 
     #[test]
     fn each_docs_fact_names_a_file() {
-        let plan = replace(
-            DOCS,
-            "- It is so: src/a.rs",
-            "- It is so: src/a.rs\n- It is also so",
-        );
-        assert_eq!(
-            check_plan(Flow::Docs, &plan),
-            vec!["## Facts has a fact that names no file"]
-        );
+        let plan = replace(DOCS, "- It is so: src/a.rs", "- It is so: src/a.rs\n- It is also so");
+        assert_eq!(check_plan(Flow::Docs, &plan), vec!["## Facts has a fact that names no file"]);
     }
 
     #[test]
@@ -515,10 +425,7 @@ mod tests {
         let plan = replace(CODE, "## Out of scope\nNothing\n", "## Out of sc");
         assert!(!check_plan(Flow::Code, &plan).is_empty());
         let plan = replace(CODE, "## Out of scope\nNothing\n", "##");
-        assert!(has(
-            &check_plan(Flow::Code, &plan),
-            "## Out of scope is missing"
-        ));
+        assert!(has(&check_plan(Flow::Code, &plan), "## Out of scope is missing"));
     }
 
     // has_browser_test
@@ -543,22 +450,15 @@ mod tests {
 
     #[test]
     fn a_native_test_naming_browser_things_is_not_a_browser_test() {
-        for item in [
-            "- model: a.rs, uses browser_ports",
-            "- component: view/tests.rs, BrowserPage renders",
-            "- view-model: a.rs, Playwrights is not the tool",
-        ] {
+        for item in ["- model: a.rs, uses browser_ports", "- component: view/tests.rs, BrowserPage renders", "- view-model: a.rs, Playwrights is not the tool"]
+        {
             assert!(!has_browser_test(&tests_with(item)), "{item}");
         }
     }
 
     #[test]
     fn browser_words_in_another_section_do_not_count() {
-        let plan = replace(
-            CODE,
-            "One thing.",
-            "A browser Playwright tests/e2e/ change.",
-        );
+        let plan = replace(CODE, "One thing.", "A browser Playwright tests/e2e/ change.");
         assert!(!has_browser_test(&plan));
         assert!(!has_browser_test(CODE));
     }
@@ -568,15 +468,8 @@ mod tests {
     #[test]
     fn tilde_and_indented_fences_hide_headings() {
         for fence in ["~~~", "  ```", "   ~~~"] {
-            let plan = replace(
-                CODE,
-                "## Strings\nNone\n\n",
-                &format!("{fence}\n## Strings\n{}\n\n", fence.trim_start()),
-            );
-            assert!(
-                has(&check_plan(Flow::Code, &plan), "## Strings is missing"),
-                "{fence}"
-            );
+            let plan = replace(CODE, "## Strings\nNone\n\n", &format!("{fence}\n## Strings\n{}\n\n", fence.trim_start()));
+            assert!(has(&check_plan(Flow::Code, &plan), "## Strings is missing"), "{fence}");
         }
     }
 
@@ -612,11 +505,7 @@ mod tests {
 
     #[test]
     fn two_json_blocks_in_faults_fail() {
-        let plan = replace(
-            TESTS,
-            "```\n\n## Release",
-            "```\n```json\n{}\n```\n\n## Release",
-        );
+        let plan = replace(TESTS, "```\n\n## Release", "```\n```json\n{}\n```\n\n## Release");
         assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
     }
 
@@ -624,10 +513,7 @@ mod tests {
     fn a_tests_release_must_say_patch_only() {
         for level in ["minor", "major", "minor, not patch"] {
             let plan = replace(TESTS, "## Release\npatch", &format!("## Release\n{level}"));
-            assert!(
-                has(&check_plan(Flow::Tests, &plan), "## Release"),
-                "{level}"
-            );
+            assert!(has(&check_plan(Flow::Tests, &plan), "## Release"), "{level}");
         }
         assert!(check_plan(Flow::Tests, TESTS).is_empty());
     }
@@ -636,37 +522,20 @@ mod tests {
 
     #[test]
     fn a_plain_line_or_a_plus_bullet_is_a_test() {
-        for item in [
-            "+ model: a.rs, a_test",
-            "model: a.rs, a_test",
-            "2. model: a.rs",
-        ] {
-            assert!(
-                check_plan(Flow::Code, &tests_with(item)).is_empty(),
-                "{item}"
-            );
+        for item in ["+ model: a.rs, a_test", "model: a.rs, a_test", "2. model: a.rs"] {
+            assert!(check_plan(Flow::Code, &tests_with(item)).is_empty(), "{item}");
         }
     }
 
     #[test]
     fn none_in_any_form_passes_but_nonetheless_does_not() {
-        for none in [
-            "None",
-            "- None",
-            "**None**",
-            "None.",
-            "none",
-            "* None, as nothing is new",
-        ] {
+        for none in ["None", "- None", "**None**", "None.", "none", "* None, as nothing is new"] {
             let plan = replace(CODE, "None\n\n## Tests", &format!("{none}\n\n## Tests"));
             assert!(check_plan(Flow::Code, &plan).is_empty(), "{none}");
         }
         for not in ["Nonetheless a dependency.", "Nonexistent", ""] {
             let plan = replace(CODE, "None\n\n## Tests", &format!("{not}\n\n## Tests"));
-            assert!(
-                has(&check_plan(Flow::Code, &plan), "## Slice dependencies"),
-                "{not}"
-            );
+            assert!(has(&check_plan(Flow::Code, &plan), "## Slice dependencies"), "{not}");
         }
     }
 
@@ -719,10 +588,7 @@ mod tests {
 
     #[test]
     fn change_section_is_none_for_an_open_fence_none_or_two() {
-        assert_eq!(
-            change_section("## Change\nx\n\n## Where\ny\n").as_deref(),
-            Some("x\n")
-        );
+        assert_eq!(change_section("## Change\nx\n\n## Where\ny\n").as_deref(), Some("x\n"));
         assert_eq!(change_section("## Change\nx\n```\nopen\n"), None);
         assert_eq!(change_section("## Where\ny\n"), None);
         assert_eq!(change_section("## Change\nx\n## Change\ny\n"), None);

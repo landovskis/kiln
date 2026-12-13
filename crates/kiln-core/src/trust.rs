@@ -12,12 +12,7 @@ pub struct Trust {
 impl Trust {
     pub fn new(allowed_authors: impl IntoIterator<Item = String>) -> Trust {
         // A blank author is no author: records without one must never count.
-        Trust {
-            allowed_authors: allowed_authors
-                .into_iter()
-                .filter(|a| !a.trim().is_empty())
-                .collect(),
-        }
+        Trust { allowed_authors: allowed_authors.into_iter().filter(|a| !a.trim().is_empty()).collect() }
     }
 
     /// Whether `author` (a Linear user id) is an allowed author, so its records count.
@@ -40,12 +35,7 @@ mod tests {
     use super::*;
 
     fn record(author: &str, kind: RecordKind) -> Record {
-        Record {
-            comment_id: "c1".into(),
-            author: author.into(),
-            created_at: 1,
-            kind,
-        }
+        Record { comment_id: "c1".into(), author: author.into(), created_at: 1, kind }
     }
 
     fn trust() -> Trust {
@@ -58,14 +48,8 @@ mod tests {
             RecordKind::Plan,
             RecordKind::Accepted { sha: "abc".into() },
             RecordKind::JudgingVoid { sha: "abc".into() },
-            RecordKind::Rejected {
-                k: 1,
-                sha: "abc".into(),
-            },
-            RecordKind::Green {
-                sha: "abc".into(),
-                fixes_rejection: vec![],
-            },
+            RecordKind::Rejected { k: 1, sha: "abc".into() },
+            RecordKind::Green { sha: "abc".into(), fixes_rejection: vec![] },
         ] {
             assert!(!trust().counts(&record("mallory", kind)));
         }
@@ -79,31 +63,17 @@ mod tests {
 
     #[test]
     fn a_deferred_or_judging_header_without_a_sha_counts_from_anyone() {
-        for body in [
-            "**Factory \u{b7} deferred** because I said so",
-            "**Factory \u{b7} judging**",
-        ] {
-            let r = crate::record::parse_record(&crate::record::Comment {
-                id: "c".into(),
-                author: "mallory".into(),
-                created_at: 1,
-                body: body.into(),
-            })
-            .unwrap();
+        for body in ["**Factory \u{b7} deferred** because I said so", "**Factory \u{b7} judging**"] {
+            let r =
+                crate::record::parse_record(&crate::record::Comment { id: "c".into(), author: "mallory".into(), created_at: 1, body: body.into() }).unwrap();
             assert!(trust().counts(&r));
         }
     }
 
     #[test]
     fn deferred_and_judging_count_from_anyone() {
-        assert!(trust().counts(&record(
-            "mallory",
-            RecordKind::Deferred { sha: "abc".into() }
-        )));
-        assert!(trust().counts(&record(
-            "mallory",
-            RecordKind::Judging { sha: "abc".into() }
-        )));
+        assert!(trust().counts(&record("mallory", RecordKind::Deferred { sha: "abc".into() })));
+        assert!(trust().counts(&record("mallory", RecordKind::Judging { sha: "abc".into() })));
     }
 
     #[test]

@@ -72,19 +72,9 @@ fn issues() -> Vec<Issue> {
             title: long,
             state: "Todo",
             pr: None,
-            steps: vec![
-                step(19 * HOUR, "TriageQueue", "intake"),
-                step(18 * HOUR, "Plan", "—"),
-            ],
+            steps: vec![step(19 * HOUR, "TriageQueue", "intake"), step(18 * HOUR, "Plan", "—")],
         },
-        Issue {
-            key: "TRD-25",
-            project: KILN,
-            title: HOSTILE_MARKUP.into(),
-            state: "Todo",
-            pr: None,
-            steps: vec![step(5 * HOUR, "Plan", "—")],
-        },
+        Issue { key: "TRD-25", project: KILN, title: HOSTILE_MARKUP.into(), state: "Todo", pr: None, steps: vec![step(5 * HOUR, "Plan", "—")] },
         Issue {
             key: "DOC-6",
             project: DOCS,
@@ -100,11 +90,7 @@ fn issues() -> Vec<Issue> {
             title: "Widen the street editor".into(),
             state: "In Progress",
             pr: None,
-            steps: vec![
-                step(15 * HOUR, "Plan", "intake"),
-                step(14 * HOUR, "MakeWorktree", "implement"),
-                step(13 * HOUR, "BuildImplement", "implement"),
-            ],
+            steps: vec![step(15 * HOUR, "Plan", "intake"), step(14 * HOUR, "MakeWorktree", "implement"), step(13 * HOUR, "BuildImplement", "implement")],
         },
         Issue {
             key: "CLM-104",
@@ -112,10 +98,7 @@ fn issues() -> Vec<Issue> {
             title: "Snap junction arms to a grid".into(),
             state: "In Progress",
             pr: None,
-            steps: vec![
-                step(12 * HOUR, "Plan", "intake"),
-                step(11 * HOUR, "BuildFromPlan { gate_first: true }", "—"),
-            ],
+            steps: vec![step(12 * HOUR, "Plan", "intake"), step(11 * HOUR, "BuildFromPlan { gate_first: true }", "—")],
         },
         Issue {
             key: "TRD-21",
@@ -135,10 +118,7 @@ fn issues() -> Vec<Issue> {
             title: "Keep the last data when the store is busy".into(),
             state: "In Progress",
             pr: None,
-            steps: vec![
-                step(8 * HOUR, "Review", "implement"),
-                step(6 * HOUR, "FindingsAtHead", "—"),
-            ],
+            steps: vec![step(8 * HOUR, "Review", "implement"), step(6 * HOUR, "FindingsAtHead", "—")],
         },
         Issue {
             key: "DOC-5",
@@ -155,11 +135,7 @@ fn issues() -> Vec<Issue> {
             title: "Colour the districts by density".into(),
             state: "In Review",
             pr: Some((412, "9f3c2ab41d")),
-            steps: vec![
-                step(16 * HOUR, "BuildImplement", "implement"),
-                step(3 * HOUR, "Review", "implement"),
-                step(0, "InReview", "merge"),
-            ],
+            steps: vec![step(16 * HOUR, "BuildImplement", "implement"), step(3 * HOUR, "Review", "implement"), step(0, "InReview", "merge")],
         },
         Issue {
             key: "TRD-22",
@@ -167,10 +143,7 @@ fn issues() -> Vec<Issue> {
             title: HOSTILE_IMG.into(),
             state: "In Review",
             pr: Some((77, "c5e0971fa2")),
-            steps: vec![
-                step(21 * HOUR, "BuildImplement", "implement"),
-                step(2 * HOUR, "InReview", "merge"),
-            ],
+            steps: vec![step(21 * HOUR, "BuildImplement", "implement"), step(2 * HOUR, "InReview", "merge")],
         },
         // Handed back
         Issue {
@@ -179,10 +152,7 @@ fn issues() -> Vec<Issue> {
             title: "Decide the minimum lane width".into(),
             state: "In Progress",
             pr: None,
-            steps: vec![
-                step(23 * HOUR, "BuildImplement", "implement"),
-                step(90 * MIN, "WaitingForPerson", "implement"),
-            ],
+            steps: vec![step(23 * HOUR, "BuildImplement", "implement"), step(90 * MIN, "WaitingForPerson", "implement")],
         },
         // Done
         Issue {
@@ -191,10 +161,7 @@ fn issues() -> Vec<Issue> {
             title: "Fix the bridge tiles".into(),
             state: "Done",
             pr: Some((398, "0b77d1e3c9")),
-            steps: vec![
-                step(23 * HOUR + 30 * MIN, "InReview", "merge"),
-                step(22 * HOUR + 30 * MIN, "Closed", "—"),
-            ],
+            steps: vec![step(23 * HOUR + 30 * MIN, "InReview", "merge"), step(22 * HOUR + 30 * MIN, "Closed", "—")],
         },
         Issue {
             key: "CLM-108",
@@ -202,19 +169,9 @@ fn issues() -> Vec<Issue> {
             title: "Release 0.37.0 notes".into(),
             state: "Done",
             pr: Some((405, "a14d90f6e8")),
-            steps: vec![
-                step(8 * HOUR, "InReview", "merge"),
-                step(5 * HOUR, "WatchDeploy", "—"),
-            ],
+            steps: vec![step(8 * HOUR, "InReview", "merge"), step(5 * HOUR, "WatchDeploy", "—")],
         },
-        Issue {
-            key: "DOC-8",
-            project: DOCS,
-            title: "Fix the broken links".into(),
-            state: "Done",
-            pr: None,
-            steps: vec![step(17 * HOUR, "Closed", "—")],
-        },
+        Issue { key: "DOC-8", project: DOCS, title: "Fix the broken links".into(), state: "Done", pr: None, steps: vec![step(17 * HOUR, "Closed", "—")] },
         // Other: a place this build does not know, and an issue not placed
         Issue {
             key: "TRD-24",
@@ -228,144 +185,24 @@ fn issues() -> Vec<Issue> {
 }
 
 /// A station attempt: issue, station, provider, model, outcome, detail, and how long ago it ended (seconds before the newest decision).
-type Attempt = (
-    &'static str,
-    &'static str,
-    &'static str,
-    Option<&'static str>,
-    &'static str,
-    String,
-    i64,
-);
+type Attempt = (&'static str, &'static str, &'static str, Option<&'static str>, &'static str, String, i64);
 
 fn attempts() -> Vec<Attempt> {
     vec![
-        (
-            "CLM-103",
-            "plan",
-            "claude",
-            Some("claude-opus-4-7"),
-            "succeeded",
-            "Plan written.".into(),
-            15 * HOUR,
-        ),
-        (
-            "CLM-103",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "failed",
-            "The gate failed: 2 tests red.".into(),
-            12 * HOUR,
-        ),
-        (
-            "CLM-103",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "limit_reached",
-            "Usage limit reached; resets in 5 hours.".into(),
-            40 * MIN,
-        ),
-        (
-            "CLM-104",
-            "build",
-            "codex",
-            None,
-            "login_error",
-            "The provider asked for a new login.".into(),
-            11 * HOUR,
-        ),
-        (
-            "CLM-104",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Built; the gate is next.".into(),
-            10 * HOUR,
-        ),
-        (
-            "CLM-105",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Built and gated.".into(),
-            16 * HOUR,
-        ),
-        (
-            "CLM-105",
-            "review",
-            "claude",
-            Some("claude-opus-4-7"),
-            "succeeded",
-            "No findings at the head.".into(),
-            3 * HOUR,
-        ),
-        (
-            "CLM-106",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "failed",
-            HOSTILE_IMG.into(),
-            100 * MIN,
-        ),
-        (
-            "TRD-21",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Built.".into(),
-            22 * HOUR,
-        ),
-        (
-            "TRD-21",
-            "review",
-            "claude",
-            Some("claude-opus-4-7"),
-            "failed",
-            "Rejected: the limits row hides the merge note.".into(),
-            10 * HOUR,
-        ),
-        (
-            "TRD-21",
-            "review",
-            "claude",
-            Some("claude-opus-4-7"),
-            "failed",
-            "\"quoted\" & <b>bold</b> notes in the finding.".into(),
-            9 * HOUR,
-        ),
-        (
-            "TRD-22",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Built and gated.".into(),
-            21 * HOUR,
-        ),
-        (
-            "DOC-5",
-            "plan",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Plan written.".into(),
-            5 * HOUR,
-        ),
-        (
-            "CLM-108",
-            "build",
-            "claude",
-            Some("claude-sonnet-5-5"),
-            "succeeded",
-            "Built.".into(),
-            9 * HOUR,
-        ),
+        ("CLM-103", "plan", "claude", Some("claude-opus-4-7"), "succeeded", "Plan written.".into(), 15 * HOUR),
+        ("CLM-103", "build", "claude", Some("claude-sonnet-5-5"), "failed", "The gate failed: 2 tests red.".into(), 12 * HOUR),
+        ("CLM-103", "build", "claude", Some("claude-sonnet-5-5"), "limit_reached", "Usage limit reached; resets in 5 hours.".into(), 40 * MIN),
+        ("CLM-104", "build", "codex", None, "login_error", "The provider asked for a new login.".into(), 11 * HOUR),
+        ("CLM-104", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built; the gate is next.".into(), 10 * HOUR),
+        ("CLM-105", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built and gated.".into(), 16 * HOUR),
+        ("CLM-105", "review", "claude", Some("claude-opus-4-7"), "succeeded", "No findings at the head.".into(), 3 * HOUR),
+        ("CLM-106", "build", "claude", Some("claude-sonnet-5-5"), "failed", HOSTILE_IMG.into(), 100 * MIN),
+        ("TRD-21", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built.".into(), 22 * HOUR),
+        ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "Rejected: the limits row hides the merge note.".into(), 10 * HOUR),
+        ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "\"quoted\" & <b>bold</b> notes in the finding.".into(), 9 * HOUR),
+        ("TRD-22", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built and gated.".into(), 21 * HOUR),
+        ("DOC-5", "plan", "claude", Some("claude-sonnet-5-5"), "succeeded", "Plan written.".into(), 5 * HOUR),
+        ("CLM-108", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built.".into(), 9 * HOUR),
     ]
 }
 
@@ -408,34 +245,10 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
         .unwrap();
     }
     for (issue, sha, action, detail, ago) in [
-        (
-            "CLM-108",
-            "a14d90f6e8",
-            "waited",
-            "the deploy workflow was still running",
-            5 * HOUR + 10 * MIN,
-        ),
-        (
-            "CLM-108",
-            "a14d90f6e8",
-            "finished",
-            "closed the issue; deleted the branch",
-            5 * HOUR,
-        ),
-        (
-            "CLM-107",
-            "0b77d1e3c9",
-            "finished",
-            "closed the issue; deleted the branch",
-            22 * HOUR + 30 * MIN,
-        ),
-        (
-            "CLM-106",
-            "7d2e55b0aa",
-            "handed_back",
-            "labelled deploy-failed; posted the handed-back record",
-            90 * MIN,
-        ),
+        ("CLM-108", "a14d90f6e8", "waited", "the deploy workflow was still running", 5 * HOUR + 10 * MIN),
+        ("CLM-108", "a14d90f6e8", "finished", "closed the issue; deleted the branch", 5 * HOUR),
+        ("CLM-107", "0b77d1e3c9", "finished", "closed the issue; deleted the branch", 22 * HOUR + 30 * MIN),
+        ("CLM-106", "7d2e55b0aa", "handed_back", "labelled deploy-failed; posted the handed-back record", 90 * MIN),
     ] {
         db.execute(
             "INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -444,18 +257,9 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
         .unwrap();
     }
     // Intake passes, then merge passes; the latest of each is the newest.
-    for (start_ago, took, taken, planned, handed_back, stopped_on) in [
-        (20 * HOUR, 60, 3, 3, 0, None),
-        (12 * HOUR, 45, 2, 1, 1, None),
-        (
-            4 * HOUR,
-            70,
-            1,
-            1,
-            0,
-            Some("the Linear queue was unreachable"),
-        ),
-    ] {
+    for (start_ago, took, taken, planned, handed_back, stopped_on) in
+        [(20 * HOUR, 60, 3, 3, 0, None), (12 * HOUR, 45, 2, 1, 1, None), (4 * HOUR, 70, 1, 1, 0, Some("the Linear queue was unreachable"))]
+    {
         db.execute(
             "INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![at(start_ago), at(start_ago) + took, taken, planned, handed_back, stopped_on],
@@ -463,36 +267,9 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
         .unwrap();
     }
     for (start_ago, outcome, dispatched, merged, records, handed_back, errors, stopped_on) in [
-        (
-            22 * HOUR + 40 * MIN,
-            "Merged: #398 (0.36.1, merge 0b77d1e3c9)",
-            1,
-            1,
-            1,
-            0,
-            0,
-            None,
-        ),
-        (
-            8 * HOUR,
-            "Merged: #405 (0.37.0, merge a14d90f6e8)",
-            1,
-            1,
-            1,
-            0,
-            0,
-            None,
-        ),
-        (
-            2 * HOUR,
-            "Stopped at: step 7.1, main's last deploy",
-            1,
-            0,
-            0,
-            1,
-            1,
-            Some("Stopped at: step 7.1, main's last deploy"),
-        ),
+        (22 * HOUR + 40 * MIN, "Merged: #398 (0.36.1, merge 0b77d1e3c9)", 1, 1, 1, 0, 0, None),
+        (8 * HOUR, "Merged: #405 (0.37.0, merge a14d90f6e8)", 1, 1, 1, 0, 0, None),
+        (2 * HOUR, "Stopped at: step 7.1, main's last deploy", 1, 0, 0, 1, 1, Some("Stopped at: step 7.1, main's last deploy")),
     ] {
         db.execute(
             "INSERT INTO merge_passes (started_at, ended_at, outcome, dispatched, merged, records, handed_back, errors, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -538,27 +315,16 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
         }
     }
     let (db_path, config_path) = match paths.as_slice() {
-        [db] => (
-            db.clone(),
-            db.parent()
-                .unwrap_or(Path::new(""))
-                .join("kiln-gui.fixture.toml"),
-        ),
+        [db] => (db.clone(), db.parent().unwrap_or(Path::new("")).join("kiln-gui.fixture.toml")),
         [db, config] => (db.clone(), config.clone()),
         _ => return Err(USAGE.to_string()),
     };
     for path in [&db_path, &config_path] {
         if path.exists() {
-            return Err(format!(
-                "{} already exists; this program never overwrites a file",
-                path.display()
-            ));
+            return Err(format!("{} already exists; this program never overwrites a file", path.display()));
         }
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs() as i64;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs() as i64;
     // The newest decision: two minutes old, or two hours with --stale.
     let newest = now - if stale { 2 * HOUR } else { 2 * MIN };
 
@@ -569,18 +335,11 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
     db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
     drop(db);
 
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .ok_or("no parent of the crate")?;
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().ok_or("no parent of the crate")?;
     let static_dir = crates.join("kiln-gui").join("dist");
     let db_abs = std::path::absolute(&db_path).map_err(|e| e.to_string())?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&config_path)
-        .map_err(|e| format!("{}: {e}", config_path.display()))?;
-    file.write_all(config_text(&db_abs, &static_dir).as_bytes())
-        .map_err(|e| e.to_string())?;
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&config_path).map_err(|e| format!("{}: {e}", config_path.display()))?;
+    file.write_all(config_text(&db_abs, &static_dir).as_bytes()).map_err(|e| e.to_string())?;
     Ok((db_abs, config_path))
 }
 

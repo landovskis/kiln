@@ -38,11 +38,7 @@ pub fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 /// What `h` says once its tags are taken out.
 pub fn said(h: &str) -> String {
-    h.split('<')
-        .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
-        .collect::<String>()
-        .trim()
-        .to_string()
+    h.split('<').map(|part| part.split_once('>').map_or(part, |(_, text)| text)).collect::<String>().trim().to_string()
 }
 
 /// Runs a future that never waits (every fake answers at once).
@@ -71,38 +67,17 @@ pub struct FakeApi {
 impl Api for FakeApi {
     fn get_json(&self, path: &str) -> impl Future<Output = Result<String, ApiFailure>> {
         self.asked.borrow_mut().push(path.to_string());
-        let answer = self
-            .answers
-            .borrow_mut()
-            .pop_front()
-            .unwrap_or(Err(ApiFailure::Unreachable));
+        let answer = self.answers.borrow_mut().pop_front().unwrap_or(Err(ApiFailure::Unreachable));
         std::future::ready(answer)
     }
 
-    fn get_json_with_bearer(
-        &self,
-        path: &str,
-        token: &str,
-    ) -> impl Future<Output = Result<String, ApiFailure>> {
+    fn get_json_with_bearer(&self, path: &str, token: &str) -> impl Future<Output = Result<String, ApiFailure>> {
         self.asked.borrow_mut().push(path.to_string());
-        self.bearer_calls
-            .borrow_mut()
-            .push((path.to_string(), bearer_header(token)));
+        self.bearer_calls.borrow_mut().push((path.to_string(), bearer_header(token)));
         self.events.borrow_mut().push("request sent".to_string());
-        let mut answer = Some(
-            self.answers
-                .borrow_mut()
-                .pop_front()
-                .unwrap_or(Err(ApiFailure::Unreachable)),
-        );
+        let mut answer = Some(self.answers.borrow_mut().pop_front().unwrap_or(Err(ApiFailure::Unreachable)));
         let hold = self.hold.clone();
-        std::future::poll_fn(move |_| {
-            if hold.get() {
-                Poll::Pending
-            } else {
-                Poll::Ready(answer.take().expect("polled after it answered"))
-            }
-        })
+        std::future::poll_fn(move |_| if hold.get() { Poll::Pending } else { Poll::Ready(answer.take().expect("polled after it answered")) })
     }
 }
 

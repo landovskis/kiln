@@ -41,10 +41,7 @@ impl Site {
             .call()
             .map_err(|e| SourceError::Transport(e.to_string()))?;
         let status = response.status().as_u16();
-        let body = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| SourceError::Transport(e.to_string()))?;
+        let body = response.body_mut().read_to_string().map_err(|e| SourceError::Transport(e.to_string()))?;
         Ok((status, body))
     }
 }
@@ -80,9 +77,7 @@ pub fn check(p: &dyn SiteProbe) -> Result<(), SiteFailure> {
     match status {
         401 => Ok(()),
         503 if body.contains("account-unavailable") => Ok(()),
-        503 => Err(answered(
-            "/api/me: 503 without account-unavailable".to_string(),
-        )),
+        503 => Err(answered("/api/me: 503 without account-unavailable".to_string())),
         other => Err(answered(format!("/api/me: {other}"))),
     }
 }
@@ -96,10 +91,7 @@ mod tests {
 
     /// A local server: `handler(path)` gives (status, body); every request's
     /// `User-Agent` is pushed to `agents`. Returns the base URL.
-    fn serve(
-        agents: Arc<Mutex<Vec<String>>>,
-        handler: impl Fn(&str) -> (u16, String) + Send + 'static,
-    ) -> String {
+    fn serve(agents: Arc<Mutex<Vec<String>>>, handler: impl Fn(&str) -> (u16, String) + Send + 'static) -> String {
         serve_http(move |r| {
             let agent = r.header("user-agent");
             if !agent.is_empty() {
@@ -115,67 +107,32 @@ mod tests {
 
     #[test]
     fn home_200_and_me_401_pass() {
-        let s = site(|path| {
-            if path == "/" {
-                (200, "ok".into())
-            } else {
-                (401, String::new())
-            }
-        });
+        let s = site(|path| if path == "/" { (200, "ok".into()) } else { (401, String::new()) });
         assert_eq!(check(&s), Ok(()));
     }
 
     #[test]
     fn me_503_with_account_unavailable_passes() {
-        let s = site(|path| {
-            if path == "/" {
-                (200, "ok".into())
-            } else {
-                (503, "account-unavailable".into())
-            }
-        });
+        let s = site(|path| if path == "/" { (200, "ok".into()) } else { (503, "account-unavailable".into()) });
         assert_eq!(check(&s), Ok(()));
     }
 
     #[test]
     fn me_503_without_the_body_text_fails_with_the_answer() {
-        let s = site(|path| {
-            if path == "/" {
-                (200, "ok".into())
-            } else {
-                (503, "bad gateway".into())
-            }
-        });
-        assert_eq!(
-            check(&s),
-            Err(SiteFailure::Answered(
-                "/api/me: 503 without account-unavailable".to_string()
-            ))
-        );
+        let s = site(|path| if path == "/" { (200, "ok".into()) } else { (503, "bad gateway".into()) });
+        assert_eq!(check(&s), Err(SiteFailure::Answered("/api/me: 503 without account-unavailable".to_string())));
     }
 
     #[test]
     fn home_500_fails_with_the_status() {
         let s = site(|_| (500, "boom".into()));
-        assert_eq!(
-            check(&s),
-            Err(SiteFailure::Answered("site /: 500".to_string()))
-        );
+        assert_eq!(check(&s), Err(SiteFailure::Answered("site /: 500".to_string())));
     }
 
     #[test]
     fn me_other_status_fails_with_the_status() {
-        let s = site(|path| {
-            if path == "/" {
-                (200, "ok".into())
-            } else {
-                (200, "{}".into())
-            }
-        });
-        assert_eq!(
-            check(&s),
-            Err(SiteFailure::Answered("/api/me: 200".to_string()))
-        );
+        let s = site(|path| if path == "/" { (200, "ok".into()) } else { (200, "{}".into()) });
+        assert_eq!(check(&s), Err(SiteFailure::Answered("/api/me: 200".to_string())));
     }
 
     #[test]
@@ -191,26 +148,14 @@ mod tests {
             format!("http://{}", listener.local_addr().unwrap())
         };
         let failure = check(&Site::new(url)).unwrap_err();
-        assert!(
-            matches!(&failure, SiteFailure::Unreachable(m) if m.starts_with("request failed")),
-            "{failure:?}"
-        );
+        assert!(matches!(&failure, SiteFailure::Unreachable(m) if m.starts_with("request failed")), "{failure:?}");
     }
 
     #[test]
     fn both_requests_send_the_cityloom_deploy_user_agent() {
         let agents = Arc::new(Mutex::new(Vec::new()));
-        let s = Site::new(serve(agents.clone(), |path| {
-            if path == "/" {
-                (200, "ok".into())
-            } else {
-                (401, String::new())
-            }
-        }));
+        let s = Site::new(serve(agents.clone(), |path| if path == "/" { (200, "ok".into()) } else { (401, String::new()) }));
         check(&s).unwrap();
-        assert_eq!(
-            *agents.lock().unwrap(),
-            vec!["cityloom-deploy".to_string(), "cityloom-deploy".to_string()]
-        );
+        assert_eq!(*agents.lock().unwrap(), vec!["cityloom-deploy".to_string(), "cityloom-deploy".to_string()]);
     }
 }

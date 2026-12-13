@@ -38,12 +38,7 @@ pub struct Feed<T> {
 
 impl<T> Default for Feed<T> {
     fn default() -> Self {
-        Feed {
-            data: None,
-            fetched_at: None,
-            failure: None,
-            aged: false,
-        }
+        Feed { data: None, fetched_at: None, failure: None, aged: false }
     }
 }
 
@@ -51,17 +46,8 @@ impl<T: DeserializeOwned> Feed<T> {
     /// Takes the result of a poll made at `now`: a good body replaces the data and clears the
     /// notice; a failure (including a body that is not the expected JSON) keeps the last data.
     pub fn apply(&mut self, body: Result<String, ApiFailure>, now: i64) {
-        match body
-            .and_then(|text| serde_json::from_str::<T>(&text).map_err(|_| ApiFailure::Malformed))
-        {
-            Ok(data) => {
-                *self = Feed {
-                    data: Some(data),
-                    fetched_at: Some(now),
-                    failure: None,
-                    aged: false,
-                }
-            }
+        match body.and_then(|text| serde_json::from_str::<T>(&text).map_err(|_| ApiFailure::Malformed)) {
+            Ok(data) => *self = Feed { data: Some(data), fetched_at: Some(now), failure: None, aged: false },
             Err(failure) => self.failure = Some(failure),
         }
     }
@@ -97,10 +83,7 @@ impl<T> Feed<T> {
     pub fn notice(&self) -> Option<String> {
         self.failure.as_ref()?;
         Some(match self.fetched_at {
-            Some(at) => format!(
-                "{UNREACHABLE} Showing the last data from {}.",
-                time::utc_text(at)
-            ),
+            Some(at) => format!("{UNREACHABLE} Showing the last data from {}.", time::utc_text(at)),
             None => format!("{UNREACHABLE} Nothing has loaded yet."),
         })
     }
@@ -147,12 +130,7 @@ impl Schedule {
     }
 
     fn start_if(&mut self, visible: bool, now: i64) -> Option<Ticket> {
-        if !visible
-            || self
-                .running
-                .as_ref()
-                .is_some_and(|r| now - r.since <= FETCH_ABANDON_SECS)
-        {
+        if !visible || self.running.as_ref().is_some_and(|r| now - r.since <= FETCH_ABANDON_SECS) {
             return None;
         }
         self.generation += 1;
@@ -186,20 +164,10 @@ mod tests {
     fn a_failed_poll_keeps_the_last_data_and_shows_a_notice() {
         let mut feed = Feed::<Sample>::default();
         feed.apply(Ok("{\"n\":1}".into()), 1_709_214_720);
-        for failure in [
-            ApiFailure::Unreachable,
-            ApiFailure::Busy,
-            ApiFailure::Status(500),
-            ApiFailure::Malformed,
-        ] {
+        for failure in [ApiFailure::Unreachable, ApiFailure::Busy, ApiFailure::Status(500), ApiFailure::Malformed] {
             feed.apply(Err(failure), 1_709_214_800);
             assert_eq!(feed.data(), Some(&Sample { n: 1 }));
-            assert_eq!(
-                feed.notice().as_deref(),
-                Some(
-                    "Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."
-                )
-            );
+            assert_eq!(feed.notice().as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."));
         }
     }
 
@@ -227,10 +195,7 @@ mod tests {
         let mut feed = Feed::<Sample>::default();
         feed.apply(Err(ApiFailure::Unreachable), 100);
         assert_eq!(feed.data(), None);
-        assert_eq!(
-            feed.notice().as_deref(),
-            Some("Could not reach the line's store. Nothing has loaded yet.")
-        );
+        assert_eq!(feed.notice().as_deref(), Some("Could not reach the line's store. Nothing has loaded yet."));
     }
 
     #[test]
@@ -275,22 +240,12 @@ mod tests {
         let mut schedule = Schedule::default();
         let stuck = schedule.on_tick(&FakePage(true), 100).unwrap();
         // Still within the allowed time: no second fetch.
-        assert!(
-            schedule
-                .on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS)
-                .is_none()
-        );
+        assert!(schedule.on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS).is_none());
         // Older than that: the next tick abandons it and starts a new one.
-        let next = schedule
-            .on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS + 1)
-            .expect("a new fetch");
+        let next = schedule.on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS + 1).expect("a new fetch");
         assert_ne!(next, stuck);
         // Only one fetch counts as running now.
-        assert!(
-            schedule
-                .on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS + 2)
-                .is_none()
-        );
+        assert!(schedule.on_tick(&FakePage(true), 100 + FETCH_ABANDON_SECS + 2).is_none());
     }
 
     #[test]

@@ -13,9 +13,7 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{
-    AbortController, Headers, Request, RequestCache, RequestInit, Response, VisibilityState,
-};
+use web_sys::{AbortController, Headers, Request, RequestCache, RequestInit, Response, VisibilityState};
 
 use crate::shared::api::{Api, ApiFailure, bearer_header};
 use crate::shared::feed::{FETCH_TIMEOUT_SECS, Feed, POLL_SECS, Schedule, Ticket};
@@ -49,22 +47,12 @@ struct AbortTimer {
 }
 
 impl AbortTimer {
-    fn start(
-        window: &web_sys::Window,
-        controller: AbortController,
-    ) -> Result<AbortTimer, ApiFailure> {
+    fn start(window: &web_sys::Window, controller: AbortController) -> Result<AbortTimer, ApiFailure> {
         let callback = Closure::<dyn FnMut()>::new(move || controller.abort());
         let handle = window
-            .set_timeout_with_callback_and_timeout_and_arguments_0(
-                callback.as_ref().unchecked_ref(),
-                (FETCH_TIMEOUT_SECS * 1000) as i32,
-            )
+            .set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), (FETCH_TIMEOUT_SECS * 1000) as i32)
             .map_err(|_| ApiFailure::Unreachable)?;
-        Ok(AbortTimer {
-            window: window.clone(),
-            handle,
-            _callback: callback,
-        })
+        Ok(AbortTimer { window: window.clone(), handle, _callback: callback })
     }
 }
 
@@ -85,24 +73,17 @@ async fn fetch_text(path: &str, token: Option<&str>) -> Result<String, ApiFailur
     init.set_signal(Some(&controller.signal()));
     if let Some(token) = token {
         let headers = Headers::new().map_err(|_| ApiFailure::Unreachable)?;
-        headers
-            .set("Authorization", &bearer_header(token))
-            .map_err(|_| ApiFailure::Unreachable)?;
+        headers.set("Authorization", &bearer_header(token)).map_err(|_| ApiFailure::Unreachable)?;
         init.set_headers(&headers);
     }
-    let request =
-        Request::new_with_str_and_init(path, &init).map_err(|_| ApiFailure::Unreachable)?;
+    let request = Request::new_with_str_and_init(path, &init).map_err(|_| ApiFailure::Unreachable)?;
     let _timer = AbortTimer::start(&window, controller)?;
-    let response = JsFuture::from(window.fetch_with_request(&request))
-        .await
-        .map_err(|_| ApiFailure::Unreachable)?;
+    let response = JsFuture::from(window.fetch_with_request(&request)).await.map_err(|_| ApiFailure::Unreachable)?;
     let response: Response = response.dyn_into().map_err(|_| ApiFailure::Malformed)?;
     if !response.ok() {
         return Err(ApiFailure::from_status(response.status()));
     }
-    let body = JsFuture::from(response.text().map_err(|_| ApiFailure::Malformed)?)
-        .await
-        .map_err(|_| ApiFailure::Unreachable)?;
+    let body = JsFuture::from(response.text().map_err(|_| ApiFailure::Malformed)?).await.map_err(|_| ApiFailure::Unreachable)?;
     body.as_string().ok_or(ApiFailure::Malformed)
 }
 
@@ -118,18 +99,14 @@ pub struct BrowserPage;
 
 impl Visibility for BrowserPage {
     fn is_visible(&self) -> bool {
-        web_sys::window()
-            .and_then(|w| w.document())
-            .is_some_and(|d| d.visibility_state() == VisibilityState::Visible)
+        web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.visibility_state() == VisibilityState::Visible)
     }
 }
 
 /// Moves keyboard focus to the main region (the skip link's job).
 pub fn focus_main() {
     use web_sys::HtmlElement;
-    let main = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id("main"));
+    let main = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("main"));
     if let Some(main) = main.and_then(|m| m.dyn_into::<HtmlElement>().ok()) {
         let _ = main.focus();
     }
@@ -144,8 +121,7 @@ pub fn use_route() -> RwSignal<Route> {
     };
     let route = RwSignal::new(read());
     let on_change = Closure::<dyn FnMut()>::new(move || route.set(read()));
-    let _ =
-        window.add_event_listener_with_callback("hashchange", on_change.as_ref().unchecked_ref());
+    let _ = window.add_event_listener_with_callback("hashchange", on_change.as_ref().unchecked_ref());
     // The listener lives as long as the page does.
     on_change.forget();
     route
@@ -177,9 +153,7 @@ where
         })
     };
 
-    let first = schedule
-        .borrow_mut()
-        .on_visible(&BrowserPage, BrowserClock.now_secs());
+    let first = schedule.borrow_mut().on_visible(&BrowserPage, BrowserClock.now_secs());
     if let Some(ticket) = first {
         fetch(ticket);
     }
@@ -190,10 +164,7 @@ where
         Closure::<dyn FnMut()>::new(move || {
             let now = BrowserClock.now_secs();
             // The page goes stale by itself when polls stop succeeding.
-            if feed
-                .try_with_untracked(|f| f.is_aged_at(now) != f.aged())
-                .unwrap_or(false)
-            {
+            if feed.try_with_untracked(|f| f.is_aged_at(now) != f.aged()).unwrap_or(false) {
                 let _ = feed.try_update(|f| f.age(now));
             }
             let started = schedule.borrow_mut().on_tick(&BrowserPage, now);
@@ -202,38 +173,25 @@ where
             }
         })
     };
-    let interval = window
-        .set_interval_with_callback_and_timeout_and_arguments_0(
-            tick.as_ref().unchecked_ref(),
-            (POLL_SECS * 1000) as i32,
-        )
-        .expect("a timer");
+    let interval = window.set_interval_with_callback_and_timeout_and_arguments_0(tick.as_ref().unchecked_ref(), (POLL_SECS * 1000) as i32).expect("a timer");
 
     let document = window.document().expect("a document");
     let visible_again = {
         let (schedule, fetch) = (schedule, fetch);
         Closure::<dyn FnMut()>::new(move || {
-            let started = schedule
-                .borrow_mut()
-                .on_visible(&BrowserPage, BrowserClock.now_secs());
+            let started = schedule.borrow_mut().on_visible(&BrowserPage, BrowserClock.now_secs());
             if let Some(ticket) = started {
                 fetch(ticket);
             }
         })
     };
-    let _ = document.add_event_listener_with_callback(
-        "visibilitychange",
-        visible_again.as_ref().unchecked_ref(),
-    );
+    let _ = document.add_event_listener_with_callback("visibilitychange", visible_again.as_ref().unchecked_ref());
 
     let held = SendWrapper::new((window, document, interval, tick, visible_again));
     on_cleanup(move || {
         let (window, document, interval, tick, visible_again) = held.take();
         window.clear_interval_with_handle(interval);
-        let _ = document.remove_event_listener_with_callback(
-            "visibilitychange",
-            visible_again.as_ref().unchecked_ref(),
-        );
+        let _ = document.remove_event_listener_with_callback("visibilitychange", visible_again.as_ref().unchecked_ref());
         drop(tick);
     });
 

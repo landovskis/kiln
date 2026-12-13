@@ -17,10 +17,7 @@ pub(crate) const SCAN_DIR: &str = "/opt/kiln/scan";
 pub(crate) const LIST_PATH: &str = "/opt/kiln/scan/secrets";
 pub(crate) const LIST_AFTER_PATH: &str = "/opt/kiln/scan/secrets-after";
 pub(crate) const ANSWER_PATH: &str = "/opt/kiln/scan/answer.txt";
-pub(crate) const CREDENTIAL_FILES: [&str; 2] = [
-    "/home/station/.claude/.credentials.json",
-    "/home/station/.claude.json",
-];
+pub(crate) const CREDENTIAL_FILES: [&str; 2] = ["/home/station/.claude/.credentials.json", "/home/station/.claude.json"];
 
 /// Python run as root (`python3 -I -c`) with the two sign-in files and the list's path as arguments. It takes no input from the clone.
 /// The values: every string of 16 or more characters under a key that names a token, secret, key, credential, password or auth, and
@@ -183,12 +180,7 @@ pub(crate) enum ScanResult {
 const SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One root command of the scan: its exit status, or why it did not run.
-fn root(
-    sandbox: &dyn Sandbox,
-    name: &str,
-    argv: &[String],
-    place: &'static str,
-) -> Result<i32, Refusal> {
+fn root(sandbox: &dyn Sandbox, name: &str, argv: &[String], place: &'static str) -> Result<i32, Refusal> {
     match sandbox.exec(name, ExecUser::Root, &[], None, argv, SCAN_TIMEOUT) {
         Ok(output) => Ok(output.status),
         Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
@@ -197,12 +189,7 @@ fn root(
 }
 
 /// `root` for a command whose standard output is read too.
-fn root_output(
-    sandbox: &dyn Sandbox,
-    name: &str,
-    argv: &[String],
-    place: &'static str,
-) -> Result<(i32, String), Refusal> {
+fn root_output(sandbox: &dyn Sandbox, name: &str, argv: &[String], place: &'static str) -> Result<(i32, String), Refusal> {
     match sandbox.exec(name, ExecUser::Root, &[], None, argv, SCAN_TIMEOUT) {
         Ok(output) => Ok((output.status, output.stdout)),
         Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
@@ -213,8 +200,7 @@ fn root_output(
 /// A full commit id on a line of its own: what the object scan prints.
 fn printed_commit(stdout: &str) -> Option<String> {
     let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?.trim();
-    (matches!(line.len(), 40 | 64) && line.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        .then(|| line.to_string())
+    (matches!(line.len(), 40 | 64) && line.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| line.to_string())
 }
 
 fn args(parts: &[&str]) -> Vec<String> {
@@ -238,26 +224,12 @@ const KILL_TRIES: u32 = 20;
 /// forks as fast as it is killed, or is stuck, refuses the run), makes the list of the credential's values again (a token the CLI
 /// refreshed during the run is in the files now; the first list stays too, in case the files were changed), then scans the answer
 /// and, when `export_base` is given, the objects of the commits about to be exported.
-pub(crate) fn scan_run(
-    sandbox: &dyn Sandbox,
-    uid: u32,
-    name: &str,
-    answer: &str,
-    export_base: Option<&str>,
-) -> Result<ScanResult, Refusal> {
+pub(crate) fn scan_run(sandbox: &dyn Sandbox, uid: u32, name: &str, answer: &str, export_base: Option<&str>) -> Result<ScanResult, Refusal> {
     let uid = uid.to_string();
     let mut none_left = false;
     for _ in 0..KILL_TRIES {
         // pkill exits 1 when nothing matched; pgrep exits 1 when nobody is left.
-        if !matches!(
-            root(
-                sandbox,
-                name,
-                &args(&["pkill", "-KILL", "-u", &uid]),
-                "answer"
-            )?,
-            0 | 1
-        ) {
+        if !matches!(root(sandbox, name, &args(&["pkill", "-KILL", "-u", &uid]), "answer")?, 0 | 1) {
             return Err(Refusal::At("answer"));
         }
         match root(sandbox, name, &args(&["pgrep", "-u", &uid]), "answer")? {
@@ -279,21 +251,7 @@ pub(crate) fn scan_run(
         Err(_) => return Err(Refusal::At("answer")),
     }
     // grep: 0 a value was found, 1 none, anything else the scan itself failed. Only a clean 1 passes.
-    if root(
-        sandbox,
-        name,
-        &args(&[
-            "grep",
-            "-aFq",
-            "-f",
-            LIST_PATH,
-            "-f",
-            LIST_AFTER_PATH,
-            ANSWER_PATH,
-        ]),
-        "answer",
-    )? != 1
-    {
+    if root(sandbox, name, &args(&["grep", "-aFq", "-f", LIST_PATH, "-f", LIST_AFTER_PATH, ANSWER_PATH]), "answer")? != 1 {
         return Err(Refusal::At("answer"));
     }
     let Some(base) = export_base else {
@@ -304,17 +262,8 @@ pub(crate) fn scan_run(
         argv.extend(extra.iter().map(|a| a.to_string()));
         argv
     };
-    let git_args =
-        |head: &str| [base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH, head].map(String::from);
-    let (status, printed) = root_output(
-        sandbox,
-        name,
-        &script(
-            OBJECT_SCRIPT,
-            &[base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH],
-        ),
-        "bundle",
-    )?;
+    let git_args = |head: &str| [base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH, head].map(String::from);
+    let (status, printed) = root_output(sandbox, name, &script(OBJECT_SCRIPT, &[base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH]), "bundle")?;
     if status != 1 {
         return Err(Refusal::At("bundle"));
     }
@@ -337,13 +286,7 @@ pub(crate) fn scan_run(
     if root(sandbox, name, &args(&["pgrep", "-u", &uid]), "bundle")? != 1 {
         return Err(Refusal::At("bundle"));
     }
-    if root(
-        sandbox,
-        name,
-        &script(PUBLISH_SCRIPT, &[SCAN_DIR, BUNDLE_PATH]),
-        "bundle",
-    )? != 0
-    {
+    if root(sandbox, name, &script(PUBLISH_SCRIPT, &[SCAN_DIR, BUNDLE_PATH]), "bundle")? != 0 {
         return Err(Refusal::At("bundle"));
     }
     Ok(ScanResult::Bundle)
@@ -362,60 +305,27 @@ mod tests {
         let (c, a, list) = (dir.join("c.json"), dir.join("a.json"), dir.join("secrets"));
         std::fs::write(&c, credentials).unwrap();
         std::fs::write(&a, account).unwrap();
-        Command::new("python3")
-            .args(["-I", "-c", LIST_SNIPPET])
-            .arg(&c)
-            .arg(&a)
-            .arg(&list)
-            .output()
-            .unwrap()
+        Command::new("python3").args(["-I", "-c", LIST_SNIPPET]).arg(&c).arg(&a).arg(&list).output().unwrap()
     }
 
     #[test]
     fn the_list_builder_writes_the_values_and_their_forms_to_a_private_file_and_prints_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let credentials = format!(
-            r#"{{"claudeAiOauth":{{"accessToken":"{TOKEN}","refreshToken":"{REFRESH}","scopes":["a"],"expiresAt":1}}}}"#
-        );
-        let out = build(
-            dir.path(),
-            &credentials,
-            r#"{"userID":"0123456789abcdef0123456789abcdef","oauthAccount":{"emailAddress":"a@b.c"},"short":"x"}"#,
-        );
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.stdout.is_empty() && out.stderr.is_empty(),
-            "values are never printed"
-        );
+        let credentials = format!(r#"{{"claudeAiOauth":{{"accessToken":"{TOKEN}","refreshToken":"{REFRESH}","scopes":["a"],"expiresAt":1}}}}"#);
+        let out = build(dir.path(), &credentials, r#"{"userID":"0123456789abcdef0123456789abcdef","oauthAccount":{"emailAddress":"a@b.c"},"short":"x"}"#);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "values are never printed");
         let list = dir.path().join("secrets");
-        assert_eq!(
-            std::fs::metadata(&list).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&list).unwrap().permissions().mode() & 0o777, 0o600);
         let text = std::fs::read_to_string(&list).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert!(
-            lines.iter().all(|l| l.len() >= 16),
-            "no short or empty pattern, which would match everything"
-        );
+        assert!(lines.iter().all(|l| l.len() >= 16), "no short or empty pattern, which would match everything");
         for token in [TOKEN, REFRESH] {
             let reversed: String = token.chars().rev().collect();
             let hex: String = token.bytes().map(|b| format!("{b:02x}")).collect();
-            assert!(
-                lines.contains(&token)
-                    && lines.contains(&reversed.as_str())
-                    && lines.contains(&hex.as_str()),
-                "{token}"
-            );
+            assert!(lines.contains(&token) && lines.contains(&reversed.as_str()) && lines.contains(&hex.as_str()), "{token}");
         }
-        assert!(
-            !text.contains("a@b.c"),
-            "only secrets, not every string of the account file"
-        );
+        assert!(!text.contains("a@b.c"), "only secrets, not every string of the account file");
         // A file with no secret in it is a failed build, not an empty list that matches nothing.
         let out = build(dir.path(), "{}", "{}");
         assert_eq!(out.status.code(), Some(3));
@@ -424,34 +334,14 @@ mod tests {
         assert!(!build(dir.path(), "nope", "{}").status.success());
     }
 
-    fn run_diff(
-        repo: &std::path::Path,
-        base: &str,
-        list: &std::path::Path,
-        scan: &std::path::Path,
-    ) -> i32 {
+    fn run_diff(repo: &std::path::Path, base: &str, list: &std::path::Path, scan: &std::path::Path) -> i32 {
         run_object_scan(repo, base, list, scan).0
     }
 
     /// The script's exit status and what it printed on standard output.
-    fn run_object_scan(
-        repo: &std::path::Path,
-        base: &str,
-        list: &std::path::Path,
-        scan: &std::path::Path,
-    ) -> (i32, String) {
-        let out = Command::new("sh")
-            .args(["-c", OBJECT_SCRIPT, "sh", base])
-            .arg(repo)
-            .arg(list)
-            .arg(scan)
-            .arg(list)
-            .output()
-            .unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stdout).unwrap(),
-        )
+    fn run_object_scan(repo: &std::path::Path, base: &str, list: &std::path::Path, scan: &std::path::Path) -> (i32, String) {
+        let out = Command::new("sh").args(["-c", OBJECT_SCRIPT, "sh", base]).arg(repo).arg(list).arg(scan).arg(list).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
     }
 
     /// A throwaway repository with one base commit; `git` runs a command in it as a fixed identity.
@@ -474,25 +364,12 @@ mod tests {
             let out = Command::new("git")
                 .arg("-C")
                 .arg(self.path())
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "-c",
-                    "protocol.file.allow=always",
-                ])
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"])
                 .args(args)
                 .envs(env.iter().copied())
                 .output()
                 .unwrap();
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap().trim().to_string()
         }
         fn git(&self, args: &[&str]) -> String {
@@ -515,10 +392,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("repo")).unwrap();
         std::fs::create_dir_all(dir.path().join("scan")).unwrap();
         std::fs::write(dir.path().join("secrets"), format!("{TOKEN}\n")).unwrap();
-        let mut repo = Repo {
-            dir,
-            base: String::new(),
-        };
+        let mut repo = Repo { dir, base: String::new() };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.write("a.txt", b"one\n");
         repo.commit("base");
@@ -535,24 +409,8 @@ mod tests {
         assert_eq!(repo.scan(), 1);
         assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
         // An unusable base or list is an error (not "clean").
-        assert_eq!(
-            run_diff(
-                &repo.path(),
-                "0123456789abcdef0123456789abcdef01234567",
-                &repo.list(),
-                &repo.scan_dir()
-            ),
-            3
-        );
-        assert_eq!(
-            run_diff(
-                &repo.path(),
-                &repo.base,
-                &repo.dir.path().join("missing"),
-                &repo.scan_dir()
-            ),
-            2
-        );
+        assert_eq!(run_diff(&repo.path(), "0123456789abcdef0123456789abcdef01234567", &repo.list(), &repo.scan_dir()), 3);
+        assert_eq!(run_diff(&repo.path(), &repo.base, &repo.dir.path().join("missing"), &repo.scan_dir()), 2);
         assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
     }
 
@@ -563,10 +421,7 @@ mod tests {
             let mut message = "add".to_string();
             match what {
                 "text" => repo.write("b.txt", format!("x {TOKEN} y\n").as_bytes()),
-                "binary" => repo.write(
-                    "b.bin",
-                    &[&[0u8, 1, 2][..], TOKEN.as_bytes(), &[0u8, 255][..]].concat(),
-                ),
+                "binary" => repo.write("b.bin", &[&[0u8, 1, 2][..], TOKEN.as_bytes(), &[0u8, 255][..]].concat()),
                 "message" => {
                     repo.write("c.txt", b"c\n");
                     message = format!("note {TOKEN}");
@@ -593,15 +448,8 @@ mod tests {
         let mut text = std::fs::read_to_string(&config).unwrap();
         text.push_str(&format!("[diff \"ev\"]\n\ttextconv = {}\n[core]\n\tfsmonitor = {}\n\thooksPath = /nonexistent\n", helper.display(), helper.display()));
         std::fs::write(&config, text).unwrap();
-        assert_eq!(
-            repo.scan(),
-            0,
-            "the value is found whatever the textconv prints"
-        );
-        assert!(
-            !marker.exists(),
-            "no program of the repository's configuration ran"
-        );
+        assert_eq!(repo.scan(), 0, "the value is found whatever the textconv prints");
+        assert!(!marker.exists(), "no program of the repository's configuration ran");
         // The global and system configuration and the attributes do not matter either (the scan is run as root there).
         assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
     }
@@ -629,17 +477,8 @@ mod tests {
         let repo = repo();
         repo.write("c.txt", b"c\n");
         repo.git(&["add", "-A"]);
-        repo.git_env(
-            &[
-                ("GIT_COMMITTER_NAME", TOKEN),
-                ("GIT_COMMITTER_EMAIL", "c@c"),
-            ],
-            &["commit", "-q", "-m", "x"],
-        );
-        assert!(
-            !repo.git(&["log", "-1"]).contains(TOKEN),
-            "the default format does not show the committer"
-        );
+        repo.git_env(&[("GIT_COMMITTER_NAME", TOKEN), ("GIT_COMMITTER_EMAIL", "c@c")], &["commit", "-q", "-m", "x"]);
+        assert!(!repo.git(&["log", "-1"]).contains(TOKEN), "the default format does not show the committer");
         assert_eq!(repo.scan(), 0, "committer");
         // An extra header, written into the commit object itself.
         let repo = repo_with_extra_header();
@@ -677,35 +516,21 @@ mod tests {
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("clean");
         let head = repo.git(&["rev-parse", "HEAD"]);
-        assert_eq!(
-            run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()),
-            (1, format!("{head}\n"))
-        );
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()), (1, format!("{head}\n")));
         repo.write("b.txt", format!("{TOKEN}\n").as_bytes());
         repo.commit("dirty");
-        assert_eq!(
-            run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()),
-            (0, String::new())
-        );
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()), (0, String::new()));
     }
 
     /// Runs one of the root scripts the way the runner does: `sh -c SCRIPT sh BASE REPO LIST DIR LIST_AFTER [HEAD]`.
     fn run_script(script: &str, repo: &Repo, head: Option<&str>) -> (i32, String) {
         let mut command = Command::new("sh");
-        command
-            .args(["-c", script, "sh", &repo.base])
-            .arg(repo.path())
-            .arg(repo.list())
-            .arg(repo.scan_dir())
-            .arg(repo.list());
+        command.args(["-c", script, "sh", &repo.base]).arg(repo.path()).arg(repo.list()).arg(repo.scan_dir()).arg(repo.list());
         if let Some(head) = head {
             command.arg(head);
         }
         let out = command.output().unwrap();
-        (
-            out.status.code().unwrap(),
-            String::from_utf8(out.stdout).unwrap(),
-        )
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
     }
 
     fn out_bundle(repo: &Repo) -> std::path::PathBuf {
@@ -733,19 +558,11 @@ mod tests {
     #[test]
     fn a_replace_ref_neither_hides_the_value_from_the_scan_nor_changes_what_is_bundled() {
         let (repo, dirty) = replaced();
-        let (code, printed) =
-            run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
-        assert_eq!(
-            (code, printed.as_str()),
-            (0, ""),
-            "the value is found behind the replace ref"
-        );
+        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
+        assert_eq!((code, printed.as_str()), (0, ""), "the value is found behind the replace ref");
         // Had it been clean, the bundle is the commit that was scanned, whatever the replace ref says.
         assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&dirty)).0, 0);
-        assert_eq!(
-            list_heads(&repo, &out_bundle(&repo)),
-            format!("{dirty} HEAD")
-        );
+        assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{dirty} HEAD"));
     }
 
     #[test]
@@ -754,22 +571,14 @@ mod tests {
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("scanned");
         let scanned = repo.git(&["rev-parse", "HEAD"]);
-        let (code, printed) =
-            run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
+        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
         assert_eq!((code, printed.trim()), (1, scanned.as_str()));
         repo.write("b.txt", format!("{TOKEN}\n").as_bytes());
         repo.commit("late");
         assert_ne!(repo.git(&["rev-parse", "HEAD"]), scanned);
         assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&scanned)).0, 0);
-        assert_eq!(
-            list_heads(&repo, &out_bundle(&repo)),
-            format!("{scanned} HEAD")
-        );
-        assert_eq!(
-            run_script(VERIFY_SCRIPT, &repo, Some(&scanned)).0,
-            0,
-            "the finished bundle verifies and is clean"
-        );
+        assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{scanned} HEAD"));
+        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&scanned)).0, 0, "the finished bundle verifies and is clean");
     }
 
     #[test]
@@ -780,57 +589,28 @@ mod tests {
         let scanned = repo.git(&["rev-parse", "HEAD"]);
         let markers = repo.dir.path().join("markers");
         std::fs::create_dir_all(&markers).unwrap();
-        let hooks = [
-            repo.path().join(".git/hooks"),
-            repo.dir.path().join("evil-hooks"),
-        ];
+        let hooks = [repo.path().join(".git/hooks"), repo.dir.path().join("evil-hooks")];
         for dir in &hooks {
             std::fs::create_dir_all(dir).unwrap();
-            for hook in [
-                "reference-transaction",
-                "pre-auto-gc",
-                "post-checkout",
-                "post-update",
-                "update",
-                "pre-push",
-                "post-merge",
-                "pre-rebase",
-                "post-rewrite",
-            ] {
+            for hook in
+                ["reference-transaction", "pre-auto-gc", "post-checkout", "post-update", "update", "pre-push", "post-merge", "pre-rebase", "post-rewrite"]
+            {
                 let file = dir.join(hook);
-                std::fs::write(
-                    &file,
-                    format!("#!/bin/sh\ntouch {}/{hook}\n", markers.display()),
-                )
-                .unwrap();
+                std::fs::write(&file, format!("#!/bin/sh\ntouch {}/{hook}\n", markers.display())).unwrap();
                 std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
         // The repository's own configuration points at the planted hooks and at a program for every program setting.
         let config = repo.path().join(".git/config");
         let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str(&format!(
-            "[core]\n\thooksPath = {}\n\tfsmonitor = {}/fsmonitor\n",
-            hooks[1].display(),
-            markers.display()
-        ));
+        text.push_str(&format!("[core]\n\thooksPath = {}\n\tfsmonitor = {}/fsmonitor\n", hooks[1].display(), markers.display()));
         std::fs::write(&config, text).unwrap();
-        assert_eq!(
-            run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()).0,
-            1
-        );
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()).0, 1);
         assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&scanned)).0, 0);
         assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&scanned)).0, 0);
-        assert_eq!(
-            std::fs::read_dir(&markers).unwrap().count(),
-            0,
-            "no hook or program of the repository ran"
-        );
+        assert_eq!(std::fs::read_dir(&markers).unwrap().count(), 0, "no hook or program of the repository ran");
         // HEAD was pinned by root (the hook for refs did not run), and the bundle holds the scanned commit.
-        assert_eq!(
-            list_heads(&repo, &out_bundle(&repo)),
-            format!("{scanned} HEAD")
-        );
+        assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{scanned} HEAD"));
     }
 
     #[test]
@@ -840,13 +620,7 @@ mod tests {
         assert!(!out_bundle(&repo).exists());
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("x");
-        for bad in [
-            "",
-            "not-hex",
-            "ABCDEF",
-            "0123456789abcdef",
-            "0123456789abcdef0123456789abcdef01234567",
-        ] {
+        for bad in ["", "not-hex", "ABCDEF", "0123456789abcdef", "0123456789abcdef0123456789abcdef01234567"] {
             assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(bad)).0, 3, "{bad:?}");
         }
     }
@@ -865,11 +639,7 @@ mod tests {
         let dirty = repo.git(&["rev-parse", "HEAD"]);
         assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&dirty)).0, 0);
         let swapped = std::fs::read(out_bundle(&repo)).unwrap();
-        assert_eq!(
-            run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0,
-            5,
-            "the head is not the scanned commit"
-        );
+        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 5, "the head is not the scanned commit");
         // The same bundle with the dirty commit as the scanned one: its content is scanned and found.
         assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&dirty)).0, 6);
         // The good bundle verifies.
@@ -881,11 +651,7 @@ mod tests {
         assert_ne!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 0);
         std::fs::remove_file(out_bundle(&repo)).unwrap();
         assert_ne!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 0);
-        assert_eq!(
-            std::fs::read_dir(repo.scan_dir()).unwrap().count(),
-            0,
-            "the scratch files are removed"
-        );
+        assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0, "the scratch files are removed");
     }
 
     #[test]
@@ -904,23 +670,11 @@ mod tests {
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            std::io::Write::write_all(
-                child.stdin.as_mut().unwrap(),
-                format!("{TOKEN}\n").as_bytes(),
-            )
-            .unwrap();
-            String::from_utf8(child.wait_with_output().unwrap().stdout)
-                .unwrap()
-                .trim()
-                .to_string()
+            std::io::Write::write_all(child.stdin.as_mut().unwrap(), format!("{TOKEN}\n").as_bytes()).unwrap();
+            String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap().trim().to_string()
         };
         let objects = repo.git(&["rev-list", "--objects", &clean, &format!("^{}", repo.base)]);
-        let ids: String = objects
-            .lines()
-            .map(|l| l.split(' ').next().unwrap().to_string() + "\n")
-            .collect::<String>()
-            + &blob
-            + "\n";
+        let ids: String = objects.lines().map(|l| l.split(' ').next().unwrap().to_string() + "\n").collect::<String>() + &blob + "\n";
         let mut pack = Command::new("git")
             .arg("-C")
             .arg(repo.path())
@@ -931,8 +685,7 @@ mod tests {
             .unwrap();
         std::io::Write::write_all(pack.stdin.as_mut().unwrap(), ids.as_bytes()).unwrap();
         let pack = pack.wait_with_output().unwrap().stdout;
-        let mut bundle =
-            format!("# v2 git bundle\n-{} base\n{clean} HEAD\n\n", repo.base).into_bytes();
+        let mut bundle = format!("# v2 git bundle\n-{} base\n{clean} HEAD\n\n", repo.base).into_bytes();
         bundle.extend(pack);
         std::fs::write(out_bundle(&repo), bundle).unwrap();
         assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 6);
@@ -947,44 +700,17 @@ mod tests {
         std::fs::write(&victim, b"untouched").unwrap();
         std::os::unix::fs::symlink(&victim, &target).unwrap();
         // Another planted link where a temporary name would be guessed.
-        let status = Command::new("sh")
-            .args(["-c", PUBLISH_SCRIPT, "sh"])
-            .arg(repo.scan_dir())
-            .arg(&target)
-            .status()
-            .unwrap();
+        let status = Command::new("sh").args(["-c", PUBLISH_SCRIPT, "sh"]).arg(repo.scan_dir()).arg(&target).status().unwrap();
         assert!(status.success());
         assert_eq!(std::fs::read(&target).unwrap(), b"BUNDLE");
-        assert!(
-            !std::fs::symlink_metadata(&target)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
-        assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        let left: Vec<_> = std::fs::read_dir(repo.dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            left.iter().all(|n| !n.starts_with("published.")),
-            "{left:?}"
-        );
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o644);
+        let left: Vec<_> = std::fs::read_dir(repo.dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| !n.starts_with("published.")), "{left:?}");
         // No bundle to publish: a failure, nothing at the target.
         std::fs::remove_file(&target).unwrap();
-        assert!(
-            !Command::new("sh")
-                .args(["-c", PUBLISH_SCRIPT, "sh"])
-                .arg(repo.scan_dir())
-                .arg(&target)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(!Command::new("sh").args(["-c", PUBLISH_SCRIPT, "sh"]).arg(repo.scan_dir()).arg(&target).status().unwrap().success());
         assert!(!target.exists());
     }
 
@@ -993,10 +719,6 @@ mod tests {
         for path in [LIST_PATH, ANSWER_PATH] {
             assert!(path.starts_with(SCAN_DIR) && !path.starts_with("/work"));
         }
-        assert!(
-            CREDENTIAL_FILES
-                .iter()
-                .all(|f| f.starts_with("/home/station/"))
-        );
+        assert!(CREDENTIAL_FILES.iter().all(|f| f.starts_with("/home/station/")));
     }
 }

@@ -103,20 +103,10 @@ mod tests {
             return;
         }
         let path = format!("daemon::shutdown::tests::{name}");
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([path.as_str(), "--exact", "--test-threads=1"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.status.success() && text.contains("1 passed"),
-            "child test {path} did not pass:\n{text}"
-        );
+        let out =
+            std::process::Command::new(std::env::current_exe().unwrap()).args([path.as_str(), "--exact", "--test-threads=1"]).env(CHILD, "1").output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && text.contains("1 passed"), "child test {path} did not pass:\n{text}");
     }
 
     type Calls = Arc<Mutex<Vec<i32>>>;
@@ -130,10 +120,7 @@ mod tests {
     fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
         let start = Instant::now();
         while !cond() {
-            assert!(
-                start.elapsed() < Duration::from_secs(5),
-                "timed out waiting for {what}"
-            );
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -161,27 +148,14 @@ mod tests {
         let (calls, exit) = recorder();
         let i2 = inflight.clone();
         let drained: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || i2.count() == 0);
-        let handle = spawn_supervisor(
-            stop.clone(),
-            notify.clone(),
-            Duration::from_secs(3600),
-            exit,
-            || SIG.load(Ordering::SeqCst),
-            drained,
-        );
+        let handle = spawn_supervisor(stop.clone(), notify.clone(), Duration::from_secs(3600), exit, || SIG.load(Ordering::SeqCst), drained);
         std::thread::sleep(Duration::from_millis(250));
-        assert!(
-            !stop.load(Ordering::SeqCst),
-            "nothing happens before a signal"
-        );
+        assert!(!stop.load(Ordering::SeqCst), "nothing happens before a signal");
         SIG.store(1, Ordering::SeqCst);
         wait_until("stop", || stop.load(Ordering::SeqCst));
         assert_eq!(notify.epoch(), 1, "idle workers are woken to see it");
         std::thread::sleep(Duration::from_millis(300));
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "the run in progress is not cut short"
-        );
+        assert!(calls.lock().unwrap().is_empty(), "the run in progress is not cut short");
         assert!(!sandbox::interrupted(), "one signal does not interrupt");
         drop(guard);
         handle.join().unwrap();
@@ -206,10 +180,7 @@ mod tests {
             assert!(!sandbox::interrupted());
             SIG.store(2, Ordering::SeqCst);
             wait_until("interrupt", sandbox::interrupted);
-            assert!(
-                calls.lock().unwrap().is_empty(),
-                "it waits for the runs to drain"
-            );
+            assert!(calls.lock().unwrap().is_empty(), "it waits for the runs to drain");
         });
     }
 
@@ -218,14 +189,7 @@ mod tests {
         in_own_process("grace_expiry_sets_the_interrupt_flag", || {
             let (_calls, exit) = recorder();
             let drained: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
-            let _handle = spawn_supervisor(
-                Arc::new(AtomicBool::new(false)),
-                Arc::new(Notify::new()),
-                Duration::from_millis(400),
-                exit,
-                || 1,
-                drained,
-            );
+            let _handle = spawn_supervisor(Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()), Duration::from_millis(400), exit, || 1, drained);
             std::thread::sleep(Duration::from_millis(250));
             assert!(!sandbox::interrupted(), "still within the grace period");
             wait_until("interrupt", sandbox::interrupted);
@@ -237,14 +201,7 @@ mod tests {
         let (calls, exit) = recorder();
         let stop = Arc::new(AtomicBool::new(false));
         let drained: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
-        let handle = spawn_supervisor(
-            stop.clone(),
-            Arc::new(Notify::new()),
-            Duration::from_secs(3600),
-            exit,
-            || 1,
-            drained,
-        );
+        let handle = spawn_supervisor(stop.clone(), Arc::new(Notify::new()), Duration::from_secs(3600), exit, || 1, drained);
         handle.join().unwrap(); // ends by itself
         assert_eq!(*calls.lock().unwrap(), vec![0]);
         assert!(stop.load(Ordering::SeqCst));
@@ -265,21 +222,11 @@ mod tests {
             i2.count() == 0
         });
         let stop = Arc::new(AtomicBool::new(false));
-        let handle = spawn_supervisor(
-            stop.clone(),
-            Arc::new(Notify::new()),
-            Duration::from_secs(3600),
-            exit,
-            || 1,
-            drained,
-        );
+        let handle = spawn_supervisor(stop.clone(), Arc::new(Notify::new()), Duration::from_secs(3600), exit, || 1, drained);
         wait_until("stop", || stop.load(Ordering::SeqCst));
         std::thread::sleep(Duration::from_millis(350));
         assert!(slots.lock().unwrap().iter().all(Option::is_none));
-        assert!(
-            calls.lock().unwrap().is_empty(),
-            "a run is in flight, so the process stays"
-        );
+        assert!(calls.lock().unwrap().is_empty(), "a run is in flight, so the process stays");
         drop(guard);
         handle.join().unwrap();
         assert_eq!(*calls.lock().unwrap(), vec![0]);
@@ -290,14 +237,7 @@ mod tests {
         let (calls, exit) = recorder();
         let stop = Arc::new(AtomicBool::new(false));
         let drained: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| true);
-        let _handle = spawn_supervisor(
-            stop.clone(),
-            Arc::new(Notify::new()),
-            Duration::from_secs(3600),
-            exit,
-            || 0,
-            drained,
-        );
+        let _handle = spawn_supervisor(stop.clone(), Arc::new(Notify::new()), Duration::from_secs(3600), exit, || 0, drained);
         std::thread::sleep(Duration::from_millis(350));
         assert!(calls.lock().unwrap().is_empty());
         assert!(!stop.load(Ordering::SeqCst));

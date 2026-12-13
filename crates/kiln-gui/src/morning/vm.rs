@@ -48,22 +48,11 @@ pub struct TimelineItem {
 }
 
 pub fn page(feed: &Feed<Morning>) -> MorningPage {
-    MorningPage {
-        notice: feed.notice(),
-        data: feed
-            .data()
-            .map(|m| MorningVm::from_api(m).aged(feed.aged())),
-    }
+    MorningPage { notice: feed.notice(), data: feed.data().map(|m| MorningVm::from_api(m).aged(feed.aged())) }
 }
 
 fn timeline(entries: &[TimelineEntry]) -> Vec<TimelineItem> {
-    entries
-        .iter()
-        .map(|e| TimelineItem {
-            time: format!("{} UTC", date_hhmm(e.at)),
-            text: e.text.clone(),
-        })
-        .collect()
+    entries.iter().map(|e| TimelineItem { time: format!("{} UTC", date_hhmm(e.at)), text: e.text.clone() }).collect()
 }
 
 impl MorningVm {
@@ -81,15 +70,7 @@ impl MorningVm {
             freshness: freshness(&morning.fresh),
             summary: morning.summary.clone(),
             limits: limits_vm(&morning.totals),
-            start_here: morning
-                .start_here
-                .iter()
-                .enumerate()
-                .map(|(i, row)| NumberedRow {
-                    number: format!("{}.", i + 1),
-                    row: row_vm(row, false),
-                })
-                .collect(),
+            start_here: morning.start_here.iter().enumerate().map(|(i, row)| NumberedRow { number: format!("{}.", i + 1), row: row_vm(row, false) }).collect(),
             start_empty: "Nothing needs you first.",
             recent_note: RECENT_NOTE,
             recent: timeline(&since),
@@ -110,11 +91,7 @@ mod tests {
     fn since_is_newest_first() {
         let vm = MorningVm::from_api(&sample::morning());
         let texts: Vec<_> = vm.recent.iter().map(|i| i.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            ["tie first", "tie second", "middle", "oldest"],
-            "ties keep the server's order"
-        );
+        assert_eq!(texts, ["tie first", "tie second", "middle", "oldest"], "ties keep the server's order");
         assert_eq!(vm.recent[0].time, "2024-02-29 13:52 UTC");
         assert_eq!(vm.recent[3].time, "2024-02-29 12:33 UTC");
     }
@@ -124,13 +101,7 @@ mod tests {
         let mut m = sample::morning();
         m.since = vec![entry(1, "a"), entry(3, "c"), entry(2, "b")];
         let vm = MorningVm::from_api(&m);
-        assert_eq!(
-            vm.recent
-                .iter()
-                .map(|i| i.text.as_str())
-                .collect::<Vec<_>>(),
-            ["c", "b", "a"]
-        );
+        assert_eq!(vm.recent.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["c", "b", "a"]);
     }
 
     #[test]
@@ -139,13 +110,7 @@ mod tests {
         let numbers: Vec<_> = vm.start_here.iter().map(|n| n.number.as_str()).collect();
         assert_eq!(numbers, ["1.", "2."]);
         assert_eq!(vm.start_here[0].row.title, "Widen the street editor");
-        assert_eq!(
-            vm.start_here[1].row.link,
-            RowLink::Anchor {
-                label: "Open Pick a colour".into(),
-                href: "#/issue/CLM-905".into()
-            }
-        );
+        assert_eq!(vm.start_here[1].row.link, RowLink::Anchor { label: "Open Pick a colour".into(), href: "#/issue/CLM-905".into() });
     }
 
     #[test]
@@ -160,10 +125,7 @@ mod tests {
         m.start_here.clear();
         m.since.clear();
         let vm = MorningVm::from_api(&m);
-        assert_eq!(
-            (vm.start_empty, vm.recent_empty),
-            ("Nothing needs you first.", "No recent activity.")
-        );
+        assert_eq!((vm.start_empty, vm.recent_empty), ("Nothing needs you first.", "No recent activity."));
         assert!(vm.recent_note.contains("no record of when you last looked"));
     }
 
@@ -172,29 +134,14 @@ mod tests {
         let mut m = sample::morning();
         m.today = vec![entry(1_709_214_720, "Merging is held: deploy pending")];
         let vm = MorningVm::from_api(&m);
-        assert_eq!(
-            vm.today,
-            [TimelineItem {
-                time: "2024-02-29 13:52 UTC".into(),
-                text: "Merging is held: deploy pending".into()
-            }]
-        );
+        assert_eq!(vm.today, [TimelineItem { time: "2024-02-29 13:52 UTC".into(), text: "Merging is held: deploy pending".into() }]);
     }
 
     #[test]
     fn nothing_before_the_first_poll_and_a_notice_keeps_the_data() {
-        assert_eq!(
-            page(&Feed::default()),
-            MorningPage {
-                notice: None,
-                data: None
-            }
-        );
+        assert_eq!(page(&Feed::default()), MorningPage { notice: None, data: None });
         let mut feed = Feed::<Morning>::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::morning()).unwrap()),
-            1_709_214_800,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::morning()).unwrap()), 1_709_214_800);
         feed.apply(Err(crate::shared::api::ApiFailure::Busy), 1_709_214_805);
         let p = page(&feed);
         assert!(p.notice.is_some() && p.data.is_some());
@@ -205,15 +152,9 @@ mod tests {
         use crate::shared::banner::STALE_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::morning()).unwrap()),
-            1_000,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::morning()).unwrap()), 1_000);
         assert_eq!(page(&feed).data.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(
-            page(&feed).data.unwrap().freshness.warning,
-            Some(STALE_WARNING)
-        );
+        assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(STALE_WARNING));
     }
 }

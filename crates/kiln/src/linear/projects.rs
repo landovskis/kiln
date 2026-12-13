@@ -10,9 +10,7 @@ pub struct Projects {
 
 impl Projects {
     pub fn new(config: &Config) -> Projects {
-        Projects {
-            projects: config.projects.clone(),
-        }
+        Projects { projects: config.projects.clone() }
     }
 
     /// The configured project of an issue; `None` for an issue in no project
@@ -25,10 +23,7 @@ impl Projects {
 
     /// The issues that no configured project holds, for the person to place.
     pub fn unplaced<'a>(&self, issues: &'a [RawIssue]) -> Vec<&'a RawIssue> {
-        issues
-            .iter()
-            .filter(|i| self.route(i.project_id.as_deref()).is_none())
-            .collect()
+        issues.iter().filter(|i| self.route(i.project_id.as_deref()).is_none()).collect()
     }
 }
 
@@ -42,24 +37,15 @@ pub struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     pub fn new(config: &Config, project: Option<&'a str>, issue: Option<&'a str>) -> Scope<'a> {
-        Scope {
-            routes: Projects::new(config),
-            project,
-            issue,
-        }
+        Scope { routes: Projects::new(config), project, issue }
     }
 
     /// Whether the issue may be worked: its identifier is the wanted one (case does not matter, as in Linear's
     /// identifiers) and it routes to the wanted project (compared by Linear project id; an issue in no configured project
     /// is in none).
     pub fn admits(&self, identifier: &str, linear_project_id: Option<&str>) -> bool {
-        self.issue
-            .is_none_or(|wanted| wanted.eq_ignore_ascii_case(identifier))
-            && self.project.is_none_or(|wanted| {
-                self.routes
-                    .route(linear_project_id)
-                    .is_some_and(|p| p.linear_project_id == wanted)
-            })
+        self.issue.is_none_or(|wanted| wanted.eq_ignore_ascii_case(identifier))
+            && self.project.is_none_or(|wanted| self.routes.route(linear_project_id).is_some_and(|p| p.linear_project_id == wanted))
     }
 }
 
@@ -71,12 +57,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn project(id: &str, paused: bool) -> ProjectConfig {
-        ProjectConfig {
-            name: format!("name-{id}"),
-            linear_project_id: id.to_string(),
-            team: "Cityloom".to_string(),
-            paused,
-        }
+        ProjectConfig { name: format!("name-{id}"), linear_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
     }
 
     fn config(projects: Vec<ProjectConfig>) -> Config {
@@ -130,10 +111,7 @@ mod tests {
 
     fn issue(n: u32, project_id: Option<&str>) -> RawIssue {
         RawIssue {
-            key: IssueKey {
-                repo: "o/r".to_string(),
-                identifier: format!("CLM-{n}"),
-            },
+            key: IssueKey { repo: "o/r".to_string(), identifier: format!("CLM-{n}") },
             title: String::new(),
             state: "Todo".to_string(),
             labels: vec![],
@@ -175,24 +153,12 @@ mod tests {
         let open = Scope::new(&config, None, None);
         assert!(open.admits("CLM-1", None) && open.admits("CLM-2", Some("nowhere")));
         let one = Scope::new(&config, None, Some("clm-7"));
-        assert!(
-            one.admits("CLM-7", Some("p1"))
-                && one.admits("CLM-7", None)
-                && !one.admits("CLM-8", Some("p1"))
-        );
+        assert!(one.admits("CLM-7", Some("p1")) && one.admits("CLM-7", None) && !one.admits("CLM-8", Some("p1")));
         let project = Scope::new(&config, Some("p2"), None);
-        assert!(
-            project.admits("CLM-1", Some("p2"))
-                && !project.admits("CLM-1", Some("p1"))
-                && !project.admits("CLM-1", None)
-        );
+        assert!(project.admits("CLM-1", Some("p2")) && !project.admits("CLM-1", Some("p1")) && !project.admits("CLM-1", None));
         // A project that is not configured routes nothing, so it admits nothing.
         assert!(!Scope::new(&config, Some("ghost"), None).admits("CLM-1", Some("ghost")));
         let both = Scope::new(&config, Some("p1"), Some("CLM-3"));
-        assert!(
-            both.admits("CLM-3", Some("p1"))
-                && !both.admits("CLM-3", Some("p2"))
-                && !both.admits("CLM-4", Some("p1"))
-        );
+        assert!(both.admits("CLM-3", Some("p1")) && !both.admits("CLM-3", Some("p2")) && !both.admits("CLM-4", Some("p1")));
     }
 }

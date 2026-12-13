@@ -21,14 +21,8 @@ const NOTES_CAP: usize = 1000;
 /// The level the plan asks for: the first word of its `## Release` section (a plan posted before that heading names it under
 /// `## Version`), `patch` or `minor`. `None` for anything else, `major` and `none` included.
 pub(in crate::implement::pass) fn release_of(plan: &str) -> Option<Release> {
-    let lines = [section(plan, "Release"), section(plan, "Version")]
-        .into_iter()
-        .find(|s| !s.is_empty())?;
-    let word: String = lines
-        .first()?
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
+    let lines = [section(plan, "Release"), section(plan, "Version")].into_iter().find(|s| !s.is_empty())?;
+    let word: String = lines.first()?.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
     match word.to_ascii_lowercase().as_str() {
         "patch" => Some(Release::Patch),
         "minor" => Some(Release::Minor),
@@ -49,37 +43,18 @@ fn review_words(env: &ImplementEnv, cx: &Ctx) -> (String, bool) {
         .facts
         .records
         .iter()
-        .filter(|r| {
-            env.trust.counts(r)
-                && matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == cx.head)
-        })
+        .filter(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == cx.head))
         .max_by_key(|r| (r.created_at, r.comment_id.clone()));
-    let Some(body) = newest
-        .and_then(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id))
-        .map(|c| c.body.as_str())
-    else {
+    let Some(body) = newest.and_then(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id)).map(|c| c.body.as_str()) else {
         return (String::new(), false);
     };
-    let notes: Vec<&str> = body
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .skip(2)
-        .filter(|l| !l.starts_with("- `"))
-        .collect();
+    let notes: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).skip(2).filter(|l| !l.starts_with("- `")).collect();
     let notes: String = notes.join(" ").chars().take(NOTES_CAP).collect();
     (notes, parse_changes_stored_data(body) == Some(true))
 }
 
-pub(in crate::implement::pass) fn pr_parts(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    shots: &[Shot],
-) -> Result<Parts, End> {
-    let release = release_of(&cx.plan).ok_or_else(|| {
-        End::Failed(
-            "the plan names no release level, so the PR's Release line is not known".to_string(),
-        )
-    })?;
+pub(in crate::implement::pass) fn pr_parts(env: &ImplementEnv, cx: &Ctx, shots: &[Shot]) -> Result<Parts, End> {
+    let release = release_of(&cx.plan).ok_or_else(|| End::Failed("the plan names no release level, so the PR's Release line is not known".to_string()))?;
     let (notes, stores_data) = review_words(env, cx);
     let mut unknowns = Vec::new();
     if shots.iter().any(|s| s.file.ends_with(".png")) {
@@ -93,11 +68,7 @@ pub(in crate::implement::pass) fn pr_parts(
     if stores_data {
         unknowns.push("The review says the change alters stored data.".to_string());
     }
-    Ok(Parts {
-        release,
-        surface: "Product code, its tests and its strings: the files the diff touches",
-        unknowns,
-    })
+    Ok(Parts { release, surface: "Product code, its tests and its strings: the files the diff touches", unknowns })
 }
 
 /// The evidence step of the code flow.

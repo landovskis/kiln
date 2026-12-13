@@ -45,21 +45,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(
-        reader: Reader,
-        config: GuiConfig,
-        port: u16,
-        now: Box<dyn Fn() -> i64 + Send + Sync>,
-    ) -> App {
-        App {
-            reader,
-            config,
-            guard: Guard { port },
-            now,
-            judging: Box::new(Unavailable),
-            hidden: Box::new(hidden::Unavailable),
-            hidden_token: None,
-        }
+    pub fn new(reader: Reader, config: GuiConfig, port: u16, now: Box<dyn Fn() -> i64 + Send + Sync>) -> App {
+        App { reader, config, guard: Guard { port }, now, judging: Box::new(Unavailable), hidden: Box::new(hidden::Unavailable), hidden_token: None }
     }
 
     /// Reads judging runs from `judging` instead of reporting none.
@@ -141,11 +128,7 @@ pub(crate) fn route_key(raw: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8(out).ok()?;
-    let ok = !text.is_empty()
-        && text.len() <= MAX_KEY
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
+    let ok = !text.is_empty() && text.len() <= MAX_KEY && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
     // Dots are allowed in names, but a bare dot segment is a path trick.
     (ok && text != "." && text != "..").then_some(text)
 }
@@ -153,22 +136,13 @@ pub(crate) fn route_key(raw: &str) -> Option<String> {
 pub(crate) fn json(status: u16, body: Vec<u8>) -> Resp {
     Resp {
         status,
-        headers: vec![
-            ("Content-Type".to_string(), "application/json".to_string()),
-            ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
-        ],
+        headers: vec![("Content-Type".to_string(), "application/json".to_string()), ("X-Content-Type-Options".to_string(), "nosniff".to_string())],
         body,
     }
 }
 
 pub(crate) fn error(status: u16, message: &str) -> Resp {
-    json(
-        status,
-        serde_json::to_vec(&ApiError {
-            error: message.to_string(),
-        })
-        .unwrap_or_default(),
-    )
+    json(status, serde_json::to_vec(&ApiError { error: message.to_string() }).unwrap_or_default())
 }
 
 fn not_found() -> Resp {
@@ -187,21 +161,9 @@ pub(crate) mod support {
         GuiConfig {
             repo: REPO.into(),
             projects: vec![
-                ProjectEntry {
-                    name: "cityloom".into(),
-                    linear_project_id: "p1".into(),
-                    paused: false,
-                },
-                ProjectEntry {
-                    name: "my site".into(),
-                    linear_project_id: "p2".into(),
-                    paused: true,
-                },
-                ProjectEntry {
-                    name: "third".into(),
-                    linear_project_id: "p3".into(),
-                    paused: false,
-                },
+                ProjectEntry { name: "cityloom".into(), linear_project_id: "p1".into(), paused: false },
+                ProjectEntry { name: "my site".into(), linear_project_id: "p2".into(), paused: true },
+                ProjectEntry { name: "third".into(), linear_project_id: "p3".into(), paused: false },
             ],
             stale_after_secs: 1800,
             heavy_builds: None,
@@ -217,15 +179,7 @@ pub(crate) mod support {
         testdb::full(&dir.db())
     }
 
-    pub fn put(
-        db: &rusqlite::Connection,
-        project: &str,
-        key: &str,
-        place: &str,
-        owner: &str,
-        at: i64,
-        title: Option<&str>,
-    ) {
+    pub fn put(db: &rusqlite::Connection, project: &str, key: &str, place: &str, owner: &str, at: i64, title: Option<&str>) {
         db.execute(
             "INSERT INTO decisions (repo, project_id, identifier, place, owner, at, title, state, pr_number, pr_head) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'Todo', NULL, NULL)",
@@ -244,23 +198,12 @@ pub(crate) mod support {
     }
 
     pub fn request(path: &str) -> Req {
-        Req {
-            method: "GET".into(),
-            path: path.into(),
-            host: Some("localhost:4321".into()),
-            origin: None,
-            authorization: None,
-        }
+        Req { method: "GET".into(), path: path.into(), host: Some("localhost:4321".into()), origin: None, authorization: None }
     }
 
     pub fn get(app: &App, path: &str) -> (u16, serde_json::Value) {
         let resp = app.handle(&request(path));
-        assert!(
-            resp.headers
-                .iter()
-                .any(|(k, v)| k == "Content-Type" && v == "application/json"),
-            "{path}"
-        );
+        assert!(resp.headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"), "{path}");
         (resp.status, serde_json::from_slice(&resp.body).unwrap())
     }
 }
@@ -278,21 +221,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, Some("t"));
         let app = app(&dir);
         let long = "A".repeat(5000);
-        for key in [
-            "../x",
-            "%2e%2e%2fx",
-            "%00",
-            "%27%20OR%201%3D1",
-            "'%20OR%201=1",
-            "",
-            "%",
-            "%zz",
-            "a%2Fb",
-            "..",
-            ".",
-            "%22",
-            long.as_str(),
-        ] {
+        for key in ["../x", "%2e%2e%2fx", "%00", "%27%20OR%201%3D1", "'%20OR%201=1", "", "%", "%zz", "a%2Fb", "..", ".", "%22", long.as_str()] {
             for route in ["issue", "line"] {
                 let (status, body) = get(&app, &format!("/api/{route}/{key}"));
                 assert_eq!(status, 404, "{route} {key:.20}");
@@ -306,13 +235,7 @@ mod tests {
     #[test]
     fn route_key_decodes_once_and_validates() {
         let hundred = "k".repeat(100);
-        let accepted = [
-            ("CLM-1", "CLM-1"),
-            ("CLM%2D1", "CLM-1"),
-            ("my%20site", "my site"),
-            ("a.b_c", "a.b_c"),
-            (hundred.as_str(), hundred.as_str()),
-        ];
+        let accepted = [("CLM-1", "CLM-1"), ("CLM%2D1", "CLM-1"), ("my%20site", "my site"), ("a.b_c", "a.b_c"), (hundred.as_str(), hundred.as_str())];
         for (raw, want) in accepted {
             assert_eq!(route_key(raw).as_deref(), Some(want), "{raw}");
         }
@@ -368,15 +291,7 @@ mod tests {
     fn unknown_routes_are_404_and_a_query_is_ignored() {
         let dir = TempDir::new();
         let app = app(&dir);
-        for path in [
-            "/",
-            "/api",
-            "/api/nothing",
-            "/api/overview/extra",
-            "/api/line",
-            "/api/line/a/b",
-            "/api/issue/",
-        ] {
+        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/line", "/api/line/a/b", "/api/issue/"] {
             assert_eq!(get(&app, path).0, 404, "{path}");
         }
         assert_eq!(get(&app, "/api/overview?x=1").0, 200);
@@ -401,10 +316,7 @@ mod tests {
         for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
-            assert_eq!(
-                String::from_utf8(resp.body).unwrap(),
-                "{\"error\":\"store busy\"}"
-            );
+            assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
         }
         db.execute_batch("ROLLBACK").unwrap();
     }
@@ -412,17 +324,10 @@ mod tests {
     #[test]
     fn an_unreadable_store_gives_500_without_detail() {
         let dir = TempDir::new();
-        std::fs::write(
-            dir.db(),
-            "this is not a database, and it is long enough to be read as one",
-        )
-        .unwrap();
+        std::fs::write(dir.db(), "this is not a database, and it is long enough to be read as one").unwrap();
         let resp = app(&dir).handle(&request("/api/overview"));
         assert_eq!(resp.status, 500);
-        assert_eq!(
-            String::from_utf8(resp.body).unwrap(),
-            "{\"error\":\"store unreadable\"}"
-        );
+        assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");
     }
 
     #[test]
@@ -435,11 +340,7 @@ mod tests {
         for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
             let (status, body) = get(&app, path);
             assert_eq!(status, 200, "{path}");
-            assert_eq!(
-                body["fresh"],
-                serde_json::json!({"as_of": 9900, "stale": false}),
-                "{path}"
-            );
+            assert_eq!(body["fresh"], serde_json::json!({"as_of": 9900, "stale": false}), "{path}");
         }
     }
 }

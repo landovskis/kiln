@@ -23,13 +23,7 @@ pub fn rule_for(class: &str) -> Option<String> {
 
 /// The custom properties of the dark (default) token table.
 pub fn tokens() -> Vec<(String, String)> {
-    let table = CSS
-        .split("/* tokens:start */")
-        .nth(1)
-        .unwrap()
-        .split("@media")
-        .next()
-        .unwrap();
+    let table = CSS.split("/* tokens:start */").nth(1).unwrap().split("@media").next().unwrap();
     table
         .lines()
         .filter_map(|line| line.trim().strip_suffix(';')?.split_once(':'))

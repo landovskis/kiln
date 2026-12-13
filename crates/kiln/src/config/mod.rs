@@ -135,24 +135,17 @@ pub struct StateNames {
 impl Config {
     /// The product that lists this clone's repository (`self.repo`), if any.
     fn product_of_repo(&self) -> Option<&ProductConfig> {
-        self.products.iter().find(|p| {
-            p.repos
-                .iter()
-                .any(|r| r.repo.eq_ignore_ascii_case(&self.repo))
-        })
+        self.products.iter().find(|p| p.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(&self.repo)))
     }
 
     /// Whether this clone's repository is the primary (first listed) repository of its product.
     pub fn is_primary(&self) -> bool {
-        self.product_of_repo()
-            .is_some_and(|p| p.primary().eq_ignore_ascii_case(&self.repo))
+        self.product_of_repo().is_some_and(|p| p.primary().eq_ignore_ascii_case(&self.repo))
     }
 
     /// The repositories of the product that lists this clone's repository, in listed order; empty when none does.
     pub fn product_repos(&self) -> Vec<String> {
-        self.product_of_repo()
-            .map(|p| p.repos.iter().map(|r| r.repo.clone()).collect())
-            .unwrap_or_default()
+        self.product_of_repo().map(|p| p.repos.iter().map(|r| r.repo.clone()).collect()).unwrap_or_default()
     }
 
     /// The `[daemon]` settings, defaults applied, or one problem per bad key.
@@ -162,10 +155,7 @@ impl Config {
 
     /// The `[hooks]` settings (`Ok(None)` when the receiver is not configured), or one problem per bad key.
     pub fn hooks(&self) -> Result<Option<&HooksConfig>, &[String]> {
-        self.hooks
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(Vec::as_slice)
+        self.hooks.as_ref().map(Option::as_ref).map_err(Vec::as_slice)
     }
 
     /// The `[runner]` settings, or one problem per missing or bad key.
@@ -353,17 +343,11 @@ pub fn station_key(station: Station) -> &'static str {
 
 /// `4g`, `512m`: a whole number above 0 and a unit, as `sbx --memory` takes it.
 fn valid_memory(m: &str) -> bool {
-    m.len() > 1
-        && m[..m.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        && m.ends_with(['m', 'g'])
-        && !m.starts_with('0')
+    m.len() > 1 && m[..m.len() - 1].bytes().all(|b| b.is_ascii_digit()) && m.ends_with(['m', 'g']) && !m.starts_with('0')
 }
 
 /// Reads `[runner.stations.*]`: one problem per unknown station, unknown key or bad value.
-fn parse_stations(
-    table: &toml::Table,
-    problems: &mut Vec<String>,
-) -> BTreeMap<String, StationOverride> {
+fn parse_stations(table: &toml::Table, problems: &mut Vec<String>) -> BTreeMap<String, StationOverride> {
     let mut out = BTreeMap::new();
     let stations = match table.get("stations") {
         None => return out,
@@ -383,30 +367,15 @@ fn parse_stations(
             problems.push(format!("{path} must be a table"));
             continue;
         };
-        let mut o = StationOverride {
-            model: None,
-            memory: None,
-            timeout_seconds: None,
-        };
+        let mut o = StationOverride { model: None, memory: None, timeout_seconds: None };
         for (key, v) in t {
             match (key.as_str(), v) {
-                ("model", toml::Value::String(s)) if !s.trim().is_empty() => {
-                    o.model = Some(s.clone())
-                }
-                ("model", _) => {
-                    problems.push(format!("{path}.model must be a text that is not blank"))
-                }
+                ("model", toml::Value::String(s)) if !s.trim().is_empty() => o.model = Some(s.clone()),
+                ("model", _) => problems.push(format!("{path}.model must be a text that is not blank")),
                 ("memory", toml::Value::String(s)) if valid_memory(s) => o.memory = Some(s.clone()),
-                ("memory", _) => problems.push(format!(
-                    "{path}.memory must be a whole number followed by m or g, such as 4g"
-                )),
-                ("timeout_seconds", toml::Value::Integer(n)) if *n > 0 => {
-                    o.timeout_seconds = Some(*n as u64)
-                }
-                ("timeout_seconds", _) => problems.push(format!(
-                    "{path}.timeout_seconds must be a whole number from 1 to {}",
-                    i64::MAX
-                )),
+                ("memory", _) => problems.push(format!("{path}.memory must be a whole number followed by m or g, such as 4g")),
+                ("timeout_seconds", toml::Value::Integer(n)) if *n > 0 => o.timeout_seconds = Some(*n as u64),
+                ("timeout_seconds", _) => problems.push(format!("{path}.timeout_seconds must be a whole number from 1 to {}", i64::MAX)),
                 _ => problems.push(format!("{path}.{key} is not a setting")),
             }
         }
@@ -497,16 +466,10 @@ struct RawProject {
 /// An scp-like `git@host:path` has no secret in it and is not what this asks about.
 fn http_userinfo(address: &str) -> bool {
     let lower = address.to_ascii_lowercase();
-    let Some(rest) = ["http://", "https://"]
-        .iter()
-        .find(|scheme| lower.starts_with(**scheme))
-        .map(|scheme| &address[scheme.len()..])
-    else {
+    let Some(rest) = ["http://", "https://"].iter().find(|scheme| lower.starts_with(**scheme)).map(|scheme| &address[scheme.len()..]) else {
         return false;
     };
-    rest.split('/')
-        .next()
-        .is_some_and(|authority| authority.contains('@'))
+    rest.split('/').next().is_some_and(|authority| authority.contains('@'))
 }
 
 fn get<'a>(config: &'a Value, path: &str) -> Option<&'a Value> {
@@ -527,11 +490,7 @@ fn text(config: &Value, path: &str, problems: &mut Vec<String>) -> String {
 fn count(config: &Value, path: &str, problems: &mut Vec<String>) -> u32 {
     match get(config, path) {
         None => problems.push(format!("{path} is missing")),
-        Some(v) => match v
-            .as_u64()
-            .filter(|n| *n > 0)
-            .and_then(|n| u32::try_from(n).ok())
-        {
+        Some(v) => match v.as_u64().filter(|n| *n > 0).and_then(|n| u32::try_from(n).ok()) {
             Some(n) => return n,
             None => problems.push(format!("{path} must be a whole number above 0")),
         },
@@ -543,11 +502,7 @@ fn text_list(config: &Value, path: &str, problems: &mut Vec<String>) -> Vec<Stri
     match get(config, path) {
         None => problems.push(format!("{path} is missing")),
         Some(Value::Array(items)) => {
-            let texts: Vec<String> = items
-                .iter()
-                .filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
-                .map(str::to_string)
-                .collect();
+            let texts: Vec<String> = items.iter().filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty())).map(str::to_string).collect();
             if texts.len() == items.len() {
                 return texts;
             }
@@ -582,9 +537,7 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
     let memory = text("memory", &mut problems).filter(|m| {
         let ok = valid_memory(m);
         if !ok {
-            problems.push(
-                "runner.memory must be a whole number followed by m or g, such as 4g".to_string(),
-            );
+            problems.push("runner.memory must be a whole number followed by m or g, such as 4g".to_string());
         }
         ok
     });
@@ -619,42 +572,24 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             None
         }
         Some(v) => {
-            let n = v
-                .as_integer()
-                .and_then(|n| u64::try_from(n).ok())
-                .filter(|n| (1..=max).contains(n));
+            let n = v.as_integer().and_then(|n| u64::try_from(n).ok()).filter(|n| (1..=max).contains(n));
             if n.is_none() {
-                problems.push(format!(
-                    "runner.{key} must be a whole number from 1 to {max}"
-                ));
+                problems.push(format!("runner.{key} must be a whole number from 1 to {max}"));
             }
             n
         }
     };
     let cpus = number("cpus", u32::MAX.into(), &mut problems).and_then(|n| u32::try_from(n).ok());
     let timeout_seconds = number("timeout_seconds", i64::MAX as u64, &mut problems);
-    let restricted_uid = number("restricted_uid", u32::MAX.into(), &mut problems)
-        .and_then(|n| u32::try_from(n).ok());
+    let restricted_uid = number("restricted_uid", u32::MAX.into(), &mut problems).and_then(|n| u32::try_from(n).ok());
     let claude_allowed_tools = match table.get("claude_allowed_tools") {
-        None => Some(
-            DEFAULT_ALLOWED_TOOLS
-                .iter()
-                .map(|t| t.to_string())
-                .collect(),
-        ),
+        None => Some(DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect()),
         Some(toml::Value::Array(items)) => {
-            let tools: Vec<String> = items
-                .iter()
-                .filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty()))
-                .map(str::to_string)
-                .collect();
+            let tools: Vec<String> = items.iter().filter_map(|v| v.as_str().filter(|s| !s.trim().is_empty())).map(str::to_string).collect();
             if tools.is_empty() || tools.len() != items.len() {
                 problems.push("runner.claude_allowed_tools must be a list of at least one text that is not blank".to_string());
                 None
-            } else if let Some(bad) = tools
-                .iter()
-                .find(|t| ["Bash", "Write", "Edit", "NotebookEdit"].contains(&t.as_str()))
-            {
+            } else if let Some(bad) = tools.iter().find(|t| ["Bash", "Write", "Edit", "NotebookEdit"].contains(&t.as_str())) {
                 problems.push(format!("runner.claude_allowed_tools must not hold {bad}: it is the list for stations that only read"));
                 None
             } else {
@@ -662,24 +597,12 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             }
         }
         Some(_) => {
-            problems.push(
-                "runner.claude_allowed_tools must be a list of at least one text that is not blank"
-                    .to_string(),
-            );
+            problems.push("runner.claude_allowed_tools must be a list of at least one text that is not blank".to_string());
             None
         }
     };
     let per_station = parse_stations(table, &mut problems);
-    match (
-        model,
-        cpus,
-        memory,
-        timeout_seconds,
-        source_repo,
-        source_remote,
-        restricted_uid,
-        claude_allowed_tools,
-    ) {
+    match (model, cpus, memory, timeout_seconds, source_repo, source_remote, restricted_uid, claude_allowed_tools) {
         (
             Some(model),
             Some(cpus),
@@ -749,10 +672,7 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
 const DEFAULT_TEST_TIMEOUT_MINUTES: u32 = 180;
 
 /// Reads `[merge]`: every key is optional, one problem per bad key, whatever the others hold.
-fn parse_merge(
-    section: Option<&toml::Value>,
-    main_checkout: &Path,
-) -> Result<MergeConfig, Vec<String>> {
+fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<MergeConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
     let table = match section {
@@ -768,10 +688,7 @@ fn parse_merge(
             false
         }
     };
-    let mut integration_dir = main_checkout
-        .join("..")
-        .join("worktrees")
-        .join("integration");
+    let mut integration_dir = main_checkout.join("..").join("worktrees").join("integration");
     match table.get("integration_dir") {
         None => {}
         Some(toml::Value::String(s)) if !s.trim().is_empty() => {
@@ -781,9 +698,7 @@ fn parse_merge(
                 problems.push("merge.integration_dir must be an absolute path".to_string());
             }
         }
-        Some(_) => {
-            problems.push("merge.integration_dir must be a text that is not blank".to_string())
-        }
+        Some(_) => problems.push("merge.integration_dir must be a text that is not blank".to_string()),
     }
     let test_timeout_minutes = match table.get("test_timeout_minutes") {
         None => DEFAULT_TEST_TIMEOUT_MINUTES,
@@ -793,15 +708,7 @@ fn parse_merge(
             DEFAULT_TEST_TIMEOUT_MINUTES
         }
     };
-    if problems.is_empty() {
-        Ok(MergeConfig {
-            enabled,
-            integration_dir,
-            test_timeout_minutes,
-        })
-    } else {
-        Err(problems)
-    }
+    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes }) } else { Err(problems) }
 }
 
 /// The docs gate's default patience, in minutes (a site build and its checks).
@@ -815,12 +722,7 @@ const DEFAULT_MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 /// with at least one dot. No scheme, port, path, credentials or wildcard.
 pub(crate) fn valid_host(h: &str) -> bool {
     h.contains('.')
-        && h.split('.').all(|l| {
-            !l.is_empty()
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
+        && h.split('.').all(|l| !l.is_empty() && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// Reads `[implement.gate_sandbox]`: every key is required, one problem per missing or bad key.
@@ -833,20 +735,14 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
         Some(_) => {
-            problems.push(format!(
-                "implement.gate_sandbox.{key} must be a whole number above 0"
-            ));
+            problems.push(format!("implement.gate_sandbox.{key} must be a whole number above 0"));
             None
         }
     };
     let absolute = |key: &str, problems: &mut Vec<String>| match t.get(key) {
-        Some(toml::Value::String(s)) if !s.trim().is_empty() && Path::new(s).is_absolute() => {
-            Some(PathBuf::from(s))
-        }
+        Some(toml::Value::String(s)) if !s.trim().is_empty() && Path::new(s).is_absolute() => Some(PathBuf::from(s)),
         Some(toml::Value::String(s)) if !s.trim().is_empty() => {
-            problems.push(format!(
-                "implement.gate_sandbox.{key} must be an absolute path"
-            ));
+            problems.push(format!("implement.gate_sandbox.{key} must be an absolute path"));
             None
         }
         None => {
@@ -854,9 +750,7 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
         Some(_) => {
-            problems.push(format!(
-                "implement.gate_sandbox.{key} must be a text that is not blank"
-            ));
+            problems.push(format!("implement.gate_sandbox.{key} must be a text that is not blank"));
             None
         }
     };
@@ -883,27 +777,20 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
         Some(toml::Value::Array(a)) if a.is_empty() => {
-            problems
-                .push("implement.gate_sandbox.registries must hold at least one host".to_string());
+            problems.push("implement.gate_sandbox.registries must hold at least one host".to_string());
             None
         }
         Some(toml::Value::Array(a)) => {
-            let hosts: Vec<String> = a
-                .iter()
-                .filter_map(|v| v.as_str().filter(|h| valid_host(h)).map(str::to_string))
-                .collect();
+            let hosts: Vec<String> = a.iter().filter_map(|v| v.as_str().filter(|h| valid_host(h)).map(str::to_string)).collect();
             if hosts.len() == a.len() {
                 Some(hosts)
             } else {
-                problems.push(
-                    "implement.gate_sandbox.registries must be a list of host names".to_string(),
-                );
+                problems.push("implement.gate_sandbox.registries must be a list of host names".to_string());
                 None
             }
         }
         Some(_) => {
-            problems
-                .push("implement.gate_sandbox.registries must be a list of host names".to_string());
+            problems.push("implement.gate_sandbox.registries must be a list of host names".to_string());
             None
         }
     };
@@ -911,10 +798,7 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
         None => None,
         Some(toml::Value::String(s)) if valid_template(s) => Some(s.clone()),
         Some(_) => {
-            problems.push(
-                "implement.gate_sandbox.template must be an image name such as kiln-toolchain:1"
-                    .to_string(),
-            );
+            problems.push("implement.gate_sandbox.template must be an image name such as kiln-toolchain:1".to_string());
             None
         }
     };
@@ -939,16 +823,11 @@ fn valid_template(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('-')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
 }
 
 /// Reads `[implement]`: every key is optional, one problem per bad key, whatever the others hold.
-pub fn parse_implement(
-    section: Option<&toml::Value>,
-    main_checkout: &Path,
-) -> Result<ImplementConfig, Vec<String>> {
+pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> Result<ImplementConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
     let table = match section {
@@ -965,11 +844,7 @@ pub fn parse_implement(
         }
     };
     // An absolute path, or the default when the key is absent.
-    let path = |table: &toml::Table,
-                section: &str,
-                key: &str,
-                default: PathBuf,
-                problems: &mut Vec<String>| match table.get(key) {
+    let path = |table: &toml::Table, section: &str, key: &str, default: PathBuf, problems: &mut Vec<String>| match table.get(key) {
         None => default,
         Some(toml::Value::String(s)) if !s.trim().is_empty() => {
             if Path::new(s).is_absolute() {
@@ -983,100 +858,45 @@ pub fn parse_implement(
             default
         }
     };
-    let scratch_dir = path(
-        table,
-        "implement",
-        "scratch_dir",
-        main_checkout
-            .join("..")
-            .join("worktrees")
-            .join("implement-scratch"),
-        &mut problems,
-    );
-    let logs_dir = path(
-        table,
-        "implement",
-        "logs_dir",
-        main_checkout
-            .join("..")
-            .join("worktrees")
-            .join("implement-logs"),
-        &mut problems,
-    );
-    let tools_dir = path(
-        table,
-        "implement",
-        "tools_dir",
-        main_checkout.join(".tools"),
-        &mut problems,
-    );
+    let scratch_dir = path(table, "implement", "scratch_dir", main_checkout.join("..").join("worktrees").join("implement-scratch"), &mut problems);
+    let logs_dir = path(table, "implement", "logs_dir", main_checkout.join("..").join("worktrees").join("implement-logs"), &mut problems);
+    let tools_dir = path(table, "implement", "tools_dir", main_checkout.join(".tools"), &mut problems);
     // A whole number above 0 (and within `max`), or the default when the key is absent.
-    let number =
-        |key: &str, default: u64, max: u64, problems: &mut Vec<String>| match table.get(key) {
-            None => default,
-            Some(toml::Value::Integer(n)) if *n > 0 && (*n as u64) <= max => *n as u64,
-            Some(_) => {
-                problems.push(format!("implement.{key} must be a whole number above 0"));
-                default
-            }
-        };
+    let number = |key: &str, default: u64, max: u64, problems: &mut Vec<String>| match table.get(key) {
+        None => default,
+        Some(toml::Value::Integer(n)) if *n > 0 && (*n as u64) <= max => *n as u64,
+        Some(_) => {
+            problems.push(format!("implement.{key} must be a whole number above 0"));
+            default
+        }
+    };
     let limit = u32::MAX.into();
     let heavy_limit = number("heavy_limit", 5, limit, &mut problems) as u32;
-    let gate_docs_timeout_min = number(
-        "gate_docs_timeout_min",
-        DEFAULT_GATE_DOCS_TIMEOUT_MIN.into(),
-        limit,
-        &mut problems,
-    ) as u32;
-    let gate_tests_timeout_min = number(
-        "gate_tests_timeout_min",
-        DEFAULT_GATE_TESTS_TIMEOUT_MIN.into(),
-        limit,
-        &mut problems,
-    ) as u32;
-    let max_import_bytes = number(
-        "max_import_bytes",
-        DEFAULT_MAX_IMPORT_BYTES,
-        i64::MAX as u64,
-        &mut problems,
-    );
+    let gate_docs_timeout_min = number("gate_docs_timeout_min", DEFAULT_GATE_DOCS_TIMEOUT_MIN.into(), limit, &mut problems) as u32;
+    let gate_tests_timeout_min = number("gate_tests_timeout_min", DEFAULT_GATE_TESTS_TIMEOUT_MIN.into(), limit, &mut problems) as u32;
+    let max_import_bytes = number("max_import_bytes", DEFAULT_MAX_IMPORT_BYTES, i64::MAX as u64, &mut problems);
     let sonar = match table.get("sonar") {
         None => None,
         Some(toml::Value::Table(t)) => {
-            let text =
-                |key: &str, default: Option<&str>, problems: &mut Vec<String>| match t.get(key) {
-                    None => {
-                        match default {
-                            Some(d) => return Some(d.to_string()),
-                            None => problems.push(format!("implement.sonar.{key} is missing")),
-                        }
-                        None
+            let text = |key: &str, default: Option<&str>, problems: &mut Vec<String>| match t.get(key) {
+                None => {
+                    match default {
+                        Some(d) => return Some(d.to_string()),
+                        None => problems.push(format!("implement.sonar.{key} is missing")),
                     }
-                    Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
-                    Some(_) => {
-                        problems.push(format!(
-                            "implement.sonar.{key} must be a text that is not blank"
-                        ));
-                        None
-                    }
-                };
+                    None
+                }
+                Some(toml::Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+                Some(_) => {
+                    problems.push(format!("implement.sonar.{key} must be a text that is not blank"));
+                    None
+                }
+            };
             let base_url = text("base_url", Some("https://sonarcloud.io"), &mut problems);
             let project_key = text("project_key", None, &mut problems);
-            let token_file = t.get("token_file").map(|_| {
-                path(
-                    t,
-                    "implement.sonar",
-                    "token_file",
-                    PathBuf::new(),
-                    &mut problems,
-                )
-            });
+            let token_file = t.get("token_file").map(|_| path(t, "implement.sonar", "token_file", PathBuf::new(), &mut problems));
             match (base_url, project_key) {
-                (Some(base_url), Some(project_key)) => Some(SonarConfig {
-                    base_url,
-                    project_key,
-                    token_file,
-                }),
+                (Some(base_url), Some(project_key)) => Some(SonarConfig { base_url, project_key, token_file }),
                 _ => None,
             }
         }
@@ -1114,13 +934,7 @@ pub fn parse_implement(
 /// Whether `name` is `owner/name`, each part made of `[A-Za-z0-9_.-]` and neither part `.` or `..`, so it can
 /// never name a path outside the workspace.
 pub fn valid_repo(name: &str) -> bool {
-    let part = |p: &str| {
-        !p.is_empty()
-            && p != "."
-            && p != ".."
-            && p.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    };
+    let part = |p: &str| !p.is_empty() && p != "." && p != ".." && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
     matches!(name.split_once('/'), Some((o, r)) if part(o) && part(r))
 }
 
@@ -1128,13 +942,9 @@ pub fn valid_repo(name: &str) -> bool {
 /// trailing slash. `None` for anything else.
 fn site_address(address: &str) -> Option<String> {
     let lower = address.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .map(|_| &address["https://".len()..])?;
+    let rest = lower.strip_prefix("https://").map(|_| &address["https://".len()..])?;
     let host = rest.split('/').next().unwrap_or("");
-    let plain = !host.is_empty()
-        && !host.contains('@')
-        && !address.chars().any(|c| c.is_whitespace() || c.is_control());
+    let plain = !host.is_empty() && !host.contains('@') && !address.chars().any(|c| c.is_whitespace() || c.is_control());
     plain.then(|| address.trim_end_matches('/').to_string())
 }
 
@@ -1161,14 +971,9 @@ fn parse_workspace_and_products(
             problems.push("workspace.dir must be an absolute path".to_string());
         }
         if has_projects {
-            problems.push(
-                "[[projects]] cannot be used with [workspace]; list the team's projects by team"
-                    .to_string(),
-            );
+            problems.push("[[projects]] cannot be used with [workspace]; list the team's projects by team".to_string());
         }
-        WorkspaceConfig {
-            dir: PathBuf::from(dir),
-        }
+        WorkspaceConfig { dir: PathBuf::from(dir) }
     });
     let mut products: Vec<ProductConfig> = Vec::new();
     for (i, p) in raw_products.into_iter().enumerate() {
@@ -1182,17 +987,13 @@ fn parse_workspace_and_products(
             String::new()
         });
         if p.paused_projects.iter().any(|x| x.trim().is_empty()) {
-            problems.push(format!(
-                "products[{n}].paused_projects must be a list of texts that are not blank"
-            ));
+            problems.push(format!("products[{n}].paused_projects must be a list of texts that are not blank"));
         }
         if !name.is_empty() && products.iter().any(|q| q.name.eq_ignore_ascii_case(&name)) {
             problems.push(format!("product {name} is listed more than once"));
         }
         if !team.is_empty() && products.iter().any(|q| q.team.eq_ignore_ascii_case(&team)) {
-            problems.push(format!(
-                "team {team} is in more than one product (products[{n}])"
-            ));
+            problems.push(format!("team {team} is in more than one product (products[{n}])"));
         }
         if p.repos.is_empty() {
             problems.push(format!("products[{n}] has no [[products.repos]]"));
@@ -1209,16 +1010,12 @@ fn parse_workspace_and_products(
                     String::new()
                 }
                 Some(v) if !valid_repo(&v) => {
-                    problems.push(format!(
-                        "{at}.repo \"{v}\" must be owner/name, each part letters, digits, _, . or -"
-                    ));
+                    problems.push(format!("{at}.repo \"{v}\" must be owner/name, each part letters, digits, _, . or -"));
                     v
                 }
                 Some(v) => {
                     let taken = repos.iter().any(|q| q.repo.eq_ignore_ascii_case(&v))
-                        || products
-                            .iter()
-                            .any(|q| q.repos.iter().any(|x| x.repo.eq_ignore_ascii_case(&v)));
+                        || products.iter().any(|q| q.repos.iter().any(|x| x.repo.eq_ignore_ascii_case(&v)));
                     if taken {
                         problems.push(format!("repo {v} is listed more than once; a repo belongs to at most one product"));
                     }
@@ -1236,12 +1033,7 @@ fn parse_workspace_and_products(
             });
             repos.push(ProductRepo { repo, site });
         }
-        products.push(ProductConfig {
-            name,
-            team,
-            paused_projects: p.paused_projects,
-            repos,
-        });
+        products.push(ProductConfig { name, team, paused_projects: p.paused_projects, repos });
     }
     (workspace_config, products)
 }
@@ -1249,18 +1041,10 @@ fn parse_workspace_and_products(
 /// The workspace directory and its distinct repositories, read from Kiln's TOML alone (no factory config).
 /// `Ok(None)` when there is no `[workspace]`.
 pub fn pairings(kiln_toml: &Path) -> Result<Option<Pairings>, Vec<String>> {
-    let text = std::fs::read_to_string(kiln_toml)
-        .map_err(|e| vec![format!("{} cannot be read: {e}", kiln_toml.display())])?;
-    let raw: RawToml = toml::from_str(&text)
-        .map_err(|e| vec![format!("{} is not valid: {e}", kiln_toml.display())])?;
+    let text = std::fs::read_to_string(kiln_toml).map_err(|e| vec![format!("{} cannot be read: {e}", kiln_toml.display())])?;
+    let raw: RawToml = toml::from_str(&text).map_err(|e| vec![format!("{} is not valid: {e}", kiln_toml.display())])?;
     let mut problems = Vec::new();
-    let (workspace, products) = parse_workspace_and_products(
-        raw.workspace,
-        raw.products,
-        raw.teams.is_some(),
-        !raw.projects.is_empty(),
-        &mut problems,
-    );
+    let (workspace, products) = parse_workspace_and_products(raw.workspace, raw.products, raw.teams.is_some(), !raw.projects.is_empty(), &mut problems);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1311,11 +1095,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let deploy_failed_label = text(f, "linear.labels.deployFailed", &mut problems);
     let mut wait_labels = Vec::new();
     for key in ["needsReview", "needsSetup", "deployFailed", "blocked"] {
-        wait_labels.push(if key == "deployFailed" {
-            deploy_failed_label.clone()
-        } else {
-            text(f, &format!("linear.labels.{key}"), &mut problems)
-        });
+        wait_labels.push(if key == "deployFailed" { deploy_failed_label.clone() } else { text(f, &format!("linear.labels.{key}"), &mut problems) });
     }
     let (needs_review_label, needs_setup_label) = (wait_labels[0].clone(), wait_labels[1].clone());
     let feasible_label = text(f, "linear.labels.feasible", &mut problems);
@@ -1338,12 +1118,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     if triage.is_empty() {
         implement_keys.push("linear.fallback must name the triage state first".to_string());
     }
-    let states = StateNames {
-        working: working.clone(),
-        review: review.clone(),
-        triage,
-        done: done_state.clone(),
-    };
+    let states = StateNames { working: working.clone(), review: review.clone(), triage, done: done_state.clone() };
 
     let raw: Option<RawToml> = match std::fs::read_to_string(kiln_toml) {
         Err(e) => {
@@ -1375,10 +1150,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner = parse_runner(raw.runner.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
-        implement_section = match (
-            parse_implement(raw.implement.as_ref(), root),
-            implement_keys.is_empty(),
-        ) {
+        implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
             (Ok(section), true) => Ok(section),
             (Ok(_), false) => Err(implement_keys),
             (Err(mut problems), _) => {
@@ -1389,11 +1161,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         daemon = parse_daemon(raw.daemon.as_ref());
         hooks = parse_hooks(raw.hooks.as_ref(), root);
         match raw.allowed_authors {
-            Some(a) if a.is_empty() => {
-                problems.push("allowed_authors must list at least one Linear user id".to_string())
-            }
-            Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems
-                .push("allowed_authors must be a list of texts that are not blank".to_string()),
+            Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one Linear user id".to_string()),
+            Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
             Some(a) => allowed_authors = a,
             None => problems.push("allowed_authors is missing".to_string()),
         }
@@ -1423,25 +1192,12 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
                 team: field(p.team, "team"),
                 paused: p.paused,
             };
-            if projects
-                .iter()
-                .any(|q: &ProjectConfig| q.linear_project_id == project.linear_project_id)
-                && !project.linear_project_id.is_empty()
-            {
-                problems.push(format!(
-                    "Linear project {} is listed more than once; one loop runs per project",
-                    project.linear_project_id
-                ));
+            if projects.iter().any(|q: &ProjectConfig| q.linear_project_id == project.linear_project_id) && !project.linear_project_id.is_empty() {
+                problems.push(format!("Linear project {} is listed more than once; one loop runs per project", project.linear_project_id));
             }
             projects.push(project);
         }
-        (workspace, products) = parse_workspace_and_products(
-            raw.workspace,
-            raw.products,
-            raw.teams.is_some(),
-            !projects.is_empty(),
-            &mut problems,
-        );
+        (workspace, products) = parse_workspace_and_products(raw.workspace, raw.products, raw.teams.is_some(), !projects.is_empty(), &mut problems);
         if projects.is_empty() && products.is_empty() {
             problems.push("no [[projects]] or [[products]] are configured".to_string());
         }
@@ -1453,14 +1209,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     Ok(Config {
         repo,
         allowed_authors,
-        place: PlaceConfig {
-            intake,
-            fallback,
-            working,
-            review,
-            closed,
-            wait_labels,
-        },
+        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels },
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
@@ -1498,20 +1247,12 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
 /// JSON, or that gives the loop no such value is an error, never a default.
 pub fn owner(root: &Path, loop_name: &str) -> Result<String, String> {
     let path = root.join(".claude").join("factory").join("owners.json");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let owners: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let owners: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
     match owners.get(loop_name) {
-        None => Err(format!(
-            "{} has no owner for the {loop_name} loop",
-            path.display()
-        )),
+        None => Err(format!("{} has no owner for the {loop_name} loop", path.display())),
         Some(Value::String(s)) if s == "skill" || s == "kiln" => Ok(s.clone()),
-        Some(other) => Err(format!(
-            "{}: the owner of the {loop_name} loop must be \"skill\" or \"kiln\", not {other}",
-            path.display()
-        )),
+        Some(other) => Err(format!("{}: the owner of the {loop_name} loop must be \"skill\" or \"kiln\", not {other}", path.display())),
     }
 }
 
@@ -1520,15 +1261,10 @@ pub fn owner(root: &Path, loop_name: &str) -> Result<String, String> {
 fn check_token_file(path: &Path, problems: &mut Vec<String>) {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
-        Err(e) => problems.push(format!(
-            "linear_token_file {} cannot be read: {e}",
-            path.display()
-        )),
-        Ok(m) if m.permissions().mode() & 0o777 != 0o600 => problems.push(format!(
-            "linear_token_file {} must have mode 0600, not {:04o}",
-            path.display(),
-            m.permissions().mode() & 0o777
-        )),
+        Err(e) => problems.push(format!("linear_token_file {} cannot be read: {e}", path.display())),
+        Ok(m) if m.permissions().mode() & 0o777 != 0o600 => {
+            problems.push(format!("linear_token_file {} must have mode 0600, not {:04o}", path.display(), m.permissions().mode() & 0o777))
+        }
         Ok(_) => {}
     }
 }
@@ -1606,32 +1342,16 @@ mod tests {
         let (dir, _) = setup();
         let root = dir.path();
         // Missing file.
-        assert!(
-            owner(root, "deploy")
-                .unwrap_err()
-                .contains("cannot be read")
-        );
+        assert!(owner(root, "deploy").unwrap_err().contains("cannot be read"));
         let write = |body: &str| fs::write(root.join(".claude/factory/owners.json"), body).unwrap();
         write("not json");
-        assert!(
-            owner(root, "deploy")
-                .unwrap_err()
-                .contains("not valid JSON")
-        );
+        assert!(owner(root, "deploy").unwrap_err().contains("not valid JSON"));
         write(r#"{"deploy": "robot"}"#);
-        assert!(
-            owner(root, "deploy")
-                .unwrap_err()
-                .contains("must be \"skill\" or \"kiln\"")
-        );
+        assert!(owner(root, "deploy").unwrap_err().contains("must be \"skill\" or \"kiln\""));
         write(r#"{"deploy": 3}"#);
         assert!(owner(root, "deploy").is_err());
         write(r#"{"merge": "kiln"}"#);
-        assert!(
-            owner(root, "deploy")
-                .unwrap_err()
-                .contains("no owner for the deploy loop")
-        );
+        assert!(owner(root, "deploy").unwrap_err().contains("no owner for the deploy loop"));
         write(r#"{"deploy": "skill"}"#);
         assert_eq!(owner(root, "deploy").unwrap(), "skill");
         write(r#"{"deploy": "kiln"}"#);
@@ -1651,25 +1371,17 @@ mod tests {
     }
 
     fn ws_body(token: &Path, tail: &str) -> String {
-        format!(
-            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\nlinear_token_file = \"{}\"\n{tail}",
-            token.display()
-        )
+        format!("allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\nlinear_token_file = \"{}\"\n{tail}", token.display())
     }
 
     fn repo(repo: &str, site: Option<&str>) -> ProductRepo {
-        ProductRepo {
-            repo: repo.into(),
-            site: site.map(str::to_string),
-        }
+        ProductRepo { repo: repo.into(), site: site.map(str::to_string) }
     }
 
     /// `load`'s problems for `tail` after the three required keys.
     fn load_problems(tail: &str) -> String {
         let (dir, token) = setup();
-        load(dir.path(), &toml_for(dir.path(), &ws_body(&token, tail)))
-            .unwrap_err()
-            .join("\n")
+        load(dir.path(), &toml_for(dir.path(), &ws_body(&token, tail))).unwrap_err().join("\n")
     }
 
     #[test]
@@ -1681,10 +1393,7 @@ mod tests {
              [[products.repos]]\nrepo = \"o/app\"\n[[products.repos]]\nrepo = \"o/site\"\nsite = \"https://a.example.org/\"\n",
         );
         let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
-        assert!(
-            cfg.projects.is_empty(),
-            "load reads no Linear: resolving is a later step"
-        );
+        assert!(cfg.projects.is_empty(), "load reads no Linear: resolving is a later step");
         assert_eq!(cfg.workspace.unwrap().dir, PathBuf::from("/srv/ws"));
         assert_eq!(
             cfg.products,
@@ -1692,10 +1401,7 @@ mod tests {
                 name: "Cityloom".into(),
                 team: "Cityloom".into(),
                 paused_projects: vec!["Docs".into()],
-                repos: vec![
-                    repo("o/app", None),
-                    repo("o/site", Some("https://a.example.org"))
-                ],
+                repos: vec![repo("o/app", None), repo("o/site", Some("https://a.example.org"))],
             }],
             "a trailing slash on the site is dropped"
         );
@@ -1705,75 +1411,34 @@ mod tests {
     #[test]
     fn old_teams_table_is_refused_with_rename_hint() {
         let problems = load_problems("[[teams]]\nname = \"Cityloom\"\n");
-        assert!(
-            problems.contains("`[[teams]]` was renamed `[[products]]`"),
-            "{problems}"
-        );
+        assert!(problems.contains("`[[teams]]` was renamed `[[products]]`"), "{problems}");
         let dir = tempfile::tempdir().unwrap();
-        let err = pairings(&toml_for(
-            dir.path(),
-            "[workspace]\ndir = \"/srv/ws\"\n[[teams]]\nname = \"A\"\nrepo = \"o/a\"\n",
-        ))
-        .unwrap_err()
-        .join("\n");
-        assert!(
-            err.contains("`[[teams]]` was renamed `[[products]]`"),
-            "{err}"
-        );
+        let err = pairings(&toml_for(dir.path(), "[workspace]\ndir = \"/srv/ws\"\n[[teams]]\nname = \"A\"\nrepo = \"o/a\"\n")).unwrap_err().join("\n");
+        assert!(err.contains("`[[teams]]` was renamed `[[products]]`"), "{err}");
     }
 
     #[test]
     fn a_bad_product_is_refused_and_no_projects_at_all_still_is() {
         let ws = "[workspace]\ndir = \"/srv/ws\"\n";
         let r = "[[products.repos]]\nrepo = \"o/a\"\n";
-        assert!(
-            load_problems(&format!(
-                "{ws}[[products]]\nname = \" \"\nteam = \"T\"\n{r}"
-            ))
-            .contains("products[1].name is missing or blank")
-        );
-        assert!(
-            load_problems(&format!("{ws}[[products]]\nname = \"A\"\n{r}"))
-                .contains("products[1].team is missing or blank")
-        );
-        assert!(
-            load_problems(&format!(
-                "{ws}[[products]]\nname = \"A\"\nteam = \"T\"\npaused_projects = [\"\"]\n{r}"
-            ))
-            .contains("products[1].paused_projects")
-        );
-        let twice = format!(
-            "{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n{r}[[products]]\nname = \"A\"\nteam = \"U\"\n[[products.repos]]\nrepo = \"o/b\"\n"
-        );
+        assert!(load_problems(&format!("{ws}[[products]]\nname = \" \"\nteam = \"T\"\n{r}")).contains("products[1].name is missing or blank"));
+        assert!(load_problems(&format!("{ws}[[products]]\nname = \"A\"\n{r}")).contains("products[1].team is missing or blank"));
+        assert!(load_problems(&format!("{ws}[[products]]\nname = \"A\"\nteam = \"T\"\npaused_projects = [\"\"]\n{r}")).contains("products[1].paused_projects"));
+        let twice = format!("{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n{r}[[products]]\nname = \"A\"\nteam = \"U\"\n[[products.repos]]\nrepo = \"o/b\"\n");
         assert!(load_problems(&twice).contains("product A is listed more than once"));
-        let cased = twice.replacen(
-            "name = \"A\"\nteam = \"U\"",
-            "name = \"a\"\nteam = \"U\"",
-            1,
-        );
-        assert!(
-            load_problems(&cased).contains("product a is listed more than once"),
-            "{}",
-            load_problems(&cased)
-        );
+        let cased = twice.replacen("name = \"A\"\nteam = \"U\"", "name = \"a\"\nteam = \"U\"", 1);
+        assert!(load_problems(&cased).contains("product a is listed more than once"), "{}", load_problems(&cased));
         assert!(load_problems("").contains("no [[projects]] or [[products]] are configured"));
         assert!(
-            load_problems(&format!(
-                "{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\n"
-            ))
-            .contains("products[1].repos[1].repo is missing or blank")
+            load_problems(&format!("{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\n"))
+                .contains("products[1].repos[1].repo is missing or blank")
         );
     }
 
     #[test]
     fn product_without_repos_refused() {
-        let problems = load_problems(
-            "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n",
-        );
-        assert!(
-            problems.contains("products[1] has no [[products.repos]]"),
-            "{problems}"
-        );
+        let problems = load_problems("[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n");
+        assert!(problems.contains("products[1] has no [[products.repos]]"), "{problems}");
     }
 
     #[test]
@@ -1781,19 +1446,11 @@ mod tests {
         let body = "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\n\
                     [[products]]\nname = \"B\"\nteam = \"U\"\n[[products.repos]]\nrepo = \"O/A\"\n";
         let problems = load_problems(body);
-        assert!(
-            problems.contains("repo O/A is listed more than once"),
-            "{problems}"
-        );
+        assert!(problems.contains("repo O/A is listed more than once"), "{problems}");
         let twice = "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\n[[products.repos]]\nrepo = \"o/A\"\n";
         assert!(load_problems(twice).contains("listed more than once"));
         let dir = tempfile::tempdir().unwrap();
-        assert!(
-            pairings(&toml_for(dir.path(), body))
-                .unwrap_err()
-                .join("\n")
-                .contains("repo O/A is listed more than once")
-        );
+        assert!(pairings(&toml_for(dir.path(), body)).unwrap_err().join("\n").contains("repo O/A is listed more than once"));
     }
 
     #[test]
@@ -1801,45 +1458,22 @@ mod tests {
         let body = "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"Cityloom\"\n[[products.repos]]\nrepo = \"o/a\"\n\
                     [[products]]\nname = \"B\"\nteam = \"CITYLOOM\"\n[[products.repos]]\nrepo = \"o/b\"\n";
         let problems = load_problems(body);
-        assert!(
-            problems.contains("team CITYLOOM is in more than one product"),
-            "{problems}"
-        );
+        assert!(problems.contains("team CITYLOOM is in more than one product"), "{problems}");
     }
 
     #[test]
     fn product_site_needs_workspace() {
-        let problems = load_problems(
-            "[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsite = \"https://a.example.org\"\n",
-        );
-        assert!(
-            problems.contains("products[1].repos[1].site needs [workspace]"),
-            "{problems}"
-        );
-        assert!(
-            problems.contains("products[1].repos need [workspace]"),
-            "{problems}"
-        );
+        let problems = load_problems("[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsite = \"https://a.example.org\"\n");
+        assert!(problems.contains("products[1].repos[1].site needs [workspace]"), "{problems}");
+        assert!(problems.contains("products[1].repos need [workspace]"), "{problems}");
     }
 
     #[test]
     fn product_site_validated_like_before() {
         let ws = "[workspace]\ndir = \"/srv/ws\"\n";
-        for bad in [
-            "http://a.example.org",
-            "a.example.org",
-            "https://",
-            "https://u:p@a.example.org",
-            "https://a b.example.org",
-            "ftp://a.example.org",
-        ] {
-            let problems = load_problems(&format!(
-                "{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsite = \"{bad}\"\n"
-            ));
-            assert!(
-                problems.contains("products[1].repos[1].site"),
-                "{bad}: {problems}"
-            );
+        for bad in ["http://a.example.org", "a.example.org", "https://", "https://u:p@a.example.org", "https://a b.example.org", "ftp://a.example.org"] {
+            let problems = load_problems(&format!("{ws}[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsite = \"{bad}\"\n"));
+            assert!(problems.contains("products[1].repos[1].site"), "{bad}: {problems}");
         }
     }
 
@@ -1851,21 +1485,12 @@ mod tests {
         let p = pairings(&toml_for(dir.path(), body)).unwrap().unwrap();
         assert_eq!(p.dir, PathBuf::from("/srv/ws"));
         assert_eq!(p.repos, ["o/one", "o/two", "o/three"]);
-        assert!(
-            pairings(&toml_for(dir.path(), "[[projects]]\nname = \"p\"\n"))
-                .unwrap()
-                .is_none()
-        );
+        assert!(pairings(&toml_for(dir.path(), "[[projects]]\nname = \"p\"\n")).unwrap().is_none());
     }
 
     #[test]
     fn is_primary_is_the_first_repo() {
-        let product = ProductConfig {
-            name: "A".into(),
-            team: "T".into(),
-            paused_projects: vec![],
-            repos: vec![repo("o/app", None), repo("o/site", None)],
-        };
+        let product = ProductConfig { name: "A".into(), team: "T".into(), paused_projects: vec![], repos: vec![repo("o/app", None), repo("o/site", None)] };
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.products = vec![product];
         cfg.repo = "O/App".into();
@@ -1878,18 +1503,8 @@ mod tests {
 
     #[test]
     fn product_repos_are_those_of_the_product_that_lists_the_clones_repo() {
-        let a = ProductConfig {
-            name: "A".into(),
-            team: "T".into(),
-            paused_projects: vec![],
-            repos: vec![repo("o/app", None), repo("o/site", None)],
-        };
-        let b = ProductConfig {
-            name: "B".into(),
-            team: "U".into(),
-            paused_projects: vec![],
-            repos: vec![repo("o/other", None)],
-        };
+        let a = ProductConfig { name: "A".into(), team: "T".into(), paused_projects: vec![], repos: vec![repo("o/app", None), repo("o/site", None)] };
+        let b = ProductConfig { name: "B".into(), team: "U".into(), paused_projects: vec![], repos: vec![repo("o/other", None)] };
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.products = vec![a, b];
         cfg.repo = "o/site".into();
@@ -1904,19 +1519,13 @@ mod tests {
     fn a_repo_name_that_could_leave_the_workspace_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         for bad in ["../x", "a/..", "a/b/c", "a b/c", "/c", "a/"] {
-            let body = format!(
-                "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"{bad}\"\n"
-            );
-            let problems = pairings(&toml_for(dir.path(), &body))
-                .unwrap_err()
-                .join("\n");
+            let body = format!("[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"{bad}\"\n");
+            let problems = pairings(&toml_for(dir.path(), &body)).unwrap_err().join("\n");
             assert!(problems.contains(bad), "{bad}: {problems}");
             assert!(!valid_repo(bad), "{bad}");
         }
         for good in ["o/r.js", "o-1/r_2"] {
-            let body = format!(
-                "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"{good}\"\n"
-            );
+            let body = format!("[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"{good}\"\n");
             assert!(pairings(&toml_for(dir.path(), &body)).is_ok(), "{good}");
         }
     }
@@ -1925,27 +1534,15 @@ mod tests {
     fn a_relative_workspace_dir_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let body = "[workspace]\ndir = \"ws\"\n";
-        assert!(
-            pairings(&toml_for(dir.path(), body))
-                .unwrap_err()
-                .join("\n")
-                .contains("workspace.dir must be an absolute path")
-        );
+        assert!(pairings(&toml_for(dir.path(), body)).unwrap_err().join("\n").contains("workspace.dir must be an absolute path"));
     }
 
     #[test]
     fn projects_beside_a_workspace_are_refused() {
         let (dir, token) = setup();
         let body = format!("{}[workspace]\ndir = \"/srv/ws\"\n", good_toml(&token));
-        let problems = load(dir.path(), &toml_for(dir.path(), &body))
-            .unwrap_err()
-            .join("\n");
-        assert!(
-            problems.contains(
-                "[[projects]] cannot be used with [workspace]; list the team's projects by team"
-            ),
-            "{problems}"
-        );
+        let problems = load(dir.path(), &toml_for(dir.path(), &body)).unwrap_err().join("\n");
+        assert!(problems.contains("[[projects]] cannot be used with [workspace]; list the team's projects by team"), "{problems}");
     }
 
     #[test]
@@ -1969,14 +1566,7 @@ mod tests {
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.done_state, "Done");
         assert_eq!(cfg.place.working, "In Progress");
-        assert_eq!(
-            (
-                cfg.feasible_label.as_str(),
-                cfg.needs_review_label.as_str(),
-                cfg.needs_setup_label.as_str()
-            ),
-            ("feasible", "needs-review", "needs-setup")
-        );
+        assert_eq!((cfg.feasible_label.as_str(), cfg.needs_review_label.as_str(), cfg.needs_setup_label.as_str()), ("feasible", "needs-review", "needs-setup"));
         assert_eq!(cfg.deploy_failed_label, "deploy-failed");
         assert_eq!(cfg.main_checkout, dir.path());
     }
@@ -1988,50 +1578,26 @@ mod tests {
         fs::write(&factory, FIXTURE.replace("\"feasible\": \"feasible\",", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("linear.labels.feasible")),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("linear.labels.feasible")), "{problems:?}");
     }
 
     #[test]
     fn a_missing_deploy_failed_label_is_one_problem_not_an_empty_name() {
         let (dir, token) = setup();
         let factory = dir.path().join(".claude/factory/config.json");
-        fs::write(
-            &factory,
-            FIXTURE.replace("\"deployFailed\": \"deploy-failed\",", ""),
-        )
-        .unwrap();
+        fs::write(&factory, FIXTURE.replace("\"deployFailed\": \"deploy-failed\",", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert_eq!(
-            problems
-                .iter()
-                .filter(|p| p.contains("linear.labels.deployFailed"))
-                .count(),
-            1,
-            "{problems:?}"
-        );
+        assert_eq!(problems.iter().filter(|p| p.contains("linear.labels.deployFailed")).count(), 1, "{problems:?}");
     }
 
     #[test]
     fn a_project_listed_twice_is_an_error() {
         let (dir, token) = setup();
-        let body = format!(
-            "{}\n[[projects]]\nname = \"again\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = true\n",
-            good_toml(&token)
-        );
+        let body = format!("{}\n[[projects]]\nname = \"again\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = true\n", good_toml(&token));
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("p1") && p.contains("more than once")),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("p1") && p.contains("more than once")), "{problems:?}");
     }
 
     #[test]
@@ -2040,19 +1606,10 @@ mod tests {
         let factory = dir.path().join(".claude/factory/config.json");
         let without_repo = FIXTURE.replace("\"repo\": \"alandovskis/cityloom\",", "");
         fs::write(&factory, without_repo).unwrap();
-        let toml = toml_for(
-            dir.path(),
-            "allowed_authors = []\ndb_path = \"/var/kiln.db\"\n",
-        );
+        let toml = toml_for(dir.path(), "allowed_authors = []\ndb_path = \"/var/kiln.db\"\n");
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(
-            problems.iter().any(|p| p.contains("github.repo")),
-            "{problems:?}"
-        );
-        assert!(
-            problems.iter().any(|p| p.contains("linear_token_file")),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("github.repo")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("linear_token_file")), "{problems:?}");
     }
 
     #[test]
@@ -2071,12 +1628,7 @@ mod tests {
         let body = good_toml(&token).replace("[\"alex\"]", "[\"alex\", \" \"]");
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("allowed_authors") && p.contains("not blank")),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("allowed_authors") && p.contains("not blank")), "{problems:?}");
     }
 
     #[test]
@@ -2085,57 +1637,26 @@ mod tests {
         let body = good_toml(&token).replace("[\"alex\"]", "[]");
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(
-            problems
-                .iter()
-                .any(|p| p == "allowed_authors must list at least one Linear user id"),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
     }
 
     #[test]
     fn merge_config_defaults_and_bad_values_are_named() {
         let (dir, token) = setup();
-        let toml_with = |merge: &str| {
-            toml_for(
-                dir.path(),
-                &format!("{}\n[merge]\n{merge}", good_toml(&token)),
-            )
-        };
+        let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
         // No section, and an empty one, give the defaults: off, beside the main checkout, 180 minutes.
-        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token)))
-            .expect("loads without [merge]");
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [merge]");
         let m = cfg.merge().expect("merge");
         assert!(!m.enabled);
-        assert_eq!(
-            m.integration_dir,
-            dir.path().join("..").join("worktrees").join("integration")
-        );
+        assert_eq!(m.integration_dir, dir.path().join("..").join("worktrees").join("integration"));
         assert_eq!(m.test_timeout_minutes, 180);
-        assert_eq!(
-            load(dir.path(), &toml_with("")).unwrap().merge().unwrap(),
-            m
-        );
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap(), m);
         // Good values are read.
-        let cfg = load(
-            dir.path(),
-            &toml_with("enabled = true\nintegration_dir = \"/srv/w\"\ntest_timeout_minutes = 30\n"),
-        )
-        .unwrap();
+        let cfg = load(dir.path(), &toml_with("enabled = true\nintegration_dir = \"/srv/w\"\ntest_timeout_minutes = 30\n")).unwrap();
         let m = cfg.merge().unwrap();
-        assert!(
-            (
-                m.enabled,
-                m.test_timeout_minutes,
-                m.integration_dir.as_path()
-            ) == (true, 30, Path::new("/srv/w"))
-        );
+        assert!((m.enabled, m.test_timeout_minutes, m.integration_dir.as_path()) == (true, 30, Path::new("/srv/w")));
         // Each bad key is named, all together.
-        let cfg = load(
-            dir.path(),
-            &toml_with("enabled = \"yes\"\nintegration_dir = \"w\"\ntest_timeout_minutes = 0\n"),
-        )
-        .unwrap();
+        let cfg = load(dir.path(), &toml_with("enabled = \"yes\"\nintegration_dir = \"w\"\ntest_timeout_minutes = 0\n")).unwrap();
         assert_eq!(
             cfg.merge().unwrap_err(),
             [
@@ -2144,23 +1665,12 @@ mod tests {
                 "merge.test_timeout_minutes must be a whole number above 0"
             ]
         );
-        let cfg = load(
-            dir.path(),
-            &toml_with("integration_dir = \" \"\ntest_timeout_minutes = \"3\"\n"),
-        )
-        .unwrap();
+        let cfg = load(dir.path(), &toml_with("integration_dir = \" \"\ntest_timeout_minutes = \"3\"\n")).unwrap();
         assert_eq!(
             cfg.merge().unwrap_err(),
-            [
-                "merge.integration_dir must be a text that is not blank",
-                "merge.test_timeout_minutes must be a whole number above 0"
-            ]
+            ["merge.integration_dir must be a text that is not blank", "merge.test_timeout_minutes must be a whole number above 0"]
         );
-        let cfg = load(
-            dir.path(),
-            &toml_for(dir.path(), &format!("merge = 3\n{}", good_toml(&token))),
-        )
-        .unwrap();
+        let cfg = load(dir.path(), &toml_for(dir.path(), &format!("merge = 3\n{}", good_toml(&token)))).unwrap();
         assert_eq!(cfg.merge().unwrap_err(), ["merge must be a table"]);
     }
 
@@ -2180,13 +1690,7 @@ mod tests {
     #[test]
     fn a_good_intake_section_is_read() {
         let (dir, token) = setup();
-        let toml = toml_for(
-            dir.path(),
-            &intake_toml(
-                &token,
-                "enabled = true\ntools_dir = \"/srv/intake-tools\"\n",
-            ),
-        );
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"/srv/intake-tools\"\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
         let i = cfg.intake().expect("intake");
         assert!(i.enabled);
@@ -2196,41 +1700,23 @@ mod tests {
     #[test]
     fn a_relative_tools_dir_is_one_named_problem() {
         let (dir, token) = setup();
-        let toml = toml_for(
-            dir.path(),
-            &intake_toml(&token, "enabled = true\ntools_dir = \"tools\"\n"),
-        );
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"tools\"\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
-        assert_eq!(
-            cfg.intake().unwrap_err(),
-            ["intake.tools_dir must be an absolute path"]
-        );
+        assert_eq!(cfg.intake().unwrap_err(), ["intake.tools_dir must be an absolute path"]);
     }
 
     #[test]
     fn enabled_must_be_a_boolean() {
         let (dir, token) = setup();
-        let toml = toml_for(
-            dir.path(),
-            &intake_toml(
-                &token,
-                "enabled = \"yes\"\ntools_dir = \"/srv/intake-tools\"\n",
-            ),
-        );
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = \"yes\"\ntools_dir = \"/srv/intake-tools\"\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
-        assert_eq!(
-            cfg.intake().unwrap_err(),
-            ["intake.enabled must be true or false"]
-        );
+        assert_eq!(cfg.intake().unwrap_err(), ["intake.enabled must be true or false"]);
     }
 
     #[test]
     fn intake_defaults_to_not_enabled_when_only_tools_dir_is_given() {
         let (dir, token) = setup();
-        let toml = toml_for(
-            dir.path(),
-            &intake_toml(&token, "tools_dir = \"/srv/intake-tools\"\n"),
-        );
+        let toml = toml_for(dir.path(), &intake_toml(&token, "tools_dir = \"/srv/intake-tools\"\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert!(!cfg.intake().expect("intake").enabled);
     }
@@ -2266,23 +1752,8 @@ mod tests {
         let cfg = load(dir.path(), &toml).expect("loads without [runner]");
         let problems = cfg.runner().unwrap_err();
         // The default list has no problem; every other key has exactly one.
-        for key in [
-            "model",
-            "cpus",
-            "memory",
-            "timeout_seconds",
-            "source_repo",
-            "source_remote",
-            "restricted_uid",
-        ] {
-            assert_eq!(
-                problems
-                    .iter()
-                    .filter(|p| **p == format!("runner.{key} is missing"))
-                    .count(),
-                1,
-                "{problems:?}"
-            );
+        for key in ["model", "cpus", "memory", "timeout_seconds", "source_repo", "source_remote", "restricted_uid"] {
+            assert_eq!(problems.iter().filter(|p| **p == format!("runner.{key} is missing")).count(), 1, "{problems:?}");
         }
         assert_eq!(problems.len(), 7, "{problems:?}");
     }
@@ -2293,30 +1764,12 @@ mod tests {
         let toml = toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER));
         let cfg = load(dir.path(), &toml).expect("loads");
         let r = cfg.runner().expect("runner");
-        assert_eq!(
-            (
-                r.model.as_str(),
-                r.cpus,
-                r.memory.as_str(),
-                r.timeout_seconds
-            ),
-            ("claude-sonnet-5-5", 2, "4g", 900)
-        );
-        assert_eq!(
-            (r.source_repo.as_path(), r.restricted_uid),
-            (Path::new("/srv/cityloom"), 2001)
-        );
+        assert_eq!((r.model.as_str(), r.cpus, r.memory.as_str(), r.timeout_seconds), ("claude-sonnet-5-5", 2, "4g", 900));
+        assert_eq!((r.source_repo.as_path(), r.restricted_uid), (Path::new("/srv/cityloom"), 2001));
         assert_eq!(r.source_remote, "https://example.com/o/r.git");
         assert!(r.claude_allowed_tools.contains(&"Read".to_string()));
-        assert!(
-            r.claude_allowed_tools
-                .contains(&"Bash(git log *)".to_string())
-        );
-        assert!(
-            r.claude_allowed_tools
-                .iter()
-                .all(|t| t != "Bash" && t != "Write" && t != "Edit")
-        );
+        assert!(r.claude_allowed_tools.contains(&"Bash(git log *)".to_string()));
+        assert!(r.claude_allowed_tools.iter().all(|t| t != "Bash" && t != "Write" && t != "Edit"));
     }
 
     #[test]
@@ -2326,24 +1779,8 @@ mod tests {
         let toml = toml_for(dir.path(), &runner_toml(&token, body));
         let cfg = load(dir.path(), &toml).expect("a bad [runner] does not stop 2a commands");
         let problems = cfg.runner().unwrap_err();
-        for key in [
-            "model",
-            "cpus",
-            "memory",
-            "timeout_seconds",
-            "source_repo",
-            "source_remote",
-            "restricted_uid",
-            "claude_allowed_tools",
-        ] {
-            assert_eq!(
-                problems
-                    .iter()
-                    .filter(|p| p.starts_with(&format!("runner.{key} ")))
-                    .count(),
-                1,
-                "{key}: {problems:?}"
-            );
+        for key in ["model", "cpus", "memory", "timeout_seconds", "source_repo", "source_remote", "restricted_uid", "claude_allowed_tools"] {
+            assert_eq!(problems.iter().filter(|p| p.starts_with(&format!("runner.{key} "))).count(), 1, "{key}: {problems:?}");
         }
         assert_eq!(problems.len(), 8, "{problems:?}");
     }
@@ -2351,42 +1788,22 @@ mod tests {
     #[test]
     fn a_source_remote_with_a_user_name_or_password_is_one_named_problem() {
         let (dir, token) = setup();
-        for remote in [
-            "https://user:tok@example.com/o/r.git",
-            "http://tok@example.com/o/r.git",
-            "HTTPS://u:p@example.com",
-            "https://u:p@example.com?x=/y",
-        ] {
+        for remote in ["https://user:tok@example.com/o/r.git", "http://tok@example.com/o/r.git", "HTTPS://u:p@example.com", "https://u:p@example.com?x=/y"] {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
-            let problems = load(dir.path(), &toml)
-                .expect("loads")
-                .runner()
-                .unwrap_err()
-                .to_vec();
+            let problems = load(dir.path(), &toml).expect("loads").runner().unwrap_err().to_vec();
             assert_eq!(problems.len(), 1, "{remote}: {problems:?}");
-            assert!(
-                problems[0]
-                    .starts_with("runner.source_remote must not carry a user name or password"),
-                "{problems:?}"
-            );
-            assert!(
-                !problems[0].contains("tok") || problems[0].contains("token@host"),
-                "the problem never repeats the address: {problems:?}"
-            );
+            assert!(problems[0].starts_with("runner.source_remote must not carry a user name or password"), "{problems:?}");
+            assert!(!problems[0].contains("tok") || problems[0].contains("token@host"), "the problem never repeats the address: {problems:?}");
         }
     }
 
     #[test]
     fn scp_like_ssh_and_plain_addresses_are_fine_and_an_at_sign_in_the_path_is_not_userinfo() {
         let (dir, token) = setup();
-        for remote in [
-            "git@github.com:o/r.git",
-            "ssh://git@github.com/o/r.git",
-            "https://example.com/o/r.git",
-            "https://example.com/users/@me/r.git",
-            "/srv/local/r.git",
-        ] {
+        for remote in
+            ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "https://example.com/o/r.git", "https://example.com/users/@me/r.git", "/srv/local/r.git"]
+        {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
             let cfg = load(dir.path(), &toml).expect("loads");
@@ -2397,22 +1814,13 @@ mod tests {
     #[test]
     fn a_number_too_big_for_a_u32_is_one_problem_naming_the_key() {
         let (dir, token) = setup();
-        let body = GOOD_RUNNER
-            .replace("cpus = 2", "cpus = 4294967296")
-            .replace("restricted_uid = 2001", "restricted_uid = 9999999999");
+        let body = GOOD_RUNNER.replace("cpus = 2", "cpus = 4294967296").replace("restricted_uid = 2001", "restricted_uid = 9999999999");
         let toml = toml_for(dir.path(), &runner_toml(&token, &body));
         let cfg = load(dir.path(), &toml).expect("loads");
         let problems = cfg.runner().unwrap_err();
         assert_eq!(problems.len(), 2, "{problems:?}");
         for key in ["cpus", "restricted_uid"] {
-            assert_eq!(
-                problems
-                    .iter()
-                    .filter(|p| p.starts_with(&format!("runner.{key} ")))
-                    .count(),
-                1,
-                "{key}: {problems:?}"
-            );
+            assert_eq!(problems.iter().filter(|p| p.starts_with(&format!("runner.{key} "))).count(), 1, "{key}: {problems:?}");
         }
     }
 
@@ -2431,8 +1839,7 @@ mod tests {
     fn implement_of(body: &str) -> Result<ImplementConfig, Vec<String>> {
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &implement_toml(&token, body));
-        let cfg = load(dir.path(), &toml)
-            .expect("a bad [implement] never stops the other commands loading");
+        let cfg = load(dir.path(), &toml).expect("a bad [implement] never stops the other commands loading");
         cfg.implement().cloned().map_err(<[String]>::to_vec)
     }
 
@@ -2445,14 +1852,8 @@ mod tests {
         assert!(!i.enabled);
         assert_eq!(i.heavy_limit, 5);
         assert_eq!(i.max_import_bytes, 5 * 1024 * 1024);
-        assert_eq!(
-            (i.gate_docs_timeout_min, i.gate_tests_timeout_min),
-            (30, 120)
-        );
-        assert_eq!(
-            i.scratch_dir,
-            dir.path().join("../worktrees/implement-scratch")
-        );
+        assert_eq!((i.gate_docs_timeout_min, i.gate_tests_timeout_min), (30, 120));
+        assert_eq!(i.scratch_dir, dir.path().join("../worktrees/implement-scratch"));
         assert_eq!(i.logs_dir, dir.path().join("../worktrees/implement-logs"));
         assert_eq!(i.tools_dir, dir.path().join(".tools"));
         assert_eq!(i.sonar, None);
@@ -2467,104 +1868,35 @@ mod tests {
         )
         .expect("good");
         assert!(i.enabled);
-        assert_eq!(
-            (i.scratch_dir, i.logs_dir, i.tools_dir),
-            (
-                PathBuf::from("/s"),
-                PathBuf::from("/l"),
-                PathBuf::from("/t")
-            )
-        );
-        assert_eq!(
-            (
-                i.heavy_limit,
-                i.gate_docs_timeout_min,
-                i.gate_tests_timeout_min,
-                i.max_import_bytes
-            ),
-            (2, 7, 9, 1000)
-        );
+        assert_eq!((i.scratch_dir, i.logs_dir, i.tools_dir), (PathBuf::from("/s"), PathBuf::from("/l"), PathBuf::from("/t")));
+        assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (2, 7, 9, 1000));
         let sonar = i.sonar.expect("sonar");
-        assert_eq!(
-            (
-                sonar.base_url.as_str(),
-                sonar.project_key.as_str(),
-                sonar.token_file
-            ),
-            (
-                "https://sonar.example",
-                "k",
-                Some(PathBuf::from("/etc/sonar"))
-            )
-        );
+        assert_eq!((sonar.base_url.as_str(), sonar.project_key.as_str(), sonar.token_file), ("https://sonar.example", "k", Some(PathBuf::from("/etc/sonar"))));
     }
 
     #[test]
     fn a_sonar_section_needs_only_a_project_key_and_defaults_to_the_public_host_without_a_token() {
-        let i = implement_of("[implement.sonar]\nproject_key = \"alandovskis_cityloom\"\n")
-            .expect("good");
+        let i = implement_of("[implement.sonar]\nproject_key = \"alandovskis_cityloom\"\n").expect("good");
         let sonar = i.sonar.expect("sonar");
-        assert_eq!(
-            (sonar.base_url.as_str(), sonar.token_file),
-            ("https://sonarcloud.io", None)
-        );
-        assert_eq!(
-            implement_of("[implement.sonar]\n").unwrap_err(),
-            ["implement.sonar.project_key is missing"]
-        );
+        assert_eq!((sonar.base_url.as_str(), sonar.token_file), ("https://sonarcloud.io", None));
+        assert_eq!(implement_of("[implement.sonar]\n").unwrap_err(), ["implement.sonar.project_key is missing"]);
     }
 
     #[test]
     fn each_bad_implement_key_is_one_named_problem() {
         for (body, problem) in [
-            (
-                "scratch_dir = \"rel\"",
-                "implement.scratch_dir must be an absolute path",
-            ),
-            (
-                "logs_dir = \"rel\"",
-                "implement.logs_dir must be an absolute path",
-            ),
-            (
-                "tools_dir = \"rel\"",
-                "implement.tools_dir must be an absolute path",
-            ),
-            (
-                "tools_dir = 3",
-                "implement.tools_dir must be a text that is not blank",
-            ),
-            (
-                "enabled = \"yes\"",
-                "implement.enabled must be true or false",
-            ),
-            (
-                "heavy_limit = 0",
-                "implement.heavy_limit must be a whole number above 0",
-            ),
-            (
-                "heavy_limit = \"5\"",
-                "implement.heavy_limit must be a whole number above 0",
-            ),
-            (
-                "gate_docs_timeout_min = 0",
-                "implement.gate_docs_timeout_min must be a whole number above 0",
-            ),
-            (
-                "gate_tests_timeout_min = -1",
-                "implement.gate_tests_timeout_min must be a whole number above 0",
-            ),
-            (
-                "max_import_bytes = 0",
-                "implement.max_import_bytes must be a whole number above 0",
-            ),
-            (
-                "[implement.sonar]\nproject_key = \"k\"\ntoken_file = \"rel\"",
-                "implement.sonar.token_file must be an absolute path",
-            ),
-            (
-                "[implement.sonar]\nproject_key = \"k\"\nbase_url = \"  \"",
-                "implement.sonar.base_url must be a text that is not blank",
-            ),
+            ("scratch_dir = \"rel\"", "implement.scratch_dir must be an absolute path"),
+            ("logs_dir = \"rel\"", "implement.logs_dir must be an absolute path"),
+            ("tools_dir = \"rel\"", "implement.tools_dir must be an absolute path"),
+            ("tools_dir = 3", "implement.tools_dir must be a text that is not blank"),
+            ("enabled = \"yes\"", "implement.enabled must be true or false"),
+            ("heavy_limit = 0", "implement.heavy_limit must be a whole number above 0"),
+            ("heavy_limit = \"5\"", "implement.heavy_limit must be a whole number above 0"),
+            ("gate_docs_timeout_min = 0", "implement.gate_docs_timeout_min must be a whole number above 0"),
+            ("gate_tests_timeout_min = -1", "implement.gate_tests_timeout_min must be a whole number above 0"),
+            ("max_import_bytes = 0", "implement.max_import_bytes must be a whole number above 0"),
+            ("[implement.sonar]\nproject_key = \"k\"\ntoken_file = \"rel\"", "implement.sonar.token_file must be an absolute path"),
+            ("[implement.sonar]\nproject_key = \"k\"\nbase_url = \"  \"", "implement.sonar.base_url must be a text that is not blank"),
         ] {
             assert_eq!(implement_of(body).unwrap_err(), [problem], "{body}");
         }
@@ -2585,37 +1917,15 @@ mod tests {
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert!(cfg.implement().is_ok());
-        assert_eq!(
-            (cfg.rounds_green, cfg.rounds_review, cfg.rounds_evidence),
-            (3, 3, 3)
-        );
-        assert_eq!(
-            (
-                cfg.github_base.as_str(),
-                cfg.evidence_branch.as_str(),
-                cfg.linear_team.as_str()
-            ),
-            ("main", "factory-evidence", "Cityloom")
-        );
-        assert_eq!(
-            cfg.states,
-            StateNames {
-                working: "In Progress".into(),
-                review: "In Review".into(),
-                triage: "Triage".into(),
-                done: "Done".into()
-            }
-        );
+        assert_eq!((cfg.rounds_green, cfg.rounds_review, cfg.rounds_evidence), (3, 3, 3));
+        assert_eq!((cfg.github_base.as_str(), cfg.evidence_branch.as_str(), cfg.linear_team.as_str()), ("main", "factory-evidence", "Cityloom"));
+        assert_eq!(cfg.states, StateNames { working: "In Progress".into(), review: "In Review".into(), triage: "Triage".into(), done: "Done".into() });
     }
 
     #[test]
     fn a_missing_rounds_green_is_one_problem_for_the_implement_loop_only() {
         let (dir, token) = setup();
-        fs::write(
-            dir.path().join(".claude/factory/config.json"),
-            FIXTURE.replace("\"green\": 3, ", ""),
-        )
-        .unwrap();
+        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"green\": 3, ", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("the other commands still load");
         assert_eq!(cfg.implement().unwrap_err(), ["rounds.green is missing"]);
@@ -2638,11 +1948,7 @@ mod tests {
     #[test]
     fn a_missing_rounds_red_is_reported() {
         let (dir, token) = setup();
-        fs::write(
-            dir.path().join(".claude/factory/config.json"),
-            FIXTURE.replace("\"red\": 3, ", ""),
-        )
-        .unwrap();
+        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"red\": 3, ", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("the other commands still load");
         assert_eq!(cfg.implement().unwrap_err(), ["rounds.red is missing"]);
@@ -2654,21 +1960,9 @@ mod tests {
         let i = implement_of(GOOD_SANDBOX).expect("good");
         let g = i.gate_sandbox.expect("gate_sandbox");
         assert_eq!((g.cpus, g.memory.as_str()), (4, "8g"));
-        assert_eq!(
-            (g.red_timeout_min, g.green_timeout_min, g.app_timeout_min),
-            (30, 90, 45)
-        );
-        assert_eq!(
-            (g.provision_script, g.tiles_dir),
-            (
-                PathBuf::from("/opt/kiln/provision.sh"),
-                PathBuf::from("/srv/cityloom/tiles")
-            )
-        );
-        assert_eq!(
-            g.registries,
-            ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
-        );
+        assert_eq!((g.red_timeout_min, g.green_timeout_min, g.app_timeout_min), (30, 90, 45));
+        assert_eq!((g.provision_script, g.tiles_dir), (PathBuf::from("/opt/kiln/provision.sh"), PathBuf::from("/srv/cityloom/tiles")));
+        assert_eq!(g.registries, ["index.crates.io", "static.crates.io", "registry.npmjs.org"]);
     }
 
     #[test]
@@ -2677,116 +1971,42 @@ mod tests {
         let p = |key: &str, value: &str| {
             GOOD_SANDBOX
                 .lines()
-                .map(|l| {
-                    if l.starts_with(&format!("{key} = ")) {
-                        format!("{key} = {value}")
-                    } else {
-                        l.to_string()
-                    }
-                })
+                .map(|l| if l.starts_with(&format!("{key} = ")) { format!("{key} = {value}") } else { l.to_string() })
                 .collect::<Vec<_>>()
                 .join("\n")
         };
         for (body, problem) in [
-            (
-                p("cpus", "0"),
-                "implement.gate_sandbox.cpus must be a whole number above 0",
-            ),
-            (
-                p("cpus", "\"4\""),
-                "implement.gate_sandbox.cpus must be a whole number above 0",
-            ),
-            (
-                p("memory", "\"8\""),
-                "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g",
-            ),
-            (
-                p("memory", "\"0g\""),
-                "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g",
-            ),
-            (
-                p("red_timeout_min", "0"),
-                "implement.gate_sandbox.red_timeout_min must be a whole number above 0",
-            ),
-            (
-                p("green_timeout_min", "-1"),
-                "implement.gate_sandbox.green_timeout_min must be a whole number above 0",
-            ),
-            (
-                p("app_timeout_min", "0"),
-                "implement.gate_sandbox.app_timeout_min must be a whole number above 0",
-            ),
-            (
-                p("provision_script", "\"rel.sh\""),
-                "implement.gate_sandbox.provision_script must be an absolute path",
-            ),
-            (
-                p("tiles_dir", "\"rel\""),
-                "implement.gate_sandbox.tiles_dir must be an absolute path",
-            ),
-            (
-                p("tiles_dir", "3"),
-                "implement.gate_sandbox.tiles_dir must be a text that is not blank",
-            ),
-            (
-                p("registries", "[]"),
-                "implement.gate_sandbox.registries must hold at least one host",
-            ),
-            (
-                p("registries", "\"index.crates.io\""),
-                "implement.gate_sandbox.registries must be a list of host names",
-            ),
-            (
-                p("registries", "[\"https://index.crates.io\"]"),
-                "implement.gate_sandbox.registries must be a list of host names",
-            ),
-            (
-                p("registries", "[\"index.crates.io/x\"]"),
-                "implement.gate_sandbox.registries must be a list of host names",
-            ),
-            (
-                p("registries", "[\"http://index.crates.io\"]"),
-                "implement.gate_sandbox.registries must be a list of host names",
-            ),
-            (
-                p("registries", "[\"\"]"),
-                "implement.gate_sandbox.registries must be a list of host names",
-            ),
+            (p("cpus", "0"), "implement.gate_sandbox.cpus must be a whole number above 0"),
+            (p("cpus", "\"4\""), "implement.gate_sandbox.cpus must be a whole number above 0"),
+            (p("memory", "\"8\""), "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g"),
+            (p("memory", "\"0g\""), "implement.gate_sandbox.memory must be a whole number followed by m or g, such as 4g"),
+            (p("red_timeout_min", "0"), "implement.gate_sandbox.red_timeout_min must be a whole number above 0"),
+            (p("green_timeout_min", "-1"), "implement.gate_sandbox.green_timeout_min must be a whole number above 0"),
+            (p("app_timeout_min", "0"), "implement.gate_sandbox.app_timeout_min must be a whole number above 0"),
+            (p("provision_script", "\"rel.sh\""), "implement.gate_sandbox.provision_script must be an absolute path"),
+            (p("tiles_dir", "\"rel\""), "implement.gate_sandbox.tiles_dir must be an absolute path"),
+            (p("tiles_dir", "3"), "implement.gate_sandbox.tiles_dir must be a text that is not blank"),
+            (p("registries", "[]"), "implement.gate_sandbox.registries must hold at least one host"),
+            (p("registries", "\"index.crates.io\""), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"https://index.crates.io\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"index.crates.io/x\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"http://index.crates.io\"]"), "implement.gate_sandbox.registries must be a list of host names"),
+            (p("registries", "[\"\"]"), "implement.gate_sandbox.registries must be a list of host names"),
         ] {
             assert_eq!(implement_of(&body).unwrap_err(), [problem], "{body}");
         }
-        let missing = GOOD_SANDBOX
-            .lines()
-            .filter(|l| !l.starts_with("cpus"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(
-            implement_of(&missing).unwrap_err(),
-            ["implement.gate_sandbox.cpus is missing"]
-        );
-        assert_eq!(
-            implement_of("gate_sandbox = 3").unwrap_err(),
-            ["implement.gate_sandbox must be a table"]
-        );
+        let missing = GOOD_SANDBOX.lines().filter(|l| !l.starts_with("cpus")).collect::<Vec<_>>().join("\n");
+        assert_eq!(implement_of(&missing).unwrap_err(), ["implement.gate_sandbox.cpus is missing"]);
+        assert_eq!(implement_of("gate_sandbox = 3").unwrap_err(), ["implement.gate_sandbox must be a table"]);
     }
 
     #[test]
     fn a_bad_section_and_a_missing_key_are_both_reported() {
         let (dir, token) = setup();
-        fs::write(
-            dir.path().join(".claude/factory/config.json"),
-            FIXTURE.replace("\"evidenceBranch\": \"factory-evidence\"", "\"x\": 1"),
-        )
-        .unwrap();
+        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"evidenceBranch\": \"factory-evidence\"", "\"x\": 1")).unwrap();
         let toml = toml_for(dir.path(), &implement_toml(&token, "heavy_limit = 0\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
-        assert_eq!(
-            cfg.implement().unwrap_err(),
-            [
-                "implement.heavy_limit must be a whole number above 0",
-                "github.evidenceBranch is missing"
-            ]
-        );
+        assert_eq!(cfg.implement().unwrap_err(), ["implement.heavy_limit must be a whole number above 0", "github.evidenceBranch is missing"]);
     }
 
     #[test]
@@ -2796,18 +2016,12 @@ mod tests {
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(&root, &toml).expect("loads");
         assert!(cfg.implement().is_ok(), "{:?}", cfg.implement());
-        assert_eq!(
-            (cfg.github_base.as_str(), cfg.states.triage.as_str()),
-            ("main", "Triage")
-        );
+        assert_eq!((cfg.github_base.as_str(), cfg.states.triage.as_str()), ("main", "Triage"));
     }
 
     fn runner_with(extra: &str) -> Result<RunnerConfig, Vec<String>> {
         let (dir, token) = setup();
-        let toml = toml_for(
-            dir.path(),
-            &runner_toml(&token, &format!("{GOOD_RUNNER}{extra}")),
-        );
+        let toml = toml_for(dir.path(), &runner_toml(&token, &format!("{GOOD_RUNNER}{extra}")));
         let cfg = load(dir.path(), &toml).expect("loads");
         cfg.runner().cloned().map_err(<[String]>::to_vec)
     }
@@ -2821,53 +2035,22 @@ mod tests {
 
     #[test]
     fn a_station_override_replaces_only_the_keys_it_gives() {
-        let runner = runner_with(
-            "[runner.stations.merge]\nmodel = \"claude-opus-5\"\ntimeout_seconds = 3600\n",
-        )
-        .expect("runner");
+        let runner = runner_with("[runner.stations.merge]\nmodel = \"claude-opus-5\"\ntimeout_seconds = 3600\n").expect("runner");
         let merge = runner.for_station(Station::Merge);
-        assert_eq!(
-            (
-                merge.model.as_str(),
-                merge.memory.as_str(),
-                merge.timeout_seconds,
-                merge.cpus
-            ),
-            ("claude-opus-5", "4g", 3600, 2)
-        );
+        assert_eq!((merge.model.as_str(), merge.memory.as_str(), merge.timeout_seconds, merge.cpus), ("claude-opus-5", "4g", 3600, 2));
         assert_eq!(runner.for_station(Station::Reviewer), runner);
-        let tw = runner_with("[runner.stations.test_writer]\nmemory = \"8g\"\n")
-            .expect("runner")
-            .for_station(Station::TestWriter);
-        assert_eq!(
-            (tw.memory.as_str(), tw.model.as_str()),
-            ("8g", "claude-sonnet-5-5")
-        );
+        let tw = runner_with("[runner.stations.test_writer]\nmemory = \"8g\"\n").expect("runner").for_station(Station::TestWriter);
+        assert_eq!((tw.memory.as_str(), tw.model.as_str()), ("8g", "claude-sonnet-5-5"));
     }
 
     #[test]
     fn a_bad_station_override_is_one_named_problem() {
         for (extra, problem) in [
-            (
-                "[runner.stations.mege]\nmodel = \"m\"\n",
-                "runner.stations.mege is not a station",
-            ),
-            (
-                "[runner.stations.merge]\nmodel = \" \"\n",
-                "runner.stations.merge.model must be a text that is not blank",
-            ),
-            (
-                "[runner.stations.merge]\nmemory = \"0g\"\n",
-                "runner.stations.merge.memory must be a whole number followed by m or g, such as 4g",
-            ),
-            (
-                "[runner.stations.merge]\ntimeout_seconds = 0\n",
-                "runner.stations.merge.timeout_seconds must be a whole number from 1 to 9223372036854775807",
-            ),
-            (
-                "[runner.stations.merge]\ncolour = 1\n",
-                "runner.stations.merge.colour is not a setting",
-            ),
+            ("[runner.stations.mege]\nmodel = \"m\"\n", "runner.stations.mege is not a station"),
+            ("[runner.stations.merge]\nmodel = \" \"\n", "runner.stations.merge.model must be a text that is not blank"),
+            ("[runner.stations.merge]\nmemory = \"0g\"\n", "runner.stations.merge.memory must be a whole number followed by m or g, such as 4g"),
+            ("[runner.stations.merge]\ntimeout_seconds = 0\n", "runner.stations.merge.timeout_seconds must be a whole number from 1 to 9223372036854775807"),
+            ("[runner.stations.merge]\ncolour = 1\n", "runner.stations.merge.colour is not a setting"),
         ] {
             assert_eq!(runner_with(extra).unwrap_err(), [problem], "{extra}");
         }
@@ -2877,10 +2060,7 @@ mod tests {
     ///
     /// The example's hand-listed `[[projects]]` block is dropped: a `[workspace]` refuses it.
     fn example_uncommented() -> String {
-        let text = fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kiln.example.toml"),
-        )
-        .unwrap();
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kiln.example.toml")).unwrap();
         let mut on = false;
         let mut in_projects = false;
         text.lines()
@@ -2895,19 +2075,14 @@ mod tests {
             })
             .map(|line| {
                 let rest = line.strip_prefix("# ").unwrap_or("");
-                let setting =
-                    rest.starts_with('[') || rest.contains(" = ") || rest.starts_with(' ');
+                let setting = rest.starts_with('[') || rest.contains(" = ") || rest.starts_with(' ');
                 if rest.starts_with('[') {
                     on = true;
                 }
                 if line.is_empty() {
                     on = false;
                 }
-                if on && setting {
-                    rest.to_string()
-                } else {
-                    line.to_string()
-                }
+                if on && setting { rest.to_string() } else { line.to_string() }
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -2916,55 +2091,25 @@ mod tests {
     #[test]
     fn the_shipped_example_loads_with_its_commented_settings_switched_on() {
         let (dir, token) = setup();
-        let example =
-            example_uncommented().replace("/etc/kiln/linear-token", &token.display().to_string());
+        let example = example_uncommented().replace("/etc/kiln/linear-token", &token.display().to_string());
         let toml = toml_for(dir.path(), &example);
         let cfg = load(dir.path(), &toml).expect("the example loads");
-        assert_eq!(
-            cfg.workspace.as_ref().map(|w| w.dir.as_path()),
-            Some(Path::new("/srv/kiln/workspace"))
-        );
+        assert_eq!(cfg.workspace.as_ref().map(|w| w.dir.as_path()), Some(Path::new("/srv/kiln/workspace")));
         assert_eq!(cfg.products[0].primary(), "alandovskis/cityloom");
         let i = cfg.implement().expect("implement");
         assert!(i.enabled);
-        assert_eq!(
-            (
-                i.heavy_limit,
-                i.gate_docs_timeout_min,
-                i.gate_tests_timeout_min,
-                i.max_import_bytes
-            ),
-            (5, 30, 120, 5_242_880)
-        );
+        assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (5, 30, 120, 5_242_880));
         assert_eq!(i.tools_dir, Path::new("/srv/cityloom/.tools"));
-        assert_eq!(
-            i.sonar.as_ref().map(|s| s.project_key.as_str()),
-            Some("alandovskis_cityloom")
-        );
+        assert_eq!(i.sonar.as_ref().map(|s| s.project_key.as_str()), Some("alandovskis_cityloom"));
         let g = i.gate_sandbox.as_ref().expect("gate_sandbox");
-        assert_eq!(
-            (
-                g.cpus,
-                g.memory.as_str(),
-                g.red_timeout_min,
-                g.green_timeout_min,
-                g.app_timeout_min
-            ),
-            (4, "8g", 30, 90, 45)
-        );
+        assert_eq!((g.cpus, g.memory.as_str(), g.red_timeout_min, g.green_timeout_min, g.app_timeout_min), (4, "8g", 30, 90, 45));
         assert_eq!(g.registries.len(), 3);
         let merge = cfg.runner().expect("runner").for_station(Station::Merge);
-        assert_eq!(
-            (merge.model.as_str(), merge.timeout_seconds),
-            ("claude-opus-5", 3600)
-        );
+        assert_eq!((merge.model.as_str(), merge.timeout_seconds), ("claude-opus-5", 3600));
         assert!(cfg.intake().is_ok() && cfg.merge().is_ok());
         assert_eq!(cfg.daemon().expect("daemon").sweep_secs, 600);
         let hooks = cfg.hooks().expect("hooks ok").expect("hooks");
-        assert_eq!(
-            (hooks.listen_port, hooks.public_host.as_str(), hooks.capture),
-            (8731, "hooks.example.com", false)
-        );
+        assert_eq!((hooks.listen_port, hooks.public_host.as_str(), hooks.capture), (8731, "hooks.example.com", false));
     }
 
     #[test]
@@ -2978,20 +2123,11 @@ mod tests {
     #[test]
     fn a_bad_daemon_key_does_not_stop_load_but_daemon_returns_the_problems() {
         let (dir, token) = setup();
-        let body = format!(
-            "{}\n[daemon]\nsweep_secs = 0\ncolour = 1\n",
-            good_toml(&token)
-        );
+        let body = format!("{}\n[daemon]\nsweep_secs = 0\ncolour = 1\n", good_toml(&token));
         let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("load still succeeds");
         let problems = cfg.daemon().unwrap_err();
-        assert!(
-            problems.contains(&"daemon.sweep_secs must be a whole number above 0".to_string()),
-            "{problems:?}"
-        );
-        assert!(
-            problems.contains(&"daemon.colour is not a setting".to_string()),
-            "{problems:?}"
-        );
+        assert!(problems.contains(&"daemon.sweep_secs must be a whole number above 0".to_string()), "{problems:?}");
+        assert!(problems.contains(&"daemon.colour is not a setting".to_string()), "{problems:?}");
         assert!(cfg.hooks().is_ok() && cfg.merge().is_ok());
     }
 
@@ -3002,11 +2138,7 @@ mod tests {
         let body = format!("{}\n[hooks]\nlisten = \"0.0.0.0\"\n", good_toml(&token));
         let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("load still succeeds");
         let problems = cfg.hooks().unwrap_err();
-        assert!(
-            problems.iter().any(|p| p.contains("hooks.listen"))
-                && problems.contains(&"hooks.public_host is missing".to_string()),
-            "{problems:?}"
-        );
+        assert!(problems.iter().any(|p| p.contains("hooks.listen")) && problems.contains(&"hooks.public_host is missing".to_string()), "{problems:?}");
         assert!(cfg.daemon().is_ok());
     }
 }

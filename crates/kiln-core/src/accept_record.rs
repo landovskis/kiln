@@ -27,14 +27,7 @@ pub fn screenshots_in_record(body: &str) -> Vec<String> {
     if lines.by_ref().all(|l| l.trim_end() != "Screenshots:") {
         return Vec::new();
     }
-    lines
-        .take_while(|l| !l.trim().is_empty())
-        .filter_map(|l| {
-            l.strip_prefix("- ")?
-                .split_once(": ")
-                .map(|(_, url)| url.trim().to_string())
-        })
-        .collect()
+    lines.take_while(|l| !l.trim().is_empty()).filter_map(|l| l.strip_prefix("- ")?.split_once(": ").map(|(_, url)| url.trim().to_string())).collect()
 }
 
 #[cfg(test)]
@@ -46,20 +39,9 @@ mod tests {
 
     #[test]
     fn the_screenshot_links_of_a_record_are_read_back_in_order() {
-        let body = crate::implement_text::accepted_record(
-            SHA,
-            &[(1, "https://x/a.png".into()), (2, "https://x/b.png".into())],
-            "{}",
-        )
-        .unwrap();
-        assert_eq!(
-            screenshots_in_record(&body),
-            ["https://x/a.png", "https://x/b.png"]
-        );
-        assert!(
-            screenshots_in_record(&crate::implement_text::accepted_record(SHA, &[], "{}").unwrap())
-                .is_empty()
-        );
+        let body = crate::implement_text::accepted_record(SHA, &[(1, "https://x/a.png".into()), (2, "https://x/b.png".into())], "{}").unwrap();
+        assert_eq!(screenshots_in_record(&body), ["https://x/a.png", "https://x/b.png"]);
+        assert!(screenshots_in_record(&crate::implement_text::accepted_record(SHA, &[], "{}").unwrap()).is_empty());
     }
 
     #[test]
@@ -75,16 +57,8 @@ mod tests {
     fn a_record_without_a_whole_block_gives_nothing() {
         let no_block = deferred_record(SHA, "why", &[], None).unwrap();
         assert_eq!(verdict_in_record(&no_block), None);
-        assert_eq!(
-            verdict_in_record("Verdict:\n```\n{\n"),
-            None,
-            "never closed"
-        );
+        assert_eq!(verdict_in_record("Verdict:\n```\n{\n"), None, "never closed");
         assert_eq!(verdict_in_record("Verdict:\nnot a fence\n"), None);
-        assert_eq!(
-            verdict_in_record("Verdict:\n```\n{}\n```\nmore text\n"),
-            None,
-            "text after the block"
-        );
+        assert_eq!(verdict_in_record("Verdict:\n```\n{}\n```\nmore text\n"), None, "text after the block");
     }
 }

@@ -32,11 +32,7 @@ pub fn repo_of_root(dir: &Path, root: &Path) -> Option<String> {
     if parts.next().is_some() || main.as_os_str() != "main" {
         return None;
     }
-    let repo = format!(
-        "{}/{}",
-        owner.as_os_str().to_str()?,
-        name.as_os_str().to_str()?
-    );
+    let repo = format!("{}/{}", owner.as_os_str().to_str()?, name.as_os_str().to_str()?);
     valid_repo(&repo).then_some(repo)
 }
 
@@ -54,9 +50,7 @@ fn strip_userinfo(line: &str) -> String {
                 }
             }
             None => match word.find('@') {
-                Some(at) if word[..at].contains(':') && !word[..at].contains('/') => {
-                    word[at + 1..].to_string()
-                }
+                Some(at) if word[..at].contains(':') && !word[..at].contains('/') => word[at + 1..].to_string(),
                 _ => word.to_string(),
             },
         })
@@ -66,27 +60,15 @@ fn strip_userinfo(line: &str) -> String {
 
 /// The first line of git's standard error, the only part of it an error may carry, without any credentials in a URL.
 fn first_line(out: &CmdOut) -> String {
-    let line = out
-        .stderr
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("");
-    if line.is_empty() {
-        format!("exit status {:?}", out.status)
-    } else {
-        strip_userinfo(line)
-    }
+    let line = out.stderr.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    if line.is_empty() { format!("exit status {:?}", out.status) } else { strip_userinfo(line) }
 }
 
 /// A `git` command that never asks for a password or a credential on a terminal: a misspelled or private repository
 /// must fail at once, not wait on /dev/tty until the timeout. `env` (not `env_only`) keeps the host's own credentials.
 fn git(args: &[&str], timeout: Duration) -> Cmd {
     let mut cmd = Cmd::new("git", args, timeout);
-    cmd.env = vec![
-        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
-        ("GCM_INTERACTIVE".to_string(), "never".to_string()),
-    ];
+    cmd.env = vec![("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()), ("GCM_INTERACTIVE".to_string(), "never".to_string())];
     cmd
 }
 
@@ -94,13 +76,8 @@ fn git(args: &[&str], timeout: Duration) -> Cmd {
 fn origin_is(origin: &str, repo: &str) -> bool {
     let origin = origin.trim().to_ascii_lowercase();
     let repo = repo.to_ascii_lowercase();
-    [
-        format!("https://github.com/{repo}"),
-        format!("https://github.com/{repo}.git"),
-        format!("git@github.com:{repo}.git"),
-        format!("git@github.com:{repo}"),
-    ]
-    .contains(&origin)
+    [format!("https://github.com/{repo}"), format!("https://github.com/{repo}.git"), format!("git@github.com:{repo}.git"), format!("git@github.com:{repo}")]
+        .contains(&origin)
 }
 
 /// An origin as an error may show it: host and path, never the userinfo (a token in the URL).
@@ -126,54 +103,30 @@ pub fn refresh_clone(shell: &dyn Shell, main: &Path, repo: &str) -> Result<(), S
         shell.run(&git(&full, QUERY_TIMEOUT))
     };
     let top = query(&["rev-parse", "--show-toplevel"]);
-    let same = top.status == Some(0)
-        && matches!((std::fs::canonicalize(top.stdout.trim()), std::fs::canonicalize(main)), (Ok(a), Ok(b)) if a == b);
+    let same = top.status == Some(0) && matches!((std::fs::canonicalize(top.stdout.trim()), std::fs::canonicalize(main)), (Ok(a), Ok(b)) if a == b);
     if !same {
-        return Err(format!(
-            "{} is not the top of its own git checkout (it is empty or inside another repository); left untouched",
-            main.display()
-        ));
+        return Err(format!("{} is not the top of its own git checkout (it is empty or inside another repository); left untouched", main.display()));
     }
-    let out = shell.run(&git(
-        &["-C", &main_arg, "fetch", "--prune", "origin"],
-        FETCH_TIMEOUT,
-    ));
+    let out = shell.run(&git(&["-C", &main_arg, "fetch", "--prune", "origin"], FETCH_TIMEOUT));
     if out.status != Some(0) {
         return Err(format!("fetch of {repo} failed: {}", first_line(&out)));
     }
     let branch = query(&["symbolic-ref", "-q", "--short", "HEAD"]);
     let branch = branch.stdout.trim();
     if branch.is_empty() {
-        return Err(format!(
-            "{} is on a detached HEAD, not a branch; left untouched",
-            main.display()
-        ));
+        return Err(format!("{} is on a detached HEAD, not a branch; left untouched", main.display()));
     }
     let status = query(&["status", "--porcelain"]);
     if status.status != Some(0) {
-        return Err(format!(
-            "cannot read the status of {}: {}",
-            main.display(),
-            first_line(&status)
-        ));
+        return Err(format!("cannot read the status of {}: {}", main.display(), first_line(&status)));
     }
     if !status.stdout.trim().is_empty() {
-        return Err(format!(
-            "{} has uncommitted changes (dirty); left untouched",
-            main.display()
-        ));
+        return Err(format!("{} has uncommitted changes (dirty); left untouched", main.display()));
     }
     let target = format!("origin/{branch}");
-    let out = shell.run(&git(
-        &["-C", &main_arg, "merge", "--ff-only", &target],
-        FETCH_TIMEOUT,
-    ));
+    let out = shell.run(&git(&["-C", &main_arg, "merge", "--ff-only", &target], FETCH_TIMEOUT));
     if out.status != Some(0) {
-        return Err(format!(
-            "{} cannot fast-forward to {target}: {}; left untouched",
-            main.display(),
-            first_line(&out)
-        ));
+        return Err(format!("{} cannot fast-forward to {target}: {}; left untouched", main.display(), first_line(&out)));
     }
     Ok(())
 }
@@ -187,31 +140,19 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
     let (main, worktrees) = repo_dirs(dir, repo);
     let main_arg = main.to_string_lossy().into_owned();
     if main.exists() {
-        let out = shell.run(&git(
-            &["-C", &main_arg, "remote", "get-url", "origin"],
-            QUERY_TIMEOUT,
-        ));
+        let out = shell.run(&git(&["-C", &main_arg, "remote", "get-url", "origin"], QUERY_TIMEOUT));
         if out.status != Some(0) {
-            return Err(format!(
-                "{} exists but is not a git checkout with an origin ({}); left untouched",
-                main.display(),
-                first_line(&out)
-            ));
+            return Err(format!("{} exists but is not a git checkout with an origin ({}); left untouched", main.display(), first_line(&out)));
         }
         if !origin_is(&out.stdout, repo) {
-            return Err(format!(
-                "{} has origin {} instead of {repo}; left untouched",
-                main.display(),
-                shown_origin(&out.stdout)
-            ));
+            return Err(format!("{} has origin {} instead of {repo}; left untouched", main.display(), shown_origin(&out.stdout)));
         }
         refresh_clone(shell, &main, repo)?;
         make_worktrees_folder(&worktrees)?;
         return Ok(main);
     }
     if let Some(parent) = main.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     let url = format!("https://github.com/{repo}.git");
     let out = shell.run(&git(&["clone", &url, &main_arg], CLONE_TIMEOUT));
@@ -224,8 +165,7 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
 
 /// The folder beside a clone that holds its worktrees; the implement loop reads it before it makes the first one.
 fn make_worktrees_folder(worktrees: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(worktrees)
-        .map_err(|e| format!("cannot create {}: {e}", worktrees.display()))
+    std::fs::create_dir_all(worktrees).map_err(|e| format!("cannot create {}: {e}", worktrees.display()))
 }
 
 /// `pairings`; when it refuses, the problems `config::load` finds in the same files, which include its own and the
@@ -240,11 +180,7 @@ pub fn paired(kiln_toml: &Path, root: &Path) -> Result<Option<crate::config::Pai
 /// What to run a pass over: without a `[workspace]` the arguments as they are; with one, one `LoopArgs` per distinct
 /// paired repository, its root the clone's main checkout (cloned or fetched first). A repository whose clone fails is
 /// left out with one line on `err`; `Err` only when none remains.
-pub fn roots(
-    args: &LoopArgs,
-    shell: &dyn Shell,
-    err: &mut dyn Write,
-) -> Result<Vec<LoopArgs>, String> {
+pub fn roots(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write) -> Result<Vec<LoopArgs>, String> {
     roots_and_skips(args, shell, err).map(|(found, _)| found)
 }
 
@@ -252,11 +188,7 @@ pub fn roots(
 pub type Skipped = (String, String);
 
 /// `roots`, and with it each repository left out and why.
-pub fn roots_and_skips(
-    args: &LoopArgs,
-    shell: &dyn Shell,
-    err: &mut dyn Write,
-) -> Result<(Vec<LoopArgs>, Vec<Skipped>), String> {
+pub fn roots_and_skips(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write) -> Result<(Vec<LoopArgs>, Vec<Skipped>), String> {
     let pairs = match paired(&args.config, &args.root)? {
         None => return Ok((vec![args.clone()], Vec::new())),
         Some(p) => p,
@@ -264,32 +196,19 @@ pub fn roots_and_skips(
     let (mut found, mut skipped) = (Vec::new(), Vec::new());
     for repo in &pairs.repos {
         match ensure_clone(shell, &pairs.dir, repo) {
-            Ok(main) => found.push(LoopArgs {
-                config: args.config.clone(),
-                root: main,
-            }),
+            Ok(main) => found.push(LoopArgs { config: args.config.clone(), root: main }),
             Err(e) => {
                 let _ = writeln!(err, "repository {repo} skipped: {e}");
                 skipped.push((repo.clone(), e));
             }
         }
     }
-    if found.is_empty() {
-        Err("no paired repository could be prepared".to_string())
-    } else {
-        Ok((found, skipped))
-    }
+    if found.is_empty() { Err("no paired repository could be prepared".to_string()) } else { Ok((found, skipped)) }
 }
 
 /// The root a single-repository command works in: without a `[workspace]` `root` as given; with one, the clone of
 /// `repo` (any case), or of the only paired repository when `repo` is `None`. A clone problem is said on `err`.
-pub fn root_for(
-    config: &Path,
-    root: &Path,
-    repo: Option<&str>,
-    shell: &dyn Shell,
-    err: &mut dyn Write,
-) -> Result<PathBuf, String> {
+pub fn root_for(config: &Path, root: &Path, repo: Option<&str>, shell: &dyn Shell, err: &mut dyn Write) -> Result<PathBuf, String> {
     if let Some(name) = repo.filter(|n| !valid_repo(n)) {
         return Err(format!("\"{name}\" is not a repository name (owner/name)"));
     }
@@ -301,10 +220,9 @@ pub fn root_for(
     };
     let known = pairs.repos.join(", ");
     let chosen = match (repo, pairs.repos.as_slice()) {
-        (Some(name), repos) => repos
-            .iter()
-            .find(|r| r.eq_ignore_ascii_case(name))
-            .ok_or_else(|| format!("{name} is not a paired repository (one of: {known})"))?,
+        (Some(name), repos) => {
+            repos.iter().find(|r| r.eq_ignore_ascii_case(name)).ok_or_else(|| format!("{name} is not a paired repository (one of: {known})"))?
+        }
         (None, [only]) => only,
         (None, _) => return Err(format!("name the repository with --repo (one of: {known})")),
     };
@@ -336,9 +254,7 @@ pub fn combine(outcomes: Vec<LoopOutcome>) -> LoopOutcome {
         ran = true;
     }
     match (ran, errors, busy) {
-        (false, _, _) => LoopOutcome::Refused(
-            first_refusal.unwrap_or_else(|| "no repository to run".to_string()),
-        ),
+        (false, _, _) => LoopOutcome::Refused(first_refusal.unwrap_or_else(|| "no repository to run".to_string())),
         (_, true, _) => LoopOutcome::Errors { changed },
         (_, _, true) => LoopOutcome::LockBusy,
         _ => LoopOutcome::Ok { changed },
@@ -347,12 +263,7 @@ pub fn combine(outcomes: Vec<LoopOutcome>) -> LoopOutcome {
 
 /// Runs `f` once per `roots`, in order, and combines the outcomes. A repository that refused while another did not has
 /// its reason said on `err`.
-pub fn each(
-    args: &LoopArgs,
-    shell: &dyn Shell,
-    err: &mut dyn Write,
-    f: &mut dyn FnMut(&LoopArgs, &mut dyn Write) -> LoopOutcome,
-) -> LoopOutcome {
+pub fn each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, f: &mut dyn FnMut(&LoopArgs, &mut dyn Write) -> LoopOutcome) -> LoopOutcome {
     each_applicable(args, shell, err, &mut |a, err| Some(f(a, err)))
 }
 
@@ -373,15 +284,8 @@ pub fn each_applicable(
     if answers.iter().all(Option::is_none) && !answers.is_empty() {
         return LoopOutcome::Ok { changed: false };
     }
-    let (applied, outcomes): (Vec<&LoopArgs>, Vec<LoopOutcome>) = all
-        .iter()
-        .zip(answers)
-        .filter_map(|(a, o)| o.map(|o| (a, o)))
-        .unzip();
-    if outcomes
-        .iter()
-        .any(|o| !matches!(o, LoopOutcome::Refused(_)))
-    {
+    let (applied, outcomes): (Vec<&LoopArgs>, Vec<LoopOutcome>) = all.iter().zip(answers).filter_map(|(a, o)| o.map(|o| (a, o))).unzip();
+    if outcomes.iter().any(|o| !matches!(o, LoopOutcome::Refused(_))) {
         for (a, o) in applied.iter().zip(&outcomes) {
             if let LoopOutcome::Refused(m) = o {
                 let _ = writeln!(err, "{} skipped: {m}", a.root.display());
@@ -397,11 +301,7 @@ mod tests {
     use crate::shared::shell::Recorder;
 
     fn fail(stderr: &str) -> CmdOut {
-        CmdOut {
-            stdout: String::new(),
-            stderr: stderr.to_string(),
-            status: Some(128),
-        }
+        CmdOut { stdout: String::new(), stderr: stderr.to_string(), status: Some(128) }
     }
 
     fn prompts_off(cmd: &Cmd) -> bool {
@@ -411,13 +311,7 @@ mod tests {
 
     /// The answers of a healthy clone at `main` to the commands after `remote get-url`: top level, fetch, branch, status, merge.
     fn healthy(main: &Path) -> Vec<CmdOut> {
-        vec![
-            Recorder::ok(&format!("{}\n", main.display())),
-            Recorder::ok(""),
-            Recorder::ok("main\n"),
-            Recorder::ok(""),
-            Recorder::ok("Already up to date."),
-        ]
+        vec![Recorder::ok(&format!("{}\n", main.display())), Recorder::ok(""), Recorder::ok("main\n"), Recorder::ok(""), Recorder::ok("Already up to date.")]
     }
 
     fn strs(cmd: &Cmd) -> Vec<&str> {
@@ -434,13 +328,7 @@ mod tests {
     #[test]
     fn repo_dirs_are_main_and_worktrees_under_the_repo() {
         let (m, w) = repo_dirs(Path::new("/w"), "o/r");
-        assert_eq!(
-            (m, w),
-            (
-                PathBuf::from("/w/o/r/main"),
-                PathBuf::from("/w/o/r/worktrees")
-            )
-        );
+        assert_eq!((m, w), (PathBuf::from("/w/o/r/main"), PathBuf::from("/w/o/r/worktrees")));
     }
 
     #[cfg(unix)]
@@ -452,36 +340,16 @@ mod tests {
         let link = link_parent.path().join("ws");
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
         let canonical_root = std::fs::canonicalize(link.join("o/r/main")).unwrap();
-        assert_eq!(
-            repo_of_root(&link, &canonical_root),
-            Some("o/r".to_string())
-        );
-        assert_eq!(
-            repo_of_root(&link, &link.join("o/r/main")),
-            Some("o/r".to_string())
-        );
+        assert_eq!(repo_of_root(&link, &canonical_root), Some("o/r".to_string()));
+        assert_eq!(repo_of_root(&link, &link.join("o/r/main")), Some("o/r".to_string()));
     }
 
     #[test]
     fn the_repository_of_a_clone_is_read_from_its_path() {
         let dir = Path::new("/ws");
-        assert_eq!(
-            repo_of_root(dir, Path::new("/ws/o/r/main")),
-            Some("o/r".to_string())
-        );
-        assert_eq!(
-            repo_of_root(dir, &repo_dirs(dir, "o/r").0),
-            Some("o/r".to_string())
-        );
-        for bad in [
-            "/ws/o/r",
-            "/ws/o/r/worktrees",
-            "/ws/o/r/main/x",
-            "/ws/o/main",
-            "/other/o/r/main",
-            "/ws/../o/r/main",
-            "/ws/o/../main",
-        ] {
+        assert_eq!(repo_of_root(dir, Path::new("/ws/o/r/main")), Some("o/r".to_string()));
+        assert_eq!(repo_of_root(dir, &repo_dirs(dir, "o/r").0), Some("o/r".to_string()));
+        for bad in ["/ws/o/r", "/ws/o/r/worktrees", "/ws/o/r/main/x", "/ws/o/main", "/other/o/r/main", "/ws/../o/r/main", "/ws/o/../main"] {
             assert_eq!(repo_of_root(dir, Path::new(bad)), None, "{bad}");
         }
     }
@@ -496,19 +364,9 @@ mod tests {
         let calls = shell.calls.borrow();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].program, "git");
-        assert_eq!(
-            strs(&calls[0]),
-            [
-                "clone",
-                "https://github.com/o/r.git",
-                main.to_str().unwrap()
-            ]
-        );
+        assert_eq!(strs(&calls[0]), ["clone", "https://github.com/o/r.git", main.to_str().unwrap()]);
         assert_eq!(calls[0].timeout, Duration::from_secs(600));
-        assert!(
-            calls[0].env_only.is_none(),
-            "the host's credentials stay visible to git"
-        );
+        assert!(calls[0].env_only.is_none(), "the host's credentials stay visible to git");
         assert!(prompts_off(&calls[0]));
     }
 
@@ -517,19 +375,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shell = Recorder::new(vec![Recorder::ok("")]);
         ensure_clone(&shell, dir.path(), "o/r").unwrap();
-        assert!(
-            dir.path().join("o/r/worktrees").is_dir(),
-            "the implement loop reads it before it makes the first worktree"
-        );
+        assert!(dir.path().join("o/r/worktrees").is_dir(), "the implement loop reads it before it makes the first worktree");
 
         let (dir, main) = with_main();
         let mut script = vec![Recorder::ok("https://github.com/o/r.git\n")];
         script.extend(healthy(&main));
         ensure_clone(&Recorder::new(script), dir.path(), "o/r").unwrap();
-        assert!(
-            dir.path().join("o/r/worktrees").is_dir(),
-            "an existing clone gets it too"
-        );
+        assert!(dir.path().join("o/r/worktrees").is_dir(), "an existing clone gets it too");
     }
 
     #[test]
@@ -545,52 +397,28 @@ mod tests {
         assert_eq!(strs(&calls[1]), ["-C", m, "rev-parse", "--show-toplevel"]);
         assert_eq!(strs(&calls[2]), ["-C", m, "fetch", "--prune", "origin"]);
         assert_eq!(calls[2].timeout, Duration::from_secs(120));
-        assert_eq!(
-            strs(&calls[3]),
-            ["-C", m, "symbolic-ref", "-q", "--short", "HEAD"]
-        );
+        assert_eq!(strs(&calls[3]), ["-C", m, "symbolic-ref", "-q", "--short", "HEAD"]);
         assert_eq!(strs(&calls[4]), ["-C", m, "status", "--porcelain"]);
-        assert_eq!(
-            strs(&calls[5]),
-            ["-C", m, "merge", "--ff-only", "origin/main"]
-        );
+        assert_eq!(strs(&calls[5]), ["-C", m, "merge", "--ff-only", "origin/main"]);
         assert_eq!(calls.len(), 6);
-        assert!(
-            calls.iter().all(prompts_off),
-            "every git command runs with prompts off"
-        );
+        assert!(calls.iter().all(prompts_off), "every git command runs with prompts off");
     }
 
     fn run_git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
             .args(args)
             .current_dir(dir)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     fn commit_owners(origin: &Path, owner: &str) {
         let f = origin.join(".claude/factory");
         std::fs::create_dir_all(&f).unwrap();
-        std::fs::write(
-            f.join("owners.json"),
-            format!("{{\"intake\": \"{owner}\"}}"),
-        )
-        .unwrap();
+        std::fs::write(f.join("owners.json"), format!("{{\"intake\": \"{owner}\"}}")).unwrap();
         run_git(origin, &["add", "-A"]);
         run_git(origin, &["commit", "-q", "-m", owner]);
     }
@@ -604,37 +432,21 @@ mod tests {
         commit_owners(&origin, "skill");
         let (main, _) = repo_dirs(dir.path(), "o/r");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
-        run_git(
-            dir.path(),
-            &[
-                "clone",
-                "-q",
-                origin.to_str().unwrap(),
-                main.to_str().unwrap(),
-            ],
-        );
+        run_git(dir.path(), &["clone", "-q", origin.to_str().unwrap(), main.to_str().unwrap()]);
         (dir, origin, main)
     }
 
     fn real() -> crate::shared::shell::RealShell {
-        crate::shared::shell::RealShell {
-            interrupted: || false,
-        }
+        crate::shared::shell::RealShell { interrupted: || false }
     }
 
     #[test]
     fn a_clone_moves_forward_so_a_new_owner_is_read() {
         let (_dir, origin, main) = real_clone();
-        assert_eq!(
-            crate::config::owner(&main, "intake"),
-            Ok("skill".to_string())
-        );
+        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
         commit_owners(&origin, "kiln");
         refresh_clone(&real(), &main, "o/r").unwrap();
-        assert_eq!(
-            crate::config::owner(&main, "intake"),
-            Ok("kiln".to_string())
-        );
+        assert_eq!(crate::config::owner(&main, "intake"), Ok("kiln".to_string()));
     }
 
     #[test]
@@ -643,14 +455,8 @@ mod tests {
         commit_owners(&origin, "kiln");
         std::fs::write(main.join("local.txt"), "mine").unwrap();
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
-        assert!(
-            err.contains("uncommitted") || err.contains("dirty"),
-            "{err}"
-        );
-        assert_eq!(
-            crate::config::owner(&main, "intake"),
-            Ok("skill".to_string())
-        );
+        assert!(err.contains("uncommitted") || err.contains("dirty"), "{err}");
+        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
         assert!(main.join("local.txt").exists());
     }
 
@@ -661,10 +467,7 @@ mod tests {
         run_git(&main, &["checkout", "-q", "--detach"]);
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
         assert!(err.contains("detached"), "{err}");
-        assert_eq!(
-            crate::config::owner(&main, "intake"),
-            Ok("skill".to_string())
-        );
+        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
     }
 
     #[test]
@@ -677,10 +480,7 @@ mod tests {
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
         assert!(err.contains("fast-forward"), "{err}");
         assert!(main.join("a.txt").exists());
-        assert_eq!(
-            crate::config::owner(&main, "intake"),
-            Ok("skill".to_string())
-        );
+        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
     }
 
     #[test]
@@ -704,24 +504,14 @@ mod tests {
 
     #[test]
     fn origin_may_be_https_or_ssh_with_or_without_dot_git() {
-        for origin in [
-            "https://github.com/o/r",
-            "https://github.com/o/r.git",
-            "git@github.com:o/r.git",
-            "git@github.com:o/r",
-            "https://github.com/O/R.git",
-        ] {
+        for origin in ["https://github.com/o/r", "https://github.com/o/r.git", "git@github.com:o/r.git", "git@github.com:o/r", "https://github.com/O/R.git"] {
             let (dir, main) = with_main();
             let mut script = vec![Recorder::ok(&format!("{origin}\n"))];
             script.extend(healthy(&main));
             let shell = Recorder::new(script);
             assert!(ensure_clone(&shell, dir.path(), "o/r").is_ok(), "{origin}");
         }
-        for origin in [
-            "https://github.com/o/r.git/extra",
-            "https://example.com/o/r.git",
-            "https://token@github.com/o/r.git",
-        ] {
+        for origin in ["https://github.com/o/r.git/extra", "https://example.com/o/r.git", "https://token@github.com/o/r.git"] {
             let (dir, _) = with_main();
             let shell = Recorder::new(vec![Recorder::ok(&format!("{origin}\n"))]);
             assert!(ensure_clone(&shell, dir.path(), "o/r").is_err(), "{origin}");
@@ -730,11 +520,9 @@ mod tests {
 
     #[test]
     fn an_origin_error_never_shows_credentials_in_the_url() {
-        for origin in [
-            "https://x-access-token:ghs_SECRET@github.com/o/other.git",
-            "ssh://deploy:ghs_SECRET@github.com/o/other.git",
-            "git@github.com:o/other.git",
-        ] {
+        for origin in
+            ["https://x-access-token:ghs_SECRET@github.com/o/other.git", "ssh://deploy:ghs_SECRET@github.com/o/other.git", "git@github.com:o/other.git"]
+        {
             let (dir, _) = with_main();
             let shell = Recorder::new(vec![Recorder::ok(&format!("{origin}\n"))]);
             let err = ensure_clone(&shell, dir.path(), "o/r").unwrap_err();
@@ -750,12 +538,7 @@ mod tests {
         let (dir, main) = with_main();
         let shell = Recorder::new(vec![fail("fatal: not a git repository\nmore")]);
         let err = ensure_clone(&shell, dir.path(), "o/r").unwrap_err();
-        assert!(
-            err.contains("not a git checkout")
-                && err.contains("not a git repository")
-                && !err.contains("more"),
-            "{err}"
-        );
+        assert!(err.contains("not a git checkout") && err.contains("not a git repository") && !err.contains("more"), "{err}");
         assert!(main.is_dir());
         assert_eq!(shell.calls.borrow().len(), 1);
     }
@@ -763,26 +546,14 @@ mod tests {
     #[test]
     fn a_failed_clone_or_fetch_is_an_error_with_only_the_first_line_of_stderr() {
         let dir = tempfile::tempdir().unwrap();
-        let shell = Recorder::new(vec![fail(
-            "fatal: auth failed for https://x:ghs_SECRET@github.com/o/r\nSECOND ghs_LINE",
-        )]);
+        let shell = Recorder::new(vec![fail("fatal: auth failed for https://x:ghs_SECRET@github.com/o/r\nSECOND ghs_LINE")]);
         let err = ensure_clone(&shell, dir.path(), "o/r").unwrap_err();
-        assert!(
-            err.contains("clone") && err.contains("auth failed") && !err.contains("SECOND"),
-            "{err}"
-        );
+        assert!(err.contains("clone") && err.contains("auth failed") && !err.contains("SECOND"), "{err}");
 
         let (dir, main) = with_main();
-        let shell = Recorder::new(vec![
-            Recorder::ok("git@github.com:o/r.git"),
-            Recorder::ok(&format!("{}\n", main.display())),
-            fail("fatal: boom\nSECOND"),
-        ]);
+        let shell = Recorder::new(vec![Recorder::ok("git@github.com:o/r.git"), Recorder::ok(&format!("{}\n", main.display())), fail("fatal: boom\nSECOND")]);
         let err = ensure_clone(&shell, dir.path(), "o/r").unwrap_err();
-        assert!(
-            err.contains("fetch") && err.contains("boom") && !err.contains("SECOND"),
-            "{err}"
-        );
+        assert!(err.contains("fetch") && err.contains("boom") && !err.contains("SECOND"), "{err}");
     }
 
     #[test]
@@ -798,22 +569,10 @@ mod tests {
     #[test]
     fn credentials_in_a_url_of_gits_error_are_dropped() {
         for (line, shown) in [
-            (
-                "fatal: unable to access 'https://x:ghs_SECRET@github.com/o/r.git/'",
-                "fatal: unable to access 'https://github.com/o/r.git/'",
-            ),
-            (
-                "fatal: bad ssh://deploy:ghs_SECRET@github.com/o/r",
-                "fatal: bad ssh://github.com/o/r",
-            ),
-            (
-                "fatal: cannot reach x-access-token:ghs_SECRET@github.com/o/r",
-                "fatal: cannot reach github.com/o/r",
-            ),
-            (
-                "fatal: git@github.com:o/r.git denied",
-                "fatal: git@github.com:o/r.git denied",
-            ),
+            ("fatal: unable to access 'https://x:ghs_SECRET@github.com/o/r.git/'", "fatal: unable to access 'https://github.com/o/r.git/'"),
+            ("fatal: bad ssh://deploy:ghs_SECRET@github.com/o/r", "fatal: bad ssh://github.com/o/r"),
+            ("fatal: cannot reach x-access-token:ghs_SECRET@github.com/o/r", "fatal: cannot reach github.com/o/r"),
+            ("fatal: git@github.com:o/r.git denied", "fatal: git@github.com:o/r.git denied"),
         ] {
             let got = first_line(&fail(line));
             assert_eq!(got, shown);
@@ -824,10 +583,7 @@ mod tests {
     fn args_with(dir: &Path, toml: &str) -> LoopArgs {
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs {
-            config,
-            root: dir.join("root"),
-        }
+        LoopArgs { config, root: dir.join("root") }
     }
 
     fn two_repos(dir: &Path) -> LoopArgs {
@@ -843,13 +599,7 @@ mod tests {
 
     fn one_repo(dir: &Path) -> LoopArgs {
         let ws = dir.join("ws");
-        args_with(
-            dir,
-            &format!(
-                "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n",
-                ws.display()
-            ),
-        )
+        args_with(dir, &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n", ws.display()))
     }
 
     #[test]
@@ -858,10 +608,7 @@ mod tests {
         let args = args_with(dir.path(), "allowed_authors = []\n");
         let shell = Recorder::new(vec![]);
         let mut err = Vec::new();
-        assert_eq!(
-            root_for(&args.config, &args.root, None, &shell, &mut err),
-            Ok(args.root.clone())
-        );
+        assert_eq!(root_for(&args.config, &args.root, None, &shell, &mut err), Ok(args.root.clone()));
         assert!(shell.calls.borrow().is_empty() && err.is_empty());
     }
 
@@ -870,13 +617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = args_with(dir.path(), "allowed_authors = []\n");
         let shell = Recorder::new(vec![]);
-        let got = root_for(
-            &args.config,
-            &args.root,
-            Some("o/r"),
-            &shell,
-            &mut Vec::new(),
-        );
+        let got = root_for(&args.config, &args.root, Some("o/r"), &shell, &mut Vec::new());
         assert_eq!(got, Err("--repo needs [workspace]".to_string()));
         assert!(shell.calls.borrow().is_empty());
     }
@@ -897,10 +638,7 @@ mod tests {
         let args = two_repos(dir.path());
         let shell = Recorder::new(vec![]);
         let got = root_for(&args.config, &args.root, None, &shell, &mut Vec::new());
-        assert_eq!(
-            got,
-            Err("name the repository with --repo (one of: o/a, o/b)".to_string())
-        );
+        assert_eq!(got, Err("name the repository with --repo (one of: o/a, o/b)".to_string()));
         assert!(shell.calls.borrow().is_empty());
     }
 
@@ -909,14 +647,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = two_repos(dir.path());
         let shell = Recorder::new(vec![]);
-        let got = root_for(
-            &args.config,
-            &args.root,
-            Some("o/zzz"),
-            &shell,
-            &mut Vec::new(),
-        )
-        .unwrap_err();
+        let got = root_for(&args.config, &args.root, Some("o/zzz"), &shell, &mut Vec::new()).unwrap_err();
         assert!(got.contains("o/zzz") && got.contains("o/a, o/b"), "{got}");
         assert!(shell.calls.borrow().is_empty());
     }
@@ -926,19 +657,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = two_repos(dir.path());
         let shell = Recorder::new(vec![Recorder::ok("")]);
-        let got = root_for(
-            &args.config,
-            &args.root,
-            Some("O/B"),
-            &shell,
-            &mut Vec::new(),
-        );
+        let got = root_for(&args.config, &args.root, Some("O/B"), &shell, &mut Vec::new());
         assert_eq!(got, Ok(dir.path().join("ws/o/b/main")));
-        assert!(
-            strs(&shell.calls.borrow()[0])
-                .join(" ")
-                .contains("o/b/main")
-        );
+        assert!(strs(&shell.calls.borrow()[0]).join(" ").contains("o/b/main"));
     }
 
     #[test]
@@ -946,14 +667,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = args_with(dir.path(), "allowed_authors = []\n");
         let shell = Recorder::new(vec![]);
-        let got = root_for(
-            &args.config,
-            &args.root,
-            Some("../etc"),
-            &shell,
-            &mut Vec::new(),
-        )
-        .unwrap_err();
+        let got = root_for(&args.config, &args.root, Some("../etc"), &shell, &mut Vec::new()).unwrap_err();
         assert!(got.contains("not a repository name"), "{got}");
     }
 
@@ -965,11 +679,7 @@ mod tests {
         let mut err = Vec::new();
         let got = root_for(&args.config, &args.root, None, &shell, &mut err).unwrap_err();
         assert!(got.contains("o/a"), "{got}");
-        assert!(
-            String::from_utf8(err)
-                .unwrap()
-                .contains("no such repository")
-        );
+        assert!(String::from_utf8(err).unwrap().contains("no such repository"));
     }
 
     #[test]
@@ -996,11 +706,7 @@ mod tests {
             LoopOutcome::Ok { changed: true }
         });
         let ws = dir.path().join("ws");
-        assert_eq!(
-            seen,
-            [ws.join("o/a/main"), ws.join("o/b/main")],
-            "one product with two repos: a call per repo"
-        );
+        assert_eq!(seen, [ws.join("o/a/main"), ws.join("o/b/main")], "one product with two repos: a call per repo");
         assert_eq!(shell.calls.borrow().len(), 2);
         assert_eq!(out, LoopOutcome::Ok { changed: true });
     }
@@ -1018,10 +724,7 @@ mod tests {
         });
         assert_eq!(seen, [dir.path().join("ws/o/b/main")]);
         let said = String::from_utf8(err).unwrap();
-        assert!(
-            said.contains("o/a") && said.contains("no such repository"),
-            "{said}"
-        );
+        assert!(said.contains("o/a") && said.contains("no such repository"), "{said}");
         assert_eq!(said.lines().count(), 1);
     }
 
@@ -1033,10 +736,7 @@ mod tests {
         let (found, skipped) = roots_and_skips(&args, &shell, &mut Vec::new()).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(skipped.len(), 1);
-        assert!(
-            skipped[0].0 == "o/a" && skipped[0].1.contains("no such repository"),
-            "{skipped:?}"
-        );
+        assert!(skipped[0].0 == "o/a" && skipped[0].1.contains("no such repository"), "{skipped:?}");
     }
 
     #[test]
@@ -1050,19 +750,11 @@ mod tests {
                 dir.path().join("ws").display()
             ),
         );
-        let full = crate::config::load(&args.root, &args.config)
-            .unwrap_err()
-            .join("\n");
-        assert!(
-            full.contains("config.json") && full.contains("products[2] has no [[products.repos]]"),
-            "{full}"
-        );
+        let full = crate::config::load(&args.root, &args.config).unwrap_err().join("\n");
+        assert!(full.contains("config.json") && full.contains("products[2] has no [[products.repos]]"), "{full}");
         let shell = Recorder::new(vec![]);
         assert_eq!(roots(&args, &shell, &mut Vec::new()).unwrap_err(), full);
-        assert_eq!(
-            root_for(&args.config, &args.root, None, &shell, &mut Vec::new()).unwrap_err(),
-            full
-        );
+        assert_eq!(root_for(&args.config, &args.root, None, &shell, &mut Vec::new()).unwrap_err(), full);
         assert!(shell.calls.borrow().is_empty());
     }
 
@@ -1074,9 +766,7 @@ mod tests {
         let mut err = Vec::new();
         assert!(roots(&args, &shell, &mut err).is_err());
         let shell = Recorder::new(vec![fail("fatal: x"), fail("fatal: y")]);
-        let out = each(&args, &shell, &mut err, &mut |_, _| {
-            panic!("no repository to run")
-        });
+        let out = each(&args, &shell, &mut err, &mut |_, _| panic!("no repository to run"));
         assert!(matches!(out, LoopOutcome::Refused(_)), "{out:?}");
     }
 
@@ -1089,11 +779,7 @@ mod tests {
         let mut n = 0;
         let out = each(&args, &shell, &mut err, &mut |_, _| {
             n += 1;
-            if n == 1 {
-                LoopOutcome::Refused("not owned".into())
-            } else {
-                LoopOutcome::Ok { changed: false }
-            }
+            if n == 1 { LoopOutcome::Refused("not owned".into()) } else { LoopOutcome::Ok { changed: false } }
         });
         assert_eq!(out, LoopOutcome::Ok { changed: false });
         assert!(String::from_utf8(err).unwrap().contains("not owned"));
@@ -1105,27 +791,11 @@ mod tests {
         let refused = |m: &str| Refused(m.to_string());
         assert_eq!(combine(vec![]), refused("no repository to run"));
         assert_eq!(combine(vec![refused("a"), refused("b")]), refused("a"));
-        assert_eq!(
-            combine(vec![refused("a"), Ok { changed: false }]),
-            Ok { changed: false }
-        );
-        assert_eq!(
-            combine(vec![Ok { changed: false }, Ok { changed: true }]),
-            Ok { changed: true }
-        );
+        assert_eq!(combine(vec![refused("a"), Ok { changed: false }]), Ok { changed: false });
+        assert_eq!(combine(vec![Ok { changed: false }, Ok { changed: true }]), Ok { changed: true });
         assert_eq!(combine(vec![Ok { changed: true }, LockBusy]), LockBusy);
-        assert_eq!(
-            combine(vec![
-                LockBusy,
-                Ok { changed: true },
-                Errors { changed: false }
-            ]),
-            Errors { changed: true }
-        );
-        assert_eq!(
-            combine(vec![Errors { changed: false }, LockBusy, refused("x")]),
-            Errors { changed: false }
-        );
+        assert_eq!(combine(vec![LockBusy, Ok { changed: true }, Errors { changed: false }]), Errors { changed: true });
+        assert_eq!(combine(vec![Errors { changed: false }, LockBusy, refused("x")]), Errors { changed: false });
         assert_eq!(combine(vec![LockBusy]), LockBusy);
     }
 }

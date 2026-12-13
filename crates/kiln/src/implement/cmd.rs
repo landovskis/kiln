@@ -16,9 +16,7 @@ use std::time::Duration;
 use kiln_core::accept::OwnerInputs;
 use kiln_core::approval::Review;
 use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
-use kiln_core::implement_answers::{
-    EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer,
-};
+use kiln_core::implement_answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use kiln_core::import_check::{ImportLimits, Mode};
 use kiln_core::pr_text::PrInput;
 use kiln_core::trust::Trust;
@@ -39,9 +37,8 @@ use crate::implement::gh::AppGh;
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::pass::to_review::{PrReading, ReviewReads};
 use crate::implement::pass::{
-    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq,
-    ImplementEnv, ImplementOpts, ImplementReport, ImplementStations, OwnerRun, PrepareReq,
-    Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
+    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementEnv, ImplementOpts, ImplementReport, ImplementStations,
+    OwnerRun, PrepareReq, Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
 };
 use crate::implement::real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
@@ -68,13 +65,7 @@ pub struct Parsed {
 
 /// `implement once [--dry-run] [--max N] [--project ID] [--issue KEY] --config <file> [--root <dir>]`.
 pub fn parse(args: &[String]) -> Result<Parsed, String> {
-    if !matches!(
-        (
-            args.first().map(String::as_str),
-            args.get(1).map(String::as_str)
-        ),
-        (Some("implement"), Some("once"))
-    ) {
+    if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("implement"), Some("once"))) {
         return Err(crate::USAGE.to_string());
     }
     let mut rest = args.iter().skip(2);
@@ -83,29 +74,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
         match arg.as_str() {
             "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
             "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--project" => {
-                opts.project = Some(
-                    rest.next()
-                        .ok_or("--project needs a Linear project id")?
-                        .clone(),
-                )
-            }
-            "--issue" => {
-                opts.issue = Some(
-                    rest.next()
-                        .ok_or("--issue needs an issue identifier such as CLM-12")?
-                        .clone(),
-                )
-            }
+            "--project" => opts.project = Some(rest.next().ok_or("--project needs a Linear project id")?.clone()),
+            "--issue" => opts.issue = Some(rest.next().ok_or("--issue needs an issue identifier such as CLM-12")?.clone()),
             "--dry-run" => opts.dry_run = true,
             "--max" => {
                 let n = rest.next().ok_or("--max needs a number")?;
-                opts.max = Some(
-                    n.parse::<u32>()
-                        .ok()
-                        .filter(|n| *n > 0)
-                        .ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?,
-                );
+                opts.max = Some(n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?);
             }
             other => return Err(format!("unexpected argument {other}\n{}", crate::USAGE)),
         }
@@ -144,16 +118,9 @@ pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(),
             ));
         }
     }
-    let implement = cfg.implement().map_err(|problems| {
-        format!(
-            "the pass is refused: the [implement] section has problems: {}",
-            problems.join("; ")
-        )
-    })?;
+    let implement = cfg.implement().map_err(|problems| format!("the pass is refused: the [implement] section has problems: {}", problems.join("; ")))?;
     if !implement.enabled {
-        return Err(
-            "the pass is refused: [implement] enabled is not true in the configuration".to_string(),
-        );
+        return Err("the pass is refused: [implement] enabled is not true in the configuration".to_string());
     }
     if implement.sonar.is_none() {
         return Err(
@@ -166,12 +133,7 @@ pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(),
                 .to_string(),
         );
     }
-    cfg.runner().map_err(|problems| {
-        format!(
-            "the pass is refused: the [runner] section has problems: {}",
-            problems.join("; ")
-        )
-    })?;
+    cfg.runner().map_err(|problems| format!("the pass is refused: the [runner] section has problems: {}", problems.join("; ")))?;
     Ok(())
 }
 
@@ -181,10 +143,7 @@ pub fn stopped_on(report: &ImplementReport, interrupted: bool) -> Option<String>
         (true, _) => Some("interrupted".to_string()),
         (false, _) if report.stopped.is_some() => report.stopped.clone(),
         (false, 0) => None,
-        (false, n) => Some(format!(
-            "finished with {n} error{}",
-            if n == 1 { "" } else { "s" }
-        )),
+        (false, n) => Some(format!("finished with {n} error{}", if n == 1 { "" } else { "s" })),
     }
 }
 
@@ -196,9 +155,7 @@ pub trait ImplementLog {
 
 impl ImplementLog for Store {
     fn record(&self, pass: &ImplementPass) -> Result<(), String> {
-        self.record_implement_pass(pass)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        self.record_implement_pass(pass).map(|_| ()).map_err(|e| e.to_string())
     }
     fn last(&self) -> Result<Option<ImplementPass>, String> {
         self.last_implement_pass().map_err(|e| e.to_string())
@@ -222,13 +179,7 @@ pub fn finish_pass(
     let Some(log) = log.filter(|_| !dry_run) else {
         return ok;
     };
-    let row = ImplementPass {
-        started_at,
-        ended_at,
-        advanced: report.advanced,
-        handed_back: report.handed_back,
-        stopped_on: stopped_on(report, interrupted),
-    };
+    let row = ImplementPass { started_at, ended_at, advanced: report.advanced, handed_back: report.handed_back, stopped_on: stopped_on(report, interrupted) };
     match log.record(&row).and_then(|()| log.last()) {
         Ok(last) => {
             let _ = writeln!(out, "{}", status::last_implement_pass_line(last.as_ref()));
@@ -246,13 +197,8 @@ pub fn finish_pass(
 /// The `DATABASE_URL` of the line `export DATABASE_URL=...` that `just db` prints: a `postgres://` URL for the loopback host
 /// only, of plain characters. The error never holds the URL (it holds a password, however well known).
 pub fn parse_db_url(stdout: &str) -> Result<String, String> {
-    let line = stdout
-        .lines()
-        .find_map(|l| l.trim().strip_prefix("export DATABASE_URL="))
-        .ok_or("`just db` printed no `export DATABASE_URL=` line")?;
-    let plain = line
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || ":/@.-_".contains(c));
+    let line = stdout.lines().find_map(|l| l.trim().strip_prefix("export DATABASE_URL=")).ok_or("`just db` printed no `export DATABASE_URL=` line")?;
+    let plain = line.chars().all(|c| c.is_ascii_alphanumeric() || ":/@.-_".contains(c));
     let host = line
         .strip_prefix("postgres://")
         .and_then(|rest| rest.rsplit_once('@'))
@@ -286,11 +232,7 @@ impl JustDb<'_> {
         cmd.env_remove = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
         let out = self.shell.run(&cmd);
         if out.status != Some(0) {
-            return Err(format!(
-                "`just db` failed (status {:?}): {}",
-                out.status,
-                out.stderr.trim().chars().take(300).collect::<String>()
-            ));
+            return Err(format!("`just db` failed (status {:?}): {}", out.status, out.stderr.trim().chars().take(300).collect::<String>()));
         }
         let url = parse_db_url(&out.stdout)?;
         *self.url.borrow_mut() = Some(url.clone());
@@ -304,24 +246,17 @@ impl JustDb<'_> {
 /// run and leave a pushed branch and a hand-back. The token is never kept or printed.
 fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(), String> {
     let limit = Duration::from_secs(30);
-    batch.app_token().map(|_| ()).map_err(|e| {
-        format!("the GitHub App key is unusable, so no branch can be pushed and no PR opened: {e}")
-    })?;
+    batch.app_token().map(|_| ()).map_err(|e| format!("the GitHub App key is unusable, so no branch can be pushed and no PR opened: {e}"))?;
     // As the person: the factory's own tokens are not in the environment.
     let mut auth = Cmd::new("gh", &["auth", "status"], limit);
     auth.env_remove = vec!["GH_TOKEN".to_string(), "GITHUB_TOKEN".to_string()];
     let out = shell.run(&auth);
     if out.status != Some(0) {
-        return Err(format!(
-            "`gh auth status` failed, so the person is not logged in to gh: {}",
-            out.stderr.trim()
-        ));
+        return Err(format!("`gh auth status` failed, so the person is not logged in to gh: {}", out.stderr.trim()));
     }
     for tool in ["just", "npm", "npx", "python3"] {
         if shell.run(&Cmd::new(tool, &["--version"], limit)).status != Some(0) {
-            return Err(format!(
-                "`{tool}` is not on PATH (`{tool} --version` failed), and the gates need it"
-            ));
+            return Err(format!("`{tool}` is not on PATH (`{tool} --version` failed), and the gates need it"));
         }
     }
     // `docker --version` answers without a daemon; `docker info` fails when it is down.
@@ -329,49 +264,21 @@ fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(),
         return Err("`docker` is not usable (`docker info` failed: not installed, or its daemon is down), and the gates' database needs it".to_string());
     }
     // `lsof` has no version flag that every system answers to: ask the shell whether it is on PATH (the program is `$0`).
-    if shell
-        .run(&Cmd::new(
-            "sh",
-            &["-c", "command -v \"$0\" >/dev/null", "lsof"],
-            limit,
-        ))
-        .status
-        != Some(0)
-    {
-        return Err(
-            "`lsof` is not on PATH, and a dead gate cannot be shown to be Kiln's own without it"
-                .to_string(),
-        );
+    if shell.run(&Cmd::new("sh", &["-c", "command -v \"$0\" >/dev/null", "lsof"], limit)).status != Some(0) {
+        return Err("`lsof` is not on PATH, and a dead gate cannot be shown to be Kiln's own without it".to_string());
     }
     let mutants = tools_dir.join("bin").join("cargo-mutants");
     if !mutants.is_file() {
-        return Err(format!(
-            "{} is missing: the tests gate needs the pinned cargo-mutants",
-            mutants.display()
-        ));
+        return Err(format!("{} is missing: the tests gate needs the pinned cargo-mutants", mutants.display()));
     }
     Ok(())
 }
 
 /// Whether `root` is the main checkout: a live pass derives the worktrees, the gates and the factory scripts from it.
 fn require_main_checkout(shell: &dyn Shell, root: &Path) -> Result<(), String> {
-    let listed = shell.run(&Cmd::new(
-        "git",
-        &[
-            "-C",
-            &root.to_string_lossy(),
-            "worktree",
-            "list",
-            "--porcelain",
-        ],
-        Duration::from_secs(30),
-    ));
+    let listed = shell.run(&Cmd::new("git", &["-C", &root.to_string_lossy(), "worktree", "list", "--porcelain"], Duration::from_secs(30)));
     if listed.status != Some(0) {
-        return Err(format!(
-            "`git worktree list` failed in {}: {}",
-            root.display(),
-            listed.stderr.trim()
-        ));
+        return Err(format!("`git worktree list` failed in {}: {}", root.display(), listed.stderr.trim()));
     }
     let main_dir = crate::loops::main_dir_from(&listed.stdout)?;
     if std::fs::canonicalize(&main_dir).unwrap_or_else(|_| main_dir.clone()) != root {
@@ -387,8 +294,7 @@ fn require_main_checkout(shell: &dyn Shell, root: &Path) -> Result<(), String> {
 /// A directory only the user may enter, made when it is missing.
 fn private_dir(path: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(path).map_err(|e| format!("{} cannot be made: {e}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("{} cannot be made private: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{} cannot be made private: {e}", path.display()))?;
     Ok(path.to_path_buf())
 }
 
@@ -465,18 +371,13 @@ pub fn run_end<R: GhRunner>(
     implement_refusal(root, cfg, opts.dry_run)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
-    let linear = LinearClient::new(deps.linear_url.to_string(), token)
-        .with_repo(cfg.repo.clone())
-        .with_triage_state(cfg.states.triage.clone());
+    let linear = LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone()).with_triage_state(cfg.states.triage.clone());
     if opts.dry_run {
-        return dry_pass(cfg, &linear, opts, deps, out, err)
-            .map(|ok| ImplementEnd::Done { ok, changed: false });
+        return dry_pass(cfg, &linear, opts, deps, out, err).map(|ok| ImplementEnd::Done { ok, changed: false });
     }
 
     // The lock first, then the database: a pass that finds the lock held creates and migrates nothing.
-    let Some((_lock, store)) =
-        crate::begin_live_pass_with(&lock::implement_lock_path(&cfg.db_path), &cfg.db_path, out)?
-    else {
+    let Some((_lock, store)) = crate::begin_live_pass_with(&lock::implement_lock_path(&cfg.db_path), &cfg.db_path, out)? else {
         return Ok(ImplementEnd::LockBusy);
     };
     crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
@@ -484,41 +385,17 @@ pub fn run_end<R: GhRunner>(
     // A station, a gate or a push is running when an interrupt comes: the handlers let the pass end between two steps.
     (deps.install_handlers)();
     let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
-    let batch = BatchPy {
-        shell: deps.shell,
-        factory_dir: root.join(".claude").join("factory"),
-    };
+    let batch = BatchPy { shell: deps.shell, factory_dir: root.join(".claude").join("factory") };
     preflight(&batch, deps.shell, &implement.tools_dir)?;
     let runner = cfg.runner().map_err(|problems| problems.join("; "))?;
     (deps.prepare_host)(runner, err)?;
 
     let started_at = (deps.now)();
-    let live = Live {
-        cfg,
-        root,
-        shell: deps.shell,
-        linear: &linear,
-        store: &store,
-        secrets: &secrets,
-        opts,
-        now: &*deps.now,
-        interrupted: &*deps.interrupted,
-    };
+    let live = Live { cfg, root, shell: deps.shell, linear: &linear, store: &store, secrets: &secrets, opts, now: &*deps.now, interrupted: &*deps.interrupted };
     let report = (deps.live)(&live)?;
     let ended_at = (deps.now)();
-    let ok = finish_pass(
-        &report,
-        false,
-        (started_at, ended_at),
-        (deps.interrupted)(),
-        Some(&store),
-        out,
-        err,
-    );
-    Ok(ImplementEnd::Done {
-        ok,
-        changed: implement_changed(&report, false),
-    })
+    let ok = finish_pass(&report, false, (started_at, ended_at), (deps.interrupted)(), Some(&store), out, err);
+    Ok(ImplementEnd::Done { ok, changed: implement_changed(&report, false) })
 }
 
 /// Whether an implement pass did something: a live pass that moved an issue at least one step or handed one back.
@@ -568,15 +445,7 @@ fn dry_pass<R: GhRunner>(
     let started_at = (deps.now)();
     let report = implement_once(&env, opts);
     let ended_at = (deps.now)();
-    Ok(finish_pass(
-        &report,
-        true,
-        (started_at, ended_at),
-        (deps.interrupted)(),
-        None,
-        out,
-        err,
-    ))
+    Ok(finish_pass(&report, true, (started_at, ended_at), (deps.interrupted)(), None, out, err))
 }
 
 /// The real pass's gates: the docs gate on the host, red, green and tests in the gate sandbox, all under one limit on heavy steps.
@@ -590,15 +459,7 @@ fn assemble_gates<'a>(
     restricted_uid: u32,
     invocation: Invocation,
 ) -> RealGates<'a> {
-    real_gates(
-        cfg,
-        gate,
-        steps,
-        database,
-        sandbox_cfg,
-        restricted_uid,
-        invocation,
-    )
+    real_gates(cfg, gate, steps, database, sandbox_cfg, restricted_uid, invocation)
 }
 
 /// Removes the gate sandboxes a crashed pass left (those of the Kiln prefix and old enough to be dead, as at the start of
@@ -607,23 +468,12 @@ fn start_up_sweep(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, now: i64, err:
     match sweep_stale(sandbox, now, cfg, Duration::ZERO) {
         Ok(sweep) => {
             for (name, why) in &sweep.failed {
-                let _ = writeln!(
-                    err,
-                    "kiln: stale gate sandbox {name} was not removed: {why}"
-                );
+                let _ = writeln!(err, "kiln: stale gate sandbox {name} was not removed: {why}");
             }
-            let _ = writeln!(
-                err,
-                "stale gate sandboxes: {} removed, {} not removed",
-                sweep.removed.len(),
-                sweep.failed.len()
-            );
+            let _ = writeln!(err, "stale gate sandboxes: {} removed, {} not removed", sweep.removed.len(), sweep.failed.len());
         }
         Err(why) => {
-            let _ = writeln!(
-                err,
-                "kiln: the gate sandboxes could not be listed, so none was swept: {why}"
-            );
+            let _ = writeln!(err, "kiln: the gate sandboxes could not be listed, so none was swept: {why}");
         }
     }
 }
@@ -637,82 +487,36 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
     let shell = live.shell;
     let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
     let runner = cfg.runner().map_err(|problems| problems.join("; "))?;
-    let sonar_cfg = implement
-        .sonar
-        .as_ref()
-        .ok_or("[implement.sonar] is required")?;
+    let sonar_cfg = implement.sonar.as_ref().ok_or("[implement.sonar] is required")?;
     let sonar = SonarReads {
         base_url: sonar_cfg.base_url.clone(),
         project_key: sonar_cfg.project_key.clone(),
-        token: sonar_cfg
-            .token_file
-            .as_deref()
-            .map(SecretString::from_file)
-            .transpose()
-            .map_err(|e| e.to_string())?,
+        token: sonar_cfg.token_file.as_deref().map(SecretString::from_file).transpose().map_err(|e| e.to_string())?,
     };
-    let gate =
-        GateCmd::from_config(cfg).map_err(|e| format!("the gates cannot be set up: {e:?}"))?;
+    let gate = GateCmd::from_config(cfg).map_err(|e| format!("the gates cannot be set up: {e:?}"))?;
     let import_scratch = private_dir(&implement.scratch_dir.join("import"))?;
     let faults_scratch = private_dir(&implement.scratch_dir.join("faults"))?;
-    let limits = ImportLimits {
-        max_bytes: implement.max_import_bytes,
-        max_files: 500,
-    };
+    let limits = ImportLimits { max_bytes: implement.max_import_bytes, max_files: 500 };
 
     // The App's installation token is fetched afresh by every command that needs it and is in that command's environment alone.
-    let batch = BatchPy {
-        shell,
-        factory_dir: live.root.join(".claude").join("factory"),
-    };
+    let batch = BatchPy { shell, factory_dir: live.root.join(".claude").join("factory") };
     let token = || batch.app_token();
-    let main_git = || GitHost {
-        shell,
-        repo: live.root.to_path_buf(),
-    };
+    let main_git = || GitHost { shell, repo: live.root.to_path_buf() };
 
     let sandbox = Sbx::new(Process);
-    let stations = ClaudeImplementStations {
-        cfg,
-        runner,
-        root: live.root,
-        sandbox: &sandbox,
-        store: live.store,
-        now: live.now,
-        secrets: live.secrets,
-    };
-    let just_db = JustDb {
-        shell,
-        dir: live.root,
-        url: RefCell::new(None),
-    };
+    let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox: &sandbox, store: live.store, now: live.now, secrets: live.secrets };
+    let just_db = JustDb { shell, dir: live.root, url: RefCell::new(None) };
     let database = |issue: &str, port: u16| just_db.url(issue, port);
     // Branch code runs only in the gate sandbox: its gates cannot be had without its settings, and the docs gate stays on the host.
-    let sandbox_cfg = implement
-        .gate_sandbox
-        .as_ref()
-        .ok_or("[implement.gate_sandbox] is required")?;
+    let sandbox_cfg = implement.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required")?;
     start_up_sweep(&sandbox, sandbox_cfg, (live.now)(), &mut std::io::stderr());
     let invocation = Invocation {
-        exe: std::env::current_exe()
-            .map_err(|e| format!("Kiln's own executable cannot be found: {e}"))?,
+        exe: std::env::current_exe().map_err(|e| format!("Kiln's own executable cannot be found: {e}"))?,
         config_file: config_file.to_path_buf(),
         root: live.root.to_path_buf(),
     };
-    let steps = Steps {
-        store: live.store,
-        spawner: &RealSpawner,
-        heavy_limit: implement.heavy_limit,
-    };
-    let gates = assemble_gates(
-        cfg,
-        &gate,
-        steps,
-        &database,
-        sandbox_cfg,
-        runner.restricted_uid,
-        invocation,
-    );
+    let steps = Steps { store: live.store, spawner: &RealSpawner, heavy_limit: implement.heavy_limit };
+    let gates = assemble_gates(cfg, &gate, steps, &database, sandbox_cfg, runner.restricted_uid, invocation);
     let git = HostWork {
         cfg,
         main_git: main_git(),
@@ -730,18 +534,9 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         secrets: live.secrets.to_vec(),
         timing: Timing::default(),
     };
-    let host_capture = HostCapturer {
-        gate: &gate,
-        env: &evidence_env,
-        store: live.store,
-        heavy_limit: implement.heavy_limit,
-    };
+    let host_capture = HostCapturer { gate: &gate, env: &evidence_env, store: live.store, heavy_limit: implement.heavy_limit };
     // The code flow's evidence is the running app, captured in the app sandbox: the host never runs the branch's code or the app.
-    let app_runner = SandboxRunner {
-        sandbox: &sandbox,
-        cfg: sandbox_cfg,
-        now: live.now,
-    };
+    let app_runner = SandboxRunner { sandbox: &sandbox, cfg: sandbox_cfg, now: live.now };
     let app_capture = AppCapturer {
         gate: &gate,
         runner: &app_runner,
@@ -753,28 +548,10 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         timeout: Duration::from_secs(u64::from(sandbox_cfg.app_timeout_min) * 60),
         secrets: live.secrets.to_vec(),
     };
-    let capture = RoutedCapturer {
-        host: &host_capture,
-        app: &app_capture,
-    };
-    let publisher = Pub {
-        git: main_git(),
-        shell,
-        token: &token,
-        repo: &cfg.repo,
-        base: &cfg.github_base,
-        evidence_branch: &cfg.evidence_branch,
-    };
-    let pubr = HostPub {
-        publisher: &publisher,
-    };
-    let app = AppGh {
-        shell,
-        token: &token,
-        repo: &cfg.repo,
-        evidence_branch: &cfg.evidence_branch,
-        main: main_git(),
-    };
+    let capture = RoutedCapturer { host: &host_capture, app: &app_capture };
+    let publisher = Pub { git: main_git(), shell, token: &token, repo: &cfg.repo, base: &cfg.github_base, evidence_branch: &cfg.evidence_branch };
+    let pubr = HostPub { publisher: &publisher };
+    let app = AppGh { shell, token: &token, repo: &cfg.repo, evidence_branch: &cfg.evidence_branch, main: main_git() };
     let prepare = RealPreparer {
         cfg,
         shell,
@@ -789,20 +566,11 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         secrets: live.secrets,
         now: live.now,
     };
-    let faults = GateFaults {
-        runner: &Process,
-        clone: runner.source_repo.clone(),
-        tools_dir: implement.tools_dir.clone(),
-        scratch: faults_scratch,
-    };
+    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), tools_dir: implement.tools_dir.clone(), scratch: faults_scratch };
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
-    let accept_gates = HostAccept {
-        main: live.root.to_path_buf(),
-        parent_env: std::env::vars().collect(),
-        shell,
-    };
+    let accept_gates = HostAccept { main: live.root.to_path_buf(), parent_env: std::env::vars().collect(), shell };
     let env = ImplementEnv {
         cfg,
         trust: &trust,
@@ -888,14 +656,7 @@ impl WorkGit for Idle {
     fn owe_setup(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
         idle()
     }
-    fn import(
-        &self,
-        _: &Path,
-        _: Mode,
-        _: &[u8],
-        _: &str,
-        _: &ImportCtx,
-    ) -> Result<Imported, ImportRefusal> {
+    fn import(&self, _: &Path, _: Mode, _: &[u8], _: &str, _: &ImportCtx) -> Result<Imported, ImportRefusal> {
         Err(ImportRefusal(vec![IDLE.to_string()]))
     }
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
@@ -950,23 +711,10 @@ impl Publisher for Idle {
     fn push_branch(&self, _: &Path, _: &str) -> PushOutcome {
         PushOutcome::Rejected(IDLE.to_string())
     }
-    fn publish_evidence(
-        &self,
-        _: &str,
-        _: &str,
-        _: &Path,
-        _: &[String],
-    ) -> Result<Vec<String>, String> {
+    fn publish_evidence(&self, _: &str, _: &str, _: &Path, _: &[String]) -> Result<Vec<String>, String> {
         idle()
     }
-    fn publish_accept(
-        &self,
-        _: &str,
-        _: &str,
-        _: u32,
-        _: &Path,
-        _: &[String],
-    ) -> Result<Vec<String>, String> {
+    fn publish_accept(&self, _: &str, _: &str, _: u32, _: &Path, _: &[String]) -> Result<Vec<String>, String> {
         idle()
     }
     fn find_pr(&self, _: &str) -> Result<Found, PrError> {
@@ -1023,14 +771,7 @@ impl IssueWriter for Idle {
 }
 
 impl IssueCreator for Idle {
-    fn create_in_triage(
-        &self,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-    ) -> Result<String, SourceError> {
+    fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
     fn find_filed(&self, _: &str, _: &str) -> Result<Option<String>, SourceError> {
@@ -1053,68 +794,19 @@ mod tests {
     #[test]
     fn parse_takes_once_dry_run_max_config_and_root() {
         let p = parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
-        assert_eq!(
-            p,
-            Parsed {
-                config: "t.toml".into(),
-                root: ".".into(),
-                opts: ImplementOpts::default()
-            }
-        );
-        let p = parse(&v(&[
-            "implement",
-            "once",
-            "--dry-run",
-            "--max",
-            "3",
-            "--config",
-            "t.toml",
-            "--root",
-            "r",
-        ]))
-        .unwrap();
-        assert_eq!(
-            p,
-            Parsed {
-                config: "t.toml".into(),
-                root: "r".into(),
-                opts: ImplementOpts {
-                    max: Some(3),
-                    dry_run: true,
-                    ..Default::default()
-                }
-            }
-        );
+        assert_eq!(p, Parsed { config: "t.toml".into(), root: ".".into(), opts: ImplementOpts::default() });
+        let p = parse(&v(&["implement", "once", "--dry-run", "--max", "3", "--config", "t.toml", "--root", "r"])).unwrap();
+        assert_eq!(p, Parsed { config: "t.toml".into(), root: "r".into(), opts: ImplementOpts { max: Some(3), dry_run: true, ..Default::default() } });
     }
 
     #[test]
     fn parse_refuses_max_zero_a_missing_config_and_anything_else() {
-        assert!(
-            parse(&v(&["implement", "once", "--max", "0", "--config", "t"]))
-                .unwrap_err()
-                .contains("above 0")
-        );
-        assert!(
-            parse(&v(&["implement", "once", "--max", "x", "--config", "t"]))
-                .unwrap_err()
-                .contains("--max")
-        );
-        assert!(
-            parse(&v(&["implement", "once"]))
-                .unwrap_err()
-                .contains("--config is required")
-        );
-        assert!(
-            parse(&v(&["implement", "once", "--apply", "--config", "t"]))
-                .unwrap_err()
-                .contains("unexpected argument --apply")
-        );
+        assert!(parse(&v(&["implement", "once", "--max", "0", "--config", "t"])).unwrap_err().contains("above 0"));
+        assert!(parse(&v(&["implement", "once", "--max", "x", "--config", "t"])).unwrap_err().contains("--max"));
+        assert!(parse(&v(&["implement", "once"])).unwrap_err().contains("--config is required"));
+        assert!(parse(&v(&["implement", "once", "--apply", "--config", "t"])).unwrap_err().contains("unexpected argument --apply"));
         assert!(parse(&v(&["implement", "clear", "--config", "t"])).is_err());
-        assert!(
-            parse(&v(&["implement", "once", "--config"]))
-                .unwrap_err()
-                .contains("--config needs a file")
-        );
+        assert!(parse(&v(&["implement", "once", "--config"])).unwrap_err().contains("--config needs a file"));
     }
 
     // ---------------------------------------------------------------------------------------------------- the world
@@ -1136,11 +828,7 @@ mod tests {
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
             max_import_bytes: 1 << 20,
-            sonar: sonar.then(|| config::SonarConfig {
-                base_url: "https://sonarcloud.io".into(),
-                project_key: "k".into(),
-                token_file: None,
-            }),
+            sonar: sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: Some(config::GateSandboxConfig {
                 cpus: 4,
                 memory: "8g".into(),
@@ -1175,11 +863,7 @@ mod tests {
             let root = std::fs::canonicalize(tmp.path()).unwrap().join("main");
             std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
             if let Some(owner) = owner {
-                std::fs::write(
-                    root.join(".claude/factory/owners.json"),
-                    format!(r#"{{"implement": "{owner}", "merge": "kiln"}}"#),
-                )
-                .unwrap();
+                std::fs::write(root.join(".claude/factory/owners.json"), format!(r#"{{"implement": "{owner}", "merge": "kiln"}}"#)).unwrap();
             }
             let base = std::fs::canonicalize(tmp.path()).unwrap();
             let mut cfg = test_config(vec![project("p1", false)]);
@@ -1204,10 +888,7 @@ mod tests {
         /// Every path under the temporary folder, so a test can say nothing was created.
         fn listing(&self) -> Vec<String> {
             fn walk(dir: &Path, out: &mut Vec<String>) {
-                let mut entries: Vec<_> = std::fs::read_dir(dir)
-                    .unwrap()
-                    .map(|e| e.unwrap().path())
-                    .collect();
+                let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
                 entries.sort();
                 for path in entries {
                     out.push(path.display().to_string());
@@ -1266,21 +947,12 @@ mod tests {
         }
 
         fn programs(&self) -> Vec<String> {
-            self.shell
-                .calls
-                .borrow()
-                .iter()
-                .map(|c| format!("{} {}", c.program, c.args.join(" ")))
-                .collect()
+            self.shell.calls.borrow().iter().map(|c| format!("{} {}", c.program, c.args.join(" "))).collect()
         }
     }
 
     fn opts(dry_run: bool) -> ImplementOpts {
-        ImplementOpts {
-            max: None,
-            dry_run,
-            ..Default::default()
-        }
+        ImplementOpts { max: None, dry_run, ..Default::default() }
     }
 
     /// A Linear that answers the key's user and an empty list of issues.
@@ -1296,19 +968,10 @@ mod tests {
         })
     }
 
-    fn run(
-        f: &Fixture,
-        probe: &Probe,
-        url: &str,
-        opts: &ImplementOpts,
-    ) -> (Result<bool, String>, String, String) {
+    fn run(f: &Fixture, probe: &Probe, url: &str, opts: &ImplementOpts) -> (Result<bool, String>, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let result = run_with(&f.cfg, &f.root, opts, &probe.deps(url), &mut out, &mut err);
-        (
-            result,
-            String::from_utf8(out).unwrap(),
-            String::from_utf8(err).unwrap(),
-        )
+        (result, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
     // ---------------------------------------------------------------------------------------------------- refusals
@@ -1317,19 +980,13 @@ mod tests {
     fn a_refused_command_is_exit_2_and_creates_nothing_and_reads_no_key() {
         let skill = Fixture::new(Some("skill"));
         let mut disabled = Fixture::new(Some("kiln"));
-        disabled.cfg.implement = Ok(config::ImplementConfig {
-            enabled: false,
-            ..implement_config(&disabled.base(), true)
-        });
+        disabled.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&disabled.base(), true) });
         let mut bad = Fixture::new(Some("kiln"));
         bad.cfg.implement = Err(vec!["rounds.green is missing".to_string()]);
         let mut no_sonar = Fixture::new(Some("kiln"));
         no_sonar.cfg.implement = Ok(implement_config(&no_sonar.base(), false));
         let mut no_sandbox = Fixture::new(Some("kiln"));
-        no_sandbox.cfg.implement = Ok(config::ImplementConfig {
-            gate_sandbox: None,
-            ..implement_config(&no_sandbox.base(), true)
-        });
+        no_sandbox.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&no_sandbox.base(), true) });
         let mut no_runner = Fixture::new(Some("kiln"));
         no_runner.cfg.runner = Err(vec!["[runner] model is missing".to_string()]);
         let no_owner = Fixture::new(None);
@@ -1350,95 +1007,50 @@ mod tests {
             let why = result.clone().unwrap_err();
             assert!(why.contains(expected), "{expected:?} not in {why:?}");
             // The key file does not exist: had it been read, the refusal would have said so.
-            assert!(
-                !why.contains("cannot be read: No such file") || expected == "owners.json",
-                "{why}"
-            );
-            assert_eq!(
-                (crate::exit_code(&result, false), out.as_str()),
-                (2, ""),
-                "{expected}"
-            );
+            assert!(!why.contains("cannot be read: No such file") || expected == "owners.json", "{why}");
+            assert_eq!((crate::exit_code(&result, false), out.as_str()), (2, ""), "{expected}");
             assert_eq!(f.listing(), before, "{expected}: something was created");
             assert!(probe.shell.calls.borrow().is_empty());
-            assert_eq!(
-                (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-                (0, 0, 0)
-            );
+            assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
         }
     }
 
     #[test]
     fn a_live_implement_refuses_without_gate_sandbox_settings() {
         let mut f = Fixture::new(Some("kiln"));
-        f.cfg.implement = Ok(config::ImplementConfig {
-            gate_sandbox: None,
-            ..implement_config(&f.base(), true)
-        });
+        f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), true) });
         let why = implement_refusal(&f.root, &f.cfg, false).unwrap_err();
-        assert!(
-            why.contains("[implement.gate_sandbox] is required"),
-            "{why}"
-        );
+        assert!(why.contains("[implement.gate_sandbox] is required"), "{why}");
     }
 
     #[test]
     fn a_live_pass_refuses_without_owner_enabled_and_gate_sandbox() {
         // Each of the three alone is enough to refuse; the rest are as a live pass needs them.
         let owner = Fixture::new(Some("skill"));
-        assert!(
-            implement_refusal(&owner.root, &owner.cfg, false)
-                .unwrap_err()
-                .contains("gives the implement loop to \"skill\"")
-        );
+        assert!(implement_refusal(&owner.root, &owner.cfg, false).unwrap_err().contains("gives the implement loop to \"skill\""));
         let mut disabled = Fixture::new(Some("kiln"));
-        disabled.cfg.implement = Ok(config::ImplementConfig {
-            enabled: false,
-            ..implement_config(&disabled.base(), true)
-        });
-        assert!(
-            implement_refusal(&disabled.root, &disabled.cfg, false)
-                .unwrap_err()
-                .contains("enabled is not true")
-        );
+        disabled.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&disabled.base(), true) });
+        assert!(implement_refusal(&disabled.root, &disabled.cfg, false).unwrap_err().contains("enabled is not true"));
         let mut boxless = Fixture::new(Some("kiln"));
-        boxless.cfg.implement = Ok(config::ImplementConfig {
-            gate_sandbox: None,
-            ..implement_config(&boxless.base(), true)
-        });
-        assert!(
-            implement_refusal(&boxless.root, &boxless.cfg, false)
-                .unwrap_err()
-                .contains("[implement.gate_sandbox] is required")
-        );
+        boxless.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&boxless.base(), true) });
+        assert!(implement_refusal(&boxless.root, &boxless.cfg, false).unwrap_err().contains("[implement.gate_sandbox] is required"));
         let ready = Fixture::new(Some("kiln"));
         assert_eq!(implement_refusal(&ready.root, &ready.cfg, false), Ok(()));
     }
 
     #[test]
     fn a_live_pass_refuses_unless_the_merge_loop_is_kilns_too() {
-        let write = |f: &Fixture, text: &str| {
-            std::fs::write(f.root.join(".claude/factory/owners.json"), text).unwrap()
-        };
+        let write = |f: &Fixture, text: &str| std::fs::write(f.root.join(".claude/factory/owners.json"), text).unwrap();
         // merge = skill: the skill would merge on an `accepted` record in a person's place.
         let skill = Fixture::new(Some("kiln"));
         write(&skill, r#"{"implement": "kiln", "merge": "skill"}"#);
         let why = implement_refusal(&skill.root, &skill.cfg, false).unwrap_err();
         assert!(why.contains("merge") && why.contains("\"skill\""), "{why}");
         // The key missing, or not a value: fail closed.
-        for text in [
-            r#"{"implement": "kiln"}"#,
-            r#"{"implement": "kiln", "merge": 3}"#,
-            r#"{"implement": "kiln", "merge": "other"}"#,
-        ] {
+        for text in [r#"{"implement": "kiln"}"#, r#"{"implement": "kiln", "merge": 3}"#, r#"{"implement": "kiln", "merge": "other"}"#] {
             let f = Fixture::new(Some("kiln"));
             write(&f, text);
-            assert!(
-                implement_refusal(&f.root, &f.cfg, false)
-                    .unwrap_err()
-                    .contains("merge"),
-                "{text}"
-            );
+            assert!(implement_refusal(&f.root, &f.cfg, false).unwrap_err().contains("merge"), "{text}");
         }
         let both = Fixture::new(Some("kiln"));
         write(&both, r#"{"implement": "kiln", "merge": "kiln"}"#);
@@ -1451,11 +1063,7 @@ mod tests {
     #[test]
     fn dry_run_needs_none_of_them() {
         let mut f = Fixture::new(Some("skill"));
-        f.cfg.implement = Ok(config::ImplementConfig {
-            enabled: false,
-            gate_sandbox: None,
-            ..implement_config(&f.base(), false)
-        });
+        f.cfg.implement = Ok(config::ImplementConfig { enabled: false, gate_sandbox: None, ..implement_config(&f.base(), false) });
         assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
         // No owners.json at all is no obstacle either.
         let none = Fixture::new(None);
@@ -1467,12 +1075,7 @@ mod tests {
     struct Spawns(RefCell<Vec<Vec<String>>>);
 
     impl crate::shared::bgstep::Spawner for Spawns {
-        fn spawn(
-            &self,
-            wrapper: &Cmd,
-            _out: std::fs::File,
-            _err: std::fs::File,
-        ) -> Result<u32, String> {
+        fn spawn(&self, wrapper: &Cmd, _out: std::fs::File, _err: std::fs::File) -> Result<u32, String> {
             self.0.borrow_mut().push(wrapper.args[4..].to_vec());
             Ok(std::os::unix::process::parent_id())
         }
@@ -1500,49 +1103,14 @@ mod tests {
         let implement = f.cfg.implement().unwrap();
         let database = |_: &str, _: u16| Ok("postgres://issue7".to_string());
         // The heavy limit is two: red and green hold it, so a third gate is Busy whatever it is.
-        let steps = Steps {
-            store: &store,
-            spawner: &spawner,
-            heavy_limit: 2,
-        };
-        let invocation = Invocation {
-            exe: "/opt/kiln".into(),
-            config_file: "/etc/kiln.toml".into(),
-            root: base.join("main"),
-        };
-        let gates = assemble_gates(
-            &f.cfg,
-            &gate,
-            steps,
-            &database,
-            implement.gate_sandbox.as_ref().unwrap(),
-            2001,
-            invocation,
-        );
+        let steps = Steps { store: &store, spawner: &spawner, heavy_limit: 2 };
+        let invocation = Invocation { exe: "/opt/kiln".into(), config_file: "/etc/kiln.toml".into(), root: base.join("main") };
+        let gates = assemble_gates(&f.cfg, &gate, steps, &database, implement.gate_sandbox.as_ref().unwrap(), 2001, invocation);
         let head = "c".repeat(40);
-        let req = GateReq {
-            issue: "CLM-7",
-            dir: &wt,
-            head: &head,
-            round: 1,
-            port: 20007,
-            database_url: "postgres://ignored",
-            now: 100,
-            base: None,
-        };
+        let req = GateReq { issue: "CLM-7", dir: &wt, head: &head, round: 1, port: 20007, database_url: "postgres://ignored", now: 100, base: None };
         assert_eq!(gates.red(&req), GateState::Running);
-        assert_eq!(
-            gates.green(&GreenReq {
-                gate: &req,
-                red_sha: &"1".repeat(40)
-            }),
-            GateState::Running
-        );
-        assert_eq!(
-            gates.docs(&req),
-            GateState::Busy,
-            "the host gate shares the same two slots"
-        );
+        assert_eq!(gates.green(&GreenReq { gate: &req, red_sha: &"1".repeat(40) }), GateState::Running);
+        assert_eq!(gates.docs(&req), GateState::Busy, "the host gate shares the same two slots");
         let started = spawner.0.borrow().clone();
         assert_eq!(started.len(), 2);
         for argv in &started {
@@ -1552,14 +1120,8 @@ mod tests {
         // Both code gates hold a heavy lease: that is what the limit counts.
         assert_eq!(store.running_heavy(101).unwrap(), 2);
         // The host's docs gate is still the host's.
-        assert_eq!(
-            store.step("CLM-7", "red").unwrap().map(|s| s.heavy),
-            Some(true)
-        );
-        assert_eq!(
-            store.step("CLM-7", "green").unwrap().map(|s| s.heavy),
-            Some(true)
-        );
+        assert_eq!(store.step("CLM-7", "red").unwrap().map(|s| s.heavy), Some(true));
+        assert_eq!(store.step("CLM-7", "green").unwrap().map(|s| s.heavy), Some(true));
     }
 
     #[test]
@@ -1567,17 +1129,9 @@ mod tests {
         use crate::sandbox::runner_testkit::Fake;
         use crate::sandbox::{ExecOutput, SandboxError};
         let now = 1_800_000_000;
-        let ok = || {
-            Ok(ExecOutput {
-                status: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            })
-        };
+        let ok = || Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() });
         let mut fake = Fake::answering(ok());
-        let cfg = implement_config(Path::new("/x"), true)
-            .gate_sandbox
-            .unwrap();
+        let cfg = implement_config(Path::new("/x"), true).gate_sandbox.unwrap();
         fake.listing = vec![
             format!("kiln-gate-{}-aaaaaaaa", now - 100_000),
             format!("kiln-gate-{}-bbbbbbbb", now - 30),
@@ -1587,34 +1141,21 @@ mod tests {
         ];
         let mut err = Vec::new();
         start_up_sweep(&fake, &cfg, now, &mut err);
-        assert_eq!(
-            fake.removed(),
-            [
-                format!("kiln-gate-{}-aaaaaaaa", now - 100_000),
-                "kiln-gate-odd".to_string()
-            ]
-        );
+        assert_eq!(fake.removed(), [format!("kiln-gate-{}-aaaaaaaa", now - 100_000), "kiln-gate-odd".to_string()]);
         // A removal that fails is logged and the sweep goes on; a listing that fails aborts nothing.
         let mut failing = Fake::answering(ok());
         failing.remove = Err(SandboxError::Failed("busy".into()));
         failing.listing = vec!["kiln-gate-1-aaaaaaaa".into(), "kiln-gate-2-bbbbbbbb".into()];
         let mut err = Vec::new();
         start_up_sweep(&failing, &cfg, now, &mut err);
-        assert_eq!(
-            failing.removed().len(),
-            2,
-            "the second is tried after the first failed"
-        );
+        assert_eq!(failing.removed().len(), 2, "the second is tried after the first failed");
         assert!(String::from_utf8(err).unwrap().contains("not removed"));
     }
 
     #[test]
     fn dry_run_needs_no_gate_sandbox_settings() {
         let mut f = Fixture::new(Some("skill"));
-        f.cfg.implement = Ok(config::ImplementConfig {
-            gate_sandbox: None,
-            ..implement_config(&f.base(), false)
-        });
+        f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), false) });
         assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
     }
 
@@ -1639,10 +1180,7 @@ mod tests {
     fn dry_run_writes_nothing_takes_no_lock_opens_no_database() {
         // Not the owner, and the loop is off: a dry run needs neither.
         let mut f = Fixture::new(Some("skill"));
-        f.cfg.implement = Ok(config::ImplementConfig {
-            enabled: false,
-            ..implement_config(&f.base(), false)
-        });
+        f.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&f.base(), false) });
         f.with_key();
         let url = serve(|_, request| {
             let query = request["query"].as_str().unwrap_or_default();
@@ -1662,30 +1200,15 @@ mod tests {
         assert!(out.contains("CLM-7: would"), "{out}");
         // Nothing was created: no database, no lock, no folder, and no file named for an in-memory database.
         assert_eq!(f.listing(), before);
-        assert!(
-            !f.cfg.db_path.exists() && !f.cfg.db_path.with_file_name("implement.lock").exists()
-        );
+        assert!(!f.cfg.db_path.exists() && !f.cfg.db_path.with_file_name("implement.lock").exists());
         assert!(!Path::new(":memory:").exists());
         // Only reads, and no handler, host check or live assembly.
         let calls = probe.shell.calls.borrow();
         assert_eq!(calls.len(), 1);
-        assert_eq!(
-            (calls[0].program.as_str(), calls[0].args[0].as_str()),
-            ("gh", "api")
-        );
-        assert!(
-            calls[0].args[1].starts_with("repos/o/r/pulls?head="),
-            "{:?}",
-            calls[0].args
-        );
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (0, 0, 0)
-        );
-        assert!(
-            !out.contains("last pass"),
-            "a dry run prints no status line: {out}"
-        );
+        assert_eq!((calls[0].program.as_str(), calls[0].args[0].as_str()), ("gh", "api"));
+        assert!(calls[0].args[1].starts_with("repos/o/r/pulls?head="), "{:?}", calls[0].args);
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
+        assert!(!out.contains("last pass"), "a dry run prints no status line: {out}");
     }
 
     // ------------------------------------------------------------------------------------------------------ a live pass
@@ -1695,9 +1218,7 @@ mod tests {
         let f = Fixture::new(Some("kiln"));
         f.with_key();
         std::fs::create_dir_all(f.cfg.db_path.parent().unwrap()).unwrap();
-        let held = lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path))
-            .unwrap()
-            .unwrap();
+        let held = lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().unwrap();
         let before = f.listing();
         let probe = Probe::new(vec![]);
         let (result, out, _) = run(&f, &probe, "http://127.0.0.1:1/graphql", &opts(false));
@@ -1707,10 +1228,7 @@ mod tests {
         assert_eq!(f.listing(), before);
         assert!(!f.cfg.db_path.exists());
         assert!(probe.shell.calls.borrow().is_empty());
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (0, 0, 0)
-        );
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
         drop(held);
     }
 
@@ -1742,18 +1260,9 @@ mod tests {
         let why = result.clone().unwrap_err();
         assert!(why.contains("not in allowed_authors"), "{why}");
         assert_eq!(crate::exit_code(&result, false), 2);
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (0, 0, 0)
-        );
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
         assert!(probe.shell.calls.borrow().is_empty());
-        assert_eq!(
-            Store::open(&f.cfg.db_path)
-                .unwrap()
-                .last_implement_pass()
-                .unwrap(),
-            None
-        );
+        assert_eq!(Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap(), None);
     }
 
     #[test]
@@ -1763,22 +1272,10 @@ mod tests {
         let probe = Probe::new(vec![Recorder::ok("worktree /somewhere/else/main\n")]);
         let (result, _, _) = run(&f, &probe, &linear("u-1"), &opts(false));
         let why = result.unwrap_err();
-        assert!(
-            why.contains("--root set to the main checkout /somewhere/else/main"),
-            "{why}"
-        );
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (0, 0, 0)
-        );
+        assert!(why.contains("--root set to the main checkout /somewhere/else/main"), "{why}");
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (0, 0, 0));
         // `git worktree list` ran in the root, and nothing else.
-        assert_eq!(
-            probe.programs(),
-            [format!(
-                "git -C {} worktree list --porcelain",
-                f.root.display()
-            )]
-        );
+        assert_eq!(probe.programs(), [format!("git -C {} worktree list --porcelain", f.root.display())]);
     }
 
     #[test]
@@ -1788,51 +1285,26 @@ mod tests {
         with_tools(&f);
         // The App key cannot be had.
         let mut script = live_script(&f);
-        script[1] = CmdOut {
-            stdout: String::new(),
-            stderr: "no key".into(),
-            status: Some(1),
-        };
+        script[1] = CmdOut { stdout: String::new(), stderr: "no key".into(), status: Some(1) };
         let probe = Probe::new(script);
         let (result, out, _) = run(&f, &probe, &linear("u-1"), &opts(false));
         let why = result.clone().unwrap_err();
         assert!(why.contains("GitHub App key is unusable"), "{why}");
         assert_eq!(crate::exit_code(&result, false), 2);
         // The handlers were installed (the preflight runs commands), but no station host was prepared and no pass ran.
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (1, 0, 0)
-        );
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (1, 0, 0));
         assert!(out.is_empty());
-        assert_eq!(
-            Store::open(&f.cfg.db_path)
-                .unwrap()
-                .last_implement_pass()
-                .unwrap(),
-            None
-        );
+        assert_eq!(Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap(), None);
     }
 
     #[test]
     fn each_tool_the_gates_need_is_checked_and_a_missing_one_is_named() {
-        for (index, tool) in [
-            (2, "gh auth"),
-            (3, "`just`"),
-            (4, "`npm`"),
-            (5, "`npx`"),
-            (6, "`python3`"),
-            (7, "`docker`"),
-            (8, "`lsof`"),
-        ] {
+        for (index, tool) in [(2, "gh auth"), (3, "`just`"), (4, "`npm`"), (5, "`npx`"), (6, "`python3`"), (7, "`docker`"), (8, "`lsof`")] {
             let f = Fixture::new(Some("kiln"));
             f.with_key();
             with_tools(&f);
             let mut script = live_script(&f);
-            script[index] = CmdOut {
-                stdout: String::new(),
-                stderr: "not found".into(),
-                status: Some(1),
-            };
+            script[index] = CmdOut { stdout: String::new(), stderr: "not found".into(), status: Some(1) };
             script.truncate(index + 1);
             let probe = Probe::new(script);
             let why = run(&f, &probe, &linear("u-1"), &opts(false)).0.unwrap_err();
@@ -1856,13 +1328,7 @@ mod tests {
         let (result, _, _) = run(&f, &probe, &linear("u-1"), &opts(false));
         assert_eq!(result, Err("the sandbox self-check failed".to_string()));
         assert_eq!((probe.hosts.get(), probe.lives.get()), (1, 0));
-        assert_eq!(
-            Store::open(&f.cfg.db_path)
-                .unwrap()
-                .last_implement_pass()
-                .unwrap(),
-            None
-        );
+        assert_eq!(Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap(), None);
     }
 
     #[test]
@@ -1871,36 +1337,16 @@ mod tests {
         f.with_key();
         with_tools(&f);
         let probe = Probe::new(live_script(&f));
-        *probe.report.borrow_mut() = ImplementReport {
-            advanced: 2,
-            handed_back: 1,
-            lines: vec!["CLM-7: pushed".into()],
-            ..Default::default()
-        };
+        *probe.report.borrow_mut() = ImplementReport { advanced: 2, handed_back: 1, lines: vec!["CLM-7: pushed".into()], ..Default::default() };
         let (result, out, err) = run(&f, &probe, &linear("u-1"), &opts(false));
         assert_eq!(result, Ok(true), "{out}{err}");
-        assert_eq!(
-            (probe.handlers.get(), probe.hosts.get(), probe.lives.get()),
-            (1, 1, 1)
-        );
-        assert!(
-            out.starts_with("Implement: 2 advanced, 1 handed back, 0 waiting\n"),
-            "{out}"
-        );
+        assert_eq!((probe.handlers.get(), probe.hosts.get(), probe.lives.get()), (1, 1, 1));
+        assert!(out.starts_with("Implement: 2 advanced, 1 handed back, 0 waiting\n"), "{out}");
         assert!(out.ends_with("Kiln implement · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:00:00 UTC · 2 advanced, 1 handed back\n"), "{out}");
-        let row = Store::open(&f.cfg.db_path)
-            .unwrap()
-            .last_implement_pass()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (row.advanced, row.handed_back, row.stopped_on),
-            (2, 1, None)
-        );
+        let row = Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap().unwrap();
+        assert_eq!((row.advanced, row.handed_back, row.stopped_on), (2, 1, None));
         // The lock was let go with the pass.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(
-            &f.cfg.db_path
-        )));
+        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
     }
 
     // -------------------------------------------------------------------------------------------- report, row, exit codes
@@ -1928,95 +1374,42 @@ mod tests {
         let clean = ImplementReport::default();
         assert_eq!(stopped_on(&clean, false), None);
         assert_eq!(stopped_on(&clean, true), Some("interrupted".to_string()));
-        let limited = ImplementReport {
-            stopped: Some("Claude limit reached".into()),
-            errors: vec!["CLM-7: secret text".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            stopped_on(&limited, false),
-            Some("Claude limit reached".to_string())
-        );
-        let failed = ImplementReport {
-            errors: vec!["CLM-7: secret text".into(), "CLM-8: more".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            stopped_on(&failed, false),
-            Some("finished with 2 errors".to_string())
-        );
-        let one = ImplementReport {
-            errors: vec!["CLM-7: secret text".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            stopped_on(&one, false),
-            Some("finished with 1 error".to_string())
-        );
+        let limited = ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: secret text".into()], ..Default::default() };
+        assert_eq!(stopped_on(&limited, false), Some("Claude limit reached".to_string()));
+        let failed = ImplementReport { errors: vec!["CLM-7: secret text".into(), "CLM-8: more".into()], ..Default::default() };
+        assert_eq!(stopped_on(&failed, false), Some("finished with 2 errors".to_string()));
+        let one = ImplementReport { errors: vec!["CLM-7: secret text".into()], ..Default::default() };
+        assert_eq!(stopped_on(&one, false), Some("finished with 1 error".to_string()));
     }
 
     #[test]
     fn the_status_line_follows_the_report_and_a_dry_run_leaves_no_row() {
-        let log = FakeLog {
-            rows: RefCell::default(),
-            fail: false,
-        };
-        let report = ImplementReport {
-            advanced: 3,
-            handed_back: 1,
-            stopped: Some("Claude limit reached".into()),
-            ..Default::default()
-        };
+        let log = FakeLog { rows: RefCell::default(), fail: false };
+        let report = ImplementReport { advanced: 3, handed_back: 1, stopped: Some("Claude limit reached".into()), ..Default::default() };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let ok = finish_pass(
-            &report,
-            false,
-            (1_796_205_600, 1_796_205_725),
-            false,
-            Some(&log),
-            &mut out,
-            &mut err,
-        );
+        let ok = finish_pass(&report, false, (1_796_205_600, 1_796_205_725), false, Some(&log), &mut out, &mut err);
         assert!(ok);
         let out = String::from_utf8(out).unwrap();
-        assert!(out.ends_with("Kiln implement · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 3 advanced, 1 handed back · stopped on: Claude limit reached\n"), "{out}");
+        assert!(
+            out.ends_with(
+                "Kiln implement · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 3 advanced, 1 handed back · stopped on: Claude limit reached\n"
+            ),
+            "{out}"
+        );
         assert_eq!(log.rows.borrow().len(), 1);
 
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(finish_pass(
-            &report,
-            true,
-            (1, 2),
-            false,
-            Some(&log),
-            &mut out,
-            &mut err
-        ));
+        assert!(finish_pass(&report, true, (1, 2), false, Some(&log), &mut out, &mut err));
         assert_eq!(log.rows.borrow().len(), 1, "a dry run records nothing");
         assert!(!String::from_utf8(out).unwrap().contains("last pass"));
     }
 
     #[test]
     fn a_row_that_cannot_be_written_fails_the_pass() {
-        let log = FakeLog {
-            rows: RefCell::default(),
-            fail: true,
-        };
+        let log = FakeLog { rows: RefCell::default(), fail: true };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(!finish_pass(
-            &ImplementReport::default(),
-            false,
-            (1, 2),
-            false,
-            Some(&log),
-            &mut out,
-            &mut err
-        ));
-        assert!(
-            String::from_utf8(err)
-                .unwrap()
-                .contains("the pass could not be recorded: disk full")
-        );
+        assert!(!finish_pass(&ImplementReport::default(), false, (1, 2), false, Some(&log), &mut out, &mut err));
+        assert!(String::from_utf8(err).unwrap().contains("the pass could not be recorded: disk full"));
     }
 
     #[test]
@@ -2031,55 +1424,30 @@ mod tests {
         assert_eq!(crate::exit_code(&finished, false), 0);
 
         // A dropped lock may stay held a moment by another test's forked child (see `lock::is_free_soon`).
-        assert!(lock::is_free_soon(&lock::implement_lock_path(
-            &f.cfg.db_path
-        )));
+        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
         let probe = Probe::new(live_script(&f));
-        *probe.report.borrow_mut() = ImplementReport {
-            errors: vec!["CLM-7: the push failed".into()],
-            ..Default::default()
-        };
+        *probe.report.borrow_mut() = ImplementReport { errors: vec!["CLM-7: the push failed".into()], ..Default::default() };
         let errors = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(errors, Ok(false));
         assert_eq!(crate::exit_code(&errors, false), 1);
 
-        assert!(lock::is_free_soon(&lock::implement_lock_path(
-            &f.cfg.db_path
-        )));
+        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
         let probe = Probe::new(live_script(&f));
-        *probe.report.borrow_mut() = ImplementReport {
-            stopped: Some("Claude limit reached".into()),
-            errors: vec!["CLM-7: limit".into()],
-            ..Default::default()
-        };
-        assert_eq!(
-            crate::exit_code(&run(&f, &probe, &linear("u-1"), &opts(false)).0, false),
-            1
-        );
+        *probe.report.borrow_mut() =
+            ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: limit".into()], ..Default::default() };
+        assert_eq!(crate::exit_code(&run(&f, &probe, &linear("u-1"), &opts(false)).0, false), 1);
 
         let refused = Fixture::new(Some("skill"));
         let probe = Probe::new(vec![]);
-        assert_eq!(
-            crate::exit_code(
-                &run(&refused, &probe, &linear("u-1"), &opts(false)).0,
-                false
-            ),
-            2
-        );
+        assert_eq!(crate::exit_code(&run(&refused, &probe, &linear("u-1"), &opts(false)).0, false), 2);
 
         // An interrupt ends the pass between two issues; whatever the pass answered, the exit is 130, and the row says so.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(
-            &f.cfg.db_path
-        )));
+        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
         let probe = Probe::new(live_script(&f));
         probe.stop.set(true);
         let interrupted = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(crate::exit_code(&interrupted, true), 130);
-        let row = Store::open(&f.cfg.db_path)
-            .unwrap()
-            .last_implement_pass()
-            .unwrap()
-            .unwrap();
+        let row = Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap().unwrap();
         assert_eq!(row.stopped_on.as_deref(), Some("interrupted"));
     }
 
@@ -2088,14 +1456,8 @@ mod tests {
     #[test]
     fn the_database_url_is_the_loopback_one_just_db_prints() {
         let printed = "export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/cityloom\n";
-        assert_eq!(
-            parse_db_url(printed).unwrap(),
-            "postgres://postgres:postgres@127.0.0.1:55432/cityloom"
-        );
-        assert_eq!(
-            parse_db_url(&format!("starting\n{printed}")).unwrap(),
-            "postgres://postgres:postgres@127.0.0.1:55432/cityloom"
-        );
+        assert_eq!(parse_db_url(printed).unwrap(), "postgres://postgres:postgres@127.0.0.1:55432/cityloom");
+        assert_eq!(parse_db_url(&format!("starting\n{printed}")).unwrap(), "postgres://postgres:postgres@127.0.0.1:55432/cityloom");
         for bad in [
             "",
             "DATABASE_URL=postgres://postgres:postgres@127.0.0.1:1/c",
@@ -2106,32 +1468,20 @@ mod tests {
             "export DATABASE_URL=postgres://u:p@127.0.0.1.evil.com:5432/c",
         ] {
             let e = parse_db_url(bad).unwrap_err();
-            assert!(
-                !e.contains("postgres:postgres"),
-                "the error shows the URL: {e}"
-            );
+            assert!(!e.contains("postgres:postgres"), "the error shows the URL: {e}");
         }
     }
 
     #[test]
     fn just_db_runs_once_in_the_main_checkout_without_the_factorys_tokens() {
-        let shell = Recorder::new(vec![Recorder::ok(
-            "export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/cityloom\n",
-        )]);
-        let db = JustDb {
-            shell: &shell,
-            dir: Path::new("/srv/main"),
-            url: RefCell::new(None),
-        };
+        let shell = Recorder::new(vec![Recorder::ok("export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/cityloom\n")]);
+        let db = JustDb { shell: &shell, dir: Path::new("/srv/main"), url: RefCell::new(None) };
         // Asked for two issues: the one Postgres answers both, and `just db` ran once.
         let first = db.url("CLM-7", 20007).unwrap();
         assert_eq!(db.url("CLM-8", 20008).unwrap(), first);
         let calls = shell.calls.borrow();
         assert_eq!(calls.len(), 1);
-        assert_eq!(
-            (calls[0].program.as_str(), calls[0].args.as_slice()),
-            ("just", ["db".to_string()].as_slice())
-        );
+        assert_eq!((calls[0].program.as_str(), calls[0].args.as_slice()), ("just", ["db".to_string()].as_slice()));
         assert_eq!(calls[0].cwd.as_deref(), Some(Path::new("/srv/main")));
         assert_eq!(calls[0].env_remove, ["GH_TOKEN", "GITHUB_TOKEN"]);
     }
@@ -2139,21 +1489,11 @@ mod tests {
     #[test]
     fn a_failed_or_odd_just_db_is_an_error_and_is_asked_again() {
         let shell = Recorder::new(vec![
-            CmdOut {
-                stdout: String::new(),
-                stderr: "docker: daemon is down".into(),
-                status: Some(1),
-            },
+            CmdOut { stdout: String::new(), stderr: "docker: daemon is down".into(), status: Some(1) },
             Recorder::ok("export DATABASE_URL=postgres://u:p@db.example.com:5432/x\n"),
-            Recorder::ok(
-                "export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/cityloom\n",
-            ),
+            Recorder::ok("export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:55432/cityloom\n"),
         ]);
-        let db = JustDb {
-            shell: &shell,
-            dir: Path::new("/srv/main"),
-            url: RefCell::new(None),
-        };
+        let db = JustDb { shell: &shell, dir: Path::new("/srv/main"), url: RefCell::new(None) };
         assert!(db.url("CLM-7", 1).unwrap_err().contains("daemon is down"));
         assert!(!db.url("CLM-7", 1).unwrap_err().contains("example.com"));
         assert!(db.url("CLM-7", 1).is_ok());

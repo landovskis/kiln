@@ -23,14 +23,10 @@ use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
-use crate::sandbox::claude_cmd::{
-    StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes,
-};
+use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
-use crate::sandbox::{
-    CREATE_TIMEOUT, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
-};
+use crate::sandbox::{CREATE_TIMEOUT, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
 use crate::store::{StationAttempt, Store};
 
 /// What a stale sweep removes: every sandbox this program made. Others (`p0-claude`) are left alone.
@@ -180,9 +176,7 @@ pub fn test_writer_job(
     secrets: &[String],
 ) -> Result<TestWriterJob, String> {
     let plan = plan_without_faults(plan_text)?;
-    let block = format!(
-        "Plan (without its faults):\n{plan}\n\nBrief report:\n{brief_report}\n\nFindings:\n{findings}\n"
-    );
+    let block = format!("Plan (without its faults):\n{plan}\n\nBrief report:\n{brief_report}\n\nFindings:\n{findings}\n");
     Ok(TestWriterJob {
         issue: issue.clone(),
         block,
@@ -204,38 +198,22 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
     let gitconfig = format!("{HOME}/.gitconfig");
     let uid_text = uid.to_string();
     let steps: Vec<Vec<&str>> = vec![
-        vec![
-            "useradd", "-u", &uid_text, "-m", "-d", HOME, "-s", "/bin/sh", "station",
-        ],
+        vec!["useradd", "-u", &uid_text, "-m", "-d", HOME, "-s", "/bin/sh", "station"],
         vec!["mkdir", "-p", &claude_dir],
         vec!["cp", "/home/agent/.claude/.credentials.json", &credentials],
         vec!["cp", "/home/agent/.claude.json", &account],
-        vec![
-            "git",
-            "config",
-            "--file",
-            &gitconfig,
-            "safe.directory",
-            clone,
-        ],
+        vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
         vec!["chown", "-R", &owner, HOME],
         vec!["chmod", "700", HOME, &claude_dir],
         vec!["chmod", "600", &credentials, &account],
     ];
-    steps
-        .into_iter()
-        .map(|step| step.into_iter().map(String::from).collect())
-        .collect()
+    steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
 }
 
 /// The command that stops this run's `claude` inside the sandbox: an argument vector, never `sh -c` (a shell
 /// wrapper's own command line would match its own pattern). The marker holds only `[A-Za-z0-9:-]`.
 pub fn stop_command(marker: &str) -> Vec<String> {
-    ["pkill", "-TERM", "-f"]
-        .iter()
-        .map(|s| s.to_string())
-        .chain([format!("claude -p .*{marker}")])
-        .collect()
+    ["pkill", "-TERM", "-f"].iter().map(|s| s.to_string()).chain([format!("claude -p .*{marker}")]).collect()
 }
 
 fn station_name(station: Station) -> String {
@@ -251,20 +229,10 @@ fn sandbox_name(station: Station, started_at: i64, fragment: &str) -> Result<Str
 
 /// `sandbox_name` for any label: a station's name, or `selfcheck` for the start-up check.
 pub(crate) fn named(label: &str, started_at: i64, fragment: &str) -> Result<String, String> {
-    if started_at < 0
-        || fragment.is_empty()
-        || !fragment
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(
-            "a sandbox name needs a non-negative start time and a hex fragment".to_string(),
-        );
+    if started_at < 0 || fragment.is_empty() || !fragment.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err("a sandbox name needs a non-negative start time and a hex fragment".to_string());
     }
-    Ok(format!(
-        "{SANDBOX_PREFIX}{label}-{started_at}-{}",
-        &fragment[..fragment.len().min(8)]
-    ))
+    Ok(format!("{SANDBOX_PREFIX}{label}-{started_at}-{}", &fragment[..fragment.len().min(8)]))
 }
 
 /// The start time inside a name made by `sandbox_name`; `None` for any other `kiln-` name.
@@ -284,11 +252,7 @@ type Validator = fn(&Value, Option<&str>) -> Result<(), String>;
 /// the top level is refused (`serde_json::Value` keeps only the last). The text is used when it is a JSON object that means
 /// the same as the structured result; one that means something else is refused; with no such text the structured result,
 /// written out, is what there is to check.
-fn reply<T>(
-    value: &Value,
-    raw: Option<&str>,
-    parse: fn(&str) -> Result<T, String>,
-) -> Result<(), String> {
+fn reply<T>(value: &Value, raw: Option<&str>, parse: fn(&str) -> Result<T, String>) -> Result<(), String> {
     let text = match raw.map(str::trim).filter(|t| t.starts_with('{')) {
         Some(text) => match serde_json::from_str::<Value>(text) {
             Ok(parsed) if &parsed == value => text.to_string(),
@@ -306,9 +270,7 @@ fn reply<T>(
 /// written out (what `reply` hands to the `parse_*`). Nothing is added, dropped or reordered.
 fn reply_text(value: &Value, raw: Option<&str>) -> String {
     match raw.map(str::trim).filter(|t| t.starts_with('{')) {
-        Some(text) if serde_json::from_str::<Value>(text).is_ok_and(|parsed| &parsed == value) => {
-            text.to_string()
-        }
+        Some(text) if serde_json::from_str::<Value>(text).is_ok_and(|parsed| &parsed == value) => text.to_string(),
         _ => value.to_string(),
     }
 }
@@ -340,20 +302,12 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
 fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
     // No wildcard: a new station or mode must be placed here, or it does not compile.
     match (station, mode) {
-        (Station::Implement, StationMode::Default | StationMode::Red) => {
-            Some(code_answers::IMPLEMENT_SCHEMA)
-        }
+        (Station::Implement, StationMode::Default | StationMode::Red) => Some(code_answers::IMPLEMENT_SCHEMA),
         (Station::ProductOwner, StationMode::Default | StationMode::Red) => Some(OWNER_SCHEMA),
         (Station::TestWriter, StationMode::Red) => Some(code_answers::RED_TEST_WRITER_SCHEMA),
         (Station::TestWriter, StationMode::Default) => None,
         (
-            Station::Triage
-            | Station::Planner
-            | Station::Writer
-            | Station::Reviewer
-            | Station::Capture
-            | Station::EvidenceCheck
-            | Station::Merge,
+            Station::Triage | Station::Planner | Station::Writer | Station::Reviewer | Station::Capture | Station::EvidenceCheck | Station::Merge,
             StationMode::Default | StationMode::Red,
         ) => None,
     }
@@ -369,10 +323,7 @@ pub(crate) fn describe(error: &SandboxError) -> String {
 }
 
 pub(crate) fn clip(text: &str, secrets: &[String]) -> String {
-    sanitise(text, secrets)
-        .chars()
-        .take(DETAIL_MAX_CHARS)
-        .collect()
+    sanitise(text, secrets).chars().take(DETAIL_MAX_CHARS).collect()
 }
 
 /// Removes the sandbox when dropped, unless `remove` already did. This is the net under a panic that gets past
@@ -386,11 +337,7 @@ pub(crate) struct Guard<'a> {
 impl<'a> Guard<'a> {
     /// Armed from the start: build it before `create`, as a create that failed half-way may have left a sandbox.
     pub(crate) fn new(sandbox: &'a dyn Sandbox, name: String) -> Guard<'a> {
-        Guard {
-            sandbox,
-            name,
-            armed: true,
-        }
+        Guard { sandbox, name, armed: true }
     }
 
     pub(crate) fn remove(&mut self) -> Option<String> {
@@ -427,9 +374,7 @@ struct Body {
 impl Body {
     fn failed(reason: impl Into<String>, detail: impl Into<String>) -> Body {
         Body {
-            outcome: Outcome::Failed {
-                reason: reason.into(),
-            },
+            outcome: Outcome::Failed { reason: reason.into() },
             result: None,
             model: None,
             denials: Vec::new(),
@@ -443,9 +388,7 @@ impl Body {
 
     /// This run, turned into a failure: no result, bundle, reply or file survives it.
     fn fail(&mut self, reason: impl Into<String>, detail: impl Into<String>) {
-        self.outcome = Outcome::Failed {
-            reason: reason.into(),
-        };
+        self.outcome = Outcome::Failed { reason: reason.into() };
         self.result = None;
         self.bundle = None;
         self.reply = None;
@@ -456,13 +399,7 @@ impl Body {
 
 /// Runs one station. The sandbox is removed on every path; the outcome is `Succeeded` only when Claude succeeded,
 /// was denied no tool, and its structured result passes the station's validator.
-pub fn run_station(
-    sandbox: &dyn Sandbox,
-    store: &Store,
-    cfg: &RunnerConfig,
-    job: &StationJob,
-    now: &dyn Fn() -> i64,
-) -> StationRun {
+pub fn run_station(sandbox: &dyn Sandbox, store: &Store, cfg: &RunnerConfig, job: &StationJob, now: &dyn Fn() -> i64) -> StationRun {
     run_with(sandbox, store, cfg, job, now, &parse_stream)
 }
 
@@ -479,33 +416,20 @@ fn run_with(
     let started_at = now();
     // Noted while it runs, for the GUI; the note outlives a run that dies only until the run's timeout (and a minute's slack
     // for the sandbox's setup and removal) has passed.
-    let (repo, issue, station) = (
-        job.issue.repo.as_str(),
-        job.issue.identifier.as_str(),
-        station_name(job.station),
-    );
-    let expires_at = started_at
-        .saturating_add(i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2))
-        .saturating_add(300);
+    let (repo, issue, station) = (job.issue.repo.as_str(), job.issue.identifier.as_str(), station_name(job.station));
+    let expires_at = started_at.saturating_add(i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2)).saturating_add(300);
     if let Err(e) = store.begin_run(repo, issue, &station, started_at, expires_at) {
         eprintln!("kiln: the run of {issue} was not noted: {e}");
     }
     // Everything that can fail before a sandbox exists is checked first, so a bad request costs no sandbox.
     let (name, body) = match prepare(cfg, job, started_at) {
-        Err(reason) => (
-            String::new(),
-            Body::failed(reason, "the run could not be prepared"),
-        ),
+        Err(reason) => (String::new(), Body::failed(reason, "the run could not be prepared")),
         Ok((name, command, check)) => {
             // Armed before `create`: a create that failed half-way may have left a sandbox behind.
             let mut guard = Guard::new(sandbox, name.clone());
-            let mut body = catch_unwind(AssertUnwindSafe(|| {
-                execute(sandbox, cfg, job, &name, &command, check, parse)
-            }))
-            // The panic's text may quote the model's output, so it is not kept.
-            .unwrap_or_else(|_| {
-                Body::failed("internal error while running the station", "internal error")
-            });
+            let mut body = catch_unwind(AssertUnwindSafe(|| execute(sandbox, cfg, job, &name, &command, check, parse)))
+                // The panic's text may quote the model's output, so it is not kept.
+                .unwrap_or_else(|_| Body::failed("internal error while running the station", "internal error"));
             if guard.remove().is_some() {
                 body.notes.push("sandbox removal failed".to_string());
             }
@@ -520,20 +444,12 @@ fn run_with(
 }
 
 /// The sandbox name, the command and the validator for a run, or why it cannot run.
-fn prepare(
-    cfg: &RunnerConfig,
-    job: &StationJob,
-    started_at: i64,
-) -> Result<(String, StationCommand, Validator), String> {
-    let check = validator(job.station, job.mode)
-        .ok_or_else(|| format!("no validator for the {} station", station_name(job.station)))?;
+fn prepare(cfg: &RunnerConfig, job: &StationJob, started_at: i64) -> Result<(String, StationCommand, Validator), String> {
+    let check = validator(job.station, job.mode).ok_or_else(|| format!("no validator for the {} station", station_name(job.station)))?;
     if let Some(expected) = code_schema(job.station, job.mode)
         && job.schema != Some(expected)
     {
-        return Err(format!(
-            "the {} station is run with its own schema only",
-            station_name(job.station)
-        ));
+        return Err(format!("the {} station is run with its own schema only", station_name(job.station)));
     }
     // The role goes with the station and its mode: the implementer and the red test-writer run the gate's tools, the product owner
     // the app's; no other station is provisioned, and settings without a role are a mistake.
@@ -554,22 +470,14 @@ fn prepare(
     }
     if job.provision.is_some() {
         if job.provisioning.is_none() {
-            return Err(
-                "REFUSED provisioning: no gate sandbox settings are configured".to_string(),
-            );
+            return Err("REFUSED provisioning: no gate sandbox settings are configured".to_string());
         }
         if job.workspace.is_none() {
-            return Err(
-                "REFUSED provisioning: a provisioned station works in its issue's workspace"
-                    .to_string(),
-            );
+            return Err("REFUSED provisioning: a provisioned station works in its issue's workspace".to_string());
         }
     }
     if writes(job.station) && job.workspace.is_none() {
-        return Err(format!(
-            "the {} station needs a workspace: it never works in the source repository",
-            station_name(job.station)
-        ));
+        return Err(format!("the {} station needs a workspace: it never works in the source repository", station_name(job.station)));
     }
     if let Some(workspace) = job.workspace
         && (!workspace.is_absolute() || workspace.to_string_lossy().contains(['\n', '\r', '\0']))
@@ -578,14 +486,9 @@ fn prepare(
     }
     if let Some(base) = &job.export_from {
         if !writes(job.station) {
-            return Err(format!(
-                "the {} station writes nothing to export",
-                station_name(job.station)
-            ));
+            return Err(format!("the {} station writes nothing to export", station_name(job.station)));
         }
-        if !matches!(base.len(), 40 | 64)
-            || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if !matches!(base.len(), 40 | 64) || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return Err("the export base must be a full lowercase commit sha".to_string());
         }
     }
@@ -595,28 +498,15 @@ fn prepare(
     // Two separate draws: the nonce is in Claude's command line (a marker), the fragment is in the sandbox's name.
     let nonce = new_nonce()?;
     let name = sandbox_name(job.station, started_at, &new_nonce()?)?;
-    let prompt = station_prompt(
-        job.agent_file_text,
-        job.issue_block,
-        &allowed_tools(job.station, cfg),
-    );
-    let command = build(
-        job.station,
-        &prompt,
-        job.schema,
-        cfg,
-        &job.issue.identifier,
-        &nonce,
-    )?;
+    let prompt = station_prompt(job.agent_file_text, job.issue_block, &allowed_tools(job.station, cfg));
+    let command = build(job.station, &prompt, job.schema, cfg, &job.issue.identifier, &nonce)?;
     Ok((name, command, check))
 }
 
 /// A file's destination in the sandbox must be a full file path: absolute, on one line, with no empty, `.` or `..` segment (so
 /// it never names a directory, a trailing `/` included).
 fn check_destination(dest: &str) -> Result<(), String> {
-    let segments_ok = dest
-        .strip_prefix('/')
-        .is_some_and(|rest| rest.split('/').all(|seg| !matches!(seg, "" | "." | "..")));
+    let segments_ok = dest.strip_prefix('/').is_some_and(|rest| rest.split('/').all(|seg| !matches!(seg, "" | "." | "..")));
     if !segments_ok || dest.contains(['\n', '\r', '\0']) {
         return Err("a file's destination in the sandbox must be a full file path".to_string());
     }
@@ -629,17 +519,9 @@ fn check_destination(dest: &str) -> Result<(), String> {
 /// `env` replaces itself with `claude`, so `pkill -f 'claude -p .*<marker>'` still matches the process's command line
 /// (the marker is the prompt's first bytes, well inside the 4096 that `pkill` reads).
 fn claude_argv(command: &StationCommand, timeout_seconds: u64) -> Vec<String> {
-    let unset = UNSET_ENV
-        .iter()
-        .flat_map(|name| ["-u".to_string(), name.to_string()]);
-    let backstop = timeout_seconds
-        .saturating_add(CLAUDE_BACKSTOP_SLACK_SECS)
-        .to_string();
-    ["timeout".to_string(), backstop, "env".to_string()]
-        .into_iter()
-        .chain(unset)
-        .chain(command.argv.iter().cloned())
-        .collect()
+    let unset = UNSET_ENV.iter().flat_map(|name| ["-u".to_string(), name.to_string()]);
+    let backstop = timeout_seconds.saturating_add(CLAUDE_BACKSTOP_SLACK_SECS).to_string();
+    ["timeout".to_string(), backstop, "env".to_string()].into_iter().chain(unset).chain(command.argv.iter().cloned()).collect()
 }
 
 /// Everything between creating the sandbox and removing it.
@@ -653,23 +535,12 @@ pub(crate) fn interrupted_run() -> (String, String) {
     (INTERRUPTED_REASON.to_string(), "interrupted".to_string())
 }
 
-pub(crate) fn provision(
-    sandbox: &dyn Sandbox,
-    cfg: &RunnerConfig,
-    name: &str,
-    secrets: &[String],
-) -> Result<(), (String, String)> {
+pub(crate) fn provision(sandbox: &dyn Sandbox, cfg: &RunnerConfig, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
     provision_from(sandbox, cfg, &cfg.source_repo, name, secrets)
 }
 
 /// `provision` for a sandbox cloned from `source`: its own copy of that directory, at the same path.
-fn provision_from(
-    sandbox: &dyn Sandbox,
-    cfg: &RunnerConfig,
-    source: &Path,
-    name: &str,
-    secrets: &[String],
-) -> Result<(), (String, String)> {
+fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
     let spec = SandboxSpec {
         name: name.to_string(),
         source_repo: source.to_path_buf(),
@@ -683,38 +554,18 @@ fn provision_from(
         if e == SandboxError::Interrupted {
             return Err(interrupted_run());
         }
-        return Err((
-            format!(
-                "the sandbox could not be created: {}",
-                clip(&describe(&e), secrets)
-            ),
-            "the sandbox could not be created".to_string(),
-        ));
+        return Err((format!("the sandbox could not be created: {}", clip(&describe(&e), secrets)), "the sandbox could not be created".to_string()));
     }
     let clone = source.to_string_lossy();
-    for (index, step) in setup_commands(cfg.restricted_uid, &clone)
-        .iter()
-        .enumerate()
-    {
+    for (index, step) in setup_commands(cfg.restricted_uid, &clone).iter().enumerate() {
         // Only the command's name and status: its stderr is the sandbox's, not ours to repeat.
-        let (problem, detail) =
-            match sandbox.exec(name, ExecUser::Root, &[], None, step, STEP_TIMEOUT) {
-                Ok(output) if output.status == 0 => continue,
-                Ok(output) => (
-                    format!("exited {}", output.status),
-                    format!("setup step {index} failed with status {}", output.status),
-                ),
-                Err(SandboxError::Interrupted) => return Err(interrupted_run()),
-                Err(e) => (describe(&e), format!("setup step {index} failed")),
-            };
-        return Err((
-            format!(
-                "sandbox setup failed at step {index} ({}): {}",
-                step[0],
-                clip(&problem, secrets)
-            ),
-            detail,
-        ));
+        let (problem, detail) = match sandbox.exec(name, ExecUser::Root, &[], None, step, STEP_TIMEOUT) {
+            Ok(output) if output.status == 0 => continue,
+            Ok(output) => (format!("exited {}", output.status), format!("setup step {index} failed with status {}", output.status)),
+            Err(SandboxError::Interrupted) => return Err(interrupted_run()),
+            Err(e) => (describe(&e), format!("setup step {index} failed")),
+        };
+        return Err((format!("sandbox setup failed at step {index} ({}): {}", step[0], clip(&problem, secrets)), detail));
     }
 
     Ok(())
@@ -758,10 +609,7 @@ fn execute(
             // The content is never in the error; the destination is ours.
             Err(e) => {
                 return Body::failed(
-                    format!(
-                        "a file could not be placed in the sandbox: {}",
-                        clip(&describe(&e), job.secrets)
-                    ),
+                    format!("a file could not be placed in the sandbox: {}", clip(&describe(&e), job.secrets)),
                     "a file could not be placed in the sandbox",
                 );
             }
@@ -772,14 +620,7 @@ fn execute(
     env.push(("HOME".to_string(), HOME.to_string()));
     env.extend(extra_env);
     let timeout = Duration::from_secs(cfg.timeout_seconds);
-    match sandbox.exec(
-        name,
-        ExecUser::Uid(cfg.restricted_uid),
-        &env,
-        Some(clone.as_str()),
-        &claude_argv(command, cfg.timeout_seconds),
-        timeout,
-    ) {
+    match sandbox.exec(name, ExecUser::Uid(cfg.restricted_uid), &env, Some(clone.as_str()), &claude_argv(command, cfg.timeout_seconds), timeout) {
         Ok(output) => {
             let mut body = interpret(job, check, output.status, &output.stdout, parse);
             // A provisioned station's answer and commits are scanned for the model's credential before anything leaves; the commit
@@ -792,10 +633,7 @@ fn execute(
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
-                let base = job
-                    .export_from
-                    .as_deref()
-                    .filter(|_| result.get("question").is_none());
+                let base = job.export_from.as_deref().filter(|_| result.get("question").is_none());
                 match scan_run(sandbox, cfg.restricted_uid, name, &answer, base) {
                     Ok(tip) => scanned = tip,
                     Err(Refusal::Interrupted) => {
@@ -804,10 +642,7 @@ fn execute(
                         return body;
                     }
                     Err(Refusal::At(place)) => {
-                        body.fail(
-                            format!("REFUSED credential scan: {place}"),
-                            format!("credential scan refused the {place}"),
-                        );
+                        body.fail(format!("REFUSED credential scan: {place}"), format!("credential scan refused the {place}"));
                         return body;
                     }
                 }
@@ -828,14 +663,7 @@ fn execute(
         Err(stopped @ (SandboxError::TimedOut | SandboxError::Interrupted)) => {
             // The host-side `sbx exec` is already killed; this stops Claude itself, which would otherwise outlive it
             // until the sandbox is removed. Shielded: an interrupt must not cut the cleanup short.
-            let note = match sandbox.exec_shielded(
-                name,
-                ExecUser::Root,
-                &[],
-                None,
-                &stop_command(&command.marker),
-                STOP_TIMEOUT,
-            ) {
+            let note = match sandbox.exec_shielded(name, ExecUser::Root, &[], None, &stop_command(&command.marker), STOP_TIMEOUT) {
                 Ok(output) => match output.status {
                     0 => "stop signal sent to claude".to_string(),
                     1 => "stop signal matched nothing".to_string(),
@@ -846,37 +674,22 @@ fn execute(
             let (reason, detail) = if stopped == SandboxError::Interrupted {
                 interrupted_run()
             } else {
-                (
-                    format!(
-                        "the station timed out after {} seconds",
-                        cfg.timeout_seconds
-                    ),
-                    "timed out".to_string(),
-                )
+                (format!("the station timed out after {} seconds", cfg.timeout_seconds), "timed out".to_string())
             };
-            Body {
-                notes: vec![note],
-                ..Body::failed(reason, detail)
-            }
+            Body { notes: vec![note], ..Body::failed(reason, detail) }
         }
         Err(SandboxError::NotFound) => {
             // `sbx exec` exits 125 for "could not run the command", which is not always a missing sandbox.
             let (reason, detail) = match sandbox.list_named(name) {
-                Ok(names) if names.iter().any(|n| n == name) => (
-                    "sbx could not run the command (exit 125) though the sandbox exists",
-                    "sbx exited 125 though the sandbox exists",
-                ),
+                Ok(names) if names.iter().any(|n| n == name) => {
+                    ("sbx could not run the command (exit 125) though the sandbox exists", "sbx exited 125 though the sandbox exists")
+                }
                 Ok(_) => ("the sandbox is gone", "the sandbox is gone"),
-                Err(_) => (
-                    "sbx exited 125 and the sandbox list failed",
-                    "sbx exited 125 and the sandbox list failed",
-                ),
+                Err(_) => ("sbx exited 125 and the sandbox list failed", "sbx exited 125 and the sandbox list failed"),
             };
             Body::failed(reason, detail)
         }
-        Err(SandboxError::Failed(message)) => {
-            Body::failed(clip(&message, job.secrets), "the sandbox command failed")
-        }
+        Err(SandboxError::Failed(message)) => Body::failed(clip(&message, job.secrets), "the sandbox command failed"),
     }
 }
 
@@ -894,25 +707,14 @@ fn export_bundle(
     base: &str,
     mut body: Body,
 ) -> Body {
-    let answered = body.outcome == Outcome::Succeeded
-        && body
-            .result
-            .as_ref()
-            .is_some_and(|v| v.get("question").is_none());
+    let answered = body.outcome == Outcome::Succeeded && body.result.as_ref().is_some_and(|v| v.get("question").is_none());
     if !answered {
         return body;
     }
     let range = format!("{base}..HEAD");
     let run = |argv: &[&str]| {
         let argv: Vec<String> = argv.iter().map(|a| a.to_string()).collect();
-        sandbox.exec(
-            name,
-            ExecUser::Uid(cfg.restricted_uid),
-            env,
-            Some(clone),
-            &argv,
-            STEP_TIMEOUT,
-        )
+        sandbox.exec(name, ExecUser::Uid(cfg.restricted_uid), env, Some(clone), &argv, STEP_TIMEOUT)
     };
     let counted = match run(&["git", "rev-list", "--count", &range]) {
         Ok(output) if output.status == 0 => output.stdout.trim().parse::<u64>().ok(),
@@ -924,10 +726,7 @@ fn export_bundle(
         _ => None,
     };
     match counted {
-        None => body.fail(
-            "the commits could not be counted in the sandbox",
-            "the commits could not be counted",
-        ),
+        None => body.fail("the commits could not be counted in the sandbox", "the commits could not be counted"),
         Some(0) => {}
         Some(_) => match run(&["git", "bundle", "create", BUNDLE_PATH, &range]) {
             Ok(output) if output.status == 0 => body = read_bundle(sandbox, job, name, body),
@@ -935,10 +734,7 @@ fn export_bundle(
                 let (reason, detail) = interrupted_run();
                 body.fail(reason, detail);
             }
-            _ => body.fail(
-                "the commits could not be bundled in the sandbox",
-                "the commits could not be bundled",
-            ),
+            _ => body.fail("the commits could not be bundled in the sandbox", "the commits could not be bundled"),
         },
     }
     body
@@ -959,10 +755,9 @@ fn take_outputs(sandbox: &dyn Sandbox, job: &StationJob, name: &str, mut body: B
             let (reason, detail) = interrupted_run();
             body.fail(reason, detail);
         }
-        Err(crate::sandbox::runner_owner::Refused::At(place)) => body.fail(
-            format!("REFUSED credential scan: the outputs ({place})"),
-            format!("the outputs were refused ({place})"),
-        ),
+        Err(crate::sandbox::runner_owner::Refused::At(place)) => {
+            body.fail(format!("REFUSED credential scan: the outputs ({place})"), format!("the outputs were refused ({place})"))
+        }
     }
     body
 }
@@ -975,13 +770,8 @@ fn read_bundle(sandbox: &dyn Sandbox, job: &StationJob, name: &str, mut body: Bo
             let (reason, detail) = interrupted_run();
             body.fail(reason, detail);
         }
-        Err(e) => body.fail(
-            format!(
-                "the commit bundle could not be read from the sandbox: {}",
-                clip(&describe(&e), job.secrets)
-            ),
-            "the commit bundle could not be read",
-        ),
+        Err(e) => body
+            .fail(format!("the commit bundle could not be read from the sandbox: {}", clip(&describe(&e), job.secrets)), "the commit bundle could not be read"),
     }
     body
 }
@@ -993,13 +783,7 @@ fn field_of(problem: &str) -> String {
         .strip_prefix('`')
         .and_then(|rest| rest.split_once('`'))
         .map(|(field, _)| field)
-        .filter(|field| {
-            !field.is_empty()
-                && field.len() <= 40
-                && field
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        })
+        .filter(|field| !field.is_empty() && field.len() <= 40 && field.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
         .unwrap_or("result")
         .to_string()
 }
@@ -1015,81 +799,44 @@ fn tool_name_for_row(name: &str) -> String {
                 ')' => inside = false,
                 _ => {}
             }
-            c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '-' | '*' | '(' | ')' | '.')
-                || (c == ' ' && inside)
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*' | '(' | ')' | '.') || (c == ' ' && inside)
         })
         .take(40)
         .collect()
 }
 
 /// Reads Claude's answer. `Succeeded` needs Claude's own success, no denied tool and a result the station accepts.
-fn interpret(
-    job: &StationJob,
-    check: Validator,
-    status: i32,
-    stdout: &str,
-    parse: &dyn Fn(&str) -> Result<StreamResult, String>,
-) -> Body {
+fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, parse: &dyn Fn(&str) -> Result<StreamResult, String>) -> Body {
     let parsed = parse(stdout).ok();
     let raw = parsed.as_ref().and_then(|p| p.text.clone());
-    let (model, denials) = parsed
-        .as_ref()
-        .map(|p| (p.model.clone(), p.permission_denials.clone()))
-        .unwrap_or_default();
+    let (model, denials) = parsed.as_ref().map(|p| (p.model.clone(), p.permission_denials.clone())).unwrap_or_default();
     let outcome = classify_redacting(status, stdout, job.secrets);
     let detail = match (&outcome, &parsed) {
         (Outcome::Failed { .. }, None) => "claude gave no result event".to_string(),
         (Outcome::Failed { .. }, Some(p)) if p.is_error => "claude reported an error".to_string(),
         (Outcome::Failed { .. }, Some(_)) => format!("claude exited with status {status}"),
         (Outcome::LoginError, _) => "claude is not signed in".to_string(),
-        (Outcome::LimitReached { reset_at }, _) => reset_at
-            .map_or("limit reached".to_string(), |t| {
-                format!("limit reached; resets at {t}")
-            }),
+        (Outcome::LimitReached { reset_at }, _) => reset_at.map_or("limit reached".to_string(), |t| format!("limit reached; resets at {t}")),
         (Outcome::Succeeded, _) => String::new(),
     };
-    let mut body = Body {
-        outcome,
-        result: None,
-        model,
-        denials,
-        detail,
-        notes: Vec::new(),
-        bundle: None,
-        reply: None,
-        files: Vec::new(),
-    };
+    let mut body = Body { outcome, result: None, model, denials, detail, notes: Vec::new(), bundle: None, reply: None, files: Vec::new() };
     if body.outcome != Outcome::Succeeded {
         return body;
     }
     if !body.denials.is_empty() {
-        body.outcome = Outcome::Failed {
-            reason: clip(
-                &format!("Claude was denied: {}", body.denials.join(", ")),
-                job.secrets,
-            ),
-        };
+        body.outcome = Outcome::Failed { reason: clip(&format!("Claude was denied: {}", body.denials.join(", ")), job.secrets) };
         let tools: Vec<String> = body.denials.iter().map(|t| tool_name_for_row(t)).collect();
         body.detail = format!("denied tool: {}", tools.join(", "));
         return body;
     }
     // A station without a schema returns the run's final text; otherwise a `null` structured output is no result at all.
     let (value, missing) = match job.schema {
-        None => (
-            parsed.and_then(|p| p.text).map(Value::String),
-            "no text result",
-        ),
-        Some(_) => (
-            parsed.and_then(|p| p.result).filter(|v| !v.is_null()),
-            "no structured result",
-        ),
+        None => (parsed.and_then(|p| p.text).map(Value::String), "no text result"),
+        Some(_) => (parsed.and_then(|p| p.result).filter(|v| !v.is_null()), "no structured result"),
     };
     match value {
         None => {
-            body.outcome = Outcome::Failed {
-                reason: missing.to_string(),
-            };
+            body.outcome = Outcome::Failed { reason: missing.to_string() };
             body.detail = missing.to_string();
         }
         Some(value) => match check(&value, raw.as_deref()) {
@@ -1100,9 +847,7 @@ fn interpret(
                 body.result = Some(value);
             }
             Err(problem) => {
-                body.outcome = Outcome::Failed {
-                    reason: clip(&format!("invalid result: {problem}"), job.secrets),
-                };
+                body.outcome = Outcome::Failed { reason: clip(&format!("invalid result: {problem}"), job.secrets) };
                 body.detail = format!("invalid result: {}", field_of(&problem));
             }
         },
@@ -1112,36 +857,21 @@ fn interpret(
 
 /// Writes the attempt row and returns the run. A row that cannot be written is reported on stderr: the run's answer
 /// is still the caller's.
-fn finish(
-    store: &Store,
-    cfg: &RunnerConfig,
-    job: &StationJob,
-    sandbox: String,
-    body: Body,
-    started_at: i64,
-    ended_at: i64,
-) -> StationRun {
+fn finish(store: &Store, cfg: &RunnerConfig, job: &StationJob, sandbox: String, body: Body, started_at: i64, ended_at: i64) -> StationRun {
     let outcome_name = match &body.outcome {
         Outcome::Succeeded => "succeeded",
         Outcome::LimitReached { .. } => "limit_reached",
         Outcome::LoginError => "login_error",
         Outcome::Failed { .. } => "failed",
     };
-    let detail = std::iter::once(body.detail.clone())
-        .filter(|d| !d.is_empty())
-        .chain(body.notes.iter().cloned())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let detail = std::iter::once(body.detail.clone()).filter(|d| !d.is_empty()).chain(body.notes.iter().cloned()).collect::<Vec<_>>().join("; ");
     let attempt = StationAttempt {
         repo: job.issue.repo.clone(),
         issue: job.issue.identifier.clone(),
         station: station_name(job.station),
         provider: PROVIDER.to_string(),
         // The model the run reported; the configured one when it reported none but a sandbox ran.
-        model: body
-            .model
-            .clone()
-            .or_else(|| (!sandbox.is_empty()).then(|| cfg.model.clone())),
+        model: body.model.clone().or_else(|| (!sandbox.is_empty()).then(|| cfg.model.clone())),
         sandbox: sandbox.clone(),
         outcome: outcome_name.to_string(),
         detail,
@@ -1151,10 +881,7 @@ fn finish(
     let attempt_id = match store.record_attempt(&attempt) {
         Ok(id) => Some(id),
         Err(e) => {
-            eprintln!(
-                "kiln: the attempt of {} was not recorded: {e}",
-                job.issue.identifier
-            );
+            eprintln!("kiln: the attempt of {} was not recorded: {e}", job.issue.identifier);
             None
         }
     };
@@ -1181,11 +908,7 @@ const SWEEP_SLACK_SECS: u64 = 300;
 pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
     let steps = setup_commands(cfg.restricted_uid, &cfg.source_repo.to_string_lossy()).len() as u64;
     // The longest timeout any station has: a merge run with its own longer timeout is a live run too.
-    let timeout = cfg
-        .per_station
-        .values()
-        .filter_map(|o| o.timeout_seconds)
-        .fold(cfg.timeout_seconds, u64::max);
+    let timeout = cfg.per_station.values().filter_map(|o| o.timeout_seconds).fold(cfg.timeout_seconds, u64::max);
     let total = timeout
         .saturating_add(CREATE_TIMEOUT.as_secs())
         // A writing station's export: the commit count, the bundle and its copy out.
@@ -1225,19 +948,14 @@ pub fn remove_stale(sandbox: &dyn Sandbox, now: i64, max_age_secs: i64) -> Sweep
         }
     };
     // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age.
-    for name in names.into_iter().filter(|n| {
-        n.starts_with(SANDBOX_PREFIX) && !n.starts_with(crate::gates::sandbox::GATE_PREFIX)
-    }) {
+    for name in names.into_iter().filter(|n| n.starts_with(SANDBOX_PREFIX) && !n.starts_with(crate::gates::sandbox::GATE_PREFIX)) {
         if started_at_of(&name).is_some_and(|started| started >= now.saturating_sub(max_age_secs)) {
             sweep.skipped.push(name);
             continue;
         }
         match sandbox.remove(&name) {
             Ok(()) => sweep.removed.push(name),
-            Err(e) => eprintln!(
-                "kiln: stale sandbox {name} was not removed: {}",
-                describe(&e)
-            ),
+            Err(e) => eprintln!("kiln: stale sandbox {name} was not removed: {}", describe(&e)),
         }
     }
     sweep
@@ -1269,44 +987,21 @@ mod tests {
         let steps = setup_commands(2001, "/srv/repo");
         let line = |i: usize| steps[i].join(" ");
         assert_eq!(steps.len(), 8);
-        assert_eq!(
-            line(0),
-            "useradd -u 2001 -m -d /home/station -s /bin/sh station"
-        );
+        assert_eq!(line(0), "useradd -u 2001 -m -d /home/station -s /bin/sh station");
         assert_eq!(line(1), "mkdir -p /home/station/.claude");
-        assert_eq!(
-            line(2),
-            "cp /home/agent/.claude/.credentials.json /home/station/.claude/.credentials.json"
-        );
-        assert_eq!(
-            line(3),
-            "cp /home/agent/.claude.json /home/station/.claude.json"
-        );
-        assert_eq!(
-            line(4),
-            "git config --file /home/station/.gitconfig safe.directory /srv/repo"
-        );
+        assert_eq!(line(2), "cp /home/agent/.claude/.credentials.json /home/station/.claude/.credentials.json");
+        assert_eq!(line(3), "cp /home/agent/.claude.json /home/station/.claude.json");
+        assert_eq!(line(4), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
         assert_eq!(line(5), "chown -R 2001:2001 /home/station");
         assert_eq!(line(6), "chmod 700 /home/station /home/station/.claude");
-        assert_eq!(
-            line(7),
-            "chmod 600 /home/station/.claude/.credentials.json /home/station/.claude.json"
-        );
+        assert_eq!(line(7), "chmod 600 /home/station/.claude/.credentials.json /home/station/.claude.json");
         // No shell anywhere.
         assert!(steps.iter().all(|s| s[0] != "sh" && s[0] != "bash"));
     }
 
     #[test]
     fn the_stop_command_is_a_direct_pkill_with_a_regex_for_claude_and_the_marker() {
-        assert_eq!(
-            stop_command("kiln-run:CLM-12:0123456789abcdef:end"),
-            [
-                "pkill",
-                "-TERM",
-                "-f",
-                "claude -p .*kiln-run:CLM-12:0123456789abcdef:end"
-            ]
-        );
+        assert_eq!(stop_command("kiln-run:CLM-12:0123456789abcdef:end"), ["pkill", "-TERM", "-f", "claude -p .*kiln-run:CLM-12:0123456789abcdef:end"]);
     }
 
     #[test]
@@ -1321,23 +1016,12 @@ mod tests {
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
         // create first, remove last.
         let calls = fake.calls();
-        assert!(
-            matches!(calls.first(), Some(Call::Create(spec)) if spec.name == run.sandbox && spec.source_repo.to_str() == Some("/srv/repo"))
-        );
+        assert!(matches!(calls.first(), Some(Call::Create(spec)) if spec.name == run.sandbox && spec.source_repo.to_str() == Some("/srv/repo")));
         assert_eq!(calls.last(), Some(&Call::Remove(run.sandbox.clone())));
         // The setup ran as root, in order, then Claude as the restricted uid in the clone, with HOME set.
-        assert_eq!(
-            execs_of(&fake, ExecUser::Root),
-            setup_commands(2001, "/srv/repo")
-        );
+        assert_eq!(execs_of(&fake, ExecUser::Root), setup_commands(2001, "/srv/repo"));
         let claude = calls.iter().find_map(|c| match c {
-            Call::Exec {
-                user: ExecUser::Uid(2001),
-                env,
-                workdir,
-                argv,
-                name,
-            } => Some((env.clone(), workdir.clone(), argv.clone(), name.clone())),
+            Call::Exec { user: ExecUser::Uid(2001), env, workdir, argv, name } => Some((env.clone(), workdir.clone(), argv.clone(), name.clone())),
             _ => None,
         });
         let (env, workdir, argv, name) = claude.unwrap();
@@ -1346,27 +1030,9 @@ mod tests {
         assert_eq!(name, run.sandbox);
         assert_eq!(
             &argv[..13],
-            [
-                "timeout",
-                "960",
-                "env",
-                "-u",
-                "ANTHROPIC_API_KEY",
-                "-u",
-                "GH_TOKEN",
-                "-u",
-                "GITHUB_TOKEN",
-                "-u",
-                "MCP_SENTINEL_TOKEN_NAME",
-                "claude",
-                "-p"
-            ]
+            ["timeout", "960", "env", "-u", "ANTHROPIC_API_KEY", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude", "-p"]
         );
-        assert!(
-            argv[13].contains(PROMPT_TEXT)
-                && argv[13].contains("Judge the issue.")
-                && !argv[13].contains("name: triage")
-        );
+        assert!(argv[13].contains(PROMPT_TEXT) && argv[13].contains("Judge the issue.") && !argv[13].contains("name: triage"));
     }
 
     #[test]
@@ -1377,12 +1043,7 @@ mod tests {
         assert!(reason(&run).contains("timed out"));
         let calls = fake.calls();
         let n = calls.len();
-        let Call::Exec {
-            user, argv, name, ..
-        } = &calls[n - 2]
-        else {
-            panic!("{calls:?}")
-        };
+        let Call::Exec { user, argv, name, .. } = &calls[n - 2] else { panic!("{calls:?}") };
         assert_eq!((*user, name), (ExecUser::Root, &run.sandbox));
         assert_eq!(&argv[..3], ["pkill", "-TERM", "-f"]);
         assert!(argv[3].starts_with("claude -p .*kiln-run:CLM-12:") && argv[3].ends_with(":end"));
@@ -1420,11 +1081,7 @@ mod tests {
         let run2 = run(&here, &store2, &[]);
         let text = reason(&run2);
         assert!(text.contains("125") && !text.contains("gone"), "{text}");
-        assert!(
-            execs_of(&here, ExecUser::Root)
-                .iter()
-                .all(|a| a[0] != "pkill")
-        );
+        assert!(execs_of(&here, ExecUser::Root).iter().all(|a| a[0] != "pkill"));
         assert_eq!(here.removed(), vec![run2.sandbox.clone()]);
     }
 
@@ -1433,15 +1090,10 @@ mod tests {
         let (_dir, store) = new_store();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         let issue = key();
-        let panics = |_: &str| -> Result<StreamResult, String> {
-            panic!("the parser blew up on: MODEL-TEXT")
-        };
+        let panics = |_: &str| -> Result<StreamResult, String> { panic!("the parser blew up on: MODEL-TEXT") };
         let run = run_with(&fake, &store, &cfg(), &job(&issue, NONE), &|| 7, &panics);
         let text = reason(&run);
-        assert!(
-            text.contains("internal error") && !text.contains("MODEL-TEXT"),
-            "{text}"
-        );
+        assert!(text.contains("internal error") && !text.contains("MODEL-TEXT"), "{text}");
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
         assert_eq!(store.attempts().len(), 1);
     }
@@ -1453,10 +1105,7 @@ mod tests {
         fake.setup_fails_at = Some((2, 1));
         let run = run(&fake, &store, &[]);
         let text = reason(&run);
-        assert!(
-            text.contains("setup") && text.contains("step 2") && text.contains("cp"),
-            "{text}"
-        );
+        assert!(text.contains("setup") && text.contains("step 2") && text.contains("cp"), "{text}");
         assert!(!text.contains("boom"));
         assert!(execs_of(&fake, ExecUser::Uid(2001)).is_empty());
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
@@ -1476,12 +1125,7 @@ mod tests {
         assert_eq!(succeeded.outcome, Outcome::Succeeded);
 
         let attempts = store.attempts();
-        assert!(
-            attempts[0].detail.contains("sandbox removal failed")
-                && !attempts[0].detail.contains("rm hung"),
-            "{}",
-            attempts[0].detail
-        );
+        assert!(attempts[0].detail.contains("sandbox removal failed") && !attempts[0].detail.contains("rm hung"), "{}", attempts[0].detail);
         assert_eq!(attempts[0].outcome, "failed");
         assert_eq!(attempts[1].detail, "sandbox removal failed");
     }
@@ -1489,12 +1133,7 @@ mod tests {
     #[test]
     fn a_denied_tool_makes_the_run_failed_even_with_a_valid_result() {
         let (_dir, store) = new_store();
-        let fake = Fake::answering(done(stream(
-            VALID,
-            r#"[{"tool_name":"Write"}]"#,
-            false,
-            "ok",
-        )));
+        let fake = Fake::answering(done(stream(VALID, r#"[{"tool_name":"Write"}]"#, false, "ok")));
         let run = run(&fake, &store, &[]);
         assert!(reason(&run).contains("Write"));
         assert_eq!(run.denials, vec!["Write".to_string()]);
@@ -1505,26 +1144,10 @@ mod tests {
     #[test]
     fn a_missing_or_invalid_result_is_failed() {
         let (_dir, store) = new_store();
-        let missing = run(
-            &Fake::answering(done(stream("null", "[]", false, "just words"))),
-            &store,
-            &[],
-        );
-        assert!(
-            reason(&missing).contains("no structured result"),
-            "{}",
-            reason(&missing)
-        );
-        let invalid = run(
-            &Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))),
-            &store,
-            &[],
-        );
-        assert!(
-            reason(&invalid).contains("invalid result"),
-            "{}",
-            reason(&invalid)
-        );
+        let missing = run(&Fake::answering(done(stream("null", "[]", false, "just words"))), &store, &[]);
+        assert!(reason(&missing).contains("no structured result"), "{}", reason(&missing));
+        let invalid = run(&Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))), &store, &[]);
+        assert!(reason(&invalid).contains("invalid result"), "{}", reason(&invalid));
         assert!(invalid.result.is_none());
     }
 
@@ -1532,47 +1155,18 @@ mod tests {
     fn the_intake_reads_a_bad_model_answer_from_the_reasons_this_runner_gives() {
         use crate::intake::pass::is_bad_answer;
         let (_dir, store) = new_store();
-        let missing = run(
-            &Fake::answering(done(stream("null", "[]", false, "just words"))),
-            &store,
-            &[],
-        );
-        let invalid = run(
-            &Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))),
-            &store,
-            &[],
-        );
+        let missing = run(&Fake::answering(done(stream("null", "[]", false, "just words"))), &store, &[]);
+        let invalid = run(&Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))), &store, &[]);
         assert!(is_bad_answer(&reason(&missing)), "{}", reason(&missing));
         assert!(is_bad_answer(&reason(&invalid)), "{}", reason(&invalid));
-        let nonzero = Ok(ExecOutput {
-            status: 3,
-            stdout: stream(VALID, "[]", false, "ok"),
-            stderr: String::new(),
-        });
-        assert!(!is_bad_answer(&reason(&run(
-            &Fake::answering(nonzero),
-            &store,
-            &[]
-        ))));
-        let denied = run(
-            &Fake::answering(done(stream(
-                VALID,
-                r#"[{"tool_name":"Write"}]"#,
-                false,
-                "ok",
-            ))),
-            &store,
-            &[],
-        );
+        let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
+        assert!(!is_bad_answer(&reason(&run(&Fake::answering(nonzero), &store, &[]))));
+        let denied = run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Write"}]"#, false, "ok"))), &store, &[]);
         assert!(!is_bad_answer(&reason(&denied)), "{}", reason(&denied));
     }
 
     fn planner_job<'a>(issue: &'a IssueKey) -> StationJob<'a> {
-        StationJob {
-            station: Station::Planner,
-            schema: None,
-            ..job(issue, NONE)
-        }
+        StationJob { station: Station::Planner, schema: None, ..job(issue, NONE) }
     }
 
     fn planner_run(fake: &Fake, store: &Store) -> StationRun {
@@ -1583,10 +1177,7 @@ mod tests {
     #[test]
     fn a_planner_run_returns_its_text_as_the_result() {
         let (_dir, store) = new_store();
-        let run = planner_run(
-            &Fake::answering(done(stream("null", "[]", false, "the plan"))),
-            &store,
-        );
+        let run = planner_run(&Fake::answering(done(stream("null", "[]", false, "the plan"))), &store);
         assert_eq!(run.outcome, Outcome::Succeeded);
         assert_eq!(run.result, Some(serde_json::json!("the plan")));
     }
@@ -1594,10 +1185,7 @@ mod tests {
     #[test]
     fn a_planner_run_with_no_text_fails_with_no_text_result() {
         let (_dir, store) = new_store();
-        let run = planner_run(
-            &Fake::answering(done(stream("null", "[]", false, "  "))),
-            &store,
-        );
+        let run = planner_run(&Fake::answering(done(stream("null", "[]", false, "  "))), &store);
         assert_eq!(reason(&run), "no text result");
         assert!(run.result.is_none());
     }
@@ -1605,15 +1193,7 @@ mod tests {
     #[test]
     fn a_denied_tool_still_fails_a_planner_run() {
         let (_dir, store) = new_store();
-        let run = planner_run(
-            &Fake::answering(done(stream(
-                "null",
-                r#"[{"tool_name":"Write"}]"#,
-                false,
-                "the plan",
-            ))),
-            &store,
-        );
+        let run = planner_run(&Fake::answering(done(stream("null", r#"[{"tool_name":"Write"}]"#, false, "the plan"))), &store);
         assert!(reason(&run).contains("Write"));
         assert!(run.result.is_none());
     }
@@ -1622,15 +1202,8 @@ mod tests {
     fn a_login_error_and_a_nonzero_exit_keep_their_outcomes() {
         let (_dir, store) = new_store();
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
-        assert_eq!(
-            run(&Fake::answering(done(signed_out)), &store, &[]).outcome,
-            Outcome::LoginError
-        );
-        let nonzero = Ok(ExecOutput {
-            status: 3,
-            stdout: stream(VALID, "[]", false, "ok"),
-            stderr: String::new(),
-        });
+        assert_eq!(run(&Fake::answering(done(signed_out)), &store, &[]).outcome, Outcome::LoginError);
+        let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
         assert!(reason(&run(&Fake::answering(nonzero), &store, &[])).contains("code 3"));
     }
 
@@ -1640,10 +1213,7 @@ mod tests {
         let station = Station::Capture;
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         let issue = key();
-        let job = StationJob {
-            station,
-            ..job(&issue, NONE)
-        };
+        let job = StationJob { station, ..job(&issue, NONE) };
         let run = run_station(&fake, &store, &cfg(), &job, &|| 1);
         assert!(reason(&run).contains("no validator"), "{station:?}");
         assert!(fake.calls().is_empty());
@@ -1655,10 +1225,7 @@ mod tests {
     fn an_identifier_that_cannot_be_a_sandbox_name_fails_before_any_sandbox_is_made() {
         let (_dir, store) = new_store();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
-        let issue = IssueKey {
-            repo: "o/r".into(),
-            identifier: "CLM-1;rm -rf".into(),
-        };
+        let issue = IssueKey { repo: "o/r".into(), identifier: "CLM-1;rm -rf".into() };
         let run = run_station(&fake, &store, &cfg(), &job(&issue, NONE), &|| 1);
         assert!(matches!(run.outcome, Outcome::Failed { .. }));
         assert!(fake.calls().is_empty());
@@ -1667,24 +1234,12 @@ mod tests {
     #[test]
     fn two_runs_get_distinct_sandbox_names() {
         let (_dir, store) = new_store();
-        let a = run(
-            &Fake::answering(done(stream(VALID, "[]", false, "ok"))),
-            &store,
-            &[],
-        );
-        let b = run(
-            &Fake::answering(done(stream(VALID, "[]", false, "ok"))),
-            &store,
-            &[],
-        );
+        let a = run(&Fake::answering(done(stream(VALID, "[]", false, "ok"))), &store, &[]);
+        let b = run(&Fake::answering(done(stream(VALID, "[]", false, "ok"))), &store, &[]);
         assert_ne!(a.sandbox, b.sandbox);
         for name in [&a.sandbox, &b.sandbox] {
             assert!(name.starts_with("kiln-triage-105-"), "{name}");
-            assert!(
-                name.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'),
-                "{name}"
-            );
+            assert!(name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'), "{name}");
         }
     }
 
@@ -1702,18 +1257,8 @@ mod tests {
             "p0-codex".into(),
         ];
         let sweep = remove_stale(&fake, 10_000, 1_200);
-        assert_eq!(
-            sweep.removed,
-            [
-                "kiln-triage-1000-aaaaaaaa",
-                "kiln-foo",
-                "kiln-triage-8799-dddddddd"
-            ]
-        );
-        assert_eq!(
-            sweep.skipped,
-            ["kiln-triage-9500-bbbbbbbb", "kiln-triage-8800-cccccccc"]
-        );
+        assert_eq!(sweep.removed, ["kiln-triage-1000-aaaaaaaa", "kiln-foo", "kiln-triage-8799-dddddddd"]);
+        assert_eq!(sweep.skipped, ["kiln-triage-9500-bbbbbbbb", "kiln-triage-8800-cccccccc"]);
         assert_eq!(fake.removed(), sweep.removed);
         assert_eq!(fake.calls()[0], Call::List("kiln-".into()));
     }
@@ -1721,11 +1266,7 @@ mod tests {
     #[test]
     fn the_station_sweep_spares_a_gate_sandbox_of_any_age() {
         let mut fake = Fake::answering(done(String::new()));
-        fake.listing = vec![
-            "kiln-gate-1-aaaaaaaa".into(),
-            "kiln-gate-odd".into(),
-            "kiln-triage-1-bbbbbbbb".into(),
-        ];
+        fake.listing = vec!["kiln-gate-1-aaaaaaaa".into(), "kiln-gate-odd".into(), "kiln-triage-1-bbbbbbbb".into()];
         let sweep = remove_stale(&fake, 10_000_000, 1_200);
         assert_eq!(sweep.removed, ["kiln-triage-1-bbbbbbbb"]);
         assert!(sweep.skipped.is_empty());
@@ -1747,28 +1288,15 @@ mod tests {
         assert_eq!(age, 900 + 600 + 8 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
-        fake.listing = vec![
-            format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)),
-            format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1)),
-        ];
+        fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];
         let sweep = remove_stale(&fake, 100_000, age);
         assert_eq!((sweep.skipped.len(), sweep.removed.len()), (1, 1));
         // A station with a longer timeout of its own sets the age: its live run must not be swept.
         let mut long = cfg();
-        long.per_station.insert(
-            "merge".into(),
-            crate::config::StationOverride {
-                model: None,
-                memory: None,
-                timeout_seconds: Some(3600),
-            },
-        );
+        long.per_station.insert("merge".into(), crate::config::StationOverride { model: None, memory: None, timeout_seconds: Some(3600) });
         assert_eq!(sweep_age_secs(&long), age + (3600 - 900));
         // Huge timeouts saturate instead of overflowing.
-        let huge = RunnerConfig {
-            timeout_seconds: u64::MAX,
-            ..cfg()
-        };
+        let huge = RunnerConfig { timeout_seconds: u64::MAX, ..cfg() };
         assert_eq!(sweep_age_secs(&huge), i64::MAX);
     }
 
@@ -1788,17 +1316,9 @@ mod tests {
         let a = one(&Fake::answering(done(stream(VALID, "[]", false, "ok"))));
         let b = one(&Fake::answering(done(stream(VALID, "[]", false, "ok"))));
         assert_ne!(a.sandbox, b.sandbox);
-        assert!(
-            a.sandbox.starts_with("kiln-triage-500-") && b.sandbox.starts_with("kiln-triage-500-")
-        );
+        assert!(a.sandbox.starts_with("kiln-triage-500-") && b.sandbox.starts_with("kiln-triage-500-"));
         // The fragment is its own draw: the marker nonce is not in the name.
-        let prompt_marker = |fake: &Fake| {
-            execs_of(fake, ExecUser::Uid(2001))[0][13]
-                .rsplit_once("kiln-run:")
-                .unwrap()
-                .1
-                .to_string()
-        };
+        let prompt_marker = |fake: &Fake| execs_of(fake, ExecUser::Uid(2001))[0][13].rsplit_once("kiln-run:").unwrap().1.to_string();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         let c = one(&fake);
         let nonce = prompt_marker(&fake).split(':').nth(1).unwrap().to_string();
@@ -1806,81 +1326,43 @@ mod tests {
     }
 
     #[test]
-    fn claude_runs_behind_timeout_and_env_unsetting_the_host_credential_variables_and_pkill_still_matches_it()
-     {
+    fn claude_runs_behind_timeout_and_env_unsetting_the_host_credential_variables_and_pkill_still_matches_it() {
         let (_dir, store) = new_store();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         run(&fake, &store, NONE);
         let argv = execs_of(&fake, ExecUser::Uid(2001)).remove(0);
         assert_eq!(
             &argv[..12],
-            [
-                "timeout",
-                "960",
-                "env",
-                "-u",
-                "ANTHROPIC_API_KEY",
-                "-u",
-                "GH_TOKEN",
-                "-u",
-                "GITHUB_TOKEN",
-                "-u",
-                "MCP_SENTINEL_TOKEN_NAME",
-                "claude"
-            ]
+            ["timeout", "960", "env", "-u", "ANTHROPIC_API_KEY", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude"]
         );
         // `env` execs claude, so the process's command line is `claude -p <prompt> ... ` (the kernel joins argv with
         // spaces). The pattern `claude -p .*<marker>` is a regex: literal text, any characters, literal text.
         let cmdline = argv[11..].join(" ");
-        let marker = cmdline
-            .split("kiln-run:")
-            .nth(1)
-            .and_then(|m| m.split_whitespace().next())
-            .map(|m| format!("kiln-run:{m}"))
-            .unwrap();
+        let marker = cmdline.split("kiln-run:").nth(1).and_then(|m| m.split_whitespace().next()).map(|m| format!("kiln-run:{m}")).unwrap();
         let stop = stop_command(&marker);
         let (head, tail) = stop[3].split_once(".*").unwrap();
-        let start = cmdline
-            .find(head)
-            .expect("the cmdline starts with the pattern's head");
-        assert!(
-            cmdline[start + head.len()..].contains(tail),
-            "the marker follows the head"
-        );
+        let start = cmdline.find(head).expect("the cmdline starts with the pattern's head");
+        assert!(cmdline[start + head.len()..].contains(tail), "the marker follows the head");
         // The wrapper's own line, which `env` replaces, would also match: no extra process matches differently.
         assert!(!argv[..11].join(" ").contains(head));
         // Whole-line match as procps sees it: the line starts `timeout 960 env ...` and holds the pattern well inside 4096 bytes.
-        assert!(
-            argv.join(" ").find(head).unwrap() < 200 && argv.join(" ").find(tail).unwrap() < 4096
-        );
+        assert!(argv.join(" ").find(head).unwrap() < 200 && argv.join(" ").find(tail).unwrap() < 4096);
     }
 
     #[test]
-    fn an_interrupt_during_claude_signals_it_inside_then_removes_the_sandbox_and_records_interrupted()
-     {
+    fn an_interrupt_during_claude_signals_it_inside_then_removes_the_sandbox_and_records_interrupted() {
         let (_dir, store) = new_store();
         let fake = Fake::answering(Err(SandboxError::Interrupted));
         let run = run(&fake, &store, &[]);
         assert!(reason(&run).contains("interrupted"), "{}", reason(&run));
         let calls = fake.calls();
         let n = calls.len();
-        let Call::Exec { user, argv, .. } = &calls[n - 2] else {
-            panic!("{calls:?}")
-        };
-        assert_eq!(
-            (*user, &argv[..3]),
-            (
-                ExecUser::Root,
-                &["pkill".to_string(), "-TERM".to_string(), "-f".to_string()][..]
-            )
-        );
+        let Call::Exec { user, argv, .. } = &calls[n - 2] else { panic!("{calls:?}") };
+        assert_eq!((*user, &argv[..3]), (ExecUser::Root, &["pkill".to_string(), "-TERM".to_string(), "-f".to_string()][..]));
         assert_eq!(calls[n - 1], Call::Remove(run.sandbox.clone()));
         // The stop signal went through the shielded path, so an interrupt could not have cut it short.
         assert_eq!(*fake.shielded.borrow(), ["pkill"]);
-        assert_eq!(
-            store.attempts()[0].detail,
-            "interrupted; stop signal sent to claude"
-        );
+        assert_eq!(store.attempts()[0].detail, "interrupted; stop signal sent to claude");
         assert_eq!(store.attempts()[0].outcome, "failed");
     }
 
@@ -1899,30 +1381,15 @@ mod tests {
 
     #[test]
     fn the_backstop_timeout_is_the_run_timeout_plus_a_minute() {
-        let command = build(
-            Station::Triage,
-            "p",
-            Some("{}"),
-            &cfg(),
-            "r1",
-            "0123456789abcdef0123456789abcdef",
-        )
-        .unwrap();
+        let command = build(Station::Triage, "p", Some("{}"), &cfg(), "r1", "0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(&claude_argv(&command, 900)[..3], ["timeout", "960", "env"]);
         assert_eq!(&claude_argv(&command, 1)[..2], ["timeout", "61"]);
-        assert_eq!(
-            &claude_argv(&command, u64::MAX)[..2],
-            ["timeout", &u64::MAX.to_string()]
-        );
+        assert_eq!(&claude_argv(&command, u64::MAX)[..2], ["timeout", &u64::MAX.to_string()]);
     }
 
     #[test]
     fn pkill_statuses_are_told_apart() {
-        for (status, note) in [
-            (0, "stop signal sent to claude"),
-            (1, "stop signal matched nothing"),
-            (2, "pkill failed with status 2"),
-        ] {
+        for (status, note) in [(0, "stop signal sent to claude"), (1, "stop signal matched nothing"), (2, "pkill failed with status 2")] {
             let (_dir, store) = new_store();
             let mut fake = Fake::answering(Err(SandboxError::TimedOut));
             fake.pkill_status = status;
@@ -1936,55 +1403,15 @@ mod tests {
     fn model_text_never_reaches_the_attempt_row_on_an_error_a_missing_result_or_an_invalid_one() {
         let (_dir, store) = new_store();
         let text = "MODEL-TEXT-XYZ";
-        let errored = run(
-            &Fake::answering(done(stream("null", "[]", true, text))),
-            &store,
-            NONE,
-        );
-        assert!(
-            reason(&errored).contains(text),
-            "the caller's reason keeps the redacted text"
-        );
-        run(
-            &Fake::answering(done(stream("null", "[]", false, text))),
-            &store,
-            NONE,
-        );
-        run(
-            &Fake::answering(done(stream(
-                &format!(r#"{{"verdict":"{text}"}}"#),
-                "[]",
-                false,
-                text,
-            ))),
-            &store,
-            NONE,
-        );
-        run(
-            &Fake::answering(done(format!("{text}\nnot json at all"))),
-            &store,
-            NONE,
-        );
+        let errored = run(&Fake::answering(done(stream("null", "[]", true, text))), &store, NONE);
+        assert!(reason(&errored).contains(text), "the caller's reason keeps the redacted text");
+        run(&Fake::answering(done(stream("null", "[]", false, text))), &store, NONE);
+        run(&Fake::answering(done(stream(&format!(r#"{{"verdict":"{text}"}}"#), "[]", false, text))), &store, NONE);
+        run(&Fake::answering(done(format!("{text}\nnot json at all"))), &store, NONE);
         let details: Vec<String> = store.attempts().iter().map(|a| a.detail.clone()).collect();
-        assert_eq!(
-            details,
-            [
-                "claude reported an error",
-                "no structured result",
-                "invalid result: verdict",
-                "claude gave no result event"
-            ]
-        );
+        assert_eq!(details, ["claude reported an error", "no structured result", "invalid result: verdict", "claude gave no result event"]);
         for a in store.attempts() {
-            for column in [
-                &a.repo,
-                &a.issue,
-                &a.station,
-                &a.provider,
-                &a.sandbox,
-                &a.outcome,
-                &a.detail,
-            ] {
+            for column in [&a.repo, &a.issue, &a.station, &a.provider, &a.sandbox, &a.outcome, &a.detail] {
                 assert!(!column.contains(text), "{column}");
             }
         }
@@ -1993,35 +1420,18 @@ mod tests {
     #[test]
     fn a_denied_tool_name_in_the_row_is_cleaned() {
         let (_dir, store) = new_store();
-        run(
-            &Fake::answering(done(stream(
-                VALID,
-                r#"[{"tool_name":"Bash MODEL TEXT;"}]"#,
-                false,
-                "ok",
-            ))),
-            &store,
-            NONE,
-        );
+        run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Bash MODEL TEXT;"}]"#, false, "ok"))), &store, NONE);
         assert_eq!(store.attempts()[0].detail, "denied tool: BashMODELTEXT");
     }
 
     #[test]
     fn the_drop_net_removes_an_armed_guard_once_and_leaves_a_disarmed_one_alone() {
         let fake = Fake::answering(done(String::new()));
-        drop(Guard {
-            sandbox: &fake,
-            name: "kiln-x-1-aa".into(),
-            armed: true,
-        });
+        drop(Guard { sandbox: &fake, name: "kiln-x-1-aa".into(), armed: true });
         assert_eq!(fake.removed(), vec!["kiln-x-1-aa".to_string()]);
 
         let other = Fake::answering(done(String::new()));
-        let mut guard = Guard {
-            sandbox: &other,
-            name: "kiln-y-1-bb".into(),
-            armed: true,
-        };
+        let mut guard = Guard { sandbox: &other, name: "kiln-y-1-bb".into(), armed: true };
         assert!(guard.remove().is_none());
         drop(guard);
         assert_eq!(other.removed(), vec!["kiln-y-1-bb".to_string()]);
@@ -2032,74 +1442,24 @@ mod tests {
         let (_dir, store) = new_store();
         let secrets = [SECRET.to_string()];
         // A success, a failure whose text quotes the secret and the prompt, and a denial.
-        run(
-            &Fake::answering(done(stream(
-                VALID,
-                "[]",
-                false,
-                &format!("{PROMPT_TEXT} {SECRET}"),
-            ))),
-            &store,
-            &secrets,
-        );
-        run(
-            &Fake::answering(done(stream(
-                "null",
-                "[]",
-                true,
-                &format!("failed: {SECRET} {SECRET}"),
-            ))),
-            &store,
-            &secrets,
-        );
-        run(
-            &Fake::answering(done(stream(
-                VALID,
-                r#"[{"tool_name":"Bash"}]"#,
-                false,
-                "ok",
-            ))),
-            &store,
-            &secrets,
-        );
-        run(
-            &Fake::answering(Err(SandboxError::Failed(format!("odd {SECRET}")))),
-            &store,
-            &secrets,
-        );
+        run(&Fake::answering(done(stream(VALID, "[]", false, &format!("{PROMPT_TEXT} {SECRET}")))), &store, &secrets);
+        run(&Fake::answering(done(stream("null", "[]", true, &format!("failed: {SECRET} {SECRET}")))), &store, &secrets);
+        run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Bash"}]"#, false, "ok"))), &store, &secrets);
+        run(&Fake::answering(Err(SandboxError::Failed(format!("odd {SECRET}")))), &store, &secrets);
 
         let attempts = store.attempts();
         assert_eq!(attempts.len(), 4);
         let first = &attempts[0];
         assert_eq!(
-            (
-                first.repo.as_str(),
-                first.issue.as_str(),
-                first.station.as_str(),
-                first.provider.as_str(),
-                first.outcome.as_str()
-            ),
+            (first.repo.as_str(), first.issue.as_str(), first.station.as_str(), first.provider.as_str(), first.outcome.as_str()),
             ("o/r", "CLM-12", "triage", "claude", "succeeded")
         );
         assert_eq!(first.model.as_deref(), Some("claude-sonnet-5-5"));
         assert!(first.sandbox.starts_with("kiln-triage-105-"));
         assert_eq!((first.started_at, first.ended_at), (105, 110));
         for a in &attempts {
-            for column in [
-                &a.repo,
-                &a.issue,
-                &a.station,
-                &a.provider,
-                &a.sandbox,
-                &a.outcome,
-                &a.detail,
-            ] {
-                assert!(
-                    !column.contains(PROMPT_TEXT)
-                        && !column.contains(SECRET)
-                        && !column.contains("Judge the issue"),
-                    "{column}"
-                );
+            for column in [&a.repo, &a.issue, &a.station, &a.provider, &a.sandbox, &a.outcome, &a.detail] {
+                assert!(!column.contains(PROMPT_TEXT) && !column.contains(SECRET) && !column.contains("Judge the issue"), "{column}");
             }
             assert!(a.model.as_deref().is_none_or(|m| !m.contains(SECRET)));
             assert!(a.detail.chars().count() <= 400);
@@ -2113,9 +1473,7 @@ mod tests {
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
     fn writer_done() -> String {
-        format!(
-            r#"{{"head":"{HEAD}","commits":["{HEAD} Explain it"],"pages":[],"checks":"ok","notes":""}}"#
-        )
+        format!(r#"{{"head":"{HEAD}","commits":["{HEAD} Explain it"],"pages":[],"checks":"ok","notes":""}}"#)
     }
 
     fn writer_job<'a>(issue: &'a IssueKey, files: &'a [(String, Vec<u8>)]) -> StationJob<'a> {
@@ -2135,17 +1493,11 @@ mod tests {
     }
 
     fn git_execs(fake: &Fake) -> Vec<Vec<String>> {
-        execs_of(fake, ExecUser::Uid(2001))
-            .into_iter()
-            .filter(|argv| argv[0] == "git")
-            .collect()
+        execs_of(fake, ExecUser::Uid(2001)).into_iter().filter(|argv| argv[0] == "git").collect()
     }
 
     fn gets(fake: &Fake) -> Vec<Call> {
-        fake.calls()
-            .into_iter()
-            .filter(|c| matches!(c, Call::Get { .. }))
-            .collect()
+        fake.calls().into_iter().filter(|c| matches!(c, Call::Get { .. })).collect()
     }
 
     #[test]
@@ -2156,43 +1508,18 @@ mod tests {
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
         assert_eq!(run.outcome, Outcome::Succeeded, "{run:?}");
         let calls = fake.calls();
-        assert!(
-            matches!(calls.first(), Some(Call::Create(spec)) if spec.source_repo == Path::new(WORKSPACE)),
-            "{calls:?}"
-        );
-        assert!(!calls.iter().any(
-            |c| matches!(c, Call::Create(spec) if spec.source_repo == Path::new("/srv/repo"))
-        ));
-        assert_eq!(
-            execs_of(&fake, ExecUser::Root),
-            setup_commands(2001, WORKSPACE)
-        );
+        assert!(matches!(calls.first(), Some(Call::Create(spec)) if spec.source_repo == Path::new(WORKSPACE)), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, Call::Create(spec) if spec.source_repo == Path::new("/srv/repo"))));
+        assert_eq!(execs_of(&fake, ExecUser::Root), setup_commands(2001, WORKSPACE));
         let claude = calls.iter().find_map(|c| match c {
-            Call::Exec {
-                user: ExecUser::Uid(2001),
-                workdir,
-                argv,
-                ..
-            } if argv[0] == "timeout" => Some(workdir.clone()),
+            Call::Exec { user: ExecUser::Uid(2001), workdir, argv, .. } if argv[0] == "timeout" => Some(workdir.clone()),
             _ => None,
         });
         assert_eq!(claude, Some(Some(WORKSPACE.to_string())));
         // A writing station with no workspace is refused before any sandbox is made: it must never fall back to the source repo.
         let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
-        let refused = run_job(
-            &fake,
-            &store,
-            &cfg(),
-            &StationJob {
-                workspace: None,
-                ..writer_job(&issue, &[])
-            },
-        );
-        assert!(
-            reason(&refused).contains("workspace"),
-            "{}",
-            reason(&refused)
-        );
+        let refused = run_job(&fake, &store, &cfg(), &StationJob { workspace: None, ..writer_job(&issue, &[]) });
+        assert!(reason(&refused).contains("workspace"), "{}", reason(&refused));
         assert!(fake.calls().is_empty());
     }
 
@@ -2207,13 +1534,7 @@ mod tests {
         // that sandbox, in that copy, and none in the coordinator's source clone.
         let mut ran = 0;
         for call in fake.calls() {
-            if let Call::Exec {
-                name,
-                user,
-                workdir,
-                ..
-            } = call
-            {
+            if let Call::Exec { name, user, workdir, .. } = call {
                 assert_eq!(name, run.sandbox);
                 assert_ne!(workdir.as_deref(), Some("/srv/repo"));
                 if matches!(user, ExecUser::Uid(_)) {
@@ -2222,10 +1543,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            ran, 3,
-            "claude, the commit count and the bundle all run as the restricted user in the clone"
-        );
+        assert_eq!(ran, 3, "claude, the commit count and the bundle all run as the restricted user in the clone");
     }
 
     #[test]
@@ -2239,39 +1557,20 @@ mod tests {
         let range = format!("{BASE}..HEAD");
         assert_eq!(
             git_execs(&fake),
-            [
-                vec!["git", "rev-list", "--count", &range],
-                vec!["git", "bundle", "create", "/tmp/out.bundle", &range]
-            ]
-            .map(|v| v.into_iter().map(String::from).collect::<Vec<_>>())
+            [vec!["git", "rev-list", "--count", &range], vec!["git", "bundle", "create", "/tmp/out.bundle", &range]]
+                .map(|v| v.into_iter().map(String::from).collect::<Vec<_>>())
         );
-        assert_eq!(
-            gets(&fake),
-            vec![Call::Get {
-                name: run.sandbox.clone(),
-                src: "/tmp/out.bundle".into(),
-                max: 1000
-            }]
-        );
+        assert_eq!(gets(&fake), vec![Call::Get { name: run.sandbox.clone(), src: "/tmp/out.bundle".into(), max: 1000 }]);
 
         // An answer the validator refuses: no export, nothing fetched.
         let bad = writer_done().replace(HEAD, "not-a-sha");
         let fake = Fake::answering(done(stream(&bad, "[]", false, "ok")));
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
-        assert!(
-            reason(&run).starts_with("invalid result:"),
-            "{}",
-            reason(&run)
-        );
+        assert!(reason(&run).starts_with("invalid result:"), "{}", reason(&run));
         assert!(run.bundle.is_none() && git_execs(&fake).is_empty() && gets(&fake).is_empty());
 
         // A question has no commits to bring back; a range with none is no bundle either, and not a failure.
-        let fake = Fake::answering(done(stream(
-            r#"{"question":"which page?"}"#,
-            "[]",
-            false,
-            "ok",
-        )));
+        let fake = Fake::answering(done(stream(r#"{"question":"which page?"}"#, "[]", false, "ok")));
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
         assert_eq!(run.outcome, Outcome::Succeeded);
         assert!(run.bundle.is_none() && git_execs(&fake).is_empty());
@@ -2282,54 +1581,19 @@ mod tests {
         assert!(run.bundle.is_none() && git_execs(&fake).len() == 1 && gets(&fake).is_empty());
 
         // A failed run exports nothing; a denied tool is a failed run.
-        let fake = Fake::answering(done(stream(
-            &writer_done(),
-            r#"[{"tool_name":"Bash"}]"#,
-            false,
-            "ok",
-        )));
+        let fake = Fake::answering(done(stream(&writer_done(), r#"[{"tool_name":"Bash"}]"#, false, "ok")));
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
-        assert!(
-            matches!(run.outcome, Outcome::Failed { .. })
-                && run.bundle.is_none()
-                && git_execs(&fake).is_empty()
-        );
+        assert!(matches!(run.outcome, Outcome::Failed { .. }) && run.bundle.is_none() && git_execs(&fake).is_empty());
 
         // A station that does not write refuses a base to export from.
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
-        let refused = run_job(
-            &fake,
-            &store,
-            &cfg(),
-            &StationJob {
-                export_from: Some(BASE.into()),
-                ..job(&issue, NONE)
-            },
-        );
+        let refused = run_job(&fake, &store, &cfg(), &StationJob { export_from: Some(BASE.into()), ..job(&issue, NONE) });
         assert!(reason(&refused).contains("export"), "{}", reason(&refused));
         // The base is a full lowercase sha, so it cannot be an option or a range.
-        for base in [
-            "--output=x",
-            "main",
-            "abc",
-            &BASE.to_uppercase(),
-            &format!("{BASE}..{BASE}"),
-        ] {
+        for base in ["--output=x", "main", "abc", &BASE.to_uppercase(), &format!("{BASE}..{BASE}")] {
             let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
-            let refused = run_job(
-                &fake,
-                &store,
-                &cfg(),
-                &StationJob {
-                    export_from: Some(base.to_string()),
-                    ..writer_job(&issue, &[])
-                },
-            );
-            assert!(
-                reason(&refused).contains("base"),
-                "{base}: {}",
-                reason(&refused)
-            );
+            let refused = run_job(&fake, &store, &cfg(), &StationJob { export_from: Some(base.to_string()), ..writer_job(&issue, &[]) });
+            assert!(reason(&refused).contains("base"), "{base}: {}", reason(&refused));
             assert!(fake.calls().is_empty());
         }
     }
@@ -2339,9 +1603,7 @@ mod tests {
         let (_dir, store) = new_store();
         let issue = key();
         let mut fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
-        fake.bundle = Err(SandboxError::Failed(
-            "/tmp/out.bundle is too large: the limit is 1000 bytes".into(),
-        ));
+        fake.bundle = Err(SandboxError::Failed("/tmp/out.bundle is too large: the limit is 1000 bytes".into()));
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
         assert!(reason(&run).contains("bundle"), "{}", reason(&run));
         assert!(run.bundle.is_none() && run.result.is_none());
@@ -2351,11 +1613,7 @@ mod tests {
         let mut broken = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
         broken.commits = "x".to_string();
         let run = run_job(&broken, &store, &cfg(), &writer_job(&issue, &[]));
-        assert!(
-            reason(&run).contains("commits") && run.bundle.is_none(),
-            "{}",
-            reason(&run)
-        );
+        assert!(reason(&run).contains("commits") && run.bundle.is_none(), "{}", reason(&run));
     }
 
     #[test]
@@ -2367,40 +1625,16 @@ mod tests {
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
         assert_eq!(run.outcome, Outcome::Succeeded);
         let calls = fake.calls();
-        let put = calls
-            .iter()
-            .position(|c| matches!(c, Call::Put { .. }))
-            .expect("put");
-        let claude = calls
-            .iter()
-            .position(|c| matches!(c, Call::Exec { argv, .. } if argv[0] == "timeout"))
-            .unwrap();
+        let put = calls.iter().position(|c| matches!(c, Call::Put { .. })).expect("put");
+        let claude = calls.iter().position(|c| matches!(c, Call::Exec { argv, .. } if argv[0] == "timeout")).unwrap();
         assert!(put < claude);
-        assert_eq!(
-            calls[put],
-            Call::Put {
-                name: run.sandbox.clone(),
-                dest: "/tmp/evidence/1.png".into(),
-                bytes: b"PNG".to_vec()
-            }
-        );
+        assert_eq!(calls[put], Call::Put { name: run.sandbox.clone(), dest: "/tmp/evidence/1.png".into(), bytes: b"PNG".to_vec() });
         // A destination that names a directory, is relative or climbs is refused before any sandbox is made.
-        for dest in [
-            "/tmp/evidence/",
-            "/tmp/evidence/.",
-            "relative.png",
-            "/tmp/../etc/x",
-            "/",
-            "",
-        ] {
+        for dest in ["/tmp/evidence/", "/tmp/evidence/.", "relative.png", "/tmp/../etc/x", "/", ""] {
             let files = vec![(dest.to_string(), b"x".to_vec())];
             let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
             let refused = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
-            assert!(
-                reason(&refused).contains("file"),
-                "{dest}: {}",
-                reason(&refused)
-            );
+            assert!(reason(&refused).contains("file"), "{dest}: {}", reason(&refused));
             assert!(fake.calls().is_empty(), "{dest}");
         }
         // A put that fails fails the run, before Claude, and the content is never in the reason.
@@ -2419,11 +1653,7 @@ mod tests {
         let mut config = cfg();
         config.per_station.insert(
             "merge".to_string(),
-            crate::config::StationOverride {
-                model: Some("claude-opus-5".into()),
-                memory: Some("8g".into()),
-                timeout_seconds: Some(3600),
-            },
+            crate::config::StationOverride { model: Some("claude-opus-5".into()), memory: Some("8g".into()), timeout_seconds: Some(3600) },
         );
         let answer = r#"{"outcome":"rerun","commits":[],"reason":"the log line"}"#;
         let fake = Fake::answering(done(stream(answer, "[]", false, "ok")));
@@ -2440,22 +1670,10 @@ mod tests {
         let at = argv.iter().position(|a| a == "--model").unwrap();
         assert_eq!(argv[at + 1], "claude-opus-5");
         assert!(matches!(fake.calls().first(), Some(Call::Create(spec)) if spec.memory == "8g"));
-        assert_eq!(
-            store.attempts().last().unwrap().model.as_deref(),
-            Some("claude-sonnet-5-5"),
-            "the model the run reported is the row's"
-        );
+        assert_eq!(store.attempts().last().unwrap().model.as_deref(), Some("claude-sonnet-5-5"), "the model the run reported is the row's");
         // Another station keeps the shared settings.
         let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
-        run_job(
-            &fake,
-            &store,
-            &config,
-            &StationJob {
-                export_from: None,
-                ..writer_job(&issue, &[])
-            },
-        );
+        run_job(&fake, &store, &config, &StationJob { export_from: None, ..writer_job(&issue, &[]) });
         let argv = execs_of(&fake, ExecUser::Uid(2001)).remove(0);
         assert_eq!(&argv[..2], ["timeout", "960"]);
     }
@@ -2464,55 +1682,23 @@ mod tests {
     fn a_reviewer_reply_with_a_repeated_key_is_an_invalid_result_and_a_plain_one_passes() {
         let (_dir, store) = new_store();
         let issue = key();
-        let job = StationJob {
-            station: Station::Reviewer,
-            schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA),
-            ..job(&issue, NONE)
-        };
-        let reply = |tail: &str| {
-            format!(
-                r#"{{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":false{tail}}}"#
-            )
-        };
+        let job = StationJob { station: Station::Reviewer, schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA), ..job(&issue, NONE) };
+        let reply = |tail: &str| format!(r#"{{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":false{tail}}}"#);
         // A Value keeps only the last `changesStoredData`; the raw text shows two.
-        let structured =
-            r#"{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":true}"#;
-        let fake = Fake::answering(done(stream(
-            structured,
-            "[]",
-            false,
-            &reply(r#","changesStoredData":true"#),
-        )));
+        let structured = r#"{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":true}"#;
+        let fake = Fake::answering(done(stream(structured, "[]", false, &reply(r#","changesStoredData":true"#))));
         let run = run_job(&fake, &store, &cfg(), &job);
-        assert!(
-            reason(&run).starts_with("invalid result:") && reason(&run).contains("more than once"),
-            "{}",
-            reason(&run)
-        );
-        assert_eq!(
-            store.attempts().last().unwrap().detail,
-            "invalid result: changesStoredData"
-        );
+        assert!(reason(&run).starts_with("invalid result:") && reason(&run).contains("more than once"), "{}", reason(&run));
+        assert_eq!(store.attempts().last().unwrap().detail, "invalid result: changesStoredData");
         // The same reply written once passes.
         let once = reply("");
         let fake = Fake::answering(done(stream(&once, "[]", false, &once)));
-        assert_eq!(
-            run_job(&fake, &store, &cfg(), &job).outcome,
-            Outcome::Succeeded
-        );
+        assert_eq!(run_job(&fake, &store, &cfg(), &job).outcome, Outcome::Succeeded);
         // No text, only the structured result: that is what there is to check.
         let fake = Fake::answering(done(stream(&once, "[]", false, "")));
-        assert_eq!(
-            run_job(&fake, &store, &cfg(), &job).outcome,
-            Outcome::Succeeded
-        );
+        assert_eq!(run_job(&fake, &store, &cfg(), &job).outcome, Outcome::Succeeded);
         // Text that says something else than the structured result is refused.
-        let fake = Fake::answering(done(stream(
-            &once,
-            "[]",
-            false,
-            &reply("").replace("false", "true"),
-        )));
+        let fake = Fake::answering(done(stream(&once, "[]", false, &reply("").replace("false", "true"))));
         assert!(reason(&run_job(&fake, &store, &cfg(), &job)).contains("differ"));
         // A review station reads and does not write: it has no workspace to export from.
         assert!(fake.calls().iter().all(|c| !matches!(c, Call::Get { .. })));
@@ -2520,133 +1706,39 @@ mod tests {
 
     #[test]
     fn every_station_that_runs_has_the_validator_of_its_answer() {
-        let ok = |station, text: &str| {
-            validator(station, StationMode::Default).expect("a validator")(
-                &serde_json::from_str(text).unwrap(),
-                Some(text),
-            )
-        };
-        let ok_in = |station, mode, text: &str| {
-            validator(station, mode).expect("a validator")(
-                &serde_json::from_str(text).unwrap(),
-                Some(text),
-            )
-        };
+        let ok = |station, text: &str| validator(station, StationMode::Default).expect("a validator")(&serde_json::from_str(text).unwrap(), Some(text));
+        let ok_in = |station, mode, text: &str| validator(station, mode).expect("a validator")(&serde_json::from_str(text).unwrap(), Some(text));
         assert!(ok(Station::Writer, &writer_done()).is_ok());
         assert!(ok(Station::Writer, r#"{"question":"q"}"#).is_ok());
-        assert!(
-            ok(
-                Station::TestWriter,
-                &format!(r#"{{"head":"{HEAD}","tests":[],"bugs":[],"notes":""}}"#)
-            )
-            .is_ok()
-        );
-        assert!(
-            ok(
-                Station::EvidenceCheck,
-                r#"{"verdict":"pass","gaps":[],"proof":[{"behaviour":"b","steps":[1]}]}"#
-            )
-            .is_ok()
-        );
-        assert!(
-            ok(
-                Station::Merge,
-                r#"{"outcome":"stop","commits":[],"reason":"r"}"#
-            )
-            .is_ok()
-        );
-        assert!(
-            ok(
-                Station::Merge,
-                r#"{"outcome":"fixed","commits":[],"reason":""}"#
-            )
-            .is_err()
-        );
+        assert!(ok(Station::TestWriter, &format!(r#"{{"head":"{HEAD}","tests":[],"bugs":[],"notes":""}}"#)).is_ok());
+        assert!(ok(Station::EvidenceCheck, r#"{"verdict":"pass","gaps":[],"proof":[{"behaviour":"b","steps":[1]}]}"#).is_ok());
+        assert!(ok(Station::Merge, r#"{"outcome":"stop","commits":[],"reason":"r"}"#).is_ok());
+        assert!(ok(Station::Merge, r#"{"outcome":"fixed","commits":[],"reason":""}"#).is_err());
         assert!(ok(Station::Reviewer, r#"{"verdict":"pass"}"#).is_err());
 
         // The implementer: a done object or a dispute, nothing else.
-        let done = format!(
-            r#"{{"head":"{HEAD}","commits":["{HEAD} Make it pass"],"checks":"ok","notes":""}}"#
-        );
+        let done = format!(r#"{{"head":"{HEAD}","commits":["{HEAD} Make it pass"],"checks":"ok","notes":""}}"#);
         let dispute = r#"{"dispute":{"test":"t","asserts":"a","why":"w","should":"s"}}"#;
         assert!(ok(Station::Implement, &done).is_ok());
         assert!(ok(Station::Implement, dispute).is_ok());
-        assert!(
-            ok(
-                Station::Implement,
-                &format!(r#"{{"head":"{HEAD}","commits":[],"checks":"ok","notes":""}}"#)
-            )
-            .is_err(),
-            "no commit"
-        );
-        assert!(
-            ok(Station::Implement, r#"{"question":"q"}"#).is_err(),
-            "a question is the red test-writer's form"
-        );
-        assert!(
-            ok(
-                Station::Implement,
-                &format!(
-                    r#"{{"head":"{HEAD}","tests":["t"],"stubs":[],"red":"{HEAD}","notes":""}}"#
-                )
-            )
-            .is_err()
-        );
+        assert!(ok(Station::Implement, &format!(r#"{{"head":"{HEAD}","commits":[],"checks":"ok","notes":""}}"#)).is_err(), "no commit");
+        assert!(ok(Station::Implement, r#"{"question":"q"}"#).is_err(), "a question is the red test-writer's form");
+        assert!(ok(Station::Implement, &format!(r#"{{"head":"{HEAD}","tests":["t"],"stubs":[],"red":"{HEAD}","notes":""}}"#)).is_err());
 
         // The product owner: the verdict's shape.
-        let cannot = format!(
-            r#"{{"verdict":"cannot-judge","head":"{HEAD}","reason":"the app did not start"}}"#
-        );
+        let cannot = format!(r#"{{"verdict":"cannot-judge","head":"{HEAD}","reason":"the app did not start"}}"#);
         assert!(ok(Station::ProductOwner, &cannot).is_ok());
-        assert!(
-            ok(
-                Station::ProductOwner,
-                &format!(r#"{{"verdict":"accept","head":"{HEAD}"}}"#)
-            )
-            .is_err(),
-            "an accept needs its criteria"
-        );
-        assert!(
-            ok(
-                Station::ProductOwner,
-                &format!(r#"{{"verdict":"maybe","head":"{HEAD}"}}"#)
-            )
-            .is_err()
-        );
-        assert!(
-            ok(
-                Station::ProductOwner,
-                &format!(r#"{{"verdict":"cannot-judge","head":"{HEAD}"}}"#)
-            )
-            .is_err(),
-            "cannot-judge needs a reason"
-        );
+        assert!(ok(Station::ProductOwner, &format!(r#"{{"verdict":"accept","head":"{HEAD}"}}"#)).is_err(), "an accept needs its criteria");
+        assert!(ok(Station::ProductOwner, &format!(r#"{{"verdict":"maybe","head":"{HEAD}"}}"#)).is_err());
+        assert!(ok(Station::ProductOwner, &format!(r#"{{"verdict":"cannot-judge","head":"{HEAD}"}}"#)).is_err(), "cannot-judge needs a reason");
 
         // The test-writer in red mode takes the red answer, and only that; its default mode is unchanged.
         let red = format!(r#"{{"red":"{HEAD}","tests":["t"],"stubs":[],"notes":""}}"#);
         assert!(ok_in(Station::TestWriter, StationMode::Red, &red).is_ok());
         assert!(ok_in(Station::TestWriter, StationMode::Red, r#"{"question":"q"}"#).is_ok());
-        assert!(
-            ok_in(
-                Station::TestWriter,
-                StationMode::Red,
-                &format!(r#"{{"red":"{HEAD}","tests":[],"stubs":[],"notes":""}}"#)
-            )
-            .is_err(),
-            "red needs tests"
-        );
-        assert!(
-            ok_in(
-                Station::TestWriter,
-                StationMode::Red,
-                &format!(r#"{{"head":"{HEAD}","tests":[],"bugs":[],"notes":""}}"#)
-            )
-            .is_err()
-        );
-        assert!(
-            ok_in(Station::TestWriter, StationMode::Default, &red).is_err(),
-            "the default mode does not take a red answer"
-        );
+        assert!(ok_in(Station::TestWriter, StationMode::Red, &format!(r#"{{"red":"{HEAD}","tests":[],"stubs":[],"notes":""}}"#)).is_err(), "red needs tests");
+        assert!(ok_in(Station::TestWriter, StationMode::Red, &format!(r#"{{"head":"{HEAD}","tests":[],"bugs":[],"notes":""}}"#)).is_err());
+        assert!(ok_in(Station::TestWriter, StationMode::Default, &red).is_err(), "the default mode does not take a red answer");
         // The mode changes the test-writer's check only.
         assert!(ok_in(Station::Writer, StationMode::Red, &writer_done()).is_ok());
     }
@@ -2664,18 +1756,9 @@ mod tests {
             accept_verdict::OWNER_SCHEMA,
             code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA},
         };
-        assert_eq!(
-            code_schema(Station::Implement, StationMode::Default),
-            Some(IMPLEMENT_SCHEMA)
-        );
-        assert_eq!(
-            code_schema(Station::ProductOwner, StationMode::Default),
-            Some(OWNER_SCHEMA)
-        );
-        assert_eq!(
-            code_schema(Station::TestWriter, StationMode::Red),
-            Some(RED_TEST_WRITER_SCHEMA)
-        );
+        assert_eq!(code_schema(Station::Implement, StationMode::Default), Some(IMPLEMENT_SCHEMA));
+        assert_eq!(code_schema(Station::ProductOwner, StationMode::Default), Some(OWNER_SCHEMA));
+        assert_eq!(code_schema(Station::TestWriter, StationMode::Red), Some(RED_TEST_WRITER_SCHEMA));
         assert_eq!(code_schema(Station::TestWriter, StationMode::Default), None);
         assert_eq!(code_schema(Station::Writer, StationMode::Red), None);
         let (_dir, store) = new_store();
@@ -2683,26 +1766,12 @@ mod tests {
         for (station, mode, wrong) in [
             (Station::Implement, StationMode::Default, Some(OWNER_SCHEMA)),
             (Station::ProductOwner, StationMode::Default, None),
-            (
-                Station::TestWriter,
-                StationMode::Red,
-                Some(kiln_core::implement_answers::TEST_WRITER_SCHEMA),
-            ),
+            (Station::TestWriter, StationMode::Red, Some(kiln_core::implement_answers::TEST_WRITER_SCHEMA)),
         ] {
             let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
-            let job = StationJob {
-                station,
-                mode,
-                schema: wrong,
-                workspace: Some(Path::new(WORKSPACE)),
-                ..job(&issue, NONE)
-            };
+            let job = StationJob { station, mode, schema: wrong, workspace: Some(Path::new(WORKSPACE)), ..job(&issue, NONE) };
             let run = run_station(&fake, &store, &cfg(), &job, &|| 1);
-            assert!(
-                reason(&run).contains("schema"),
-                "{station:?}: {}",
-                reason(&run)
-            );
+            assert!(reason(&run).contains("schema"), "{station:?}: {}", reason(&run));
             assert!(fake.calls().is_empty());
         }
     }
@@ -2711,13 +1780,9 @@ mod tests {
 
     #[test]
     fn test_writer_job_text_has_no_fault_section() {
-        let faults = format!(
-            "## Faults\n\n{FAULT_MARKER}\n```json\n[{{\"file\":\"a.rs\",\"fault\":\"{FAULT_MARKER}\"}}]\n```\n"
-        );
+        let faults = format!("## Faults\n\n{FAULT_MARKER}\n```json\n[{{\"file\":\"a.rs\",\"fault\":\"{FAULT_MARKER}\"}}]\n```\n");
         let plans = [
-            format!(
-                "## Change\nc\n\n## Tests\nt\n\n{faults}\n## Release\npatch\n\n## Out of scope\nnone\n"
-            ),
+            format!("## Change\nc\n\n## Tests\nt\n\n{faults}\n## Release\npatch\n\n## Out of scope\nnone\n"),
             format!("## Change\nc\n\n## Tests\nt\n\n## Release\npatch\n\n{faults}"),
             format!("## Change\nc\n\n## faults\n{FAULT_MARKER}\n\n## Release\npatch\n"),
             format!("{faults}\n## Change\nc\n"),
@@ -2727,76 +1792,24 @@ mod tests {
         let brief = "tests: 3".to_string();
         let issue = key();
         for plan in &plans {
-            let job = test_writer_job(
-                &issue,
-                plan,
-                &brief,
-                "finding: one",
-                "AGENT",
-                Path::new(WORKSPACE),
-                BASE,
-                1000,
-                NONE,
-            )
-            .expect("a job");
-            let StationJob {
-                station,
-                issue_block,
-                files,
-                workspace,
-                export_from,
-                ..
-            } = job.job();
+            let job = test_writer_job(&issue, plan, &brief, "finding: one", "AGENT", Path::new(WORKSPACE), BASE, 1000, NONE).expect("a job");
+            let StationJob { station, issue_block, files, workspace, export_from, .. } = job.job();
             assert_eq!(station, Station::TestWriter);
-            assert!(
-                files.is_empty()
-                    && workspace == Some(Path::new(WORKSPACE))
-                    && export_from.as_deref() == Some(BASE)
-            );
+            assert!(files.is_empty() && workspace == Some(Path::new(WORKSPACE)) && export_from.as_deref() == Some(BASE));
             for secret in ["## Faults", "## faults", FAULT_MARKER] {
                 assert!(!issue_block.contains(secret), "{secret} in {issue_block}");
             }
-            let prompt = crate::sandbox::claude_cmd::station_prompt(
-                "AGENT",
-                issue_block,
-                &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()),
-            );
-            let argv = build(
-                station,
-                &prompt,
-                None,
-                &cfg(),
-                "CLM-12",
-                "0123456789abcdef0123456789abcdef",
-            )
-            .unwrap()
-            .argv
-            .join(" ");
+            let prompt = crate::sandbox::claude_cmd::station_prompt("AGENT", issue_block, &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()));
+            let argv = build(station, &prompt, None, &cfg(), "CLM-12", "0123456789abcdef0123456789abcdef").unwrap().argv.join(" ");
             for secret in ["## Faults", FAULT_MARKER] {
                 assert!(!argv.contains(secret), "{secret}");
             }
             // What is wanted stays: the plan's other sections, the brief report and the findings.
-            assert!(
-                issue_block.contains("## Change")
-                    && issue_block.contains("tests: 3")
-                    && issue_block.contains("finding: one")
-            );
+            assert!(issue_block.contains("## Change") && issue_block.contains("tests: 3") && issue_block.contains("finding: one"));
         }
         // A Faults heading the section cut cannot reach (inside a fence) is not guessed at: the job is refused.
         let fenced = "## Change\nc\n\n## Tests\n```\n## Faults\nx\n```\n";
-        let err = test_writer_job(
-            &issue,
-            fenced,
-            &brief,
-            "",
-            "AGENT",
-            Path::new(WORKSPACE),
-            BASE,
-            1000,
-            NONE,
-        )
-        .err()
-        .expect("refused");
+        let err = test_writer_job(&issue, fenced, &brief, "", "AGENT", Path::new(WORKSPACE), BASE, 1000, NONE).err().expect("refused");
         assert!(err.contains("Faults"), "{err}");
     }
 
@@ -2808,92 +1821,33 @@ mod tests {
         let crlf = |text: String| text.replace('\n', "\r\n");
         // (plan, whether the job is refused). Every plan that gives a job must show neither the heading nor the fault text.
         let cases: Vec<(String, bool)> = vec![
-            (
-                format!("## Change\nc\n\n## Faults   \n{m}\n\n## Release\npatch\n"),
-                false,
-            ),
-            (
-                format!("## Change\nc\n\n##  Faults\t\n{m}\n\n## Release\npatch\n"),
-                false,
-            ),
-            (
-                crlf(format!(
-                    "## Change\nc\n\n## Faults\n{m}\n{fenced}\n## Release\npatch\n"
-                )),
-                false,
-            ),
+            (format!("## Change\nc\n\n## Faults   \n{m}\n\n## Release\npatch\n"), false),
+            (format!("## Change\nc\n\n##  Faults\t\n{m}\n\n## Release\npatch\n"), false),
+            (crlf(format!("## Change\nc\n\n## Faults\n{m}\n{fenced}\n## Release\npatch\n")), false),
             (format!("## Change\nc\n\n## Faults\n{m}"), false),
             ("## Change\nc\n\n## Faults".to_string(), false),
             ("## Change\nc\n\n## Faults\n".to_string(), false),
-            (
-                format!("## Change\nc\n\n## Faults\n{fenced}\n## Release\npatch\n"),
-                false,
-            ),
-            (
-                format!("## Change\nc\n\n## Faults\n```json\n[\"{m}\"]\n\n## Release\npatch\n"),
-                false,
-            ),
-            (
-                format!(
-                    "## Change\nc\n\n## Faults\n{m}\n\n## Tests\nt\n\n## Faults\n{m}-again\n\n## Release\npatch\n"
-                ),
-                false,
-            ),
-            (
-                format!("## Change\nc\n\n## Tests\n```\nunclosed\n\n## Faults\n{m}\n"),
-                true,
-            ),
+            (format!("## Change\nc\n\n## Faults\n{fenced}\n## Release\npatch\n"), false),
+            (format!("## Change\nc\n\n## Faults\n```json\n[\"{m}\"]\n\n## Release\npatch\n"), false),
+            (format!("## Change\nc\n\n## Faults\n{m}\n\n## Tests\nt\n\n## Faults\n{m}-again\n\n## Release\npatch\n"), false),
+            (format!("## Change\nc\n\n## Tests\n```\nunclosed\n\n## Faults\n{m}\n"), true),
             (format!("## Change\nc\n\n### Faults\n{m}\n"), true),
         ];
         for (plan, refused) in &cases {
-            let made = test_writer_job(
-                &issue,
-                plan,
-                "tests: 3",
-                "finding",
-                "AGENT",
-                Path::new(WORKSPACE),
-                BASE,
-                1000,
-                NONE,
-            );
+            let made = test_writer_job(&issue, plan, "tests: 3", "finding", "AGENT", Path::new(WORKSPACE), BASE, 1000, NONE);
             let job = match (made, refused) {
                 (Err(err), true) => {
                     assert!(err.contains("Faults"), "{plan:?}: {err}");
                     continue;
                 }
                 (Ok(job), false) => job,
-                (other, _) => panic!(
-                    "{plan:?}: refused = {refused}, got {:?}",
-                    other.map(|_| ()).err()
-                ),
+                (other, _) => panic!("{plan:?}: refused = {refused}, got {:?}", other.map(|_| ()).err()),
             };
-            let StationJob {
-                station,
-                issue_block,
-                ..
-            } = job.job();
-            let prompt = crate::sandbox::claude_cmd::station_prompt(
-                "AGENT",
-                issue_block,
-                &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()),
-            );
-            let argv = build(
-                station,
-                &prompt,
-                None,
-                &cfg(),
-                "CLM-12",
-                "0123456789abcdef0123456789abcdef",
-            )
-            .unwrap()
-            .argv
-            .join(" ");
+            let StationJob { station, issue_block, .. } = job.job();
+            let prompt = crate::sandbox::claude_cmd::station_prompt("AGENT", issue_block, &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()));
+            let argv = build(station, &prompt, None, &cfg(), "CLM-12", "0123456789abcdef0123456789abcdef").unwrap().argv.join(" ");
             for text in [issue_block, prompt.as_str(), argv.as_str()] {
-                assert!(
-                    !text.to_lowercase().contains("## faults") && !text.contains(m),
-                    "{plan:?} leaks into {text:?}"
-                );
+                assert!(!text.to_lowercase().contains("## faults") && !text.contains(m), "{plan:?} leaks into {text:?}");
             }
             assert!(issue_block.contains("## Change"), "{plan:?}");
         }

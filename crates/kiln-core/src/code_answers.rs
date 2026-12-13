@@ -6,10 +6,7 @@
 
 use serde_json::Value;
 
-use crate::implement_answers::{
-    filled_field, head_field, object, parse_text, question_form, sha_field, strings_field,
-    text_field,
-};
+use crate::implement_answers::{filled_field, head_field, object, parse_text, question_form, sha_field, strings_field, text_field};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementDone {
@@ -106,9 +103,7 @@ pub const RED_TEST_WRITER_SCHEMA: &str = r#"{
 /// The `{ "dispute": {...} }` form: `Some` when the key is present, which
 /// then must be the only key and hold four non-blank strings.
 fn dispute_form(value: &Value) -> Result<Option<Dispute>, String> {
-    let map = value
-        .as_object()
-        .ok_or("the answer must be a JSON object")?;
+    let map = value.as_object().ok_or("the answer must be a JSON object")?;
     let Some(d) = map.get("dispute") else {
         return Ok(None);
     };
@@ -116,12 +111,7 @@ fn dispute_form(value: &Value) -> Result<Option<Dispute>, String> {
         return Err("`dispute` must be the only field of a dispute answer".to_string());
     }
     let d = object(d, "`dispute`")?;
-    Ok(Some(Dispute {
-        test: filled_field(d, "test")?,
-        asserts: filled_field(d, "asserts")?,
-        why: filled_field(d, "why")?,
-        should: filled_field(d, "should")?,
-    }))
+    Ok(Some(Dispute { test: filled_field(d, "test")?, asserts: filled_field(d, "asserts")?, why: filled_field(d, "why")?, should: filled_field(d, "should")? }))
 }
 
 /// The implementer's reply from its raw text (repeated keys refused), checked
@@ -136,12 +126,7 @@ pub fn parse_implement(raw: &str) -> Result<ImplementAnswer, String> {
     if commits.is_empty() {
         return Err("`commits` must list at least one commit".to_string());
     }
-    Ok(ImplementAnswer::Done(ImplementDone {
-        head,
-        commits,
-        checks: text_field(&value, "checks")?,
-        notes: text_field(&value, "notes")?,
-    }))
+    Ok(ImplementAnswer::Done(ImplementDone { head, commits, checks: text_field(&value, "checks")?, notes: text_field(&value, "notes")? }))
 }
 
 /// The red test-writer's reply from its raw text (repeated keys refused),
@@ -157,12 +142,7 @@ pub fn parse_red(raw: &str) -> Result<RedAnswer, String> {
     if tests.is_empty() {
         return Err("`tests` must list at least one test".to_string());
     }
-    Ok(RedAnswer::Done(RedDone {
-        red,
-        tests,
-        stubs: strings_field(&value, "stubs")?,
-        notes: text_field(&value, "notes")?,
-    }))
+    Ok(RedAnswer::Done(RedDone { red, tests, stubs: strings_field(&value, "stubs")?, notes: text_field(&value, "notes")? }))
 }
 
 #[cfg(test)]
@@ -205,9 +185,7 @@ mod tests {
 
     #[test]
     fn an_implement_done_answer_is_read() {
-        let ImplementAnswer::Done(d) = parse_implement(&text(&done())).unwrap() else {
-            panic!("not done")
-        };
+        let ImplementAnswer::Done(d) = parse_implement(&text(&done())).unwrap() else { panic!("not done") };
         assert_eq!(d.head, SHA);
         assert_eq!(d.commits, vec![format!("{SHA} Make it green")]);
         assert_eq!(d.checks, "cargo test: ok");
@@ -216,14 +194,9 @@ mod tests {
 
     #[test]
     fn an_implement_dispute_is_read() {
-        let ImplementAnswer::Dispute(d) = parse_implement(&text(&dispute())).unwrap() else {
-            panic!("not a dispute")
-        };
+        let ImplementAnswer::Dispute(d) = parse_implement(&text(&dispute())).unwrap() else { panic!("not a dispute") };
         assert_eq!((d.test.as_str(), d.asserts.as_str()), ("a::b", "x is 1"));
-        assert_eq!(
-            (d.why.as_str(), d.should.as_str()),
-            ("x is 2 by the spec", "assert 2")
-        );
+        assert_eq!((d.why.as_str(), d.should.as_str()), ("x is 2 by the spec", "assert 2"));
     }
 
     #[test]
@@ -238,10 +211,7 @@ mod tests {
                 err(parse_implement(&text(&d)), key);
             }
         }
-        err(
-            parse_implement(&text(&json!({ "dispute": "no" }))),
-            "dispute",
-        );
+        err(parse_implement(&text(&json!({ "dispute": "no" }))), "dispute");
     }
 
     #[test]
@@ -250,10 +220,7 @@ mod tests {
         err(parse_implement(&text(&both)), "dispute");
         let both = with(done(), "dispute", dispute()["dispute"].clone());
         err(parse_implement(&text(&both)), "dispute");
-        err(
-            parse_implement(&text(&with(dispute(), "notes", json!("")))),
-            "dispute",
-        );
+        err(parse_implement(&text(&with(dispute(), "notes", json!("")))), "dispute");
     }
 
     #[test]
@@ -279,18 +246,13 @@ mod tests {
 
     #[test]
     fn a_repeated_key_in_an_implement_answer_is_bad() {
-        let raw = format!(
-            r#"{{ "head": "{}", "head": "{SHA}", "commits": ["c"], "checks": "", "notes": "" }}"#,
-            "b".repeat(40)
-        );
+        let raw = format!(r#"{{ "head": "{}", "head": "{SHA}", "commits": ["c"], "checks": "", "notes": "" }}"#, "b".repeat(40));
         err(parse_implement(&raw), "head");
     }
 
     #[test]
     fn a_red_answer_is_read() {
-        let RedAnswer::Done(d) = parse_red(&text(&red())).unwrap() else {
-            panic!("not done")
-        };
+        let RedAnswer::Done(d) = parse_red(&text(&red())).unwrap() else { panic!("not done") };
         assert_eq!(d.red, SHA);
         assert_eq!(d.tests, vec!["a::b".to_string()]);
         assert_eq!(d.stubs, vec!["a.rs fn f()".to_string()]);
@@ -300,14 +262,8 @@ mod tests {
 
     #[test]
     fn a_red_question_is_read_and_must_be_alone() {
-        assert_eq!(
-            parse_red(r#"{"question":"which one?"}"#).unwrap(),
-            RedAnswer::Question("which one?".to_string())
-        );
-        err(
-            parse_red(&text(&with(red(), "question", json!("q")))),
-            "question",
-        );
+        assert_eq!(parse_red(r#"{"question":"which one?"}"#).unwrap(), RedAnswer::Question("which one?".to_string()));
+        err(parse_red(&text(&with(red(), "question", json!("q")))), "question");
         err(parse_red(r#"{"question":" "}"#), "question");
     }
 
@@ -333,18 +289,13 @@ mod tests {
 
     #[test]
     fn a_repeated_key_in_a_red_answer_is_bad() {
-        let raw = format!(
-            r#"{{ "red": "{}", "red": "{SHA}", "tests": ["t"], "stubs": [], "notes": "" }}"#,
-            "b".repeat(40)
-        );
+        let raw = format!(r#"{{ "red": "{}", "red": "{SHA}", "tests": ["t"], "stubs": [], "notes": "" }}"#, "b".repeat(40));
         err(parse_red(&raw), "red");
     }
 
     fn schema_accepts(schema: &str, value: &Value) -> bool {
         let schema: Value = serde_json::from_str(schema).unwrap();
-        jsonschema::draft7::new(&schema)
-            .expect("schema compiles")
-            .is_valid(value)
+        jsonschema::draft7::new(&schema).expect("schema compiles").is_valid(value)
     }
 
     fn agree(schema: &str, parse: impl Fn(&str) -> bool, accept: Vec<Value>, reject: Vec<Value>) {
@@ -392,18 +343,8 @@ mod tests {
                 rejects.push(d);
             }
         }
-        let accepts = vec![
-            done(),
-            dispute(),
-            with(done(), "extra", json!(1)),
-            with(done(), "head", json!("ab".repeat(32))),
-        ];
-        agree(
-            IMPLEMENT_SCHEMA,
-            |t| parse_implement(t).is_ok(),
-            accepts,
-            rejects,
-        );
+        let accepts = vec![done(), dispute(), with(done(), "extra", json!(1)), with(done(), "head", json!("ab".repeat(32)))];
+        agree(IMPLEMENT_SCHEMA, |t| parse_implement(t).is_ok(), accepts, rejects);
     }
 
     #[test]
@@ -440,11 +381,6 @@ mod tests {
             with(red(), "red", json!("ab".repeat(32))),
             with(red(), "stubs", json!([])),
         ];
-        agree(
-            RED_TEST_WRITER_SCHEMA,
-            |t| parse_red(t).is_ok(),
-            accepts,
-            rejects,
-        );
+        agree(RED_TEST_WRITER_SCHEMA, |t| parse_red(t).is_ok(), accepts, rejects);
     }
 }

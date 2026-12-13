@@ -48,8 +48,7 @@ impl SecretString {
     /// Reads a credential from a file, without its trailing newline. The
     /// error never holds the file's content.
     pub fn from_file(path: &Path) -> Result<SecretString, SourceError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| SourceError::Command(format!("{} cannot be read: {e}", path.display())))?;
+        let text = std::fs::read_to_string(path).map_err(|e| SourceError::Command(format!("{} cannot be read: {e}", path.display())))?;
         let value = text.trim().to_string();
         if value.is_empty() {
             return Err(SourceError::Command(format!("{} is empty", path.display())));
@@ -74,13 +73,7 @@ pub trait IssueSource {
     /// in the `done_state` and was updated at or after `done_since` (seconds
     /// since the Unix epoch), each with its Linear project, if any. Issues of
     /// other projects, or of none, are returned too: the caller routes them.
-    fn issues_for_team(
-        &self,
-        team: &str,
-        states: &[String],
-        done_state: &str,
-        done_since: i64,
-    ) -> Result<Vec<RawIssue>, SourceError>;
+    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError>;
 }
 
 /// An issue as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
@@ -99,12 +92,7 @@ pub trait IssueReader {
     /// One issue by its identifier (for example `CLM-12`), with every comment.
     fn issue(&self, identifier: &str) -> Result<IssueText, SourceError>;
     /// The most recently created `limit` issues of the team (by name) that carry at least one of `labels`, newest first.
-    fn recent_with_labels(
-        &self,
-        team: &str,
-        labels: &[String],
-        limit: usize,
-    ) -> Result<Vec<IssueText>, SourceError>;
+    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError>;
 }
 
 /// What GitHub knows of a branch's factory PRs.
@@ -127,12 +115,7 @@ pub trait GitSource {
 }
 
 /// An issue with what the other sources know, comments parsed into records.
-pub fn to_facts(
-    raw: &RawIssue,
-    pr: Option<PrFacts>,
-    merged_pr: bool,
-    wt: Option<WorktreeFacts>,
-) -> IssueFacts {
+pub fn to_facts(raw: &RawIssue, pr: Option<PrFacts>, merged_pr: bool, wt: Option<WorktreeFacts>) -> IssueFacts {
     IssueFacts {
         key: raw.key.clone(),
         state: raw.state.clone(),
@@ -149,17 +132,11 @@ const TRIES: usize = 5;
 
 /// Runs the command again, `pause` apart, while it fails on a lock (`cannot
 /// lock ref`, `index.lock`), up to five tries; any other error returns at once.
-pub fn with_retries(
-    pause: Duration,
-    mut attempt: impl FnMut() -> Result<String, SourceError>,
-) -> Result<String, SourceError> {
+pub fn with_retries(pause: Duration, mut attempt: impl FnMut() -> Result<String, SourceError>) -> Result<String, SourceError> {
     let mut tries = 1;
     loop {
         match attempt() {
-            Err(SourceError::Command(text))
-                if tries < TRIES
-                    && (text.contains("cannot lock ref") || text.contains("index.lock")) =>
-            {
+            Err(SourceError::Command(text)) if tries < TRIES && (text.contains("cannot lock ref") || text.contains("index.lock")) => {
                 tries += 1;
                 std::thread::sleep(pause);
             }
@@ -179,22 +156,13 @@ mod tests {
     // new required method fails to compile.
     struct Reads;
     impl IssueSource for Reads {
-        fn issues_for_team(
-            &self,
-            _: &str,
-            _: &[String],
-            _: &str,
-            _: i64,
-        ) -> Result<Vec<RawIssue>, SourceError> {
+        fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
             Ok(vec![])
         }
     }
     impl PrSource for Reads {
         fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
-            Ok(BranchPrs {
-                pr: None,
-                merged: false,
-            })
+            Ok(BranchPrs { pr: None, merged: false })
         }
     }
     impl GitSource for Reads {
@@ -205,47 +173,23 @@ mod tests {
 
     #[test]
     fn the_traits_have_no_write_method() {
-        assert!(
-            Reads
-                .issues_for_team("t", &[], "Done", 0)
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            Reads.prs_for_branch("b").unwrap(),
-            BranchPrs {
-                pr: None,
-                merged: false
-            }
-        );
+        assert!(Reads.issues_for_team("t", &[], "Done", 0).unwrap().is_empty());
+        assert_eq!(Reads.prs_for_branch("b").unwrap(), BranchPrs { pr: None, merged: false });
         assert_eq!(Reads.worktree("CLM-1").unwrap(), None);
     }
 
     #[test]
     fn to_facts_parses_every_comment() {
         let raw = RawIssue {
-            key: IssueKey {
-                repo: "o/r".into(),
-                identifier: "CLM-1".into(),
-            },
+            key: IssueKey { repo: "o/r".into(), identifier: "CLM-1".into() },
             title: "t".into(),
             state: "Todo".into(),
             labels: vec!["x".into()],
             project_id: Some("p".into()),
             branch: "b".into(),
             comments: vec![
-                Comment {
-                    id: "1".into(),
-                    author: "a".into(),
-                    created_at: 1,
-                    body: "**Factory · plan**\nsteps".into(),
-                },
-                Comment {
-                    id: "2".into(),
-                    author: "a".into(),
-                    created_at: 2,
-                    body: "just talk".into(),
-                },
+                Comment { id: "1".into(), author: "a".into(), created_at: 1, body: "**Factory · plan**\nsteps".into() },
+                Comment { id: "2".into(), author: "a".into(), created_at: 2, body: "just talk".into() },
             ],
         };
         let facts = to_facts(&raw, None, true, None);

@@ -19,24 +19,13 @@ impl Utc {
         let z = days + 719_468;
         let era = z.div_euclid(146_097);
         let day_of_era = z.rem_euclid(146_097);
-        let year_of_era =
-            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
         let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
         let shifted_month = (5 * day_of_year + 2) / 153;
         let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
-        let month = if shifted_month < 10 {
-            shifted_month + 3
-        } else {
-            shifted_month - 9
-        } as u32;
+        let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 } as u32;
         let year = year_of_era + era * 400 + i64::from(month <= 2);
-        Utc {
-            year,
-            month,
-            day,
-            hour: (in_day / 3_600) as u32,
-            minute: (in_day % 3_600 / 60) as u32,
-        }
+        Utc { year, month, day, hour: (in_day / 3_600) as u32, minute: (in_day % 3_600 / 60) as u32 }
     }
 }
 
@@ -49,10 +38,7 @@ pub fn hhmm(secs: i64) -> String {
 /// "2024-02-29 13:52".
 pub fn date_hhmm(secs: i64) -> String {
     let t = Utc::from_unix(secs);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        t.year, t.month, t.day, t.hour, t.minute
-    )
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute)
 }
 
 /// "2024-02-29 13:52 UTC": the one way any screen shows a moment.

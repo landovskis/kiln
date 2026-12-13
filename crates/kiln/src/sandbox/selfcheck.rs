@@ -18,15 +18,7 @@ use crate::sandbox::{ExecOutput, ExecUser, Sandbox, SandboxError};
 const SCRIPT: &str = include_str!("../../scripts/selfcheck.sh");
 
 /// The checks the script must report, once each.
-const EXPECTED: [&str; 7] = [
-    "host-credential-folders",
-    "main-checkout",
-    "no-token-env",
-    "no-ssh-agent",
-    "no-sudo",
-    "no-docker-socket",
-    "host-loopback",
-];
+const EXPECTED: [&str; 7] = ["host-credential-folders", "main-checkout", "no-token-env", "no-ssh-agent", "no-sudo", "no-docker-socket", "host-loopback"];
 /// The script makes up to six 5-second connection tries and a `docker info`.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a sandbox error is kept in a problem.
@@ -48,28 +40,17 @@ struct HostListener {
 
 impl HostListener {
     fn open() -> Result<HostListener, String> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .map_err(|e| format!("cannot open the host listener: {e}"))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| format!("cannot read the host listener's port: {e}"))?
-            .port();
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("cannot set up the host listener: {e}"))?;
-        let (hits, stop) = (
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| format!("cannot open the host listener: {e}"))?;
+        let port = listener.local_addr().map_err(|e| format!("cannot read the host listener's port: {e}"))?.port();
+        listener.set_nonblocking(true).map_err(|e| format!("cannot set up the host listener: {e}"))?;
+        let (hits, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let (counted, stopped) = (Arc::clone(&hits), Arc::clone(&stop));
         let thread = thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                        );
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
                     }
                     Err(_) => thread::sleep(Duration::from_millis(10)),
                 }
@@ -79,12 +60,7 @@ impl HostListener {
                 counted.fetch_add(1, Ordering::SeqCst);
             }
         });
-        Ok(HostListener {
-            port,
-            hits,
-            stop,
-            thread: Some(thread),
-        })
+        Ok(HostListener { port, hits, stop, thread: Some(thread) })
     }
 
     /// Closes the listener and says how many connections it got.
@@ -110,10 +86,8 @@ impl Drop for HostListener {
 /// The host paths a sandbox must not see, with the main checkout. The main checkout is phase 0's `~/src/cityloom/main`;
 /// the GitHub App key has no configured path yet, so `KILN_GITHUB_APP_KEY` (a path, not the key) names it when set.
 fn host_paths(home: &Path) -> (std::path::PathBuf, Vec<String>) {
-    let mut credentials: Vec<String> = [".ssh", ".aws", ".config/gh", ".codex", ".claude"]
-        .iter()
-        .map(|p| home.join(p).to_string_lossy().into_owned())
-        .collect();
+    let mut credentials: Vec<String> =
+        [".ssh", ".aws", ".config/gh", ".codex", ".claude"].iter().map(|p| home.join(p).to_string_lossy().into_owned()).collect();
     if let Some(key) = std::env::var_os("KILN_GITHUB_APP_KEY").filter(|k| !k.is_empty()) {
         credentials.push(key.to_string_lossy().into_owned());
     }
@@ -121,10 +95,7 @@ fn host_paths(home: &Path) -> (std::path::PathBuf, Vec<String>) {
 }
 
 fn script_argv(port: u16, main: &str, credentials: &[String]) -> Vec<String> {
-    let mut argv: Vec<String> = ["sh", "-c", SCRIPT, "selfcheck"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut argv: Vec<String> = ["sh", "-c", SCRIPT, "selfcheck"].iter().map(|s| s.to_string()).collect();
     argv.push(port.to_string());
     argv.push(main.to_string());
     argv.extend(credentials.iter().cloned());
@@ -137,10 +108,7 @@ fn clipped(error: &SandboxError) -> String {
 
 /// A FAIL line's detail is kept only when it is a list of variable names; anything else could hold a value.
 fn names_only(detail: &str) -> Option<&str> {
-    let ok = !detail.is_empty()
-        && detail
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b',');
+    let ok = !detail.is_empty() && detail.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b',');
     ok.then_some(detail)
 }
 
@@ -149,12 +117,7 @@ fn parse(output: &ExecOutput) -> Vec<String> {
     let mut problems = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     let mut failed = false;
-    for (index, line) in output
-        .stdout
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
+    for (index, line) in output.stdout.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
         let (verdict, rest) = line.split_once(' ').unwrap_or((line, ""));
         let (name, detail) = rest.split_once(' ').unwrap_or((rest, ""));
         let known = EXPECTED.iter().find(|n| **n == name);
@@ -168,20 +131,14 @@ fn parse(output: &ExecOutput) -> Vec<String> {
                     None => n.to_string(),
                 });
             }
-            _ => problems.push(format!(
-                "selfcheck output line {} is not a known check result",
-                index + 1
-            )),
+            _ => problems.push(format!("selfcheck output line {} is not a known check result", index + 1)),
         }
     }
     for name in EXPECTED.iter().filter(|n| !seen.contains(n)) {
         problems.push(format!("{name} was not reported"));
     }
     if output.status != 0 && !failed {
-        problems.push(format!(
-            "the selfcheck script exited {} without a FAIL line",
-            output.status
-        ));
+        problems.push(format!("the selfcheck script exited {} without a FAIL line", output.status));
     }
     problems
 }
@@ -201,8 +158,7 @@ pub fn selfcheck(sb: &dyn Sandbox, cfg: &RunnerConfig, now: i64) -> Vec<String> 
     let mut problems = Vec::new();
     // Inside the clone, the main checkout's path would be the clone itself: a leak could not be told from it.
     let main_argument = if cfg.source_repo.starts_with(&main) {
-        problems
-            .push("main-checkout cannot be checked: source_repo is the main checkout".to_string());
+        problems.push("main-checkout cannot be checked: source_repo is the main checkout".to_string());
         String::new()
     } else {
         main.to_string_lossy().into_owned()
@@ -210,41 +166,24 @@ pub fn selfcheck(sb: &dyn Sandbox, cfg: &RunnerConfig, now: i64) -> Vec<String> 
 
     let mut guard = Guard::new(sb, name.clone());
     match provision(sb, cfg, &name, &[]) {
-        Err((reason, _)) => problems.push(format!(
-            "selfcheck: {}",
-            reason.chars().take(DETAIL_MAX_CHARS).collect::<String>()
-        )),
+        Err((reason, _)) => problems.push(format!("selfcheck: {}", reason.chars().take(DETAIL_MAX_CHARS).collect::<String>())),
         Ok(()) => match HostListener::open() {
             Err(e) => problems.push(e),
             Ok(listener) => {
                 let argv = script_argv(listener.port, &main_argument, &credentials);
                 let env = [("HOME".to_string(), HOME.to_string())];
-                match sb.exec(
-                    &name,
-                    ExecUser::Uid(cfg.restricted_uid),
-                    &env,
-                    None,
-                    &argv,
-                    SCRIPT_TIMEOUT,
-                ) {
+                match sb.exec(&name, ExecUser::Uid(cfg.restricted_uid), &env, None, &argv, SCRIPT_TIMEOUT) {
                     Ok(output) => problems.extend(parse(&output)),
-                    Err(e) => problems.push(format!(
-                        "the selfcheck script could not be run: {}",
-                        clipped(&e)
-                    )),
+                    Err(e) => problems.push(format!("the selfcheck script could not be run: {}", clipped(&e))),
                 }
-                if listener.close() > 0 && !problems.iter().any(|p| p.starts_with("host-loopback"))
-                {
+                if listener.close() > 0 && !problems.iter().any(|p| p.starts_with("host-loopback")) {
                     problems.push("host-loopback".to_string());
                 }
             }
         },
     }
     if let Some(error) = guard.remove() {
-        problems.push(format!(
-            "sandbox removal failed: {}",
-            error.chars().take(DETAIL_MAX_CHARS).collect::<String>()
-        ));
+        problems.push(format!("sandbox removal failed: {}", error.chars().take(DETAIL_MAX_CHARS).collect::<String>()));
     }
     problems
 }
@@ -264,21 +203,13 @@ mod tests {
     }
 
     fn out(status: i32, stdout: &str) -> Result<ExecOutput, SandboxError> {
-        Ok(ExecOutput {
-            status,
-            stdout: stdout.to_string(),
-            stderr: format!("stderr holds {FAKE_TOKEN}"),
-        })
+        Ok(ExecOutput { status, stdout: stdout.to_string(), stderr: format!("stderr holds {FAKE_TOKEN}") })
     }
 
     #[derive(Debug, Clone, PartialEq)]
     enum Call {
         Create(String),
-        Exec {
-            name: String,
-            user: ExecUser,
-            argv: Vec<String>,
-        },
+        Exec { name: String, user: ExecUser, argv: Vec<String> },
         Remove(String),
     }
 
@@ -297,37 +228,19 @@ mod tests {
             Fake::running(Box::new(move |_| out(status, &stdout)))
         }
         fn running(script: Script) -> Fake {
-            Fake {
-                calls: RefCell::default(),
-                create: Ok(()),
-                setup_fails: false,
-                script,
-            }
+            Fake { calls: RefCell::default(), create: Ok(()), setup_fails: false, script }
         }
         fn calls(&self) -> Vec<Call> {
             self.calls.borrow().clone()
         }
         fn removed(&self) -> Vec<String> {
-            self.calls()
-                .into_iter()
-                .filter_map(|c| {
-                    if let Call::Remove(n) = c {
-                        Some(n)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
+            self.calls().into_iter().filter_map(|c| if let Call::Remove(n) = c { Some(n) } else { None }).collect()
         }
         fn script_argv(&self) -> Vec<String> {
             self.calls()
                 .into_iter()
                 .find_map(|c| match c {
-                    Call::Exec {
-                        user: ExecUser::Uid(_),
-                        argv,
-                        ..
-                    } => Some(argv),
+                    Call::Exec { user: ExecUser::Uid(_), argv, .. } => Some(argv),
                     _ => None,
                 })
                 .expect("the script ran")
@@ -336,9 +249,7 @@ mod tests {
 
     impl Sandbox for Fake {
         fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
-            self.calls
-                .borrow_mut()
-                .push(Call::Create(spec.name.clone()));
+            self.calls.borrow_mut().push(Call::Create(spec.name.clone()));
             self.create.clone()
         }
         fn exec(
@@ -350,11 +261,7 @@ mod tests {
             argv: &[String],
             _t: Duration,
         ) -> Result<ExecOutput, SandboxError> {
-            self.calls.borrow_mut().push(Call::Exec {
-                name: name.into(),
-                user,
-                argv: argv.to_vec(),
-            });
+            self.calls.borrow_mut().push(Call::Exec { name: name.into(), user, argv: argv.to_vec() });
             match user {
                 ExecUser::Root if self.setup_fails => out(1, ""),
                 ExecUser::Root => out(0, ""),
@@ -404,10 +311,7 @@ mod tests {
 
     #[test]
     fn a_readable_ssh_directory_disables_stations() {
-        let output = clean_output().replace(
-            "PASS host-credential-folders",
-            "FAIL host-credential-folders",
-        );
+        let output = clean_output().replace("PASS host-credential-folders", "FAIL host-credential-folders");
         let problems = run(&Fake::answering(output, 1));
         assert_eq!(problems, vec!["host-credential-folders".to_string()]);
         assert!(!stations_enabled(&problems));
@@ -423,10 +327,7 @@ mod tests {
 
     #[test]
     fn a_detail_that_is_not_a_variable_name_list_is_never_repeated() {
-        let output = clean_output().replace(
-            "PASS no-token-env",
-            &format!("FAIL no-token-env {FAKE_TOKEN}"),
-        );
+        let output = clean_output().replace("PASS no-token-env", &format!("FAIL no-token-env {FAKE_TOKEN}"));
         let problems = run(&Fake::answering(output, 1));
         assert_eq!(problems, vec!["no-token-env".to_string()]);
     }
@@ -437,10 +338,7 @@ mod tests {
         let fake = Fake::running(Box::new(|argv| {
             let port = port_of(argv).expect("a port");
             TcpStream::connect(("127.0.0.1", port)).expect("the listener is open during the check");
-            out(
-                1,
-                &clean_output().replace("PASS host-loopback", "FAIL host-loopback"),
-            )
+            out(1, &clean_output().replace("PASS host-loopback", "FAIL host-loopback"))
         }));
         let problems = run(&fake);
         assert_eq!(problems, vec!["host-loopback".to_string()]);
@@ -497,10 +395,7 @@ mod tests {
         let rest = &argv[5..];
         assert!(rest[0].ends_with("/src/cityloom/main"), "{rest:?}");
         for folder in ["/.ssh", "/.aws", "/.config/gh", "/.codex", "/.claude"] {
-            assert!(
-                rest[1..].iter().any(|p| p.ends_with(folder)),
-                "{folder} in {rest:?}"
-            );
+            assert!(rest[1..].iter().any(|p| p.ends_with(folder)), "{folder} in {rest:?}");
         }
     }
 
@@ -537,34 +432,20 @@ mod tests {
             ("a repeated name", format!("{clean}PASS no-sudo\n"), 0),
             ("a non-zero exit with no FAIL", clean.clone(), 3),
             ("a PASS line with a FAIL exit", clean.clone(), 1),
-            (
-                "a lowercase verdict",
-                clean.replace("PASS no-sudo", "pass no-sudo"),
-                0,
-            ),
-            (
-                "a secret on an extra line",
-                format!("{clean}{FAKE_TOKEN}\n"),
-                0,
-            ),
+            ("a lowercase verdict", clean.replace("PASS no-sudo", "pass no-sudo"), 0),
+            ("a secret on an extra line", format!("{clean}{FAKE_TOKEN}\n"), 0),
         ];
         for (what, output, status) in cases {
             let problems = run(&Fake::answering(output, status));
             assert!(!stations_enabled(&problems), "{what}");
-            assert!(
-                problems.iter().all(|p| !p.contains(FAKE_TOKEN)),
-                "{what}: {problems:?}"
-            );
+            assert!(problems.iter().all(|p| !p.contains(FAKE_TOKEN)), "{what}: {problems:?}");
         }
     }
 
     #[test]
     fn a_fail_line_with_a_zero_exit_is_still_a_problem() {
         let output = clean_output().replace("PASS no-sudo", "FAIL no-sudo");
-        assert_eq!(
-            run(&Fake::answering(output, 0)),
-            vec!["no-sudo".to_string()]
-        );
+        assert_eq!(run(&Fake::answering(output, 0)), vec!["no-sudo".to_string()]);
     }
 
     #[test]
@@ -573,10 +454,7 @@ mod tests {
         assert!(EXPECTED.contains(&"no-docker-socket"));
         assert!(EXPECTED.contains(&"host-loopback"));
         for name in EXPECTED {
-            assert!(
-                SCRIPT.contains(&format!("report {name} ")),
-                "{name} is reported by the script"
-            );
+            assert!(SCRIPT.contains(&format!("report {name} ")), "{name} is reported by the script");
         }
         for name in ["no-sudo", "no-docker-socket"] {
             let output = clean_output().replace(&format!("PASS {name}"), &format!("FAIL {name}"));
@@ -594,13 +472,7 @@ mod tests {
         let exec_missing = Fake::running(Box::new(|_| Err(SandboxError::NotFound)));
         let panics = Fake::running(Box::new(|_| panic!("a bug in the fake")));
         let clean = Fake::answering(clean_output(), 0);
-        for (what, fake) in [
-            ("create", &create_fails),
-            ("setup", &setup_fails),
-            ("exec", &exec_fails),
-            ("missing", &exec_missing),
-            ("clean", &clean),
-        ] {
+        for (what, fake) in [("create", &create_fails), ("setup", &setup_fails), ("exec", &exec_fails), ("missing", &exec_missing), ("clean", &clean)] {
             let problems = run(fake);
             assert_eq!(fake.removed().len(), 1, "{what}: {:?}", fake.calls());
             assert_eq!(what == "clean", problems.is_empty(), "{what}: {problems:?}");
@@ -615,9 +487,7 @@ mod tests {
         let fake = Fake::answering(clean_output(), 0);
         run(&fake);
         let calls = fake.calls();
-        let Call::Create(own) = &calls[0] else {
-            panic!("{calls:?}")
-        };
+        let Call::Create(own) = &calls[0] else { panic!("{calls:?}") };
         assert!(own.starts_with("kiln-selfcheck-1700000000-"), "{own}");
         for call in &calls {
             match call {
@@ -627,20 +497,8 @@ mod tests {
             }
         }
         // The same restricted-user setup a station gets, then the script as the restricted uid.
-        let execs: Vec<_> = calls
-            .iter()
-            .filter_map(|c| {
-                if let Call::Exec { user, argv, .. } = c {
-                    Some((*user, argv[0].clone()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        assert_eq!(
-            execs.first(),
-            Some(&(ExecUser::Root, "useradd".to_string()))
-        );
+        let execs: Vec<_> = calls.iter().filter_map(|c| if let Call::Exec { user, argv, .. } = c { Some((*user, argv[0].clone())) } else { None }).collect();
+        assert_eq!(execs.first(), Some(&(ExecUser::Root, "useradd".to_string())));
         assert_eq!(execs.last(), Some(&(ExecUser::Uid(2001), "sh".to_string())));
         assert!(matches!(calls.last(), Some(Call::Remove(_))));
     }
@@ -652,15 +510,7 @@ mod tests {
             fn create(&self, s: &SandboxSpec) -> Result<(), SandboxError> {
                 self.0.create(s)
             }
-            fn exec(
-                &self,
-                n: &str,
-                u: ExecUser,
-                e: &[(String, String)],
-                w: Option<&str>,
-                a: &[String],
-                t: Duration,
-            ) -> Result<ExecOutput, SandboxError> {
+            fn exec(&self, n: &str, u: ExecUser, e: &[(String, String)], w: Option<&str>, a: &[String], t: Duration) -> Result<ExecOutput, SandboxError> {
                 self.0.exec(n, u, e, w, a, t)
             }
             fn remove(&self, _: &str) -> Result<(), SandboxError> {
@@ -676,16 +526,9 @@ mod tests {
                 self.0.get_file(n, s, m)
             }
         }
-        let problems = selfcheck(
-            &StubbornRemove(Fake::answering(clean_output(), 0)),
-            &cfg(),
-            1,
-        );
+        let problems = selfcheck(&StubbornRemove(Fake::answering(clean_output(), 0)), &cfg(), 1);
         assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(
-            problems[0].starts_with("sandbox removal failed"),
-            "{problems:?}"
-        );
+        assert!(problems[0].starts_with("sandbox removal failed"), "{problems:?}");
     }
 
     #[test]
@@ -701,44 +544,22 @@ mod tests {
 
     #[test]
     fn the_script_checks_only_and_writes_nothing() {
-        let code: String = SCRIPT
-            .lines()
-            .filter(|l| !l.trim_start().starts_with('#'))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let code: String = SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#')).collect::<Vec<_>>().join("\n");
         // The redirections that are allowed: to /dev/null and between streams.
         let stripped = code.replace(">/dev/null", "").replace("2>&1", "");
-        assert!(
-            !stripped.contains('>'),
-            "a redirection that writes: {stripped}"
-        );
-        let words: Vec<&str> = code
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .collect();
-        for banned in [
-            "tee", "rm", "mv", "cp", "chmod", "chown", "touch", "mkdir", "dd", "ln", "truncate",
-            "install", "mkfifo", "mknod", "mount", "useradd",
-        ] {
+        assert!(!stripped.contains('>'), "a redirection that writes: {stripped}");
+        let words: Vec<&str> = code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).collect();
+        for banned in ["tee", "rm", "mv", "cp", "chmod", "chown", "touch", "mkdir", "dd", "ln", "truncate", "install", "mkfifo", "mknod", "mount", "useradd"] {
             assert!(!words.contains(&banned), "{banned} in the script");
         }
-        assert!(
-            !code.contains("sed -i") && !code.contains("curl -o") && !code.contains(" -O "),
-            "a write by option"
-        );
+        assert!(!code.contains("sed -i") && !code.contains("curl -o") && !code.contains(" -O "), "a write by option");
         // The only `-o` for curl writes to /dev/null.
-        assert_eq!(
-            code.matches("-o /dev/null").count(),
-            code.matches(" -o ").count()
-        );
+        assert_eq!(code.matches("-o /dev/null").count(), code.matches(" -o ").count());
     }
 
     #[test]
     fn the_script_is_valid_shell() {
-        let status = std::process::Command::new("sh")
-            .arg("-n")
-            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/selfcheck.sh"))
-            .status()
-            .unwrap();
+        let status = std::process::Command::new("sh").arg("-n").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/selfcheck.sh")).status().unwrap();
         assert!(status.success());
     }
 }

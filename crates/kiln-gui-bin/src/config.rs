@@ -78,20 +78,10 @@ linear_project_id = "p2"
         assert_eq!(c.repo, "o/r");
         assert_eq!(c.port, 8788);
         assert_eq!(c.static_dir, PathBuf::from("/srv/gui"));
-        assert_eq!(
-            c.hidden_token_file,
-            Some(PathBuf::from("/etc/kiln/hidden-token"))
-        );
+        assert_eq!(c.hidden_token_file, Some(PathBuf::from("/etc/kiln/hidden-token")));
         assert_eq!(c.stale_after_secs, 600);
         assert_eq!(c.projects.len(), 2);
-        assert_eq!(
-            c.projects[0],
-            Project {
-                name: "cityloom".into(),
-                linear_project_id: "p1".into(),
-                paused: true
-            }
-        );
+        assert_eq!(c.projects[0], Project { name: "cityloom".into(), linear_project_id: "p1".into(), paused: true });
         assert!(!c.projects[1].paused);
     }
 
@@ -106,11 +96,7 @@ linear_project_id = "p2"
     #[test]
     fn a_missing_required_key_is_an_error_naming_it() {
         for key in ["db_path", "repo", "port", "static_dir"] {
-            let text: String = MINIMAL
-                .lines()
-                .filter(|l| !l.starts_with(key))
-                .map(|l| format!("{l}\n"))
-                .collect();
+            let text: String = MINIMAL.lines().filter(|l| !l.starts_with(key)).map(|l| format!("{l}\n")).collect();
             let err = Config::parse(&text).unwrap_err();
             assert!(err.contains(key), "{key}: {err}");
         }
@@ -120,10 +106,7 @@ linear_project_id = "p2"
     fn an_unknown_key_is_an_error() {
         let err = Config::parse(&format!("{MINIMAL}colour = \"red\"\n")).unwrap_err();
         assert!(err.contains("colour"), "{err}");
-        let err = Config::parse(&format!(
-            "{MINIMAL}[[projects]]\nname = \"a\"\nlinear_project_id = \"b\"\nteam = \"c\"\n"
-        ))
-        .unwrap_err();
+        let err = Config::parse(&format!("{MINIMAL}[[projects]]\nname = \"a\"\nlinear_project_id = \"b\"\nteam = \"c\"\n")).unwrap_err();
         assert!(err.contains("team"), "{err}");
         // heavy_builds is not a config key.
         assert!(Config::parse(&format!("{MINIMAL}heavy_builds = 2\n")).is_err());
@@ -131,12 +114,7 @@ linear_project_id = "p2"
 
     #[test]
     fn there_is_no_way_to_configure_a_non_loopback_address() {
-        for line in [
-            "bind = \"0.0.0.0\"",
-            "bind = \"0.0.0.0:8788\"",
-            "host = \"0.0.0.0\"",
-            "address = \"::\"",
-        ] {
+        for line in ["bind = \"0.0.0.0\"", "bind = \"0.0.0.0:8788\"", "host = \"0.0.0.0\"", "address = \"::\""] {
             let err = Config::parse(&format!("{MINIMAL}{line}\n")).unwrap_err();
             assert!(err.contains("unknown field"), "{line}: {err}");
         }
@@ -145,11 +123,7 @@ linear_project_id = "p2"
 
     #[test]
     fn port_zero_and_out_of_range_ports_are_refused() {
-        assert!(
-            Config::parse(&MINIMAL.replace("8788", "0"))
-                .unwrap_err()
-                .contains("port")
-        );
+        assert!(Config::parse(&MINIMAL.replace("8788", "0")).unwrap_err().contains("port"));
         assert!(Config::parse(&MINIMAL.replace("8788", "70000")).is_err());
     }
 }

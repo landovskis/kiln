@@ -8,8 +8,8 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::issue::vm::{
-    ATTEMPT_COLUMNS, AttemptRow, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm,
-    NO_SUCH_ISSUE, PanelVm, StateCell, hidden_access, issue_path, page, panel, submit,
+    ATTEMPT_COLUMNS, AttemptRow, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, StateCell, hidden_access, issue_path,
+    page, panel, submit,
 };
 use crate::shared::browser::{BrowserApi, use_feed};
 use crate::shared::text::show;
@@ -120,9 +120,7 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
 
 #[component]
 fn AttemptRowView(row: AttemptRow) -> impl IntoView {
-    let note = row
-        .note
-        .map(|note| view! { " " <span class="note">{note}</span> });
+    let note = row.note.map(|note| view! { " " <span class="note">{note}</span> });
     view! {
         <tr>
             <td class="mono">{show(&row.time)}</td>
@@ -181,23 +179,12 @@ fn TokenPanel(key: String) -> impl IntoView {
 }
 
 #[component]
-pub fn HiddenPanelView(
-    panel: PanelVm,
-    on_open: Callback<()>,
-    on_close: Callback<()>,
-    on_submit: Callback<NodeRef<leptos::html::Input>>,
-) -> AnyView {
+pub fn HiddenPanelView(panel: PanelVm, on_open: Callback<()>, on_close: Callback<()>, on_submit: Callback<NodeRef<leptos::html::Input>>) -> AnyView {
     let open = panel.open.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_open.run(())>{label}</button> });
     let close = panel.close.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_close.run(())>{label}</button> });
-    let busy = panel
-        .busy
-        .map(|text| view! { <p class="muted" role="status">{text}</p> });
-    let message = panel
-        .message
-        .map(|text| view! { <p class="notice" role="status">{text}</p> });
-    let form = panel.form.map(
-        |form| view! { <TokenForm label=form.label submit=form.submit on_submit=on_submit /> },
-    );
+    let busy = panel.busy.map(|text| view! { <p class="muted" role="status">{text}</p> });
+    let message = panel.message.map(|text| view! { <p class="notice" role="status">{text}</p> });
+    let form = panel.form.map(|form| view! { <TokenForm label=form.label submit=form.submit on_submit=on_submit /> });
     let report = panel.report.map(|report| {
         view! {
             <p class="warning" role="note">{report.warning}</p>
@@ -229,11 +216,7 @@ fn take_from(input: NodeRef<leptos::html::Input>) -> impl FnOnce() -> String {
 
 /// The token field. Submitting hands the field itself to `on_submit`, which reads and clears it.
 #[component]
-fn TokenForm(
-    label: &'static str,
-    submit: &'static str,
-    on_submit: Callback<NodeRef<leptos::html::Input>>,
-) -> impl IntoView {
+fn TokenForm(label: &'static str, submit: &'static str, on_submit: Callback<NodeRef<leptos::html::Input>>) -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
     let send = move |event: SubmitEvent| {
         event.prevent_default();
@@ -276,10 +259,7 @@ mod tests {
     }
 
     fn hrefs(h: &str) -> Vec<&str> {
-        tags(h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .collect()
+        tags(h, "a").iter().filter_map(|t| attr(t, "href")).collect()
     }
 
     /// The text of each `<name ...>...</name>` cell, in order (`th` is not `thead`).
@@ -287,12 +267,7 @@ mod tests {
         h.split(&format!("<{name}"))
             .skip(1)
             .filter(|part| part.starts_with([' ', '>']))
-            .map(|part| {
-                said(&format!(
-                    "<{name}{}",
-                    &part[..part.find(&format!("</{name}>")).unwrap()]
-                ))
-            })
+            .map(|part| said(&format!("<{name}{}", &part[..part.find(&format!("</{name}>")).unwrap()])))
             .collect()
     }
 
@@ -315,22 +290,11 @@ mod tests {
     fn the_header_shows_title_key_project_link_state_chip_and_freshness() {
         let h = render(&sample::issue());
         let text = said(&h);
-        for want in [
-            "Widen the street editor",
-            "CLM-904",
-            "cityloom",
-            "implementing",
-            "Last recorded 2024-02-29 13:52 UTC",
-        ] {
+        for want in ["Widen the street editor", "CLM-904", "cityloom", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert!(hrefs(&h).contains(&"#/line/cityloom"), "{h}");
-        assert!(
-            tags(&h, "span")
-                .iter()
-                .any(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))),
-            "{h}"
-        );
+        assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))), "{h}");
     }
 
     #[test]
@@ -346,15 +310,7 @@ mod tests {
     #[test]
     fn place_history_is_a_list_newest_first() {
         let h = render(&sample::issue());
-        let items = cells(
-            h.split("Place history")
-                .nth(1)
-                .unwrap()
-                .split("</ul>")
-                .next()
-                .unwrap(),
-            "li",
-        );
+        let items = cells(h.split("Place history").nth(1).unwrap().split("</ul>").next().unwrap(), "li");
         assert_eq!(
             items,
             [
@@ -369,39 +325,12 @@ mod tests {
     #[test]
     fn attempts_table_has_time_station_provider_model_outcome() {
         let h = render(&sample::issue());
-        assert_eq!(
-            cells(&h, "th"),
-            ["Time", "Station", "Provider", "Model", "Outcome", "Detail"]
-        );
-        assert!(
-            tags(&h, "th")
-                .iter()
-                .all(|t| attr(t, "scope") == Some("col"))
-        );
+        assert_eq!(cells(&h, "th"), ["Time", "Station", "Provider", "Model", "Outcome", "Detail"]);
+        assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
         assert_eq!(body.len(), 5 * 6);
-        assert_eq!(
-            &body[..6],
-            [
-                "2024-02-29 13:40 UTC",
-                "implement",
-                "claude",
-                "sonnet",
-                "Succeeded",
-                "built"
-            ]
-        );
-        assert_eq!(
-            &body[6..12],
-            [
-                "2024-02-29 13:41 UTC",
-                "implement",
-                "codex",
-                "not recorded",
-                "Limit reached",
-                "weekly limit"
-            ]
-        );
+        assert_eq!(&body[..6], ["2024-02-29 13:40 UTC", "implement", "claude", "sonnet", "Succeeded", "built"]);
+        assert_eq!(&body[6..12], ["2024-02-29 13:41 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
         assert_eq!(body[16], "Login error");
         assert_eq!(body[22], "Failed");
     }
@@ -409,58 +338,34 @@ mod tests {
     #[test]
     fn a_wide_table_scrolls_inside_its_wrapper_not_the_page() {
         let h = render(&sample::issue());
-        assert!(
-            tags(&h, "div")
-                .iter()
-                .any(|t| attr(t, "class") == Some("table-wrap")),
-            "{h}"
-        );
-        assert!(
-            rule_for("table-wrap")
-                .expect("a .table-wrap rule")
-                .replace(' ', "")
-                .contains("overflow-x:auto")
-        );
+        assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("table-wrap")), "{h}");
+        assert!(rule_for("table-wrap").expect("a .table-wrap rule").replace(' ', "").contains("overflow-x:auto"));
     }
 
     #[test]
     fn a_no_result_judging_run_says_no_result_with_reason_and_try_and_is_not_labelled_failed() {
         let mut i = sample::issue();
-        i.attempts
-            .retain(|a| a.outcome == kiln_api::AttemptOutcome::NoResult);
+        i.attempts.retain(|a| a.outcome == kiln_api::AttemptOutcome::NoResult);
         let h = render(&i);
         let text = said(&h);
         let row = cells(&h, "td");
         assert_eq!(row[4], "No result");
-        assert_eq!(
-            row[5],
-            "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test."
-        );
+        assert_eq!(row[5], "the judge gave no result (timed out), try 2 of 3 Not counted as a failed test.");
         assert!(!text.contains("Failed"), "{text}");
-        assert!(
-            !text.to_lowercase().contains("failed test")
-                || text.contains("Not counted as a failed test.")
-        );
+        assert!(!text.to_lowercase().contains("failed test") || text.contains("Not counted as a failed test."));
     }
 
     #[test]
     fn a_failed_row_carries_no_note_and_no_failed_test_count_is_shown() {
         let text = said(&render(&sample::issue()));
         assert_eq!(text.matches("Not counted as a failed test.").count(), 1);
-        assert!(
-            !text.to_lowercase().contains("failed test count")
-                && !text.to_lowercase().contains("failed tests"),
-            "{text}"
-        );
+        assert!(!text.to_lowercase().contains("failed test count") && !text.to_lowercase().contains("failed tests"), "{text}");
     }
 
     #[test]
     fn records_and_logs_note_is_shown_as_not_stored() {
         let h = render(&sample::issue());
-        let notes: Vec<_> = tags(&h, "p")
-            .into_iter()
-            .filter(|t| attr(t, "class") == Some("note"))
-            .collect();
+        let notes: Vec<_> = tags(&h, "p").into_iter().filter(|t| attr(t, "class") == Some("note")).collect();
         assert_eq!(notes.len(), 1, "{h}");
         assert!(said(&h).contains("Records and logs for this issue are not stored here."));
     }
@@ -485,23 +390,12 @@ mod tests {
 
     #[test]
     fn loading_and_a_poll_failure_with_the_last_data() {
-        assert!(
-            said(&render_page(&Feed::default()))
-                .contains("Waiting for the first reading from the line.")
-        );
+        assert!(said(&render_page(&Feed::default())).contains("Waiting for the first reading from the line."));
         let mut feed = Feed::<Issue>::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::issue()).unwrap()),
-            1_709_214_720,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let text = said(&render_page(&feed));
-        assert!(
-            text.contains(
-                "Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."
-            ),
-            "{text}"
-        );
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 
@@ -521,15 +415,8 @@ mod tests {
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
         assert!(hrefs(&h).iter().all(|h| h.starts_with("#/line/")), "{h}");
-        assert_eq!(
-            tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(),
-            0
-        );
-        assert!(
-            tags(&h, "a")
-                .iter()
-                .all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none())
-        );
+        assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
+        assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
     }
 
     #[test]
@@ -538,17 +425,8 @@ mod tests {
         // polls is proved against the fake port in vm.rs (`loading_and_polling_never_ask_...`).
         let h = section_html(Some(HiddenTestsAccess::NeedsToken));
         assert_eq!(tags(&h, "button").len(), 1, "{h}");
-        assert_eq!(
-            said(&h).matches("Show hidden-test details").count(),
-            1,
-            "{h}"
-        );
-        assert!(
-            tags(&h, "input").is_empty()
-                && tags(&h, "pre").is_empty()
-                && tags(&h, "form").is_empty(),
-            "{h}"
-        );
+        assert_eq!(said(&h).matches("Show hidden-test details").count(), 1, "{h}");
+        assert!(tags(&h, "input").is_empty() && tags(&h, "pre").is_empty() && tags(&h, "form").is_empty(), "{h}");
         assert_eq!(attr(tags(&h, "button")[0], "type"), Some("button"));
         assert!(!said(&h).contains("not available"));
     }
@@ -556,16 +434,10 @@ mod tests {
     #[test]
     fn without_hidden_tests_the_panel_says_so_and_has_no_button() {
         let h = section_html(Some(HiddenTestsAccess::Unavailable));
-        assert!(
-            said(&h).contains("Hidden-test details are not available for this issue."),
-            "{h}"
-        );
+        assert!(said(&h).contains("Hidden-test details are not available for this issue."), "{h}");
         assert!(tags(&h, "button").is_empty() && tags(&h, "input").is_empty());
         let none = section_html(None);
-        assert!(
-            tags(&none, "section").is_empty() && !none.contains("Hidden"),
-            "{none}"
-        );
+        assert!(tags(&none, "section").is_empty() && !none.contains("Hidden"), "{none}");
     }
 
     #[test]
@@ -577,35 +449,20 @@ mod tests {
         assert_eq!(attr(input, "type"), Some("password"));
         assert_eq!(attr(input, "autocomplete"), Some("off"));
         assert_eq!(attr(input, "spellcheck"), Some("false"));
-        assert!(
-            attr(input, "value").is_none() && attr(input, "name").is_none_or(|n| !n.is_empty())
-        );
+        assert!(attr(input, "value").is_none() && attr(input, "name").is_none_or(|n| !n.is_empty()));
         let id = attr(input, "id").expect("an id for the label");
-        assert!(
-            tags(&h, "label").iter().any(|t| attr(t, "for") == Some(id)),
-            "{h}"
-        );
+        assert!(tags(&h, "label").iter().any(|t| attr(t, "for") == Some(id)), "{h}");
         assert!(said(&h).contains("Hidden-test token"));
         assert_eq!(tags(&h, "form").len(), 1);
-        assert!(
-            tags(&h, "button")
-                .iter()
-                .any(|t| attr(t, "type") == Some("submit"))
-        );
+        assert!(tags(&h, "button").iter().any(|t| attr(t, "type") == Some("submit")));
         assert!(h.contains(">Show<"), "{h}");
-        assert!(
-            tags(&h, "form")
-                .iter()
-                .all(|t| attr(t, "action").is_none() && attr(t, "method").is_none())
-        );
+        assert!(tags(&h, "form").iter().all(|t| attr(t, "action").is_none() && attr(t, "method").is_none()));
     }
 
     #[test]
     fn the_buttons_and_the_field_are_44px_targets() {
         for class in ["tap", "field"] {
-            let css = rule_for(class)
-                .unwrap_or_else(|| panic!("a .{class} rule"))
-                .replace(' ', "");
+            let css = rule_for(class).unwrap_or_else(|| panic!("a .{class} rule")).replace(' ', "");
             assert!(css.contains("min-height:var(--target)"), "{class}: {css}");
         }
     }
@@ -614,41 +471,20 @@ mod tests {
     fn entering_a_token_requests_with_a_bearer_header_and_shows_the_report_as_text() {
         let api = FakeApi::default();
         let report = format!("line one\n{HOSTILE}\n  indented");
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(serde_json::json!({ "report": report }).to_string()));
+        api.answers.borrow_mut().push_back(Ok(serde_json::json!({ "report": report }).to_string()));
         let mut state = HiddenState::default();
         state.open();
         assert!(state.begin());
         state.finish(block_on(request_report(&api, "CLM-904", TOKEN)));
-        assert_eq!(
-            *api.bearer_calls.borrow(),
-            [(
-                "/api/issue/CLM-904/hidden-tests".to_string(),
-                format!("Bearer {TOKEN}")
-            )]
-        );
+        assert_eq!(*api.bearer_calls.borrow(), [("/api/issue/CLM-904/hidden-tests".to_string(), format!("Bearer {TOKEN}"))]);
         let h = panel_html(&state);
         let pre = tags(&h, "pre");
         assert_eq!(pre.len(), 1, "{h}");
         assert_eq!(attr(pre[0], "class"), Some("report"));
-        assert!(
-            h.contains("line one\n&lt;img src=x onerror=alert(1)&gt;\n  indented"),
-            "{h}"
-        );
+        assert!(h.contains("line one\n&lt;img src=x onerror=alert(1)&gt;\n  indented"), "{h}");
         assert!(tags(&h, "img").is_empty());
-        assert!(
-            rule_for("report")
-                .expect("a .report rule")
-                .replace(' ', "")
-                .contains("white-space:pre-wrap")
-        );
-        assert!(
-            rule_for("report")
-                .unwrap()
-                .replace(' ', "")
-                .contains("overflow-wrap:anywhere")
-        );
+        assert!(rule_for("report").expect("a .report rule").replace(' ', "").contains("white-space:pre-wrap"));
+        assert!(rule_for("report").unwrap().replace(' ', "").contains("overflow-wrap:anywhere"));
     }
 
     #[test]
@@ -657,25 +493,17 @@ mod tests {
         let text = said(&h);
         assert!(text.contains("This is the judge's private report. Do not paste it into the writer's context or share it."), "{text}");
         assert!(text.contains("secret findings"));
-        assert!(
-            h.find("This is the judge's").unwrap() < h.find("<pre").unwrap(),
-            "the warning comes first: {h}"
-        );
+        assert!(h.find("This is the judge's").unwrap() < h.find("<pre").unwrap(), "the warning comes first: {h}");
         assert!(text.contains("Hide hidden-test details"));
         // Closing drops it.
         let closed = panel_html(&HiddenState::Closed);
-        assert!(
-            !closed.contains("secret findings") && !closed.contains("private report"),
-            "{closed}"
-        );
+        assert!(!closed.contains("secret findings") && !closed.contains("private report"), "{closed}");
     }
 
     #[test]
     fn a_401_asks_for_the_token_again_without_showing_the_report() {
         let api = FakeApi::default();
-        api.answers
-            .borrow_mut()
-            .push_back(Err(ApiFailure::Status(401)));
+        api.answers.borrow_mut().push_back(Err(ApiFailure::Status(401)));
         let mut state = HiddenState::default();
         state.open();
         assert!(state.begin());
@@ -698,26 +526,12 @@ mod tests {
             panel_html(&state)
         };
         let none = say(ApiFailure::Status(404));
-        assert!(
-            said(&none).contains("No hidden-test report for this issue.")
-                && tags(&none, "input").is_empty(),
-            "{none}"
-        );
+        assert!(said(&none).contains("No hidden-test report for this issue.") && tags(&none, "input").is_empty(), "{none}");
         let down = say(ApiFailure::Unreachable);
-        assert!(
-            said(&down).contains("Could not reach the line's store."),
-            "{down}"
-        );
-        assert_eq!(
-            tags(&down, "input").len(),
-            1,
-            "the panel stays open: {down}"
-        );
+        assert!(said(&down).contains("Could not reach the line's store."), "{down}");
+        assert_eq!(tags(&down, "input").len(), 1, "the panel stays open: {down}");
         let other = say(ApiFailure::Status(500));
-        assert!(
-            said(&other).contains("Could not read the hidden-test details."),
-            "{other}"
-        );
+        assert!(said(&other).contains("Could not read the hidden-test details."), "{other}");
         assert_eq!(tags(&other, "input").len(), 1);
     }
 
@@ -728,22 +542,8 @@ mod tests {
         assert!(state.begin());
         let h = panel_html(&state);
         assert!(said(&h).contains("Checking the token."), "{h}");
-        assert!(
-            tags(&h, "input").is_empty()
-                && tags(&h, "form").is_empty()
-                && tags(&h, "button").is_empty(),
-            "{h}"
-        );
-        assert_eq!(
-            attr(
-                tags(&h, "p")
-                    .iter()
-                    .find(|t| attr(t, "role").is_some())
-                    .expect("a status"),
-                "role"
-            ),
-            Some("status")
-        );
+        assert!(tags(&h, "input").is_empty() && tags(&h, "form").is_empty() && tags(&h, "button").is_empty(), "{h}");
+        assert_eq!(attr(tags(&h, "p").iter().find(|t| attr(t, "role").is_some()).expect("a status"), "role"), Some("status"));
     }
 
     fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
@@ -754,9 +554,7 @@ mod tests {
     fn a_late_answer_after_the_owner_is_disposed_lands_nowhere() {
         let api = FakeApi::default();
         api.hold.set(true);
-        api.answers.borrow_mut().push_back(Ok(
-            serde_json::json!({ "report": "late secret" }).to_string()
-        ));
+        api.answers.borrow_mut().push_back(Ok(serde_json::json!({ "report": "late secret" }).to_string()));
         let owner = Owner::new();
         owner.set();
         let state = RwSignal::new(HiddenState::default());
@@ -768,11 +566,7 @@ mod tests {
         owner.cleanup();
         api.hold.set(false);
         assert!(poll(request.as_mut()).is_ready());
-        assert_eq!(
-            state.try_get_untracked(),
-            None,
-            "nothing was left to hold the report"
-        );
+        assert_eq!(state.try_get_untracked(), None, "nothing was left to hold the report");
     }
 
     #[test]
@@ -781,15 +575,8 @@ mod tests {
         gone.apply(Err(ApiFailure::Status(404)), 1);
         let mut ready = Feed::<Issue>::default();
         ready.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1);
-        let pages = [
-            render_page(&Feed::default()),
-            render_page(&gone),
-            render_page(&ready),
-        ];
-        let sections = [
-            section_html(Some(HiddenTestsAccess::NeedsToken)),
-            section_html(Some(HiddenTestsAccess::Unavailable)),
-        ];
+        let pages = [render_page(&Feed::default()), render_page(&gone), render_page(&ready)];
+        let sections = [section_html(Some(HiddenTestsAccess::NeedsToken)), section_html(Some(HiddenTestsAccess::Unavailable))];
         let mut named = 0;
         for h in pages.iter().chain(&sections) {
             for tag in tags(h, "section") {
@@ -801,23 +588,14 @@ mod tests {
             }
         }
         assert!(named >= 3);
-        assert!(
-            tags(&pages[0], "section")
-                .iter()
-                .all(|t| attr(t, "aria-labelledby").is_none()),
-            "loading names nothing"
-        );
+        assert!(tags(&pages[0], "section").iter().all(|t| attr(t, "aria-labelledby").is_none()), "loading names nothing");
     }
 
     #[test]
     fn the_token_is_not_kept_in_storage_url_or_dom() {
         let api = FakeApi::default();
-        api.answers
-            .borrow_mut()
-            .push_back(Err(ApiFailure::Status(401)));
-        api.answers
-            .borrow_mut()
-            .push_back(Ok(serde_json::json!({ "report": "findings" }).to_string()));
+        api.answers.borrow_mut().push_back(Err(ApiFailure::Status(401)));
+        api.answers.borrow_mut().push_back(Ok(serde_json::json!({ "report": "findings" }).to_string()));
         let state = RefCell::new(HiddenState::default());
         let mut seen = vec![panel_html(&state.borrow())];
         state.borrow_mut().open();
@@ -832,9 +610,7 @@ mod tests {
             assert!(poll(request.as_mut()).is_ready());
             seen.push(panel_html(&state.borrow()));
         }
-        seen.push(html(|| {
-            view! { <IssueView page=page(&Feed::default()) /> }.into_any()
-        }));
+        seen.push(html(|| view! { <IssueView page=page(&Feed::default()) /> }.into_any()));
         for text in &seen {
             assert!(!text.contains(TOKEN), "{text}");
         }
@@ -845,22 +621,12 @@ mod tests {
             assert_eq!(header, &format!("Bearer {TOKEN}"));
             assert!(!path.contains(TOKEN));
         }
-        assert!(
-            api.asked.borrow().iter().all(|p| !p.contains(TOKEN)),
-            "{:?}",
-            api.asked
-        );
-        assert!(
-            api.events.borrow().iter().all(|e| !e.contains(TOKEN)),
-            "{:?}",
-            api.events
-        );
+        assert!(api.asked.borrow().iter().all(|p| !p.contains(TOKEN)), "{:?}", api.asked);
+        assert!(api.events.borrow().iter().all(|e| !e.contains(TOKEN)), "{:?}", api.events);
         // The URLs and links never hold it.
-        for url in [
-            crate::issue::vm::hidden_path("CLM-904"),
-            crate::issue::vm::issue_path("CLM-904"),
-            crate::shared::router::Route::Issue("CLM-904".into()).href(),
-        ] {
+        for url in
+            [crate::issue::vm::hidden_path("CLM-904"), crate::issue::vm::issue_path("CLM-904"), crate::shared::router::Route::Issue("CLM-904".into()).href()]
+        {
             assert!(!url.contains(TOKEN));
         }
         // The crate has nowhere to keep or print it: no web storage, cookie, console or logging in any source.
@@ -878,12 +644,7 @@ mod tests {
             ["dbg", "!("].concat(),
         ];
         let mut hits = Vec::new();
-        fn walk(
-            dir: &std::path::Path,
-            words: &[String],
-            hits: &mut Vec<String>,
-            files: &mut Vec<String>,
-        ) {
+        fn walk(dir: &std::path::Path, words: &[String], hits: &mut Vec<String>, files: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
@@ -905,18 +666,10 @@ mod tests {
         // The scan must have looked at the crate: a wrong root would find nothing and pass.
         assert!(files.len() >= 10, "scanned only {files:?}");
         for must in ["issue/vm.rs", "issue/view.rs", "shared/browser.rs"] {
-            assert!(
-                files.iter().any(|f| f.ends_with(must)),
-                "{must} not scanned: {files:?}"
-            );
+            assert!(files.iter().any(|f| f.ends_with(must)), "{must} not scanned: {files:?}");
         }
         assert!(hits.is_empty(), "{hits:?}");
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        assert!(
-            !manifest.contains("\"Storage\"")
-                && !manifest.contains("\"Console\"")
-                && !manifest.contains("tracing"),
-            "{manifest}"
-        );
+        assert!(!manifest.contains("\"Storage\"") && !manifest.contains("\"Console\"") && !manifest.contains("tracing"), "{manifest}");
     }
 }

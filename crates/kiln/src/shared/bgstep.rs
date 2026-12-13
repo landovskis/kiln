@@ -73,11 +73,7 @@ pub struct RealSpawner;
 impl Spawner for RealSpawner {
     fn spawn(&self, wrapper: &Cmd, out: File, err: File) -> Result<u32, String> {
         let mut command = Command::new(&wrapper.program);
-        command
-            .args(&wrapper.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(out))
-            .stderr(Stdio::from(err));
+        command.args(&wrapper.args).stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
         if let Some(cwd) = &wrapper.cwd {
             command.current_dir(cwd);
         }
@@ -93,9 +89,7 @@ impl Spawner for RealSpawner {
                 Ok(())
             });
         }
-        let mut child = command
-            .spawn()
-            .map_err(|e| format!("{} cannot be run: {e}", wrapper.program))?;
+        let mut child = command.spawn().map_err(|e| format!("{} cannot be run: {e}", wrapper.program))?;
         let pid = child.id();
         // The step outlives this one; while Kiln runs, something has to collect the wrapper's status, or it stays a
         // zombie whose pid still answers `kill(pid, 0)`.
@@ -116,28 +110,17 @@ const WRAPPER: &str = r#"exit_file=$1; shift; "$@"; code=$?; printf '%s\n' "$cod
 pub(crate) fn wrapper(cmd: &Cmd, exit: &Path) -> Cmd {
     let mut wrapped = cmd.clone();
     wrapped.program = "sh".to_string();
-    wrapped.args = vec![
-        "-c".to_string(),
-        WRAPPER.to_string(),
-        "kiln-step".to_string(),
-        exit.to_string_lossy().into_owned(),
-        cmd.program.clone(),
-    ];
+    wrapped.args = vec!["-c".to_string(), WRAPPER.to_string(), "kiln-step".to_string(), exit.to_string_lossy().into_owned(), cmd.program.clone()];
     wrapped.args.extend(cmd.args.iter().cloned());
     wrapped
 }
 
 fn valid_issue(issue: &str) -> bool {
-    issue
-        .strip_prefix("CLM-")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    issue.strip_prefix("CLM-").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn valid_step(step: &str) -> bool {
-    !step.is_empty()
-        && step
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    !step.is_empty() && step.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn valid_head(head: &str) -> bool {
@@ -150,12 +133,7 @@ fn store_error(e: impl std::fmt::Display) -> StepError {
 
 /// Creates a log file that must not exist yet (mode 0600).
 pub(crate) fn create_new(path: &Path) -> Result<File, StepError> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| StepError::Files(format!("{} cannot be made: {e}", path.display())))
+    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(|e| StepError::Files(format!("{} cannot be made: {e}", path.display())))
 }
 
 /// Starts `cmd` as the issue's `step` and records its lease: expiring `cmd.timeout` after `now`, heavy or not, with
@@ -181,10 +159,7 @@ pub fn start(
     now: i64,
 ) -> Result<(), StepError> {
     if !valid_issue(issue) || !valid_step(step) || !valid_head(head) || cmd.program.is_empty() {
-        return Err(StepError::Invalid(format!(
-            "{issue} {step} {head} {}",
-            cmd.program
-        )));
+        return Err(StepError::Invalid(format!("{issue} {step} {head} {}", cmd.program)));
     }
     if store.step(issue, step).map_err(store_error)?.is_some() {
         return Err(StepError::Exists);
@@ -195,22 +170,13 @@ pub fn start(
     for path in [&files.out, &files.err, &files.exit] {
         // Absolute, so a name can neither be read as an option by a program nor depend on a working directory.
         if !path.is_absolute() {
-            return Err(StepError::Files(format!(
-                "{} is not an absolute path",
-                path.display()
-            )));
+            return Err(StepError::Files(format!("{} is not an absolute path", path.display())));
         }
     }
     if files.exit.symlink_metadata().is_ok() {
-        return Err(StepError::Files(format!(
-            "{} is already there",
-            files.exit.display()
-        )));
+        return Err(StepError::Files(format!("{} is already there", files.exit.display())));
     }
-    let exit_path = files
-        .exit
-        .to_str()
-        .ok_or_else(|| StepError::Invalid("the exit file's path is not text".to_string()))?;
+    let exit_path = files.exit.to_str().ok_or_else(|| StepError::Invalid("the exit file's path is not text".to_string()))?;
     let out = create_new(&files.out)?;
     let err = match create_new(&files.err) {
         Ok(file) => file,
@@ -272,18 +238,7 @@ pub fn restart(
         stop(&old, cmd.cwd.as_deref()).map_err(StepError::Unverified)?;
     }
     store.finish_step(issue, step).map_err(store_error)?;
-    start(
-        spawner,
-        store,
-        issue,
-        step,
-        head,
-        cmd,
-        files,
-        heavy,
-        heavy_limit,
-        now,
-    )
+    start(spawner, store, issue, step, head, cmd, files, heavy, heavy_limit, now)
 }
 
 /// Where the issue's step stands at `now`. Never changes anything: a `Finished` or `Dead` lease stays until the
@@ -292,11 +247,7 @@ pub fn poll(store: &Store, issue: &str, step: &str, now: i64) -> Result<StepStat
     let Some(lease) = store.step(issue, step).map_err(store_error)? else {
         return Ok(StepState::Absent);
     };
-    let exit = lease
-        .verdict_path
-        .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.trim().parse::<i32>().ok());
+    let exit = lease.verdict_path.as_deref().and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| text.trim().parse::<i32>().ok());
     Ok(match exit {
         Some(exit) => StepState::Finished { exit },
         // A pid is only trusted inside its lease: after the expiry it may belong to some other process.
@@ -315,10 +266,7 @@ fn alive(pid: u32) -> bool {
         return false;
     }
     // SAFETY: signal 0 checks that the process exists and sends nothing.
-    unsafe {
-        libc::kill(pid, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
+    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
 fn kill_group(pid: u32) {
@@ -334,14 +282,8 @@ fn kill_group(pid: u32) {
 const MARKER: &str = "kiln-step";
 
 fn ps(args: &[&str]) -> Option<String> {
-    let out = Command::new("ps")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = Command::new("ps").args(args).stdin(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Stops what a dead lease left running, or says why it cannot be shown to be Kiln's own (nothing is then
@@ -359,23 +301,17 @@ fn ps(args: &[&str]) -> Option<String> {
 /// Why these and not the start time: a command line carrying the lease's exit path cannot belong to anything
 /// that was not started with it; the working directory is the one thing every member of a gate shares.
 pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> {
-    let pid = libc::pid_t::try_from(lease.pid)
-        .map_err(|_| "the lease's pid is out of range".to_string())?;
+    let pid = libc::pid_t::try_from(lease.pid).map_err(|_| "the lease's pid is out of range".to_string())?;
     if pid == 0 {
         return Ok(()); // the process never started
     }
     // SAFETY: getpid, getpgrp, getpgid, getsid take no memory.
     let (me, my_group) = unsafe { (libc::getpid(), libc::getpgrp()) };
     if pid <= 1 || pid == me || pid == my_group {
-        return Err(format!(
-            "the lease's pid {pid} is Kiln's own or the system's"
-        ));
+        return Err(format!("the lease's pid {pid} is Kiln's own or the system's"));
     }
     // SAFETY: signal 0 only asks whether the group exists.
-    let group_exists = unsafe {
-        libc::kill(-pid, 0) == 0
-            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    };
+    let group_exists = unsafe { libc::kill(-pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) };
     if !group_exists {
         return Ok(());
     }
@@ -393,16 +329,12 @@ pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> 
         let inside = worktree.and_then(|dir| std::fs::canonicalize(dir).ok());
         let cwds = group_cwds(pid);
         match (inside, cwds) {
-            (Some(dir), Some(cwds)) => cwds
-                .iter()
-                .any(|cwd| std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(&dir))),
+            (Some(dir), Some(cwds)) => cwds.iter().any(|cwd| std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(&dir))),
             _ => false,
         }
     };
     if !ours {
-        return Err(format!(
-            "process group {pid} cannot be shown to be the step's own, so it was left alone"
-        ));
+        return Err(format!("process group {pid} cannot be shown to be the step's own, so it was left alone"));
     }
     kill_group(lease.pid);
     Ok(())
@@ -410,18 +342,10 @@ pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> 
 
 /// The working directories of the members of process group `pgid`, or `None` when `lsof` cannot say.
 fn group_cwds(pgid: libc::pid_t) -> Option<Vec<String>> {
-    let out = Command::new("lsof")
-        .args(["-a", "-d", "cwd", "-Fn", "-g", &pgid.to_string()])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let out = Command::new("lsof").args(["-a", "-d", "cwd", "-Fn", "-g", &pgid.to_string()]).stdin(Stdio::null()).output().ok()?;
     // lsof exits 1 when it lists nothing; a listing is what is wanted.
     let text = String::from_utf8_lossy(&out.stdout);
-    let cwds: Vec<String> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix('n'))
-        .map(str::to_string)
-        .collect();
+    let cwds: Vec<String> = text.lines().filter_map(|l| l.strip_prefix('n')).map(str::to_string).collect();
     (!cwds.is_empty()).then_some(cwds)
 }
 
@@ -451,9 +375,7 @@ mod tests {
             self.spawned.borrow_mut().push(cmd.clone());
             if let Some(path) = &self.store {
                 let store = Store::open(path).unwrap();
-                self.seen_row
-                    .borrow_mut()
-                    .push(store.step("CLM-1", "gate").unwrap().is_some());
+                self.seen_row.borrow_mut().push(store.step("CLM-1", "gate").unwrap().is_some());
             }
             if self.fail.get() {
                 return Err("no such program".to_string());
@@ -464,11 +386,7 @@ mod tests {
     }
 
     fn files(dir: &Path, name: &str) -> StepFiles {
-        StepFiles {
-            out: dir.join(format!("{name}.out")),
-            err: dir.join(format!("{name}.err")),
-            exit: dir.join(format!("{name}.exit")),
-        }
+        StepFiles { out: dir.join(format!("{name}.out")), err: dir.join(format!("{name}.err")), exit: dir.join(format!("{name}.exit")) }
     }
 
     fn store(dir: &Path) -> Store {
@@ -480,28 +398,8 @@ mod tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn begin(
-        sp: &dyn Spawner,
-        store: &Store,
-        dir: &Path,
-        issue: &str,
-        name: &str,
-        heavy: bool,
-        limit: u32,
-        now: i64,
-    ) -> Result<(), StepError> {
-        start(
-            sp,
-            store,
-            issue,
-            "gate",
-            "abc123",
-            &cmd(Duration::from_secs(60)),
-            &files(dir, name),
-            heavy,
-            limit,
-            now,
-        )
+    fn begin(sp: &dyn Spawner, store: &Store, dir: &Path, issue: &str, name: &str, heavy: bool, limit: u32, now: i64) -> Result<(), StepError> {
+        start(sp, store, issue, "gate", "abc123", &cmd(Duration::from_secs(60)), &files(dir, name), heavy, limit, now)
     }
 
     #[test]
@@ -509,17 +407,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, fake) = (store(dir.path()), Fake::default());
         for n in 1..=5 {
-            begin(
-                &fake,
-                &store,
-                dir.path(),
-                &format!("CLM-{n}"),
-                &format!("s{n}"),
-                true,
-                5,
-                100,
-            )
-            .unwrap();
+            begin(&fake, &store, dir.path(), &format!("CLM-{n}"), &format!("s{n}"), true, 5, 100).unwrap();
         }
         let got = begin(&fake, &store, dir.path(), "CLM-6", "s6", true, 5, 100);
         assert_eq!(got, Err(StepError::Busy));
@@ -533,10 +421,7 @@ mod tests {
         assert!(store.finish_step("CLM-1", "gate").unwrap());
         begin(&fake, &store, dir.path(), "CLM-7", "s7", true, 5, 100).unwrap();
         // A lease past its expiry no longer counts.
-        assert_eq!(
-            begin(&fake, &store, dir.path(), "CLM-8", "s8", true, 5, 100),
-            Err(StepError::Busy)
-        );
+        assert_eq!(begin(&fake, &store, dir.path(), "CLM-8", "s8", true, 5, 100), Err(StepError::Busy));
         begin(&fake, &store, dir.path(), "CLM-8", "s8", true, 5, 160).unwrap();
     }
 
@@ -546,31 +431,12 @@ mod tests {
         let (store, fake) = (store(dir.path()), Fake::default());
         begin(&fake, &store, dir.path(), "CLM-1", "a", true, 5, 100).unwrap();
         let lease = store.step("CLM-1", "gate").unwrap().unwrap();
-        assert_eq!(
-            begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 110),
-            Err(StepError::Exists)
-        );
-        assert_eq!(
-            store.step("CLM-1", "gate").unwrap().unwrap(),
-            lease,
-            "the live lease is untouched"
-        );
+        assert_eq!(begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 110), Err(StepError::Exists));
+        assert_eq!(store.step("CLM-1", "gate").unwrap().unwrap(), lease, "the live lease is untouched");
         assert_eq!(fake.spawned.borrow().len(), 1);
         assert!(!dir.path().join("b.out").exists());
         // Another step of the same issue, and the same step of another issue, are free.
-        start(
-            &fake,
-            &store,
-            "CLM-1",
-            "capture",
-            "abc123",
-            &cmd(LONG),
-            &files(dir.path(), "c"),
-            false,
-            5,
-            110,
-        )
-        .unwrap();
+        start(&fake, &store, "CLM-1", "capture", "abc123", &cmd(LONG), &files(dir.path(), "c"), false, 5, 110).unwrap();
         begin(&fake, &store, dir.path(), "CLM-2", "d", true, 5, 110).unwrap();
     }
 
@@ -578,35 +444,14 @@ mod tests {
     fn the_lease_is_recorded_before_the_process_starts_and_dropped_when_it_cannot() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
-        let fake = Fake {
-            store: Some(dir.path().join("t.db")),
-            ..Default::default()
-        };
+        let fake = Fake { store: Some(dir.path().join("t.db")), ..Default::default() };
         begin(&fake, &store, dir.path(), "CLM-1", "a", true, 5, 100).unwrap();
-        assert_eq!(
-            *fake.seen_row.borrow(),
-            [true],
-            "a kill between spawn and record cannot leave an unleased process"
-        );
+        assert_eq!(*fake.seen_row.borrow(), [true], "a kill between spawn and record cannot leave an unleased process");
         let lease = store.step("CLM-1", "gate").unwrap().unwrap();
-        assert_eq!(
-            (
-                lease.pid,
-                lease.expires_at,
-                lease.heavy,
-                lease.head.as_str()
-            ),
-            (2_000_000_001, 160, true, "abc123")
-        );
-        assert_eq!(
-            lease.verdict_path,
-            Some(dir.path().join("a.exit").to_string_lossy().into_owned())
-        );
+        assert_eq!((lease.pid, lease.expires_at, lease.heavy, lease.head.as_str()), (2_000_000_001, 160, true, "abc123"));
+        assert_eq!(lease.verdict_path, Some(dir.path().join("a.exit").to_string_lossy().into_owned()));
         // A program that cannot start leaves no lease and no empty logs.
-        let fake = Fake {
-            fail: Cell::new(true),
-            ..Default::default()
-        };
+        let fake = Fake { fail: Cell::new(true), ..Default::default() };
         let got = begin(&fake, &store, dir.path(), "CLM-2", "b", true, 5, 100);
         assert!(matches!(got, Err(StepError::Spawn(_))), "{got:?}");
         assert!(store.step("CLM-2", "gate").unwrap().is_none());
@@ -620,28 +465,16 @@ mod tests {
         std::fs::write(dir.path().join("a.err"), "keep").unwrap();
         let got = begin(&fake, &store, dir.path(), "CLM-1", "a", true, 5, 100);
         assert!(matches!(got, Err(StepError::Files(_))), "{got:?}");
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("a.err")).unwrap(),
-            "keep"
-        );
+        assert_eq!(std::fs::read_to_string(dir.path().join("a.err")).unwrap(), "keep");
         // The out file made a moment earlier is taken back, so the name is free once the err is gone; no lease was left.
         assert!(!dir.path().join("a.out").exists());
         assert!(store.step("CLM-1", "gate").unwrap().is_none());
         std::fs::write(dir.path().join("b.out"), "keep").unwrap();
-        assert!(matches!(
-            begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 100),
-            Err(StepError::Files(_))
-        ));
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("b.out")).unwrap(),
-            "keep"
-        );
+        assert!(matches!(begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 100), Err(StepError::Files(_))));
+        assert_eq!(std::fs::read_to_string(dir.path().join("b.out")).unwrap(), "keep");
         // A stale exit file would read as a verdict of a run that never happened.
         std::fs::write(dir.path().join("c.exit"), "0\n").unwrap();
-        assert!(matches!(
-            begin(&fake, &store, dir.path(), "CLM-1", "c", true, 5, 100),
-            Err(StepError::Files(_))
-        ));
+        assert!(matches!(begin(&fake, &store, dir.path(), "CLM-1", "c", true, 5, 100), Err(StepError::Files(_))));
         assert!(fake.spawned.borrow().is_empty());
     }
 
@@ -649,20 +482,7 @@ mod tests {
     fn names_that_are_not_an_issue_a_step_or_a_head_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (store, fake) = (store(dir.path()), Fake::default());
-        let run = |issue: &str, step: &str, head: &str| {
-            start(
-                &fake,
-                &store,
-                issue,
-                step,
-                head,
-                &cmd(LONG),
-                &files(dir.path(), "x"),
-                false,
-                5,
-                100,
-            )
-        };
+        let run = |issue: &str, step: &str, head: &str| start(&fake, &store, issue, step, head, &cmd(LONG), &files(dir.path(), "x"), false, 5, 100);
         for (issue, step, head) in [
             ("clm-1", "gate", "abc"),
             ("CLM-", "gate", "abc"),
@@ -673,10 +493,7 @@ mod tests {
             ("CLM-1", "gate", "xyz"),
             ("CLM-1", "gate", "../abc"),
         ] {
-            assert!(
-                matches!(run(issue, step, head), Err(StepError::Invalid(_))),
-                "{issue} {step} {head}"
-            );
+            assert!(matches!(run(issue, step, head), Err(StepError::Invalid(_))), "{issue} {step} {head}");
         }
         assert!(fake.spawned.borrow().is_empty());
     }
@@ -688,55 +505,15 @@ mod tests {
         begin(&fake, &store, dir.path(), "CLM-1", "a", true, 5, 100).unwrap();
         assert_eq!(poll(&store, "CLM-1", "gate", 160).unwrap(), StepState::Dead);
         // A plain start still refuses: the old lease has to be restarted on purpose.
-        assert_eq!(
-            begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 160),
-            Err(StepError::Exists)
-        );
-        restart(
-            &fake,
-            &store,
-            "CLM-1",
-            "gate",
-            "def456",
-            &cmd(Duration::from_secs(60)),
-            &files(dir.path(), "b"),
-            true,
-            5,
-            160,
-        )
-        .unwrap();
+        assert_eq!(begin(&fake, &store, dir.path(), "CLM-1", "b", true, 5, 160), Err(StepError::Exists));
+        restart(&fake, &store, "CLM-1", "gate", "def456", &cmd(Duration::from_secs(60)), &files(dir.path(), "b"), true, 5, 160).unwrap();
         let lease = store.step("CLM-1", "gate").unwrap().unwrap();
-        assert_eq!(
-            (
-                lease.head.as_str(),
-                lease.started_at,
-                lease.expires_at,
-                lease.pid
-            ),
-            ("def456", 160, 220, 2_000_000_002)
-        );
+        assert_eq!((lease.head.as_str(), lease.started_at, lease.expires_at, lease.pid), ("def456", 160, 220, 2_000_000_002));
         assert_eq!(store.running_heavy(160).unwrap(), 1);
         assert_eq!(fake.spawned.borrow().len(), 2);
         // Nothing to restart when there is no lease.
-        assert_eq!(
-            restart(
-                &fake,
-                &store,
-                "CLM-9",
-                "gate",
-                "abc123",
-                &cmd(LONG),
-                &files(dir.path(), "z"),
-                true,
-                5,
-                160
-            ),
-            Err(StepError::NotDead)
-        );
-        assert_eq!(
-            poll(&store, "CLM-9", "gate", 160).unwrap(),
-            StepState::Absent
-        );
+        assert_eq!(restart(&fake, &store, "CLM-9", "gate", "abc123", &cmd(LONG), &files(dir.path(), "z"), true, 5, 160), Err(StepError::NotDead));
+        assert_eq!(poll(&store, "CLM-9", "gate", 160).unwrap(), StepState::Absent);
     }
 
     #[test]
@@ -755,31 +532,18 @@ mod tests {
             "-n".to_string(),
             String::new(),
         ];
-        let mut inner = Cmd::new(
-            "sh",
-            &["-c", "for a in \"$@\"; do printf '[%s]' \"$a\"; done", "x"],
-            Duration::from_secs(30),
-        );
+        let mut inner = Cmd::new("sh", &["-c", "for a in \"$@\"; do printf '[%s]' \"$a\"; done", "x"], Duration::from_secs(30));
         inner.args.extend(hostile.iter().cloned());
         let exit_file = dir.path().join("w.exit");
         let wrapper = wrapper(&inner, &exit_file);
-        let out = RealShell {
-            interrupted: || false,
-        }
-        .run(&wrapper);
+        let out = RealShell { interrupted: || false }.run(&wrapper);
         let want: String = hostile.iter().map(|a| format!("[{a}]")).collect();
         assert_eq!((out.status, out.stdout), (Some(0), want));
         assert!(!pwned.exists(), "nothing in an argument was run");
         assert_eq!(std::fs::read_to_string(&exit_file).unwrap(), "0\n");
         // The exit file path is an argument too.
         let odd = dir.path().join("a b'c$(x).exit");
-        RealShell {
-            interrupted: || false,
-        }
-        .run(&super::wrapper(
-            &Cmd::new("sh", &["-c", "exit 4"], Duration::from_secs(30)),
-            &odd,
-        ));
+        RealShell { interrupted: || false }.run(&super::wrapper(&Cmd::new("sh", &["-c", "exit 4"], Duration::from_secs(30)), &odd));
         assert_eq!(std::fs::read_to_string(&odd).unwrap(), "4\n");
     }
 
@@ -788,27 +552,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut inner = Cmd::new("sh", &["-c", "pwd; env | sort"], Duration::from_secs(30));
         inner.cwd = Some(dir.path().to_path_buf());
-        inner.env_only = Some(vec![
-            ("PATH".to_string(), std::env::var("PATH").unwrap()),
-            ("E2E_PORT".to_string(), "20007".to_string()),
-        ]);
-        let out = RealShell {
-            interrupted: || false,
-        }
-        .run(&wrapper(&inner, &dir.path().join("e.exit")));
+        inner.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap()), ("E2E_PORT".to_string(), "20007".to_string())]);
+        let out = RealShell { interrupted: || false }.run(&wrapper(&inner, &dir.path().join("e.exit")));
         let seen: Vec<&str> = out.stdout.lines().collect();
-        assert_eq!(
-            std::fs::canonicalize(seen[0]).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
-        let names: Vec<&str> = seen[1..]
-            .iter()
-            .filter_map(|l| l.split('=').next())
-            .collect();
-        assert!(
-            names.contains(&"E2E_PORT") && names.contains(&"PATH") && !names.contains(&"HOME"),
-            "{names:?}"
-        );
+        assert_eq!(std::fs::canonicalize(seen[0]).unwrap(), std::fs::canonicalize(dir.path()).unwrap());
+        let names: Vec<&str> = seen[1..].iter().filter_map(|l| l.split('=').next()).collect();
+        assert!(names.contains(&"E2E_PORT") && names.contains(&"PATH") && !names.contains(&"HOME"), "{names:?}");
     }
 
     /// Waits up to ten seconds for `poll` to say something other than `Running`.
@@ -828,10 +577,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("t.db");
         let go = dir.path().join("go");
-        let script = format!(
-            "echo out; echo err >&2; while [ ! -e '{}' ]; do sleep 0.05; done; exit 7",
-            go.display()
-        );
+        let script = format!("echo out; echo err >&2; while [ ! -e '{}' ]; do sleep 0.05; done; exit 7", go.display());
         let mut finishing = Cmd::new("sh", &["-c", &script], Duration::from_secs(600));
         finishing.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap())]);
         let mut hanging = Cmd::new("sh", &["-c", "sleep 600"], Duration::from_secs(600));
@@ -840,54 +586,18 @@ mod tests {
             // The "pass": starts two steps and goes away, taking every handle it had with it.
             let store = Store::open(&db).unwrap();
             let spawner = RealSpawner;
-            start(
-                &spawner,
-                &store,
-                "CLM-1",
-                "gate",
-                "abc123",
-                &finishing,
-                &files(dir.path(), "one"),
-                true,
-                5,
-                1000,
-            )
-            .unwrap();
-            start(
-                &spawner,
-                &store,
-                "CLM-2",
-                "gate",
-                "abc123",
-                &hanging,
-                &files(dir.path(), "two"),
-                true,
-                5,
-                1000,
-            )
-            .unwrap();
+            start(&spawner, &store, "CLM-1", "gate", "abc123", &finishing, &files(dir.path(), "one"), true, 5, 1000).unwrap();
+            start(&spawner, &store, "CLM-2", "gate", "abc123", &hanging, &files(dir.path(), "two"), true, 5, 1000).unwrap();
         }
         // The next pass opens the store afresh. Both run.
         let next = Store::open(&db).unwrap();
-        assert_eq!(
-            poll(&next, "CLM-1", "gate", 1001).unwrap(),
-            StepState::Running
-        );
-        assert_eq!(
-            poll(&next, "CLM-2", "gate", 1001).unwrap(),
-            StepState::Running
-        );
+        assert_eq!(poll(&next, "CLM-1", "gate", 1001).unwrap(), StepState::Running);
+        assert_eq!(poll(&next, "CLM-2", "gate", 1001).unwrap(), StepState::Running);
         // One ends: its exit status is read, and its logs hold what it wrote.
         std::fs::write(&go, "").unwrap();
         assert_eq!(settle(&db, "CLM-1", 1002), StepState::Finished { exit: 7 });
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("one.out")).unwrap(),
-            "out\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("one.err")).unwrap(),
-            "err\n"
-        );
+        assert_eq!(std::fs::read_to_string(dir.path().join("one.out")).unwrap(), "out\n");
+        assert_eq!(std::fs::read_to_string(dir.path().join("one.err")).unwrap(), "err\n");
         // The other is killed from outside (its session): no exit file, pid gone, so it is dead; its lease says so too.
         let pid = next.step("CLM-2", "gate").unwrap().unwrap().pid;
         // SAFETY: kill(2) on the process group the step made for itself.
@@ -896,19 +606,7 @@ mod tests {
         // It is restartable at once, and the restart is the new running step.
         let mut again = Cmd::new("sh", &["-c", "exit 0"], Duration::from_secs(600));
         again.env_only = finishing.env_only.clone();
-        restart(
-            &RealSpawner,
-            &next,
-            "CLM-2",
-            "gate",
-            "abc123",
-            &again,
-            &files(dir.path(), "three"),
-            true,
-            5,
-            1004,
-        )
-        .unwrap();
+        restart(&RealSpawner, &next, "CLM-2", "gate", "abc123", &again, &files(dir.path(), "three"), true, 5, 1004).unwrap();
         assert_eq!(settle(&db, "CLM-2", 1005), StepState::Finished { exit: 0 });
     }
 
@@ -918,57 +616,16 @@ mod tests {
         let store = store(dir.path());
         let mut hanging = Cmd::new("sh", &["-c", "sleep 600"], Duration::from_secs(5));
         hanging.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap())]);
-        start(
-            &RealSpawner,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &hanging,
-            &files(dir.path(), "a"),
-            false,
-            5,
-            100,
-        )
-        .unwrap();
+        start(&RealSpawner, &store, "CLM-1", "gate", "abc123", &hanging, &files(dir.path(), "a"), false, 5, 100).unwrap();
         let pid = store.step("CLM-1", "gate").unwrap().unwrap().pid as libc::pid_t;
-        assert_eq!(
-            poll(&store, "CLM-1", "gate", 101).unwrap(),
-            StepState::Running
-        );
+        assert_eq!(poll(&store, "CLM-1", "gate", 101).unwrap(), StepState::Running);
         // A step that runs inside its lease is not restarted.
-        assert_eq!(
-            restart(
-                &RealSpawner,
-                &store,
-                "CLM-1",
-                "gate",
-                "abc123",
-                &hanging,
-                &files(dir.path(), "c"),
-                false,
-                5,
-                101
-            ),
-            Err(StepError::NotDead)
-        );
+        assert_eq!(restart(&RealSpawner, &store, "CLM-1", "gate", "abc123", &hanging, &files(dir.path(), "c"), false, 5, 101), Err(StepError::NotDead));
         // Past its lease it is dead as far as the loop goes, though the process still runs.
         assert_eq!(poll(&store, "CLM-1", "gate", 105).unwrap(), StepState::Dead);
         let mut quick = hanging.clone();
         quick.args = vec!["-c".to_string(), "exit 0".to_string()];
-        restart(
-            &RealSpawner,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &quick,
-            &files(dir.path(), "b"),
-            false,
-            5,
-            105,
-        )
-        .unwrap();
+        restart(&RealSpawner, &store, "CLM-1", "gate", "abc123", &quick, &files(dir.path(), "b"), false, 5, 105).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         // SAFETY: signal 0 only asks whether the process exists.
         while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
@@ -989,15 +646,9 @@ mod tests {
         std::fs::write(dir.path().join("a.exit"), "12x\n").unwrap();
         assert_eq!(poll(&store, "CLM-1", "gate", 101).unwrap(), StepState::Dead);
         std::fs::write(dir.path().join("a.exit"), "2\n").unwrap();
-        assert_eq!(
-            poll(&store, "CLM-1", "gate", 101).unwrap(),
-            StepState::Finished { exit: 2 }
-        );
+        assert_eq!(poll(&store, "CLM-1", "gate", 101).unwrap(), StepState::Finished { exit: 2 });
         // A finished step stays finished after its lease has run out: the verdict was reached in time.
-        assert_eq!(
-            poll(&store, "CLM-1", "gate", 9999).unwrap(),
-            StepState::Finished { exit: 2 }
-        );
+        assert_eq!(poll(&store, "CLM-1", "gate", 9999).unwrap(), StepState::Finished { exit: 2 });
     }
 
     fn lease_of(pid: u32, exit: &Path) -> Step {
@@ -1021,12 +672,7 @@ mod tests {
     /// Waits up to ten seconds for the group's `sleep` to be running.
     fn wait_for_child(pgid: libc::pid_t) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline
-            && Command::new("pgrep")
-                .args(["-g", &pgid.to_string(), "sleep"])
-                .output()
-                .map(|o| !o.status.success())
-                .unwrap_or(true)
+        while Instant::now() < deadline && Command::new("pgrep").args(["-g", &pgid.to_string(), "sleep"]).output().map(|o| !o.status.success()).unwrap_or(true)
         {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1048,45 +694,15 @@ mod tests {
         let mut stranger = Command::new("sleep");
         stranger.arg("600");
         // SAFETY: setsid is async-signal-safe; this makes the stranger a session leader like a login shell.
-        unsafe {
-            stranger.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    Err(std::io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            })
-        };
+        unsafe { stranger.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
         let mut stranger = stranger.spawn().unwrap();
         let pid = stranger.id();
-        store
-            .begin_step(&lease_of(pid, &dir.path().join("a.exit")))
-            .unwrap();
-        let got = restart(
-            &fake,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &cmd(LONG),
-            &files(dir.path(), "b"),
-            false,
-            5,
-            200,
-        );
+        store.begin_step(&lease_of(pid, &dir.path().join("a.exit"))).unwrap();
+        let got = restart(&fake, &store, "CLM-1", "gate", "abc123", &cmd(LONG), &files(dir.path(), "b"), false, 5, 200);
         assert!(matches!(got, Err(StepError::Unverified(_))), "{got:?}");
-        assert!(
-            fake.spawned.borrow().is_empty(),
-            "no second gate was started"
-        );
-        assert!(
-            store.step("CLM-1", "gate").unwrap().is_some(),
-            "the lease stays for a person to see"
-        );
-        assert!(
-            stranger.try_wait().unwrap().is_none(),
-            "the stranger still runs"
-        );
+        assert!(fake.spawned.borrow().is_empty(), "no second gate was started");
+        assert!(store.step("CLM-1", "gate").unwrap().is_some(), "the lease stays for a person to see");
+        assert!(stranger.try_wait().unwrap().is_none(), "the stranger still runs");
         stranger.kill().unwrap();
         let _ = stranger.wait();
     }
@@ -1098,25 +714,9 @@ mod tests {
         // SAFETY: getpid and getpgrp take no memory.
         let (me, group) = unsafe { (libc::getpid() as u32, libc::getpgrp() as u32) };
         for pid in [me, group, 1] {
-            store
-                .begin_step(&lease_of(pid, &dir.path().join("a.exit")))
-                .unwrap();
-            let got = restart(
-                &fake,
-                &store,
-                "CLM-1",
-                "gate",
-                "abc123",
-                &cmd(LONG),
-                &files(dir.path(), "b"),
-                false,
-                5,
-                200,
-            );
-            assert!(
-                matches!(got, Err(StepError::Unverified(_))),
-                "{pid}: {got:?}"
-            );
+            store.begin_step(&lease_of(pid, &dir.path().join("a.exit"))).unwrap();
+            let got = restart(&fake, &store, "CLM-1", "gate", "abc123", &cmd(LONG), &files(dir.path(), "b"), false, 5, 200);
+            assert!(matches!(got, Err(StepError::Unverified(_))), "{pid}: {got:?}");
         }
         assert!(fake.spawned.borrow().is_empty());
     }
@@ -1128,49 +728,19 @@ mod tests {
         let mut leaving = Cmd::new("sh", &["-c", "sleep 600 & wait"], Duration::from_secs(5));
         leaving.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap())]);
         leaving.cwd = Some(dir.path().to_path_buf());
-        start(
-            &RealSpawner,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &leaving,
-            &files(dir.path(), "a"),
-            false,
-            5,
-            100,
-        )
-        .unwrap();
+        start(&RealSpawner, &store, "CLM-1", "gate", "abc123", &leaving, &files(dir.path(), "a"), false, 5, 100).unwrap();
         let pid = store.step("CLM-1", "gate").unwrap().unwrap().pid as libc::pid_t;
         // Let the shell start its child, then kill the wrapper alone: its children live on in the group.
         wait_for_child(pid);
         // SAFETY: kill(2) on the wrapper the test itself started.
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        assert_eq!(
-            settle(&dir.path().join("t.db"), "CLM-1", 101),
-            StepState::Dead
-        );
+        assert_eq!(settle(&dir.path().join("t.db"), "CLM-1", 101), StepState::Dead);
         assert!(group_exists(pid), "the leftover keeps the group alive");
         let mut quick = leaving.clone();
         quick.args = vec!["-c".to_string(), "exit 0".to_string()];
-        restart(
-            &RealSpawner,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &quick,
-            &files(dir.path(), "b"),
-            false,
-            5,
-            101,
-        )
-        .unwrap();
+        restart(&RealSpawner, &store, "CLM-1", "gate", "abc123", &quick, &files(dir.path(), "b"), false, 5, 101).unwrap();
         assert!(wait_gone(pid), "the leftover was stopped");
-        assert_eq!(
-            settle(&dir.path().join("t.db"), "CLM-1", 102),
-            StepState::Finished { exit: 0 }
-        );
+        assert_eq!(settle(&dir.path().join("t.db"), "CLM-1", 102), StepState::Finished { exit: 0 });
     }
 
     #[test]
@@ -1181,42 +751,16 @@ mod tests {
         let mut leaving = Cmd::new("sh", &["-c", "sleep 600 & wait"], Duration::from_secs(5));
         leaving.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap())]);
         leaving.cwd = Some(elsewhere.path().to_path_buf());
-        start(
-            &RealSpawner,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &leaving,
-            &files(dir.path(), "a"),
-            false,
-            5,
-            100,
-        )
-        .unwrap();
+        start(&RealSpawner, &store, "CLM-1", "gate", "abc123", &leaving, &files(dir.path(), "a"), false, 5, 100).unwrap();
         let pid = store.step("CLM-1", "gate").unwrap().unwrap().pid as libc::pid_t;
         wait_for_child(pid);
         // SAFETY: kill(2) on the wrapper the test itself started.
         unsafe { libc::kill(pid, libc::SIGKILL) };
-        assert_eq!(
-            settle(&dir.path().join("t.db"), "CLM-1", 101),
-            StepState::Dead
-        );
+        assert_eq!(settle(&dir.path().join("t.db"), "CLM-1", 101), StepState::Dead);
         // The new gate says it runs in `dir`; the leftovers are in `elsewhere`, so they cannot be shown to be its own.
         let mut other = cmd(LONG);
         other.cwd = Some(dir.path().to_path_buf());
-        let got = restart(
-            &fake,
-            &store,
-            "CLM-1",
-            "gate",
-            "abc123",
-            &other,
-            &files(dir.path(), "b"),
-            false,
-            5,
-            101,
-        );
+        let got = restart(&fake, &store, "CLM-1", "gate", "abc123", &other, &files(dir.path(), "b"), false, 5, 101);
         assert!(matches!(got, Err(StepError::Unverified(_))), "{got:?}");
         assert!(group_exists(pid));
         // SAFETY: cleanup of the test's own group.
@@ -1229,34 +773,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (store, fake) = (store(dir.path()), Fake::default());
         for rel in [
-            StepFiles {
-                out: "-o.out".into(),
-                err: dir.path().join("e"),
-                exit: dir.path().join("x"),
-            },
-            StepFiles {
-                out: dir.path().join("o"),
-                err: "e".into(),
-                exit: dir.path().join("x"),
-            },
-            StepFiles {
-                out: dir.path().join("o"),
-                err: dir.path().join("e"),
-                exit: "-x.exit".into(),
-            },
+            StepFiles { out: "-o.out".into(), err: dir.path().join("e"), exit: dir.path().join("x") },
+            StepFiles { out: dir.path().join("o"), err: "e".into(), exit: dir.path().join("x") },
+            StepFiles { out: dir.path().join("o"), err: dir.path().join("e"), exit: "-x.exit".into() },
         ] {
-            let got = start(
-                &fake,
-                &store,
-                "CLM-1",
-                "gate",
-                "abc123",
-                &cmd(LONG),
-                &rel,
-                false,
-                5,
-                100,
-            );
+            let got = start(&fake, &store, "CLM-1", "gate", "abc123", &cmd(LONG), &rel, false, 5, 100);
             assert!(matches!(got, Err(StepError::Files(_))), "{got:?}");
         }
         assert!(fake.spawned.borrow().is_empty() && store.step("CLM-1", "gate").unwrap().is_none());

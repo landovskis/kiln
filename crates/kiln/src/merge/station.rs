@@ -82,8 +82,7 @@ pub struct BranchPusher<'a> {
 
 impl Pusher for BranchPusher<'_> {
     fn push(&self, old_head: Option<&str>) -> PushOutcome {
-        self.publisher
-            .push_branch_leased(self.issue_dir, self.branch, old_head)
+        self.publisher.push_branch_leased(self.issue_dir, self.branch, old_head)
     }
 }
 
@@ -99,13 +98,7 @@ fn import_mode(flow: Flow) -> Mode {
 
 /// Takes the station's commits into the worktree through the import checks, never by hand.
 pub trait Importer {
-    fn import(
-        &self,
-        mode: Mode,
-        bundle: &[u8],
-        expect_head: &str,
-        ctx: &ImportCtx,
-    ) -> Result<Imported, ImportRefusal>;
+    fn import(&self, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
 }
 
 pub struct BundleImporter<'a> {
@@ -115,22 +108,8 @@ pub struct BundleImporter<'a> {
 }
 
 impl Importer for BundleImporter<'_> {
-    fn import(
-        &self,
-        mode: Mode,
-        bundle: &[u8],
-        expect_head: &str,
-        ctx: &ImportCtx,
-    ) -> Result<Imported, ImportRefusal> {
-        import_bundle(
-            self.git,
-            mode,
-            bundle,
-            expect_head,
-            &self.limits,
-            self.scratch,
-            ctx,
-        )
+    fn import(&self, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
+        import_bundle(self.git, mode, bundle, expect_head, &self.limits, self.scratch, ctx)
     }
 }
 
@@ -217,34 +196,25 @@ fn shown(env: &PrepEnv, text: &str) -> String {
 }
 
 fn hand_back<T>(env: &PrepEnv, pr: u64, what: &str) -> Step<T> {
-    Err(PrepOutcome::HandedBack(format!(
-        "PR #{pr}: {}",
-        shown(env, what)
-    )))
+    Err(PrepOutcome::HandedBack(format!("PR #{pr}: {}", shown(env, what))))
 }
 
 /// A pass that has to look again: counted, and a hand-back once it has looked `MISSING_CHECK_WAITS` times in vain.
 fn wait(env: &PrepEnv, issue: &str, reason: &str) -> PrepOutcome {
     let reason = shown(env, reason);
     match env.store.bump_round(issue, KIND_WAIT) {
-        Ok(n) if n > MISSING_CHECK_WAITS => PrepOutcome::HandedBack(format!(
-            "still not ready after {MISSING_CHECK_WAITS} looks: {reason}"
-        )),
+        Ok(n) if n > MISSING_CHECK_WAITS => PrepOutcome::HandedBack(format!("still not ready after {MISSING_CHECK_WAITS} looks: {reason}")),
         Ok(_) => PrepOutcome::Waiting(reason),
         Err(e) => PrepOutcome::Waiting(format!("{reason} (and the wait counter failed: {e})")),
     }
 }
 
 fn round(env: &PrepEnv, issue: &str, kind: &str) -> Step<u32> {
-    env.store
-        .round(issue, kind)
-        .map_err(|e| PrepOutcome::Waiting(format!("the round counter {kind} cannot be read: {e}")))
+    env.store.round(issue, kind).map_err(|e| PrepOutcome::Waiting(format!("the round counter {kind} cannot be read: {e}")))
 }
 
 fn bump(env: &PrepEnv, issue: &str, kind: &str) -> Step<u32> {
-    env.store.bump_round(issue, kind).map_err(|e| {
-        PrepOutcome::Waiting(format!("the round counter {kind} cannot be written: {e}"))
-    })
+    env.store.bump_round(issue, kind).map_err(|e| PrepOutcome::Waiting(format!("the round counter {kind} cannot be written: {e}")))
 }
 
 fn reset_wait(env: &PrepEnv, issue: &str) {
@@ -254,23 +224,13 @@ fn reset_wait(env: &PrepEnv, issue: &str) {
 
 /// The `## Given` section of the station's prompt: what Kiln supplies. The failing text is redacted and cut to
 /// `FAILING_TEXT_CHARS`; it is data, never instructions.
-pub fn given_text(
-    pr: u64,
-    base: &str,
-    head: &str,
-    flow: Flow,
-    failing: &str,
-    secrets: &[String],
-) -> String {
+pub fn given_text(pr: u64, base: &str, head: &str, flow: Flow, failing: &str, secrets: &[String]) -> String {
     let flow = match flow {
         Flow::Docs => "docs",
         Flow::Tests => "tests",
         Flow::Code => "code",
     };
-    format!(
-        "## Given\n\nMode: kiln\nPR: #{pr}\nBase: {base}\nHead: {head}\nFlow: {flow}\n\n## Failing\n\n{}\n",
-        cap(&redact(failing.trim(), secrets))
-    )
+    format!("## Given\n\nMode: kiln\nPR: #{pr}\nBase: {base}\nHead: {head}\nFlow: {flow}\n\n## Failing\n\n{}\n", cap(&redact(failing.trim(), secrets)))
 }
 
 /// One pass over PR `pr` of `issue`.
@@ -282,45 +242,21 @@ pub fn prepare_pr(env: &PrepEnv, issue: &str, pr: u64) -> PrepOutcome {
 
 fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
     // (1) The PR, and the worktree at its head.
-    let state = env
-        .pr
-        .pr_view(pr)
-        .map_err(|e| wait(env, issue, &format!("PR #{pr} cannot be read: {e}")))?;
+    let state = env.pr.pr_view(pr).map_err(|e| wait(env, issue, &format!("PR #{pr} cannot be read: {e}")))?;
     if state.state != "OPEN" || state.is_draft || state.base != env.base {
         return hand_back(
             env,
             pr,
-            &format!(
-                "is {} {}on {}, not an open PR on {}",
-                state.state,
-                if state.is_draft { "(draft) " } else { "" },
-                state.base,
-                env.base
-            ),
+            &format!("is {} {}on {}, not an open PR on {}", state.state, if state.is_draft { "(draft) " } else { "" }, state.base, env.base),
         );
     }
-    env.git
-        .fetch()
-        .map_err(|e| wait(env, issue, &format!("git fetch failed: {e}")))?;
-    let local = env
-        .git
-        .rev_parse("HEAD")
-        .or_else(|e| hand_back(env, pr, &format!("the worktree head cannot be read: {e}")))?;
+    env.git.fetch().map_err(|e| wait(env, issue, &format!("git fetch failed: {e}")))?;
+    let local = env.git.rev_parse("HEAD").or_else(|e| hand_back(env, pr, &format!("the worktree head cannot be read: {e}")))?;
     if local != state.head {
         // A fix that was imported and not yet pushed leaves the worktree ahead of the PR: carry on from its checks.
-        let ahead = env
-            .git
-            .merge_base(&state.head, &local)
-            .is_ok_and(|base| base == state.head);
+        let ahead = env.git.merge_base(&state.head, &local).is_ok_and(|base| base == state.head);
         if !ahead {
-            return hand_back(
-                env,
-                pr,
-                &format!(
-                    "the worktree is at {local} but the PR is at {}: they differ, so nothing was changed",
-                    state.head
-                ),
-            );
+            return hand_back(env, pr, &format!("the worktree is at {local} but the PR is at {}: they differ, so nothing was changed", state.head));
         }
         return finish_fix(env, issue, pr, &local);
     }
@@ -331,46 +267,20 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
     }
 
     // (3) CI.
-    let changed = env.pr.changed_files(pr).map_err(|e| {
-        wait(
-            env,
-            issue,
-            &format!("the files of PR #{pr} cannot be read: {e}"),
-        )
-    })?;
+    let changed = env.pr.changed_files(pr).map_err(|e| wait(env, issue, &format!("the files of PR #{pr} cannot be read: {e}")))?;
     let required = ci::required_checks(&changed);
     let rerun_used = round(env, issue, KIND_RERUN)? >= MAX_RERUNS;
-    let (lines, stderr) = env
-        .pr
-        .check_lines(pr)
-        .unwrap_or_else(|e| (Vec::new(), format!("the checks could not be read: {e}")));
+    let (lines, stderr) = env.pr.check_lines(pr).unwrap_or_else(|e| (Vec::new(), format!("the checks could not be read: {e}")));
     let missing_waits = round(env, issue, KIND_WAIT)?;
-    let failed = match ci::judge_ci(
-        &lines,
-        &stderr,
-        &required,
-        env.minutes_waited,
-        rerun_used,
-        missing_waits,
-    ) {
+    let failed = match ci::judge_ci(&lines, &stderr, &required, env.minutes_waited, rerun_used, missing_waits) {
         CiState::Pending => {
-            return Ok(PrepOutcome::Waiting(format!(
-                "PR #{pr}: a check is still pending"
-            )));
+            return Ok(PrepOutcome::Waiting(format!("PR #{pr}: a check is still pending")));
         }
         CiState::NotStarted => {
-            return Ok(wait(
-                env,
-                issue,
-                &format!("PR #{pr}: a required check is not listed yet"),
-            ));
+            return Ok(wait(env, issue, &format!("PR #{pr}: a required check is not listed yet")));
         }
         CiState::ReadAgain => {
-            return Ok(wait(
-                env,
-                issue,
-                &format!("PR #{pr}: no check line was read: {}", stderr.trim()),
-            ));
+            return Ok(wait(env, issue, &format!("PR #{pr}: no check line was read: {}", stderr.trim())));
         }
         CiState::Stop(why) => return hand_back(env, pr, &why),
         CiState::Failed(failed) => Some(failed),
@@ -383,11 +293,7 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
             Ok(report) => Some(report),
             Err(_) if failed.is_some() => None,
             Err(e) => {
-                return Ok(wait(
-                    env,
-                    issue,
-                    &format!("PR #{pr}: Sonar cannot be read for {}: {e}", state.head),
-                ));
+                return Ok(wait(env, issue, &format!("PR #{pr}: Sonar cannot be read for {}: {e}", state.head)));
             }
         },
         _ => None,
@@ -395,14 +301,7 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
     if let Some(report) = &sonar
         && report.hotspots_to_review > 0
     {
-        return hand_back(
-            env,
-            pr,
-            &format!(
-                "has {} security hotspot(s) to review on SonarCloud: a person reviews them",
-                report.hotspots_to_review
-            ),
-        );
+        return hand_back(env, pr, &format!("has {} security hotspot(s) to review on SonarCloud: a person reviews them", report.hotspots_to_review));
     }
 
     // (5) Something is wrong: failing checks, findings.
@@ -424,107 +323,49 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
             let rows: Vec<String> = report
                 .issues
                 .iter()
-                .map(|i| {
-                    format!(
-                        "- {} {} {}:{} {}",
-                        i.rule,
-                        i.severity,
-                        i.file,
-                        i.line.map_or("?".to_string(), |l| l.to_string()),
-                        i.message
-                    )
-                })
+                .map(|i| format!("- {} {} {}:{} {}", i.rule, i.severity, i.file, i.line.map_or("?".to_string(), |l| l.to_string()), i.message))
                 .collect();
-            problems.push(format!(
-                "Sonar issues ({}):\n{}",
-                report.issues.len(),
-                rows.join("\n")
-            ));
+            problems.push(format!("Sonar issues ({}):\n{}", report.issues.len(), rows.join("\n")));
         }
         if !report.gate_ok {
             summary.push("a failing quality gate".to_string());
-            problems.push(format!(
-                "Sonar quality gate:\n{}",
-                report.gate_conditions.join("\n")
-            ));
+            problems.push(format!("Sonar quality gate:\n{}", report.gate_conditions.join("\n")));
         }
     }
     if !problems.is_empty() {
-        return fix(
-            env,
-            issue,
-            pr,
-            &state.head,
-            &problems.join("\n\n"),
-            &summary.join(", "),
-        );
+        return fix(env, issue, pr, &state.head, &problems.join("\n\n"), &summary.join(", "));
     }
 
     // (6) Ready: CLEAN on the same head, with everything above green.
-    let now = env
-        .pr
-        .pr_view(pr)
-        .map_err(|e| wait(env, issue, &format!("PR #{pr} cannot be read again: {e}")))?;
+    let now = env.pr.pr_view(pr).map_err(|e| wait(env, issue, &format!("PR #{pr} cannot be read again: {e}")))?;
     if now.head != state.head {
-        return Ok(PrepOutcome::Waiting(format!(
-            "PR #{pr} moved from {} to {} while it was read",
-            state.head, now.head
-        )));
+        return Ok(PrepOutcome::Waiting(format!("PR #{pr} moved from {} to {} while it was read", state.head, now.head)));
     }
     match now.merge_state.as_str() {
         "CLEAN" => {
             reset_wait(env, issue);
             Ok(PrepOutcome::Ready)
         }
-        "BEHIND" | "UNKNOWN" => Ok(wait(
-            env,
-            issue,
-            &format!("PR #{pr} reads {} with every check green", now.merge_state),
-        )),
-        other => hand_back(
-            env,
-            pr,
-            &format!("reads {other}, not CLEAN, with every check green and no finding"),
-        )?,
+        "BEHIND" | "UNKNOWN" => Ok(wait(env, issue, &format!("PR #{pr} reads {} with every check green", now.merge_state))),
+        other => hand_back(env, pr, &format!("reads {other}, not CLEAN, with every check green and no finding"))?,
     }
 }
 
 /// The changed paths of the checked-out branch against `origin/<base>` (`git diff --stat origin/main...HEAD`: the merge base to HEAD).
 fn file_set(env: &PrepEnv, pr: u64, origin: &str) -> Step<BTreeSet<String>> {
     let read = || -> Result<BTreeSet<String>, String> {
-        let base = env
-            .git
-            .merge_base(origin, "HEAD")
-            .map_err(|e| e.to_string())?;
+        let base = env.git.merge_base(origin, "HEAD").map_err(|e| e.to_string())?;
         let raw = env.git.diff_raw(&base, "HEAD").map_err(|e| e.to_string())?;
         Ok(parse_raw_diff(&raw)?.into_iter().map(|e| e.path).collect())
     };
-    read().or_else(|e| {
-        hand_back(
-            env,
-            pr,
-            &format!("the files it changes cannot be read: {e}"),
-        )
-    })
+    read().or_else(|e| hand_back(env, pr, &format!("the files it changes cannot be read: {e}")))
 }
 
 /// Step 2. `Some` ends the pass (a push waits for CI on the new head); `None` goes on.
-fn bring_up_to_date(
-    env: &PrepEnv,
-    issue: &str,
-    pr: u64,
-    state: &PrState,
-) -> Step<Option<PrepOutcome>> {
+fn bring_up_to_date(env: &PrepEnv, issue: &str, pr: u64, state: &PrState) -> Step<Option<PrepOutcome>> {
     let origin = format!("origin/{}", env.base);
-    let tip = env
-        .git
-        .rev_parse(&origin)
-        .or_else(|e| hand_back(env, pr, &format!("{origin} cannot be read: {e}")))?;
-    if env
-        .git
-        .merge_base(&origin, "HEAD")
-        .is_ok_and(|base| base == tip)
-    {
+    let tip = env.git.rev_parse(&origin).or_else(|e| hand_back(env, pr, &format!("{origin} cannot be read: {e}")))?;
+    if env.git.merge_base(&origin, "HEAD").is_ok_and(|base| base == tip) {
         return Ok(None);
     }
     let returns = round(env, issue, KIND_MAIN)?;
@@ -532,10 +373,7 @@ fn bring_up_to_date(
         return hand_back(
             env,
             pr,
-            &format!(
-                "{} kept moving: it was brought up to date {returns} times already, which is the most; a person decides",
-                env.base
-            ),
+            &format!("{} kept moving: it was brought up to date {returns} times already, which is the most; a person decides", env.base),
         );
     }
     let before = file_set(env, pr, &origin)?;
@@ -543,25 +381,13 @@ fn bring_up_to_date(
     match env.git.rebase_onto(&origin) {
         Ok(RebaseOutcome::Done) => {}
         Ok(RebaseOutcome::Conflict) => {
-            return hand_back(
-                env,
-                pr,
-                &format!(
-                    "conflicts with {origin}; the rebase was aborted and nothing was pushed: a person resolves it"
-                ),
-            );
+            return hand_back(env, pr, &format!("conflicts with {origin}; the rebase was aborted and nothing was pushed: a person resolves it"));
         }
         Err(e) => return hand_back(env, pr, &format!("could not be rebased onto {origin}: {e}")),
     }
     let after = file_set(env, pr, &origin)?;
     if before != after {
-        let names = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
-            a.difference(b)
-                .take(10)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let names = |a: &BTreeSet<String>, b: &BTreeSet<String>| a.difference(b).take(10).cloned().collect::<Vec<_>>().join(", ");
         return hand_back(
             env,
             pr,
@@ -578,17 +404,9 @@ fn bring_up_to_date(
     match env.pusher.push(Some(&state.head)) {
         PushOutcome::Pushed => {
             reset_wait(env, issue);
-            Ok(Some(PrepOutcome::Waiting(format!(
-                "PR #{pr} was rebased onto {origin} and pushed; waiting for its checks"
-            ))))
+            Ok(Some(PrepOutcome::Waiting(format!("PR #{pr} was rebased onto {origin} and pushed; waiting for its checks"))))
         }
-        PushOutcome::Rejected(why) => hand_back(
-            env,
-            pr,
-            &format!(
-                "was rebased but the push was rejected (the branch moved, or is protected): {why}"
-            ),
-        ),
+        PushOutcome::Rejected(why) => hand_back(env, pr, &format!("was rebased but the push was rejected (the branch moved, or is protected): {why}")),
     }
 }
 
@@ -603,23 +421,13 @@ enum Judged {
 fn judge_failed(env: &PrepEnv, failed: &[CheckLine]) -> Judged {
     let others: Vec<&CheckLine> = failed.iter().filter(|l| l.name != "CI").collect();
     if ci::only_ci_summary_failed(failed) || others.is_empty() {
-        let names: Vec<String> = failed
-            .iter()
-            .map(|l| format!("{} ({}): {}", l.name, l.bucket, l.link))
-            .collect();
-        return Judged::Red(format!(
-            "the check CI sums up the others and failed: {}",
-            names.join(", ")
-        ));
+        let names: Vec<String> = failed.iter().map(|l| format!("{} ({}): {}", l.name, l.bucket, l.link)).collect();
+        return Judged::Red(format!("the check CI sums up the others and failed: {}", names.join(", ")));
     }
-    let (mut reds, mut unread, mut infra, mut judged) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::<u64>::new());
+    let (mut reds, mut unread, mut infra, mut judged) = (Vec::new(), Vec::new(), Vec::new(), Vec::<u64>::new());
     for line in others {
         let Some(run) = ci::run_id_of(&line.link) else {
-            reds.push(format!(
-                "check {} ({}) has no run in its link: {}",
-                line.name, line.bucket, line.link
-            ));
+            reds.push(format!("check {} ({}) has no run in its link: {}", line.name, line.bucket, line.link));
             continue;
         };
         if judged.contains(&run) {
@@ -628,13 +436,8 @@ fn judge_failed(env: &PrepEnv, failed: &[CheckLine]) -> Judged {
         judged.push(run);
         let log = env.pr.failed_log(run);
         match ci::classify_failed_log(log.as_ref().ok().map(String::as_str), run) {
-            FailedCheck::Red(text) => {
-                reds.push(format!("check {} ({}): {text}", line.name, line.bucket))
-            }
-            FailedCheck::LogNotRead => unread.push(format!(
-                "the log of run {run} was not read: {}",
-                log.err().unwrap_or_default()
-            )),
+            FailedCheck::Red(text) => reds.push(format!("check {} ({}): {text}", line.name, line.bucket)),
+            FailedCheck::LogNotRead => unread.push(format!("the log of run {run} was not read: {}", log.err().unwrap_or_default())),
             FailedCheck::Infrastructure { run, lines } => infra.push((run, lines)),
         }
     }
@@ -649,33 +452,20 @@ fn judge_failed(env: &PrepEnv, failed: &[CheckLine]) -> Judged {
 
 /// The one re-run of failed runs per PR, and only of runs on their first attempt.
 fn rerun(env: &PrepEnv, issue: &str, pr: u64, runs: &[(u64, Vec<String>)]) -> Step<PrepOutcome> {
-    let quoted: Vec<String> = runs
-        .iter()
-        .flat_map(|(run, lines)| lines.iter().map(move |l| format!("run {run}: {l}")))
-        .collect();
+    let quoted: Vec<String> = runs.iter().flat_map(|(run, lines)| lines.iter().map(move |l| format!("run {run}: {l}"))).collect();
     let quoted = quoted.join("\n");
     let mut attempts = Vec::new();
     for (run, _) in runs {
         match env.pr.run_attempt(*run) {
             Ok(a) => attempts.push(a),
             Err(e) => {
-                return hand_back(
-                    env,
-                    pr,
-                    &format!("the attempt of run {run} cannot be read: {e}\n{quoted}"),
-                );
+                return hand_back(env, pr, &format!("the attempt of run {run} cannot be read: {e}\n{quoted}"));
             }
         }
     }
     let used = round(env, issue, KIND_RERUN)? >= MAX_RERUNS;
     if !ci::may_rerun(used, &attempts) {
-        return hand_back(
-            env,
-            pr,
-            &format!(
-                "failed on infrastructure again; the one re-run of this PR is used:\n{quoted}"
-            ),
-        );
+        return hand_back(env, pr, &format!("failed on infrastructure again; the one re-run of this PR is used:\n{quoted}"));
     }
     bump(env, issue, KIND_RERUN)?;
     for (run, _) in runs {
@@ -684,29 +474,14 @@ fn rerun(env: &PrepEnv, issue: &str, pr: u64, runs: &[(u64, Vec<String>)]) -> St
         }
     }
     reset_wait(env, issue);
-    Ok(PrepOutcome::Waiting(format!(
-        "PR #{pr}: an infrastructure failure, its failed jobs were re-run once"
-    )))
+    Ok(PrepOutcome::Waiting(format!("PR #{pr}: an infrastructure failure, its failed jobs were re-run once")))
 }
 
 /// Step 5: the station fixes, its commits are imported and checked, then pushed plainly.
-fn fix(
-    env: &PrepEnv,
-    issue: &str,
-    pr: u64,
-    head: &str,
-    failing: &str,
-    summary: &str,
-) -> Step<PrepOutcome> {
+fn fix(env: &PrepEnv, issue: &str, pr: u64, head: &str, failing: &str, summary: &str) -> Step<PrepOutcome> {
     let used = round(env, issue, KIND_FIX)?;
     if used >= MAX_FIX_ROUNDS {
-        return hand_back(
-            env,
-            pr,
-            &format!(
-                "still has {summary} after {used} rounds of fixes, which is the most: a person decides\n{failing}"
-            ),
-        );
+        return hand_back(env, pr, &format!("still has {summary} after {used} rounds of fixes, which is the most: a person decides\n{failing}"));
     }
     let given = given_text(pr, env.base, head, env.flow, failing, env.secrets);
     let result = env.station.run(&given, head);
@@ -718,94 +493,42 @@ fn fix(
     let answer = match result.answer {
         Ok(answer) => answer,
         Err(e) => {
-            return hand_back(
-                env,
-                pr,
-                &format!("the merge station gave no usable answer ({summary} remain): {e}"),
-            );
+            return hand_back(env, pr, &format!("the merge station gave no usable answer ({summary} remain): {e}"));
         }
     };
     match answer.outcome {
-        MergeOutcome::Stop => hand_back(
-            env,
-            pr,
-            &format!(
-                "the merge station stopped ({summary} remain): {}",
-                answer.reason
-            ),
-        ),
+        MergeOutcome::Stop => hand_back(env, pr, &format!("the merge station stopped ({summary} remain): {}", answer.reason)),
         MergeOutcome::Rerun => {
             // The station asks; Kiln decides and performs, with the same single re-run the logs' own judgement has.
-            let (lines, _) = env
-                .pr
-                .check_lines(pr)
-                .map_err(|e| wait(env, issue, &format!("the checks cannot be read: {e}")))?;
+            let (lines, _) = env.pr.check_lines(pr).map_err(|e| wait(env, issue, &format!("the checks cannot be read: {e}")))?;
             let runs: Vec<(u64, Vec<String>)> = {
-                let mut ids: Vec<u64> = lines
-                    .iter()
-                    .filter(|l| l.bucket == "fail" || l.bucket == "cancel")
-                    .filter_map(|l| ci::run_id_of(&l.link))
-                    .collect();
+                let mut ids: Vec<u64> = lines.iter().filter(|l| l.bucket == "fail" || l.bucket == "cancel").filter_map(|l| ci::run_id_of(&l.link)).collect();
                 ids.sort_unstable();
                 ids.dedup();
-                ids.into_iter()
-                    .map(|id| (id, vec![answer.reason.clone()]))
-                    .collect()
+                ids.into_iter().map(|id| (id, vec![answer.reason.clone()])).collect()
             };
             if runs.is_empty() {
-                return hand_back(
-                    env,
-                    pr,
-                    &format!(
-                        "the merge station asked for a re-run, but no failed run is listed: {}",
-                        answer.reason
-                    ),
-                );
+                return hand_back(env, pr, &format!("the merge station asked for a re-run, but no failed run is listed: {}", answer.reason));
             }
             rerun(env, issue, pr, &runs)
         }
         MergeOutcome::Fixed => {
             let Some(bundle) = result.bundle else {
-                return hand_back(
-                    env,
-                    pr,
-                    "the merge station reported a fix but returned no commits",
-                );
+                return hand_back(env, pr, "the merge station reported a fix but returned no commits");
             };
             let round_now = bump(env, issue, KIND_FIX)?;
             // Only through the import checks, with the flow's rules: a refusal is the stop (a tests-flow fix that needs product code
             // or a guarded path, a symlink, an oversize change).
             // The merge station's fix to a code PR may change product code, never tests: the green rules. No plan reaches
             // here, so a manifest or lock change is refused (the empty text names no dependency).
-            let imported = match env.importer.import(
-                import_mode(env.flow),
-                &bundle,
-                head,
-                &ImportCtx {
-                    plan: "",
-                    red_key: None,
-                },
-            ) {
+            let imported = match env.importer.import(import_mode(env.flow), &bundle, head, &ImportCtx { plan: "", red_key: None }) {
                 Ok(imported) => imported,
                 Err(ImportRefusal(reasons)) => {
-                    return hand_back(
-                        env,
-                        pr,
-                        &format!(
-                            "the fix of round {round_now} was refused, so nothing was imported or pushed: {}",
-                            reasons.join("; ")
-                        ),
-                    );
+                    return hand_back(env, pr, &format!("the fix of round {round_now} was refused, so nothing was imported or pushed: {}", reasons.join("; ")));
                 }
             };
             if imported.commits.is_empty() {
-                return hand_back(
-                    env,
-                    pr,
-                    &format!(
-                        "the merge station reported a fix in round {round_now} that changes nothing ({summary} remain)"
-                    ),
-                );
+                return hand_back(env, pr, &format!("the merge station reported a fix in round {round_now} that changes nothing ({summary} remain)"));
             }
             finish_fix(env, issue, pr, &imported.head)
         }
@@ -816,38 +539,20 @@ fn fix(
 fn finish_fix(env: &PrepEnv, issue: &str, pr: u64, local: &str) -> Step<PrepOutcome> {
     let before = env.git.rev_parse("HEAD").ok();
     match env.checks.run(issue, local) {
-        CheckState::Running => Ok(PrepOutcome::Waiting(format!(
-            "PR #{pr}: the project's checks run on the fix {local}"
-        ))),
-        CheckState::Failed(text) => hand_back(
-            env,
-            pr,
-            &format!("the fix {local} fails the project's checks, so it was not pushed:\n{text}"),
-        ),
+        CheckState::Running => Ok(PrepOutcome::Waiting(format!("PR #{pr}: the project's checks run on the fix {local}"))),
+        CheckState::Failed(text) => hand_back(env, pr, &format!("the fix {local} fails the project's checks, so it was not pushed:\n{text}")),
         // The push sends HEAD: it must be the commit the checks judged.
         CheckState::Passed if before.is_none() || env.git.rev_parse("HEAD").ok() != before => {
-            hand_back(
-                env,
-                pr,
-                &format!(
-                    "the worktree's head moved while the checks of the fix {local} ran, so it was not pushed"
-                ),
-            )
+            hand_back(env, pr, &format!("the worktree's head moved while the checks of the fix {local} ran, so it was not pushed"))
         }
         CheckState::Passed => match env.pusher.push(None) {
             PushOutcome::Pushed => {
                 reset_wait(env, issue);
-                Ok(PrepOutcome::Waiting(format!(
-                    "PR #{pr}: the fix {local} was pushed; waiting for its checks"
-                )))
+                Ok(PrepOutcome::Waiting(format!("PR #{pr}: the fix {local} was pushed; waiting for its checks")))
             }
-            PushOutcome::Rejected(why) => hand_back(
-                env,
-                pr,
-                &format!(
-                    "the fix {local} passed its checks but the push was rejected (a plain push; nothing is forced): {why}"
-                ),
-            ),
+            PushOutcome::Rejected(why) => {
+                hand_back(env, pr, &format!("the fix {local} passed its checks but the push was rejected (a plain push; nothing is forced): {why}"))
+            }
         },
     }
 }
@@ -862,16 +567,8 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -903,52 +600,21 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let root = std::fs::canonicalize(tmp.path()).unwrap();
             let origin = root.join("origin.git");
-            git(
-                &root,
-                &[
-                    "init",
-                    "-q",
-                    "--bare",
-                    "-b",
-                    "main",
-                    origin.to_str().unwrap(),
-                ],
-            );
+            git(&root, &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
             let work = root.join("work");
             let other = root.join("other");
-            git(
-                &root,
-                &[
-                    "clone",
-                    "-q",
-                    origin.to_str().unwrap(),
-                    work.to_str().unwrap(),
-                ],
-            );
+            git(&root, &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()]);
             identify(&work);
             commit_file(&work, "README.md", "readme\n");
             git(&work, &["push", "-q", "origin", "HEAD:main"]);
             git(&work, &["checkout", "-q", "-b", "clm-7-x"]);
             let head = commit_file(&work, "src/a.rs", "pub fn a() {}\n");
             git(&work, &["push", "-q", "origin", "clm-7-x"]);
-            git(
-                &root,
-                &[
-                    "clone",
-                    "-q",
-                    origin.to_str().unwrap(),
-                    other.to_str().unwrap(),
-                ],
-            );
+            git(&root, &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
             identify(&other);
             // Another person: a commit of the same change made in the same second must not be the PR's own commit.
             git(&other, &["config", "user.name", "Main"]);
-            World {
-                _tmp: tmp,
-                work,
-                other,
-                head,
-            }
+            World { _tmp: tmp, work, other, head }
         }
 
         fn main_moves(&self, file: &str, content: &str) {
@@ -974,17 +640,8 @@ mod tests {
     impl Pr {
         fn new(head: &str) -> Pr {
             Pr {
-                state: RefCell::new(PrState {
-                    state: "OPEN".into(),
-                    is_draft: false,
-                    base: "main".into(),
-                    head: head.into(),
-                    merge_state: "CLEAN".into(),
-                }),
-                lines: RefCell::new(vec![
-                    line("pass", "CI", 5),
-                    line("pass", "SonarCloud analysis", 5),
-                ]),
+                state: RefCell::new(PrState { state: "OPEN".into(), is_draft: false, base: "main".into(), head: head.into(), merge_state: "CLEAN".into() }),
+                lines: RefCell::new(vec![line("pass", "CI", 5), line("pass", "SonarCloud analysis", 5)]),
                 stderr: RefCell::new(String::new()),
                 changed: vec!["src/a.rs".into()],
                 logs: HashMap::new(),
@@ -998,11 +655,7 @@ mod tests {
     }
 
     fn line(bucket: &str, name: &str, run: u64) -> CheckLine {
-        CheckLine {
-            bucket: bucket.into(),
-            name: name.into(),
-            link: format!("https://github.com/o/r/actions/runs/{run}/job/1"),
-        }
+        CheckLine { bucket: bucket.into(), name: name.into(), link: format!("https://github.com/o/r/actions/runs/{run}/job/1") }
     }
 
     impl PrHost for Pr {
@@ -1016,10 +669,7 @@ mod tests {
             Ok(self.changed.clone())
         }
         fn failed_log(&self, run: u64) -> Result<String, String> {
-            self.logs
-                .get(&run)
-                .cloned()
-                .ok_or_else(|| "no log".to_string())
+            self.logs.get(&run).cloned().ok_or_else(|| "no log".to_string())
         }
         fn run_attempt(&self, _: u64) -> Result<u32, String> {
             Ok(self.attempt)
@@ -1030,10 +680,7 @@ mod tests {
         }
     }
 
-    struct FakeSonar(
-        RefCell<Result<SonarReport, String>>,
-        RefCell<Vec<(u64, String)>>,
-    );
+    struct FakeSonar(RefCell<Result<SonarReport, String>>, RefCell<Vec<(u64, String)>>);
 
     impl SonarSource for FakeSonar {
         fn pr_findings(&self, pr: u64, head: &str) -> Result<SonarReport, String> {
@@ -1043,12 +690,7 @@ mod tests {
     }
 
     fn clean() -> SonarReport {
-        SonarReport {
-            issues: vec![],
-            hotspots_to_review: 0,
-            gate_ok: true,
-            gate_conditions: vec![],
-        }
+        SonarReport { issues: vec![], hotspots_to_review: 0, gate_ok: true, gate_conditions: vec![] }
     }
 
     fn issue_report() -> SonarReport {
@@ -1073,11 +715,7 @@ mod tests {
     impl Pusher for FakePusher {
         fn push(&self, old_head: Option<&str>) -> PushOutcome {
             self.calls.borrow_mut().push(old_head.map(str::to_string));
-            if self.reject {
-                PushOutcome::Rejected("rejected: stale info".into())
-            } else {
-                PushOutcome::Pushed
-            }
+            if self.reject { PushOutcome::Rejected("rejected: stale info".into()) } else { PushOutcome::Pushed }
         }
     }
 
@@ -1089,26 +727,14 @@ mod tests {
     }
 
     impl Importer for FakeImporter {
-        fn import(
-            &self,
-            mode: Mode,
-            _: &[u8],
-            expect_head: &str,
-            ctx: &ImportCtx,
-        ) -> Result<Imported, ImportRefusal> {
-            self.modes.borrow_mut().push((
-                mode,
-                ctx.plan.to_string(),
-                ctx.red_key.map(str::to_string),
-            ));
+        fn import(&self, mode: Mode, _: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
+            self.modes.borrow_mut().push((mode, ctx.plan.to_string(), ctx.red_key.map(str::to_string)));
             let flow = match mode {
                 Mode::Docs => Flow::Docs,
                 Mode::Tests => Flow::Tests,
                 Mode::Red | Mode::Green => Flow::Code,
             };
-            self.calls
-                .borrow_mut()
-                .push((flow, expect_head.to_string()));
+            self.calls.borrow_mut().push((flow, expect_head.to_string()));
             self.result.borrow().clone()
         }
     }
@@ -1122,25 +748,13 @@ mod tests {
         fn run(&self, given: &str, _: &str) -> StationResult {
             self.givens.borrow_mut().push(given.to_string());
             let mut answers = self.answers.borrow_mut();
-            if answers.is_empty() {
-                StationResult {
-                    answer: Err("no answer queued".into()),
-                    bundle: None,
-                    halt: None,
-                }
-            } else {
-                answers.remove(0)
-            }
+            if answers.is_empty() { StationResult { answer: Err("no answer queued".into()), bundle: None, halt: None } } else { answers.remove(0) }
         }
     }
 
     fn fixed() -> StationResult {
         StationResult {
-            answer: Ok(MergeAnswer {
-                outcome: MergeOutcome::Fixed,
-                commits: vec!["abc fix".into()],
-                reason: String::new(),
-            }),
+            answer: Ok(MergeAnswer { outcome: MergeOutcome::Fixed, commits: vec!["abc fix".into()], reason: String::new() }),
             bundle: Some(vec![1, 2, 3]),
             halt: None,
         }
@@ -1186,17 +800,11 @@ mod tests {
                 sonar: FakeSonar(RefCell::new(Ok(clean())), RefCell::default()),
                 pusher: FakePusher::default(),
                 importer: FakeImporter {
-                    result: RefCell::new(Ok(Imported {
-                        head: NEW_HEAD.into(),
-                        commits: vec![NEW_HEAD.into()],
-                    })),
+                    result: RefCell::new(Ok(Imported { head: NEW_HEAD.into(), commits: vec![NEW_HEAD.into()] })),
                     calls: RefCell::default(),
                     modes: RefCell::default(),
                 },
-                station: FakeStation {
-                    answers: RefCell::default(),
-                    givens: RefCell::default(),
-                },
+                station: FakeStation { answers: RefCell::default(), givens: RefCell::default() },
                 checks: FakeChecks(RefCell::new(CheckState::Passed), RefCell::default()),
                 flow: Flow::Docs,
                 minutes_waited: 0,
@@ -1204,13 +812,8 @@ mod tests {
         }
 
         fn run(&self) -> PrepOutcome {
-            let shell = RealShell {
-                interrupted: || false,
-            };
-            let git = GitHost {
-                shell: &shell,
-                repo: self.world.work.clone(),
-            };
+            let shell = RealShell { interrupted: || false };
+            let git = GitHost { shell: &shell, repo: self.world.work.clone() };
             let env = PrepEnv {
                 git: &git,
                 pr: &self.pr,
@@ -1247,14 +850,10 @@ mod tests {
     #[test]
     fn a_rebase_conflict_is_a_hand_back_and_never_force_pushes() {
         let rig = Rig::new();
-        rig.world
-            .main_moves("src/a.rs", "pub fn a() { /* main's */ }\n");
+        rig.world.main_moves("src/a.rs", "pub fn a() { /* main's */ }\n");
         let before = rig.head();
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("conflicts") && text.contains("aborted"),
-            "{text}"
-        );
+        assert!(text.contains("conflicts") && text.contains("aborted"), "{text}");
         assert!(rig.pusher.calls.borrow().is_empty(), "no push of any kind");
         assert_eq!(rig.head(), before, "the worktree is as it was");
         assert!(git(&rig.world.work, &["status", "--porcelain"]).is_empty());
@@ -1267,11 +866,7 @@ mod tests {
         rig.world.main_moves("docs/new.md", "new\n");
         let old = rig.head();
         assert!(matches!(rig.run(), PrepOutcome::Waiting(why) if why.contains("rebased")));
-        assert_eq!(
-            *rig.pusher.calls.borrow(),
-            vec![Some(old.clone())],
-            "the lease names the pre-rebase head, which is the PR's head"
-        );
+        assert_eq!(*rig.pusher.calls.borrow(), vec![Some(old.clone())], "the lease names the pre-rebase head, which is the PR's head");
         assert_ne!(rig.head(), old, "the worktree was rebased");
         assert_eq!(rig.store.round(SHA_WORD, KIND_MAIN).unwrap(), 1);
     }
@@ -1279,16 +874,10 @@ mod tests {
     #[test]
     fn a_rejected_lease_push_is_a_hand_back() {
         let mut rig = Rig::new();
-        rig.pusher = FakePusher {
-            reject: true,
-            ..Default::default()
-        };
+        rig.pusher = FakePusher { reject: true, ..Default::default() };
         rig.world.main_moves("docs/new.md", "new\n");
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("push was rejected") && text.contains("stale info"),
-            "{text}"
-        );
+        assert!(text.contains("push was rejected") && text.contains("stale info"), "{text}");
     }
 
     #[test]
@@ -1297,10 +886,7 @@ mod tests {
         // Main takes the very same change: the PR's only commit becomes empty and drops out of the rebase.
         rig.world.main_moves("src/a.rs", "pub fn a() {}\n");
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("file set") && text.contains("src/a.rs"),
-            "{text}"
-        );
+        assert!(text.contains("file set") && text.contains("src/a.rs"), "{text}");
         assert!(rig.pusher.calls.borrow().is_empty());
     }
 
@@ -1319,26 +905,16 @@ mod tests {
     #[test]
     fn pending_ci_is_waiting_and_runs_no_station() {
         let rig = Rig::new();
-        rig.pr.set_lines(vec![
-            line("pass", "CI", 5),
-            line("pending", "SonarCloud analysis", 5),
-        ]);
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("pending", "SonarCloud analysis", 5)]);
         assert!(matches!(rig.run(), PrepOutcome::Waiting(why) if why.contains("pending")));
         assert_eq!(rig.station_calls(), 0);
-        assert!(
-            rig.importer.calls.borrow().is_empty()
-                && rig.pusher.calls.borrow().is_empty()
-                && rig.sonar.1.borrow().is_empty()
-        );
+        assert!(rig.importer.calls.borrow().is_empty() && rig.pusher.calls.borrow().is_empty() && rig.sonar.1.borrow().is_empty());
     }
 
     #[test]
     fn a_check_pending_past_the_patience_is_a_hand_back_not_a_wait_for_ever() {
         let mut rig = Rig::new();
-        rig.pr.set_lines(vec![
-            line("pass", "CI", 5),
-            line("pending", "SonarCloud analysis", 5),
-        ]);
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("pending", "SonarCloud analysis", 5)]);
         rig.minutes_waited = CI_PATIENCE_MINUTES;
         assert!(handed_back(rig.run()).contains("still pending after"));
         assert_eq!(rig.station_calls(), 0);
@@ -1360,17 +936,10 @@ mod tests {
         *rig.sonar.0.borrow_mut() = Err("api/issues/search answered HTTP 500".into());
         for _ in 0..MISSING_CHECK_WAITS {
             let outcome = rig.run();
-            assert!(
-                matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("Sonar cannot be read")),
-                "{outcome:?}"
-            );
+            assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("Sonar cannot be read")), "{outcome:?}");
         }
         assert!(matches!(rig.run(), PrepOutcome::HandedBack(why) if why.contains("HTTP 500")));
-        assert_eq!(
-            rig.station_calls(),
-            0,
-            "an unreadable Sonar is not a finding to fix"
-        );
+        assert_eq!(rig.station_calls(), 0, "an unreadable Sonar is not a finding to fix");
         // A stale analysis (the head the analysis is for) is the same Err.
         *rig.sonar.0.borrow_mut() = Err("Sonar's last analysed sha x is not the head y".into());
         assert!(!matches!(rig.run(), PrepOutcome::Ready));
@@ -1387,32 +956,16 @@ mod tests {
     fn three_fix_rounds_then_a_hand_back_with_what_is_wrong() {
         let rig = Rig::new();
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
-        rig.pr.set_lines(vec![
-            line("pass", "CI", 5),
-            line("pass", "SonarCloud analysis", 5),
-        ]);
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("pass", "SonarCloud analysis", 5)]);
         for round in 1..=MAX_FIX_ROUNDS {
             rig.station.answers.borrow_mut().push(fixed());
             let outcome = rig.run();
-            assert!(
-                matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("pushed")),
-                "round {round}: {outcome:?}"
-            );
+            assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("pushed")), "round {round}: {outcome:?}");
         }
         assert_eq!(rig.station_calls(), 3);
-        assert_eq!(
-            *rig.pusher.calls.borrow(),
-            vec![None, None, None],
-            "a fix is pushed plainly"
-        );
+        assert_eq!(*rig.pusher.calls.borrow(), vec![None, None, None], "a fix is pushed plainly");
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("3 rounds")
-                && text.contains("1 Sonar issue")
-                && text.contains("rust:S3776")
-                && text.contains("src/a.rs"),
-            "{text}"
-        );
+        assert!(text.contains("3 rounds") && text.contains("1 Sonar issue") && text.contains("rust:S3776") && text.contains("src/a.rs"), "{text}");
         assert_eq!(rig.station_calls(), 3, "no fourth round");
     }
 
@@ -1423,93 +976,39 @@ mod tests {
         rig.station.answers.borrow_mut().push(fixed());
         rig.run();
         let given = rig.station.givens.borrow()[0].clone();
-        for want in [
-            "## Given",
-            "Mode: kiln",
-            "PR: #7",
-            "Base: main",
-            &format!("Head: {}", rig.world.head),
-            "Flow: docs",
-            "rust:S3776",
-            "too complex",
-        ] {
+        for want in ["## Given", "Mode: kiln", "PR: #7", "Base: main", &format!("Head: {}", rig.world.head), "Flow: docs", "rust:S3776", "too complex"] {
             assert!(given.contains(want), "{want} in {given}");
         }
-        assert_eq!(
-            *rig.importer.calls.borrow(),
-            vec![(Flow::Docs, rig.world.head.clone())]
-        );
-        assert_eq!(
-            *rig.importer.modes.borrow(),
-            vec![(Mode::Docs, String::new(), None)]
-        );
-        assert_eq!(
-            *rig.checks.1.borrow(),
-            vec![NEW_HEAD.to_string()],
-            "the project's checks run on the imported head"
-        );
+        assert_eq!(*rig.importer.calls.borrow(), vec![(Flow::Docs, rig.world.head.clone())]);
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Docs, String::new(), None)]);
+        assert_eq!(*rig.checks.1.borrow(), vec![NEW_HEAD.to_string()], "the project's checks run on the imported head");
     }
 
     #[test]
     fn the_failing_text_is_redacted_and_cut_to_4000_characters() {
         let secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz0123";
-        let text = format!(
-            "error: Authorization: Bearer abcdef0123456789 and {secret} x-api-key: hunter2hunter2\n{}",
-            "y".repeat(10_000)
-        );
-        let given = given_text(
-            7,
-            "main",
-            "abc",
-            Flow::Tests,
-            &text,
-            &["hunter2hunter2".to_string()],
-        );
-        assert!(
-            !given.contains(secret)
-                && !given.contains("abcdef0123456789")
-                && !given.contains("hunter2"),
-            "{given}"
-        );
+        let text = format!("error: Authorization: Bearer abcdef0123456789 and {secret} x-api-key: hunter2hunter2\n{}", "y".repeat(10_000));
+        let given = given_text(7, "main", "abc", Flow::Tests, &text, &["hunter2hunter2".to_string()]);
+        assert!(!given.contains(secret) && !given.contains("abcdef0123456789") && !given.contains("hunter2"), "{given}");
         let failing = given.split("## Failing\n\n").nth(1).unwrap();
-        assert!(
-            failing.trim_end().chars().count() <= FAILING_TEXT_CHARS,
-            "{}",
-            failing.len()
-        );
+        assert!(failing.trim_end().chars().count() <= FAILING_TEXT_CHARS, "{}", failing.len());
         assert!(given.contains("Flow: tests"));
     }
 
     #[test]
     fn one_infrastructure_rerun_only() {
         let mut rig = Rig::new();
-        rig.pr.logs.insert(
-            9,
-            "step failed\nThe runner has received a shutdown signal\n".into(),
-        );
-        rig.pr.set_lines(vec![
-            line("fail", "Unit tests", 9),
-            line("pass", "SonarCloud analysis", 9),
-        ]);
+        rig.pr.logs.insert(9, "step failed\nThe runner has received a shutdown signal\n".into());
+        rig.pr.set_lines(vec![line("fail", "Unit tests", 9), line("pass", "SonarCloud analysis", 9)]);
         let outcome = rig.run();
-        assert!(
-            matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("re-run")),
-            "{outcome:?}"
-        );
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("re-run")), "{outcome:?}");
         assert_eq!(*rig.pr.reruns.borrow(), vec![9]);
         assert_eq!(rig.store.round(SHA_WORD, KIND_RERUN).unwrap(), 1);
         // Failing the same way again: the one re-run is used.
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("second") || text.contains("again") || text.contains("used"),
-            "{text}"
-        );
+        assert!(text.contains("second") || text.contains("again") || text.contains("used"), "{text}");
         assert_eq!(*rig.pr.reruns.borrow(), vec![9], "no second re-run");
-        assert_eq!(
-            rig.station_calls(),
-            0,
-            "infrastructure is not the station's"
-        );
+        assert_eq!(rig.station_calls(), 0, "infrastructure is not the station's");
         // A run on its second attempt is never re-run, even with the re-run unused.
         rig.store.reset_round(SHA_WORD, KIND_RERUN).unwrap();
         rig.pr.attempt = 2;
@@ -1521,19 +1020,10 @@ mod tests {
     fn a_station_asking_for_a_rerun_gets_the_one_and_only_the_one() {
         let mut rig = Rig::new();
         // Kiln reads this log as a real failure, so it reaches the station, which says it is infrastructure.
-        rig.pr
-            .logs
-            .insert(9, "test result: FAILED. 1 passed; 1 failed\n".into());
-        rig.pr.set_lines(vec![
-            line("fail", "Unit tests", 9),
-            line("pass", "SonarCloud analysis", 9),
-        ]);
+        rig.pr.logs.insert(9, "test result: FAILED. 1 passed; 1 failed\n".into());
+        rig.pr.set_lines(vec![line("fail", "Unit tests", 9), line("pass", "SonarCloud analysis", 9)]);
         let ask = || StationResult {
-            answer: Ok(MergeAnswer {
-                outcome: MergeOutcome::Rerun,
-                commits: vec![],
-                reason: "network timeout".into(),
-            }),
+            answer: Ok(MergeAnswer { outcome: MergeOutcome::Rerun, commits: vec![], reason: "network timeout".into() }),
             bundle: None,
             halt: None,
         };
@@ -1543,10 +1033,7 @@ mod tests {
         assert!(matches!(rig.run(), PrepOutcome::HandedBack(_)));
         assert_eq!(*rig.pr.reruns.borrow(), vec![9]);
         // Nothing failed to re-run: a request with no failed run listed is a hand-back.
-        rig.pr.set_lines(vec![
-            line("pass", "CI", 5),
-            line("pass", "SonarCloud analysis", 5),
-        ]);
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("pass", "SonarCloud analysis", 5)]);
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         rig.station.answers.borrow_mut().push(ask());
         assert!(handed_back(rig.run()).contains("no failed run"));
@@ -1555,21 +1042,12 @@ mod tests {
     #[test]
     fn a_failed_check_with_a_real_failure_goes_to_the_station_with_its_log_lines() {
         let mut rig = Rig::new();
-        rig.pr.logs.insert(
-            9,
-            "running\ntest result: FAILED. 1 passed; 1 failed\n".into(),
-        );
-        rig.pr.set_lines(vec![
-            line("fail", "Unit tests", 9),
-            line("pass", "SonarCloud analysis", 9),
-        ]);
+        rig.pr.logs.insert(9, "running\ntest result: FAILED. 1 passed; 1 failed\n".into());
+        rig.pr.set_lines(vec![line("fail", "Unit tests", 9), line("pass", "SonarCloud analysis", 9)]);
         rig.station.answers.borrow_mut().push(fixed());
         assert!(matches!(rig.run(), PrepOutcome::Waiting(_)));
         let given = rig.station.givens.borrow()[0].clone();
-        assert!(
-            given.contains("test result: FAILED") && given.contains("Unit tests"),
-            "{given}"
-        );
+        assert!(given.contains("test result: FAILED") && given.contains("Unit tests"), "{given}");
     }
 
     #[test]
@@ -1579,61 +1057,29 @@ mod tests {
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         rig.station.answers.borrow_mut().push(fixed());
         rig.run();
-        assert_eq!(
-            *rig.importer.modes.borrow(),
-            vec![(Mode::Green, String::new(), None)]
-        );
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Green, String::new(), None)]);
     }
 
     /// The station's bundle: `files` committed one by one on a clone of the PR's worktree, as the bundle of what is new.
     fn station_bundle(rig: &Rig, files: &[(&str, &str)]) -> Vec<u8> {
         let station = rig._dir.path().join("station");
-        git(
-            rig._dir.path(),
-            &[
-                "clone",
-                "-q",
-                rig.world.work.to_str().unwrap(),
-                station.to_str().unwrap(),
-            ],
-        );
+        git(rig._dir.path(), &["clone", "-q", rig.world.work.to_str().unwrap(), station.to_str().unwrap()]);
         identify(&station);
         for (file, content) in files {
             commit_file(&station, file, content);
         }
         let bundle = rig._dir.path().join("station.bundle");
-        git(
-            &station,
-            &[
-                "bundle",
-                "create",
-                "-q",
-                bundle.to_str().unwrap(),
-                &format!("{}..HEAD", rig.world.head),
-            ],
-        );
+        git(&station, &["bundle", "create", "-q", bundle.to_str().unwrap(), &format!("{}..HEAD", rig.world.head)]);
         std::fs::read(bundle).unwrap()
     }
 
     /// One pass like `Rig::run`, but the station's fix goes through the real import checks.
     fn run_with_real_import(rig: &Rig) -> PrepOutcome {
-        let shell = RealShell {
-            interrupted: || false,
-        };
-        let git = GitHost {
-            shell: &shell,
-            repo: rig.world.work.clone(),
-        };
+        let shell = RealShell { interrupted: || false };
+        let git = GitHost { shell: &shell, repo: rig.world.work.clone() };
         let scratch = rig._dir.path().join("scratch");
         std::fs::create_dir_all(&scratch).unwrap();
-        let importer = BundleImporter {
-            git: &git,
-            limits: ImportLimits {
-                max_bytes: 1 << 20,
-                max_files: 500,
-            },
-            scratch: &scratch,
-        };
+        let importer = BundleImporter { git: &git, limits: ImportLimits { max_bytes: 1 << 20, max_files: 500 }, scratch: &scratch };
         let env = PrepEnv {
             git: &git,
             pr: &rig.pr,
@@ -1653,10 +1099,7 @@ mod tests {
 
     #[test]
     fn the_merge_station_may_edit_source_but_not_tests() {
-        let fix = |bundle: Vec<u8>| StationResult {
-            bundle: Some(bundle),
-            ..fixed()
-        };
+        let fix = |bundle: Vec<u8>| StationResult { bundle: Some(bundle), ..fixed() };
         // Product code: imported under the green rules, checked, then pushed plainly.
         let mut rig = Rig::new();
         rig.flow = Flow::Code;
@@ -1664,43 +1107,21 @@ mod tests {
         let bundle = station_bundle(&rig, &[("src/lib.rs", "pub fn f() -> u8 {\n    7\n}\n")]);
         rig.station.answers.borrow_mut().push(fix(bundle));
         let outcome = run_with_real_import(&rig);
-        assert!(
-            matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("was pushed")),
-            "{outcome:?}"
-        );
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("was pushed")), "{outcome:?}");
         assert_ne!(rig.head(), rig.world.head, "the fix is in the worktree");
-        assert_eq!(
-            (
-                rig.checks.1.borrow().len(),
-                rig.pusher.calls.borrow().clone()
-            ),
-            (1, vec![None])
-        );
+        assert_eq!((rig.checks.1.borrow().len(), rig.pusher.calls.borrow().clone()), (1, vec![None]));
 
         // A test, or a file that guards the tests: refused, so nothing is imported, checked or pushed.
-        for path in [
-            "crates/x/src/tests.rs",
-            "tests/e2e/tests/a.spec.ts",
-            "crates/x/tests/a.rs",
-        ] {
+        for path in ["crates/x/src/tests.rs", "tests/e2e/tests/a.spec.ts", "crates/x/tests/a.rs"] {
             let mut rig = Rig::new();
             rig.flow = Flow::Code;
             *rig.sonar.0.borrow_mut() = Ok(issue_report());
-            let bundle = station_bundle(
-                &rig,
-                &[("src/lib.rs", "pub fn f() {}\n"), (path, "fn t() {}\n")],
-            );
+            let bundle = station_bundle(&rig, &[("src/lib.rs", "pub fn f() {}\n"), (path, "fn t() {}\n")]);
             rig.station.answers.borrow_mut().push(fix(bundle));
             let text = handed_back(run_with_real_import(&rig));
-            assert!(
-                text.contains("refused") && text.contains("test file") && text.contains(path),
-                "{path}: {text}"
-            );
+            assert!(text.contains("refused") && text.contains("test file") && text.contains(path), "{path}: {text}");
             assert_eq!(rig.head(), rig.world.head, "{path}: nothing was imported");
-            assert!(
-                rig.checks.1.borrow().is_empty() && rig.pusher.calls.borrow().is_empty(),
-                "{path}"
-            );
+            assert!(rig.checks.1.borrow().is_empty() && rig.pusher.calls.borrow().is_empty(), "{path}");
         }
     }
 
@@ -1711,25 +1132,11 @@ mod tests {
         rig.flow = Flow::Tests;
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         rig.station.answers.borrow_mut().push(fixed());
-        *rig.importer.result.borrow_mut() = Err(ImportRefusal(vec![
-            ".github/workflows/ci.yml: a guarded path".into(),
-        ]));
+        *rig.importer.result.borrow_mut() = Err(ImportRefusal(vec![".github/workflows/ci.yml: a guarded path".into()]));
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("refused")
-                && text.contains("guarded path")
-                && text.contains("nothing was imported or pushed"),
-            "{text}"
-        );
-        assert_eq!(
-            *rig.importer.calls.borrow(),
-            vec![(Flow::Tests, rig.world.head.clone())],
-            "the tests flow's rules judge it"
-        );
-        assert_eq!(
-            *rig.importer.modes.borrow(),
-            vec![(Mode::Tests, String::new(), None)]
-        );
+        assert!(text.contains("refused") && text.contains("guarded path") && text.contains("nothing was imported or pushed"), "{text}");
+        assert_eq!(*rig.importer.calls.borrow(), vec![(Flow::Tests, rig.world.head.clone())], "the tests flow's rules judge it");
+        assert_eq!(*rig.importer.modes.borrow(), vec![(Mode::Tests, String::new(), None)]);
         assert!(rig.checks.1.borrow().is_empty() && rig.pusher.calls.borrow().is_empty());
 
         // The import takes it (product code in an ordinary file) and the tests gate refuses it: not pushed.
@@ -1737,13 +1144,9 @@ mod tests {
         rig.flow = Flow::Tests;
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         rig.station.answers.borrow_mut().push(fixed());
-        *rig.checks.0.borrow_mut() =
-            CheckState::Failed("gate tests: crates/x/src/lib.rs changes more than tests".into());
+        *rig.checks.0.borrow_mut() = CheckState::Failed("gate tests: crates/x/src/lib.rs changes more than tests".into());
         let text = handed_back(rig.run());
-        assert!(
-            text.contains("fails the project's checks") && text.contains("more than tests"),
-            "{text}"
-        );
+        assert!(text.contains("fails the project's checks") && text.contains("more than tests"), "{text}");
         assert!(rig.pusher.calls.borrow().is_empty());
 
         // The station says stop itself.
@@ -1790,13 +1193,8 @@ mod tests {
         let rig = Rig::new();
         commit_file(&rig.world.work, "src/b.rs", "pub fn b() {}\n");
         let checks = MovingChecks(rig.world.work.clone());
-        let shell = RealShell {
-            interrupted: || false,
-        };
-        let git = GitHost {
-            shell: &shell,
-            repo: rig.world.work.clone(),
-        };
+        let shell = RealShell { interrupted: || false };
+        let git = GitHost { shell: &shell, repo: rig.world.work.clone() };
         let env = PrepEnv {
             git: &git,
             pr: &rig.pr,
@@ -1812,14 +1210,8 @@ mod tests {
             minutes_waited: 0,
         };
         let text = handed_back(prepare_pr(&env, SHA_WORD, 7));
-        assert!(
-            text.contains("moved while") && text.contains("not pushed"),
-            "{text}"
-        );
-        assert!(
-            rig.pusher.calls.borrow().is_empty(),
-            "nothing is pushed for a head the checks did not judge"
-        );
+        assert!(text.contains("moved while") && text.contains("not pushed"), "{text}");
+        assert!(rig.pusher.calls.borrow().is_empty(), "nothing is pushed for a head the checks did not judge");
     }
 
     #[test]
@@ -1828,23 +1220,11 @@ mod tests {
         rig.pr.state.borrow_mut().head = "2222222222222222222222222222222222222222".into();
         let text = handed_back(rig.run());
         assert!(text.contains("they differ"), "{text}");
-        for (state, draft, base) in [
-            ("CLOSED", false, "main"),
-            ("OPEN", true, "main"),
-            ("OPEN", false, "other"),
-        ] {
+        for (state, draft, base) in [("CLOSED", false, "main"), ("OPEN", true, "main"), ("OPEN", false, "other")] {
             let rig = Rig::new();
-            *rig.pr.state.borrow_mut() = PrState {
-                state: state.into(),
-                is_draft: draft,
-                base: base.into(),
-                head: rig.world.head.clone(),
-                merge_state: "CLEAN".into(),
-            };
-            assert!(
-                matches!(rig.run(), PrepOutcome::HandedBack(_)),
-                "{state} {draft} {base}"
-            );
+            *rig.pr.state.borrow_mut() =
+                PrState { state: state.into(), is_draft: draft, base: base.into(), head: rig.world.head.clone(), merge_state: "CLEAN".into() };
+            assert!(matches!(rig.run(), PrepOutcome::HandedBack(_)), "{state} {draft} {base}");
         }
     }
 
@@ -1854,39 +1234,19 @@ mod tests {
         assert_eq!(Rig::new().run(), PrepOutcome::Ready);
 
         // Not CLEAN.
-        for (merge_state, waits) in [
-            ("BEHIND", true),
-            ("UNKNOWN", true),
-            ("BLOCKED", false),
-            ("DIRTY", false),
-            ("UNSTABLE", false),
-            ("HAS_HOOKS", false),
-        ] {
+        for (merge_state, waits) in [("BEHIND", true), ("UNKNOWN", true), ("BLOCKED", false), ("DIRTY", false), ("UNSTABLE", false), ("HAS_HOOKS", false)] {
             let rig = Rig::new();
             rig.pr.state.borrow_mut().merge_state = merge_state.into();
             let outcome = rig.run();
             assert_ne!(outcome, PrepOutcome::Ready, "{merge_state}");
-            assert_eq!(
-                matches!(outcome, PrepOutcome::Waiting(_)),
-                waits,
-                "{merge_state}: {outcome:?}"
-            );
+            assert_eq!(matches!(outcome, PrepOutcome::Waiting(_)), waits, "{merge_state}: {outcome:?}");
         }
 
         // A check that is not green, pending, or not listed.
         for lines in [
-            vec![
-                line("fail", "CI", 5),
-                line("pass", "SonarCloud analysis", 5),
-            ],
-            vec![
-                line("cancel", "CI", 5),
-                line("pass", "SonarCloud analysis", 5),
-            ],
-            vec![
-                line("pending", "CI", 5),
-                line("pass", "SonarCloud analysis", 5),
-            ],
+            vec![line("fail", "CI", 5), line("pass", "SonarCloud analysis", 5)],
+            vec![line("cancel", "CI", 5), line("pass", "SonarCloud analysis", 5)],
+            vec![line("pending", "CI", 5), line("pass", "SonarCloud analysis", 5)],
             vec![line("pass", "CI", 5)],
             vec![],
         ] {
@@ -1896,11 +1256,7 @@ mod tests {
         }
         // Skipped checks are fine.
         let rig = Rig::new();
-        rig.pr.set_lines(vec![
-            line("pass", "CI", 5),
-            line("pass", "SonarCloud analysis", 5),
-            line("skipping", "Deploy", 5),
-        ]);
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("pass", "SonarCloud analysis", 5), line("skipping", "Deploy", 5)]);
         assert_eq!(rig.run(), PrepOutcome::Ready);
 
         // Findings: an issue goes to the station, a hotspot to a person, a failed gate to the station.
@@ -1911,20 +1267,13 @@ mod tests {
         assert_eq!(rig.station_calls(), 1);
 
         let rig = Rig::new();
-        *rig.sonar.0.borrow_mut() = Ok(SonarReport {
-            hotspots_to_review: 2,
-            ..clean()
-        });
+        *rig.sonar.0.borrow_mut() = Ok(SonarReport { hotspots_to_review: 2, ..clean() });
         let text = handed_back(rig.run());
         assert!(text.contains("2 security hotspot"), "{text}");
         assert_eq!(rig.station_calls(), 0);
 
         let rig = Rig::new();
-        *rig.sonar.0.borrow_mut() = Ok(SonarReport {
-            gate_ok: false,
-            gate_conditions: vec!["new_coverage is 61.0 (threshold LT 80)".into()],
-            ..clean()
-        });
+        *rig.sonar.0.borrow_mut() = Ok(SonarReport { gate_ok: false, gate_conditions: vec!["new_coverage is 61.0 (threshold LT 80)".into()], ..clean() });
         rig.station.answers.borrow_mut().push(fixed());
         assert!(matches!(rig.run(), PrepOutcome::Waiting(_)));
         assert!(rig.station.givens.borrow()[0].contains("new_coverage"));
@@ -1945,21 +1294,10 @@ mod tests {
     fn a_station_that_was_stopped_or_interrupted_is_neither_a_hand_back_nor_imported() {
         let rig = Rig::new();
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
-        let stop = Stop {
-            phrase: "Claude Login failed",
-            detail: "not signed in".into(),
-        };
-        rig.station.answers.borrow_mut().push(StationResult {
-            answer: Err("not signed in".into()),
-            bundle: None,
-            halt: Some(Halt::Stop(stop.clone())),
-        });
+        let stop = Stop { phrase: "Claude Login failed", detail: "not signed in".into() };
+        rig.station.answers.borrow_mut().push(StationResult { answer: Err("not signed in".into()), bundle: None, halt: Some(Halt::Stop(stop.clone())) });
         assert_eq!(rig.run(), PrepOutcome::Stopped(stop));
-        rig.station.answers.borrow_mut().push(StationResult {
-            answer: Err("interrupted".into()),
-            bundle: Some(vec![1]),
-            halt: Some(Halt::Interrupted),
-        });
+        rig.station.answers.borrow_mut().push(StationResult { answer: Err("interrupted".into()), bundle: Some(vec![1]), halt: Some(Halt::Interrupted) });
         assert_eq!(rig.run(), PrepOutcome::Interrupted);
         assert!(rig.pusher.calls.borrow().is_empty() && rig.importer.calls.borrow().is_empty());
     }
@@ -1969,17 +1307,10 @@ mod tests {
         let rig = Rig::new();
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         assert!(handed_back(rig.run()).contains("no usable answer"));
-        rig.station.answers.borrow_mut().push(StationResult {
-            answer: fixed().answer,
-            bundle: None,
-            halt: None,
-        });
+        rig.station.answers.borrow_mut().push(StationResult { answer: fixed().answer, bundle: None, halt: None });
         assert!(handed_back(rig.run()).contains("no commits"));
         rig.station.answers.borrow_mut().push(fixed());
-        *rig.importer.result.borrow_mut() = Ok(Imported {
-            head: rig.world.head.clone(),
-            commits: vec![],
-        });
+        *rig.importer.result.borrow_mut() = Ok(Imported { head: rig.world.head.clone(), commits: vec![] });
         assert!(handed_back(rig.run()).contains("changes nothing"));
         assert!(rig.pusher.calls.borrow().is_empty());
     }

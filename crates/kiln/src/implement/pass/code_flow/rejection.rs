@@ -22,9 +22,7 @@ use kiln_core::accept_verdict::{OwnerFinding, OwnerKind, parse_owner_verdict};
 use kiln_core::record::RecordKind;
 
 use super::{capped, defused, ends, green, red};
-use crate::implement::pass::{
-    ACCEPT, Ctx, End, ImplementEnv, Next, accept, bump, interrupted, pr_end,
-};
+use crate::implement::pass::{ACCEPT, Ctx, End, ImplementEnv, Next, accept, bump, interrupted, pr_end};
 
 /// What a round says to the stations: its number, the head the gates last passed (the red gate's base) and the findings, worded for
 /// the test-writer and for the implementer. The findings are model text: defused and capped.
@@ -36,32 +34,16 @@ pub(super) struct Round {
 }
 
 /// Words that put a finding about how the app looks, which no test of the repository is likely to check.
-const PRESENTATION: [&str; 14] = [
-    "colour",
-    "color",
-    "contrast",
-    "spacing",
-    "padding",
-    "margin",
-    "alignment",
-    "font",
-    "typo",
-    "spelling",
-    "wording",
-    "shadow",
-    "border",
-    "pixel",
-];
+const PRESENTATION: [&str; 14] =
+    ["colour", "color", "contrast", "spacing", "padding", "margin", "alignment", "font", "typo", "spelling", "wording", "shadow", "border", "pixel"];
 
 /// Whether a finding is about how the app looks only (its `observed` text; a finding with none of these words needs a test).
 fn looks_only(finding: &OwnerFinding) -> bool {
     // Whole words, a plural too: `margin` is not `marginal`, nor `pixel` `pixelated`.
     let observed = finding.observed.to_lowercase();
-    observed.split(|c: char| !c.is_alphanumeric()).any(|w| {
-        PRESENTATION.iter().any(|kw| {
-            w == *kw || w.strip_suffix('s') == Some(kw) || w.strip_suffix("es") == Some(kw)
-        })
-    })
+    observed
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| PRESENTATION.iter().any(|kw| w == *kw || w.strip_suffix('s') == Some(kw) || w.strip_suffix("es") == Some(kw)))
 }
 
 /// Whether the round needs tests written: unless every finding is about how the app looks, it does.
@@ -76,34 +58,20 @@ fn findings_of(env: &ImplementEnv, cx: &Ctx, k: u32) -> Option<Vec<OwnerFinding>
         .facts
         .records
         .iter()
-        .filter(|r| {
-            env.trust.counts(r) && matches!(&r.kind, RecordKind::Rejected { k: n, .. } if *n == k)
-        })
+        .filter(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Rejected { k: n, .. } if *n == k))
         .max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
     let RecordKind::Rejected { sha, .. } = &record.kind else {
         return None;
     };
-    let body = &cx
-        .text
-        .comments
-        .iter()
-        .find(|c| c.id == record.comment_id)?
-        .body;
+    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
     let verdict = parse_owner_verdict(&verdict_in_record(body)?).ok()?;
-    (verdict.verdict == OwnerKind::Reject && verdict.head == *sha && !verdict.findings.is_empty())
-        .then_some(verdict.findings)
+    (verdict.verdict == OwnerKind::Reject && verdict.head == *sha && !verdict.findings.is_empty()).then_some(verdict.findings)
 }
 
 fn findings_text(k: u32, findings: &[OwnerFinding]) -> String {
-    let mut text =
-        format!("Rejection {k}'s findings (the product owner's, from using the running app):\n");
+    let mut text = format!("Rejection {k}'s findings (the product owner's, from using the running app):\n");
     for f in findings {
-        text.push_str(&format!(
-            "- Criterion {}:\n  Observed: {}\n  Steps: {}\n",
-            f.criterion,
-            defused(&f.observed),
-            defused(&f.steps)
-        ));
+        text.push_str(&format!("- Criterion {}:\n  Observed: {}\n  Steps: {}\n", f.criterion, defused(&f.observed), defused(&f.steps)));
     }
     capped(&text)
 }
@@ -132,11 +100,7 @@ fn last_green(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
         .iter()
         .filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::Green { .. }))
         .max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
-    if let RecordKind::Green { sha, .. } = &record.kind {
-        Some(sha.clone())
-    } else {
-        None
-    }
+    if let RecordKind::Green { sha, .. } = &record.kind { Some(sha.clone()) } else { None }
 }
 
 /// The rejections the newest green record that counts carries: its `Fixes rejection:` lines, which every later green record of the
@@ -152,10 +116,7 @@ pub(super) fn carried(env: &ImplementEnv, cx: &Ctx) -> Vec<u32> {
         .max_by_key(|r| (r.created_at, r.comment_id.clone()));
     match newest.map(|r| &r.kind) {
         // No line to carry needs no question of git.
-        Some(RecordKind::Green {
-            sha,
-            fixes_rejection,
-        }) if !fixes_rejection.is_empty() && env.git.is_ancestor(&cx.ws.dir, sha, &cx.head) => {
+        Some(RecordKind::Green { sha, fixes_rejection }) if !fixes_rejection.is_empty() && env.git.is_ancestor(&cx.ws.dir, sha, &cx.head) => {
             fixes_rejection.clone()
         }
         _ => Vec::new(),
@@ -177,31 +138,19 @@ fn red_for(env: &ImplementEnv, cx: &Ctx, k: u32) -> bool {
         .records
         .iter()
         .filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::Red { .. }))
-        .any(|r| {
-            cx.text
-                .comments
-                .iter()
-                .find(|c| c.id == r.comment_id)
-                .and_then(|c| kiln_core::implement_text::red_for_rejection(&c.body))
-                == Some(k)
-        })
+        .any(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id).and_then(|c| kiln_core::implement_text::red_for_rejection(&c.body)) == Some(k))
 }
 
 /// Counts the round once: the counter is raised the first time the round is met (a kill between the two writes counts it again,
 /// which only brings the limit nearer). Past `rounds.accept` the round is not built.
 fn count_round(env: &ImplementEnv, cx: &Ctx, k: u32) -> Result<Option<u32>, End> {
     let mark = format!("rejection-round-{k}");
-    let marked = env
-        .store
-        .mark(cx.id, &mark)
-        .map_err(|e| End::Failed(e.to_string()))?;
+    let marked = env.store.mark(cx.id, &mark).map_err(|e| End::Failed(e.to_string()))?;
     if marked.is_some() {
         return Ok(None);
     }
     let n = bump(env, cx.id, ACCEPT)?;
-    env.store
-        .set_mark(cx.id, &mark, (env.now)())
-        .map_err(|e| End::Failed(e.to_string()))?;
+    env.store.set_mark(cx.id, &mark, (env.now)()).map_err(|e| End::Failed(e.to_string()))?;
     Ok((n > env.cfg.rounds_accept).then_some(n))
 }
 
@@ -211,14 +160,7 @@ fn defer(env: &ImplementEnv, cx: &Ctx, reason: &str) -> Result<Next, End> {
     let label = &env.cfg.needs_review_label;
     let found = env.pubr.find_pr(&cx.raw.branch).map_err(|e| pr_end(&e))?;
     let Some(pr) = found.pr.filter(|p| p.author_is_bot) else {
-        return Err(ends(
-            env,
-            cx.id,
-            label,
-            &format!(
-                "The rejection could not be deferred ({reason}): no open PR of the App holds the branch."
-            ),
-        ));
+        return Err(ends(env, cx.id, label, &format!("The rejection could not be deferred ({reason}): no open PR of the App holds the branch.")));
     };
     if pr.head != cx.head {
         let why = format!(
@@ -241,31 +183,16 @@ pub(super) fn run(env: &ImplementEnv, cx: &Ctx, k: u32) -> Result<Next, End> {
     let label = &env.cfg.needs_review_label;
     // The product owner rejects only below `rounds.accept`: a record of the limit's round is not honoured.
     if k >= env.cfg.rounds_accept {
-        return defer(
-            env,
-            cx,
-            &format!("rejected {k} times, the limit (rounds.accept)"),
-        );
+        return defer(env, cx, &format!("rejected {k} times, the limit (rounds.accept)"));
     }
     let Some(findings) = findings_of(env, cx, k) else {
         return defer(env, cx, &format!("rejection {k}'s findings cannot be read"));
     };
     if let Some(n) = count_round(env, cx, k)? {
-        return defer(
-            env,
-            cx,
-            &format!("rejected {n} times, the limit (rounds.accept)"),
-        );
+        return defer(env, cx, &format!("rejected {n} times, the limit (rounds.accept)"));
     }
     let Some(start) = last_green(env, cx) else {
-        return Err(ends(
-            env,
-            cx.id,
-            label,
-            &format!(
-                "Rejection {k} is to be built, but no green record that counts names the head the gates last passed."
-            ),
-        ));
+        return Err(ends(env, cx.id, label, &format!("Rejection {k} is to be built, but no green record that counts names the head the gates last passed.")));
     };
     // `START` is the worktree's HEAD or in its history: else the new tests cannot be told from the old, and a person looks.
     if start != cx.head && !env.git.is_ancestor(&cx.ws.dir, &start, &cx.head) {
@@ -279,11 +206,7 @@ pub(super) fn run(env: &ImplementEnv, cx: &Ctx, k: u32) -> Result<Next, End> {
     let tests_written = red_for(env, cx, k);
     if needs_test(&findings) && !tests_written {
         // The tests are still to be written (the head is where the gates last passed) or their commit is to be gated.
-        return if cx.head == start {
-            red::build(env, cx, Some(&round.for_tests))
-        } else {
-            red::gate_for(env, cx, &round)
-        };
+        return if cx.head == start { red::build(env, cx, Some(&round.for_tests)) } else { red::gate_for(env, cx, &round) };
     }
     // Where the implementer starts from: the round's red commit (as the history has it now), or the last green head.
     let base = if tests_written {
@@ -317,42 +240,21 @@ mod tests {
     use super::*;
 
     fn finding(observed: &str) -> OwnerFinding {
-        OwnerFinding {
-            criterion: 1,
-            observed: observed.into(),
-            steps: "open the page".into(),
-        }
+        OwnerFinding { criterion: 1, observed: observed.into(), steps: "open the page".into() }
     }
 
     #[test]
     fn a_presentation_word_is_matched_whole() {
-        assert!(looks_only(&finding(
-            "The Typo in the heading, and the colour is off."
-        )));
+        assert!(looks_only(&finding("The Typo in the heading, and the colour is off.")));
         assert!(looks_only(&finding("the borders and the fonts differ")));
-        assert!(
-            !looks_only(&finding("the prototype page is missing")),
-            "'typo' is not in 'prototype'"
-        );
-        assert!(
-            !looks_only(&finding("a marginal gain is shown as a loss")),
-            "'margin' is not in 'marginal'"
-        );
-        assert!(
-            !looks_only(&finding("the pixelated map never loads")),
-            "'pixel' is not in 'pixelated'"
-        );
+        assert!(!looks_only(&finding("the prototype page is missing")), "'typo' is not in 'prototype'");
+        assert!(!looks_only(&finding("a marginal gain is shown as a loss")), "'margin' is not in 'marginal'");
+        assert!(!looks_only(&finding("the pixelated map never loads")), "'pixel' is not in 'pixelated'");
     }
 
     #[test]
     fn a_mixed_set_of_findings_still_needs_a_test() {
-        assert!(!needs_test(&[
-            finding("the colour is wrong"),
-            finding("wrong spelling")
-        ]));
-        assert!(needs_test(&[
-            finding("the colour is wrong"),
-            finding("the street cannot be deleted")
-        ]));
+        assert!(!needs_test(&[finding("the colour is wrong"), finding("wrong spelling")]));
+        assert!(needs_test(&[finding("the colour is wrong"), finding("the street cannot be deleted")]));
     }
 }

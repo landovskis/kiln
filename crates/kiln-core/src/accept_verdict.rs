@@ -114,78 +114,40 @@ fn only_keys(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(
 
 /// A positive number that fits `u32`.
 fn id_field(value: &Value, key: &str) -> Result<u32, String> {
-    let n = value
-        .get(key)
-        .ok_or_else(|| format!("`{key}` is missing"))?;
-    n.as_u64()
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|n| *n > 0)
-        .ok_or_else(|| format!("`{key}` must be a positive whole number"))
+    let n = value.get(key).ok_or_else(|| format!("`{key}` is missing"))?;
+    n.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0).ok_or_else(|| format!("`{key}` must be a positive whole number"))
 }
 
 /// `[A-Za-z0-9][A-Za-z0-9.-]*\.png`, a plain file name in the scratch folder.
 fn png_name(name: &str) -> bool {
-    let first = name
-        .bytes()
-        .next()
-        .is_some_and(|b| b.is_ascii_alphanumeric());
-    first
-        && name.ends_with(".png")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    let first = name.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric());
+    first && name.ends_with(".png") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 /// A path relative to the scratch folder: not blank, not absolute, never
 /// stepping up with `..`.
 fn script_path(path: &str) -> bool {
-    !path.trim().is_empty()
-        && !path.starts_with('/')
-        && !path.split(['/', '\\']).any(|part| part == "..")
+    !path.trim().is_empty() && !path.starts_with('/') && !path.split(['/', '\\']).any(|part| part == "..")
 }
 
 fn criterion(value: &Value) -> Result<Criterion, String> {
-    let map = object(value, "a criteria entry")?
-        .as_object()
-        .ok_or("a criteria entry must be a JSON object")?;
-    only_keys(
-        map,
-        &["id", "did", "saw", "screenshot", "script"],
-        "a criteria entry",
-    )?;
+    let map = object(value, "a criteria entry")?.as_object().ok_or("a criteria entry must be a JSON object")?;
+    only_keys(map, &["id", "did", "saw", "screenshot", "script"], "a criteria entry")?;
     let screenshot = filled_field(value, "screenshot")?;
     if !png_name(&screenshot) {
-        return Err(format!(
-            "`screenshot` is not a plain `.png` file name: {}",
-            shown(&screenshot)
-        ));
+        return Err(format!("`screenshot` is not a plain `.png` file name: {}", shown(&screenshot)));
     }
     let script = filled_field(value, "script")?;
     if !script_path(&script) {
-        return Err(format!(
-            "`script` is not a path inside the scratch folder: {}",
-            shown(&script)
-        ));
+        return Err(format!("`script` is not a path inside the scratch folder: {}", shown(&script)));
     }
-    Ok(Criterion {
-        id: id_field(value, "id")?,
-        did: filled_field(value, "did")?,
-        saw: filled_field(value, "saw")?,
-        screenshot,
-        script,
-    })
+    Ok(Criterion { id: id_field(value, "id")?, did: filled_field(value, "did")?, saw: filled_field(value, "saw")?, screenshot, script })
 }
 
 fn finding(value: &Value) -> Result<OwnerFinding, String> {
-    let map = object(value, "a findings entry")?
-        .as_object()
-        .ok_or("a findings entry must be a JSON object")?;
+    let map = object(value, "a findings entry")?.as_object().ok_or("a findings entry must be a JSON object")?;
     only_keys(map, &["criterion", "observed", "steps"], "a findings entry")?;
-    Ok(OwnerFinding {
-        criterion: id_field(value, "criterion")?,
-        observed: filled_field(value, "observed")?,
-        steps: filled_field(value, "steps")?,
-    })
+    Ok(OwnerFinding { criterion: id_field(value, "criterion")?, observed: filled_field(value, "observed")?, steps: filled_field(value, "steps")? })
 }
 
 /// The list under `key`: `None` when the key is absent, an error unless it is an array.
@@ -203,14 +165,8 @@ fn list<'a>(value: &'a Value, key: &str) -> Result<Option<&'a Vec<Value>>, Strin
 /// scripts are real is `gate.py verdict`'s to say.
 pub fn parse_owner_verdict(raw: &str) -> Result<OwnerVerdict, String> {
     let value = parse_text(raw)?;
-    let map = value
-        .as_object()
-        .ok_or("the verdict must be a JSON object")?;
-    only_keys(
-        map,
-        &["verdict", "head", "criteria", "findings", "reason", "ideas"],
-        "the verdict",
-    )?;
+    let map = value.as_object().ok_or("the verdict must be a JSON object")?;
+    only_keys(map, &["verdict", "head", "criteria", "findings", "reason", "ideas"], "the verdict")?;
     let verdict = match map.get("verdict").and_then(Value::as_str) {
         Some("accept") => OwnerKind::Accept,
         Some("reject") => OwnerKind::Reject,
@@ -230,43 +186,24 @@ pub fn parse_owner_verdict(raw: &str) -> Result<OwnerVerdict, String> {
     };
     let (criteria, findings) = (list(&value, "criteria")?, list(&value, "findings")?);
     if verdict != OwnerKind::CannotJudge && (criteria.is_none() || findings.is_none()) {
-        return Err(format!(
-            "a verdict of `{}` needs both `criteria` and `findings`",
-            if verdict == OwnerKind::Accept {
-                "accept"
-            } else {
-                "reject"
-            }
-        ));
+        return Err(format!("a verdict of `{}` needs both `criteria` and `findings`", if verdict == OwnerKind::Accept { "accept" } else { "reject" }));
     }
-    let criteria: Vec<Criterion> = criteria.map_or(Ok(vec![]), |a| {
-        a.iter().map(criterion).collect::<Result<_, _>>()
-    })?;
-    let findings: Vec<OwnerFinding> = findings.map_or(Ok(vec![]), |a| {
-        a.iter().map(finding).collect::<Result<_, _>>()
-    })?;
+    let criteria: Vec<Criterion> = criteria.map_or(Ok(vec![]), |a| a.iter().map(criterion).collect::<Result<_, _>>())?;
+    let findings: Vec<OwnerFinding> = findings.map_or(Ok(vec![]), |a| a.iter().map(finding).collect::<Result<_, _>>())?;
     for (i, c) in criteria.iter().enumerate() {
         if criteria[..i].iter().any(|earlier| earlier.id == c.id) {
             return Err(format!("`criteria` names criterion {} twice", c.id));
         }
     }
-    if let Some(f) = findings
-        .iter()
-        .find(|f| !criteria.iter().any(|c| c.id == f.criterion))
-    {
-        return Err(format!(
-            "a finding names `criterion` {}, which is not in `criteria`",
-            f.criterion
-        ));
+    if let Some(f) = findings.iter().find(|f| !criteria.iter().any(|c| c.id == f.criterion)) {
+        return Err(format!("a finding names `criterion` {}, which is not in `criteria`", f.criterion));
     }
     match verdict {
         OwnerKind::Accept => {
             let mut ids: Vec<u32> = criteria.iter().map(|c| c.id).collect();
             ids.sort_unstable();
             if ids != [1, 2, 3, 4] {
-                return Err(
-                    "an accept needs one entry in `criteria` for each of 1 to 4".to_string()
-                );
+                return Err("an accept needs one entry in `criteria` for each of 1 to 4".to_string());
             }
             if !findings.is_empty() {
                 return Err("an accept has no `findings`".to_string());
@@ -279,18 +216,8 @@ pub fn parse_owner_verdict(raw: &str) -> Result<OwnerVerdict, String> {
         }
         OwnerKind::CannotJudge => {}
     }
-    let screenshots = criteria
-        .iter()
-        .map(|c| (c.id, c.screenshot.clone()))
-        .collect();
-    Ok(OwnerVerdict {
-        verdict,
-        head,
-        criteria,
-        findings,
-        reason,
-        screenshots,
-    })
+    let screenshots = criteria.iter().map(|c| (c.id, c.screenshot.clone())).collect();
+    Ok(OwnerVerdict { verdict, head, criteria, findings, reason, screenshots })
 }
 
 #[cfg(test)]
@@ -347,25 +274,11 @@ mod tests {
         assert_eq!(v.criteria.len(), 4);
         assert_eq!(
             v.criteria[2],
-            Criterion {
-                id: 3,
-                did: "opened the page".into(),
-                saw: "the street".into(),
-                screenshot: "c3.png".into(),
-                script: "c3.py".into()
-            }
+            Criterion { id: 3, did: "opened the page".into(), saw: "the street".into(), screenshot: "c3.png".into(), script: "c3.py".into() }
         );
         assert!(v.findings.is_empty());
         assert_eq!(v.reason, None);
-        assert_eq!(
-            v.screenshots,
-            vec![
-                (1, "c1.png".to_string()),
-                (2, "c2.png".to_string()),
-                (3, "c3.png".to_string()),
-                (4, "c4.png".to_string())
-            ]
-        );
+        assert_eq!(v.screenshots, vec![(1, "c1.png".to_string()), (2, "c2.png".to_string()), (3, "c3.png".to_string()), (4, "c4.png".to_string())]);
     }
 
     #[test]
@@ -373,14 +286,7 @@ mod tests {
         let v = parse_owner_verdict(&text(&reject())).unwrap();
         assert_eq!(v.verdict, OwnerKind::Reject);
         assert_eq!(v.criteria.len(), 2);
-        assert_eq!(
-            v.findings,
-            vec![OwnerFinding {
-                criterion: 2,
-                observed: "nothing moved".into(),
-                steps: "click twice".into()
-            }]
-        );
+        assert_eq!(v.findings, vec![OwnerFinding { criterion: 2, observed: "nothing moved".into(), steps: "click twice".into() }]);
         assert_eq!(v.screenshots.len(), 2);
     }
 
@@ -390,47 +296,22 @@ mod tests {
         assert_eq!(v.verdict, OwnerKind::CannotJudge);
         assert_eq!(v.reason.as_deref(), Some("the app did not start"));
         assert!(v.criteria.is_empty() && v.findings.is_empty() && v.screenshots.is_empty());
-        let given = with(
-            with(cannot(), "criteria", json!([criterion(1)])),
-            "findings",
-            json!([]),
-        );
-        assert_eq!(
-            parse_owner_verdict(&text(&given)).unwrap().screenshots,
-            vec![(1, "c1.png".to_string())]
-        );
+        let given = with(with(cannot(), "criteria", json!([criterion(1)])), "findings", json!([]));
+        assert_eq!(parse_owner_verdict(&text(&given)).unwrap().screenshots, vec![(1, "c1.png".to_string())]);
     }
 
     #[test]
     fn a_cannot_judge_needs_a_filled_reason_and_the_others_refuse_one() {
-        err(
-            parse_owner_verdict(&text(&without(cannot(), "reason"))),
-            "reason",
-        );
-        err(
-            parse_owner_verdict(&text(&with(cannot(), "reason", json!(" ")))),
-            "reason",
-        );
-        err(
-            parse_owner_verdict(&text(&with(cannot(), "reason", json!(1)))),
-            "reason",
-        );
-        err(
-            parse_owner_verdict(&text(&with(accept(), "reason", json!("x")))),
-            "reason",
-        );
-        err(
-            parse_owner_verdict(&text(&with(reject(), "reason", json!("")))),
-            "reason",
-        );
+        err(parse_owner_verdict(&text(&without(cannot(), "reason"))), "reason");
+        err(parse_owner_verdict(&text(&with(cannot(), "reason", json!(" ")))), "reason");
+        err(parse_owner_verdict(&text(&with(cannot(), "reason", json!(1)))), "reason");
+        err(parse_owner_verdict(&text(&with(accept(), "reason", json!("x")))), "reason");
+        err(parse_owner_verdict(&text(&with(reject(), "reason", json!("")))), "reason");
     }
 
     #[test]
     fn an_unknown_key_is_refused_anywhere_but_ideas_is_kept_out() {
-        err(
-            parse_owner_verdict(&text(&with(accept(), "extra", json!(1)))),
-            "extra",
-        );
+        err(parse_owner_verdict(&text(&with(accept(), "extra", json!(1)))), "extra");
         let mut v = accept();
         v["criteria"][0]["extra"] = json!(1);
         err(parse_owner_verdict(&text(&v)), "extra");
@@ -438,14 +319,8 @@ mod tests {
         v["findings"][0]["extra"] = json!(1);
         err(parse_owner_verdict(&text(&v)), "extra");
         assert!(parse_owner_verdict(&text(&without(accept(), "ideas"))).is_ok());
-        err(
-            parse_owner_verdict(&text(&with(accept(), "ideas", json!("x")))),
-            "ideas",
-        );
-        err(
-            parse_owner_verdict(&text(&with(accept(), "ideas", json!([1])))),
-            "ideas",
-        );
+        err(parse_owner_verdict(&text(&with(accept(), "ideas", json!("x")))), "ideas");
+        err(parse_owner_verdict(&text(&with(accept(), "ideas", json!([1])))), "ideas");
     }
 
     #[test]
@@ -458,10 +333,7 @@ mod tests {
 
     #[test]
     fn a_screenshot_must_be_a_plain_png_name() {
-        for bad in [
-            "../x.png", "a/b.png", "x.jpg", ".x.png", "-x.png", "x.png/", "x y.png", "x.PNG",
-            ".png", "", "x.png\n", "/x.png",
-        ] {
+        for bad in ["../x.png", "a/b.png", "x.jpg", ".x.png", "-x.png", "x.png/", "x y.png", "x.PNG", ".png", "", "x.png\n", "/x.png"] {
             let mut v = accept();
             v["criteria"][0]["screenshot"] = json!(bad);
             err(parse_owner_verdict(&text(&v)), "screenshot");
@@ -496,40 +368,18 @@ mod tests {
         let mut v = accept();
         v["criteria"][3] = criterion(3);
         err(parse_owner_verdict(&text(&v)), "criteria");
-        let v = with(
-            accept(),
-            "findings",
-            json!([{ "criterion": 1, "observed": "o", "steps": "s" }]),
-        );
+        let v = with(accept(), "findings", json!([{ "criterion": 1, "observed": "o", "steps": "s" }]));
         err(parse_owner_verdict(&text(&v)), "findings");
-        err(
-            parse_owner_verdict(&text(&without(accept(), "findings"))),
-            "findings",
-        );
-        err(
-            parse_owner_verdict(&text(&without(accept(), "criteria"))),
-            "criteria",
-        );
+        err(parse_owner_verdict(&text(&without(accept(), "findings"))), "findings");
+        err(parse_owner_verdict(&text(&without(accept(), "criteria"))), "criteria");
     }
 
     #[test]
     fn a_reject_needs_findings_that_name_listed_criteria() {
-        err(
-            parse_owner_verdict(&text(&with(reject(), "findings", json!([])))),
-            "findings",
-        );
-        err(
-            parse_owner_verdict(&text(&without(reject(), "findings"))),
-            "findings",
-        );
-        err(
-            parse_owner_verdict(&text(&without(reject(), "criteria"))),
-            "criteria",
-        );
-        err(
-            parse_owner_verdict(&text(&with(reject(), "criteria", json!([])))),
-            "criteria",
-        );
+        err(parse_owner_verdict(&text(&with(reject(), "findings", json!([])))), "findings");
+        err(parse_owner_verdict(&text(&without(reject(), "findings"))), "findings");
+        err(parse_owner_verdict(&text(&without(reject(), "criteria"))), "criteria");
+        err(parse_owner_verdict(&text(&with(reject(), "criteria", json!([])))), "criteria");
         let mut v = reject();
         v["findings"][0]["criterion"] = json!(3);
         err(parse_owner_verdict(&text(&v)), "criterion");
@@ -560,13 +410,7 @@ mod tests {
             v["criteria"][0].as_object_mut().unwrap().remove(key);
             err(parse_owner_verdict(&text(&v)), key);
         }
-        for (key, bad) in [
-            ("criterion", json!("2")),
-            ("criterion", json!(0)),
-            ("observed", json!(" ")),
-            ("steps", json!("")),
-            ("steps", json!(1)),
-        ] {
+        for (key, bad) in [("criterion", json!("2")), ("criterion", json!(0)), ("observed", json!(" ")), ("steps", json!("")), ("steps", json!(1))] {
             let mut v = reject();
             v["findings"][0][key] = bad;
             err(parse_owner_verdict(&text(&v)), key);
@@ -576,57 +420,32 @@ mod tests {
             v["findings"][0].as_object_mut().unwrap().remove(key);
             err(parse_owner_verdict(&text(&v)), key);
         }
-        err(
-            parse_owner_verdict(&text(&with(accept(), "criteria", json!({})))),
-            "criteria",
-        );
-        err(
-            parse_owner_verdict(&text(&with(accept(), "criteria", json!([1, 2, 3, 4])))),
-            "criteria",
-        );
+        err(parse_owner_verdict(&text(&with(accept(), "criteria", json!({})))), "criteria");
+        err(parse_owner_verdict(&text(&with(accept(), "criteria", json!([1, 2, 3, 4])))), "criteria");
     }
 
     #[test]
     fn the_verdict_and_head_are_checked() {
         for bad in [json!("pass"), json!("Accept"), json!(1), json!(null)] {
-            err(
-                parse_owner_verdict(&text(&with(accept(), "verdict", bad))),
-                "verdict",
-            );
+            err(parse_owner_verdict(&text(&with(accept(), "verdict", bad))), "verdict");
         }
-        err(
-            parse_owner_verdict(&text(&without(accept(), "verdict"))),
-            "verdict",
-        );
-        err(
-            parse_owner_verdict(&text(&without(accept(), "head"))),
-            "head",
-        );
-        err(
-            parse_owner_verdict(&text(&with(accept(), "head", json!("abc")))),
-            "head",
-        );
-        err(
-            parse_owner_verdict(&text(&with(accept(), "head", json!(SHA.to_uppercase())))),
-            "head",
-        );
+        err(parse_owner_verdict(&text(&without(accept(), "verdict"))), "verdict");
+        err(parse_owner_verdict(&text(&without(accept(), "head"))), "head");
+        err(parse_owner_verdict(&text(&with(accept(), "head", json!("abc")))), "head");
+        err(parse_owner_verdict(&text(&with(accept(), "head", json!(SHA.to_uppercase())))), "head");
         assert!(parse_owner_verdict("not json").is_err());
         assert!(parse_owner_verdict("[]").is_err());
     }
 
     #[test]
     fn a_repeated_top_level_key_is_refused() {
-        let raw = format!(
-            r#"{{ "verdict": "reject", "verdict": "accept", "head": "{SHA}", "criteria": [], "findings": [] }}"#
-        );
+        let raw = format!(r#"{{ "verdict": "reject", "verdict": "accept", "head": "{SHA}", "criteria": [], "findings": [] }}"#);
         err(parse_owner_verdict(&raw), "verdict");
     }
 
     fn schema_accepts(value: &Value) -> bool {
         let schema: Value = serde_json::from_str(OWNER_SCHEMA).unwrap();
-        jsonschema::draft7::new(&schema)
-            .expect("schema compiles")
-            .is_valid(value)
+        jsonschema::draft7::new(&schema).expect("schema compiles").is_valid(value)
     }
 
     #[test]
@@ -636,11 +455,7 @@ mod tests {
             with(accept(), "extra", json!(1)),
             with(accept(), "reason", json!("x")),
             with(accept(), "ideas", json!("x")),
-            with(
-                accept(),
-                "findings",
-                json!([{ "criterion": 1, "observed": "o", "steps": "s" }]),
-            ),
+            with(accept(), "findings", json!([{ "criterion": 1, "observed": "o", "steps": "s" }])),
             without(accept(), "findings"),
             without(accept(), "criteria"),
             without(accept(), "head"),
@@ -674,12 +489,7 @@ mod tests {
             v["criteria"][0][key] = bad;
             rejects.push(v);
         }
-        for (key, bad) in [
-            ("criterion", json!(0)),
-            ("observed", json!(" ")),
-            ("steps", json!("")),
-            ("extra", json!(1)),
-        ] {
+        for (key, bad) in [("criterion", json!(0)), ("observed", json!(" ")), ("steps", json!("")), ("extra", json!(1))] {
             let mut v = reject();
             v["findings"][0][key] = bad;
             rejects.push(v);
@@ -690,25 +500,15 @@ mod tests {
             reject(),
             cannot(),
             with(cannot(), "criteria", json!([criterion(1)])),
-            with(
-                with(cannot(), "criteria", json!([criterion(1)])),
-                "findings",
-                json!([{ "criterion": 1, "observed": "o", "steps": "s" }]),
-            ),
+            with(with(cannot(), "criteria", json!([criterion(1)])), "findings", json!([{ "criterion": 1, "observed": "o", "steps": "s" }])),
             with(cannot(), "ideas", json!([])),
         ];
         for v in accepts {
-            assert!(
-                parse_owner_verdict(&text(&v)).is_ok(),
-                "parser should accept {v}"
-            );
+            assert!(parse_owner_verdict(&text(&v)).is_ok(), "parser should accept {v}");
             assert!(schema_accepts(&v), "schema should accept {v}");
         }
         for v in rejects {
-            assert!(
-                parse_owner_verdict(&text(&v)).is_err(),
-                "parser should reject {v}"
-            );
+            assert!(parse_owner_verdict(&text(&v)).is_err(), "parser should reject {v}");
             assert!(!schema_accepts(&v), "schema should reject {v}");
         }
     }

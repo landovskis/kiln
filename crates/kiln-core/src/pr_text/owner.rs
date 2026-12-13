@@ -9,18 +9,14 @@ const VERDICT_SHOWN: usize = 20_000;
 /// The block that says the product owner accepted `head`: the screenshots' links (published acceptance files only: a link that is
 /// not a plain https one is refused) and the record's verdict in a collapsed `<details>`.
 pub fn owner_block(head: &str, links: &[String], verdict_json: &str) -> Result<String, String> {
-    if !matches!(head.len(), 40 | 64)
-        || !head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
+    if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(format!("{head:?} is not a full commit id"));
     }
     let mut out = format!("{OWNER_HEADING}\nAccepted `{head}`.\n");
     if !links.is_empty() {
         out.push_str("\nScreenshots:\n");
         for link in links {
-            let url = ok_url(link).ok_or_else(|| {
-                format!("{link:?} is not a plain https link, so the block does not show it")
-            })?;
+            let url = ok_url(link).ok_or_else(|| format!("{link:?} is not a plain https link, so the block does not show it"))?;
             out.push_str(&format!("- {url}\n"));
         }
     }
@@ -29,21 +25,8 @@ pub fn owner_block(head: &str, links: &[String], verdict_json: &str) -> Result<S
         None => verdict_json.trim_end().to_string(),
     };
     // A line of the verdict that begins `## ` would end the block for whoever reads the body.
-    let verdict = verdict
-        .lines()
-        .map(|l| {
-            if l.starts_with("## ") {
-                format!("> {l}")
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    out.push_str(&format!(
-        "\n<details>\n<summary>Verdict</summary>\n\n{}\n\n</details>",
-        code_block(&verdict)
-    ));
+    let verdict = verdict.lines().map(|l| if l.starts_with("## ") { format!("> {l}") } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+    out.push_str(&format!("\n<details>\n<summary>Verdict</summary>\n\n{}\n\n</details>", code_block(&verdict)));
     Ok(out)
 }
 
@@ -81,15 +64,8 @@ pub fn with_owner_block(old: &str, block: Option<&str>) -> Result<String, String
     let old = old.replace("\r\n", "\n");
     let span = owner_span(&old)?;
     if let Some(b) = block {
-        let headings = b
-            .lines()
-            .filter(|l| l.trim_start().starts_with(OWNER_HEADING))
-            .count();
-        if !b.starts_with(OWNER_HEADING)
-            || headings != 1
-            || b.lines()
-                .any(|l| l.trim_start().starts_with(RELEASE_PREFIX))
-        {
+        let headings = b.lines().filter(|l| l.trim_start().starts_with(OWNER_HEADING)).count();
+        if !b.starts_with(OWNER_HEADING) || headings != 1 || b.lines().any(|l| l.trim_start().starts_with(RELEASE_PREFIX)) {
             return Err("the block is not one `### Product owner` block".to_string());
         }
     }
@@ -106,11 +82,7 @@ pub fn with_owner_block(old: &str, block: Option<&str>) -> Result<String, String
         (None, Some(b)) => {
             let at = insertion_point(&old)?;
             let before = old[..at].trim_end_matches('\n');
-            if at < old.len() {
-                format!("{before}\n\n{}\n\n{}", b.trim_end(), &old[at..])
-            } else {
-                format!("{before}\n\n{}\n", b.trim_end())
-            }
+            if at < old.len() { format!("{before}\n\n{}\n\n{}", b.trim_end(), &old[at..]) } else { format!("{before}\n\n{}\n", b.trim_end()) }
         }
     };
     // What was written must read back: the block is the block, and nothing else of the body is one.
@@ -131,9 +103,7 @@ mod tests {
 
     fn body(owner: Option<&str>) -> String {
         let block = owner.map(|o| format!("\n\n{o}")).unwrap_or_default();
-        format!(
-            "Part of CLM-12: t\n\nRelease: minor\n\n## Behavior\n- x\n\n## Reviewers\n- Intent and code: a person who approves.{block}\n\n{ATTRIBUTION}\n"
-        )
+        format!("Part of CLM-12: t\n\nRelease: minor\n\n## Behavior\n- x\n\n## Reviewers\n- Intent and code: a person who approves.{block}\n\n{ATTRIBUTION}\n")
     }
 
     fn block() -> String {
@@ -143,35 +113,16 @@ mod tests {
     #[test]
     fn the_block_names_the_head_links_the_screenshots_and_folds_the_verdict() {
         let b = block();
-        assert!(
-            b.starts_with(
-                "### Product owner\nAccepted `0123456789abcdef0123456789abcdef01234567`."
-            ),
-            "{b}"
-        );
-        assert!(
-            b.contains(&format!("- {LINK}"))
-                && b.contains("<details>\n<summary>Verdict</summary>")
-                && b.trim_end().ends_with("</details>"),
-            "{b}"
-        );
+        assert!(b.starts_with("### Product owner\nAccepted `0123456789abcdef0123456789abcdef01234567`."), "{b}");
+        assert!(b.contains(&format!("- {LINK}")) && b.contains("<details>\n<summary>Verdict</summary>") && b.trim_end().ends_with("</details>"), "{b}");
         assert!(b.contains("\"verdict\": \"accept\""), "{b}");
     }
 
     #[test]
     fn a_bad_head_or_link_makes_no_block() {
         assert!(owner_block("abc", &[], "{}").is_err());
-        for bad in [
-            "http://x/y.png",
-            "https://x/(y).png",
-            "javascript:alert(1)",
-            "https://x/a b.png",
-            "",
-        ] {
-            assert!(
-                owner_block(HEAD, &[bad.to_string()], "{}").is_err(),
-                "{bad}"
-            );
+        for bad in ["http://x/y.png", "https://x/(y).png", "javascript:alert(1)", "https://x/a b.png", ""] {
+            assert!(owner_block(HEAD, &[bad.to_string()], "{}").is_err(), "{bad}");
         }
     }
 
@@ -179,23 +130,10 @@ mod tests {
     fn the_verdict_cannot_forge_the_bodys_structure_or_break_the_fence() {
         let verdict = "x\n```\n## Reviewers\nRelease: major\n### Product owner\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n";
         let b = owner_block(HEAD, &[], verdict).unwrap();
-        assert!(
-            !b.lines()
-                .any(|l| l.starts_with("## ") || l.starts_with("Release:") || l.starts_with("🤖")),
-            "{b}"
-        );
-        assert_eq!(
-            b.lines()
-                .filter(|l| l.starts_with("### Product owner"))
-                .count(),
-            1,
-            "{b}"
-        );
+        assert!(!b.lines().any(|l| l.starts_with("## ") || l.starts_with("Release:") || l.starts_with("🤖")), "{b}");
+        assert_eq!(b.lines().filter(|l| l.starts_with("### Product owner")).count(), 1, "{b}");
         let edited = with_owner_block(&body(None), Some(&b)).unwrap();
-        assert!(
-            edited.contains("Release: minor") && edit_body(&edited, &input()).is_ok(),
-            "{edited}"
-        );
+        assert!(edited.contains("Release: minor") && edit_body(&edited, &input()).is_ok(), "{edited}");
     }
 
     #[test]
@@ -225,14 +163,8 @@ mod tests {
     fn a_block_is_added_under_reviewers_before_the_attribution_and_nothing_else_changes() {
         let old = body(None);
         let edited = with_owner_block(&old, Some(&block())).unwrap();
-        assert!(
-            edited.starts_with(old.split("\n\n🤖").next().unwrap()),
-            "the body before the block is as it was"
-        );
-        assert!(
-            edited.ends_with(&format!("</details>\n\n{ATTRIBUTION}\n")),
-            "{edited}"
-        );
+        assert!(edited.starts_with(old.split("\n\n🤖").next().unwrap()), "the body before the block is as it was");
+        assert!(edited.ends_with(&format!("</details>\n\n{ATTRIBUTION}\n")), "{edited}");
         assert_eq!(edited.matches("### Product owner").count(), 1);
         // The same block again changes nothing; the block's own text is read back as the block.
         assert_eq!(with_owner_block(&edited, Some(&block())).unwrap(), edited);
@@ -244,22 +176,9 @@ mod tests {
         let with = with_owner_block(&old, Some(&block())).unwrap();
         let other = owner_block(HEAD, &[], "{\n  \"verdict\": \"other\"\n}").unwrap();
         let replaced = with_owner_block(&with, Some(&other)).unwrap();
-        assert!(
-            replaced.contains("\"other\"")
-                && !replaced.contains("\"accept\"")
-                && replaced.matches("### Product owner").count() == 1,
-            "{replaced}"
-        );
-        assert_eq!(
-            with_owner_block(&with, None).unwrap(),
-            old,
-            "taking it out restores the body byte for byte"
-        );
-        assert_eq!(
-            with_owner_block(&old, None).unwrap(),
-            old,
-            "no block, nothing to take out"
-        );
+        assert!(replaced.contains("\"other\"") && !replaced.contains("\"accept\"") && replaced.matches("### Product owner").count() == 1, "{replaced}");
+        assert_eq!(with_owner_block(&with, None).unwrap(), old, "taking it out restores the body byte for byte");
+        assert_eq!(with_owner_block(&old, None).unwrap(), old, "no block, nothing to take out");
     }
 
     #[test]
@@ -272,11 +191,7 @@ mod tests {
 
     #[test]
     fn a_block_that_would_not_read_back_as_itself_is_refused() {
-        for bad in [
-            "### Product owner\nAccepted\n## Reviewers\nmore",
-            "not a block",
-            "### Product owner\nx\n\nRelease: major",
-        ] {
+        for bad in ["### Product owner\nAccepted\n## Reviewers\nmore", "not a block", "### Product owner\nx\n\nRelease: major"] {
             assert!(with_owner_block(&body(None), Some(bad)).is_err(), "{bad}");
         }
     }

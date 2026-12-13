@@ -10,19 +10,13 @@ use regex::Regex;
 use crate::record::Flow;
 
 pub use crate::import_rules::{
-    CommitInfo, check_green_extras, check_red_commits, is_additions_only, is_fluent_additions,
-    is_guard_table_additions, is_json_additions, is_red_change, is_stub_diff,
+    CommitInfo, check_green_extras, check_red_commits, is_additions_only, is_fluent_additions, is_guard_table_additions, is_json_additions, is_red_change,
+    is_stub_diff,
 };
 
 /// Only the test-writer writes these (`gate.py` `TEST_FILES`).
-pub const TEST_FILES: &[&str] = &[
-    "**/tests.rs",
-    "*/**/tests/**",
-    "tests/e2e/tests/**",
-    "tests/e2e/fixtures/**",
-    "tests/e2e/tiers.json",
-    "scripts/ci/spec-map.json",
-];
+pub const TEST_FILES: &[&str] =
+    &["**/tests.rs", "*/**/tests/**", "tests/e2e/tests/**", "tests/e2e/fixtures/**", "tests/e2e/tiers.json", "scripts/ci/spec-map.json"];
 
 /// What the implementer may not change either (`gate.py` `GUARDED`): the test files and the checks.
 pub const GUARDED: &[&str] = &[
@@ -42,21 +36,12 @@ pub const GUARDED: &[&str] = &[
 ];
 
 /// The documentation site's configuration, code and dependencies (`gate.py` `SITE_CONFIGURATION`).
-pub const SITE_CONFIGURATION: &[&str] = &[
-    "website/docusaurus.config.ts",
-    "website/package.json",
-    "website/package-lock.json",
-    "website/tsconfig.json",
-    "website/src/**",
-];
+pub const SITE_CONFIGURATION: &[&str] =
+    &["website/docusaurus.config.ts", "website/package.json", "website/package-lock.json", "website/tsconfig.json", "website/src/**"];
 
 /// What the tests flow may change besides test files (`gate.py` `TESTS_FLOW_FILES`).
-pub const TESTS_FLOW_FILES: &[&str] = &[
-    "scripts/ci/features.json",
-    "scripts/ci/spec-map.json",
-    "tests/e2e/tiers.json",
-    "crates/cityloom_editor/src/shared/contrast.rs",
-];
+pub const TESTS_FLOW_FILES: &[&str] =
+    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_editor/src/shared/contrast.rs"];
 
 /// The paths of the first rule of `scripts/ci/spec-map.json`, the one marked `docs`: documentation as CI counts it.
 pub const DOCUMENTATION: &[&str] = &["website/**", "docs/**", "**/*.md", "LICENSE*"];
@@ -86,9 +71,7 @@ pub fn glob(pattern: &str, path: &str) -> bool {
     }
     out.push_str(")$");
     // The pattern is escaped, so it always compiles; if it ever did not, panicking fails closed.
-    Regex::new(&out)
-        .expect("a glob translates to a valid regular expression")
-        .is_match(path)
+    Regex::new(&out).expect("a glob translates to a valid regular expression").is_match(path)
 }
 
 fn any_glob(patterns: &[&str], path: &str) -> bool {
@@ -113,11 +96,7 @@ fn is_site_configuration(path: &str) -> bool {
 
 /// Guarded files the red commit may add to, and only add to (`test-writer.md` step 2: the tables the new code's guards
 /// need, and the feature list a new test file goes in): the caller proves the additions with `stub_only`.
-pub const RED_ADDITIONS: &[&str] = &[
-    "crates/cityloom_editor/src/dependency_guard.rs",
-    "crates/cityloom_editor/src/i18n_guard.rs",
-    "scripts/ci/features.json",
-];
+pub const RED_ADDITIONS: &[&str] = &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
 
 /// A Fluent resource of a slice: a new message goes in both languages, additions only.
 fn is_fluent_resource(path: &str) -> bool {
@@ -126,10 +105,7 @@ fn is_fluent_resource(path: &str) -> bool {
 
 /// A guarded path that is not a test file: a check or the factory's own file.
 fn is_check(path: &str) -> bool {
-    GUARDED
-        .iter()
-        .filter(|p| !TEST_FILES.contains(p))
-        .any(|p| glob(p, path))
+    GUARDED.iter().filter(|p| !TEST_FILES.contains(p)).any(|p| glob(p, path))
 }
 
 /// One line of `git diff --raw -z --no-renames`.
@@ -156,14 +132,8 @@ pub fn parse_raw_diff(z: &[u8]) -> Result<Vec<RawEntry>, String> {
     let mut entries = Vec::new();
     for pair in parts.chunks(2) {
         let meta = std::str::from_utf8(pair[0]).map_err(|_| "a raw diff header is not UTF-8")?;
-        let path = std::str::from_utf8(pair[1])
-            .map_err(|_| "a path of the raw diff is not UTF-8")?
-            .to_string();
-        let fields: Vec<&str> = meta
-            .strip_prefix(':')
-            .ok_or_else(|| format!("a raw diff header does not start with ':': {meta:?}"))?
-            .split(' ')
-            .collect();
+        let path = std::str::from_utf8(pair[1]).map_err(|_| "a path of the raw diff is not UTF-8")?.to_string();
+        let fields: Vec<&str> = meta.strip_prefix(':').ok_or_else(|| format!("a raw diff header does not start with ':': {meta:?}"))?.split(' ').collect();
         let [old_mode, new_mode, _old_sha, _new_sha, status] = fields[..] else {
             return Err(format!("a raw diff header has the wrong fields: {meta:?}"));
         };
@@ -179,12 +149,7 @@ pub fn parse_raw_diff(z: &[u8]) -> Result<Vec<RawEntry>, String> {
                 return Err(format!("a raw diff mode is not six octal digits: {mode:?}"));
             }
         }
-        entries.push(RawEntry {
-            old_mode: old_mode.into(),
-            new_mode: new_mode.into(),
-            status,
-            path,
-        });
+        entries.push(RawEntry { old_mode: old_mode.into(), new_mode: new_mode.into(), status, path });
     }
     Ok(entries)
 }
@@ -204,18 +169,10 @@ fn bad_path(path: &str) -> Option<&'static str> {
     } else if path.starts_with('/') {
         Some("is absolute")
     } else if !path.is_ascii() {
-        Some(
-            "is non-ASCII (no tracked path is, and a case-insensitive worktree may fold it onto another)",
-        )
-    } else if path
-        .chars()
-        .any(|c| c == '"' || c == '\\' || c.is_control())
-    {
+        Some("is non-ASCII (no tracked path is, and a case-insensitive worktree may fold it onto another)")
+    } else if path.chars().any(|c| c == '"' || c == '\\' || c.is_control()) {
         Some("is quoted or holds a backslash or a control character")
-    } else if path
-        .split('/')
-        .any(|c| c.is_empty() || c == "." || c == ".." || c.eq_ignore_ascii_case(".git"))
-    {
+    } else if path.split('/').any(|c| c.is_empty() || c == "." || c == ".." || c.eq_ignore_ascii_case(".git")) {
         Some("leaves the repository or names .git, or has an empty part")
     } else {
         None
@@ -247,27 +204,18 @@ impl Mode {
 
 /// The whole rule for one path in one mode, in `gate.py`'s order (`docs`, `_only_tests`); `None` accepts it.
 /// `stub_only(path)` is the caller's proof that the change to a source file is stubs and nothing else (red only).
-fn decide(
-    mode: Mode,
-    path: &str,
-    deleted: bool,
-    stub_only: &dyn Fn(&str) -> bool,
-) -> Option<&'static str> {
+fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     match mode {
         Mode::Red => {
             if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
             } else if RED_ADDITIONS.contains(&path) || is_fluent_resource(path) {
                 if deleted {
-                    Some(
-                        "a guard table, feature list or message file, which the red commit may add to but not delete",
-                    )
+                    Some("a guard table, feature list or message file, which the red commit may add to but not delete")
                 } else if stub_only(path) {
                     None
                 } else {
-                    Some(
-                        "a guard table, feature list or message file changed beyond additions, which the red commit may only add to",
-                    )
+                    Some("a guard table, feature list or message file changed beyond additions, which the red commit may only add to")
                 }
             } else if is_check(path) {
                 Some("a check or the factory's own file, which the red commit may not change")
@@ -278,9 +226,7 @@ fn decide(
             } else if stub_only(path) {
                 None
             } else {
-                Some(
-                    "a source file changed beyond stubs (todo!() or placeholder bodies), which the red commit may not do",
-                )
+                Some("a source file changed beyond stubs (todo!() or placeholder bodies), which the red commit may not do")
             }
         }
         Mode::Green => {
@@ -294,13 +240,9 @@ fn decide(
         }
         Mode::Docs => {
             if is_guarded(path) {
-                Some(
-                    "a check, a test or the factory's own file, which the documentation flow may not change",
-                )
+                Some("a check, a test or the factory's own file, which the documentation flow may not change")
             } else if is_site_configuration(path) {
-                Some(
-                    "the documentation site's configuration, code or dependencies, which the documentation flow may not change",
-                )
+                Some("the documentation site's configuration, code or dependencies, which the documentation flow may not change")
             } else if !is_documentation(path) {
                 Some("not documentation, and the documentation flow changes only documentation")
             } else {
@@ -337,17 +279,10 @@ pub fn check_import(
         faults.push("the commits do not start at the worktree's head".to_string());
     }
     if bytes > limits.max_bytes {
-        faults.push(format!(
-            "the bundle is {bytes} bytes, over the limit of {}",
-            limits.max_bytes
-        ));
+        faults.push(format!("the bundle is {bytes} bytes, over the limit of {}", limits.max_bytes));
     }
     if entries.len() > limits.max_files {
-        faults.push(format!(
-            "{} files changed, over the limit of {}",
-            entries.len(),
-            limits.max_files
-        ));
+        faults.push(format!("{} files changed, over the limit of {}", entries.len(), limits.max_files));
     }
     let mut seen: HashSet<String> = HashSet::new();
     for e in entries {
@@ -357,9 +292,7 @@ pub fn check_import(
             continue;
         }
         if !seen.insert(path.to_lowercase()) {
-            faults.push(format!(
-                "{path}: collides with another path that differs only in case"
-            ));
+            faults.push(format!("{path}: collides with another path that differs only in case"));
         }
         let (old, new) = (e.old_mode.as_str(), e.new_mode.as_str());
         let deleted = new == ABSENT;
@@ -383,34 +316,20 @@ pub fn check_import(
             && let Some(why) = decide(mode, &lower, deleted, stub_only)
             && exact != Some(why)
         {
-            faults.push(format!(
-                "{path}: a case variant of {lower}, which is refused ({why})"
-            ));
+            faults.push(format!("{path}: a case variant of {lower}, which is refused ({why})"));
         }
     }
-    if faults.is_empty() {
-        Ok(())
-    } else {
-        Err(faults)
-    }
+    if faults.is_empty() { Ok(()) } else { Err(faults) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const LIMITS: ImportLimits = ImportLimits {
-        max_bytes: 5 * 1024 * 1024,
-        max_files: 500,
-    };
+    const LIMITS: ImportLimits = ImportLimits { max_bytes: 5 * 1024 * 1024, max_files: 500 };
 
     fn entry(old: &str, new: &str, status: char, path: &str) -> RawEntry {
-        RawEntry {
-            old_mode: old.into(),
-            new_mode: new.into(),
-            status,
-            path: path.into(),
-        }
+        RawEntry { old_mode: old.into(), new_mode: new.into(), status, path: path.into() }
     }
     fn added(path: &str) -> RawEntry {
         entry("000000", "100644", 'A', path)
@@ -428,25 +347,16 @@ mod tests {
     // ---- the docs flow
     #[test]
     fn the_docs_flow_refuses_a_code_file() {
-        assert_eq!(
-            refused(Mode::Docs, &[modified("crates/x/src/lib.rs")]).len(),
-            1
-        );
+        assert_eq!(refused(Mode::Docs, &[modified("crates/x/src/lib.rs")]).len(), 1);
     }
     #[test]
     fn the_docs_flow_refuses_a_test_file() {
-        assert_eq!(
-            refused(Mode::Docs, &[added("crates/x/src/tests.rs")]).len(),
-            1
-        );
+        assert_eq!(refused(Mode::Docs, &[added("crates/x/src/tests.rs")]).len(), 1);
     }
     #[test]
     fn the_docs_flow_accepts_a_page_and_its_french_mirror() {
         let fr = "website/i18n/fr-CA/docusaurus-plugin-content-docs/current/x.md";
-        assert_eq!(
-            check(Mode::Docs, &[added("website/docs/x.md"), added(fr)]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Docs, &[added("website/docs/x.md"), added(fr)]), Ok(()));
     }
     #[test]
     fn the_docs_flow_accepts_claude_md() {
@@ -454,73 +364,41 @@ mod tests {
     }
     #[test]
     fn the_docs_flow_refuses_the_site_configuration() {
-        assert_eq!(
-            refused(Mode::Docs, &[modified("website/src/pages/index.tsx")]).len(),
-            1
-        );
-        assert_eq!(
-            refused(Mode::Docs, &[modified("website/package.json")]).len(),
-            1
-        );
+        assert_eq!(refused(Mode::Docs, &[modified("website/src/pages/index.tsx")]).len(), 1);
+        assert_eq!(refused(Mode::Docs, &[modified("website/package.json")]).len(), 1);
     }
     #[test]
     fn the_docs_flow_refuses_a_markdown_file_under_a_guarded_folder() {
-        assert_eq!(
-            refused(Mode::Docs, &[modified(".claude/notes.md")]).len(),
-            1
-        );
-        assert_eq!(
-            refused(Mode::Docs, &[modified("scripts/README.md")]).len(),
-            1
-        );
+        assert_eq!(refused(Mode::Docs, &[modified(".claude/notes.md")]).len(), 1);
+        assert_eq!(refused(Mode::Docs, &[modified("scripts/README.md")]).len(), 1);
     }
 
     // ---- the tests flow
     #[test]
     fn the_tests_flow_accepts_a_tests_rs_file() {
-        assert_eq!(
-            check(Mode::Tests, &[modified("crates/x/src/tests.rs")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Tests, &[modified("crates/x/src/tests.rs")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_accepts_a_spec() {
-        assert_eq!(
-            check(Mode::Tests, &[added("tests/e2e/tests/a.spec.ts")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Tests, &[added("tests/e2e/tests/a.spec.ts")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_accepts_an_ordinary_file_because_the_gate_judges_its_content() {
-        assert_eq!(
-            check(Mode::Tests, &[modified("crates/x/src/lib.rs")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Tests, &[modified("crates/x/src/lib.rs")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_accepts_the_files_the_gate_lets_it_change_besides_tests() {
-        assert_eq!(
-            check(Mode::Tests, &[modified("scripts/ci/features.json")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Tests, &[modified("scripts/ci/features.json")]), Ok(()));
     }
     #[test]
     fn the_tests_flow_refuses_guarded_paths() {
-        for path in [
-            ".github/workflows/x.yml",
-            "scripts/x.py",
-            ".claude/x",
-            "crates/cityloom_editor/src/i18n_guard.rs",
-        ] {
+        for path in [".github/workflows/x.yml", "scripts/x.py", ".claude/x", "crates/cityloom_editor/src/i18n_guard.rs"] {
             assert_eq!(refused(Mode::Tests, &[modified(path)]).len(), 1, "{path}");
         }
     }
     #[test]
     fn the_tests_flow_refuses_documentation() {
-        assert_eq!(
-            refused(Mode::Tests, &[modified("website/docs/x.md")]).len(),
-            1
-        );
+        assert_eq!(refused(Mode::Tests, &[modified("website/docs/x.md")]).len(), 1);
         assert_eq!(refused(Mode::Tests, &[modified("README.md")]).len(), 1);
     }
     #[test]
@@ -532,24 +410,8 @@ mod tests {
     // ---- the code flow
     #[test]
     fn the_code_flow_refuses_guarded_paths_and_accepts_the_rest() {
-        assert_eq!(
-            refused(
-                Mode::Green,
-                &[modified("scripts/x.py"), modified("crates/x/src/tests.rs")]
-            )
-            .len(),
-            2
-        );
-        assert_eq!(
-            check(
-                Mode::Green,
-                &[
-                    modified("crates/x/src/lib.rs"),
-                    modified("website/docs/x.md")
-                ]
-            ),
-            Ok(())
-        );
+        assert_eq!(refused(Mode::Green, &[modified("scripts/x.py"), modified("crates/x/src/tests.rs")]).len(), 2);
+        assert_eq!(check(Mode::Green, &[modified("crates/x/src/lib.rs"), modified("website/docs/x.md")]), Ok(()));
     }
 
     // ---- the red and green modes
@@ -573,22 +435,13 @@ mod tests {
             modified("crates/x/src/lib.rs"),
             added("crates/x/src/new.rs"),
         ];
-        assert_eq!(
-            red(
-                &entries,
-                &stubs_in(&["crates/x/src/lib.rs", "crates/x/src/new.rs"])
-            ),
-            Ok(())
-        );
+        assert_eq!(red(&entries, &stubs_in(&["crates/x/src/lib.rs", "crates/x/src/new.rs"])), Ok(()));
     }
     #[test]
     fn red_refuses_source_beyond_stubs() {
         let faults = red(&[modified("crates/x/src/lib.rs")], &|_| false).unwrap_err();
         assert_eq!(faults.len(), 1);
-        assert!(
-            faults[0].contains("crates/x/src/lib.rs") && faults[0].contains("stubs"),
-            "{faults:?}"
-        );
+        assert!(faults[0].contains("crates/x/src/lib.rs") && faults[0].contains("stubs"), "{faults:?}");
         // Only the path the caller proved is let through.
         let faults = red(&[modified("a.rs"), modified("b.rs")], &stubs_in(&["a.rs"])).unwrap_err();
         assert_eq!(faults.len(), 1);
@@ -609,48 +462,27 @@ mod tests {
         ] {
             let faults = red(&[modified(path)], &|_| true).unwrap_err();
             assert_eq!(faults.len(), 1, "{path}: {faults:?}");
-            assert!(
-                faults[0].contains(path) && faults[0].contains("red commit"),
-                "{faults:?}"
-            );
+            assert!(faults[0].contains(path) && faults[0].contains("red commit"), "{faults:?}");
         }
     }
     #[test]
     fn red_allows_additions_to_the_dependency_guard() {
-        let paths = [
-            "crates/cityloom_editor/src/dependency_guard.rs",
-            "crates/cityloom_editor/src/i18n_guard.rs",
-            "scripts/ci/features.json",
-        ];
+        let paths = ["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
         let entries: Vec<RawEntry> = paths.iter().map(|p| modified(p)).collect();
         assert_eq!(red(&entries, &|p| paths.contains(&p)), Ok(()));
     }
     #[test]
     fn red_refuses_a_removed_guard_entry() {
-        for path in [
-            "crates/cityloom_editor/src/dependency_guard.rs",
-            "scripts/ci/features.json",
-        ] {
+        for path in ["crates/cityloom_editor/src/dependency_guard.rs", "scripts/ci/features.json"] {
             // The caller found more than additions: refused, with the path and the rule.
             let faults = red(&[modified(path)], &|_| false).unwrap_err();
-            assert!(
-                faults[0].contains(path) && faults[0].contains("additions"),
-                "{faults:?}"
-            );
-            assert_eq!(
-                red(&[entry("100644", "000000", 'D', path)], &|_| true)
-                    .unwrap_err()
-                    .len(),
-                1
-            );
+            assert!(faults[0].contains(path) && faults[0].contains("additions"), "{faults:?}");
+            assert_eq!(red(&[entry("100644", "000000", 'D', path)], &|_| true).unwrap_err().len(), 1);
         }
     }
     #[test]
     fn red_allows_new_fluent_messages_in_both_languages() {
-        let both = [
-            "crates/cityloom_editor/src/street/i18n/en.ftl",
-            "crates/cityloom_editor/src/street/i18n/fr.ftl",
-        ];
+        let both = ["crates/cityloom_editor/src/street/i18n/en.ftl", "crates/cityloom_editor/src/street/i18n/fr.ftl"];
         let entries = [modified(both[0]), modified(both[1])];
         assert_eq!(red(&entries, &|p| both.contains(&p)), Ok(()));
     }
@@ -664,72 +496,34 @@ mod tests {
     fn red_allows_cfg_test_mod_tests() {
         let path = "crates/x/src/lib.rs";
         assert_eq!(red(&[modified(path)], &|_| true), Ok(()));
-        assert!(is_stub_diff(
-            "fn a() {}\n",
-            "fn a() {}\n#[cfg(test)]\nmod tests;\n"
-        ));
+        assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n#[cfg(test)]\nmod tests;\n"));
         assert!(is_stub_diff("", "#[cfg(test)] mod tests;\n"));
     }
     #[test]
     fn red_refuses_deleting_a_test() {
-        for path in [
-            "crates/x/src/tests.rs",
-            "tests/e2e/tiers.json",
-            "tests/e2e/tests/a.spec.ts",
-        ] {
-            assert_eq!(
-                red(&[entry("100644", "000000", 'D', path)], &|_| true)
-                    .unwrap_err()
-                    .len(),
-                1,
-                "{path}"
-            );
+        for path in ["crates/x/src/tests.rs", "tests/e2e/tiers.json", "tests/e2e/tests/a.spec.ts"] {
+            assert_eq!(red(&[entry("100644", "000000", 'D', path)], &|_| true).unwrap_err().len(), 1, "{path}");
         }
     }
     #[test]
     fn red_refuses_a_case_variant_of_a_guarded_path() {
         let faults = red(&[added("Scripts/x.py")], &|_| true).unwrap_err();
-        assert!(
-            faults.iter().any(|f| f.contains("case variant")),
-            "{faults:?}"
-        );
+        assert!(faults.iter().any(|f| f.contains("case variant")), "{faults:?}");
     }
     #[test]
     fn green_allows_source() {
-        let entries = [
-            modified("crates/x/src/lib.rs"),
-            added("crates/x/src/new.rs"),
-            modified("website/docs/x.md"),
-            modified("Cargo.toml"),
-        ];
+        let entries = [modified("crates/x/src/lib.rs"), added("crates/x/src/new.rs"), modified("website/docs/x.md"), modified("Cargo.toml")];
         assert_eq!(check(Mode::Green, &entries), Ok(()));
-        assert_eq!(
-            check(
-                Mode::Green,
-                &[entry("100644", "000000", 'D', "crates/x/src/old.rs")]
-            ),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Green, &[entry("100644", "000000", 'D', "crates/x/src/old.rs")]), Ok(()));
     }
     #[test]
     fn green_refuses_a_test_change() {
-        for path in [
-            "crates/x/src/tests.rs",
-            "crates/x/tests/a.rs",
-            "tests/e2e/tests/a.spec.ts",
-            "tests/e2e/fixtures/a.json",
-            "tests/e2e/tiers.json",
-        ] {
+        for path in ["crates/x/src/tests.rs", "crates/x/tests/a.rs", "tests/e2e/tests/a.spec.ts", "tests/e2e/fixtures/a.json", "tests/e2e/tiers.json"] {
             let faults = refused(Mode::Green, &[modified(path)]);
             assert_eq!(faults.len(), 1, "{path}");
             assert!(faults[0].contains("test file"), "{faults:?}");
         }
-        for path in [
-            ".github/x.yml",
-            "scripts/x.py",
-            ".claude/x",
-            "crates/cityloom_editor/src/layout_guard.rs",
-        ] {
+        for path in [".github/x.yml", "scripts/x.py", ".claude/x", "crates/cityloom_editor/src/layout_guard.rs"] {
             assert_eq!(refused(Mode::Green, &[modified(path)]).len(), 1, "{path}");
         }
     }
@@ -761,58 +555,24 @@ mod tests {
     #[test]
     fn a_new_executable_is_refused_and_an_untouched_mode_is_not() {
         assert!(!refused(Mode::Green, &[entry("000000", "100755", 'A', "a.sh")]).is_empty());
-        assert_eq!(
-            check(Mode::Green, &[entry("100755", "100755", 'M', "a.sh")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Green, &[entry("100755", "100755", 'M', "a.sh")]), Ok(()));
     }
     #[test]
     fn case_colliding_paths_refused() {
-        let faults = refused(
-            Mode::Green,
-            &[added("crates/x/A.rs"), added("crates/x/a.rs")],
-        );
+        let faults = refused(Mode::Green, &[added("crates/x/A.rs"), added("crates/x/a.rs")]);
         assert!(faults[0].contains("case"));
     }
     #[test]
     fn quoted_or_dotdot_or_absolute_path_refused() {
-        for path in [
-            "\"a b.rs\"",
-            "../x.rs",
-            "a/../../x.rs",
-            "/etc/passwd",
-            "a\\b.rs",
-            ".git/hooks/pre-commit",
-            "a//b.rs",
-            "",
-            "a\nb.rs",
-        ] {
+        for path in ["\"a b.rs\"", "../x.rs", "a/../../x.rs", "/etc/passwd", "a\\b.rs", ".git/hooks/pre-commit", "a//b.rs", "", "a\nb.rs"] {
             assert!(!refused(Mode::Green, &[added(path)]).is_empty(), "{path:?}");
         }
     }
     #[test]
     fn oversize_refused() {
-        let faults = check_import(
-            Mode::Green,
-            &[added("a.rs")],
-            LIMITS.max_bytes + 1,
-            true,
-            &LIMITS,
-            &|_| false,
-        )
-        .unwrap_err();
+        let faults = check_import(Mode::Green, &[added("a.rs")], LIMITS.max_bytes + 1, true, &LIMITS, &|_| false).unwrap_err();
         assert!(faults[0].contains("bytes"));
-        assert_eq!(
-            check_import(
-                Mode::Green,
-                &[added("a.rs")],
-                LIMITS.max_bytes,
-                true,
-                &LIMITS,
-                &|_| false
-            ),
-            Ok(())
-        );
+        assert_eq!(check_import(Mode::Green, &[added("a.rs")], LIMITS.max_bytes, true, &LIMITS, &|_| false), Ok(()));
     }
     #[test]
     fn too_many_files_refused() {
@@ -822,45 +582,26 @@ mod tests {
     }
     #[test]
     fn wrong_parent_refused() {
-        let faults =
-            check_import(Mode::Green, &[added("a.rs")], 1, false, &LIMITS, &|_| false).unwrap_err();
+        let faults = check_import(Mode::Green, &[added("a.rs")], 1, false, &LIMITS, &|_| false).unwrap_err();
         assert!(faults[0].contains("head"));
     }
     #[test]
     fn every_violation_is_listed() {
-        let faults = check_import(
-            Mode::Docs,
-            &[
-                added("a.rs"),
-                entry("000000", "120000", 'A', "website/docs/l.md"),
-            ],
-            LIMITS.max_bytes + 1,
-            false,
-            &LIMITS,
-            &|_| false,
-        )
-        .unwrap_err();
+        let faults =
+            check_import(Mode::Docs, &[added("a.rs"), entry("000000", "120000", 'A', "website/docs/l.md")], LIMITS.max_bytes + 1, false, &LIMITS, &|_| false)
+                .unwrap_err();
         assert_eq!(faults.len(), 4);
     }
 
     #[test]
     fn case_variants_of_guarded_paths_are_refused_in_every_flow() {
         for mode in [Mode::Green, Mode::Docs, Mode::Tests] {
-            for path in [
-                "Scripts/x.py",
-                ".GitHub/workflows/x.yml",
-                ".CLAUDE/x",
-                "Scripts/README.md",
-                "Crates/x/src/Tests.rs",
-            ] {
+            for path in ["Scripts/x.py", ".GitHub/workflows/x.yml", ".CLAUDE/x", "Scripts/README.md", "Crates/x/src/Tests.rs"] {
                 if mode == Mode::Tests && path.ends_with("Tests.rs") {
                     continue; // the tests flow may write test files: the variant landing on one is no harm
                 }
                 let faults = refused(mode, &[added(path)]);
-                assert!(
-                    faults.iter().any(|f| f.contains("case variant")),
-                    "{mode:?} {path}: {faults:?}"
-                );
+                assert!(faults.iter().any(|f| f.contains("case variant")), "{mode:?} {path}: {faults:?}");
             }
         }
     }
@@ -868,46 +609,27 @@ mod tests {
     fn a_mixed_case_test_file_path_is_refused_in_the_docs_flow() {
         // Documentation by its exact form, a test file only once lowercased: only the case rule can refuse it.
         let faults = refused(Mode::Docs, &[added("docs/Tests/a.md")]);
-        assert!(
-            faults.iter().all(|f| f.contains("case variant")),
-            "{faults:?}"
-        );
+        assert!(faults.iter().all(|f| f.contains("case variant")), "{faults:?}");
         assert!(!refused(Mode::Docs, &[added("Crates/x/Tests.rs")]).is_empty());
     }
     #[test]
     fn case_variants_of_the_site_configuration_are_refused_in_the_docs_flow() {
-        for path in [
-            "website/Package.json",
-            "website/Docusaurus.config.ts",
-            "website/SRC/x.tsx",
-            "website/pacKage.json",
-        ] {
+        for path in ["website/Package.json", "website/Docusaurus.config.ts", "website/SRC/x.tsx", "website/pacKage.json"] {
             let faults = refused(Mode::Docs, &[modified(path)]);
-            assert!(
-                faults.iter().any(|f| f.contains("case variant")),
-                "{path}: {faults:?}"
-            );
+            assert!(faults.iter().any(|f| f.contains("case variant")), "{path}: {faults:?}");
         }
     }
     #[test]
     fn case_variants_of_documentation_are_refused_in_the_tests_flow() {
         for path in ["CLAUDE.MD", "Website/docs/a.txt"] {
             let faults = refused(Mode::Tests, &[modified(path)]);
-            assert!(
-                faults.iter().any(|f| f.contains("case variant")),
-                "{path}: {faults:?}"
-            );
+            assert!(faults.iter().any(|f| f.contains("case variant")), "{path}: {faults:?}");
         }
         assert!(!refused(Mode::Tests, &[modified("docs/X.MD")]).is_empty());
     }
     #[test]
     fn the_tests_flow_decides_in_gate_pys_order_checks_before_test_files() {
-        for path in [
-            "scripts/include/tests/x.py",
-            ".claude/tests/x",
-            "SCRIPTS/include/tests/test_x.py",
-            ".CLAUDE/tests/x",
-        ] {
+        for path in ["scripts/include/tests/x.py", ".claude/tests/x", "SCRIPTS/include/tests/test_x.py", ".CLAUDE/tests/x"] {
             assert!(!refused(Mode::Tests, &[added(path)]).is_empty(), "{path}");
         }
         // documentation before test files, too
@@ -917,35 +639,19 @@ mod tests {
     #[test]
     fn a_non_ascii_path_is_refused_in_every_flow() {
         for mode in [Mode::Green, Mode::Docs, Mode::Tests] {
-            for path in [
-                "\u{17f}cripts/x.py",
-                "website/pac\u{212a}age.json",
-                "docs/caf\u{e9}.md",
-                "a/\u{212a}.rs",
-            ] {
+            for path in ["\u{17f}cripts/x.py", "website/pac\u{212a}age.json", "docs/caf\u{e9}.md", "a/\u{212a}.rs"] {
                 let faults = refused(mode, &[added(path)]);
-                assert!(
-                    faults.iter().any(|f| f.contains("non-ASCII")),
-                    "{mode:?} {path}"
-                );
+                assert!(faults.iter().any(|f| f.contains("non-ASCII")), "{mode:?} {path}");
             }
         }
     }
     #[test]
     fn deleting_a_tests_flow_file_is_refused_in_the_tests_flow() {
-        for path in [
-            "scripts/ci/spec-map.json",
-            "tests/e2e/tiers.json",
-            "scripts/ci/features.json",
-            "crates/cityloom_editor/src/shared/contrast.rs",
-        ] {
+        for path in ["scripts/ci/spec-map.json", "tests/e2e/tiers.json", "scripts/ci/features.json", "crates/cityloom_editor/src/shared/contrast.rs"] {
             let gone = entry("100644", "000000", 'D', path);
             assert_eq!(refused(Mode::Tests, &[gone]).len(), 1, "{path}");
         }
-        assert_eq!(
-            check(Mode::Tests, &[modified("tests/e2e/tiers.json")]),
-            Ok(())
-        );
+        assert_eq!(check(Mode::Tests, &[modified("tests/e2e/tiers.json")]), Ok(()));
     }
     #[test]
     fn deleting_a_guarded_file_is_refused_in_the_code_and_docs_flows() {
@@ -957,11 +663,7 @@ mod tests {
     fn a_type_change_on_a_guarded_path_is_refused_with_both_reasons() {
         let kind = entry("100644", "100755", 'T', ".github/x.yml");
         for mode in [Mode::Green, Mode::Docs, Mode::Tests] {
-            assert_eq!(
-                refused(mode, std::slice::from_ref(&kind)).len(),
-                2,
-                "{mode:?}"
-            );
+            assert_eq!(refused(mode, std::slice::from_ref(&kind)).len(), 2, "{mode:?}");
         }
     }
 
@@ -1026,21 +728,15 @@ mod tests {
     /// The strings of the tuple literal `NAME = ( ... )` of a Python file; `OTHER +` stands for that tuple's strings.
     fn python_tuple(text: &str, name: &str) -> Result<Vec<String>, String> {
         let head = format!("\n{name} = ");
-        let start = text
-            .find(&head)
-            .ok_or(format!("{name} is not in the file"))?
-            + head.len();
-        let (mut out, mut depth, mut chars) =
-            (Vec::new(), 0usize, text[start..].chars().peekable());
+        let start = text.find(&head).ok_or(format!("{name} is not in the file"))? + head.len();
+        let (mut out, mut depth, mut chars) = (Vec::new(), 0usize, text[start..].chars().peekable());
         let mut word = String::new();
         let flush = |word: &mut String, out: &mut Vec<String>| -> Result<(), String> {
             match word.as_str() {
                 "" => {}
                 "TEST_FILES" => out.extend(python_tuple(text, "TEST_FILES")?),
                 other => {
-                    return Err(format!(
-                        "{name} uses {other}, which the drift test cannot read"
-                    ));
+                    return Err(format!("{name} uses {other}, which the drift test cannot read"));
                 }
             }
             word.clear();
@@ -1086,17 +782,12 @@ mod tests {
 
     fn drift(gate_py: &str) -> Vec<String> {
         let mut faults = Vec::new();
-        for (name, ours) in [
-            ("TEST_FILES", TEST_FILES),
-            ("GUARDED", GUARDED),
-            ("SITE_CONFIGURATION", SITE_CONFIGURATION),
-            ("TESTS_FLOW_FILES", TESTS_FLOW_FILES),
-        ] {
+        for (name, ours) in
+            [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION), ("TESTS_FLOW_FILES", TESTS_FLOW_FILES)]
+        {
             match python_tuple(gate_py, name) {
                 Ok(theirs) if theirs == ours => {}
-                Ok(theirs) => faults.push(format!(
-                    "{name} drifted: gate.py has {theirs:?}, Kiln has {ours:?}"
-                )),
+                Ok(theirs) => faults.push(format!("{name} drifted: gate.py has {theirs:?}, Kiln has {ours:?}")),
                 Err(e) => faults.push(e),
             }
         }
@@ -1105,8 +796,7 @@ mod tests {
 
     #[test]
     fn the_path_lists_match_gate_py() {
-        let text =
-            std::fs::read_to_string(GATE_PY).expect("gate.py is two folders above the coordinator");
+        let text = std::fs::read_to_string(GATE_PY).expect("gate.py is two folders above the coordinator");
         assert_eq!(drift(&text), Vec::<String>::new());
     }
     #[test]
@@ -1123,22 +813,10 @@ mod tests {
         let _cleanup = Cleanup(dir.clone());
         let copy = dir.join("gate.py");
         for (from, to) in [
-            (
-                "\"tests/e2e/tiers.json\",\n    \"scripts/ci/spec-map.json\",\n)",
-                "\"tests/e2e/tiers.json\",\n)",
-            ),
-            (
-                "    \".claude/**\",\n",
-                "    \".claude/**\",\n    \"extra/**\",\n",
-            ),
-            (
-                "\"website/src/**\",",
-                "\"website/src/**\",\n    \"website/more/**\",",
-            ),
-            (
-                "\"scripts/ci/features.json\",",
-                "\"scripts/ci/other.json\",",
-            ),
+            ("\"tests/e2e/tiers.json\",\n    \"scripts/ci/spec-map.json\",\n)", "\"tests/e2e/tiers.json\",\n)"),
+            ("    \".claude/**\",\n", "    \".claude/**\",\n    \"extra/**\",\n"),
+            ("\"website/src/**\",", "\"website/src/**\",\n    \"website/more/**\","),
+            ("\"scripts/ci/features.json\",", "\"scripts/ci/other.json\","),
         ] {
             assert!(text.contains(from), "{from}");
             std::fs::write(&copy, text.replacen(from, to, 1)).unwrap();
@@ -1153,28 +831,13 @@ mod tests {
             eprintln!("skipped: set CITYLOOM_ROOT to a cityloom checkout to run this test");
             return;
         };
-        let text =
-            std::fs::read_to_string(std::path::Path::new(&root).join("scripts/ci/spec-map.json"))
-                .expect("the spec map is at scripts/ci");
+        let text = std::fs::read_to_string(std::path::Path::new(&root).join("scripts/ci/spec-map.json")).expect("the spec map is at scripts/ci");
         let map: serde_json::Value = serde_json::from_str(&text).unwrap();
         let first = &map["rules"][0];
         assert_eq!(first["docs"], serde_json::Value::Bool(true));
-        let paths: Vec<&str> = first["paths"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p.as_str().unwrap())
-            .collect();
+        let paths: Vec<&str> = first["paths"].as_array().unwrap().iter().map(|p| p.as_str().unwrap()).collect();
         assert_eq!(paths, DOCUMENTATION);
-        let docs_rules = map["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r.get("docs").is_some())
-            .count();
-        assert_eq!(
-            docs_rules, 1,
-            "another rule marked docs: is_documentation must be extended"
-        );
+        let docs_rules = map["rules"].as_array().unwrap().iter().filter(|r| r.get("docs").is_some()).count();
+        assert_eq!(docs_rules, 1, "another rule marked docs: is_documentation must be extended");
     }
 }

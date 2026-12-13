@@ -55,12 +55,7 @@ pub fn utc_time(secs: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
 /// The status line for the intake loop: its last pass, or that none has run.
@@ -68,10 +63,7 @@ pub fn last_intake_pass_line(last: Option<&IntakePass>) -> String {
     let Some(p) = last else {
         return "Kiln intake · no pass has run yet".to_string();
     };
-    let stopped = p
-        .stopped_on
-        .as_ref()
-        .map_or(String::new(), |why| format!(" · stopped on: {why}"));
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" · stopped on: {why}"));
     format!(
         "Kiln intake · last pass {} to {} · {} taken, {} planned, {} handed back{stopped}",
         utc_time(p.started_at),
@@ -87,10 +79,7 @@ pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
     let Some(p) = last else {
         return "Kiln implement · no pass has run yet".to_string();
     };
-    let stopped = p
-        .stopped_on
-        .as_ref()
-        .map_or(String::new(), |why| format!(" · stopped on: {why}"));
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" · stopped on: {why}"));
     format!(
         "Kiln implement · last pass {} to {} · {} advanced, {} handed back{stopped}",
         utc_time(p.started_at),
@@ -103,21 +92,9 @@ pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
 /// The report as the README's **Status**, headed so it cannot be mistaken for
 /// the factory's own. It has no `This run` column: a shadow run does nothing.
 pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
-    let in_flight = r
-        .decisions
-        .iter()
-        .filter(|d| d.state == cfg.place.working)
-        .count();
-    let prs_open = r
-        .decisions
-        .iter()
-        .filter(|d| d.state == cfg.place.review && d.owner != Loop::Deploy)
-        .count();
-    let waiting = r
-        .decisions
-        .iter()
-        .filter(|d| d.place == Place::WaitingForPerson)
-        .count();
+    let in_flight = r.decisions.iter().filter(|d| d.state == cfg.place.working).count();
+    let prs_open = r.decisions.iter().filter(|d| d.state == cfg.place.review && d.owner != Loop::Deploy).count();
+    let waiting = r.decisions.iter().filter(|d| d.place == Place::WaitingForPerson).count();
     let at = r.decisions.first().map_or(r.at, |d| d.at);
     let mut out = format!(
         "Kiln shadow · all · {} · idle\nIn flight: {in_flight}/{} · PRs open: {prs_open}/{} · Waiting for a person: {waiting}\n\n",
@@ -127,31 +104,16 @@ pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
     );
     out.push_str("| Issue | Title | Loop | Where | Waits for |\n| ----- | ----- | ---- | ----- | --------- |\n");
     for d in &r.decisions {
-        let waits = if d.place == Place::WaitingForPerson {
-            "a person"
-        } else {
-            "—"
-        };
+        let waits = if d.place == Place::WaitingForPerson { "a person" } else { "—" };
         let title = d.title.replace('|', "\\|");
-        out.push_str(&format!(
-            "| {} | {title} | {} | {} | {waits} |\n",
-            d.key.identifier,
-            loop_name(d.owner),
-            place_phrase(d.place)
-        ));
+        out.push_str(&format!("| {} | {title} | {} | {} | {waits} |\n", d.key.identifier, loop_name(d.owner), place_phrase(d.place)));
     }
     if !r.unplaced.is_empty() {
         let keys: Vec<&str> = r.unplaced.iter().map(|k| k.identifier.as_str()).collect();
-        out.push_str(&format!(
-            "\nIn no configured project, not placed: {}\n",
-            keys.join(", ")
-        ));
+        out.push_str(&format!("\nIn no configured project, not placed: {}\n", keys.join(", ")));
     }
     for e in &r.errors {
-        out.push_str(&format!(
-            "\nProject {} could not be read: {}\n",
-            e.project, e.message
-        ));
+        out.push_str(&format!("\nProject {} could not be read: {}\n", e.project, e.message));
     }
     out
 }
@@ -198,10 +160,7 @@ pub fn compare(r: &ShadowReport, factory_status_md: &str) -> Comparison {
             continue;
         };
         let Some((issue_at, loop_at)) = columns else {
-            if let (Some(i), Some(l)) = (
-                row.iter().position(|c| *c == "Issue"),
-                row.iter().position(|c| *c == "Loop"),
-            ) {
+            if let (Some(i), Some(l)) = (row.iter().position(|c| *c == "Issue"), row.iter().position(|c| *c == "Loop")) {
                 columns = Some((i, l));
             }
             continue;
@@ -223,19 +182,10 @@ pub fn compare(r: &ShadowReport, factory_status_md: &str) -> Comparison {
         };
         cmp.overlap += 1;
         if loop_name(d.owner) != *factory {
-            cmp.disagreements.push(Disagreement {
-                issue: (*issue).to_string(),
-                kiln: d.owner,
-                factory: (*factory).to_string(),
-            });
+            cmp.disagreements.push(Disagreement { issue: (*issue).to_string(), kiln: d.owner, factory: (*factory).to_string() });
         }
     }
-    cmp.only_kiln = r
-        .decisions
-        .iter()
-        .map(|d| d.key.identifier.clone())
-        .filter(|i| !in_table.contains(i))
-        .collect();
+    cmp.only_kiln = r.decisions.iter().map(|d| d.key.identifier.clone()).filter(|i| !in_table.contains(i)).collect();
     cmp
 }
 
@@ -247,25 +197,14 @@ pub fn compare(r: &ShadowReport, factory_status_md: &str) -> Comparison {
 pub fn render_comparison(r: &ShadowReport, c: &Comparison) -> (String, bool) {
     let mut out = String::new();
     for e in &r.errors {
-        out.push_str(&format!(
-            "Project {} could not be read: {}\n",
-            e.project, e.message
-        ));
+        out.push_str(&format!("Project {} could not be read: {}\n", e.project, e.message));
     }
     let nothing = c.overlap == 0 && c.only_kiln.is_empty() && c.only_factory.is_empty();
     out.push_str(&format!("Issues in both: {}\n", c.overlap));
     for d in &c.disagreements {
-        out.push_str(&format!(
-            "{}: Kiln says {}, the factory says {}\n",
-            d.issue,
-            loop_name(d.kiln),
-            d.factory
-        ));
+        out.push_str(&format!("{}: Kiln says {}, the factory says {}\n", d.issue, loop_name(d.kiln), d.factory));
     }
-    for (label, list) in [
-        ("Only in Kiln", &c.only_kiln),
-        ("Only in the factory's table", &c.only_factory),
-    ] {
+    for (label, list) in [("Only in Kiln", &c.only_kiln), ("Only in the factory's table", &c.only_factory)] {
         if !list.is_empty() {
             out.push_str(&format!("{label}: {}\n", list.join(", ")));
         }
@@ -297,11 +236,7 @@ pub fn last_merge_pass_line(last: Option<&MergePass>, stop: Option<&MergeStop>) 
         (Some(p), None) => format!("merge: {} at {}", p.outcome, utc_time(p.ended_at)),
         // An open stop says what stopped the loop; the pass's own outcome would only repeat it.
         (None, Some(s)) => format!("merge: {}", stop_phrase(s)),
-        (Some(p), Some(s)) => format!(
-            "merge: {} (pass at {})",
-            stop_phrase(s),
-            utc_time(p.ended_at)
-        ),
+        (Some(p), Some(s)) => format!("merge: {} (pass at {})", stop_phrase(s), utc_time(p.ended_at)),
     }
 }
 
@@ -315,64 +250,31 @@ mod tests {
 
     #[test]
     fn status_shows_the_last_intake_pass() {
-        assert_eq!(
-            last_intake_pass_line(None),
-            "Kiln intake · no pass has run yet"
-        );
-        let pass = IntakePass {
-            started_at: 1_796_205_600,
-            ended_at: 1_796_205_725,
-            taken: 2,
-            planned: 1,
-            handed_back: 1,
-            stopped_on: None,
-        };
+        assert_eq!(last_intake_pass_line(None), "Kiln intake · no pass has run yet");
+        let pass = IntakePass { started_at: 1_796_205_600, ended_at: 1_796_205_725, taken: 2, planned: 1, handed_back: 1, stopped_on: None };
         assert_eq!(
             last_intake_pass_line(Some(&pass)),
             "Kiln intake · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 2 taken, 1 planned, 1 handed back"
         );
-        let cut = IntakePass {
-            stopped_on: Some("interrupted".into()),
-            ..pass
-        };
-        assert!(
-            last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted")
-        );
+        let cut = IntakePass { stopped_on: Some("interrupted".into()), ..pass };
+        assert!(last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
     }
 
     #[test]
     fn status_shows_the_last_implement_pass() {
-        assert_eq!(
-            last_implement_pass_line(None),
-            "Kiln implement · no pass has run yet"
-        );
-        let pass = ImplementPass {
-            started_at: 1_796_205_600,
-            ended_at: 1_796_205_725,
-            advanced: 3,
-            handed_back: 1,
-            stopped_on: None,
-        };
+        assert_eq!(last_implement_pass_line(None), "Kiln implement · no pass has run yet");
+        let pass = ImplementPass { started_at: 1_796_205_600, ended_at: 1_796_205_725, advanced: 3, handed_back: 1, stopped_on: None };
         assert_eq!(
             last_implement_pass_line(Some(&pass)),
             "Kiln implement · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 3 advanced, 1 handed back"
         );
-        let cut = ImplementPass {
-            stopped_on: Some("interrupted".into()),
-            ..pass
-        };
-        assert!(
-            last_implement_pass_line(Some(&cut))
-                .ends_with("1 handed back · stopped on: interrupted")
-        );
+        let cut = ImplementPass { stopped_on: Some("interrupted".into()), ..pass };
+        assert!(last_implement_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
     }
 
     #[test]
     fn status_shows_an_open_stop_and_a_waiting_batch() {
-        assert_eq!(
-            last_merge_pass_line(None, None),
-            "merge: no pass has run yet"
-        );
+        assert_eq!(last_merge_pass_line(None, None), "merge: no pass has run yet");
         let pass = MergePass {
             started_at: 1_796_205_600,
             ended_at: 1_796_205_725,
@@ -384,10 +286,7 @@ mod tests {
             errors: 0,
             stopped_on: None,
         };
-        assert_eq!(
-            last_merge_pass_line(Some(&pass), None),
-            "merge: waiting for CI on #50 at 2026-12-02 10:02:05 UTC"
-        );
+        assert_eq!(last_merge_pass_line(Some(&pass), None), "merge: waiting for CI on #50 at 2026-12-02 10:02:05 UTC");
         let stop = MergeStop {
             id: 1,
             step: "step 7.1, main's last deploy".into(),
@@ -397,10 +296,7 @@ mod tests {
             at: 1_796_205_700,
             cleared_at: None,
         };
-        let stopped = MergePass {
-            outcome: "Stopped at: step 7.1, main's last deploy".into(),
-            ..pass.clone()
-        };
+        let stopped = MergePass { outcome: "Stopped at: step 7.1, main's last deploy".into(), ..pass.clone() };
         // With a stop open the line says the stop once, and when the pass was.
         assert_eq!(
             last_merge_pass_line(Some(&stopped), Some(&stop)),
@@ -411,10 +307,7 @@ mod tests {
             last_merge_pass_line(Some(&pass), Some(&stop)),
             "merge: stopped at step 7.1, main's last deploy: the deploy is still running (pass at 2026-12-02 10:02:05 UTC)"
         );
-        assert_eq!(
-            last_merge_pass_line(None, Some(&stop)),
-            "merge: stopped at step 7.1, main's last deploy: the deploy is still running"
-        );
+        assert_eq!(last_merge_pass_line(None, Some(&stop)), "merge: stopped at step 7.1, main's last deploy: the deploy is still running");
     }
 
     /// The README's Status example (its "This run" column and Running line included).
@@ -434,10 +327,7 @@ Running: none
     fn decision(n: u32, owner: Loop, place: Place, state: &str) -> Decision {
         Decision {
             project: "p1".into(),
-            key: IssueKey {
-                repo: "o/r".into(),
-                identifier: format!("CLM-{n}"),
-            },
+            key: IssueKey { repo: "o/r".into(), identifier: format!("CLM-{n}") },
             title: format!("Title {n}"),
             state: state.into(),
             place,
@@ -448,12 +338,7 @@ Running: none
     }
 
     fn report(decisions: Vec<Decision>) -> ShadowReport {
-        ShadowReport {
-            decisions,
-            unplaced: vec![],
-            errors: vec![],
-            at: 1_796_205_600,
-        }
+        ShadowReport { decisions, unplaced: vec![], errors: vec![], at: 1_796_205_600 }
     }
 
     fn agreeing() -> ShadowReport {
@@ -470,14 +355,8 @@ Running: none
         let cfg = config(vec![project("p1", false)]);
         let text = render_status(&agreeing(), &cfg);
         let mut lines = text.lines();
-        assert_eq!(
-            lines.next().unwrap(),
-            "Kiln shadow · all · 2026-12-02 10:00:00 UTC · idle"
-        );
-        assert_eq!(
-            lines.next().unwrap(),
-            "In flight: 2/5 · PRs open: 2/3 · Waiting for a person: 1"
-        );
+        assert_eq!(lines.next().unwrap(), "Kiln shadow · all · 2026-12-02 10:00:00 UTC · idle");
+        assert_eq!(lines.next().unwrap(), "In flight: 2/5 · PRs open: 2/3 · Waiting for a person: 1");
         assert!(text.contains("| Issue | Title | Loop | Where | Waits for |"));
         assert!(text.contains("| CLM-14 | Title 14 | merge | PR in review | — |"));
         assert!(text.contains("| CLM-17 | Title 17 | — | handed back | a person |"));
@@ -487,14 +366,8 @@ Running: none
     fn the_status_lists_unplaced_issues_and_project_errors() {
         let cfg = config(vec![project("p1", false)]);
         let mut r = report(vec![]);
-        r.unplaced = vec![IssueKey {
-            repo: "o/r".into(),
-            identifier: "CLM-9".into(),
-        }];
-        r.errors = vec![ProjectError {
-            project: "name-p1".into(),
-            message: "boom".into(),
-        }];
+        r.unplaced = vec![IssueKey { repo: "o/r".into(), identifier: "CLM-9".into() }];
+        r.errors = vec![ProjectError { project: "name-p1".into(), message: "boom".into() }];
         let text = render_status(&r, &cfg);
         assert!(text.contains("not placed: CLM-9"));
         assert!(text.contains("Project name-p1 could not be read: boom"));
@@ -512,17 +385,9 @@ Running: none
     fn compare_reports_a_loop_that_differs() {
         let mut r = agreeing();
         r.decisions[1].owner = Loop::Deploy; // CLM-14: the factory says merge
-        r.decisions
-            .push(decision(99, Loop::Intake, Place::TriageQueue, "Todo")); // only in Kiln: ignored
+        r.decisions.push(decision(99, Loop::Intake, Place::TriageQueue, "Todo")); // only in Kiln: ignored
         let c = compare(&r, FACTORY_STATUS);
-        assert_eq!(
-            c.disagreements,
-            vec![Disagreement {
-                issue: "CLM-14".into(),
-                kiln: Loop::Deploy,
-                factory: "merge".into()
-            }]
-        );
+        assert_eq!(c.disagreements, vec![Disagreement { issue: "CLM-14".into(), kiln: Loop::Deploy, factory: "merge".into() }]);
         assert_eq!(c.only_kiln, ["CLM-99"]);
         assert!(!render_comparison(&r, &c).1);
     }
@@ -539,10 +404,7 @@ Running: none
     #[test]
     fn a_project_error_is_never_agreement() {
         let mut r = agreeing();
-        r.errors = vec![ProjectError {
-            project: "name-p1".into(),
-            message: "boom".into(),
-        }];
+        r.errors = vec![ProjectError { project: "name-p1".into(), message: "boom".into() }];
         let (text, ok) = render_comparison(&r, &compare(&r, FACTORY_STATUS));
         assert!(!ok);
         assert!(text.starts_with("Project name-p1 could not be read: boom\n"));
@@ -565,13 +427,9 @@ Running: none
     fn one_sided_issues_are_listed_and_do_not_fail_alone() {
         let mut r = agreeing();
         r.decisions.remove(3); // CLM-17 only in the factory
-        r.decisions
-            .push(decision(99, Loop::Intake, Place::TriageQueue, "Todo"));
+        r.decisions.push(decision(99, Loop::Intake, Place::TriageQueue, "Todo"));
         let c = compare(&r, FACTORY_STATUS);
-        assert_eq!(
-            (c.overlap, c.only_kiln.clone(), c.only_factory.clone()),
-            (3, vec!["CLM-99".to_string()], vec!["CLM-17".to_string()])
-        );
+        assert_eq!((c.overlap, c.only_kiln.clone(), c.only_factory.clone()), (3, vec!["CLM-99".to_string()], vec!["CLM-17".to_string()]));
         let (text, ok) = render_comparison(&r, &c);
         assert!(ok);
         assert!(text.contains("Only in Kiln: CLM-99"));
@@ -581,8 +439,7 @@ Running: none
 
     #[test]
     fn both_sides_empty_is_nothing_to_compare() {
-        let (text, ok) =
-            render_comparison(&report(vec![]), &compare(&report(vec![]), "no table here"));
+        let (text, ok) = render_comparison(&report(vec![]), &compare(&report(vec![]), "no table here"));
         assert!(ok);
         assert!(text.contains("Nothing to compare."));
         assert!(!text.contains("No issue differs"));

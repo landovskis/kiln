@@ -17,25 +17,11 @@ use crate::store::Store;
 pub(crate) enum Call {
     Create(SandboxSpec),
     SetNetwork(String, Network),
-    Exec {
-        name: String,
-        user: ExecUser,
-        env: Vec<(String, String)>,
-        workdir: Option<String>,
-        argv: Vec<String>,
-    },
+    Exec { name: String, user: ExecUser, env: Vec<(String, String)>, workdir: Option<String>, argv: Vec<String> },
     Remove(String),
     List(String),
-    Put {
-        name: String,
-        dest: String,
-        bytes: Vec<u8>,
-    },
-    Get {
-        name: String,
-        src: String,
-        max: u64,
-    },
+    Put { name: String, dest: String, bytes: Vec<u8> },
+    Get { name: String, src: String, max: u64 },
 }
 
 /// A scripted sandbox: setup commands succeed, `claude` and `pkill` answer what the test set, and every call is
@@ -120,16 +106,7 @@ impl Fake {
         self.calls.borrow().clone()
     }
     pub(crate) fn removed(&self) -> Vec<String> {
-        self.calls()
-            .into_iter()
-            .filter_map(|c| {
-                if let Call::Remove(n) = c {
-                    Some(n)
-                } else {
-                    None
-                }
-            })
-            .collect()
+        self.calls().into_iter().filter_map(|c| if let Call::Remove(n) = c { Some(n) } else { None }).collect()
     }
 }
 
@@ -139,14 +116,8 @@ impl Sandbox for Fake {
         self.create.clone()
     }
     fn set_network(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
-        self.calls
-            .borrow_mut()
-            .push(Call::SetNetwork(name.into(), network.clone()));
-        if self.network_fails.contains(network) {
-            Err(SandboxError::Failed("sbx said no".into()))
-        } else {
-            Ok(())
-        }
+        self.calls.borrow_mut().push(Call::SetNetwork(name.into(), network.clone()));
+        if self.network_fails.contains(network) { Err(SandboxError::Failed("sbx said no".into())) } else { Ok(()) }
     }
     fn exec_shielded(
         &self,
@@ -170,18 +141,8 @@ impl Sandbox for Fake {
         _timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
         let setup_index = self.calls.borrow().iter().filter(|c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] != "pkill")).count();
-        self.calls.borrow_mut().push(Call::Exec {
-            name: name.into(),
-            user,
-            env: env.to_vec(),
-            workdir: workdir.map(str::to_string),
-            argv: argv.to_vec(),
-        });
-        let ok = Ok(ExecOutput {
-            status: 0,
-            stdout: String::new(),
-            stderr: String::new(),
-        });
+        self.calls.borrow_mut().push(Call::Exec { name: name.into(), user, env: env.to_vec(), workdir: workdir.map(str::to_string), argv: argv.to_vec() });
+        let ok = Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() });
         if let Some((command, error)) = &self.exec_error
             && *command == argv[0]
         {
@@ -190,84 +151,40 @@ impl Sandbox for Fake {
         if let Some((command, status)) = &self.exec_fails
             && *command == argv[0]
         {
-            return Ok(ExecOutput {
-                status: *status,
-                stdout: String::new(),
-                stderr: "boom".into(),
-            });
+            return Ok(ExecOutput { status: *status, stdout: String::new(), stderr: "boom".into() });
         }
         match (user, argv[0].as_str()) {
-            (ExecUser::Root, "bash") => Ok(ExecOutput {
-                status: 0,
-                stdout: self.provision_stdout.clone(),
-                stderr: String::new(),
-            }),
+            (ExecUser::Root, "bash") => Ok(ExecOutput { status: 0, stdout: self.provision_stdout.clone(), stderr: String::new() }),
             (ExecUser::Uid(_), "cargo" | "npm") => ok,
             (ExecUser::Uid(_), "timeout") => self.claude.clone(),
-            (ExecUser::Uid(_), "git") if git_command(argv) == "rev-list" => Ok(ExecOutput {
-                status: 0,
-                stdout: format!("{}\n", self.commits),
-                stderr: String::new(),
-            }),
+            (ExecUser::Uid(_), "git") if git_command(argv) == "rev-list" => {
+                Ok(ExecOutput { status: 0, stdout: format!("{}\n", self.commits), stderr: String::new() })
+            }
             (ExecUser::Uid(_), "git") if matches!(git_command(argv), "bundle" | "update-ref") => ok,
             // The credential scan: grep exits 1 for no match, and so does the `sh` script that ends in it.
-            (ExecUser::Root, "sh") if script_name(&argv[2]) == "object" => Ok(ExecOutput {
-                status: 1,
-                stdout: format!("{}\n", self.scan_head),
-                stderr: String::new(),
-            }),
+            (ExecUser::Root, "sh") if script_name(&argv[2]) == "object" => {
+                Ok(ExecOutput { status: 1, stdout: format!("{}\n", self.scan_head), stderr: String::new() })
+            }
             (ExecUser::Root, "sh") => {
-                let status = self
-                    .script_status
-                    .iter()
-                    .find(|(n, _)| *n == script_name(&argv[2]))
-                    .map_or(0, |(_, s)| *s);
-                Ok(ExecOutput {
-                    status,
-                    stdout: String::new(),
-                    stderr: String::new(),
-                })
+                let status = self.script_status.iter().find(|(n, _)| *n == script_name(&argv[2])).map_or(0, |(_, s)| *s);
+                Ok(ExecOutput { status, stdout: String::new(), stderr: String::new() })
             }
             (ExecUser::Root, "grep") => {
                 let mut script = self.grep_script.borrow_mut();
-                Ok(ExecOutput {
-                    status: if script.is_empty() {
-                        1
-                    } else {
-                        script.remove(0)
-                    },
-                    stdout: String::new(),
-                    stderr: String::new(),
-                })
+                Ok(ExecOutput { status: if script.is_empty() { 1 } else { script.remove(0) }, stdout: String::new(), stderr: String::new() })
             }
-            (ExecUser::Root, "find") => Ok(ExecOutput {
-                status: 0,
-                stdout: self.find_stdout.clone(),
-                stderr: String::new(),
-            }),
+            (ExecUser::Root, "find") => Ok(ExecOutput { status: 0, stdout: self.find_stdout.clone(), stderr: String::new() }),
             (ExecUser::Root, "pgrep") => Ok(ExecOutput {
                 status: {
                     let mut script = self.pgrep_script.borrow_mut();
-                    if script.is_empty() {
-                        self.pgrep_status
-                    } else {
-                        script.remove(0)
-                    }
+                    if script.is_empty() { self.pgrep_status } else { script.remove(0) }
                 },
                 stdout: String::new(),
                 stderr: String::new(),
             }),
-            (ExecUser::Root, "pkill") => Ok(ExecOutput {
-                status: self.pkill_status,
-                stdout: String::new(),
-                stderr: String::new(),
-            }),
+            (ExecUser::Root, "pkill") => Ok(ExecOutput { status: self.pkill_status, stdout: String::new(), stderr: String::new() }),
             (ExecUser::Root, _) => match self.setup_fails_at {
-                Some((i, status)) if i == setup_index => Ok(ExecOutput {
-                    status,
-                    stdout: String::new(),
-                    stderr: "boom".into(),
-                }),
+                Some((i, status)) if i == setup_index => Ok(ExecOutput { status, stdout: String::new(), stderr: "boom".into() }),
                 _ => ok,
             },
             _ => panic!("an unexpected command {argv:?}"),
@@ -282,20 +199,11 @@ impl Sandbox for Fake {
         if self.lists_what_is_asked {
             return Ok(vec![prefix.to_string()]);
         }
-        Ok(self
-            .listing
-            .iter()
-            .filter(|n| n.starts_with(prefix))
-            .cloned()
-            .collect())
+        Ok(self.listing.iter().filter(|n| n.starts_with(prefix)).cloned().collect())
     }
 
     fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError> {
-        self.calls.borrow_mut().push(Call::Put {
-            name: name.into(),
-            dest: dest.into(),
-            bytes: bytes.to_vec(),
-        });
+        self.calls.borrow_mut().push(Call::Put { name: name.into(), dest: dest.into(), bytes: bytes.to_vec() });
         if self.put_fails_at.as_deref() == Some(dest) {
             return Err(SandboxError::Failed("full".into()));
         }
@@ -303,11 +211,7 @@ impl Sandbox for Fake {
     }
 
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
-        self.calls.borrow_mut().push(Call::Get {
-            name: name.into(),
-            src: src.into(),
-            max,
-        });
+        self.calls.borrow_mut().push(Call::Get { name: name.into(), src: src.into(), max });
         match self.files.iter().find(|(path, _)| path == src) {
             Some((_, bytes)) => Ok(bytes.clone()),
             None => self.bundle.clone(),
@@ -324,16 +228,12 @@ pub(crate) fn cfg() -> RunnerConfig {
         source_repo: PathBuf::from("/srv/repo"),
         source_remote: "https://example.com/o/r.git".to_string(),
         restricted_uid: 2001,
-        claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS
-            .iter()
-            .map(|t| t.to_string())
-            .collect(),
+        claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
         per_station: Default::default(),
     }
 }
 
-pub(crate) const VALID: &str =
-    r#"{"verdict":"feasible","flow":"code","howToBuild":"b","howToTest":"t","howToExercise":"e"}"#;
+pub(crate) const VALID: &str = r#"{"verdict":"feasible","flow":"code","howToBuild":"b","howToTest":"t","howToExercise":"e"}"#;
 pub(crate) const PROMPT_TEXT: &str = "PROMPT-SENTINEL-do-the-thing";
 pub(crate) const NONE: &[String] = &[];
 
@@ -347,18 +247,11 @@ pub(crate) fn stream(structured: &str, denials: &str, is_error: bool, text: &str
 }
 
 pub(crate) fn done(stdout: String) -> Result<ExecOutput, SandboxError> {
-    Ok(ExecOutput {
-        status: 0,
-        stdout,
-        stderr: String::new(),
-    })
+    Ok(ExecOutput { status: 0, stdout, stderr: String::new() })
 }
 
 pub(crate) fn key() -> IssueKey {
-    IssueKey {
-        repo: "o/r".into(),
-        identifier: "CLM-12".into(),
-    }
+    IssueKey { repo: "o/r".into(), identifier: "CLM-12".into() }
 }
 
 pub(crate) fn job<'a>(issue: &'a IssueKey, secrets: &'a [String]) -> StationJob<'a> {
@@ -393,40 +286,21 @@ pub(crate) fn reason(run: &StationRun) -> String {
 }
 
 pub(crate) fn execs_of(fake: &Fake, user: ExecUser) -> Vec<Vec<String>> {
-    fake.calls()
-        .into_iter()
-        .filter_map(|c| {
-            if let Call::Exec { user: u, argv, .. } = c {
-                (u == user).then_some(argv)
-            } else {
-                None
-            }
-        })
-        .collect()
+    fake.calls().into_iter().filter_map(|c| if let Call::Exec { user: u, argv, .. } = c { (u == user).then_some(argv) } else { None }).collect()
 }
 
 pub(crate) const WORKSPACE: &str = "/work/clm-12";
 
 /// The git subcommand of an argument vector (after `git` and its global options).
 fn git_command(argv: &[String]) -> &str {
-    argv.iter()
-        .skip(1)
-        .find(|a| !a.starts_with("--"))
-        .map_or("", String::as_str)
+    argv.iter().skip(1).find(|a| !a.starts_with("--")).map_or("", String::as_str)
 }
 
 /// Which of the scan's root scripts an `sh -c` argument is.
 pub(crate) fn script_name(script: &str) -> &'static str {
-    use crate::sandbox::runner_scan::{
-        BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT,
-    };
-    [
-        ("object", OBJECT_SCRIPT),
-        ("bundle", BUNDLE_SCRIPT),
-        ("verify", VERIFY_SCRIPT),
-        ("publish", PUBLISH_SCRIPT),
-    ]
-    .into_iter()
-    .find(|(_, text)| *text == script)
-    .map_or("unknown", |(name, _)| name)
+    use crate::sandbox::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT};
+    [("object", OBJECT_SCRIPT), ("bundle", BUNDLE_SCRIPT), ("verify", VERIFY_SCRIPT), ("publish", PUBLISH_SCRIPT)]
+        .into_iter()
+        .find(|(_, text)| *text == script)
+        .map_or("unknown", |(name, _)| name)
 }

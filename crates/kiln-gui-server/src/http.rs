@@ -18,15 +18,8 @@ pub struct Resp {
 
 /// Adds the headers every response carries, whoever built it: no framing by any page. Idempotent.
 pub fn harden(mut resp: Resp) -> Resp {
-    for (name, value) in [
-        ("X-Frame-Options", "DENY"),
-        ("Content-Security-Policy", "frame-ancestors 'none'"),
-    ] {
-        if !resp
-            .headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case(name))
-        {
+    for (name, value) in [("X-Frame-Options", "DENY"), ("Content-Security-Policy", "frame-ancestors 'none'")] {
+        if !resp.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
             resp.headers.push((name.to_string(), value.to_string()));
         }
     }
@@ -41,14 +34,8 @@ pub struct Guard {
 impl Guard {
     pub fn check(&self, req: &Req) -> Result<(), Resp> {
         let hosts = self.hosts();
-        let host_ok = req
-            .host
-            .as_deref()
-            .is_some_and(|h| hosts.iter().any(|a| a == h));
-        let origin_ok = req.origin.as_deref().is_none_or(|o| {
-            o.strip_prefix("http://")
-                .is_some_and(|h| hosts.iter().any(|a| a == h))
-        });
+        let host_ok = req.host.as_deref().is_some_and(|h| hosts.iter().any(|a| a == h));
+        let origin_ok = req.origin.as_deref().is_none_or(|o| o.strip_prefix("http://").is_some_and(|h| hosts.iter().any(|a| a == h)));
         if !host_ok || !origin_ok {
             return Err(fixed(403, "forbidden", &[]));
         }
@@ -61,11 +48,7 @@ impl Guard {
     /// The three exact `Host` forms for the bound port.
     fn hosts(&self) -> [String; 3] {
         let p = self.port;
-        [
-            format!("localhost:{p}"),
-            format!("127.0.0.1:{p}"),
-            format!("[::1]:{p}"),
-        ]
+        [format!("localhost:{p}"), format!("127.0.0.1:{p}"), format!("[::1]:{p}")]
     }
 }
 
@@ -77,11 +60,7 @@ fn fixed(status: u16, error: &str, extra: &[(&str, &str)]) -> Resp {
         ("Cache-Control".to_string(), "no-store".to_string()),
     ];
     headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    Resp {
-        status,
-        headers,
-        body: format!("{{\"error\":\"{error}\"}}").into_bytes(),
-    }
+    Resp { status, headers, body: format!("{{\"error\":\"{error}\"}}").into_bytes() }
 }
 
 #[cfg(test)]
@@ -91,13 +70,7 @@ mod tests {
     const PORT: u16 = 4321;
 
     fn req(method: &str, host: Option<&str>, origin: Option<&str>) -> Req {
-        Req {
-            method: method.into(),
-            path: "/".into(),
-            host: host.map(Into::into),
-            origin: origin.map(Into::into),
-            authorization: None,
-        }
+        Req { method: method.into(), path: "/".into(), host: host.map(Into::into), origin: origin.map(Into::into), authorization: None }
     }
 
     fn status(r: Result<(), Resp>) -> Option<u16> {
@@ -142,42 +115,23 @@ mod tests {
     fn only_get_is_allowed() {
         let g = Guard { port: PORT };
         for m in ["POST", "PUT", "DELETE", "HEAD", "OPTIONS"] {
-            let resp = g
-                .check(&req(m, Some("localhost:4321"), None))
-                .err()
-                .unwrap_or_else(|| panic!("{m} allowed"));
+            let resp = g.check(&req(m, Some("localhost:4321"), None)).err().unwrap_or_else(|| panic!("{m} allowed"));
             assert_eq!(resp.status, 405, "{m}");
-            assert!(
-                resp.headers.iter().any(|(k, v)| k == "Allow" && v == "GET"),
-                "{m}"
-            );
+            assert!(resp.headers.iter().any(|(k, v)| k == "Allow" && v == "GET"), "{m}");
         }
     }
 
     #[test]
     fn host_is_checked_before_method() {
         let g = Guard { port: PORT };
-        assert_eq!(
-            status(g.check(&req("POST", Some("evil.test"), None))),
-            Some(403)
-        );
+        assert_eq!(status(g.check(&req("POST", Some("evil.test"), None))), Some(403));
     }
 
     #[test]
     fn an_error_response_names_no_request_data() {
         let g = Guard { port: PORT };
-        let bad_host = g
-            .check(&req(
-                "GET",
-                Some("evil.test:4321"),
-                Some("http://evil.test"),
-            ))
-            .err()
-            .unwrap();
-        let bad_method = g
-            .check(&req("POST", Some("localhost:4321"), None))
-            .err()
-            .unwrap();
+        let bad_host = g.check(&req("GET", Some("evil.test:4321"), Some("http://evil.test"))).err().unwrap();
+        let bad_method = g.check(&req("POST", Some("localhost:4321"), None)).err().unwrap();
         for r in [bad_host, bad_method] {
             let body = String::from_utf8(r.body).unwrap();
             assert!(!body.contains("evil"));
@@ -190,57 +144,24 @@ mod tests {
     #[test]
     fn the_guards_errors_forbid_caching_and_sniffing() {
         let g = Guard { port: PORT };
-        let bad_host = g
-            .check(&req("GET", Some("evil.test:4321"), None))
-            .err()
-            .unwrap();
-        let bad_method = g
-            .check(&req("POST", Some("localhost:4321"), None))
-            .err()
-            .unwrap();
+        let bad_host = g.check(&req("GET", Some("evil.test:4321"), None)).err().unwrap();
+        let bad_method = g.check(&req("POST", Some("localhost:4321"), None)).err().unwrap();
         for r in [bad_host, bad_method] {
-            assert!(
-                r.headers
-                    .iter()
-                    .any(|(k, v)| k == "Cache-Control" && v == "no-store")
-            );
-            assert!(
-                r.headers
-                    .iter()
-                    .any(|(k, v)| k == "X-Content-Type-Options" && v == "nosniff")
-            );
+            assert!(r.headers.iter().any(|(k, v)| k == "Cache-Control" && v == "no-store"));
+            assert!(r.headers.iter().any(|(k, v)| k == "X-Content-Type-Options" && v == "nosniff"));
         }
     }
 
     #[test]
     fn hardening_adds_the_anti_framing_headers_once_to_any_response() {
-        let plain = Resp {
-            status: 200,
-            headers: vec![("Content-Type".into(), "text/html".into())],
-            body: vec![],
-        };
+        let plain = Resp { status: 200, headers: vec![("Content-Type".into(), "text/html".into())], body: vec![] };
         let h = harden(plain);
-        let count = |name: &str, value: &str| {
-            h.headers
-                .iter()
-                .filter(|(k, v)| k == name && v == value)
-                .count()
-        };
+        let count = |name: &str, value: &str| h.headers.iter().filter(|(k, v)| k == name && v == value).count();
         assert_eq!(count("X-Frame-Options", "DENY"), 1);
-        assert_eq!(
-            count("Content-Security-Policy", "frame-ancestors 'none'"),
-            1
-        );
+        assert_eq!(count("Content-Security-Policy", "frame-ancestors 'none'"), 1);
         assert_eq!(count("Content-Type", "text/html"), 1);
         // Hardening twice does not repeat a header.
         let twice = harden(h);
-        assert_eq!(
-            twice
-                .headers
-                .iter()
-                .filter(|(k, _)| k == "X-Frame-Options")
-                .count(),
-            1
-        );
+        assert_eq!(twice.headers.iter().filter(|(k, _)| k == "X-Frame-Options").count(), 1);
     }
 }

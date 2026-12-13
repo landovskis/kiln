@@ -75,14 +75,10 @@ impl PlaceName {
             ("Plan", None) => PlaceName::Plan,
             ("TriageQueue", None) => PlaceName::TriageQueue,
             ("Unplaced", None) => PlaceName::Unplaced,
-            ("RejectedNotBuilt", Some(rest)) => field(rest, "k")
-                .and_then(|v| v.parse().ok())
-                .map_or_else(unknown, |k| PlaceName::RejectedNotBuilt { k }),
-            ("BuildFromPlan", Some(rest)) => field(rest, "gate_first")
-                .and_then(|v| v.parse().ok())
-                .map_or_else(unknown, |gate_first| PlaceName::BuildFromPlan {
-                    gate_first,
-                }),
+            ("RejectedNotBuilt", Some(rest)) => field(rest, "k").and_then(|v| v.parse().ok()).map_or_else(unknown, |k| PlaceName::RejectedNotBuilt { k }),
+            ("BuildFromPlan", Some(rest)) => {
+                field(rest, "gate_first").and_then(|v| v.parse().ok()).map_or_else(unknown, |gate_first| PlaceName::BuildFromPlan { gate_first })
+            }
             _ => unknown(),
         }
     }
@@ -119,10 +115,7 @@ impl PlaceName {
             | PlaceName::BuildFromPlan { .. }
             | PlaceName::RejectedNotBuilt { .. }
             | PlaceName::FindingsAtHead => Column::Implement,
-            PlaceName::ReviewOwed
-            | PlaceName::Review
-            | PlaceName::Prepare
-            | PlaceName::EvidenceAndPr => Column::Review,
+            PlaceName::ReviewOwed | PlaceName::Review | PlaceName::Prepare | PlaceName::EvidenceAndPr => Column::Review,
             PlaceName::InReview => Column::Merge,
             PlaceName::WaitingForPerson => Column::HandedBack,
             PlaceName::WatchDeploy | PlaceName::Closed => Column::Done,
@@ -166,18 +159,9 @@ mod tests {
 
     #[test]
     fn parse_reads_every_debug_form() {
-        assert_eq!(
-            PlaceName::parse("RejectedNotBuilt { k: 2 }"),
-            PlaceName::RejectedNotBuilt { k: 2 }
-        );
-        assert_eq!(
-            PlaceName::parse("BuildFromPlan { gate_first: true }"),
-            PlaceName::BuildFromPlan { gate_first: true }
-        );
-        assert_eq!(
-            PlaceName::parse("BuildFromPlan { gate_first: false }"),
-            PlaceName::BuildFromPlan { gate_first: false }
-        );
+        assert_eq!(PlaceName::parse("RejectedNotBuilt { k: 2 }"), PlaceName::RejectedNotBuilt { k: 2 });
+        assert_eq!(PlaceName::parse("BuildFromPlan { gate_first: true }"), PlaceName::BuildFromPlan { gate_first: true });
+        assert_eq!(PlaceName::parse("BuildFromPlan { gate_first: false }"), PlaceName::BuildFromPlan { gate_first: false });
         assert_eq!(PlaceName::parse("Closed"), PlaceName::Closed);
     }
 
@@ -186,10 +170,7 @@ mod tests {
         let p = PlaceName::parse("Banana");
         assert_eq!(p, PlaceName::Unknown("Banana".into()));
         assert_eq!(p.phrase(), "unknown place");
-        assert_eq!(
-            PlaceName::parse("RejectedNotBuilt { k: x }"),
-            PlaceName::Unknown("RejectedNotBuilt { k: x }".into())
-        );
+        assert_eq!(PlaceName::parse("RejectedNotBuilt { k: x }"), PlaceName::Unknown("RejectedNotBuilt { k: x }".into()));
     }
 
     #[test]
@@ -200,10 +181,7 @@ mod tests {
             (WatchDeploy, "merged, deploy to watch"),
             (WaitingForPerson, "handed back"),
             (InReview, "PR in review"),
-            (
-                RejectedNotBuilt { k: 3 },
-                "rejected 3 times, to build again",
-            ),
+            (RejectedNotBuilt { k: 3 }, "rejected 3 times, to build again"),
             (FindingsAtHead, "review findings to fix"),
             (ReviewOwed, "review owed"),
             (Prepare, "PR to prepare again"),
@@ -262,27 +240,12 @@ mod tests {
 
     #[test]
     fn waits_for_person_table() {
-        let owners = [
-            Owner::Intake,
-            Owner::Implement,
-            Owner::Merge,
-            Owner::Deploy,
-            Owner::None,
-        ];
+        let owners = [Owner::Intake, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
         for o in owners {
-            assert_eq!(
-                waits_for_person(&PlaceName::WaitingForPerson, o),
-                Some(Waiting::Decide)
-            );
+            assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);
             assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
-            for p in [
-                PlaceName::Closed,
-                PlaceName::WatchDeploy,
-                PlaceName::Review,
-                PlaceName::Unplaced,
-                PlaceName::Unknown("Banana".into()),
-            ] {
+            for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {
                 assert_eq!(waits_for_person(&p, o), None);
             }
         }
@@ -334,10 +297,7 @@ mod tests {
     fn parse_matches_core_place_debug() {
         for p in all() {
             let text = format!("{p:?}");
-            assert!(
-                !matches!(PlaceName::parse(&text), PlaceName::Unknown(_)),
-                "{text} parsed as unknown"
-            );
+            assert!(!matches!(PlaceName::parse(&text), PlaceName::Unknown(_)), "{text} parsed as unknown");
         }
     }
 }

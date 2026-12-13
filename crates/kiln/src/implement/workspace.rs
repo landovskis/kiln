@@ -68,10 +68,8 @@ pub(crate) fn issue_number(key: &str) -> Option<u32> {
 /// language, the temporary folder, the toolchains' own settings, the issue's database and port. No token of any
 /// service is on the list.
 fn allowed_name(name: &str) -> bool {
-    matches!(
-        name,
-        "PATH" | "HOME" | "LANG" | "TMPDIR" | "E2E_PORT" | "DATABASE_URL"
-    ) || name.starts_with("NODE_")
+    matches!(name, "PATH" | "HOME" | "LANG" | "TMPDIR" | "E2E_PORT" | "DATABASE_URL")
+        || name.starts_with("NODE_")
         || name.starts_with("CARGO_")
         || name.starts_with("RUSTUP_")
 }
@@ -88,20 +86,10 @@ fn denied_name(name: &str) -> bool {
 /// of anything named like a credential (`CARGO_REGISTRY_TOKEN`, `NODE_AUTH_TOKEN`, `SOME_API_KEY`); `DATABASE_URL`
 /// stays since it is listed by name. `extra` are set as given (minus any named like a credential), replacing a parent variable of the same name (the
 /// issue's `E2E_PORT`, a `DATABASE_URL`). Every host command of the implement loop builds its `env_only` here.
-pub(crate) fn host_env(
-    parent: impl Iterator<Item = (String, String)>,
-    extra: &[(String, String)],
-) -> Vec<(String, String)> {
+pub(crate) fn host_env(parent: impl Iterator<Item = (String, String)>, extra: &[(String, String)]) -> Vec<(String, String)> {
     // The deny filter applies to `extra` too: a credential handed in by a caller is dropped, not passed on.
-    let extra: Vec<&(String, String)> = extra
-        .iter()
-        .filter(|(name, _)| !denied_name(name))
-        .collect();
-    let mut env: Vec<(String, String)> = parent
-        .filter(|(name, _)| {
-            allowed_name(name) && !denied_name(name) && !extra.iter().any(|(n, _)| n == name)
-        })
-        .collect();
+    let extra: Vec<&(String, String)> = extra.iter().filter(|(name, _)| !denied_name(name)).collect();
+    let mut env: Vec<(String, String)> = parent.filter(|(name, _)| allowed_name(name) && !denied_name(name) && !extra.iter().any(|(n, _)| n == name)).collect();
     env.extend(extra.into_iter().cloned());
     env
 }
@@ -117,24 +105,14 @@ fn setup_commands(flow: Flow) -> Vec<(&'static str, &'static [&'static str], &'s
 /// Whether something listens on `port`. Only `lsof` exiting 1 with nothing printed means free and only exit 0 with a
 /// listing means taken; a missing program, a timeout, any other exit status, or exit 0 with no listing is "cannot tell".
 fn listening(shell: &dyn Shell, port: u16) -> Result<bool, String> {
-    let mut cmd = Cmd::new(
-        "lsof",
-        &["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"],
-        PROBE_TIMEOUT,
-    );
-    cmd.env_only = Some(
-        std::env::vars()
-            .filter(|(name, _)| name == "PATH")
-            .collect(),
-    );
+    let mut cmd = Cmd::new("lsof", &["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN"], PROBE_TIMEOUT);
+    cmd.env_only = Some(std::env::vars().filter(|(name, _)| name == "PATH").collect());
     let out = shell.run(&cmd);
     let listed = !out.stdout.trim().is_empty();
     match (out.status, listed) {
         (Some(0), true) => Ok(true),
         (Some(1), false) => Ok(false),
-        (status, _) => Err(format!(
-            "cannot tell whether port {port} is free: lsof gave status {status:?}"
-        )),
+        (status, _) => Err(format!("cannot tell whether port {port} is free: lsof gave status {status:?}")),
     }
 }
 
@@ -144,23 +122,15 @@ pub(crate) fn lies_inside(path: &Path, outer: &Path) -> bool {
     let outer = std::fs::canonicalize(outer).unwrap_or_else(|_| outer.to_path_buf());
     let mut probe = path.to_path_buf();
     while !probe.exists() && probe.pop() {}
-    std::fs::canonicalize(&probe)
-        .unwrap_or(probe)
-        .starts_with(outer)
+    std::fs::canonicalize(&probe).unwrap_or(probe).starts_with(outer)
 }
 
 /// Where the issue's setup-pending file is. The scratch folder must not sit inside the main checkout or the issue's own
 /// directory, since those are the repository's and a station's to see.
 fn marker_path(cfg: &Config, key: &str, dir: &Path) -> Result<PathBuf, WorkspaceProblem> {
-    let scratch = &cfg
-        .implement()
-        .map_err(|problems| WorkspaceProblem::Error(problems.join("; ")))?
-        .scratch_dir;
+    let scratch = &cfg.implement().map_err(|problems| WorkspaceProblem::Error(problems.join("; ")))?.scratch_dir;
     if lies_inside(scratch, &cfg.main_checkout) || lies_inside(scratch, dir) {
-        return Err(WorkspaceProblem::Error(format!(
-            "[implement] scratch_dir {} is inside the main checkout or the issue's worktree",
-            scratch.display()
-        )));
+        return Err(WorkspaceProblem::Error(format!("[implement] scratch_dir {} is inside the main checkout or the issue's worktree", scratch.display())));
     }
     Ok(scratch.join(MARKER_DIR).join(key))
 }
@@ -174,31 +144,16 @@ pub fn owe_setup(cfg: &Config, key: &str, dir: &Path) -> Result<(), WorkspacePro
 /// Records, atomically and before anything is made, that the issue's setup is not finished.
 fn write_marker(marker: &Path) -> Result<(), WorkspaceProblem> {
     use std::os::unix::fs::DirBuilderExt;
-    let fail = |e: std::io::Error| {
-        WorkspaceProblem::Error(format!(
-            "could not record the pending setup at {}: {e}",
-            marker.display()
-        ))
-    };
+    let fail = |e: std::io::Error| WorkspaceProblem::Error(format!("could not record the pending setup at {}: {e}", marker.display()));
     let parent = marker.parent().expect("the marker has a folder");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(fail)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(fail)?;
     let temp = parent.join(format!(".{}.tmp", std::process::id()));
-    std::fs::write(
-        &temp,
-        "Kiln has begun this workspace and not finished setting it up.\n",
-    )
-    .map_err(fail)?;
+    std::fs::write(&temp, "Kiln has begun this workspace and not finished setting it up.\n").map_err(fail)?;
     std::fs::rename(&temp, marker).map_err(fail)
 }
 
 fn has_room(store: &Store, limit: u32, now: i64) -> Result<bool, WorkspaceProblem> {
-    let running = store
-        .running_heavy(now)
-        .map_err(|e| WorkspaceProblem::Error(e.to_string()))?;
+    let running = store.running_heavy(now).map_err(|e| WorkspaceProblem::Error(e.to_string()))?;
     Ok(running < limit)
 }
 
@@ -211,27 +166,14 @@ fn has_room(store: &Store, limit: u32, now: i64) -> Result<bool, WorkspaceProble
 /// - Otherwise the branch must be on neither origin nor in a worktree already; the worktree is made from
 ///   `origin/<base>` and set up by flow. Nothing is pushed.
 /// - Setup is a heavy step: with the limit reached the answer is [`WorkspaceProblem::Busy`] and nothing was run.
-pub fn ensure_workspace(
-    git: &GitHost,
-    shell: &dyn Shell,
-    store: &mut Store,
-    cfg: &Config,
-    issue: &WorkIssue,
-    now: i64,
-) -> Result<Workspace, WorkspaceProblem> {
+pub fn ensure_workspace(git: &GitHost, shell: &dyn Shell, store: &mut Store, cfg: &Config, issue: &WorkIssue, now: i64) -> Result<Workspace, WorkspaceProblem> {
     let hand_back = |why: String| Err(WorkspaceProblem::HandBack(why));
     let error = |why: &dyn std::fmt::Display| WorkspaceProblem::Error(why.to_string());
     let Some(number) = issue_number(&issue.key) else {
-        return hand_back(format!(
-            "{:?} is not an issue identifier like CLM-12",
-            issue.key
-        ));
+        return hand_back(format!("{:?} is not an issue identifier like CLM-12", issue.key));
     };
     let commands = setup_commands(issue.flow);
-    let heavy_limit = cfg
-        .implement()
-        .map_err(|problems| WorkspaceProblem::Error(problems.join("; ")))?
-        .heavy_limit;
+    let heavy_limit = cfg.implement().map_err(|problems| WorkspaceProblem::Error(problems.join("; ")))?.heavy_limit;
     let dir = cfg.worktrees.join(format!("clm-{number}"));
 
     let marker = marker_path(cfg, &issue.key, &dir)?;
@@ -256,102 +198,52 @@ pub fn ensure_workspace(
         pending
     };
 
-    let port = store
-        .port_for(&issue.key, PORT_BASE, &|port| listening(shell, port))
-        .map_err(|e| error(&e))?;
+    let port = store.port_for(&issue.key, PORT_BASE, &|port| listening(shell, port)).map_err(|e| error(&e))?;
     if pending {
         setup(shell, store, &issue.key, &dir, &commands, port, now)?;
-        std::fs::remove_file(&marker).map_err(|e| {
-            WorkspaceProblem::Error(format!("could not remove {}: {e}", marker.display()))
-        })?;
+        std::fs::remove_file(&marker).map_err(|e| WorkspaceProblem::Error(format!("could not remove {}: {e}", marker.display())))?;
     }
     Ok(Workspace { dir, port })
 }
 
 /// Checks an existing directory is the issue's worktree. `pending`: its setup is owed, so what it holds is not judged.
-fn adopt(
-    git: &GitHost,
-    cfg: &Config,
-    issue: &WorkIssue,
-    dir: &Path,
-    pending: bool,
-) -> Result<(), WorkspaceProblem> {
+fn adopt(git: &GitHost, cfg: &Config, issue: &WorkIssue, dir: &Path, pending: bool) -> Result<(), WorkspaceProblem> {
     let hand_back = |why: String| Err(WorkspaceProblem::HandBack(why));
     let error = |why: &dyn std::fmt::Display| WorkspaceProblem::Error(why.to_string());
     if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-        return hand_back(format!(
-            "{} is a symbolic link, not a worktree",
-            dir.display()
-        ));
+        return hand_back(format!("{} is a symbolic link, not a worktree", dir.display()));
     }
     let real = std::fs::canonicalize(dir).map_err(|e| error(&e))?;
     if std::fs::canonicalize(&cfg.main_checkout).is_ok_and(|main| main == real) {
-        return hand_back(format!(
-            "{} is the main checkout, not a worktree of it",
-            dir.display()
-        ));
+        return hand_back(format!("{} is the main checkout, not a worktree of it", dir.display()));
     }
     let listed = git.worktrees().map_err(|e| error(&e))?;
-    if !listed
-        .iter()
-        .any(|(path, _)| std::fs::canonicalize(path).is_ok_and(|p| p == real))
-    {
-        return hand_back(format!(
-            "{} exists but is not a worktree of the main checkout",
-            dir.display()
-        ));
+    if !listed.iter().any(|(path, _)| std::fs::canonicalize(path).is_ok_and(|p| p == real)) {
+        return hand_back(format!("{} exists but is not a worktree of the main checkout", dir.display()));
     }
-    let wt = GitHost {
-        shell: git.shell,
-        repo: dir.to_path_buf(),
-    };
+    let wt = GitHost { shell: git.shell, repo: dir.to_path_buf() };
     let on = wt.current_branch().map_err(|e| error(&e))?;
     if on != issue.branch {
-        let shown = if on.is_empty() {
-            "no branch (detached)".to_string()
-        } else {
-            format!("branch {on}")
-        };
-        return hand_back(format!(
-            "{} is on {shown}, not {}",
-            dir.display(),
-            issue.branch
-        ));
+        let shown = if on.is_empty() { "no branch (detached)".to_string() } else { format!("branch {on}") };
+        return hand_back(format!("{} is on {shown}, not {}", dir.display(), issue.branch));
     }
     if !pending && !wt.status_clean().map_err(|e| error(&e))? {
-        return hand_back(format!(
-            "{} is not clean: it has uncommitted or untracked files",
-            dir.display()
-        ));
+        return hand_back(format!("{} is not clean: it has uncommitted or untracked files", dir.display()));
     }
     Ok(())
 }
 
 /// Makes the worktree of a new branch from `origin/<base>`.
-fn make(
-    git: &GitHost,
-    cfg: &Config,
-    issue: &WorkIssue,
-    dir: &Path,
-) -> Result<(), WorkspaceProblem> {
+fn make(git: &GitHost, cfg: &Config, issue: &WorkIssue, dir: &Path) -> Result<(), WorkspaceProblem> {
     let hand_back = |why: String| Err(WorkspaceProblem::HandBack(why));
     let error = |why: &dyn std::fmt::Display| WorkspaceProblem::Error(why.to_string());
     git.fetch().map_err(|e| error(&e))?;
     let branch = &issue.branch;
-    if git
-        .rev_parse(&format!("refs/remotes/origin/{branch}"))
-        .is_ok()
-    {
-        return hand_back(format!(
-            "branch {branch} is already on origin, so it is not a new workspace's branch"
-        ));
+    if git.rev_parse(&format!("refs/remotes/origin/{branch}")).is_ok() {
+        return hand_back(format!("branch {branch} is already on origin, so it is not a new workspace's branch"));
     }
     if git.rev_parse(&format!("refs/heads/{branch}")).is_ok() {
-        let held = git
-            .worktrees()
-            .map_err(|e| error(&e))?
-            .into_iter()
-            .find(|(_, on)| on.as_deref() == Some(branch.as_str()));
+        let held = git.worktrees().map_err(|e| error(&e))?.into_iter().find(|(_, on)| on.as_deref() == Some(branch.as_str()));
         return hand_back(match held {
             Some((path, _)) => {
                 format!("branch {branch} is already checked out in the worktree {path}")
@@ -364,15 +256,7 @@ fn make(
 }
 
 /// Runs the flow's setup commands under a heavy lease that is released whatever happens.
-fn setup(
-    shell: &dyn Shell,
-    store: &Store,
-    key: &str,
-    dir: &Path,
-    commands: &[(&str, &[&str], &str)],
-    port: u16,
-    now: i64,
-) -> Result<(), WorkspaceProblem> {
+fn setup(shell: &dyn Shell, store: &Store, key: &str, dir: &Path, commands: &[(&str, &[&str], &str)], port: u16, now: i64) -> Result<(), WorkspaceProblem> {
     let lease = Step {
         issue: key.to_string(),
         step: SETUP_STEP.to_string(),
@@ -383,51 +267,24 @@ fn setup(
         heavy: true,
         verdict_path: None,
     };
-    store
-        .begin_step(&lease)
-        .map_err(|e| WorkspaceProblem::Error(e.to_string()))?;
+    store.begin_step(&lease).map_err(|e| WorkspaceProblem::Error(e.to_string()))?;
     let ran = run_setup(shell, dir, commands, port);
     let released = store.finish_step(key, SETUP_STEP);
     ran?;
-    released
-        .map(drop)
-        .map_err(|e| WorkspaceProblem::Error(e.to_string()))
+    released.map(drop).map_err(|e| WorkspaceProblem::Error(e.to_string()))
 }
 
-fn run_setup(
-    shell: &dyn Shell,
-    dir: &Path,
-    commands: &[(&str, &[&str], &str)],
-    port: u16,
-) -> Result<(), WorkspaceProblem> {
+fn run_setup(shell: &dyn Shell, dir: &Path, commands: &[(&str, &[&str], &str)], port: u16) -> Result<(), WorkspaceProblem> {
     for (program, args, sub) in commands {
         let mut cmd = Cmd::new(program, args, SETUP_TIMEOUT);
-        cmd.cwd = Some(if sub.is_empty() {
-            dir.to_path_buf()
-        } else {
-            dir.join(sub)
-        });
-        cmd.env_only = Some(host_env(
-            std::env::vars(),
-            &[("E2E_PORT".to_string(), port.to_string())],
-        ));
+        cmd.cwd = Some(if sub.is_empty() { dir.to_path_buf() } else { dir.join(sub) });
+        cmd.env_only = Some(host_env(std::env::vars(), &[("E2E_PORT".to_string(), port.to_string())]));
         let out = shell.run(&cmd);
         if out.status != Some(0) {
             let shown = format!("{program} {}", args.join(" "));
-            let tail: String = out
-                .stderr
-                .trim()
-                .chars()
-                .rev()
-                .take(REASON_CHARS)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
+            let tail: String = out.stderr.trim().chars().rev().take(REASON_CHARS).collect::<Vec<_>>().into_iter().rev().collect();
             let why = match out.status {
-                None => format!(
-                    "setup failed: `{shown}` did not finish (it timed out or could not be run)"
-                ),
+                None => format!("setup failed: `{shown}` did not finish (it timed out or could not be run)"),
                 Some(code) => format!("setup failed: `{shown}` exited {code}: {tail}"),
             };
             return Err(WorkspaceProblem::HandBack(why));
@@ -447,16 +304,8 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
@@ -482,30 +331,19 @@ mod tests {
     fn world() -> World {
         let tmp = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(tmp.path()).unwrap();
-        let (origin, main, worktrees) = (
-            root.join("origin.git"),
-            root.join("main"),
-            root.join("worktrees"),
-        );
+        let (origin, main, worktrees) = (root.join("origin.git"), root.join("main"), root.join("worktrees"));
         std::fs::create_dir_all(&origin).unwrap();
         std::fs::create_dir_all(&main).unwrap();
         std::fs::create_dir_all(&worktrees).unwrap();
         git(&origin, &["init", "-q", "--bare", "-b", "main"]);
         git(&main, &["init", "-q", "-b", "main"]);
-        for (k, v) in [
-            ("user.name", "T"),
-            ("user.email", "t@example.com"),
-            ("commit.gpgsign", "false"),
-        ] {
+        for (k, v) in [("user.name", "T"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
             git(&main, &["config", k, v]);
         }
         std::fs::write(main.join("a.txt"), "a\n").unwrap();
         git(&main, &["add", "a.txt"]);
         git(&main, &["commit", "-q", "-m", "base"]);
-        git(
-            &main,
-            &["remote", "add", "origin", origin.to_str().unwrap()],
-        );
+        git(&main, &["remote", "add", "origin", origin.to_str().unwrap()]);
         git(&main, &["push", "-q", "origin", "main"]);
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.worktrees = worktrees;
@@ -523,78 +361,35 @@ mod tests {
             sonar: None,
             gate_sandbox: None,
         });
-        World {
-            db: root.join("kiln.db"),
-            cfg,
-            root,
-            _tmp: tmp,
-        }
+        World { db: root.join("kiln.db"), cfg, root, _tmp: tmp }
     }
 
     fn issue(n: u32, flow: Flow) -> WorkIssue {
-        WorkIssue {
-            key: format!("CLM-{n}"),
-            branch: format!("clm-{n}-a-change"),
-            flow,
-        }
+        WorkIssue { key: format!("CLM-{n}"), branch: format!("clm-{n}-a-change"), flow }
     }
 
     fn free() -> CmdOut {
-        CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: Some(1),
-        }
+        CmdOut { stdout: String::new(), stderr: String::new(), status: Some(1) }
     }
 
     fn failed(stderr: &str) -> CmdOut {
-        CmdOut {
-            stdout: String::new(),
-            stderr: stderr.to_string(),
-            status: Some(1),
-        }
+        CmdOut { stdout: String::new(), stderr: stderr.to_string(), status: Some(1) }
     }
 
     /// Runs `ensure_workspace` with real git for the repository and `setup` for everything else.
-    fn ensure(
-        w: &World,
-        store: &mut Store,
-        setup: &dyn Shell,
-        i: &WorkIssue,
-    ) -> Result<Workspace, WorkspaceProblem> {
-        let real = RealShell {
-            interrupted: || false,
-        };
-        let host = GitHost {
-            shell: &real,
-            repo: w.main(),
-        };
+    fn ensure(w: &World, store: &mut Store, setup: &dyn Shell, i: &WorkIssue) -> Result<Workspace, WorkspaceProblem> {
+        let real = RealShell { interrupted: || false };
+        let host = GitHost { shell: &real, repo: w.main() };
         ensure_workspace(&host, setup, store, &w.cfg, i, 1000)
     }
 
     fn calls(shell: &Recorder) -> Vec<(String, Vec<String>, Option<std::path::PathBuf>)> {
-        shell
-            .calls
-            .borrow()
-            .iter()
-            .map(|c| (c.program.clone(), c.args.clone(), c.cwd.clone()))
-            .collect()
+        shell.calls.borrow().iter().map(|c| (c.program.clone(), c.args.clone(), c.cwd.clone())).collect()
     }
 
     fn skill_made(w: &World, n: u32) -> std::path::PathBuf {
         let dir = w.dir(n);
-        git(
-            &w.main(),
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                &format!("clm-{n}-a-change"),
-                dir.to_str().unwrap(),
-                "origin/main",
-            ],
-        );
+        git(&w.main(), &["worktree", "add", "-q", "-b", &format!("clm-{n}-a-change"), dir.to_str().unwrap(), "origin/main"]);
         dir
     }
 
@@ -611,14 +406,8 @@ mod tests {
 
     /// Whether anything of Kiln's is in the worktree's private git directory.
     fn git_dir_has_marker(dir: &Path) -> bool {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .args(["rev-parse", "--absolute-git-dir"])
-            .output()
-            .unwrap();
-        Path::new(String::from_utf8_lossy(&out.stdout).trim())
-            .join("kiln-setup-pending")
-            .exists()
+        let out = Command::new("git").current_dir(dir).args(["rev-parse", "--absolute-git-dir"]).output().unwrap();
+        Path::new(String::from_utf8_lossy(&out.stdout).trim()).join("kiln-setup-pending").exists()
     }
 
     #[test]
@@ -628,13 +417,7 @@ mod tests {
         let head = git(&dir, &["rev-parse", "HEAD"]);
         let setup = Recorder::new(vec![free()]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs)).unwrap();
-        assert_eq!(
-            got,
-            Workspace {
-                dir: dir.clone(),
-                port: 20007
-            }
-        );
+        assert_eq!(got, Workspace { dir: dir.clone(), port: 20007 });
         let ran = calls(&setup);
         assert_eq!(ran.len(), 1, "only the port probe runs, no setup: {ran:?}");
         assert_eq!(ran[0].0, "lsof");
@@ -655,10 +438,7 @@ mod tests {
             }
             let setup = Recorder::new(vec![]);
             let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-            assert!(
-                matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not clean")),
-                "tracked={tracked}: {got:?}"
-            );
+            assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not clean")), "tracked={tracked}: {got:?}");
             assert!(calls(&setup).is_empty());
         }
     }
@@ -670,10 +450,7 @@ mod tests {
         git(&dir, &["checkout", "-q", "-b", "other"]);
         let setup = Recorder::new(vec![]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("other") && why.contains("clm-7-a-change")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("other") && why.contains("clm-7-a-change")), "{got:?}");
     }
 
     #[test]
@@ -684,36 +461,24 @@ mod tests {
         std::fs::write(w.dir(7).join("keep.txt"), "mine\n").unwrap();
         let setup = Recorder::new(vec![]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not a worktree")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not a worktree")), "{got:?}");
         assert!(w.dir(7).join("keep.txt").exists());
 
         let dir = w.dir(8);
         std::fs::create_dir_all(&dir).unwrap();
         git(&dir, &["init", "-q", "-b", "clm-8-a-change"]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(8, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not a worktree")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("not a worktree")), "{got:?}");
         assert!(calls(&setup).is_empty());
     }
 
     #[test]
     fn a_branch_already_on_origin_is_handed_back_naming_it_and_nothing_is_made() {
         let w = world();
-        git(
-            &w.main(),
-            &["push", "-q", "origin", "main:refs/heads/clm-7-a-change"],
-        );
+        git(&w.main(), &["push", "-q", "origin", "main:refs/heads/clm-7-a-change"]);
         let setup = Recorder::new(vec![]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("clm-7-a-change") && why.contains("origin")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("clm-7-a-change") && why.contains("origin")), "{got:?}");
         assert!(!w.dir(7).exists());
         assert!(calls(&setup).is_empty());
     }
@@ -722,24 +487,10 @@ mod tests {
     fn a_branch_checked_out_in_another_worktree_is_handed_back_naming_it() {
         let w = world();
         let elsewhere = w.root.join("elsewhere");
-        git(
-            &w.main(),
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "clm-7-a-change",
-                elsewhere.to_str().unwrap(),
-                "origin/main",
-            ],
-        );
+        git(&w.main(), &["worktree", "add", "-q", "-b", "clm-7-a-change", elsewhere.to_str().unwrap(), "origin/main"]);
         let setup = Recorder::new(vec![]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("clm-7-a-change") && why.contains("elsewhere")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("clm-7-a-change") && why.contains("elsewhere")), "{got:?}");
         assert!(!w.dir(7).exists());
     }
 
@@ -748,46 +499,19 @@ mod tests {
         let w = world();
         let setup = Recorder::new(vec![free(), Recorder::ok(""), Recorder::ok("")]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs)).unwrap();
-        assert_eq!(
-            got,
-            Workspace {
-                dir: w.dir(7),
-                port: 20007
-            }
-        );
-        assert_eq!(
-            git(&w.dir(7), &["branch", "--show-current"]),
-            "clm-7-a-change"
-        );
-        assert_eq!(
-            git(&w.dir(7), &["rev-parse", "HEAD"]),
-            git(&w.main(), &["rev-parse", "origin/main"])
-        );
+        assert_eq!(got, Workspace { dir: w.dir(7), port: 20007 });
+        assert_eq!(git(&w.dir(7), &["branch", "--show-current"]), "clm-7-a-change");
+        assert_eq!(git(&w.dir(7), &["rev-parse", "HEAD"]), git(&w.main(), &["rev-parse", "origin/main"]));
         let ran = calls(&setup);
         assert_eq!(ran[0].0, "lsof");
         assert_eq!(ran[0].1, ["-nP", "-iTCP:20007", "-sTCP:LISTEN"]);
-        assert_eq!(
-            (ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()),
-            (
-                "npm",
-                vec!["ci".to_string()],
-                Some(w.dir(7).join("tests/e2e"))
-            )
-        );
-        assert_eq!(
-            (ran[2].0.as_str(), ran[2].1.clone(), ran[2].2.clone()),
-            ("just", vec!["setup-docs".to_string()], Some(w.dir(7)))
-        );
+        assert_eq!((ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()), ("npm", vec!["ci".to_string()], Some(w.dir(7).join("tests/e2e"))));
+        assert_eq!((ran[2].0.as_str(), ran[2].1.clone(), ran[2].2.clone()), ("just", vec!["setup-docs".to_string()], Some(w.dir(7))));
         assert_eq!(ran.len(), 3);
         assert!(!marker_exists(&w, 7));
         assert_eq!(git(&w.dir(7), &["status", "--porcelain"]), "");
         // Nothing was pushed.
-        assert_eq!(
-            git(&w.main(), &["ls-remote", "--heads", "origin"])
-                .lines()
-                .count(),
-            1
-        );
+        assert_eq!(git(&w.main(), &["ls-remote", "--heads", "origin"]).lines().count(), 1);
     }
 
     #[test]
@@ -797,10 +521,7 @@ mod tests {
         ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Tests)).unwrap();
         let ran = calls(&setup);
         assert_eq!(ran.len(), 2, "{ran:?}");
-        assert_eq!(
-            (ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()),
-            ("just", vec!["setup".to_string()], Some(w.dir(7)))
-        );
+        assert_eq!((ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()), ("just", vec!["setup".to_string()], Some(w.dir(7))));
     }
 
     #[test]
@@ -810,10 +531,7 @@ mod tests {
         ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Code)).unwrap();
         let ran = calls(&setup);
         assert_eq!(ran.len(), 2, "{ran:?}");
-        assert_eq!(
-            (ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()),
-            ("just", vec!["setup".to_string()], Some(w.dir(7)))
-        );
+        assert_eq!((ran[1].0.as_str(), ran[1].1.clone(), ran[1].2.clone()), ("just", vec!["setup".to_string()], Some(w.dir(7))));
     }
 
     #[test]
@@ -821,18 +539,8 @@ mod tests {
         let w = world();
         let setup = Recorder::new(vec![]);
         for key in ["", "CLM-", "CLM-../x", "7", "CLM-7/../../x"] {
-            let bad = WorkIssue {
-                key: key.to_string(),
-                branch: "b".to_string(),
-                flow: Flow::Docs,
-            };
-            assert!(
-                matches!(
-                    ensure(&w, &mut w.store(), &setup, &bad),
-                    Err(WorkspaceProblem::HandBack(_))
-                ),
-                "{key:?}"
-            );
+            let bad = WorkIssue { key: key.to_string(), branch: "b".to_string(), flow: Flow::Docs };
+            assert!(matches!(ensure(&w, &mut w.store(), &setup, &bad), Err(WorkspaceProblem::HandBack(_))), "{key:?}");
         }
     }
 
@@ -841,43 +549,19 @@ mod tests {
         let w = world();
         let first = Recorder::new(vec![free(), failed("npm ERR! network")]);
         let got = ensure(&w, &mut w.store(), &first, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("npm ci") && why.contains("network")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("npm ci") && why.contains("network")), "{got:?}");
         assert!(w.dir(7).is_dir(), "the directory stays");
         assert!(marker_exists(&w, 7));
-        assert_eq!(
-            git(&w.dir(7), &["status", "--porcelain"]),
-            "",
-            "the marker does not dirty the tree"
-        );
-        assert!(
-            !git_dir_has_marker(&w.dir(7)),
-            "the old in-git-dir marker is gone"
-        );
+        assert_eq!(git(&w.dir(7), &["status", "--porcelain"]), "", "the marker does not dirty the tree");
+        assert!(!git_dir_has_marker(&w.dir(7)), "the old in-git-dir marker is gone");
         let listed = git(&w.main(), &["worktree", "list", "--porcelain"]);
 
         let second = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
         let got = ensure(&w, &mut w.store(), &second, &issue(7, Flow::Docs)).unwrap();
-        assert_eq!(
-            got,
-            Workspace {
-                dir: w.dir(7),
-                port: 20007
-            }
-        );
+        assert_eq!(got, Workspace { dir: w.dir(7), port: 20007 });
         let ran = calls(&second);
-        assert_eq!(
-            ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
-            ["npm", "just"],
-            "setup only, the port is kept: {ran:?}"
-        );
-        assert_eq!(
-            git(&w.main(), &["worktree", "list", "--porcelain"]),
-            listed,
-            "no second worktree add"
-        );
+        assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["npm", "just"], "setup only, the port is kept: {ran:?}");
+        assert_eq!(git(&w.main(), &["worktree", "list", "--porcelain"]), listed, "no second worktree add");
         assert!(!marker_exists(&w, 7));
 
         // Set up now: the next pass adopts it as it is.
@@ -889,20 +573,9 @@ mod tests {
     #[test]
     fn a_setup_command_that_times_out_is_a_failed_setup_too() {
         let w = world();
-        let setup = Recorder::new(vec![
-            free(),
-            Recorder::ok(""),
-            CmdOut {
-                stdout: String::new(),
-                stderr: String::new(),
-                status: None,
-            },
-        ]);
+        let setup = Recorder::new(vec![free(), Recorder::ok(""), CmdOut { stdout: String::new(), stderr: String::new(), status: None }]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("just setup-docs") && why.contains("did not finish")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::HandBack(why)) if why.contains("just setup-docs") && why.contains("did not finish")), "{got:?}");
         assert!(marker_exists(&w, 7));
     }
 
@@ -910,39 +583,17 @@ mod tests {
     fn two_issues_get_different_ports_and_each_keeps_its_own() {
         let w = world();
         let mut store = w.store();
-        let a = ensure(
-            &w,
-            &mut store,
-            &Recorder::new(vec![free(), Recorder::ok("")]),
-            &issue(7, Flow::Tests),
-        )
-        .unwrap();
-        let b = ensure(
-            &w,
-            &mut store,
-            &Recorder::new(vec![free(), Recorder::ok("")]),
-            &issue(8, Flow::Tests),
-        )
-        .unwrap();
+        let a = ensure(&w, &mut store, &Recorder::new(vec![free(), Recorder::ok("")]), &issue(7, Flow::Tests)).unwrap();
+        let b = ensure(&w, &mut store, &Recorder::new(vec![free(), Recorder::ok("")]), &issue(8, Flow::Tests)).unwrap();
         assert_eq!((a.port, b.port), (20007, 20008));
-        let again = ensure(
-            &w,
-            &mut store,
-            &Recorder::new(vec![]),
-            &issue(7, Flow::Tests),
-        )
-        .unwrap();
+        let again = ensure(&w, &mut store, &Recorder::new(vec![]), &issue(7, Flow::Tests)).unwrap();
         assert_eq!(again.port, 20007);
     }
 
     #[test]
     fn a_listening_port_is_skipped() {
         let w = world();
-        let busy = CmdOut {
-            stdout: "node 1 u TCP *:20007 (LISTEN)\n".to_string(),
-            stderr: String::new(),
-            status: Some(0),
-        };
+        let busy = CmdOut { stdout: "node 1 u TCP *:20007 (LISTEN)\n".to_string(), stderr: String::new(), status: Some(0) };
         let setup = Recorder::new(vec![busy, free(), Recorder::ok("")]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Tests)).unwrap();
         assert_eq!(got.port, 20008);
@@ -969,10 +620,7 @@ mod tests {
         let got = ensure(&w, &mut store, &setup, &issue(7, Flow::Docs));
         assert_eq!(got, Err(WorkspaceProblem::Busy));
         assert!(calls(&setup).is_empty());
-        assert!(
-            !w.dir(7).exists(),
-            "no worktree is made while setup could not start"
-        );
+        assert!(!w.dir(7).exists(), "no worktree is made while setup could not start");
         assert_eq!(store.running_heavy(1000).unwrap(), 5);
     }
 
@@ -996,10 +644,7 @@ mod tests {
             store.begin_step(&step).unwrap();
         }
         let setup = Recorder::new(vec![]);
-        assert_eq!(
-            ensure(&w, &mut store, &setup, &issue(7, Flow::Docs)),
-            Err(WorkspaceProblem::Busy)
-        );
+        assert_eq!(ensure(&w, &mut store, &setup, &issue(7, Flow::Docs)), Err(WorkspaceProblem::Busy));
         assert!(calls(&setup).is_empty());
         assert!(marker_exists(&w, 7));
     }
@@ -1014,13 +659,7 @@ mod tests {
     impl Shell for Probe {
         fn run(&self, cmd: &crate::shared::shell::Cmd) -> CmdOut {
             let other = Store::open(&self.db).unwrap();
-            self.seen.borrow_mut().push((
-                other.running_heavy(1000).unwrap(),
-                other
-                    .step("CLM-7", "setup")
-                    .unwrap()
-                    .is_some_and(|s| s.heavy),
-            ));
+            self.seen.borrow_mut().push((other.running_heavy(1000).unwrap(), other.step("CLM-7", "setup").unwrap().is_some_and(|s| s.heavy)));
             self.script.run(cmd)
         }
     }
@@ -1029,15 +668,8 @@ mod tests {
     fn setup_holds_a_heavy_lease_and_releases_it_on_success_and_on_failure() {
         for ok in [true, false] {
             let w = world();
-            let script = Recorder::new(vec![
-                free(),
-                if ok { Recorder::ok("") } else { failed("x") },
-            ]);
-            let probe = Probe {
-                db: w.db.clone(),
-                seen: Default::default(),
-                script,
-            };
+            let script = Recorder::new(vec![free(), if ok { Recorder::ok("") } else { failed("x") }]);
+            let probe = Probe { db: w.db.clone(), seen: Default::default(), script };
             let mut store = w.store();
             let got = ensure(&w, &mut store, &probe, &issue(7, Flow::Tests));
             assert_eq!(got.is_ok(), ok);
@@ -1059,22 +691,13 @@ mod tests {
             for (name, _) in env {
                 assert!(allowed_name(name), "{name} is not on the list");
             }
-            assert!(
-                env.contains(&("E2E_PORT".to_string(), "20007".to_string())),
-                "{env:?}"
-            );
+            assert!(env.contains(&("E2E_PORT".to_string(), "20007".to_string())), "{env:?}");
         }
     }
 
-    fn env_of(
-        parent: &[(&str, &str)],
-        extra: &[(&str, &str)],
-    ) -> std::collections::BTreeMap<String, String> {
+    fn env_of(parent: &[(&str, &str)], extra: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
         let parent = parent.iter().map(|(k, v)| (k.to_string(), v.to_string()));
-        let extra: Vec<(String, String)> = extra
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let extra: Vec<(String, String)> = extra.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         host_env(parent, &extra).into_iter().collect()
     }
 
@@ -1114,10 +737,7 @@ mod tests {
         want.push("E2E_PORT");
         want.sort();
         assert_eq!(got.keys().map(String::as_str).collect::<Vec<_>>(), want);
-        assert_eq!(
-            got["E2E_PORT"], "20007",
-            "the extra replaces an inherited one"
-        );
+        assert_eq!(got["E2E_PORT"], "20007", "the extra replaces an inherited one");
         // E2E_PORT inherited and not overridden passes too.
         assert_eq!(env_of(&[("E2E_PORT", "5")], &[])["E2E_PORT"], "5");
     }
@@ -1126,23 +746,13 @@ mod tests {
     fn a_credential_handed_in_as_extra_is_dropped_too() {
         let got = env_of(
             &[("PATH", "/bin")],
-            &[
-                ("GH_TOKEN", "t"),
-                ("E2E_PORT", "20007"),
-                ("SOME_API_KEY", "k"),
-                ("DATABASE_URL", "postgres://x"),
-                ("db_password", "p"),
-            ],
+            &[("GH_TOKEN", "t"), ("E2E_PORT", "20007"), ("SOME_API_KEY", "k"), ("DATABASE_URL", "postgres://x"), ("db_password", "p")],
         );
-        assert_eq!(
-            got.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["DATABASE_URL", "E2E_PORT", "PATH"]
-        );
+        assert_eq!(got.keys().map(String::as_str).collect::<Vec<_>>(), ["DATABASE_URL", "E2E_PORT", "PATH"]);
     }
 
     #[test]
-    fn a_crash_between_the_worktree_and_its_setup_leaves_a_marker_and_the_next_pass_repeats_setup_only()
-     {
+    fn a_crash_between_the_worktree_and_its_setup_leaves_a_marker_and_the_next_pass_repeats_setup_only() {
         let w = world();
         // What a pass killed after `worktree add` leaves: the record, written first, and a clean worktree on the branch.
         write_marker(&marker_file(&w, 7)).unwrap();
@@ -1152,16 +762,8 @@ mod tests {
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs)).unwrap();
         assert_eq!(got.dir, dir);
         let ran = calls(&setup);
-        assert_eq!(
-            ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
-            ["lsof", "npm", "just"],
-            "{ran:?}"
-        );
-        assert_eq!(
-            git(&w.main(), &["worktree", "list", "--porcelain"]),
-            listed,
-            "no fetch-and-add again"
-        );
+        assert_eq!(ran.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["lsof", "npm", "just"], "{ran:?}");
+        assert_eq!(git(&w.main(), &["worktree", "list", "--porcelain"]), listed, "no fetch-and-add again");
         assert!(!marker_exists(&w, 7));
     }
 
@@ -1173,13 +775,7 @@ mod tests {
         assert!(marker_exists(&w, 7));
         let setup = Recorder::new(vec![free(), Recorder::ok(""), Recorder::ok("")]);
         ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs)).unwrap();
-        assert_eq!(
-            calls(&setup)
-                .iter()
-                .map(|c| c.0.clone())
-                .collect::<Vec<_>>(),
-            ["lsof", "npm", "just"]
-        );
+        assert_eq!(calls(&setup).iter().map(|c| c.0.clone()).collect::<Vec<_>>(), ["lsof", "npm", "just"]);
         assert!(!marker_exists(&w, 7));
     }
 
@@ -1187,11 +783,7 @@ mod tests {
     fn the_marker_exists_before_the_worktree_does() {
         let w = world();
         // A shell that fails the port probe stops the pass after the worktree is made: the marker must be there.
-        let setup = Recorder::new(vec![CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: None,
-        }]);
+        let setup = Recorder::new(vec![CmdOut { stdout: String::new(), stderr: String::new(), status: None }]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
         assert!(matches!(got, Err(WorkspaceProblem::Error(_))), "{got:?}");
         assert!(w.dir(7).is_dir() && marker_exists(&w, 7));
@@ -1211,10 +803,7 @@ mod tests {
         }
         let setup = Recorder::new(vec![]);
         let got = ensure(&w, &mut w.store(), &setup, &issue(7, Flow::Docs));
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("pending setup")),
-            "{got:?}"
-        );
+        assert!(matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("pending setup")), "{got:?}");
         assert!(!w.dir(7).exists());
         assert!(!git(&w.main(), &["worktree", "list", "--porcelain"]).contains("clm-7"));
         assert!(calls(&setup).is_empty());
@@ -1227,16 +816,8 @@ mod tests {
         if let Ok(i) = &mut w.cfg.implement {
             i.scratch_dir = inside.clone();
         }
-        let got = ensure(
-            &w,
-            &mut w.store(),
-            &Recorder::new(vec![]),
-            &issue(7, Flow::Docs),
-        );
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("inside")),
-            "{got:?}"
-        );
+        let got = ensure(&w, &mut w.store(), &Recorder::new(vec![]), &issue(7, Flow::Docs));
+        assert!(matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("inside")), "{got:?}");
         assert!(!w.dir(7).exists() && !inside.exists());
     }
 
@@ -1244,34 +825,13 @@ mod tests {
     fn the_marker_folder_is_private_and_a_hand_back_before_the_worktree_leaves_no_marker() {
         use std::os::unix::fs::PermissionsExt;
         let w = world();
-        git(
-            &w.main(),
-            &["push", "-q", "origin", "main:refs/heads/clm-7-a-change"],
-        );
-        let got = ensure(
-            &w,
-            &mut w.store(),
-            &Recorder::new(vec![]),
-            &issue(7, Flow::Docs),
-        );
+        git(&w.main(), &["push", "-q", "origin", "main:refs/heads/clm-7-a-change"]);
+        let got = ensure(&w, &mut w.store(), &Recorder::new(vec![]), &issue(7, Flow::Docs));
         assert!(matches!(got, Err(WorkspaceProblem::HandBack(_))));
-        assert!(
-            !marker_exists(&w, 7),
-            "no worktree was made, so nothing is owed"
-        );
+        assert!(!marker_exists(&w, 7), "no worktree was made, so nothing is owed");
         let w = world();
-        ensure(
-            &w,
-            &mut w.store(),
-            &Recorder::new(vec![free(), failed("x")]),
-            &issue(7, Flow::Docs),
-        )
-        .unwrap_err();
-        let mode = std::fs::metadata(marker_file(&w, 7).parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        ensure(&w, &mut w.store(), &Recorder::new(vec![free(), failed("x")]), &issue(7, Flow::Docs)).unwrap_err();
+        let mode = std::fs::metadata(marker_file(&w, 7).parent().unwrap()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
     }
 
@@ -1288,66 +848,23 @@ mod tests {
 
     #[test]
     fn a_port_probe_that_cannot_tell_is_an_error_and_no_port_is_kept() {
-        let none = CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: None,
-        };
-        let exit2 = CmdOut {
-            stdout: String::new(),
-            stderr: "lsof: bad".to_string(),
-            status: Some(2),
-        };
+        let none = CmdOut { stdout: String::new(), stderr: String::new(), status: None };
+        let exit2 = CmdOut { stdout: String::new(), stderr: "lsof: bad".to_string(), status: Some(2) };
         // Exit 0 with no listing is not "free" either: lsof's own report of nothing is exit 1.
-        let empty_ok = CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: Some(0),
-        };
-        let odd_one = CmdOut {
-            stdout: "something\n".to_string(),
-            stderr: String::new(),
-            status: Some(1),
-        };
-        for (name, answer) in [
-            ("timeout", none),
-            ("exit 2", exit2),
-            ("exit 0 and empty", empty_ok),
-            ("exit 1 with output", odd_one),
-        ] {
+        let empty_ok = CmdOut { stdout: String::new(), stderr: String::new(), status: Some(0) };
+        let odd_one = CmdOut { stdout: "something\n".to_string(), stderr: String::new(), status: Some(1) };
+        for (name, answer) in [("timeout", none), ("exit 2", exit2), ("exit 0 and empty", empty_ok), ("exit 1 with output", odd_one)] {
             let w = world();
             let dir = skill_made(&w, 7);
             let mut store = w.store();
-            let got = ensure(
-                &w,
-                &mut store,
-                &Recorder::new(vec![answer]),
-                &issue(7, Flow::Docs),
-            );
-            assert!(
-                matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("cannot tell")),
-                "{name}: {got:?}"
-            );
-            assert_eq!(
-                store.port_for("CLM-7", 20000, &|p| Ok(p == 20007)).unwrap(),
-                20008,
-                "{name}: a port was kept"
-            );
+            let got = ensure(&w, &mut store, &Recorder::new(vec![answer]), &issue(7, Flow::Docs));
+            assert!(matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("cannot tell")), "{name}: {got:?}");
+            assert_eq!(store.port_for("CLM-7", 20000, &|p| Ok(p == 20007)).unwrap(), 20008, "{name}: a port was kept");
             assert!(dir.is_dir());
         }
         let w = world();
         skill_made(&w, 7);
-        let got = ensure(
-            &w,
-            &mut w.store(),
-            &Missing(RealShell {
-                interrupted: || false,
-            }),
-            &issue(7, Flow::Docs),
-        );
-        assert!(
-            matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("cannot tell")),
-            "missing lsof: {got:?}"
-        );
+        let got = ensure(&w, &mut w.store(), &Missing(RealShell { interrupted: || false }), &issue(7, Flow::Docs));
+        assert!(matches!(&got, Err(WorkspaceProblem::Error(why)) if why.contains("cannot tell")), "missing lsof: {got:?}");
     }
 }

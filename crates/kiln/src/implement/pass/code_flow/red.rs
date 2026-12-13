@@ -21,10 +21,7 @@ use kiln_core::record::RecordKind;
 use super::rejection::Round;
 use super::{Judged, capped, defused, judged, load_notes, notes_path, save_notes};
 use crate::implement::import::{ImportCtx, ImportRefusal};
-use crate::implement::pass::{
-    Ctx, End, GateReq, ImplementEnv, NO_VERDICT, Next, RED, ask, bump, handed, interrupted, reset,
-    round_of,
-};
+use crate::implement::pass::{Ctx, End, GateReq, ImplementEnv, NO_VERDICT, Next, RED, ask, bump, handed, interrupted, reset, round_of};
 use crate::shared::source::IssueText;
 
 /// The step name of the red gate's lease.
@@ -38,9 +35,7 @@ fn recorded(env: &ImplementEnv, cx: &Ctx, now: &IssueText) -> bool {
     now.comments
         .iter()
         .filter_map(kiln_core::record::parse_record)
-        .any(|r| {
-            env.trust.counts(&r) && matches!(&r.kind, RecordKind::Red { sha } if *sha == cx.head)
-        })
+        .any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Red { sha } if *sha == cx.head))
 }
 
 /// Step 1: the red test-writer, its commits through the import checks. `problems` is the red gate's report on a later round.
@@ -48,35 +43,18 @@ pub(super) fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Res
     let label = &env.cfg.needs_review_label;
     interrupted(env)?;
     let brief = cx.brief();
-    let written = ask(env, cx.id, "red test-writer", || {
-        env.stations.red_test_writer(&brief, problems)
-    })?;
+    let written = ask(env, cx.id, "red test-writer", || env.stations.red_test_writer(&brief, problems))?;
     let done = match written.answer {
         RedAnswer::Question(question) => return handed(env, cx.id, label, None, &question),
         RedAnswer::Done(done) => done,
     };
     let Some(bundle) = written.bundle else {
-        return handed(
-            env,
-            cx.id,
-            label,
-            None,
-            &defused(&format!(
-                "The red test-writer made no commits. Its notes: {}",
-                capped(&done.notes)
-            )),
-        );
+        return handed(env, cx.id, label, None, &defused(&format!("The red test-writer made no commits. Its notes: {}", capped(&done.notes))));
     };
     // Kept before the import: a pass killed between the two asks the writer again and keeps its newer notes.
     save_notes(env, cx.id, NOTES, &capped(&done.notes))?;
-    let ctx = ImportCtx {
-        plan: &cx.plan,
-        red_key: Some(cx.id),
-    };
-    let imported = match env
-        .git
-        .import(&cx.ws.dir, Mode::Red, &bundle, &cx.head, &ctx)
-    {
+    let ctx = ImportCtx { plan: &cx.plan, red_key: Some(cx.id) };
+    let imported = match env.git.import(&cx.ws.dir, Mode::Red, &bundle, &cx.head, &ctx) {
         Ok(imported) => imported,
         Err(ImportRefusal(reasons)) => {
             return handed(
@@ -84,24 +62,12 @@ pub(super) fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Res
                 cx.id,
                 label,
                 None,
-                &defused(&format!(
-                    "The red test-writer's commits were refused, so nothing was imported:\n- {}",
-                    reasons.join("\n- ")
-                )),
+                &defused(&format!("The red test-writer's commits were refused, so nothing was imported:\n- {}", reasons.join("\n- "))),
             );
         }
     };
     if imported.commits.is_empty() {
-        return handed(
-            env,
-            cx.id,
-            label,
-            None,
-            &defused(&format!(
-                "The red test-writer's commits changed nothing. Its notes: {}",
-                capped(&done.notes)
-            )),
-        );
+        return handed(env, cx.id, label, None, &defused(&format!("The red test-writer's commits changed nothing. Its notes: {}", capped(&done.notes))));
     }
     // The station's own word for where it stands must be where the host's worktree now is.
     if done.red != imported.head {
@@ -110,17 +76,10 @@ pub(super) fn build(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>) -> Res
             cx.id,
             label,
             None,
-            &format!(
-                "The red test-writer reported the head {} but the worktree is at {}; nothing was gated or pushed.",
-                done.red, imported.head
-            ),
+            &format!("The red test-writer reported the head {} but the worktree is at {}; nothing was gated or pushed.", done.red, imported.head),
         );
     }
-    Ok(Next::Again(format!(
-        "the red test-writer's {} commit(s) imported, head {}",
-        imported.commits.len(),
-        imported.head
-    )))
+    Ok(Next::Again(format!("the red test-writer's {} commit(s) imported, head {}", imported.commits.len(), imported.head)))
 }
 
 /// Step 2: the red gate, in the gate sandbox. A pass is pushed and recorded; a failure goes back to the test-writer within
@@ -140,16 +99,7 @@ fn gate_of(env: &ImplementEnv, cx: &Ctx, round: Option<&Round>) -> Result<Next, 
     let n = round_of(env, id, RED)? + 1;
     // The red gate runs in the gate sandbox, which makes its own database: none is asked of the host.
     let base = round.map(|r| r.base.as_str());
-    let req = GateReq {
-        issue: id,
-        dir: &cx.ws.dir,
-        head: &cx.head,
-        round: n,
-        port: cx.ws.port,
-        database_url: "",
-        now: (env.now)(),
-        base,
-    };
+    let req = GateReq { issue: id, dir: &cx.ws.dir, head: &cx.head, round: n, port: cx.ws.port, database_url: "", now: (env.now)(), base };
     match judged(env, id, GATE, env.gates.red(&req))? {
         Judged::Pass(report) => pass(env, cx, &report, round.map(|r| r.k)),
         Judged::Fail(out) => {
@@ -157,23 +107,12 @@ fn gate_of(env: &ImplementEnv, cx: &Ctx, round: Option<&Round>) -> Result<Next, 
             env.gates.release(id, GATE);
             if n > env.cfg.rounds_red {
                 let limit = env.cfg.rounds_red;
-                let why = format!(
-                    "The red gate failed {n} times, which is past the {limit} rounds allowed. Its last report:\n{}",
-                    defused(&out)
-                );
+                let why = format!("The red gate failed {n} times, which is past the {limit} rounds allowed. Its last report:\n{}", defused(&out));
                 return handed(env, id, &env.cfg.needs_review_label, Some(n), &why);
             }
             // Round n of the fix: the test-writer gets the gate's problems (and, in a rejection round, the findings).
             match round {
-                Some(r) => build(
-                    env,
-                    cx,
-                    Some(&format!(
-                        "{}\n\nThe red gate's report:\n{}",
-                        r.for_tests,
-                        capped(&defused(&out))
-                    )),
-                ),
+                Some(r) => build(env, cx, Some(&format!("{}\n\nThe red gate's report:\n{}", r.for_tests, capped(&defused(&out))))),
                 None => build(env, cx, Some(&out)),
             }
         }
@@ -185,10 +124,7 @@ fn pass(env: &ImplementEnv, cx: &Ctx, report: &str, rejection: Option<u32>) -> R
     let id = cx.id;
     interrupted(env)?;
     // Read again: the record may be there (a pass killed after it), and then nothing is written.
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     if !recorded(env, cx, &now) {
         interrupted(env)?;
         let (report, notes) = (redact(report, env.secrets), load_notes(env, id, NOTES)?);
@@ -197,9 +133,7 @@ fn pass(env: &ImplementEnv, cx: &Ctx, report: &str, rejection: Option<u32>) -> R
             None => implement_text::red_record(&cx.head, &report, &notes),
         }
         .map_err(End::Failed)?;
-        env.writer
-            .post_comment(id, &redact(&body, env.secrets))
-            .map_err(|e| End::Failed(format!("{id}: the red record could not be posted: {e}")))?;
+        env.writer.post_comment(id, &redact(&body, env.secrets)).map_err(|e| End::Failed(format!("{id}: the red record could not be posted: {e}")))?;
     }
     if let Ok(path) = notes_path(env, id, NOTES) {
         // A leftover file only holds notes the next record would overwrite.
@@ -207,8 +141,5 @@ fn pass(env: &ImplementEnv, cx: &Ctx, report: &str, rejection: Option<u32>) -> R
     }
     reset(env, id, &[RED, NO_VERDICT]);
     env.gates.release(id, GATE);
-    Ok(Next::Again(format!(
-        "the red gate passed at {}; recorded",
-        cx.head
-    )))
+    Ok(Next::Again(format!("the red gate passed at {}; recorded", cx.head)))
 }

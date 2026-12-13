@@ -55,23 +55,15 @@ struct Meta {
 }
 
 fn meta_path(env: &ImplementEnv, id: &str) -> Result<PathBuf, End> {
-    let implement = env
-        .cfg
-        .implement()
-        .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::implement::workspace::issue_number(id)
-        .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
-    Ok(implement
-        .scratch_dir
-        .join(format!("clm-{number}"))
-        .join("tests-meta.json"))
+    let implement = env.cfg.implement().map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
+    let number = crate::implement::workspace::issue_number(id).ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
+    Ok(implement.scratch_dir.join(format!("clm-{number}")).join("tests-meta.json"))
 }
 
 fn load_meta(env: &ImplementEnv, id: &str) -> Result<Meta, End> {
     let path = meta_path(env, id)?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| End::Failed(format!("{} is not readable: {e}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map_err(|e| End::Failed(format!("{} is not readable: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Meta::default()),
         Err(e) => failed(format!("{} cannot be read: {e}", path.display())),
     }
@@ -79,15 +71,12 @@ fn load_meta(env: &ImplementEnv, id: &str) -> Result<Meta, End> {
 
 fn save_meta(env: &ImplementEnv, id: &str, meta: &Meta) -> Result<(), End> {
     let path = meta_path(env, id)?;
-    let fail = |e: &dyn std::fmt::Display| {
-        End::Failed(format!("{} cannot be written: {e}", path.display()))
-    };
+    let fail = |e: &dyn std::fmt::Display| End::Failed(format!("{} cannot be written: {e}", path.display()));
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| fail(&e))?;
     }
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, serde_json::to_string(meta).map_err(|e| fail(&e))?)
-        .map_err(|e| fail(&e))?;
+    std::fs::write(&temp, serde_json::to_string(meta).map_err(|e| fail(&e))?).map_err(|e| fail(&e))?;
     std::fs::rename(&temp, &path).map_err(|e| fail(&e))
 }
 
@@ -100,19 +89,11 @@ fn key(r: &Record) -> (i64, String) {
 
 /// The place of the newest counting plan record.
 fn plan_key(env: &ImplementEnv, records: &[Record]) -> Option<(i64, String)> {
-    records
-        .iter()
-        .filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::Plan))
-        .map(key)
-        .max()
+    records.iter().filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::Plan)).map(key).max()
 }
 
 fn counting_records(env: &ImplementEnv, comments: &[kiln_core::record::Comment]) -> Vec<Record> {
-    comments
-        .iter()
-        .filter_map(parse_record)
-        .filter(|r| env.trust.counts(r))
-        .collect()
+    comments.iter().filter_map(parse_record).filter(|r| env.trust.counts(r)).collect()
 }
 
 /// Whether the flow's record for the head is already posted. In the tests flow it must also be newer than the newest plan: a
@@ -122,9 +103,7 @@ pub(super) fn recorded(env: &ImplementEnv, cx: &Ctx, now: &IssueText) -> bool {
     let plan = plan_key(env, &records);
     records.iter().any(|r| match (&r.kind, cx.flow) {
         (RecordKind::Docs { sha }, Flow::Docs) => *sha == cx.head,
-        (RecordKind::Tests { sha }, Flow::Tests) => {
-            *sha == cx.head && plan.as_ref().is_none_or(|p| key(r) > *p)
-        }
+        (RecordKind::Tests { sha }, Flow::Tests) => *sha == cx.head && plan.as_ref().is_none_or(|p| key(r) > *p),
         _ => false,
     })
 }
@@ -135,14 +114,8 @@ pub(super) fn stale(env: &ImplementEnv, facts: &IssueFacts) -> bool {
         return false;
     };
     let plan = plan_key(env, &facts.records);
-    let at_head: Vec<(i64, String)> = facts
-        .records
-        .iter()
-        .filter(|r| {
-            env.trust.counts(r) && matches!(&r.kind, RecordKind::Tests { sha } if sha == head)
-        })
-        .map(key)
-        .collect();
+    let at_head: Vec<(i64, String)> =
+        facts.records.iter().filter(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Tests { sha } if sha == head)).map(key).collect();
     !at_head.is_empty() && plan.is_some_and(|p| at_head.iter().all(|k| *k < p))
 }
 
@@ -154,11 +127,7 @@ fn proved_head(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
         .iter()
         .filter(|r| env.trust.counts(r))
         .filter_map(|r| match &r.kind {
-            RecordKind::Tests { sha }
-                if *sha != cx.head && plan.as_ref().is_none_or(|p| key(r) > *p) =>
-            {
-                Some((key(r), sha.clone()))
-            }
+            RecordKind::Tests { sha } if *sha != cx.head && plan.as_ref().is_none_or(|p| key(r) > *p) => Some((key(r), sha.clone())),
             _ => None,
         })
         .max()
@@ -169,8 +138,7 @@ fn proved_head(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
 pub(super) fn record(env: &ImplementEnv, cx: &Ctx, full_report: &str) -> Result<String, End> {
     let meta = load_meta(env, cx.id)?;
     let keys: Vec<String> = meta.bugs.iter().map(|b| b.key.clone()).collect();
-    let body = implement_text::tests_record(&cx.head, full_report, &meta.notes, &keys)
-        .map_err(End::Failed)?;
+    let body = implement_text::tests_record(&cx.head, full_report, &meta.notes, &keys).map_err(End::Failed)?;
     Ok(redact(&body, env.secrets))
 }
 
@@ -194,62 +162,38 @@ pub(super) fn faults_section(plan: &str) -> Option<String> {
 
 /// Whether the plan record is a revision: its first line after the header says so.
 fn is_revised(body: &str) -> bool {
-    body.lines()
-        .skip(1)
-        .find(|l| !l.trim().is_empty())
-        .is_some_and(|l| l.trim() == REVISED)
+    body.lines().skip(1).find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim() == REVISED)
 }
 
 /// The plan from its first `## ` heading on: a header line or the revised-faults line before it is not part of it.
 fn bare(plan: &str) -> String {
-    let mut lines = plan
-        .split_inclusive('\n')
-        .skip_while(|l| !l.starts_with("## "));
+    let mut lines = plan.split_inclusive('\n').skip_while(|l| !l.starts_with("## "));
     lines.by_ref().collect::<String>()
 }
 
 /// The plan's sections but the faults, for comparing a revision with what it replaces.
 fn without_faults_text(plan: &str) -> Result<String, String> {
     let cut = plan_without_faults(&bare(plan))?;
-    Ok(cut
-        .lines()
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string())
+    Ok(cut.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().to_string())
 }
 
 // -------------------------------------------------------------------------------------------------------- T2: the gate
 
 /// Starts, finds or collects the tests gate with the plan's faults.
 pub(super) fn run_gate(env: &ImplementEnv, cx: &Ctx, req: &GateReq) -> Result<GateState, End> {
-    let faults = faults_section(&cx.plan).ok_or_else(|| {
-        End::Failed("the plan has no ## Faults section to run the tests gate with".to_string())
-    })?;
+    let faults = faults_section(&cx.plan).ok_or_else(|| End::Failed("the plan has no ## Faults section to run the tests gate with".to_string()))?;
     let proved = proved_head(env, cx);
-    Ok(env.gates.tests(&TestsReq {
-        gate: req,
-        faults: &faults,
-        proved: proved.as_deref(),
-    }))
+    Ok(env.gates.tests(&TestsReq { gate: req, faults: &faults, proved: proved.as_deref() }))
 }
 
 /// Whether the (brief) report says a new test catches no fault.
 fn catches_nothing(report: &str) -> bool {
-    report
-        .lines()
-        .any(|l| l.trim_start().starts_with("caught nothing:") || l.contains("catches none of"))
+    report.lines().any(|l| l.trim_start().starts_with("caught nothing:") || l.contains("catches none of"))
 }
 
 /// The tests gate failed. Every failure counts a green round and goes back to the test-writer with the brief report, but a
 /// test that catches nothing climbs: the writer once, the planner once (`## Faults` replaced), then a person.
-pub(super) fn gate_failed(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    req: &GateReq,
-    out: &str,
-) -> Result<Next, End> {
+pub(super) fn gate_failed(env: &ImplementEnv, cx: &Ctx, req: &GateReq, out: &str) -> Result<Next, End> {
     let id = cx.id;
     let n = bump(env, id, GREEN)?;
     env.gates.release(id, "tests");
@@ -262,20 +206,13 @@ pub(super) fn gate_failed(
             id,
             &env.cfg.needs_review_label,
             Some(n),
-            &format!(
-                "The tests gate failed {n} times, which is past the {} rounds allowed. Its last report:\n{last}",
-                env.cfg.rounds_green
-            ),
+            &format!("The tests gate failed {n} times, which is past the {} rounds allowed. Its last report:\n{last}", env.cfg.rounds_green),
         );
     }
     // The faults to scrub from the brief report's problems are known only from the full report: without it nothing goes to the
     // test-writer (fail closed). This is an error of the pass, not a hand-back: the gate runs again next pass and every failure
     // counts a green round above, so a report that stays unreadable ends with the hand-back above.
-    let full = full.map_err(|e| {
-        End::Failed(format!(
-            "the tests gate's full report cannot be read, so the test-writer was not asked: {e}"
-        ))
-    })?;
+    let full = full.map_err(|e| End::Failed(format!("the tests gate's full report cannot be read, so the test-writer was not asked: {e}")))?;
     if !catches_nothing(out) {
         return build_tests(env, cx, Back::Report(out, &full));
     }
@@ -313,24 +250,15 @@ pub(super) fn build_tests(env: &ImplementEnv, cx: &Ctx, back: Back) -> Result<Ne
     // is unverified live, so a round once the evidence is published or the PR is open is not known to be safe: a gate failure
     // or review findings after that point are a person's, not a round. Rounds before any publication are the flow's own.
     if !matches!(back, Back::Nothing) {
-        let published = env
-            .store
-            .has_mark_with_prefix(id, "evidence-published:")
-            .map_err(|e| End::Failed(e.to_string()))?;
+        let published = env.store.has_mark_with_prefix(id, "evidence-published:").map_err(|e| End::Failed(e.to_string()))?;
         if published || cx.facts.pr.is_some() {
-            let why = if matches!(back, Back::Findings(_)) {
-                "The review found problems"
-            } else {
-                "The tests gate failed"
-            };
+            let why = if matches!(back, Back::Findings(_)) { "The review found problems" } else { "The tests gate failed" };
             return handed(
                 env,
                 id,
                 label,
                 None,
-                &format!(
-                    "{why} after the evidence was published or the PR opened, so the test-writer was not asked again; a person looks."
-                ),
+                &format!("{why} after the evidence was published or the PR opened, so the test-writer was not asked again; a person looks."),
             );
         }
     }
@@ -338,107 +266,44 @@ pub(super) fn build_tests(env: &ImplementEnv, cx: &Ctx, back: Back) -> Result<Ne
     // (refused when it cannot be cut), and no record of the factory.
     let plan = plan_without_faults(&bare(&cx.plan)).map_err(End::Failed)?;
     let mut issue = cx.text.clone();
-    issue
-        .comments
-        .retain(|c| !c.body.trim_start().starts_with(RECORD_START));
-    let brief = Brief {
-        issue: &issue,
-        plan: &plan,
-        flow: Flow::Tests,
-        dir: &cx.ws.dir,
-        head: &cx.head,
-        port: cx.ws.port,
-    };
+    issue.comments.retain(|c| !c.body.trim_start().starts_with(RECORD_START));
+    let brief = Brief { issue: &issue, plan: &plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     // The review's findings and the brief report's problems can name a fault (the reviewer sees the full report, a problem
     // quotes the plan's identifiers), so both are scrubbed with everything known of the faults.
     let (report, findings) = match &back {
         Back::Nothing => (String::new(), String::new()),
-        Back::Report(brief_report, full) => (
-            scrub_problems(brief_report, &Known::of(&cx.plan, full)),
-            String::new(),
-        ),
+        Back::Report(brief_report, full) => (scrub_problems(brief_report, &Known::of(&cx.plan, full)), String::new()),
         Back::Findings(text) => {
             // Without the gate's record the faults to scrub are not known: nothing goes to the test-writer (fail closed). The
             // pass ends in an error each time until a person looks, as the same findings come back on every pass.
             let record = gate_report(cx).ok_or_else(|| {
                 End::Failed("the tests record at the head holds no report to scrub the review's findings from, so the test-writer was not asked".to_string())
             })?;
-            (
-                String::new(),
-                scrub_faults(text, &Known::of(&cx.plan, &record)),
-            )
+            (String::new(), scrub_faults(text, &Known::of(&cx.plan, &record)))
         }
     };
     let (report, findings) = (report.as_str(), findings.as_str());
-    let written = ask(env, id, "test-writer", || {
-        env.stations.test_writer(&brief, report, findings)
-    })?;
+    let written = ask(env, id, "test-writer", || env.stations.test_writer(&brief, report, findings))?;
     let done = match written.answer {
         TestWriterAnswer::Question(question) => return handed(env, id, label, None, &question),
         TestWriterAnswer::Done(done) => done,
     };
     let filed = file_bugs(env, cx, &done.bugs)?;
     if done.tests.is_empty() {
-        let issues = if filed.is_empty() {
-            "No bug was filed either.".to_string()
-        } else {
-            format!("Issues filed from its bugs: {}.", names(&filed))
-        };
-        return handed(
-            env,
-            id,
-            label,
-            None,
-            &format!(
-                "The test-writer wrote no tests, so nothing was imported. {issues} Its notes: {}",
-                done.notes
-            ),
-        );
+        let issues = if filed.is_empty() { "No bug was filed either.".to_string() } else { format!("Issues filed from its bugs: {}.", names(&filed)) };
+        return handed(env, id, label, None, &format!("The test-writer wrote no tests, so nothing was imported. {issues} Its notes: {}", done.notes));
     }
     let Some(bundle) = written.bundle else {
-        return handed(
-            env,
-            id,
-            label,
-            None,
-            &format!("The test-writer made no commits. Its notes: {}", done.notes),
-        );
+        return handed(env, id, label, None, &format!("The test-writer made no commits. Its notes: {}", done.notes));
     };
-    let imported = match env.git.import(
-        &cx.ws.dir,
-        Mode::Tests,
-        &bundle,
-        &cx.head,
-        &ImportCtx {
-            plan: &cx.plan,
-            red_key: None,
-        },
-    ) {
+    let imported = match env.git.import(&cx.ws.dir, Mode::Tests, &bundle, &cx.head, &ImportCtx { plan: &cx.plan, red_key: None }) {
         Ok(imported) => imported,
         Err(ImportRefusal(reasons)) => {
-            return handed(
-                env,
-                id,
-                label,
-                None,
-                &format!(
-                    "The test-writer's commits were refused, so nothing was imported:\n- {}",
-                    reasons.join("\n- ")
-                ),
-            );
+            return handed(env, id, label, None, &format!("The test-writer's commits were refused, so nothing was imported:\n- {}", reasons.join("\n- ")));
         }
     };
     if imported.commits.is_empty() {
-        return handed(
-            env,
-            id,
-            label,
-            None,
-            &format!(
-                "The test-writer's commits changed nothing. Its notes: {}",
-                done.notes
-            ),
-        );
+        return handed(env, id, label, None, &format!("The test-writer's commits changed nothing. Its notes: {}", done.notes));
     }
     if done.head != imported.head {
         return handed(
@@ -446,52 +311,28 @@ pub(super) fn build_tests(env: &ImplementEnv, cx: &Ctx, back: Back) -> Result<Ne
             id,
             label,
             None,
-            &format!(
-                "The test-writer reported the head {} but the worktree is at {}; nothing was gated or pushed.",
-                done.head, imported.head
-            ),
+            &format!("The test-writer reported the head {} but the worktree is at {}; nothing was gated or pushed.", done.head, imported.head),
         );
     }
     let mut meta = load_meta(env, id)?;
     meta.notes = redact(&done.notes, env.secrets);
     save_meta(env, id, &meta)?;
-    Ok(Next::Again(format!(
-        "the test-writer's {} commit(s) imported, head {}; {} bug(s) filed",
-        imported.commits.len(),
-        imported.head,
-        filed.len()
-    )))
+    Ok(Next::Again(format!("the test-writer's {} commit(s) imported, head {}; {} bug(s) filed", imported.commits.len(), imported.head, filed.len())))
 }
 
 fn names(filed: &[BugRef]) -> String {
-    filed
-        .iter()
-        .map(|b| format!("{} ({})", b.key, b.test))
-        .collect::<Vec<_>>()
-        .join(", ")
+    filed.iter().map(|b| format!("{} ({})", b.key, b.test)).collect::<Vec<_>>().join(", ")
 }
 
 /// Files each bug once: an issue of that title already related to this one is the bug's. The keys are kept for the record and
 /// the PR as they are filed, so a pass killed after some of them finds the rest and the list.
-fn file_bugs(
-    env: &ImplementEnv,
-    cx: &Ctx,
-    bugs: &[kiln_core::implement_answers::Bug],
-) -> Result<Vec<BugRef>, End> {
+fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[kiln_core::implement_answers::Bug]) -> Result<Vec<BugRef>, End> {
     let id = cx.id;
     let mut meta = load_meta(env, id)?;
     let mut filed = Vec::new();
     for bug in bugs {
-        let title = redact(
-            &format!("Bug found by the tests of {id}: {}", bug.test),
-            env.secrets,
-        );
-        let at = |e: crate::shared::source::SourceError| {
-            End::Failed(format!(
-                "{id}: the bug found by {} could not be filed: {e}",
-                bug.test
-            ))
-        };
+        let title = redact(&format!("Bug found by the tests of {id}: {}", bug.test), env.secrets);
+        let at = |e: crate::shared::source::SourceError| End::Failed(format!("{id}: the bug found by {} could not be filed: {e}", bug.test));
         let key = match env.creator.find_filed(id, &title).map_err(at)? {
             Some(key) => key,
             None => {
@@ -504,15 +345,10 @@ fn file_bugs(
                     env.secrets,
                 );
                 let project = cx.raw.project_id.clone().unwrap_or_default();
-                env.creator
-                    .create_in_triage(&env.cfg.linear_team, &project, &title, &description, id)
-                    .map_err(at)?
+                env.creator.create_in_triage(&env.cfg.linear_team, &project, &title, &description, id).map_err(at)?
             }
         };
-        let found = BugRef {
-            key,
-            test: redact(&bug.test, env.secrets),
-        };
+        let found = BugRef { key, test: redact(&bug.test, env.secrets) };
         if !meta.bugs.iter().any(|b| b.key == found.key) {
             meta.bugs.push(found.clone());
             save_meta(env, id, &meta)?;
@@ -531,63 +367,35 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     let id = cx.id;
     let label = &env.cfg.needs_review_label;
     let mut issue = cx.text.clone();
-    issue
-        .comments
-        .retain(|c| !c.body.trim_start().starts_with(RECORD_START));
-    let brief = Brief {
-        issue: &issue,
-        plan: &cx.plan,
-        flow: Flow::Tests,
-        dir: &cx.ws.dir,
-        head: &cx.head,
-        port: cx.ws.port,
-    };
+    issue.comments.retain(|c| !c.body.trim_start().starts_with(RECORD_START));
+    let brief = Brief { issue: &issue, plan: &cx.plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     let reply = match env.stations.replan(&brief, full) {
         Ran::Done(reply) => redact(&reply, env.secrets),
         Ran::Bad(why) | Ran::Failed(why) => return failed(why),
         Ran::Stop(stop) => return Err(End::Stop(stop)),
     };
-    let hand = |why: &str| {
-        handed(
-            env,
-            id,
-            label,
-            None,
-            &format!("{why}\nThe tests gate's full report:\n{full}"),
-        )
-    };
+    let hand = |why: &str| handed(env, id, label, None, &format!("{why}\nThe tests gate's full report:\n{full}"));
     let plan = match parse_reply(&reply) {
         Err(why) => {
-            return hand(&format!(
-                "The planner's reply to the request for new faults cannot be used: {why}."
-            ));
+            return hand(&format!("The planner's reply to the request for new faults cannot be used: {why}."));
         }
         Ok(Reply::Question(question)) => {
-            return hand(&format!(
-                "The planner asked instead of replacing the faults: {question}"
-            ));
+            return hand(&format!("The planner asked instead of replacing the faults: {question}"));
         }
         Ok(Reply::Plan(plan)) => plan,
     };
     let problems = check_plan(kiln_core::triage::Flow::Tests, &plan);
     if !problems.is_empty() {
-        return hand(&format!(
-            "The planner's revised plan fails its checks:\n- {}",
-            problems.join("\n- ")
-        ));
+        return hand(&format!("The planner's revised plan fails its checks:\n- {}", problems.join("\n- ")));
     }
     let (old, new) = (without_faults_text(&cx.plan), without_faults_text(&plan));
     if old.is_err() || old != new {
-        return hand(
-            "The planner's revised plan changes more than its ## Faults, which is all it may replace.",
-        );
+        return hand("The planner's revised plan changes more than its ## Faults, which is all it may replace.");
     }
     match env.faults.check(&plan, has_browser_test(&plan)) {
         FaultsOutcome::Passed => {}
         FaultsOutcome::Failed(report) => {
-            return hand(&format!(
-                "The planner's new faults fail the faults gate:\n{report}"
-            ));
+            return hand(&format!("The planner's new faults fail the faults gate:\n{report}"));
         }
         FaultsOutcome::NeedsSetup(command) => {
             return handed(
@@ -595,9 +403,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
                 id,
                 &env.cfg.needs_setup_label,
                 None,
-                &format!(
-                    "The faults check needs cargo-mutants. Install it with: {command}\nThe tests gate's full report:\n{full}"
-                ),
+                &format!("The faults check needs cargo-mutants. Install it with: {command}\nThe tests gate's full report:\n{full}"),
             );
         }
         FaultsOutcome::Unavailable(why) => {
@@ -606,10 +412,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     }
     interrupted(env)?;
     let body = implement_text::plan_revised(&bare(&plan));
-    let now = env
-        .reader
-        .issue(id)
-        .map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let newest = now
         .comments
         .iter()
@@ -617,13 +420,9 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
         .filter(|(r, _)| env.trust.counts(r) && matches!(r.kind, RecordKind::Plan))
         .max_by_key(|(r, _)| key(r));
     if !newest.is_some_and(|(_, c)| c.body.trim_end() == body.trim_end()) {
-        env.writer
-            .post_comment(id, &body)
-            .map_err(|e| End::Failed(format!("{id}: the revised plan could not be posted: {e}")))?;
+        env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the revised plan could not be posted: {e}")))?;
     }
-    Ok(Next::Again(
-        "the faults were revised; the tests gate runs again".to_string(),
-    ))
+    Ok(Next::Again("the faults were revised; the tests gate runs again".to_string()))
 }
 
 // ------------------------------------------------------------------------------------------------------------ the PR
@@ -654,32 +453,15 @@ impl Known {
                 words.extend(faults.split("; ").map(str::to_string));
             } else if let Some(rest) = line.strip_prefix("left out by the limit: ") {
                 // `<n> faults: a; b; c`
-                words.extend(
-                    rest.split_once(": ")
-                        .map_or(rest, |(_, list)| list)
-                        .split("; ")
-                        .map(str::to_string),
-                );
-            } else if let Some(fault) = [
-                "not caught by any new test: ",
-                "did not compile: ",
-                "not run in the browser, which its code does not reach: ",
-            ]
-            .iter()
-            .find_map(|prefix| line.strip_prefix(prefix))
-            {
-                words.push(fault.to_string());
-            } else if let Some(fault) = ["hung: ", "crashed: "]
+                words.extend(rest.split_once(": ").map_or(rest, |(_, list)| list).split("; ").map(str::to_string));
+            } else if let Some(fault) = ["not caught by any new test: ", "did not compile: ", "not run in the browser, which its code does not reach: "]
                 .iter()
                 .find_map(|prefix| line.strip_prefix(prefix))
             {
+                words.push(fault.to_string());
+            } else if let Some(fault) = ["hung: ", "crashed: "].iter().find_map(|prefix| line.strip_prefix(prefix)) {
                 // `<fault> (<test>)`: the test is not a fault.
-                words.push(
-                    fault
-                        .rsplit_once(" (")
-                        .map_or(fault, |(name, _)| name)
-                        .to_string(),
-                );
+                words.push(fault.rsplit_once(" (").map_or(fault, |(name, _)| name).to_string());
             }
         }
         fn strings(value: &serde_json::Value, found: &mut Vec<String>) {
@@ -698,9 +480,7 @@ impl Known {
             .take_while(|l| !l.trim_start().starts_with("```"))
             .collect::<Vec<_>>()
             .join("\n");
-        if let Ok(serde_json::Value::Object(kinds)) =
-            serde_json::from_str::<serde_json::Value>(&json)
-        {
+        if let Ok(serde_json::Value::Object(kinds)) = serde_json::from_str::<serde_json::Value>(&json) {
             for entries in kinds.values().filter_map(|k| k.as_array()) {
                 for entry in entries.iter().filter_map(|e| e.as_object()) {
                     for key in ["functions", "messages", "rule", "property", "to"] {
@@ -731,8 +511,7 @@ fn replace_token(text: &str, token: &str) -> String {
     for (at, _) in text.match_indices(token) {
         let before = text[..at].chars().next_back();
         let after = text[at + token.len()..].chars().next();
-        let alone = !(identifier_char(first) && before.is_some_and(identifier_char))
-            && !(identifier_char(last) && after.is_some_and(identifier_char));
+        let alone = !(identifier_char(first) && before.is_some_and(identifier_char)) && !(identifier_char(last) && after.is_some_and(identifier_char));
         if alone && at >= rest {
             out.push_str(&text[rest..at]);
             out.push_str("[a fault]");
@@ -746,42 +525,19 @@ fn replace_token(text: &str, token: &str) -> String {
 /// The `problem:` lines of a brief report, scrubbed: a problem can name a fault (`` `name` yields no fault``, a css rule that
 /// matches nothing), and the test-writer must not learn it from them.
 pub(super) fn scrub_problems(report: &str, known: &Known) -> String {
-    report
-        .split_inclusive('\n')
-        .map(|line| {
-            if line.trim_start().starts_with("problem:") {
-                scrub_faults(line, known)
-            } else {
-                line.to_string()
-            }
-        })
-        .collect()
+    report.split_inclusive('\n').map(|line| if line.trim_start().starts_with("problem:") { scrub_faults(line, known) } else { line.to_string() }).collect()
 }
 
 /// The findings with every known fault replaced by `[a fault]`. A match cannot catch a paraphrase of a fault: the reviewer's
 /// prompt, which tells it to name the test and the behaviour and never a fault, is the second layer.
 pub(super) fn scrub_faults(findings: &str, known: &Known) -> String {
     // The longest first, so a fault that holds another is replaced whole.
-    let mut words: Vec<&str> = known
-        .words
-        .iter()
-        .map(|w| w.trim())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let mut words: Vec<&str> = known.words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
     words.sort_by_key(|w| std::cmp::Reverse(w.len()));
-    let mut tokens: Vec<&str> = known
-        .tokens
-        .iter()
-        .map(|t| t.trim())
-        .filter(|t| !t.is_empty())
-        .collect();
+    let mut tokens: Vec<&str> = known.tokens.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
     tokens.sort_by_key(|t| std::cmp::Reverse(t.len()));
-    let text = words.iter().fold(findings.to_string(), |text, word| {
-        text.replace(word, "[a fault]")
-    });
-    tokens
-        .iter()
-        .fold(text, |text, token| replace_token(&text, token))
+    let text = words.iter().fold(findings.to_string(), |text, word| text.replace(word, "[a fault]"));
+    tokens.iter().fold(text, |text, token| replace_token(&text, token))
 }
 
 /// Reads the `tests` record's full report: `caught: <test>: <n> fault(s), the first: <a>; <b>` is a row of test -> fault,
@@ -795,21 +551,12 @@ pub(super) fn pr_extras(env: &ImplementEnv, cx: &Ctx) -> Result<Extras, End> {
             && let Some((test, _count)) = head.rsplit_once(": ")
         {
             let fault = faults.split("; ").next().unwrap_or(faults);
-            proof.push(ProofItem::TestFault {
-                test: test.to_string(),
-                fault: fault.to_string(),
-            });
+            proof.push(ProofItem::TestFault { test: test.to_string(), fault: fault.to_string() });
         } else if let Some(fault) = line.strip_prefix("not caught by any new test: ") {
-            proof.push(ProofItem::Uncaught {
-                fault: fault.to_string(),
-            });
+            proof.push(ProofItem::Uncaught { fault: fault.to_string() });
         }
     }
     let meta = load_meta(env, cx.id)?;
-    let unknowns = meta
-        .bugs
-        .iter()
-        .map(|b| format!("Bug filed: {} ({})", b.key, b.test))
-        .collect();
+    let unknowns = meta.bugs.iter().map(|b| format!("Bug filed: {} ({})", b.key, b.test)).collect();
     Ok(Extras { proof, unknowns })
 }

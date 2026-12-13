@@ -71,12 +71,7 @@ pub struct WaitingItem {
 
 /// What the screen shows for the feed's current state.
 pub fn page(feed: &Feed<Overview>) -> OverviewPage {
-    OverviewPage {
-        notice: feed.notice(),
-        overview: feed
-            .data()
-            .map(|o| OverviewVm::from_api(o).aged(feed.aged())),
-    }
+    OverviewPage { notice: feed.notice(), overview: feed.data().map(|o| OverviewVm::from_api(o).aged(feed.aged())) }
 }
 
 fn ratio(c: Counted) -> String {
@@ -97,14 +92,9 @@ impl OverviewVm {
             unlisted: match overview.unlisted_issues {
                 0 => None,
                 1 => Some("1 issue is in a project this GUI is not set up for.".to_string()),
-                n => Some(format!(
-                    "{n} issues are in projects this GUI is not set up for."
-                )),
+                n => Some(format!("{n} issues are in projects this GUI is not set up for.")),
             },
-            no_projects: overview
-                .projects
-                .is_empty()
-                .then_some("No projects are set up in kiln-gui.toml."),
+            no_projects: overview.projects.is_empty().then_some("No projects are set up in kiln-gui.toml."),
             freshness: freshness(&overview.fresh),
             projects: overview
                 .projects
@@ -113,10 +103,7 @@ impl OverviewVm {
                     name: p.name.clone(),
                     href: Route::Line(p.name.clone()).href(),
                     state: if p.paused { "Paused" } else { "Active" },
-                    loops_in_flight: ratio(Counted {
-                        used: p.in_flight,
-                        of,
-                    }),
+                    loops_in_flight: ratio(Counted { used: p.in_flight, of }),
                     prs_awaiting: p.prs_awaiting.to_string(),
                     waiting: p.waiting.to_string(),
                     now: p
@@ -172,39 +159,13 @@ mod tests {
         let names: Vec<_> = vm.projects.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, ["cityloom", "forge", "tools"]);
         let city = &vm.projects[0];
-        assert_eq!(
-            (
-                city.state,
-                city.loops_in_flight.as_str(),
-                city.prs_awaiting.as_str()
-            ),
-            ("Active", "2/5", "1")
-        );
-        let now: Vec<(&str, &str, &str, &str)> = city
-            .now
-            .iter()
-            .map(|n| {
-                (
-                    n.key.as_str(),
-                    n.title.as_str(),
-                    n.href.as_str(),
-                    n.what.as_str(),
-                )
-            })
-            .collect();
+        assert_eq!((city.state, city.loops_in_flight.as_str(), city.prs_awaiting.as_str()), ("Active", "2/5", "1"));
+        let now: Vec<(&str, &str, &str, &str)> = city.now.iter().map(|n| (n.key.as_str(), n.title.as_str(), n.href.as_str(), n.what.as_str())).collect();
         assert_eq!(city.now[0].task.as_deref(), Some("testwriter failed"));
         assert_eq!(city.now[1].task, None);
         assert_eq!(
             now,
-            [
-                (
-                    "CLM-904",
-                    "Widen the street editor",
-                    "#/issue/CLM-904",
-                    "building"
-                ),
-                ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")
-            ],
+            [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],
             "the title, or the key when there is none"
         );
         assert_eq!(city.href, "#/line/cityloom");
@@ -213,26 +174,17 @@ mod tests {
 
         assert_eq!(vm.limits.in_flight, "3/5");
         assert_eq!(vm.limits.prs_awaiting, "4/5");
-        assert_eq!(
-            (vm.limits.merging, vm.limits.merging_reason.as_str()),
-            ("Held", "deploy pending")
-        );
+        assert_eq!((vm.limits.merging, vm.limits.merging_reason.as_str()), ("Held", "deploy pending"));
         assert_eq!(vm.limits.heavy_builds, "1/2");
 
         assert_eq!(vm.waiting.len(), 3);
         let first = &vm.waiting[0];
-        assert_eq!(
-            (first.title.as_str(), first.href.as_str(), first.kind),
-            ("Widen the street editor", "#/issue/CLM-904", "Decide")
-        );
+        assert_eq!((first.title.as_str(), first.href.as_str(), first.kind), ("Widen the street editor", "#/issue/CLM-904", "Decide"));
         assert_eq!(first.detail, "Handed back: needs a decision");
         assert_eq!(first.approve_note, None);
         let untitled = &vm.waiting[1];
         assert_eq!(untitled.title, "CLM-901");
-        assert_eq!(
-            (untitled.kind, untitled.approve_note),
-            ("Approve", Some("Approve on GitHub"))
-        );
+        assert_eq!((untitled.kind, untitled.approve_note), ("Approve", Some("Approve on GitHub")));
         assert_eq!(vm.waiting[2].title, HOSTILE);
     }
 
@@ -241,15 +193,9 @@ mod tests {
         let mut overview = sample::overview();
         assert_eq!(OverviewVm::from_api(&overview).unlisted, None);
         overview.unlisted_issues = 1;
-        assert_eq!(
-            OverviewVm::from_api(&overview).unlisted.as_deref(),
-            Some("1 issue is in a project this GUI is not set up for.")
-        );
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project this GUI is not set up for."));
         overview.unlisted_issues = 3;
-        assert_eq!(
-            OverviewVm::from_api(&overview).unlisted.as_deref(),
-            Some("3 issues are in projects this GUI is not set up for.")
-        );
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects this GUI is not set up for."));
     }
 
     #[test]
@@ -257,10 +203,7 @@ mod tests {
         let mut overview = sample::overview();
         overview.projects.clear();
         let vm = OverviewVm::from_api(&overview);
-        assert_eq!(
-            vm.no_projects,
-            Some("No projects are set up in kiln-gui.toml.")
-        );
+        assert_eq!(vm.no_projects, Some("No projects are set up in kiln-gui.toml."));
         assert_eq!(OverviewVm::from_api(&sample::overview()).no_projects, None);
     }
 
@@ -272,10 +215,7 @@ mod tests {
         let vm = OverviewVm::from_api(&overview);
         assert_eq!(vm.limits.merging, "Not recorded yet");
         assert_eq!(vm.limits.heavy_builds, "Not recorded yet");
-        overview.limits.merging = Some(kiln_api::MergingNote {
-            held: false,
-            reason: String::new(),
-        });
+        overview.limits.merging = Some(kiln_api::MergingNote { held: false, reason: String::new() });
         assert_eq!(OverviewVm::from_api(&overview).limits.merging, "Clear");
     }
 
@@ -298,13 +238,7 @@ mod tests {
     #[test]
     fn nothing_before_the_first_poll() {
         let page = page(&Feed::default());
-        assert_eq!(
-            page,
-            OverviewPage {
-                notice: None,
-                overview: None
-            }
-        );
+        assert_eq!(page, OverviewPage { notice: None, overview: None });
     }
 
     #[test]
@@ -313,27 +247,17 @@ mod tests {
         let clock = FakeClock(1_709_214_800);
         let mut feed = Feed::<Overview>::default();
         let good = serde_json::to_string(&sample::overview()).unwrap();
-        api.answers
-            .borrow_mut()
-            .extend([Ok(good), Err(ApiFailure::Busy)]);
+        api.answers.borrow_mut().extend([Ok(good), Err(ApiFailure::Busy)]);
 
         feed.apply(block_on(api.get_json("/api/overview")), clock.now_secs());
         let before = page(&feed);
         assert_eq!(before.notice, None);
         assert!(before.overview.is_some());
 
-        feed.apply(
-            block_on(api.get_json("/api/overview")),
-            clock.now_secs() + 5,
-        );
+        feed.apply(block_on(api.get_json("/api/overview")), clock.now_secs() + 5);
         let after = page(&feed);
         assert_eq!(after.overview, before.overview);
-        assert_eq!(
-            after.notice.as_deref(),
-            Some(
-                "Could not reach the line's store. Showing the last data from 2024-02-29 13:53 UTC."
-            )
-        );
+        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:53 UTC."));
         assert_eq!(*api.asked.borrow(), ["/api/overview", "/api/overview"]);
     }
 
@@ -342,15 +266,9 @@ mod tests {
         use crate::shared::banner::STALE_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::overview()).unwrap()),
-            1_000,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_000);
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(
-            page(&feed).overview.unwrap().freshness.warning,
-            Some(STALE_WARNING)
-        );
+        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(STALE_WARNING));
     }
 }

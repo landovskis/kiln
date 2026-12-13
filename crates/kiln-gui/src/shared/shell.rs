@@ -64,14 +64,7 @@ mod tests {
         let css = include_str!("theme.css");
         for page in [h.as_str(), index, css] {
             assert!(!page.contains("lang-switch"), "{page}");
-            for word in [
-                "Aper\u{e7}u",
-                "Cha\u{ee}ne",
-                "Fran\u{e7}ais",
-                "hreflang",
-                "lang=\"fr",
-                "lang=\"FR",
-            ] {
+            for word in ["Aper\u{e7}u", "Cha\u{ee}ne", "Fran\u{e7}ais", "hreflang", "lang=\"fr", "lang=\"FR"] {
                 assert!(!page.contains(word), "{word}");
             }
         }
@@ -98,61 +91,17 @@ mod tests {
         let choose_page = crate::line::vm::choose_page(&feed(&overview));
         let line_page = crate::line::vm::page(&feed(&crate::line::sample::line()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
-        let attention_page =
-            crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
+        let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
         let morning_page = crate::morning::vm::page(&feed(&crate::morning::sample::morning()));
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
-            (
-                "overview",
-                shell(
-                    &Route::Overview,
-                    view! { <crate::overview::view::OverviewView page=overview_page /> }.into_any(),
-                ),
-            ),
-            (
-                "line",
-                shell(
-                    &Route::Line("cityloom".into()),
-                    view! { <crate::line::view::LineView page=line_page /> }.into_any(),
-                ),
-            ),
-            (
-                "line choice",
-                shell(
-                    &Route::Line(String::new()),
-                    view! { <crate::line::view::ChooseView page=choose_page /> }.into_any(),
-                ),
-            ),
-            (
-                "issue",
-                shell(
-                    &Route::Issue("CLM-904".into()),
-                    view! { <crate::issue::view::IssueView page=issue_page /> }.into_any(),
-                ),
-            ),
-            (
-                "attention",
-                shell(
-                    &Route::Attention,
-                    view! { <crate::attention::view::AttentionView page=attention_page /> }
-                        .into_any(),
-                ),
-            ),
-            (
-                "morning",
-                shell(
-                    &Route::Morning,
-                    view! { <crate::morning::view::MorningView page=morning_page /> }.into_any(),
-                ),
-            ),
-            (
-                "health",
-                shell(
-                    &Route::Health,
-                    view! { <crate::health::view::HealthView page=health_page /> }.into_any(),
-                ),
-            ),
+            ("overview", shell(&Route::Overview, view! { <crate::overview::view::OverviewView page=overview_page /> }.into_any())),
+            ("line", shell(&Route::Line("cityloom".into()), view! { <crate::line::view::LineView page=line_page /> }.into_any())),
+            ("line choice", shell(&Route::Line(String::new()), view! { <crate::line::view::ChooseView page=choose_page /> }.into_any())),
+            ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
+            ("attention", shell(&Route::Attention, view! { <crate::attention::view::AttentionView page=attention_page /> }.into_any())),
+            ("morning", shell(&Route::Morning, view! { <crate::morning::view::MorningView page=morning_page /> }.into_any())),
+            ("health", shell(&Route::Health, view! { <crate::health::view::HealthView page=health_page /> }.into_any())),
         ]
     }
 
@@ -164,13 +113,7 @@ mod tests {
             // The page really holds the screen: more than the shell's own text.
             assert!(said(page).len() > 100, "{name}: {page}");
             assert!(!page.contains("lang-switch"), "{name}");
-            for word in [
-                "lang=",
-                "hreflang",
-                "Aper\u{e7}u",
-                "Cha\u{ee}ne",
-                "Fran\u{e7}ais",
-            ] {
+            for word in ["lang=", "hreflang", "Aper\u{e7}u", "Cha\u{ee}ne", "Fran\u{e7}ais"] {
                 assert!(!page.contains(word), "{name} contains {word}");
             }
         }
@@ -183,37 +126,16 @@ mod tests {
         assert_eq!(attr(skip, "href"), Some("#main"));
         assert!(said(&h).starts_with("Skip to main content"));
         let main = tags(&h, "main");
-        assert_eq!(
-            (attr(main[0], "id"), attr(main[0], "tabindex")),
-            (Some("main"), Some("-1"))
-        );
+        assert_eq!((attr(main[0], "id"), attr(main[0], "tabindex")), (Some("main"), Some("-1")));
         assert!(said(&h).ends_with("content"));
         let nav = tags(&h, "nav");
         assert_eq!(attr(nav[0], "aria-label"), Some("Main"));
-        let links: Vec<_> = tags(&h, "a")
-            .into_iter()
-            .filter(|t| attr(t, "class") == Some("nav-link"))
-            .collect();
+        let links: Vec<_> = tags(&h, "a").into_iter().filter(|t| attr(t, "class") == Some("nav-link")).collect();
         let hrefs: Vec<_> = links.iter().map(|t| attr(t, "href").unwrap()).collect();
-        assert_eq!(
-            hrefs,
-            [
-                "#/overview",
-                "#/morning",
-                "#/attention",
-                "#/line",
-                "#/health"
-            ]
-        );
-        let current: Vec<_> = links
-            .iter()
-            .filter(|t| attr(t, "aria-current").is_some())
-            .collect();
+        assert_eq!(hrefs, ["#/overview", "#/morning", "#/attention", "#/line", "#/health"]);
+        let current: Vec<_> = links.iter().filter(|t| attr(t, "aria-current").is_some()).collect();
         assert_eq!(current.len(), 1);
-        assert_eq!(
-            (attr(current[0], "aria-current"), attr(current[0], "href")),
-            (Some("page"), Some("#/health"))
-        );
+        assert_eq!((attr(current[0], "aria-current"), attr(current[0], "href")), (Some("page"), Some("#/health")));
     }
 
     #[test]
@@ -221,24 +143,14 @@ mod tests {
         let h = render(&Route::Overview);
         assert!(tags(&h, "img").is_empty());
         assert_eq!(tags(&h, "svg").len(), 1);
-        assert!(
-            h.contains("fill:var(--accent)") && h.contains("stroke:var(--accent-ink)"),
-            "{h}"
-        );
+        assert!(h.contains("fill:var(--accent)") && h.contains("stroke:var(--accent-ink)"), "{h}");
     }
 
     #[test]
     fn the_nav_is_mono_and_each_link_is_at_least_44px_high() {
         let h = render(&Route::Overview);
-        assert!(
-            attr(tags(&h, "nav")[0], "class")
-                .unwrap()
-                .split(' ')
-                .any(|c| c == "mono")
-        );
-        let link = rule_for("nav-link")
-            .expect(".nav-link rule")
-            .replace(' ', "");
+        assert!(attr(tags(&h, "nav")[0], "class").unwrap().split(' ').any(|c| c == "mono"));
+        let link = rule_for("nav-link").expect(".nav-link rule").replace(' ', "");
         assert!(link.contains("min-height:var(--target)"), "{link}");
         assert!(tokens().iter().any(|(k, v)| k == "--target" && v == "44px"));
     }
@@ -248,19 +160,9 @@ mod tests {
         let css = include_str!("theme.css");
         let dark = tokens();
         let get = |k: &str| dark.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(
-            (get("--accent"), get("--accent-ink")),
-            (Some("#8ccf4d"), Some("#0b0e13"))
-        );
-        let light = css
-            .split("prefers-color-scheme: light")
-            .nth(1)
-            .expect("a light set")
-            .replace(' ', "");
-        assert!(
-            light.contains("--accent:#3d7a1c;") && light.contains("--accent-ink:#ffffff;"),
-            "{light}"
-        );
+        assert_eq!((get("--accent"), get("--accent-ink")), (Some("#8ccf4d"), Some("#0b0e13")));
+        let light = css.split("prefers-color-scheme: light").nth(1).expect("a light set").replace(' ', "");
+        assert!(light.contains("--accent:#3d7a1c;") && light.contains("--accent-ink:#ffffff;"), "{light}");
         assert!(css.contains("--radius: 8px") && css.contains("--hair: 1px"));
     }
 
@@ -271,10 +173,7 @@ mod tests {
         let after = rest.split_once("/* tokens:end */").unwrap().1;
         for part in [before, after] {
             for (at, _) in part.match_indices('#') {
-                let hex = part[at + 1..]
-                    .chars()
-                    .take_while(|c| c.is_ascii_hexdigit())
-                    .count();
+                let hex = part[at + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).count();
                 assert!(
                     !(3..=8).contains(&hex) || part[..at].ends_with("href=\""),
                     "raw hex near {:?}",
@@ -290,14 +189,8 @@ mod tests {
     #[test]
     fn motion_is_off_under_reduced_motion_and_focus_is_visible() {
         let css: String = include_str!("theme.css").split_whitespace().collect();
-        let reduced = css
-            .split("@media(prefers-reduced-motion:reduce)")
-            .nth(1)
-            .expect("a reduced-motion block");
-        assert!(
-            reduced.contains("transition:none!important")
-                && reduced.contains("animation:none!important")
-        );
+        let reduced = css.split("@media(prefers-reduced-motion:reduce)").nth(1).expect("a reduced-motion block");
+        assert!(reduced.contains("transition:none!important") && reduced.contains("animation:none!important"));
         assert!(css.contains(":focus-visible{outline:2pxsolidvar(--focus);"));
     }
 

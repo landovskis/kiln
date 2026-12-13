@@ -22,9 +22,7 @@ pub fn OverviewScreen() -> impl IntoView {
 pub fn OverviewView(page: OverviewPage) -> impl IntoView {
     let body = match page.overview {
         Some(vm) => view! { <OverviewBody vm=vm /> }.into_any(),
-        None => {
-            view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any()
-        }
+        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
     };
     view! {
         <section aria-labelledby="overview-title">
@@ -38,9 +36,7 @@ pub fn OverviewView(page: OverviewPage) -> impl IntoView {
 #[component]
 fn OverviewBody(vm: OverviewVm) -> impl IntoView {
     let unlisted = vm.unlisted.map(|text| view! { <p class="note">{text}</p> });
-    let no_projects = vm
-        .no_projects
-        .map(|text| view! { <p class="muted">{text}</p> });
+    let no_projects = vm.no_projects.map(|text| view! { <p class="muted">{text}</p> });
     view! {
         <FreshnessLine freshness=vm.freshness />
         {unlisted}
@@ -106,9 +102,7 @@ fn WaitingList(items: Vec<WaitingItem>) -> impl IntoView {
 
 #[component]
 fn WaitingRowView(item: WaitingItem) -> impl IntoView {
-    let note = item
-        .approve_note
-        .map(|n| view! { <span class="note mono">{n}</span> });
+    let note = item.approve_note.map(|n| view! { <span class="note mono">{n}</span> });
     view! {
         <li class="row">
             <a class="issue-link" href=item.href.clone()>
@@ -170,20 +164,14 @@ mod tests {
             task: Some("<s>t</s>".into()),
         }];
         o.waiting[0].detail = "&lt;i&gt;<svg onload=x>".into();
-        o.limits.merging = Some(kiln_api::MergingNote {
-            held: true,
-            reason: "<iframe src=x>".into(),
-        });
+        o.limits.merging = Some(kiln_api::MergingNote { held: true, reason: "<iframe src=x>".into() });
         let h = render(&o);
         for tag in ["script", "b", "svg", "iframe", "i", "img"] {
             // The brand svg is in the shell, not here.
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
         assert!(h.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-        assert!(
-            h.contains("&amp;lt;i&amp;gt;"),
-            "an entity in the data is shown as typed"
-        );
+        assert!(h.contains("&amp;lt;i&amp;gt;"), "an entity in the data is shown as typed");
     }
 
     #[test]
@@ -191,17 +179,11 @@ mod tests {
         let mut o = sample::overview();
         o.waiting[0].title = Some("W".repeat(5_000));
         let h = render(&o);
-        let titles = tags(&h, "span")
-            .into_iter()
-            .filter(|t| attr(t, "class") == Some("title"))
-            .count();
+        let titles = tags(&h, "span").into_iter().filter(|t| attr(t, "class") == Some("title")).count();
         assert!(titles >= 1, "{h}");
         assert!(h.contains(&"W".repeat(5_000)));
         let css = rule_for("title").expect("a .title rule");
-        assert!(
-            css.replace(' ', "").contains("overflow-wrap:anywhere"),
-            "{css}"
-        );
+        assert!(css.replace(' ', "").contains("overflow-wrap:anywhere"), "{css}");
     }
 
     #[test]
@@ -209,55 +191,26 @@ mod tests {
         let h = render(&sample::overview());
         let mut chips = texts(&h, "span", "chip mono");
         chips.sort();
-        assert_eq!(
-            chips,
-            [
-                "Active", "Active", "Approve", "Approve", "Decide", "Held", "Paused"
-            ]
-        );
+        assert_eq!(chips, ["Active", "Active", "Approve", "Approve", "Decide", "Held", "Paused"]);
         // No chip is told apart by an extra colour class: they all share the one neutral class.
-        assert!(
-            tags(&h, "span")
-                .iter()
-                .filter(|t| attr(t, "class").is_some_and(|c| c.contains("chip")))
-                .all(|t| attr(t, "class") == Some("chip mono"))
-        );
+        assert!(tags(&h, "span").iter().filter(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))).all(|t| attr(t, "class") == Some("chip mono")));
     }
 
     #[test]
     fn each_project_name_links_to_its_line() {
         let h = render(&sample::overview());
-        let hrefs: Vec<_> = tags(&h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .filter(|h| h.starts_with("#/line/"))
-            .collect();
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/line/")).collect();
         assert_eq!(hrefs, ["#/line/cityloom", "#/line/forge", "#/line/tools"]);
     }
 
     #[test]
     fn each_project_card_shows_its_numbers_and_what_is_running() {
         let h = render(&sample::overview());
-        assert_eq!(
-            tags(&h, "li")
-                .iter()
-                .filter(|t| attr(t, "class") == Some("card"))
-                .count(),
-            3
-        );
+        assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 3);
         let text = said(&h);
-        for want in [
-            "cityloom",
-            "forge",
-            "tools",
-            "2/5",
-            "Loops in flight",
-            "PRs awaiting",
-            "CLM-904",
-            "Widen the street editor",
-            "building",
-            "Nothing running now.",
-        ] {
+        for want in
+            ["cityloom", "forge", "tools", "2/5", "Loops in flight", "PRs awaiting", "CLM-904", "Widen the street editor", "building", "Nothing running now."]
+        {
             assert!(text.contains(want), "{want}: {text}");
         }
     }
@@ -265,16 +218,7 @@ mod tests {
     #[test]
     fn the_limits_row_shows_all_four_limits() {
         let text = said(&render(&sample::overview()));
-        for want in [
-            "In flight",
-            "3/5",
-            "4/5",
-            "Merging",
-            "Held",
-            "deploy pending",
-            "Heavy builds",
-            "1/2",
-        ] {
+        for want in ["In flight", "3/5", "4/5", "Merging", "Held", "deploy pending", "Heavy builds", "1/2"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }
@@ -282,29 +226,12 @@ mod tests {
     #[test]
     fn waiting_rows_link_to_the_issue_and_show_title_or_key() {
         let h = render(&sample::overview());
-        let hrefs: Vec<_> = tags(&h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .filter(|h| h.starts_with("#/issue/"))
-            .collect();
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/issue/")).collect();
         // The Now lists first (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools), then the waiting rows.
-        assert_eq!(
-            hrefs,
-            [
-                "#/issue/CLM-904",
-                "#/issue/CLM-901",
-                "#/issue/TOOLS-6",
-                "#/issue/CLM-904",
-                "#/issue/CLM-901",
-                "#/issue/TOOLS-6"
-            ]
-        );
+        assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
         let titles = texts(&h, "span", "title");
         assert!(titles.contains(&"Widen the street editor".to_string()));
-        assert!(
-            titles.contains(&"CLM-901".to_string()),
-            "the key stands in for a missing title: {titles:?}"
-        );
+        assert!(titles.contains(&"CLM-901".to_string()), "the key stands in for a missing title: {titles:?}");
         assert!(said(&h).contains("Handed back: needs a decision"));
     }
 
@@ -312,14 +239,9 @@ mod tests {
     fn approve_rows_say_approve_on_github_as_plain_text_and_nothing_approves() {
         let h = render(&sample::overview());
         assert_eq!(h.matches("Approve on GitHub").count(), 2);
-        assert_eq!(
-            tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(),
-            0
-        );
+        assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         // Every link is an in-app link (an issue or a project's line); none leads away.
-        assert!(tags(&h, "a").iter().all(|t| {
-            attr(t, "href").is_some_and(|h| h.starts_with("#/issue/") || h.starts_with("#/line/"))
-        }));
+        assert!(tags(&h, "a").iter().all(|t| { attr(t, "href").is_some_and(|h| h.starts_with("#/issue/") || h.starts_with("#/line/")) }));
         let notes = texts(&h, "span", "note mono");
         assert_eq!(notes, ["Approve on GitHub", "Approve on GitHub"]);
     }
@@ -330,11 +252,7 @@ mod tests {
         o.fresh.stale = true;
         let text = said(&render(&o));
         assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"));
-        assert!(
-            text.contains(
-                "The line has not recorded anything for a while. What you see may be old."
-            )
-        );
+        assert!(text.contains("The line has not recorded anything for a while. What you see may be old."));
         let fresh = said(&render(&sample::overview()));
         assert!(!fresh.contains("may be old"));
     }
@@ -342,44 +260,25 @@ mod tests {
     #[test]
     fn a_failed_poll_notice_and_the_last_data_show_together() {
         let mut feed = Feed::<Overview>::default();
-        feed.apply(
-            Ok(serde_json::to_string(&sample::overview()).unwrap()),
-            1_709_214_720,
-        );
+        feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_709_214_720);
         feed.apply(Err(crate::shared::api::ApiFailure::Busy), 1_709_214_725);
         let page = page(&feed);
-        let text = said(&html(move || {
-            view! { <OverviewView page=page /> }.into_any()
-        }));
-        assert!(
-            text.contains(
-                "Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."
-            ),
-            "{text}"
-        );
+        let text = said(&html(move || view! { <OverviewView page=page /> }.into_any()));
+        assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
 
     #[test]
     fn the_unlisted_note_and_the_no_projects_text_show_only_when_they_apply() {
         let plain = said(&render(&sample::overview()));
-        assert!(
-            !plain.contains("not set up for") && !plain.contains("No projects are set up"),
-            "{plain}"
-        );
+        assert!(!plain.contains("not set up for") && !plain.contains("No projects are set up"), "{plain}");
         let mut o = sample::overview();
         o.unlisted_issues = 2;
         let text = said(&render(&o));
-        assert!(
-            text.contains("2 issues are in projects this GUI is not set up for."),
-            "{text}"
-        );
+        assert!(text.contains("2 issues are in projects this GUI is not set up for."), "{text}");
         o.projects.clear();
         let text = said(&render(&o));
-        assert!(
-            text.contains("No projects are set up in kiln-gui.toml."),
-            "{text}"
-        );
+        assert!(text.contains("No projects are set up in kiln-gui.toml."), "{text}");
     }
 
     #[test]
@@ -389,9 +288,7 @@ mod tests {
         o.waiting.clear();
         let text = said(&render(&o));
         assert!(text.contains("Nothing is waiting for you."));
-        let before = said(&html(|| {
-            view! { <OverviewView page=OverviewPage { notice: None, overview: None } /> }.into_any()
-        }));
+        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None } /> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
     }
 }

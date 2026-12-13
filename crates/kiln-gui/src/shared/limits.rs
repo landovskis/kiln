@@ -23,10 +23,7 @@ fn ratio(c: Counted) -> String {
 
 pub fn limits_vm(limits: &Limits) -> LimitsVm {
     let (merging, merging_reason) = match &limits.merging {
-        Some(note) => (
-            if note.held { "Held" } else { "Clear" },
-            note.reason.clone(),
-        ),
+        Some(note) => (if note.held { "Held" } else { "Clear" }, note.reason.clone()),
         None => (NOT_RECORDED, String::new()),
     };
     LimitsVm {
@@ -34,16 +31,13 @@ pub fn limits_vm(limits: &Limits) -> LimitsVm {
         prs_awaiting: ratio(limits.prs_awaiting),
         merging,
         merging_reason,
-        heavy_builds: limits
-            .heavy_builds
-            .map_or_else(|| NOT_RECORDED.to_string(), ratio),
+        heavy_builds: limits.heavy_builds.map_or_else(|| NOT_RECORDED.to_string(), ratio),
     }
 }
 
 #[component]
 pub fn LimitsRow(limits: LimitsVm) -> impl IntoView {
-    let reason = (!limits.merging_reason.is_empty())
-        .then(|| view! { <span class="detail">{show(&limits.merging_reason)}</span> });
+    let reason = (!limits.merging_reason.is_empty()).then(|| view! { <span class="detail">{show(&limits.merging_reason)}</span> });
     view! {
         <dl class="limits card">
             <dt>"In flight"</dt>

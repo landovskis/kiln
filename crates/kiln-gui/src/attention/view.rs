@@ -19,9 +19,7 @@ pub fn AttentionScreen() -> impl IntoView {
 pub fn AttentionView(page: AttentionPage) -> impl IntoView {
     let body = match page.data {
         Some(vm) => view! { <AttentionBody vm=vm /> }.into_any(),
-        None => {
-            view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any()
-        }
+        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
     };
     view! {
         <section aria-labelledby="attention-title">
@@ -72,11 +70,7 @@ mod tests {
     fn three_groups_show_titles_with_counts_and_empty_text() {
         let h = render(&sample::attention());
         let text = said(&h);
-        let (d, c, n) = (
-            text.find("Decide (2)").unwrap(),
-            text.find("Check (0)").unwrap(),
-            text.find("No action (1)").unwrap(),
-        );
+        let (d, c, n) = (text.find("Decide (2)").unwrap(), text.find("Check (0)").unwrap(), text.find("No action (1)").unwrap());
         assert!(d < c && c < n, "{text}");
         assert_eq!(text.matches("Nothing here.").count(), 1);
         assert_eq!(tags(&h, "h2").len(), 3);
@@ -85,13 +79,7 @@ mod tests {
     #[test]
     fn rows_show_title_detail_and_link_text() {
         let text = said(&render(&sample::attention()));
-        for want in [
-            "Widen the street editor",
-            "detail of Widen the street editor",
-            "Open Widen the street editor",
-            "CLM-904",
-            "Merging is held",
-        ] {
+        for want in ["Widen the street editor", "detail of Widen the street editor", "Open Widen the street editor", "CLM-904", "Merging is held"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }
@@ -99,45 +87,29 @@ mod tests {
     #[test]
     fn decide_rows_link_to_the_issue() {
         let h = render(&sample::attention());
-        let hrefs: Vec<_> = tags(&h, "a")
-            .iter()
-            .filter_map(|t| attr(t, "href"))
-            .collect();
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).collect();
         assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-905", "#/overview"]);
     }
 
     #[test]
     fn hostile_hrefs_never_become_anchors() {
         let mut a = sample::attention();
-        a.decide = vec![
-            sample::row(None, "a", "javascript:alert(1)"),
-            sample::row(None, "b", "https://evil.example/"),
-            sample::row(None, "c", "//evil.example"),
-        ];
+        a.decide =
+            vec![sample::row(None, "a", "javascript:alert(1)"), sample::row(None, "b", "https://evil.example/"), sample::row(None, "c", "//evil.example")];
         a.check = vec![
             sample::row(None, "d", "#/issue/a/b"),
             sample::row(None, "e", "#/nowhere"),
             sample::row(None, "f", "#/issue/CLM-1?x=1"),
             sample::row(None, "g", "data:text/html,x"),
         ];
-        a.no_action = vec![
-            sample::row(None, "h", " #/overview"),
-            sample::row(None, "i", "#/line/%61"),
-            sample::row(None, "j", "\" onmouseover=\"x"),
-        ];
+        a.no_action = vec![sample::row(None, "h", " #/overview"), sample::row(None, "i", "#/line/%61"), sample::row(None, "j", "\" onmouseover=\"x")];
         let h = render(&a);
         assert!(tags(&h, "a").is_empty(), "{h}");
         assert!(!h.contains("javascript:") || !h.contains("href"), "{h}");
-        assert!(
-            !h.contains("href=\"javascript") && !h.contains("evil.example\""),
-            "{h}"
-        );
+        assert!(!h.contains("href=\"javascript") && !h.contains("evil.example\""), "{h}");
         let text = said(&h);
         for label in ["Open a", "Open b", "Open e", "Open j"] {
-            assert!(
-                text.contains(label),
-                "{label} stays visible as text: {text}"
-            );
+            assert!(text.contains(label), "{label} stays visible as text: {text}");
         }
     }
 
@@ -156,22 +128,11 @@ mod tests {
         }
         assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"D".repeat(5_000)));
         for class in ["title", "detail", "key"] {
-            assert!(
-                rule_for(class)
-                    .unwrap()
-                    .replace(' ', "")
-                    .contains("overflow-wrap:anywhere"),
-                "{class}"
-            );
+            assert!(rule_for(class).unwrap().replace(' ', "").contains("overflow-wrap:anywhere"), "{class}");
         }
-        let classes: Vec<_> = tags(&h, "span")
-            .iter()
-            .filter_map(|t| attr(t, "class"))
-            .collect();
+        let classes: Vec<_> = tags(&h, "span").iter().filter_map(|t| attr(t, "class")).collect();
         assert!(
-            classes.iter().any(|c| c.contains("title"))
-                && classes.iter().any(|c| c.contains("detail"))
-                && classes.iter().any(|c| c.contains("key")),
+            classes.iter().any(|c| c.contains("title")) && classes.iter().any(|c| c.contains("detail")) && classes.iter().any(|c| c.contains("key")),
             "{classes:?}"
         );
     }
@@ -181,18 +142,9 @@ mod tests {
         let mut a = sample::attention();
         a.fresh.stale = true;
         let h = render(&a);
-        assert_eq!(
-            tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(),
-            0
-        );
+        assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         assert!(said(&h).contains("may be old"));
-        let before = said(&html(|| {
-            view! { <AttentionView page=AttentionPage { notice: Some("n".into()), data: None } /> }
-                .into_any()
-        }));
-        assert!(
-            before.contains("Waiting for the first reading from the line."),
-            "{before}"
-        );
+        let before = said(&html(|| view! { <AttentionView page=AttentionPage { notice: Some("n".into()), data: None } /> }.into_any()));
+        assert!(before.contains("Waiting for the first reading from the line."), "{before}");
     }
 }

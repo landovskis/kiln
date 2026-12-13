@@ -42,25 +42,11 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
 /// the issues taken from the queue.
 ///
 /// `changed` is true when a live pass took, planned or handed back an issue.
-pub fn run_intake_loop(
-    args: &LoopArgs,
-    mode: Mode,
-    r: &Restrict,
-    max: Option<u32>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> LoopOutcome {
-    let opts = IntakeOpts {
-        max,
-        dry_run: mode == Mode::DryRun,
-        project: r.project.clone(),
-        issue: r.issue.clone(),
-    };
+pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
         args,
-        &crate::shared::shell::RealShell {
-            interrupted: sandbox::interrupted,
-        },
+        &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
         &mut |a, cfg, err| run_intake_loop_one(a, cfg, &opts, out, err),
@@ -85,13 +71,7 @@ fn intake_in_primary(
     })
 }
 
-fn run_intake_loop_one(
-    args: &LoopArgs,
-    cfg: crate::config::Config,
-    opts: &IntakeOpts,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> LoopOutcome {
+fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     match intake_pass_once(args, cfg, opts, out, err) {
         Ok(IntakeEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(IntakeEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
@@ -100,24 +80,12 @@ fn run_intake_loop_one(
     }
 }
 
-fn intake_pass_once(
-    args: &LoopArgs,
-    cfg: crate::config::Config,
-    opts: &IntakeOpts,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<IntakeEnd, String> {
+fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<IntakeEnd, String> {
     crate::intake_refusal(&args.root, &cfg, opts.dry_run)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_secs()).ok())
-            .unwrap_or(0)
-    };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
 
     // A dry run opens no database and takes no lock: it leaves nothing behind. A live pass takes the lock, then
     // opens the database.
@@ -138,15 +106,7 @@ fn intake_pass_once(
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
         triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)?;
-        claude = Some(pass::ClaudeStations {
-            cfg: &cfg,
-            runner,
-            root: &args.root,
-            sandbox: &sbx,
-            store,
-            now: &now,
-            secrets: &secrets,
-        });
+        claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: &sbx, store, now: &now, secrets: &secrets });
         gate = Some(faults::GateFaults {
             runner: &sandbox::Process,
             clone: runner.source_repo.clone(),
@@ -171,35 +131,16 @@ fn intake_pass_once(
         dry_run: opts.dry_run,
     };
     let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
-    let work = github::LocalWork::new(
-        cfg.worktrees.clone(),
-        github::GitHub::new(cfg.repo.clone(), github::Gh),
-        github::OriginGit::new(cfg.main_checkout.clone()),
-    );
-    let sources = pass::IntakeSources {
-        queue: &linear,
-        prs: &prs,
-        open: &prs,
-        elsewhere: &work,
-    };
+    let work =
+        github::LocalWork::new(cfg.worktrees.clone(), github::GitHub::new(cfg.repo.clone(), github::Gh), github::OriginGit::new(cfg.main_checkout.clone()));
+    let sources = pass::IntakeSources { queue: &linear, prs: &prs, open: &prs, elsewhere: &work };
 
     let started_at = now();
     let report = pass::intake_once(&env, &sources, opts);
     let ended_at = now();
     let log = store.as_ref().map(|st| st as &dyn crate::PassLog);
-    let ok = crate::finish_pass(
-        &report,
-        opts.dry_run,
-        (started_at, ended_at),
-        sandbox::interrupted(),
-        log,
-        out,
-        err,
-    );
-    Ok(IntakeEnd::Done {
-        ok,
-        changed: intake_changed(&report, opts.dry_run),
-    })
+    let ok = crate::finish_pass(&report, opts.dry_run, (started_at, ended_at), sandbox::interrupted(), log, out, err);
+    Ok(IntakeEnd::Done { ok, changed: intake_changed(&report, opts.dry_run) })
 }
 
 /// One implement pass against the real Linear, GitHub, `sbx`, git and clock, written to `out` and `err`. `Mode::DryRun`
@@ -207,38 +148,14 @@ fn intake_pass_once(
 /// the issues worked.
 ///
 /// `changed` is true when a live pass moved an issue at least one step or handed one back.
-pub fn run_implement_loop(
-    args: &LoopArgs,
-    mode: Mode,
-    r: &Restrict,
-    max: Option<u32>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> LoopOutcome {
-    crate::git::repos::each(
-        args,
-        &crate::shared::shell::RealShell {
-            interrupted: sandbox::interrupted,
-        },
-        err,
-        &mut |a, err| run_implement_loop_one(a, mode, r, max, out, err),
-    )
+pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    crate::git::repos::each(args, &crate::shared::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, err| {
+        run_implement_loop_one(a, mode, r, max, out, err)
+    })
 }
 
-fn run_implement_loop_one(
-    args: &LoopArgs,
-    mode: Mode,
-    r: &Restrict,
-    max: Option<u32>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> LoopOutcome {
-    let opts = ImplementOpts {
-        max,
-        dry_run: mode == Mode::DryRun,
-        project: r.project.clone(),
-        issue: r.issue.clone(),
-    };
+fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = ImplementOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     match implement_pass_once(args, &opts, out, err) {
         Ok(ImplementEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(ImplementEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
@@ -248,37 +165,14 @@ fn run_implement_loop_one(
 }
 
 /// A relative `--root` is made absolute first: the pass runs git, the gates and the factory scripts from other directories.
-fn implement_pass_once(
-    args: &LoopArgs,
-    opts: &ImplementOpts,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<ImplementEnd, String> {
-    let root = std::fs::canonicalize(&args.root).map_err(|e| {
-        format!(
-            "the repository {} cannot be found: {e}",
-            args.root.display()
-        )
-    })?;
+fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<ImplementEnd, String> {
+    let root = std::fs::canonicalize(&args.root).map_err(|e| format!("the repository {} cannot be found: {e}", args.root.display()))?;
     // Absolute: the gate sandbox subcommand is started in another directory.
-    let config_file = std::fs::canonicalize(&args.config).map_err(|e| {
-        format!(
-            "the configuration {} cannot be found: {e}",
-            args.config.display()
-        )
-    })?;
+    let config_file = std::fs::canonicalize(&args.config).map_err(|e| format!("the configuration {} cannot be found: {e}", args.config.display()))?;
     let cfg = crate::linear::team_projects::load_resolved(&root, &args.config)?;
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|d| i64::try_from(d.as_secs()).ok())
-            .unwrap_or(0)
-    };
+    let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     // Every command goes through the one shell, so each has a time limit and an interrupt ends it.
-    let real_shell = RealShell {
-        interrupted: sandbox::interrupted,
-    };
+    let real_shell = RealShell { interrupted: sandbox::interrupted };
     let sbx = sandbox::Sbx::new(sandbox::Process);
     let deps = ImplementDeps {
         linear_url: LINEAR_URL,
@@ -287,9 +181,7 @@ fn implement_pass_once(
         install_handlers: Box::new(sandbox::install_signal_handlers),
         interrupted: Box::new(sandbox::interrupted),
         now: Box::new(now),
-        prepare_host: Box::new(|runner, err| {
-            triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)
-        }),
+        prepare_host: Box::new(|runner, err| triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)),
         live: Box::new(|live| cmd::live_pass(live, &config_file)),
     };
     cmd::run_end(&cfg, &root, opts, &deps, out, err)
@@ -305,58 +197,32 @@ mod tests {
 
     /// A workspace of one product with the repositories `o/a` (primary) and `o/b`, and `o/c` of no product.
     fn workspace(dir: &Path, repos: &[&str]) -> LoopArgs {
-        let mut toml = format!(
-            "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n",
-            dir.join("ws").display()
-        );
+        let mut toml = format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n", dir.join("ws").display());
         for r in repos {
             toml.push_str(&format!("[[products.repos]]\nrepo = \"{r}\"\n"));
         }
         let config = dir.join("kiln.toml");
         std::fs::write(&config, toml).unwrap();
-        LoopArgs {
-            config,
-            root: dir.join("root"),
-        }
+        LoopArgs { config, root: dir.join("root") }
     }
 
     /// The configuration of the clone at `root` (`<ws>/<owner>/<name>/main`) in the product of `o/a` and `o/b`.
     fn config_of(args: &LoopArgs) -> Result<Config, String> {
         let name = args.root.parent().unwrap();
-        let repo = format!(
-            "{}/{}",
-            name.parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            name.file_name().unwrap().to_str().unwrap()
-        );
+        let repo = format!("{}/{}", name.parent().unwrap().file_name().unwrap().to_str().unwrap(), name.file_name().unwrap().to_str().unwrap());
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.repo = repo;
         cfg.products = vec![ProductConfig {
             name: "A".into(),
             team: "A".into(),
             paused_projects: vec![],
-            repos: ["o/a", "o/b"]
-                .iter()
-                .map(|r| ProductRepo {
-                    repo: r.to_string(),
-                    site: None,
-                })
-                .collect(),
+            repos: ["o/a", "o/b"].iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect(),
         }];
         Ok(cfg)
     }
 
     /// Runs the intake loop's per-repository choice, recording the repository of each pass that ran.
-    fn run(
-        args: &LoopArgs,
-        shell: &Recorder,
-        err: &mut Vec<u8>,
-        load: &dyn Fn(&LoopArgs) -> Result<Config, String>,
-    ) -> (LoopOutcome, Vec<String>) {
+    fn run(args: &LoopArgs, shell: &Recorder, err: &mut Vec<u8>, load: &dyn Fn(&LoopArgs) -> Result<Config, String>) -> (LoopOutcome, Vec<String>) {
         let mut passes = Vec::new();
         let out = intake_in_primary(args, shell, err, load, &mut |_, cfg, _| {
             passes.push(cfg.repo);
@@ -386,16 +252,8 @@ mod tests {
             LoopOutcome::Ok { changed: false }
         });
         assert_eq!(outcome, LoopOutcome::Ok { changed: false });
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "pass in o/a\n",
-            "the secondary prints nothing"
-        );
-        assert!(
-            err.is_empty(),
-            "no refusal, no line: {}",
-            String::from_utf8_lossy(&err)
-        );
+        assert_eq!(String::from_utf8(out).unwrap(), "pass in o/a\n", "the secondary prints nothing");
+        assert!(err.is_empty(), "no refusal, no line: {}", String::from_utf8_lossy(&err));
         // Alone, the secondary answers Ok { changed: false } without a pass.
         let (mut err, shell) = (Vec::new(), Recorder::new(vec![Recorder::ok("")]));
         let only_b = workspace(dir.path(), &["o/b"]);
@@ -411,37 +269,22 @@ mod tests {
         let args = workspace(dir.path(), &["o/a", "o/b"]);
         let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
         let mut err = Vec::new();
-        let outcome = intake_in_primary(&args, &shell, &mut err, &config_of, &mut |_, _, _| {
-            LoopOutcome::Refused("intake is the skill's".into())
-        });
-        assert_eq!(
-            outcome,
-            LoopOutcome::Refused("intake is the skill's".into())
-        );
+        let outcome = intake_in_primary(&args, &shell, &mut err, &config_of, &mut |_, _, _| LoopOutcome::Refused("intake is the skill's".into()));
+        assert_eq!(outcome, LoopOutcome::Refused("intake is the skill's".into()));
     }
 
     #[test]
     fn primary_clone_failure_runs_no_intake() {
         let dir = tempfile::tempdir().unwrap();
         let args = workspace(dir.path(), &["o/a", "o/b"]);
-        let failed = CmdOut {
-            stdout: String::new(),
-            stderr: "fatal: no such repository".into(),
-            status: Some(128),
-        };
+        let failed = CmdOut { stdout: String::new(), stderr: "fatal: no such repository".into(), status: Some(128) };
         let shell = Recorder::new(vec![failed, Recorder::ok("")]);
         let mut err = Vec::new();
         let (out, passes) = run(&args, &shell, &mut err, &config_of);
-        assert!(
-            passes.is_empty(),
-            "the secondary does not take the primary's place: {passes:?}"
-        );
+        assert!(passes.is_empty(), "the secondary does not take the primary's place: {passes:?}");
         assert_eq!(out, LoopOutcome::Ok { changed: false });
         let said = String::from_utf8(err).unwrap();
-        assert!(
-            said.contains("o/a") && said.contains("no such repository"),
-            "{said}"
-        );
+        assert!(said.contains("o/a") && said.contains("no such repository"), "{said}");
     }
 
     #[test]
@@ -449,9 +292,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let args = workspace(dir.path(), &["o/a"]);
         let shell = Recorder::new(vec![Recorder::ok("")]);
-        let (_, passes) = run(&args, &shell, &mut Vec::new(), &|_| {
-            Ok(crate::shared::testutil::config(vec![]))
-        });
+        let (_, passes) = run(&args, &shell, &mut Vec::new(), &|_| Ok(crate::shared::testutil::config(vec![])));
         assert_eq!(passes, ["o/r"]);
     }
 
@@ -460,68 +301,29 @@ mod tests {
         let idle = IntakeReport::default();
         assert!(!intake_changed(&idle, false));
         for report in [
-            IntakeReport {
-                taken: 1,
-                ..Default::default()
-            },
-            IntakeReport {
-                planned: 1,
-                ..Default::default()
-            },
-            IntakeReport {
-                handed_back: 1,
-                ..Default::default()
-            },
+            IntakeReport { taken: 1, ..Default::default() },
+            IntakeReport { planned: 1, ..Default::default() },
+            IntakeReport { handed_back: 1, ..Default::default() },
             // It acted and then failed: still a change.
-            IntakeReport {
-                taken: 1,
-                errors: vec!["boom".into()],
-                ..Default::default()
-            },
+            IntakeReport { taken: 1, errors: vec!["boom".into()], ..Default::default() },
         ] {
             assert!(intake_changed(&report, false), "{report:?}");
-            assert!(
-                !intake_changed(&report, true),
-                "a dry run changes nothing: {report:?}"
-            );
+            assert!(!intake_changed(&report, true), "a dry run changes nothing: {report:?}");
         }
         // Only an error or a stop, with nothing done: no change.
-        assert!(!intake_changed(
-            &IntakeReport {
-                errors: vec!["boom".into()],
-                stopped: Some("Claude limit reached".into()),
-                ..Default::default()
-            },
-            false
-        ));
+        assert!(!intake_changed(&IntakeReport { errors: vec!["boom".into()], stopped: Some("Claude limit reached".into()), ..Default::default() }, false));
 
         let idle = ImplementReport::default();
         assert!(!cmd::implement_changed(&idle, false));
         for report in [
-            ImplementReport {
-                advanced: 1,
-                ..Default::default()
-            },
-            ImplementReport {
-                handed_back: 1,
-                ..Default::default()
-            },
-            ImplementReport {
-                advanced: 1,
-                errors: vec!["boom".into()],
-                ..Default::default()
-            },
+            ImplementReport { advanced: 1, ..Default::default() },
+            ImplementReport { handed_back: 1, ..Default::default() },
+            ImplementReport { advanced: 1, errors: vec!["boom".into()], ..Default::default() },
         ] {
             assert!(cmd::implement_changed(&report, false), "{report:?}");
             assert!(!cmd::implement_changed(&report, true), "{report:?}");
         }
         // Waiting is not a change.
-        assert!(!cmd::implement_changed(
-            &ImplementReport {
-                waiting: 2,
-                ..Default::default()
-            },
-            false
-        ));
+        assert!(!cmd::implement_changed(&ImplementReport { waiting: 2, ..Default::default() }, false));
     }
 }

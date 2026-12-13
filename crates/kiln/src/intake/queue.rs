@@ -19,11 +19,7 @@ pub trait QueueSource {
     /// Every page of the team's issues in the state; `status` as Linear returns it.
     fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError>;
     /// Every page of the team's issues in the working state.
-    fn working_issues(
-        &self,
-        team: &str,
-        working_state: &str,
-    ) -> Result<Vec<WorkingIssue>, SourceError>;
+    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError>;
 }
 
 pub trait OpenPrs {
@@ -70,23 +66,14 @@ pub fn pick(
         if issue.labels.iter().any(|l| cfg.wait_labels.contains(l)) {
             continue;
         }
-        if !prs
-            .prs_for_branch(&issue.branch)?
-            .pr
-            .is_some_and(|pr| pr.open)
-        {
+        if !prs.prs_for_branch(&issue.branch)?.pr.is_some_and(|pr| pr.open) {
             in_flight += 1;
         }
     }
     let open_prs = open.open_factory_prs()?;
     let room = match room(in_flight, open_prs, cfg) {
         Room::Full(why) => {
-            return Ok(Pick {
-                taken: vec![],
-                skipped: vec![],
-                none_reason: Some(why),
-                room: 0,
-            });
+            return Ok(Pick { taken: vec![], skipped: vec![], none_reason: Some(why), room: 0 });
         }
         Room::Open(n) => n,
     };
@@ -100,11 +87,7 @@ pub fn pick(
                 break;
             }
             // Linear's filter also matches a state's type; only the exact name is the state.
-            let listed: Vec<Candidate> = src
-                .candidates(team, state)?
-                .into_iter()
-                .filter(|c| &c.status == *state)
-                .collect();
+            let listed: Vec<Candidate> = src.candidates(team, state)?.into_iter().filter(|c| &c.status == *state).collect();
             let mut ready = Vec::new();
             for c in listed {
                 match skip_reason(&c, cfg) {
@@ -119,25 +102,13 @@ pub fn pick(
                 if elsewhere.has_work(&c.identifier, &c.branch)? {
                     skipped.push((c.identifier, Skip::HasWork));
                 } else {
-                    taken.push(Taken {
-                        identifier: c.identifier,
-                        title: c.title,
-                        branch: c.branch,
-                        from_state: (*state).clone(),
-                    });
+                    taken.push(Taken { identifier: c.identifier, title: c.title, branch: c.branch, from_state: (*state).clone() });
                 }
             }
         }
     }
-    let none_reason = taken
-        .is_empty()
-        .then(|| none_reason(limit, &states, &skipped));
-    Ok(Pick {
-        taken,
-        skipped,
-        none_reason,
-        room,
-    })
+    let none_reason = taken.is_empty().then(|| none_reason(limit, &states, &skipped));
+    Ok(Pick { taken, skipped, none_reason, room })
 }
 
 fn none_reason(limit: usize, states: &[&String], skipped: &[(String, Skip)]) -> String {
@@ -152,10 +123,7 @@ fn none_reason(limit: usize, states: &[&String], skipped: &[(String, Skip)]) -> 
     if skipped.is_empty() {
         return format!("no issue in {list}");
     }
-    let why: Vec<String> = skipped
-        .iter()
-        .map(|(id, skip)| format!("{id} {}", skip_words(skip)))
-        .collect();
+    let why: Vec<String> = skipped.iter().map(|(id, skip)| format!("{id} {}", skip_words(skip))).collect();
     format!("no issue in {list} is ready: {}", why.join("; "))
 }
 
@@ -234,15 +202,7 @@ mod tests {
 
     impl PrSource for Fake {
         fn prs_for_branch(&self, branch: &str) -> Result<BranchPrs, SourceError> {
-            let pr = self
-                .with_pr_branch
-                .iter()
-                .any(|b| b == branch)
-                .then(|| PrFacts {
-                    number: 1,
-                    open: true,
-                    head: "h".into(),
-                });
+            let pr = self.with_pr_branch.iter().any(|b| b == branch).then(|| PrFacts { number: 1, open: true, head: "h".into() });
             Ok(BranchPrs { pr, merged: false })
         }
     }
@@ -265,10 +225,7 @@ mod tests {
     }
 
     fn todo(cands: Vec<Candidate>) -> Fake {
-        Fake {
-            by_state: HashMap::from([("Todo".to_string(), cands)]),
-            ..Fake::default()
-        }
+        Fake { by_state: HashMap::from([("Todo".to_string(), cands)]), ..Fake::default() }
     }
 
     fn ids(p: &Pick) -> Vec<&str> {
@@ -277,34 +234,18 @@ mod tests {
 
     #[test]
     fn pick_takes_the_ranked_first_up_to_the_room() {
-        let mut f = todo(vec![
-            cand("CLM-1", "Todo", 3, 1),
-            cand("CLM-2", "Todo", 1, 5),
-            cand("CLM-3", "Todo", 2, 2),
-            cand("CLM-4", "Todo", 4, 0),
-        ]);
+        let mut f = todo(vec![cand("CLM-1", "Todo", 3, 1), cand("CLM-2", "Todo", 1, 5), cand("CLM-3", "Todo", 2, 2), cand("CLM-4", "Todo", 4, 0)]);
         f.open_prs = 1; // room: min(5, 3-1) = 2
         let p = run(&f, 10).unwrap();
         assert_eq!(ids(&p), ["CLM-2", "CLM-3"]);
         assert_eq!(p.room, 2);
         assert_eq!(p.none_reason, None);
-        assert_eq!(
-            p.taken[0],
-            Taken {
-                identifier: "CLM-2".into(),
-                title: "title CLM-2".into(),
-                branch: "alex/clm-2".into(),
-                from_state: "Todo".into()
-            }
-        );
+        assert_eq!(p.taken[0], Taken { identifier: "CLM-2".into(), title: "title CLM-2".into(), branch: "alex/clm-2".into(), from_state: "Todo".into() });
     }
 
     #[test]
     fn want_below_the_room_caps_the_pick() {
-        let f = todo(vec![
-            cand("CLM-1", "Todo", 1, 1),
-            cand("CLM-2", "Todo", 2, 1),
-        ]);
+        let f = todo(vec![cand("CLM-1", "Todo", 1, 1), cand("CLM-2", "Todo", 2, 1)]);
         let p = run(&f, 1).unwrap();
         assert_eq!(ids(&p), ["CLM-1"]);
         assert_eq!(p.room, 3);
@@ -313,64 +254,35 @@ mod tests {
     #[test]
     fn a_candidate_with_another_status_is_dropped() {
         // Linear's state filter also matches a state's type: a Backlog-type state listed under Todo.
-        let f = todo(vec![
-            cand("CLM-1", "Proposed", 1, 1),
-            cand("CLM-2", "todo", 1, 1),
-            cand("CLM-3", "Todo", 4, 9),
-        ]);
+        let f = todo(vec![cand("CLM-1", "Proposed", 1, 1), cand("CLM-2", "todo", 1, 1), cand("CLM-3", "Todo", 4, 9)]);
         let p = run(&f, 5).unwrap();
         assert_eq!(ids(&p), ["CLM-3"]);
-        assert!(
-            p.skipped.is_empty(),
-            "a dropped candidate is not a skip: {:?}",
-            p.skipped
-        );
+        assert!(p.skipped.is_empty(), "a dropped candidate is not a skip: {:?}", p.skipped);
     }
 
     #[test]
     fn fallback_states_are_read_only_when_the_intake_is_short_and_in_order() {
         let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1)]);
-        f.by_state
-            .insert("Triage".into(), vec![cand("CLM-2", "Triage", 1, 1)]);
-        f.by_state
-            .insert("Backlog".into(), vec![cand("CLM-3", "Backlog", 1, 1)]);
+        f.by_state.insert("Triage".into(), vec![cand("CLM-2", "Triage", 1, 1)]);
+        f.by_state.insert("Backlog".into(), vec![cand("CLM-3", "Backlog", 1, 1)]);
         let p = run(&f, 2).unwrap();
         assert_eq!(ids(&p), ["CLM-1", "CLM-2"]);
         assert_eq!(p.taken[1].from_state, "Triage");
-        assert_eq!(
-            *f.asked_states.borrow(),
-            ["Todo", "Triage"],
-            "Backlog is not read once there is enough"
-        );
+        assert_eq!(*f.asked_states.borrow(), ["Todo", "Triage"], "Backlog is not read once there is enough");
 
-        let f = todo(vec![
-            cand("CLM-1", "Todo", 1, 1),
-            cand("CLM-9", "Todo", 1, 2),
-        ]);
+        let f = todo(vec![cand("CLM-1", "Todo", 1, 1), cand("CLM-9", "Todo", 1, 2)]);
         run(&f, 2).unwrap();
-        assert_eq!(
-            *f.asked_states.borrow(),
-            ["Todo"],
-            "a full intake reads no fallback"
-        );
+        assert_eq!(*f.asked_states.borrow(), ["Todo"], "a full intake reads no fallback");
     }
 
     #[test]
     fn an_issue_with_work_elsewhere_is_skipped_and_the_next_taken() {
-        let mut f = todo(vec![
-            cand("CLM-1", "Todo", 1, 1),
-            cand("CLM-2", "Todo", 2, 1),
-            cand("CLM-3", "Todo", 3, 1),
-        ]);
+        let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1), cand("CLM-2", "Todo", 2, 1), cand("CLM-3", "Todo", 3, 1)]);
         f.has_work = vec!["CLM-1".into()];
         let p = run(&f, 1).unwrap();
         assert_eq!(ids(&p), ["CLM-2"]);
         assert_eq!(p.skipped, [("CLM-1".to_string(), Skip::HasWork)]);
-        assert_eq!(
-            *f.asked_work.borrow(),
-            ["CLM-1", "CLM-2"],
-            "the walk stops once enough are found"
-        );
+        assert_eq!(*f.asked_work.borrow(), ["CLM-1", "CLM-2"], "the walk stops once enough are found");
     }
 
     #[test]
@@ -380,10 +292,7 @@ mod tests {
         let f = todo(vec![blocked, cand("CLM-6", "Todo", 2, 1)]);
         let p = run(&f, 1).unwrap();
         assert_eq!(ids(&p), ["CLM-6"]);
-        assert_eq!(
-            p.skipped,
-            [("CLM-5".to_string(), Skip::Blocked("CLM-4".into()))]
-        );
+        assert_eq!(p.skipped, [("CLM-5".to_string(), Skip::Blocked("CLM-4".into()))]);
         assert_eq!(*f.asked_work.borrow(), ["CLM-6"]);
     }
 
@@ -396,10 +305,7 @@ mod tests {
         assert_eq!(p.room, 0);
         let why = p.none_reason.unwrap();
         assert!(why.contains("caps.awaitingApproval"), "{why}");
-        assert!(
-            f.asked_states.borrow().is_empty(),
-            "a full line reads no candidates"
-        );
+        assert!(f.asked_states.borrow().is_empty(), "a full line reads no candidates");
     }
 
     #[test]
@@ -411,13 +317,7 @@ mod tests {
             project_id: None,
         };
         let mut f = todo(vec![cand("CLM-1", "Todo", 1, 1)]);
-        f.working = vec![
-            w("CLM-10", &[]),
-            w("CLM-11", &["needs-review"]),
-            w("CLM-12", &[]),
-            w("CLM-13", &["other"]),
-            w("CLM-14", &[]),
-        ];
+        f.working = vec![w("CLM-10", &[]), w("CLM-11", &["needs-review"]), w("CLM-12", &[]), w("CLM-13", &["other"]), w("CLM-14", &[])];
         f.with_pr_branch = vec!["alex/clm-12".into()];
         // in flight: CLM-10, CLM-13, CLM-14 = 3; room = min(5-3, 3-0) = 2
         assert_eq!(run(&f, 9).unwrap().room, 2);
@@ -429,74 +329,32 @@ mod tests {
         blocked.open_blockers = vec!["CLM-30".into()];
         let f = todo(vec![blocked]);
         let why = run(&f, 1).unwrap().none_reason.unwrap();
-        assert!(
-            why.contains("Todo, Triage or Backlog") && why.contains("CLM-31 is blocked by CLM-30"),
-            "{why}"
-        );
+        assert!(why.contains("Todo, Triage or Backlog") && why.contains("CLM-31 is blocked by CLM-30"), "{why}");
         let why = run(&Fake::default(), 1).unwrap().none_reason.unwrap();
         assert_eq!(why, "no issue in Todo, Triage or Backlog");
     }
 
     #[test]
     fn a_failing_source_is_an_error_not_an_empty_pick() {
-        let f = Fake {
-            fail_candidates: true,
-            ..Fake::default()
-        };
+        let f = Fake { fail_candidates: true, ..Fake::default() };
         assert!(run(&f, 1).is_err());
     }
 
     #[test]
     fn a_closed_or_merged_pr_on_the_branch_does_not_take_the_issue_out_of_flight() {
-        let w = WorkingIssue {
-            identifier: "CLM-10".into(),
-            branch: "alex/clm-10".into(),
-            labels: vec![],
-            project_id: None,
-        };
+        let w = WorkingIssue { identifier: "CLM-10".into(), branch: "alex/clm-10".into(), labels: vec![], project_id: None };
         struct Closed;
         impl PrSource for Closed {
             fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
-                Ok(BranchPrs {
-                    pr: Some(PrFacts {
-                        number: 1,
-                        open: false,
-                        head: "h".into(),
-                    }),
-                    merged: true,
-                })
+                Ok(BranchPrs { pr: Some(PrFacts { number: 1, open: false, head: "h".into() }), merged: true })
             }
         }
-        let f = Fake {
-            working: vec![w],
-            ..todo(vec![])
-        };
+        let f = Fake { working: vec![w], ..todo(vec![]) };
         // in flight 1: room = min(5-1, 3-0) = 3
-        assert_eq!(
-            pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f)
-                .unwrap()
-                .room,
-            3
-        );
-        let f = Fake {
-            working: vec![
-                WorkingIssue {
-                    identifier: "CLM-10".into(),
-                    branch: "b".into(),
-                    labels: vec![],
-                    project_id: None
-                };
-                5
-            ],
-            ..Fake::default()
-        };
-        let why = pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f)
-            .unwrap()
-            .none_reason
-            .unwrap();
-        assert!(
-            why.contains("caps.inFlight"),
-            "five issues with only a closed PR are five in flight: {why}"
-        );
+        assert_eq!(pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().room, 3);
+        let f =
+            Fake { working: vec![WorkingIssue { identifier: "CLM-10".into(), branch: "b".into(), labels: vec![], project_id: None }; 5], ..Fake::default() };
+        let why = pick(&cfg(), "Cityloom", "In Progress", 9, &f, &Closed, &f, &f).unwrap().none_reason.unwrap();
+        assert!(why.contains("caps.inFlight"), "five issues with only a closed PR are five in flight: {why}");
     }
 }

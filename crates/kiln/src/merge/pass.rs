@@ -14,13 +14,10 @@ use std::time::Duration;
 
 use kiln_core::approval::{Approval, Review, Wait, approval};
 use kiln_core::claude::redact;
-use kiln_core::gates::{
-    CheckLine, ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks,
-};
+use kiln_core::gates::{CheckLine, ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
 use kiln_core::merge_plan::{
-    ApprovedPr, ClosedBatch, Dispatch, HandBack, IssueView, MergedBatch, MergedIssue,
-    MissingRecord, OpenIntegration, PostsubmitRun, decide_dispatch, deploy_clear,
-    handed_back_merge_body, merged_record_body, missing_records, red_hand_backs,
+    ApprovedPr, ClosedBatch, Dispatch, HandBack, IssueView, MergedBatch, MergedIssue, MissingRecord, OpenIntegration, PostsubmitRun, decide_dispatch,
+    deploy_clear, handed_back_merge_body, merged_record_body, missing_records, red_hand_backs,
 };
 use kiln_core::record::{RecordKind, parse_record};
 use kiln_core::trust::Trust;
@@ -31,9 +28,7 @@ use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
 use crate::merge::batch_cmd::BatchPy;
 use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
-use crate::merge::integrate::{
-    Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private,
-};
+use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private};
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
@@ -202,26 +197,17 @@ struct Pass<'e, 'a> {
 /// The lines of `text` that do not start `Integration PR:`: that line is the pass's to write, and
 /// a report's text (a log, a PR's words) never writes it.
 fn strip_integration_lines(text: &str) -> String {
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with("Integration PR:"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    text.lines().filter(|l| !l.trim_start().starts_with("Integration PR:")).collect::<Vec<_>>().join("\n")
 }
 
 /// `integration PR #<B> closed, ...`: the number of the integration PR the run closed.
 fn closed_integration_pr(state_left: &str) -> Option<u64> {
     let rest = state_left.strip_prefix("integration PR #")?;
     let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    rest[digits.len()..]
-        .starts_with(" closed, ")
-        .then(|| digits.parse().ok())?
+    rest[digits.len()..].starts_with(" closed, ").then(|| digits.parse().ok())?
 }
 
-fn issue_in(
-    records: &[kiln_core::record::Record],
-    trust: &Trust,
-    pick: impl Fn(&RecordKind) -> bool,
-) -> bool {
+fn issue_in(records: &[kiln_core::record::Record], trust: &Trust, pick: impl Fn(&RecordKind) -> bool) -> bool {
     records.iter().any(|r| trust.counts(r) && pick(&r.kind))
 }
 
@@ -250,11 +236,7 @@ fn pr_number_of(url: &str) -> Option<u64> {
 
 impl Pass<'_, '_> {
     fn said(&self, text: String) -> String {
-        if self.env.dry_run {
-            format!("would {text}")
-        } else {
-            text
-        }
+        if self.env.dry_run { format!("would {text}") } else { text }
     }
 
     fn unread(&mut self, what: String) {
@@ -275,42 +257,25 @@ impl Pass<'_, '_> {
         if self.env.dry_run {
             return Ok(());
         }
-        self.env
-            .writer
-            .post_comment(id, body)
-            .map_err(|e| format!("{id}: the comment could not be posted: {e}"))
+        self.env.writer.post_comment(id, body).map_err(|e| format!("{id}: the comment could not be posted: {e}"))
     }
 
     fn label(&self, id: &str, label: &str) -> Result<(), String> {
         if self.env.dry_run {
             return Ok(());
         }
-        self.env
-            .writer
-            .add_label(id, label)
-            .map_err(|e| format!("{id}: the label could not be added: {e}"))
+        self.env.writer.add_label(id, label).map_err(|e| format!("{id}: the label could not be added: {e}"))
     }
 
     fn state(&self, id: &str, state: &str) -> Result<(), String> {
         if self.env.dry_run {
             return Ok(());
         }
-        self.env
-            .writer
-            .set_state(id, state)
-            .map_err(|e| format!("{id}: the issue could not be moved: {e}"))
+        self.env.writer.set_state(id, state).map_err(|e| format!("{id}: the issue could not be moved: {e}"))
     }
 
     /// The `merged` record of a PR, once.
-    fn post_merged(
-        &mut self,
-        id: &str,
-        pr: u64,
-        pr_url: &str,
-        sha: &str,
-        batch_url: &str,
-        version: Option<&str>,
-    ) -> Result<(), String> {
+    fn post_merged(&mut self, id: &str, pr: u64, pr_url: &str, sha: &str, batch_url: &str, version: Option<&str>) -> Result<(), String> {
         if !self.recorded.insert((id.to_string(), pr)) {
             return Ok(());
         }
@@ -321,13 +286,7 @@ impl Pass<'_, '_> {
     }
 
     /// Hand back: the label, then the comment. `key` makes it once.
-    fn hand_back(
-        &mut self,
-        id: &str,
-        key: &str,
-        reason: &str,
-        integration_url: Option<&str>,
-    ) -> Result<(), String> {
+    fn hand_back(&mut self, id: &str, key: &str, reason: &str, integration_url: Option<&str>) -> Result<(), String> {
         if !self.handed.insert(format!("{id}|{key}")) {
             return Ok(());
         }
@@ -356,22 +315,14 @@ impl Pass<'_, '_> {
 
     fn run(&mut self) -> Result<(), String> {
         let reads = self.env.reads;
-        let issues = reads
-            .issues()
-            .map_err(|e| format!("the issues could not be read from Linear: {e}"))?;
+        let issues = reads.issues().map_err(|e| format!("the issues could not be read from Linear: {e}"))?;
         let posted = self.missing_records(&issues)?;
         self.red_hand_backs()?;
         let open = reads.open_integration();
         match &open {
             // `decide_dispatch` says why nothing is dispatched; the report also says what a person does.
-            OpenIntegration::Many => self.r.errors.push(
-                "two or more integration PRs are open: a person closes one and deletes its branch"
-                    .to_string(),
-            ),
-            OpenIntegration::Unreadable(why) => self
-                .r
-                .errors
-                .push(format!("the open integration PRs could not be read: {why}")),
+            OpenIntegration::Many => self.r.errors.push("two or more integration PRs are open: a person closes one and deletes its branch".to_string()),
+            OpenIntegration::Unreadable(why) => self.r.errors.push(format!("the open integration PRs could not be read: {why}")),
             _ => {}
         }
         if self.asked_to_stop() {
@@ -400,38 +351,13 @@ impl Pass<'_, '_> {
             }
         };
         let views: Vec<IssueView> = issues.iter().map(|i| i.view.clone()).collect();
-        let pr_of_head = |head: &str| {
-            batches
-                .iter()
-                .flat_map(|b| &b.lines)
-                .find(|l| l.head == head)
-                .map(|l| l.pr)
-        };
-        let found = missing_records(
-            &batches,
-            &views,
-            &|head, merge| reads.head_in_merge(pr_of_head(head)?, head, merge),
-            &self.trust,
-        );
+        let pr_of_head = |head: &str| batches.iter().flat_map(|b| &b.lines).find(|l| l.head == head).map(|l| l.pr);
+        let found = missing_records(&batches, &views, &|head, merge| reads.head_in_merge(pr_of_head(head)?, head, merge), &self.trust);
         let mut posted = Vec::new();
         for m in found {
             match m {
-                MissingRecord::Post {
-                    issue,
-                    pr,
-                    pr_url,
-                    batch_url,
-                    merge_commit,
-                    version,
-                } => {
-                    self.post_merged(
-                        &issue,
-                        pr,
-                        &pr_url,
-                        &merge_commit,
-                        &batch_url,
-                        version.as_deref(),
-                    )?;
+                MissingRecord::Post { issue, pr, pr_url, batch_url, merge_commit, version } => {
+                    self.post_merged(&issue, pr, &pr_url, &merge_commit, &batch_url, version.as_deref())?;
                     posted.push(issue);
                 }
                 MissingRecord::NotProved { issue, why } => {
@@ -449,9 +375,7 @@ impl Pass<'_, '_> {
         let kept = match reads.kept_integration_branches() {
             Ok(k) => k,
             Err(e) => {
-                self.unread(format!(
-                    "the kept integration branches could not be read: {e}"
-                ));
+                self.unread(format!("the kept integration branches could not be read: {e}"));
                 return Ok(());
             }
         };
@@ -465,19 +389,10 @@ impl Pass<'_, '_> {
         if closed.is_empty() {
             return Ok(());
         }
-        let found = red_hand_backs(
-            &closed,
-            &|n| reads.pr_view(n).ok().map(|p| (p.state, p.head)),
-            &|id| reads.issue(id).ok(),
-        );
+        let found = red_hand_backs(&closed, &|n| reads.pr_view(n).ok().map(|p| (p.state, p.head)), &|id| reads.issue(id).ok());
         for h in found {
             match h {
-                HandBack::Post {
-                    issue,
-                    pr,
-                    integration_pr_url,
-                    body,
-                } => {
+                HandBack::Post { issue, pr, integration_pr_url, body } => {
                     if self.handed.insert(format!("{issue}|{integration_pr_url}")) {
                         self.hand_back_body(&issue, &body, &format!("#{pr} was in {integration_pr_url}, closed unmerged with its branch kept"))?;
                     }
@@ -493,31 +408,21 @@ impl Pass<'_, '_> {
         let cfg = self.env.cfg;
         let mut merged: Vec<MergedIssue> = Vec::new();
         for i in issues {
-            let has_merged = issue_in(&i.view.records, &self.trust, |k| {
-                matches!(k, RecordKind::Merged { .. })
-            });
+            let has_merged = issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Merged { .. }));
             let just_posted = posted.contains(&i.view.identifier);
             if has_merged || just_posted {
                 merged.push(MergedIssue {
                     issue: i.view.identifier.clone(),
                     // A record posted now is for a batch whose deploy has not been recorded.
-                    deployed: !just_posted
-                        && issue_in(&i.view.records, &self.trust, |k| {
-                            matches!(k, RecordKind::Deployed { .. })
-                        }),
+                    deployed: !just_posted && issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Deployed { .. })),
                     deploy_failed: i.view.labels.contains(&cfg.deploy_failed_label),
                 });
             }
         }
         let run = match self.env.reads.postsubmit_latest() {
-            Ok(r) => Some(PostsubmitRun {
-                status: r.status,
-                conclusion: r.conclusion,
-            }),
+            Ok(r) => Some(PostsubmitRun { status: r.status, conclusion: r.conclusion }),
             Err(e) => {
-                self.r
-                    .errors
-                    .push(format!("the newest Postsubmit run could not be read: {e}"));
+                self.r.errors.push(format!("the newest Postsubmit run could not be read: {e}"));
                 None
             }
         };
@@ -530,11 +435,7 @@ impl Pass<'_, '_> {
     }
 
     /// Section 3: every open factory PR of an issue in review, through the five gates.
-    fn gates(
-        &mut self,
-        issues: &[IssueRead],
-        posted: &[String],
-    ) -> Result<Vec<ApprovedPr>, String> {
+    fn gates(&mut self, issues: &[IssueRead], posted: &[String]) -> Result<Vec<ApprovedPr>, String> {
         let cfg = self.env.cfg;
         let mut approved = Vec::new();
         for i in issues.iter().filter(|i| i.view.state == cfg.place.review) {
@@ -542,57 +443,29 @@ impl Pass<'_, '_> {
             let open = match self.env.reads.open_pr(&i.branch) {
                 Ok(Some(open)) => open,
                 Ok(None) => {
-                    self.r.prs.push(PrLine {
-                        number: 0,
-                        issue: Some(id),
-                        head: String::new(),
-                        what: "left: it has no open factory PR".to_string(),
-                    });
+                    self.r.prs.push(PrLine { number: 0, issue: Some(id), head: String::new(), what: "left: it has no open factory PR".to_string() });
                     continue;
                 }
                 Err(e) => {
                     self.unread(format!("the open PR of {id} could not be read: {e}"));
-                    self.r.prs.push(PrLine {
-                        number: 0,
-                        issue: Some(id),
-                        head: String::new(),
-                        what: "left: its PR could not be read".to_string(),
-                    });
+                    self.r.prs.push(PrLine { number: 0, issue: Some(id), head: String::new(), what: "left: its PR could not be read".to_string() });
                     continue;
                 }
             };
-            let line = |what: String| PrLine {
-                number: open.number,
-                issue: Some(id.clone()),
-                head: open.head.clone(),
-                what,
-            };
+            let line = |what: String| PrLine { number: open.number, issue: Some(id.clone()), head: open.head.clone(), what };
             if posted.contains(&id)
                 || self.handed.contains(&id)
-                || issue_in(
-                    &i.view.records,
-                    &self.trust,
-                    |k| matches!(k, RecordKind::Merged { url, .. } if pr_number_of(url) == Some(open.number)),
-                )
+                || issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Merged { url, .. } if pr_number_of(url) == Some(open.number)))
             {
                 self.r.prs.push(line("left alone: merged, or handed back this pass (the deploy loop's, or a person's)".to_string()));
                 continue;
             }
-            if let Some(label) = i
-                .view
-                .labels
-                .iter()
-                .find(|l| cfg.place.wait_labels.contains(l))
-            {
-                self.r
-                    .prs
-                    .push(line(format!("waits for a person (label {label})")));
+            if let Some(label) = i.view.labels.iter().find(|l| cfg.place.wait_labels.contains(l)) {
+                self.r.prs.push(line(format!("waits for a person (label {label})")));
                 continue;
             }
             if i.paused {
-                self.r
-                    .prs
-                    .push(line("left: its project is paused".to_string()));
+                self.r.prs.push(line("left: its project is paused".to_string()));
                 continue;
             }
             let what = self.gate_one(i, open.number, &mut approved)?;
@@ -602,12 +475,7 @@ impl Pass<'_, '_> {
     }
 
     /// One PR through the five gates, and what the pass did with it.
-    fn gate_one(
-        &mut self,
-        i: &IssueRead,
-        pr: u64,
-        approved: &mut Vec<ApprovedPr>,
-    ) -> Result<String, String> {
+    fn gate_one(&mut self, i: &IssueRead, pr: u64, approved: &mut Vec<ApprovedPr>) -> Result<String, String> {
         let (facts, failing, level_line, unreadable_reviews, ancestor) = match self.gather(i, pr) {
             Ok(g) => g,
             Err((g, failed_read)) => {
@@ -632,109 +500,53 @@ impl Pass<'_, '_> {
             match self.env.reads.pr_view(pr) {
                 Ok(again) if again.head == facts.head => {}
                 Ok(again) => {
-                    g = Gate::Leave(format!(
-                        "the head moved from {} to {} since the checks read it: leave it for the next pass",
-                        facts.head, again.head
-                    ))
+                    g = Gate::Leave(format!("the head moved from {} to {} since the checks read it: leave it for the next pass", facts.head, again.head))
                 }
                 Err(e) => {
-                    self.unread(format!(
-                        "{} (#{pr}): the head could not be read again: {e}",
-                        i.view.identifier
-                    ));
+                    self.unread(format!("{} (#{pr}): the head could not be read again: {e}", i.view.identifier));
                     g = Gate::Leave(format!("the head could not be read again: {e}"));
                 }
             }
         }
-        let accepted = issue_in(
-            &i.view.records,
-            &self.trust,
-            |k| matches!(k, RecordKind::Accepted { sha } if *sha == facts.head),
-        );
-        let ancestor = if facts.already_in_main == Some(false) {
-            String::new()
-        } else {
-            ancestor
-        };
-        self.act(
-            i,
-            pr,
-            g,
-            &Notes {
-                failing,
-                level_line,
-                unreadable_reviews,
-                accepted,
-                ancestor,
-            },
-            approved,
-        )
+        let accepted = issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Accepted { sha } if *sha == facts.head));
+        let ancestor = if facts.already_in_main == Some(false) { String::new() } else { ancestor };
+        self.act(i, pr, g, &Notes { failing, level_line, unreadable_reviews, accepted, ancestor }, approved)
     }
 
     /// The facts of one PR. `Err` is a gate that ends it, and the read that failed when one did: a
     /// read that fails is never a verdict, so the pass is incomplete and dispatches nothing.
     #[allow(clippy::type_complexity)]
-    fn gather(
-        &self,
-        i: &IssueRead,
-        pr: u64,
-    ) -> Result<(PrFacts, Vec<String>, String, Option<String>, String), (Gate, Option<String>)>
-    {
+    fn gather(&self, i: &IssueRead, pr: u64) -> Result<(PrFacts, Vec<String>, String, Option<String>, String), (Gate, Option<String>)> {
         let reads = self.env.reads;
-        let pv = reads.pr_view(pr).map_err(|e| {
-            (
-                Gate::Leave(format!("the PR could not be read: {e}")),
-                Some(format!("#{pr} could not be read: {e}")),
-            )
-        })?;
+        let pv = reads.pr_view(pr).map_err(|e| (Gate::Leave(format!("the PR could not be read: {e}")), Some(format!("#{pr} could not be read: {e}"))))?;
         if pv.state != "OPEN" {
-            return Err((
-                Gate::Leave(format!("the PR is {}, not open", pv.state)),
-                None,
-            ));
+            return Err((Gate::Leave(format!("the PR is {}, not open", pv.state)), None));
         }
         let head = pv.head.clone();
         let (already_in_main, ancestor) = reads.head_in_main(pr, &head);
         let (checks, failing) = match reads.check_lines(pr) {
             Err(e) => (ChecksVerdict::Unreadable(e), Vec::new()),
             Ok((lines, stderr)) => {
-                let files = if lines.is_empty() && stderr.contains("no checks reported") {
-                    reads.changed_files(pr, &head).ok()
-                } else {
-                    None
-                };
-                let failing = lines
-                    .iter()
-                    .filter(|l| l.bucket == "fail" || l.bucket == "cancel")
-                    .map(|l| l.name.clone())
-                    .collect();
+                let files = if lines.is_empty() && stderr.contains("no checks reported") { reads.changed_files(pr, &head).ok() } else { None };
+                let failing = lines.iter().filter(|l| l.bucket == "fail" || l.bucket == "cancel").map(|l| l.name.clone()).collect();
                 (judge_checks(&lines, &stderr, files.as_deref()), failing)
             }
         };
         let conflicts = reads.conflicts(pr, &head);
         let (level, level_line) = reads.level(pr, &head);
-        let author = reads.pr_author(pr).map_err(|e| {
-            (
-                Gate::Leave(format!("the PR's author could not be read: {e}")),
-                Some(format!("the author of #{pr} could not be read: {e}")),
-            )
-        })?;
+        let author = reads
+            .pr_author(pr)
+            .map_err(|e| (Gate::Leave(format!("the PR's author could not be read: {e}")), Some(format!("the author of #{pr} could not be read: {e}"))))?;
         // A review list that cannot be read (a deleted account makes it unparseable) is a wait for a
         // person, never a crash and never an approval.
         let (approval, unreadable) = match reads.reviews(pr) {
             Ok(reviews) => (approval(&reviews, &head, &author), None),
             // The read failed: nothing is known, and the pass says so and dispatches nothing.
             Err(ReviewsError::Failed(e)) => {
-                return Err((
-                    Gate::Leave(format!("the reviews could not be read: {e}")),
-                    Some(format!("the reviews of #{pr} could not be read: {e}")),
-                ));
+                return Err((Gate::Leave(format!("the reviews could not be read: {e}")), Some(format!("the reviews of #{pr} could not be read: {e}"))));
             }
             // One entry cannot be parsed (a ghost account): a wait for this PR, and no dispatch.
-            Err(ReviewsError::Unparseable(e)) => (
-                Approval::Waits(Wait::NoApprovalOfThisHead),
-                Some(format!("the reviews could not be parsed: {e}")),
-            ),
+            Err(ReviewsError::Unparseable(e)) => (Approval::Waits(Wait::NoApprovalOfThisHead), Some(format!("the reviews could not be parsed: {e}"))),
         };
         let facts = PrFacts {
             number: pr,
@@ -751,52 +563,28 @@ impl Pass<'_, '_> {
     }
 
     /// Acts on a gate: the write, the report line, the approved list.
-    fn act(
-        &mut self,
-        i: &IssueRead,
-        pr: u64,
-        g: Gate,
-        notes: &Notes,
-        approved: &mut Vec<ApprovedPr>,
-    ) -> Result<String, String> {
+    fn act(&mut self, i: &IssueRead, pr: u64, g: Gate, notes: &Notes, approved: &mut Vec<ApprovedPr>) -> Result<String, String> {
         let id = i.view.identifier.clone();
         Ok(match g {
             Gate::Approved { head, login, .. } => {
-                approved.push(ApprovedPr {
-                    number: pr,
-                    head,
-                    issue: Some(id),
-                    login: login.clone(),
-                });
+                approved.push(ApprovedPr { number: pr, head, issue: Some(id), login: login.clone() });
                 format!("approved (person {login})")
             }
             Gate::BackToImplement(reason) => {
                 // The caller names the checks that failed: the gate's reason does not.
-                let reason = if notes.failing.is_empty() {
-                    reason
-                } else {
-                    format!("{reason}: {}", notes.failing.join(", "))
-                };
+                let reason = if notes.failing.is_empty() { reason } else { format!("{reason}: {}", notes.failing.join(", ")) };
                 self.send_back(&id, &reason)?;
                 format!("sent back to the implement loop: {reason}")
             }
             Gate::HandBack(reason) => {
                 // The words `batch.py level` decided with.
-                let reason = if notes.level_line.is_empty() {
-                    reason
-                } else {
-                    format!("{reason}: {}", notes.level_line)
-                };
+                let reason = if notes.level_line.is_empty() { reason } else { format!("{reason}: {}", notes.level_line) };
                 self.hand_back(&id, &format!("#{pr}"), &reason, None)?;
                 format!("handed back: {reason}")
             }
             Gate::Waits(reason) => {
                 let reason = notes.unreadable_reviews.clone().unwrap_or(reason);
-                if notes.accepted {
-                    format!("accepted, waits for a person: {reason}")
-                } else {
-                    format!("waits: {reason}")
-                }
+                if notes.accepted { format!("accepted, waits for a person: {reason}") } else { format!("waits: {reason}") }
             }
             Gate::Leave(reason) if !notes.ancestor.is_empty() => {
                 format!("left: {reason} ({})", notes.ancestor)
@@ -806,12 +594,7 @@ impl Pass<'_, '_> {
     }
 
     /// Section 4.
-    fn dispatch(
-        &mut self,
-        open: OpenIntegration,
-        clear: Result<(), String>,
-        approved: Vec<ApprovedPr>,
-    ) -> Result<(), String> {
+    fn dispatch(&mut self, open: OpenIntegration, clear: Result<(), String>, approved: Vec<ApprovedPr>) -> Result<(), String> {
         self.r.store_checked = self.env.store.is_some();
         let stop = match self.env.store {
             None => None,
@@ -820,19 +603,11 @@ impl Pass<'_, '_> {
                 Ok(Some(s)) => {
                     // The reads and records go on, but a loop that dispatches nothing must not look finished: the
                     // pass exits 1 until a person clears the stop.
-                    self.r.errors.push(format!(
-                        "blocked by an open stop ({}: {}): `kiln merge clear` closes it",
-                        s.step, s.reason
-                    ));
-                    Some(format!(
-                        "a stop is open (at {}: {}): `kiln merge clear` closes it",
-                        s.step, s.reason
-                    ))
+                    self.r.errors.push(format!("blocked by an open stop ({}: {}): `kiln merge clear` closes it", s.step, s.reason));
+                    Some(format!("a stop is open (at {}: {}): `kiln merge clear` closes it", s.step, s.reason))
                 }
                 Err(e) => {
-                    self.r
-                        .errors
-                        .push(format!("the open stop could not be read: {e}"));
+                    self.r.errors.push(format!("the open stop could not be read: {e}"));
                     Some("the open stop could not be read".to_string())
                 }
             },
@@ -852,30 +627,15 @@ impl Pass<'_, '_> {
         }
         let text = match &d {
             Dispatch::No(why) => why.clone(),
-            Dispatch::Batch(l) => format!(
-                "a new batch: {}",
-                l.iter()
-                    .map(|p| format!("#{}", p.number))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            Dispatch::Batch(l) => format!("a new batch: {}", l.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", ")),
             Dispatch::Resume { number, approved } => {
-                format!(
-                    "resume #{number} with {}",
-                    approved
-                        .iter()
-                        .map(|p| format!("#{}", p.number))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+                format!("resume #{number} with {}", approved.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", "))
             }
             Dispatch::NothingApproved(b) => format!("close #{b}: nothing is approved now"),
         };
         if self.env.dry_run {
             if self.env.store.is_none() {
-                self.r.notes.push(
-                    "dry run: no database is opened, so an open stop was not checked".to_string(),
-                );
+                self.r.notes.push("dry run: no database is opened, so an open stop was not checked".to_string());
             }
             self.r.dispatch = format!("dry run: {text}");
             return Ok(());
@@ -908,30 +668,15 @@ impl Pass<'_, '_> {
             // `Err(Reread::Differs)`: it changed, so it is off the list. `Err(Reread::Unread)`: a read
             // failed, which says nothing about the PR: nothing is dispatched this pass.
             let check = || -> Result<String, Reread> {
-                let pv = reads.pr_view(p.number).map_err(|e| {
-                    Reread::Unread(format!("#{} could not be read again: {e}", p.number))
-                })?;
+                let pv = reads.pr_view(p.number).map_err(|e| Reread::Unread(format!("#{} could not be read again: {e}", p.number)))?;
                 if pv.state != "OPEN" || pv.is_draft || pv.base != reads.base() {
-                    return Err(Reread::Differs(format!(
-                        "it is {} (draft {}, base {})",
-                        pv.state, pv.is_draft, pv.base
-                    )));
+                    return Err(Reread::Differs(format!("it is {} (draft {}, base {})", pv.state, pv.is_draft, pv.base)));
                 }
                 if pv.head != p.head {
                     return Err(Reread::Differs(format!("its head moved to {}", pv.head)));
                 }
-                let reviews = reads.reviews(p.number).map_err(|e| {
-                    Reread::Unread(format!(
-                        "the reviews of #{} could not be read again: {e}",
-                        p.number
-                    ))
-                })?;
-                let author = reads.pr_author(p.number).map_err(|e| {
-                    Reread::Unread(format!(
-                        "the author of #{} could not be read again: {e}",
-                        p.number
-                    ))
-                })?;
+                let reviews = reads.reviews(p.number).map_err(|e| Reread::Unread(format!("the reviews of #{} could not be read again: {e}", p.number)))?;
+                let author = reads.pr_author(p.number).map_err(|e| Reread::Unread(format!("the author of #{} could not be read again: {e}", p.number)))?;
                 let login = match approval(&reviews, &p.head, &author) {
                     Approval::Person { login } => login,
                     Approval::Waits(_) => {
@@ -939,17 +684,11 @@ impl Pass<'_, '_> {
                     }
                 };
                 if let Some(id) = &p.issue {
-                    let issue = reads.issue(id).map_err(|e| {
-                        Reread::Unread(format!("{id} could not be read again: {e}"))
-                    })?;
+                    let issue = reads.issue(id).map_err(|e| Reread::Unread(format!("{id} could not be read again: {e}")))?;
                     if issue.state != cfg.place.review {
                         return Err(Reread::Differs(format!("{id} is now {}", issue.state)));
                     }
-                    if let Some(l) = issue
-                        .labels
-                        .iter()
-                        .find(|l| cfg.place.wait_labels.contains(l))
-                    {
+                    if let Some(l) = issue.labels.iter().find(|l| cfg.place.wait_labels.contains(l)) {
                         return Err(Reread::Differs(format!("{id} now has the label {l}")));
                     }
                 }
@@ -980,10 +719,7 @@ impl Pass<'_, '_> {
         match progress {
             Progress::Merged(m) => {
                 self.r.merged = u32::try_from(m.included.len()).unwrap_or(u32::MAX);
-                self.r.outcome = Some(format!(
-                    "Merged: #{} ({}, merge {})",
-                    m.pr, m.version, m.merge_sha
-                ));
+                self.r.outcome = Some(format!("Merged: #{} ({}, merge {})", m.pr, m.version, m.merge_sha));
                 let version = (m.version != "no version").then_some(m.version.as_str());
                 let batch_url = match reads.pr_url(m.pr) {
                     Ok(u) => Some(u),
@@ -996,42 +732,20 @@ impl Pass<'_, '_> {
                     }
                 };
                 for inc in &m.included {
-                    self.record_merged(
-                        inc.pr,
-                        inc.issue.as_deref(),
-                        &m.merge_sha,
-                        batch_url.as_deref(),
-                        version,
-                    )?;
+                    self.record_merged(inc.pr, inc.issue.as_deref(), &m.merge_sha, batch_url.as_deref(), version)?;
                 }
                 for left in &m.left_out {
-                    self.r.notes.push(format!(
-                        "Left out: #{}, {}: {}",
-                        left.pr,
-                        left.reason.word(),
-                        left.output
-                    ));
-                    let issue = list
-                        .iter()
-                        .find(|p| p.number == left.pr)
-                        .and_then(|p| p.issue.clone());
+                    self.r.notes.push(format!("Left out: #{}, {}: {}", left.pr, left.reason.word(), left.output));
+                    let issue = list.iter().find(|p| p.number == left.pr).and_then(|p| p.issue.clone());
                     match left.reason {
                         LeftReason::Major | LeftReason::LevelNoneForProductCode => match issue {
                             Some(id) => self.hand_back(
                                 &id,
                                 &format!("#{}", left.pr),
-                                &format!(
-                                    "#{} was left out of the batch: {}: {}",
-                                    left.pr,
-                                    left.reason.word(),
-                                    left.output
-                                ),
+                                &format!("#{} was left out of the batch: {}: {}", left.pr, left.reason.word(), left.output),
                                 None,
                             )?,
-                            None => self
-                                .r
-                                .notes
-                                .push(format!("#{} has no issue: nothing handed back", left.pr)),
+                            None => self.r.notes.push(format!("#{} has no issue: nothing handed back", left.pr)),
                         },
                         LeftReason::ClosingFailed => {
                             let Some(approved) = list.iter().find(|p| p.number == left.pr) else {
@@ -1076,69 +790,40 @@ impl Pass<'_, '_> {
                 self.r.outcome = Some(format!("Red: {}", what.lines().next().unwrap_or("")));
                 let url = match closed_integration_pr(&red.state_left) {
                     None => None,
-                    Some(b) => match reads.pr_url(b) {
-                        Ok(u) => Some(u),
-                        Err(e) => {
-                            self.r.errors.push(format!("integration PR #{b} has no readable address, so nothing was handed back (the next pass hands the batch back from GitHub): {e}"));
-                            return Ok(());
+                    Some(b) => {
+                        match reads.pr_url(b) {
+                            Ok(u) => Some(u),
+                            Err(e) => {
+                                self.r.errors.push(format!("integration PR #{b} has no readable address, so nothing was handed back (the next pass hands the batch back from GitHub): {e}"));
+                                return Ok(());
+                            }
                         }
-                    },
+                    }
                 };
                 let list_of = |l: &[crate::merge::integrate::Included]| {
-                    l.iter()
-                        .map(|i| {
-                            format!(
-                                "#{} {} {}",
-                                i.pr,
-                                i.head,
-                                i.issue.clone().unwrap_or_default()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("; ")
+                    l.iter().map(|i| format!("#{} {} {}", i.pr, i.head, i.issue.clone().unwrap_or_default())).collect::<Vec<_>>().join("; ")
                 };
-                let left: Vec<String> = red
-                    .left_out
-                    .iter()
-                    .map(|l| {
-                        format!(
-                            "#{}, {}: {}",
-                            l.pr,
-                            l.reason.word(),
-                            strip_integration_lines(&l.output)
-                        )
-                    })
-                    .collect();
+                let left: Vec<String> =
+                    red.left_out.iter().map(|l| format!("#{}, {}: {}", l.pr, l.reason.word(), strip_integration_lines(&l.output))).collect();
                 let reason = format!(
                     "Red: {what}\nIncluded: {}\nLeft out: {}\nState left: {state_left}",
                     list_of(&red.included),
-                    if left.is_empty() {
-                        "none".to_string()
-                    } else {
-                        left.join("; ")
-                    }
+                    if left.is_empty() { "none".to_string() } else { left.join("; ") }
                 );
                 for inc in &red.included {
                     match &inc.issue {
                         Some(id) => self.hand_back(id, "red", &reason, url.as_deref())?,
-                        None => self
-                            .r
-                            .notes
-                            .push(format!("#{} has no issue: nothing handed back", inc.pr)),
+                        None => self.r.notes.push(format!("#{} has no issue: nothing handed back", inc.pr)),
                     }
                 }
-                self.r
-                    .notes
-                    .extend(left.iter().map(|l| format!("Left out: {l}")));
+                self.r.notes.extend(left.iter().map(|l| format!("Left out: {l}")));
                 self.r.notes.push(format!("State left: {state_left}"));
             }
             Progress::Stopped(stop) => {
                 self.r.stopped = Some(format!("Stopped at: {}", stop.step));
                 self.r.outcome = self.r.stopped.clone();
                 self.r.notes.push(format!("Why: {}", stop.why));
-                self.r
-                    .notes
-                    .push(format!("State left: {}", stop.state_left));
+                self.r.notes.push(format!("State left: {}", stop.state_left));
                 // `run_dispatch` records its own stops; one that did not (a fake, an older run) is recorded here.
                 if let Some(store) = self.env.store
                     && matches!(store.open_stop(), Ok(None))
@@ -1154,9 +839,7 @@ impl Pass<'_, '_> {
             Progress::Idle { why } => self.r.outcome = Some(format!("nothing was run: {why}")),
             Progress::ThrownAway(stop) => {
                 self.r.outcome = Some(format!("thrown away: {}: {}", stop.step, stop.why));
-                self.r
-                    .notes
-                    .push(format!("State left: {}", stop.state_left));
+                self.r.notes.push(format!("State left: {}", stop.state_left));
             }
             Progress::Rebuild { .. } => {
                 self.r.outcome = Some("anything else: a rebuild was asked for and not carried out; nothing was posted or moved".to_string());
@@ -1166,18 +849,9 @@ impl Pass<'_, '_> {
     }
 
     /// The `merged` record of an included PR, unless the issue already has one.
-    fn record_merged(
-        &mut self,
-        pr: u64,
-        issue: Option<&str>,
-        sha: &str,
-        batch_url: Option<&str>,
-        version: Option<&str>,
-    ) -> Result<(), String> {
+    fn record_merged(&mut self, pr: u64, issue: Option<&str>, sha: &str, batch_url: Option<&str>, version: Option<&str>) -> Result<(), String> {
         let Some(id) = issue else {
-            self.r
-                .notes
-                .push(format!("#{pr} has no issue: nothing posted"));
+            self.r.notes.push(format!("#{pr} has no issue: nothing posted"));
             return Ok(());
         };
         let Some(batch_url) = batch_url else {
@@ -1193,11 +867,7 @@ impl Pass<'_, '_> {
                 return Ok(());
             }
         };
-        if issue_in(
-            &fresh.records,
-            &self.trust,
-            |k| matches!(k, RecordKind::Merged { url, .. } if pr_number_of(url) == Some(pr)),
-        ) {
+        if issue_in(&fresh.records, &self.trust, |k| matches!(k, RecordKind::Merged { url, .. } if pr_number_of(url) == Some(pr))) {
             self.recorded.insert((id.to_string(), pr));
             return Ok(());
         }
@@ -1216,44 +886,25 @@ pub fn render_report(r: &MergeReport, dry_run: bool) -> (String, bool) {
     let mut out = String::from("kiln merge once");
     if dry_run {
         out.push_str(" (dry run: only reads ran, git fetch among them; nothing was written to Linear or GitHub and no integrate run started; ");
-        out.push_str(if r.store_checked {
-            "the store was read for an open stop)"
-        } else {
-            "the store was not consulted, so an open stop was not checked)"
-        });
+        out.push_str(if r.store_checked { "the store was read for an open stop)" } else { "the store was not consulted, so an open stop was not checked)" });
     }
     out.push('\n');
-    out.push_str(&format!(
-        "deploy: {}\n",
-        r.deploy_clear.as_deref().unwrap_or("not judged")
-    ));
+    out.push_str(&format!("deploy: {}\n", r.deploy_clear.as_deref().unwrap_or("not judged")));
     if r.prs.is_empty() {
         out.push_str("factory PRs: none in review\n");
     } else {
         out.push_str("factory PRs:\n");
         for p in &r.prs {
-            let number = if p.number == 0 {
-                "-".to_string()
-            } else {
-                format!("#{}", p.number)
-            };
+            let number = if p.number == 0 { "-".to_string() } else { format!("#{}", p.number) };
             out.push_str(&format!(
                 "- {number} {} {}: {}\n",
                 p.issue.as_deref().unwrap_or("no issue"),
-                if p.head.is_empty() {
-                    "no head"
-                } else {
-                    &p.head
-                },
+                if p.head.is_empty() { "no head" } else { &p.head },
                 p.what
             ));
         }
     }
-    for (title, lines) in [
-        ("records", &r.records),
-        ("hand-backs", &r.hand_backs),
-        ("sent back to the implement loop", &r.sent_back),
-    ] {
+    for (title, lines) in [("records", &r.records), ("hand-backs", &r.hand_backs), ("sent back to the implement loop", &r.sent_back)] {
         if !lines.is_empty() {
             out.push_str(&format!("{title}:\n"));
             for l in lines {
@@ -1261,14 +912,7 @@ pub fn render_report(r: &MergeReport, dry_run: bool) -> (String, bool) {
             }
         }
     }
-    out.push_str(&format!(
-        "dispatch: {}\n",
-        if r.dispatch.is_empty() {
-            "none"
-        } else {
-            &r.dispatch
-        }
-    ));
+    out.push_str(&format!("dispatch: {}\n", if r.dispatch.is_empty() { "none" } else { &r.dispatch }));
     if let Some(o) = &r.outcome {
         out.push_str(&format!("batch: {o}\n"));
     }
@@ -1281,8 +925,7 @@ pub fn render_report(r: &MergeReport, dry_run: bool) -> (String, bool) {
             out.push_str(&format!("- {e}\n"));
         }
     }
-    let moved = !(r.records.is_empty() && r.hand_backs.is_empty() && r.sent_back.is_empty())
-        || r.dispatched;
+    let moved = !(r.records.is_empty() && r.hand_backs.is_empty() && r.sent_back.is_empty()) || r.dispatched;
     if !moved && r.errors.is_empty() {
         out.push_str("The merge loop is idle.\n");
     }
@@ -1326,11 +969,7 @@ impl<R: GhRunner> LiveSources<'_, R> {
         teams.dedup();
         let mut out = Vec::new();
         for team in teams {
-            for raw in self
-                .issues
-                .issues_for_team(team, &states, &cfg.done_state, self.now - DONE_WINDOW_SECS)
-                .map_err(text)?
-            {
+            for raw in self.issues.issues_for_team(team, &states, &cfg.done_state, self.now - DONE_WINDOW_SECS).map_err(text)? {
                 let Some(project) = routes.route(raw.project_id.as_deref()) else {
                     continue;
                 };
@@ -1364,23 +1003,10 @@ impl<R: GhRunner> MergeSources for LiveSources<'_, R> {
     }
     /// Read again from Linear (the team's list, whole): a fresh call, whatever was read before.
     fn issue(&self, identifier: &str) -> Result<IssueView, String> {
-        self.read_issues()?
-            .into_iter()
-            .find(|i| i.view.identifier == identifier)
-            .map(|i| i.view)
-            .ok_or_else(|| format!("{identifier} was not found"))
+        self.read_issues()?.into_iter().find(|i| i.view.identifier == identifier).map(|i| i.view).ok_or_else(|| format!("{identifier} was not found"))
     }
     fn open_pr(&self, branch: &str) -> Result<Option<OpenPr>, String> {
-        Ok(self
-            .prs
-            .prs_for_branch(branch)
-            .map_err(text)?
-            .pr
-            .filter(|p| p.open)
-            .map(|p| OpenPr {
-                number: p.number,
-                head: p.head,
-            }))
+        Ok(self.prs.prs_for_branch(branch).map_err(text)?.pr.filter(|p| p.open).map(|p| OpenPr { number: p.number, head: p.head }))
     }
     fn merged_batches(&self) -> Result<Vec<MergedBatch>, String> {
         self.reads.merged_batches().map_err(text)
@@ -1421,52 +1047,26 @@ impl<R: GhRunner> MergeSources for LiveSources<'_, R> {
         self.reads.head_in_merge(pr, head, merge_commit)
     }
     fn conflicts(&self, pr: u64, head: &str) -> ConflictOutcome {
-        if let Err(e) = self
-            .reads
-            .fetch_base()
-            .and_then(|()| self.reads.fetch_pr_head(pr))
-        {
+        if let Err(e) = self.reads.fetch_base().and_then(|()| self.reads.fetch_pr_head(pr)) {
             return ConflictOutcome::Unreadable(format!("not fetched: {}", text(e)));
         }
-        self.batch.conflicts(
-            &self.main_dir,
-            &format!("origin/{}", self.reads.base()),
-            head,
-        )
+        self.batch.conflicts(&self.main_dir, &format!("origin/{}", self.reads.base()), head)
     }
     fn level(&self, pr: u64, head: &str) -> (LevelOutcome, String) {
         let body = match IGh::pr_body(&self.reads, pr) {
             Ok(b) => b,
             Err(e) => {
-                return (
-                    LevelOutcome::Unreadable(format!("body not read: {e}")),
-                    String::new(),
-                );
+                return (LevelOutcome::Unreadable(format!("body not read: {e}")), String::new());
             }
         };
-        if let Err(e) = self
-            .reads
-            .fetch_base()
-            .and_then(|()| self.reads.fetch_pr_head(pr))
-        {
-            return (
-                LevelOutcome::Unreadable(format!("not fetched: {}", text(e))),
-                String::new(),
-            );
+        if let Err(e) = self.reads.fetch_base().and_then(|()| self.reads.fetch_pr_head(pr)) {
+            return (LevelOutcome::Unreadable(format!("not fetched: {}", text(e))), String::new());
         }
         let file = self.scratch.join(format!("body-{pr}.md"));
         if let Err(e) = write_private(&file, &body) {
-            return (
-                LevelOutcome::Unreadable(format!("the body of #{pr} cannot be written: {e}")),
-                String::new(),
-            );
+            return (LevelOutcome::Unreadable(format!("the body of #{pr} cannot be written: {e}")), String::new());
         }
-        let out = self.batch.level_decided(
-            &self.main_dir,
-            &format!("origin/{}", self.reads.base()),
-            head,
-            &file,
-        );
+        let out = self.batch.level_decided(&self.main_dir, &format!("origin/{}", self.reads.base()), head, &file);
         let _ = std::fs::remove_file(&file);
         out
     }
@@ -1506,28 +1106,15 @@ impl IntegrateRunner for RealIntegrate<'_> {
         if let Dispatch::No(why) = d {
             return Progress::Idle { why };
         }
-        let stopped = |why: String| {
-            Progress::Stopped(Stop {
-                step: "Start".to_string(),
-                why,
-                state_left: "nothing was run or changed".to_string(),
-            })
-        };
-        let scoped =
-            |s: Result<Store, crate::store::StoreError>| s.and_then(|s| s.scoped(self.repo));
-        let (log, mut work) = match (
-            scoped(Store::open(&self.db_path)),
-            scoped(Store::open(&self.db_path)),
-        ) {
+        let stopped = |why: String| Progress::Stopped(Stop { step: "Start".to_string(), why, state_left: "nothing was run or changed".to_string() });
+        let scoped = |s: Result<Store, crate::store::StoreError>| s.and_then(|s| s.scoped(self.repo));
+        let (log, mut work) = match (scoped(Store::open(&self.db_path)), scoped(Store::open(&self.db_path))) {
             (Ok(log), Ok(work)) => (log, work),
             (Err(e), _) | (_, Err(e)) => {
                 return stopped(format!("the database cannot be opened: {e}"));
             }
         };
-        let rerun = StoreRerun {
-            store: &log,
-            clock: self.clock,
-        };
+        let rerun = StoreRerun { store: &log, clock: self.clock };
         let env = Env {
             shell: self.shell,
             gh: self.gh,
@@ -1563,8 +1150,7 @@ mod tests {
     const H1: &str = "1111111111111111111111111111111111111111";
     const H2: &str = "2222222222222222222222222222222222222222";
     const MERGE: &str = "abcdefabcdefabcdefabcdefabcdefabcdefabcd";
-    const STATE_LEFT: &str =
-        "integration PR #50 closed, branch integration/20261205-1400 kept on origin";
+    const STATE_LEFT: &str = "integration PR #50 closed, branch integration/20261205-1400 kept on origin";
 
     fn url(n: u64) -> String {
         format!("https://github.com/o/r/pull/{n}")
@@ -1578,10 +1164,7 @@ mod tests {
 
     impl<T: Clone> Seq<T> {
         fn new(items: Vec<T>) -> Seq<T> {
-            Seq {
-                items,
-                n: Cell::new(0),
-            }
+            Seq { items, n: Cell::new(0) }
         }
         fn next(&self) -> T {
             let i = self.n.get();
@@ -1619,11 +1202,7 @@ mod tests {
         Pr {
             head: Seq::new(vec![head.into()]),
             merge_state: "CLEAN".into(),
-            lines: vec![CheckLine {
-                bucket: "pass".into(),
-                name: "CI".into(),
-                link: "https://x/actions/runs/1".into(),
-            }],
+            lines: vec![CheckLine { bucket: "pass".into(), name: "CI".into(), link: "https://x/actions/runs/1".into() }],
             stderr: String::new(),
             files: vec![],
             reviews: Seq::new(vec![Ok(vec![approval_of(head)])]),
@@ -1635,31 +1214,15 @@ mod tests {
     }
 
     fn add_comment(view: &mut IssueView, body: &str) {
-        let c = Comment {
-            id: format!("c{}", view.comments.len()),
-            author: "bot".into(),
-            created_at: 100 + view.comments.len() as i64,
-            body: body.into(),
-        };
+        let c = Comment { id: format!("c{}", view.comments.len()), author: "bot".into(), created_at: 100 + view.comments.len() as i64, body: body.into() };
         view.comments.push(body.into());
         view.records.extend(parse_record(&c));
     }
 
     fn issue(n: u64, state: &str) -> IssueRead {
-        let mut view = IssueView {
-            identifier: format!("CLM-{n}"),
-            state: state.into(),
-            labels: vec![],
-            updated_at: 0,
-            records: vec![],
-            comments: vec![],
-        };
+        let mut view = IssueView { identifier: format!("CLM-{n}"), state: state.into(), labels: vec![], updated_at: 0, records: vec![], comments: vec![] };
         add_comment(&mut view, &format!("**Factory \u{b7} PR** {}", url(9 + n)));
-        IssueRead {
-            view,
-            branch: format!("b{n}"),
-            paused: false,
-        }
+        IssueRead { view, branch: format!("b{n}"), paused: false }
     }
 
     type Hook = Box<dyn Fn(&World)>;
@@ -1685,12 +1248,7 @@ mod tests {
     }
 
     fn success() -> RunSummary {
-        RunSummary {
-            id: 1,
-            status: "completed".into(),
-            conclusion: Some("success".into()),
-            url: "https://x/1".into(),
-        }
+        RunSummary { id: 1, status: "completed".into(), conclusion: Some("success".into()), url: "https://x/1".into() }
     }
 
     impl World {
@@ -1743,11 +1301,7 @@ mod tests {
 
         fn edit_issue(&self, n: u64, f: impl FnOnce(&mut IssueView)) {
             let mut issues = self.issues.borrow_mut();
-            f(&mut issues
-                .iter_mut()
-                .find(|i| i.view.identifier == format!("CLM-{n}"))
-                .unwrap()
-                .view);
+            f(&mut issues.iter_mut().find(|i| i.view.identifier == format!("CLM-{n}")).unwrap().view);
         }
 
         fn write(&self, what: String) -> Result<(), SourceError> {
@@ -1761,15 +1315,8 @@ mod tests {
         }
 
         fn merged_batch(&self, lines: &[(u64, u64)]) {
-            let lines = lines
-                .iter()
-                .map(|(pr, n)| BatchLine {
-                    pr: *pr,
-                    head: World::head(*n),
-                    issue: Some(format!("CLM-{n}")),
-                    level: "patch".into(),
-                })
-                .collect();
+            let lines =
+                lines.iter().map(|(pr, n)| BatchLine { pr: *pr, head: World::head(*n), issue: Some(format!("CLM-{n}")), level: "patch".into() }).collect();
             self.batches.borrow_mut().push(MergedBatch {
                 number: 50,
                 url: url(50),
@@ -1792,19 +1339,11 @@ mod tests {
             if self.down("issue") {
                 return Err("linear is down".into());
             }
-            self.issues
-                .borrow()
-                .iter()
-                .find(|i| i.view.identifier == id)
-                .map(|i| i.view.clone())
-                .ok_or_else(|| format!("no issue {id}"))
+            self.issues.borrow().iter().find(|i| i.view.identifier == id).map(|i| i.view.clone()).ok_or_else(|| format!("no issue {id}"))
         }
         fn open_pr(&self, branch: &str) -> Result<Option<OpenPr>, String> {
             let n: u64 = branch.trim_start_matches('b').parse().unwrap();
-            Ok(self.prs.get(&(9 + n)).map(|p| OpenPr {
-                number: 9 + n,
-                head: p.head.items[0].clone(),
-            }))
+            Ok(self.prs.get(&(9 + n)).map(|p| OpenPr { number: 9 + n, head: p.head.items[0].clone() }))
         }
         fn merged_batches(&self) -> Result<Vec<MergedBatch>, String> {
             Ok(self.batches.borrow().clone())
@@ -1813,12 +1352,7 @@ mod tests {
             self.kept.borrow().clone()
         }
         fn closed_unmerged_for(&self, branch: &str) -> Result<Vec<ClosedBatch>, String> {
-            Ok(self
-                .closed
-                .borrow()
-                .get(branch)
-                .cloned()
-                .unwrap_or_default())
+            Ok(self.closed.borrow().get(branch).cloned().unwrap_or_default())
         }
         fn open_integration(&self) -> OpenIntegration {
             self.open.borrow().clone()
@@ -1828,13 +1362,7 @@ mod tests {
                 return Err("gh is down".into());
             }
             let p = self.prs.get(&n).ok_or("no such PR")?;
-            Ok(PrState {
-                state: "OPEN".into(),
-                is_draft: false,
-                base: "main".into(),
-                head: p.head.next(),
-                merge_state: p.merge_state.clone(),
-            })
+            Ok(PrState { state: "OPEN".into(), is_draft: false, base: "main".into(), head: p.head.next(), merge_state: p.merge_state.clone() })
         }
         fn pr_author(&self, n: u64) -> Result<String, String> {
             if self.down("pr_author") {
@@ -1890,37 +1418,17 @@ mod tests {
         fn post_comment(&self, id: &str, body: &str) -> Result<(), SourceError> {
             self.write(format!("comment {id}: {body}"))?;
             let mut issues = self.issues.borrow_mut();
-            add_comment(
-                &mut issues
-                    .iter_mut()
-                    .find(|i| i.view.identifier == id)
-                    .unwrap()
-                    .view,
-                body,
-            );
+            add_comment(&mut issues.iter_mut().find(|i| i.view.identifier == id).unwrap().view, body);
             Ok(())
         }
         fn set_state(&self, id: &str, state: &str) -> Result<(), SourceError> {
             self.write(format!("state {id}: {state}"))?;
-            self.issues
-                .borrow_mut()
-                .iter_mut()
-                .find(|i| i.view.identifier == id)
-                .unwrap()
-                .view
-                .state = state.into();
+            self.issues.borrow_mut().iter_mut().find(|i| i.view.identifier == id).unwrap().view.state = state.into();
             Ok(())
         }
         fn add_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
             self.write(format!("label {id}: {label}"))?;
-            self.issues
-                .borrow_mut()
-                .iter_mut()
-                .find(|i| i.view.identifier == id)
-                .unwrap()
-                .view
-                .labels
-                .push(label.into());
+            self.issues.borrow_mut().iter_mut().find(|i| i.view.identifier == id).unwrap().view.labels.push(label.into());
             Ok(())
         }
         fn remove_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
@@ -1947,17 +1455,7 @@ mod tests {
     fn run_with(w: &World, store: Option<&Store>, dry_run: bool) -> MergeReport {
         let cfg = cfg();
         let never = || false;
-        merge_once(&MergeEnv {
-            cfg: &cfg,
-            reads: w,
-            writer: w,
-            integrate: w,
-            store,
-            now: 1_000,
-            interrupted: &never,
-            dry_run,
-            preflight: &|| Ok(()),
-        })
+        merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight: &|| Ok(()) })
     }
 
     fn run(w: &World) -> MergeReport {
@@ -1965,31 +1463,15 @@ mod tests {
     }
 
     fn included(n: u64) -> Included {
-        Included {
-            pr: 9 + n,
-            head: World::head(n),
-            issue: Some(format!("CLM-{n}")),
-            level: Level::Patch,
-        }
+        Included { pr: 9 + n, head: World::head(n), issue: Some(format!("CLM-{n}")), level: Level::Patch }
     }
 
     fn merged(included: Vec<Included>, left_out: Vec<LeftOut>) -> Progress {
-        Progress::Merged(Merged {
-            pr: 50,
-            version: "0.37.0".into(),
-            merge_sha: MERGE.into(),
-            included,
-            left_out,
-            state_left: vec![],
-        })
+        Progress::Merged(Merged { pr: 50, version: "0.37.0".into(), merge_sha: MERGE.into(), included, left_out, state_left: vec![] })
     }
 
     fn merged_text(n: u64) -> String {
-        format!(
-            "**Factory \u{b7} merged** {} `{MERGE}` (batch {}, 0.37.0)",
-            url(9 + n),
-            url(50)
-        )
+        format!("**Factory \u{b7} merged** {} `{MERGE}` (batch {}, 0.37.0)", url(9 + n), url(50))
     }
 
     fn writes(w: &World) -> Vec<String> {
@@ -2004,10 +1486,7 @@ mod tests {
     fn a_pass_with_nothing_approved_dispatches_nothing() {
         let w = World::new();
         let r = run(&w);
-        assert!(
-            w.calls.borrow().is_empty() && writes(&w).is_empty(),
-            "{r:?}"
-        );
+        assert!(w.calls.borrow().is_empty() && writes(&w).is_empty(), "{r:?}");
         assert!(r.dispatch.contains("no PR is approved"), "{}", r.dispatch);
         assert!(r.errors.is_empty() && !r.dispatched);
         assert_eq!(r.deploy_clear.as_deref(), Some("clear"));
@@ -2016,22 +1495,11 @@ mod tests {
     #[test]
     fn the_dispatch_waits_while_the_deploy_is_not_clear() {
         let w = World::new().with_pr(1);
-        *w.postsubmit.borrow_mut() = Ok(RunSummary {
-            status: "in_progress".into(),
-            conclusion: None,
-            ..success()
-        });
+        *w.postsubmit.borrow_mut() = Ok(RunSummary { status: "in_progress".into(), conclusion: None, ..success() });
         let r = run(&w);
         assert!(w.calls.borrow().is_empty());
-        assert!(
-            r.deploy_clear.as_deref().unwrap().starts_with("not clear"),
-            "{r:?}"
-        );
-        assert!(
-            r.prs[0].what.starts_with("approved"),
-            "the PR is still taken through the gates: {:?}",
-            r.prs
-        );
+        assert!(r.deploy_clear.as_deref().unwrap().starts_with("not clear"), "{r:?}");
+        assert!(r.prs[0].what.starts_with("approved"), "the PR is still taken through the gates: {:?}", r.prs);
     }
 
     #[test]
@@ -2040,11 +1508,7 @@ mod tests {
         *w.kept.borrow_mut() = Err("ls-remote exited 128".into());
         let r = run(&w);
         assert!(w.calls.borrow().is_empty());
-        assert!(
-            r.errors.iter().any(|e| e.contains("ls-remote exited 128")),
-            "{:?}",
-            r.errors
-        );
+        assert!(r.errors.iter().any(|e| e.contains("ls-remote exited 128")), "{:?}", r.errors);
         let r2 = {
             let w = World::new().with_pr(1);
             *w.postsubmit.borrow_mut() = Err("no run".into());
@@ -2052,11 +1516,7 @@ mod tests {
             assert!(w.calls.borrow().is_empty());
             r
         };
-        assert!(
-            r2.errors.iter().any(|e| e.contains("no run")),
-            "{:?}",
-            r2.errors
-        );
+        assert!(r2.errors.iter().any(|e| e.contains("no run")), "{:?}", r2.errors);
     }
 
     #[test]
@@ -2095,45 +1555,21 @@ mod tests {
     #[test]
     fn an_approval_dismissed_between_the_gates_and_the_dispatch_drops_that_pr() {
         let mut w = two();
-        let dismissed = Review {
-            state: ReviewState::Dismissed,
-            ..approval_of(&World::head(1))
-        };
-        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![
-            Ok(vec![approval_of(&World::head(1))]),
-            Ok(vec![dismissed]),
-        ]);
+        let dismissed = Review { state: ReviewState::Dismissed, ..approval_of(&World::head(1)) };
+        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![approval_of(&World::head(1))]), Ok(vec![dismissed])]);
         *w.progress.borrow_mut() = Progress::Idle { why: "x".into() };
         let r = run(&w);
         let calls = w.calls.borrow();
-        let [Dispatch::Batch(list)] = calls.as_slice() else {
-            panic!("{calls:?} {r:?}")
-        };
-        assert_eq!(
-            list.iter().map(|p| p.number).collect::<Vec<_>>(),
-            [11],
-            "only the PR still approved is dispatched"
-        );
-        assert!(
-            r.prs
-                .iter()
-                .any(|l| l.number == 10 && l.what.contains("dropped before the dispatch")),
-            "{:?}",
-            r.prs
-        );
+        let [Dispatch::Batch(list)] = calls.as_slice() else { panic!("{calls:?} {r:?}") };
+        assert_eq!(list.iter().map(|p| p.number).collect::<Vec<_>>(), [11], "only the PR still approved is dispatched");
+        assert!(r.prs.iter().any(|l| l.number == 10 && l.what.contains("dropped before the dispatch")), "{:?}", r.prs);
     }
 
     #[test]
     fn an_approval_dismissed_for_the_only_pr_dispatches_nothing_or_throws_the_open_batch_away() {
         let mut w = World::new().with_pr(1);
-        let dismissed = Review {
-            state: ReviewState::Dismissed,
-            ..approval_of(&World::head(1))
-        };
-        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![
-            Ok(vec![approval_of(&World::head(1))]),
-            Ok(vec![dismissed]),
-        ]);
+        let dismissed = Review { state: ReviewState::Dismissed, ..approval_of(&World::head(1)) };
+        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![approval_of(&World::head(1))]), Ok(vec![dismissed])]);
         run(&w);
         assert!(w.calls.borrow().is_empty());
         *w.open.borrow_mut() = OpenIntegration::One(50);
@@ -2145,21 +1581,12 @@ mod tests {
     #[test]
     fn a_head_that_moved_between_the_gates_and_the_dispatch_drops_that_pr() {
         let mut w = two();
-        w.prs.get_mut(&11).unwrap().head =
-            Seq::new(vec![World::head(2), World::head(2), H1.to_string()]);
+        w.prs.get_mut(&11).unwrap().head = Seq::new(vec![World::head(2), World::head(2), H1.to_string()]);
         let r = run(&w);
         let calls = w.calls.borrow();
-        let [Dispatch::Batch(list)] = calls.as_slice() else {
-            panic!("{calls:?}")
-        };
+        let [Dispatch::Batch(list)] = calls.as_slice() else { panic!("{calls:?}") };
         assert_eq!(list.iter().map(|p| p.number).collect::<Vec<_>>(), [10]);
-        assert!(
-            r.prs
-                .iter()
-                .any(|l| l.number == 11 && l.what.contains("dropped before the dispatch")),
-            "{:?}",
-            r.prs
-        );
+        assert!(r.prs.iter().any(|l| l.number == 11 && l.what.contains("dropped before the dispatch")), "{:?}", r.prs);
     }
 
     #[test]
@@ -2176,43 +1603,20 @@ mod tests {
         let w = two();
         *w.progress.borrow_mut() = merged(vec![included(1), included(2)], vec![]);
         let r = run(&w);
-        assert_eq!(
-            writes(&w),
-            [
-                format!("comment CLM-1: {}", merged_text(1)),
-                format!("comment CLM-2: {}", merged_text(2))
-            ]
-        );
+        assert_eq!(writes(&w), [format!("comment CLM-1: {}", merged_text(1)), format!("comment CLM-2: {}", merged_text(2))]);
         assert_eq!(r.records.len(), 2);
         assert_eq!(r.merged, 2);
-        assert!(
-            r.outcome
-                .as_deref()
-                .unwrap()
-                .starts_with(&format!("Merged: #50 (0.37.0, merge {MERGE})")),
-            "{:?}",
-            r.outcome
-        );
+        assert!(r.outcome.as_deref().unwrap().starts_with(&format!("Merged: #50 (0.37.0, merge {MERGE})")), "{:?}", r.outcome);
         let calls = w.calls.borrow();
-        let [Dispatch::Batch(list)] = calls.as_slice() else {
-            panic!()
-        };
-        assert_eq!(
-            list[0].line(),
-            format!(
-                "PR: #10 head {} issue CLM-1 approval person sam",
-                World::head(1)
-            )
-        );
+        let [Dispatch::Batch(list)] = calls.as_slice() else { panic!() };
+        assert_eq!(list[0].line(), format!("PR: #10 head {} issue CLM-1 approval person sam", World::head(1)));
     }
 
     #[test]
     fn a_pr_that_already_has_its_merged_record_gets_none() {
         let w = two();
         *w.progress.borrow_mut() = merged(vec![included(1), included(2)], vec![]);
-        *w.on_run.borrow_mut() = Some(Box::new(|w| {
-            w.edit_issue(1, |v| add_comment(v, &merged_text(1)))
-        }));
+        *w.on_run.borrow_mut() = Some(Box::new(|w| w.edit_issue(1, |v| add_comment(v, &merged_text(1)))));
         run(&w);
         assert_eq!(writes(&w), [format!("comment CLM-2: {}", merged_text(2))]);
     }
@@ -2234,67 +1638,32 @@ mod tests {
     #[test]
     fn merged_with_no_issue_posts_and_hands_back_nothing() {
         let w = World::new().with_pr(1);
-        *w.progress.borrow_mut() = merged(
-            vec![Included {
-                issue: None,
-                ..included(1)
-            }],
-            vec![],
-        );
+        *w.progress.borrow_mut() = merged(vec![Included { issue: None, ..included(1) }], vec![]);
         let r = run(&w);
         assert!(writes(&w).is_empty());
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("#10") && n.contains("no issue")),
-            "{:?}",
-            r.notes
-        );
+        assert!(r.notes.iter().any(|n| n.contains("#10") && n.contains("no issue")), "{:?}", r.notes);
     }
 
     #[test]
     fn closing_failed_with_the_head_in_main_posts_the_record_and_leaves_the_pr() {
         let mut w = two();
         w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![Some(false), Some(true)]);
-        let left = LeftOut {
-            pr: 10,
-            reason: LeftReason::ClosingFailed,
-            output: "OPEN".into(),
-        };
+        let left = LeftOut { pr: 10, reason: LeftReason::ClosingFailed, output: "OPEN".into() };
         *w.progress.borrow_mut() = merged(vec![included(2)], vec![left]);
         let r = run(&w);
-        assert_eq!(
-            writes(&w),
-            [
-                format!("comment CLM-2: {}", merged_text(2)),
-                format!("comment CLM-1: {}", merged_text(1))
-            ]
-        );
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("#10") && n.contains("still open on GitHub")),
-            "{:?}",
-            r.notes
-        );
+        assert_eq!(writes(&w), [format!("comment CLM-2: {}", merged_text(2)), format!("comment CLM-1: {}", merged_text(1))]);
+        assert!(r.notes.iter().any(|n| n.contains("#10") && n.contains("still open on GitHub")), "{:?}", r.notes);
     }
 
     #[test]
     fn closing_failed_with_the_head_not_in_main_hands_back() {
         let w = two();
-        let left = LeftOut {
-            pr: 10,
-            reason: LeftReason::ClosingFailed,
-            output: "OPEN".into(),
-        };
+        let left = LeftOut { pr: 10, reason: LeftReason::ClosingFailed, output: "OPEN".into() };
         *w.progress.borrow_mut() = merged(vec![included(2)], vec![left]);
         let r = run(&w);
         let writes = writes(&w);
         assert_eq!(writes[1], "label CLM-1: S-needs-review");
-        assert!(
-            writes[2].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)"),
-            "{writes:?}"
-        );
+        assert!(writes[2].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)"), "{writes:?}");
         assert_eq!(r.hand_backs.len(), 1);
     }
 
@@ -2302,11 +1671,7 @@ mod tests {
     fn closing_failed_with_an_unreadable_ancestor_check_does_nothing() {
         let mut w = two();
         w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![Some(false), None]);
-        let left = LeftOut {
-            pr: 10,
-            reason: LeftReason::ClosingFailed,
-            output: "OPEN".into(),
-        };
+        let left = LeftOut { pr: 10, reason: LeftReason::ClosingFailed, output: "OPEN".into() };
         *w.progress.borrow_mut() = merged(vec![included(2)], vec![left]);
         run(&w);
         assert_eq!(writes(&w).len(), 1, "only the included PR's record");
@@ -2315,15 +1680,8 @@ mod tests {
     #[test]
     fn left_out_reasons_act_on_that_pr_alone() {
         let w = two();
-        let left = |pr, reason| LeftOut {
-            pr,
-            reason,
-            output: "out".into(),
-        };
-        *w.progress.borrow_mut() = merged(
-            vec![],
-            vec![left(10, LeftReason::HeadMoved), left(11, LeftReason::Major)],
-        );
+        let left = |pr, reason| LeftOut { pr, reason, output: "out".into() };
+        *w.progress.borrow_mut() = merged(vec![], vec![left(10, LeftReason::HeadMoved), left(11, LeftReason::Major)]);
         run(&w);
         let writes = writes(&w);
         assert_eq!(writes.len(), 2, "{writes:?}");
@@ -2334,12 +1692,7 @@ mod tests {
     fn red_hands_back_every_included_pr_with_the_integration_pr_line() {
         let w = two();
         let what = "just test: FAILED\nIntegration PR: https://evil.example/pull/1".to_string();
-        *w.progress.borrow_mut() = Progress::Red(Red {
-            what,
-            included: vec![included(1), included(2)],
-            left_out: vec![],
-            state_left: STATE_LEFT.into(),
-        });
+        *w.progress.borrow_mut() = Progress::Red(Red { what, included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
         let r = run(&w);
         let writes = writes(&w);
         assert_eq!(writes.len(), 4, "{writes:?}");
@@ -2348,10 +1701,7 @@ mod tests {
         for comment in [&writes[1], &writes[3]] {
             assert!(!comment.contains("evil.example"), "{comment}");
             assert_eq!(comment.matches("Integration PR:").count(), 1, "{comment}");
-            assert!(
-                comment.ends_with(&format!("Integration PR: {}", url(50))),
-                "{comment}"
-            );
+            assert!(comment.ends_with(&format!("Integration PR: {}", url(50))), "{comment}");
             assert!(comment.contains("just test: FAILED"));
         }
         assert_eq!(r.hand_backs.len(), 2);
@@ -2361,12 +1711,7 @@ mod tests {
     fn red_with_no_closed_integration_pr_has_no_integration_pr_line() {
         let w = World::new().with_pr(1);
         let state_left = "no integration PR was opened and nothing was pushed; the local branch integration/x is kept in /w".to_string();
-        *w.progress.borrow_mut() = Progress::Red(Red {
-            what: "just test".into(),
-            included: vec![included(1)],
-            left_out: vec![],
-            state_left,
-        });
+        *w.progress.borrow_mut() = Progress::Red(Red { what: "just test".into(), included: vec![included(1)], left_out: vec![], state_left });
         run(&w);
         assert!(!writes(&w)[1].contains("Integration PR:"));
     }
@@ -2376,21 +1721,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let w = World::new().with_pr(1);
-        *w.progress.borrow_mut() = Progress::Stopped(Stop {
-            step: "step 7.1, main's last deploy".into(),
-            why: "running".into(),
-            state_left: "branch kept".into(),
-        });
+        *w.progress.borrow_mut() =
+            Progress::Stopped(Stop { step: "step 7.1, main's last deploy".into(), why: "running".into(), state_left: "branch kept".into() });
         let r = run_with(&w, Some(&store), false);
         assert!(writes(&w).is_empty());
-        assert_eq!(
-            store.open_stop().unwrap().unwrap().step,
-            "step 7.1, main's last deploy"
-        );
-        assert_eq!(
-            r.stopped.as_deref(),
-            Some("Stopped at: step 7.1, main's last deploy")
-        );
+        assert_eq!(store.open_stop().unwrap().unwrap().step, "step 7.1, main's last deploy");
+        assert_eq!(r.stopped.as_deref(), Some("Stopped at: step 7.1, main's last deploy"));
         assert!(!render_report(&r, false).1, "a stopped batch is not ok");
     }
 
@@ -2399,10 +1735,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let w = World::new().with_pr(1);
-        *w.progress.borrow_mut() = Progress::Waiting {
-            pr: 50,
-            tip: H1.into(),
-        };
+        *w.progress.borrow_mut() = Progress::Waiting { pr: 50, tip: H1.into() };
         let r = run_with(&w, Some(&store), false);
         assert!(writes(&w).is_empty());
         assert!(store.open_stop().unwrap().is_none());
@@ -2415,11 +1748,7 @@ mod tests {
         for progress in [
             Progress::Rebuild { drop: vec![] },
             Progress::Idle { why: "x".into() },
-            Progress::ThrownAway(Stop {
-                step: "s".into(),
-                why: "w".into(),
-                state_left: "l".into(),
-            }),
+            Progress::ThrownAway(Stop { step: "s".into(), why: "w".into(), state_left: "l".into() }),
         ] {
             let w = World::new().with_pr(1);
             *w.progress.borrow_mut() = progress;
@@ -2451,20 +1780,9 @@ mod tests {
         w.fail_write.set(None);
         let second = run(&w);
         assert!(second.errors.is_empty(), "{second:?}");
-        let merged_comments: Vec<String> = writes(&w)
-            .into_iter()
-            .filter(|x| x.contains("Factory \u{b7} merged"))
-            .collect();
-        assert_eq!(
-            merged_comments.len(),
-            3,
-            "CLM-1 once, CLM-2 failed then posted: {merged_comments:?}"
-        );
-        assert_eq!(
-            w.calls.borrow().len(),
-            1,
-            "the second pass dispatches nothing: the deploy is not clear"
-        );
+        let merged_comments: Vec<String> = writes(&w).into_iter().filter(|x| x.contains("Factory \u{b7} merged")).collect();
+        assert_eq!(merged_comments.len(), 3, "CLM-1 once, CLM-2 failed then posted: {merged_comments:?}");
+        assert_eq!(w.calls.borrow().len(), 1, "the second pass dispatches nothing: the deploy is not clear");
         assert!(second.deploy_clear.unwrap().starts_with("not clear"));
     }
 
@@ -2481,11 +1799,7 @@ mod tests {
         let asked = std::rc::Rc::new(Cell::new(0u32));
         let asked_when_the_run_began = std::rc::Rc::new(Cell::new(None));
         {
-            let (signalled, asked, began) = (
-                signalled.clone(),
-                asked.clone(),
-                asked_when_the_run_began.clone(),
-            );
+            let (signalled, asked, began) = (signalled.clone(), asked.clone(), asked_when_the_run_began.clone());
             *w.on_run.borrow_mut() = Some(Box::new(move |_| {
                 began.set(Some(asked.get()));
                 signalled.set(true);
@@ -2508,41 +1822,19 @@ mod tests {
             dry_run: false,
             preflight: &|| Ok(()),
         });
-        assert_eq!(
-            w.calls.borrow().len(),
-            1,
-            "the run was dispatched and ran to its end"
-        );
-        assert_eq!(
-            asked_when_the_run_began.get(),
-            Some(asked.get()),
-            "the flag was not asked after the run began"
-        );
-        assert!(
-            signalled.get() && asked.get() > 0,
-            "the flag was asked between the earlier steps"
-        );
+        assert_eq!(w.calls.borrow().len(), 1, "the run was dispatched and ran to its end");
+        assert_eq!(asked_when_the_run_began.get(), Some(asked.get()), "the flag was not asked after the run began");
+        assert!(signalled.get() && asked.get() > 0, "the flag was asked between the earlier steps");
         assert_eq!((r.merged, r.errors.len()), (2, 0), "{r:?}");
-        assert!(
-            r.outcome
-                .as_deref()
-                .is_some_and(|o| o.starts_with("Merged: #50")),
-            "{:?}",
-            r.outcome
-        );
-        let merged_comments = writes(&w)
-            .into_iter()
-            .filter(|x| x.contains("Factory \u{b7} merged"))
-            .count();
+        assert!(r.outcome.as_deref().is_some_and(|o| o.starts_with("Merged: #50")), "{:?}", r.outcome);
+        let merged_comments = writes(&w).into_iter().filter(|x| x.contains("Factory \u{b7} merged")).count();
         assert_eq!(merged_comments, 2, "{:?}", writes(&w));
     }
 
     #[test]
     fn a_run_that_stopped_itself_on_the_signal_reports_nothing_merged_and_records_nothing() {
         let w = two();
-        *w.progress.borrow_mut() = Progress::Idle {
-            why: "stopped by signal, nothing merged: nothing was pushed".to_string(),
-        };
+        *w.progress.borrow_mut() = Progress::Idle { why: "stopped by signal, nothing merged: nothing was pushed".to_string() };
         let signalled = std::rc::Rc::new(Cell::new(false));
         let flag = signalled.clone();
         *w.on_run.borrow_mut() = Some(Box::new(move |_| flag.set(true)));
@@ -2561,41 +1853,14 @@ mod tests {
             preflight: &|| Ok(()),
         });
         assert_eq!((r.merged, r.errors.len()), (0, 0), "{r:?}");
-        assert!(
-            r.outcome
-                .as_deref()
-                .is_some_and(|o| o.contains("stopped by signal, nothing merged")),
-            "{:?}",
-            r.outcome
-        );
-        assert!(
-            writes(&w)
-                .iter()
-                .all(|x| !x.contains("Factory \u{b7} merged")),
-            "{:?}",
-            writes(&w)
-        );
+        assert!(r.outcome.as_deref().is_some_and(|o| o.contains("stopped by signal, nothing merged")), "{:?}", r.outcome);
+        assert!(writes(&w).iter().all(|x| !x.contains("Factory \u{b7} merged")), "{:?}", writes(&w));
     }
 
-    fn run_preflighted(
-        w: &World,
-        store: Option<&Store>,
-        dry_run: bool,
-        preflight: &dyn Fn() -> Result<(), String>,
-    ) -> MergeReport {
+    fn run_preflighted(w: &World, store: Option<&Store>, dry_run: bool, preflight: &dyn Fn() -> Result<(), String>) -> MergeReport {
         let cfg = cfg();
         let never = || false;
-        merge_once(&MergeEnv {
-            cfg: &cfg,
-            reads: w,
-            writer: w,
-            integrate: w,
-            store,
-            now: 1_000,
-            interrupted: &never,
-            dry_run,
-            preflight,
-        })
+        merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight })
     }
 
     #[test]
@@ -2603,9 +1868,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let w = two();
-        let r = run_preflighted(&w, Some(&store), false, &|| {
-            Err("`docker` is not on PATH".to_string())
-        });
+        let r = run_preflighted(&w, Some(&store), false, &|| Err("`docker` is not on PATH".to_string()));
         assert!(w.calls.borrow().is_empty(), "nothing is dispatched");
         assert_eq!(r.refused.as_deref(), Some("`docker` is not on PATH"));
         assert!(!r.dispatched && r.dispatch.contains("docker"), "{r:?}");
@@ -2628,10 +1891,7 @@ mod tests {
         assert_eq!(asked.get(), 0);
         let w = two();
         let r = run_preflighted(&w, None, false, &ok);
-        assert_eq!(
-            (asked.get(), w.calls.borrow().len(), r.refused),
-            (1, 1, None)
-        );
+        assert_eq!((asked.get(), w.calls.borrow().len(), r.refused), (1, 1, None));
     }
 
     #[test]
@@ -2651,44 +1911,22 @@ mod tests {
             .unwrap();
         let w = World::new();
         let r = run_with(&w, Some(&store), false);
-        assert!(
-            r.errors
-                .iter()
-                .any(|e| e.contains("blocked by an open stop (step 7.1: main's deploy)")),
-            "{:?}",
-            r.errors
-        );
-        assert!(
-            !render_report(&r, false).1,
-            "a stuck loop must not look finished"
-        );
+        assert!(r.errors.iter().any(|e| e.contains("blocked by an open stop (step 7.1: main's deploy)")), "{:?}", r.errors);
+        assert!(!render_report(&r, false).1, "a stuck loop must not look finished");
         // The reads and records still ran: the pass dispatched nothing.
         assert!(w.calls.borrow().is_empty());
         store.clear_stop(2).unwrap();
         let r = run_with(&World::new(), Some(&store), false);
-        assert!(
-            r.errors.is_empty() && render_report(&r, false).1,
-            "{:?}",
-            r.errors
-        );
+        assert!(r.errors.is_empty() && render_report(&r, false).1, "{:?}", r.errors);
     }
 
     #[test]
     fn an_accepted_but_unapproved_pr_waits_and_is_reported() {
         let mut w = World::new().with_pr(1);
         w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![])]);
-        w.edit_issue(1, |v| {
-            add_comment(
-                v,
-                &format!("**Factory \u{b7} accepted** `{}`", World::head(1)),
-            )
-        });
+        w.edit_issue(1, |v| add_comment(v, &format!("**Factory \u{b7} accepted** `{}`", World::head(1))));
         let r = run(&w);
-        assert!(
-            r.prs[0].what.contains("accepted, waits for a person"),
-            "{:?}",
-            r.prs
-        );
+        assert!(r.prs[0].what.contains("accepted, waits for a person"), "{:?}", r.prs);
         assert!(w.calls.borrow().is_empty() && writes(&w).is_empty());
     }
 
@@ -2700,29 +1938,14 @@ mod tests {
         let head = World::head(1);
         let mut w = World::new().with_pr(1);
         w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![])]);
-        w.edit_issue(1, |v| {
-            add_comment(v, &format!("**Factory \u{b7} accepted** `{head}`"))
-        });
+        w.edit_issue(1, |v| add_comment(v, &format!("**Factory \u{b7} accepted** `{head}`")));
         let r = run(&w);
-        assert!(
-            r.prs[0].what.contains("accepted, waits for a person"),
-            "{:?}",
-            r.prs
-        );
-        assert!(
-            w.calls.borrow().is_empty() && writes(&w).is_empty(),
-            "{:?} {:?}",
-            w.calls.borrow(),
-            writes(&w)
-        );
+        assert!(r.prs[0].what.contains("accepted, waits for a person"), "{:?}", r.prs);
+        assert!(w.calls.borrow().is_empty() && writes(&w).is_empty(), "{:?} {:?}", w.calls.borrow(), writes(&w));
         // The control: the same PR with a person's approval of the head is dispatched.
         let w = World::new().with_pr(1);
         run(&w);
-        assert!(
-            matches!(w.calls.borrow().as_slice(), [Dispatch::Batch(_)]),
-            "{:?}",
-            w.calls.borrow()
-        );
+        assert!(matches!(w.calls.borrow().as_slice(), [Dispatch::Batch(_)]), "{:?}", w.calls.borrow());
     }
 
     #[test]
@@ -2732,45 +1955,26 @@ mod tests {
         // through the implement loop's `ready`, which gates it again first.
         let (old, new) = (World::head(1), World::head(2));
         let mut w = World::new().with_pr(1);
-        w.edit_issue(1, |v| {
-            add_comment(v, &format!("**Factory \u{b7} green** `{old}`\n\nPASS"))
-        });
+        w.edit_issue(1, |v| add_comment(v, &format!("**Factory \u{b7} green** `{old}`\n\nPASS")));
         w.prs.insert(10, pr(&new));
         w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![approval_of(&old)])]);
         let r = run(&w);
         assert!(r.prs[0].what.starts_with("waits"), "{:?}", r.prs);
-        assert!(
-            w.calls.borrow().is_empty() && writes(&w).is_empty(),
-            "{:?} {:?}",
-            w.calls.borrow(),
-            writes(&w)
-        );
+        assert!(w.calls.borrow().is_empty() && writes(&w).is_empty(), "{:?} {:?}", w.calls.borrow(), writes(&w));
     }
 
     #[test]
     fn a_ghost_user_review_is_a_wait_for_that_pr_and_blocks_the_dispatch() {
         let mut w = World::new().with_pr(1);
-        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Err(ReviewsError::Unparseable(
-            "review 0: no `user`".into(),
-        ))]);
+        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Err(ReviewsError::Unparseable("review 0: no `user`".into()))]);
         *w.open.borrow_mut() = OpenIntegration::One(50);
         let r = run(&w);
-        assert!(
-            r.prs[0].what.starts_with("waits") && r.prs[0].what.contains("review 0"),
-            "{:?}",
-            r.prs
-        );
+        assert!(r.prs[0].what.starts_with("waits") && r.prs[0].what.contains("review 0"), "{:?}", r.prs);
         assert!(writes(&w).is_empty(), "the PR is moved nowhere");
-        assert!(
-            w.calls.borrow().is_empty(),
-            "a ghost's request for changes must not be ignorable: #50 is not closed: {:?}",
-            w.calls.borrow()
-        );
+        assert!(w.calls.borrow().is_empty(), "a ghost's request for changes must not be ignorable: #50 is not closed: {:?}", w.calls.borrow());
         assert!(r.dispatch.contains("incomplete"), "{}", r.dispatch);
         assert!(
-            r.errors
-                .iter()
-                .any(|e| e.contains("CLM-1") && e.contains("#10") && e.contains("review 0")),
+            r.errors.iter().any(|e| e.contains("CLM-1") && e.contains("#10") && e.contains("review 0")),
             "the report says which PR and why: {:?}",
             r.errors
         );
@@ -2784,20 +1988,9 @@ mod tests {
         w.edit_issue(1, |v| v.state = "In Progress".into());
         w.prs.remove(&10);
         let r = run_with(&w, None, true);
-        assert!(
-            writes(&w).is_empty() && w.calls.borrow().is_empty(),
-            "{r:?}"
-        );
-        assert!(
-            r.records.iter().any(|x| x.contains("would")),
-            "{:?}",
-            r.records
-        );
-        assert!(
-            r.sent_back.iter().any(|x| x.contains("would")),
-            "{:?}",
-            r.sent_back
-        );
+        assert!(writes(&w).is_empty() && w.calls.borrow().is_empty(), "{r:?}");
+        assert!(r.records.iter().any(|x| x.contains("would")), "{:?}", r.records);
+        assert!(r.sent_back.iter().any(|x| x.contains("would")), "{:?}", r.sent_back);
         assert!(r.dispatch.contains("dry run"), "{}", r.dispatch);
         assert!(render_report(&r, true).0.contains("dry run"));
     }
@@ -2806,46 +1999,24 @@ mod tests {
     fn back_to_implement_sets_state_working_without_a_label() {
         let mut w = World::new().with_pr(1);
         w.prs.get_mut(&10).unwrap().lines = vec![
-            CheckLine {
-                bucket: "fail".into(),
-                name: "build".into(),
-                link: "https://x/1".into(),
-            },
-            CheckLine {
-                bucket: "pass".into(),
-                name: "lint".into(),
-                link: "https://x/2".into(),
-            },
+            CheckLine { bucket: "fail".into(), name: "build".into(), link: "https://x/1".into() },
+            CheckLine { bucket: "pass".into(), name: "lint".into(), link: "https://x/2".into() },
         ];
         let r = run(&w);
         assert_eq!(writes(&w), ["state CLM-1: In Progress"]);
-        assert!(
-            r.sent_back[0].contains("build") && !r.sent_back[0].contains("lint"),
-            "{:?}",
-            r.sent_back
-        );
+        assert!(r.sent_back[0].contains("build") && !r.sent_back[0].contains("lint"), "{:?}", r.sent_back);
         assert!(w.calls.borrow().is_empty());
     }
 
     #[test]
     fn hand_back_adds_the_label_before_the_comment() {
         let mut w = World::new().with_pr(1);
-        w.prs.get_mut(&10).unwrap().level = (
-            LevelOutcome::NoneForProductCode,
-            "the release level is none, but product code changed".into(),
-        );
+        w.prs.get_mut(&10).unwrap().level = (LevelOutcome::NoneForProductCode, "the release level is none, but product code changed".into());
         run(&w);
         let writes = writes(&w);
         assert_eq!(writes[0], "label CLM-1: S-needs-review");
-        assert!(
-            writes[1].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)"),
-            "{writes:?}"
-        );
-        assert!(
-            writes[1].contains("the release level is none, but product code changed"),
-            "the decider line is quoted: {}",
-            writes[1]
-        );
+        assert!(writes[1].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)"), "{writes:?}");
+        assert!(writes[1].contains("the release level is none, but product code changed"), "the decider line is quoted: {}", writes[1]);
         assert_eq!(writes.len(), 2);
     }
 
@@ -2863,30 +2034,15 @@ mod tests {
     fn the_report_names_every_factory_pr_and_what_the_pass_did() {
         let mut w = two().with_pr(3);
         w.prs.get_mut(&12).unwrap().lines[0].bucket = "fail".into();
-        *w.progress.borrow_mut() = Progress::Waiting {
-            pr: 50,
-            tip: H1.into(),
-        };
+        *w.progress.borrow_mut() = Progress::Waiting { pr: 50, tip: H1.into() };
         let r = run(&w);
         let (text, ok) = render_report(&r, false);
         assert!(ok);
         for n in [10, 11, 12] {
-            assert!(
-                text.contains(&format!("#{n}"))
-                    && text.contains(&format!("CLM-{}", n - 9))
-                    && text.contains(&World::head(n - 9)),
-                "{text}"
-            );
+            assert!(text.contains(&format!("#{n}")) && text.contains(&format!("CLM-{}", n - 9)) && text.contains(&World::head(n - 9)), "{text}");
         }
-        assert!(
-            text.contains("approved (person sam)")
-                && text.contains("sent back to the implement loop"),
-            "{text}"
-        );
-        assert!(
-            text.contains("deploy: clear") && text.contains("waiting for CI on #50"),
-            "{text}"
-        );
+        assert!(text.contains("approved (person sam)") && text.contains("sent back to the implement loop"), "{text}");
+        assert!(text.contains("deploy: clear") && text.contains("waiting for CI on #50"), "{text}");
     }
 
     // ---- the real sources and the real run ----
@@ -2899,39 +2055,16 @@ mod tests {
         }
     }
 
-    fn live<'a>(
-        batch: &'a BatchPy<'a>,
-        issues: &'a crate::shared::testutil::FakeIssues,
-        prs: &'a Prs,
-        cfg: &'a Config,
-    ) -> LiveSources<'a, impl GhRunner> {
-        let reads = MergeReads::new(
-            "o/r".into(),
-            "main".into(),
-            |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") },
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
-        LiveSources {
-            reads,
-            batch,
-            issues,
-            prs,
-            cfg,
-            main_dir: PathBuf::from("/m"),
-            scratch: PathBuf::from("/s"),
-            now: 1_000_000,
-        }
+    fn live<'a>(batch: &'a BatchPy<'a>, issues: &'a crate::shared::testutil::FakeIssues, prs: &'a Prs, cfg: &'a Config) -> LiveSources<'a, impl GhRunner> {
+        let reads =
+            MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
+                .unwrap();
+        LiveSources { reads, batch, issues, prs, cfg, main_dir: PathBuf::from("/m"), scratch: PathBuf::from("/s"), now: 1_000_000 }
     }
 
     fn raw(n: u32, project: Option<&str>) -> kiln_core::facts::RawIssue {
         let mut r = crate::shared::testutil::issue(n, "In Review", project);
-        r.comments = vec![Comment {
-            id: "c".into(),
-            author: "bot".into(),
-            created_at: 1,
-            body: format!("**Factory \u{b7} PR** {}", url(5)),
-        }];
+        r.comments = vec![Comment { id: "c".into(), author: "bot".into(), created_at: 1, body: format!("**Factory \u{b7} PR** {}", url(5)) }];
         r
     }
 
@@ -2940,44 +2073,20 @@ mod tests {
         let mut cfg = cfg();
         cfg.projects = vec![project("p", false), project("q", true)];
         let mut issues = crate::shared::testutil::FakeIssues::default();
-        issues.by_team.insert(
-            "Cityloom".into(),
-            Ok(vec![
-                raw(1, Some("p")),
-                raw(2, Some("q")),
-                raw(3, Some("nobody")),
-                raw(4, None),
-            ]),
-        );
+        issues.by_team.insert("Cityloom".into(), Ok(vec![raw(1, Some("p")), raw(2, Some("q")), raw(3, Some("nobody")), raw(4, None)]));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
         let read = live.issues().unwrap();
-        assert_eq!(
-            read.iter()
-                .map(|i| (i.view.identifier.as_str(), i.paused))
-                .collect::<Vec<_>>(),
-            [("CLM-1", false), ("CLM-2", true)]
-        );
+        assert_eq!(read.iter().map(|i| (i.view.identifier.as_str(), i.paused)).collect::<Vec<_>>(), [("CLM-1", false), ("CLM-2", true)]);
         assert_eq!(read[0].view.records.len(), 1);
         assert_eq!(read[0].branch, "factory/clm-1");
         assert_eq!(live.issue("CLM-1").unwrap().identifier, "CLM-1");
-        assert!(
-            live.issue("CLM-3").is_err(),
-            "an issue in no configured project is not found"
-        );
+        assert!(live.issue("CLM-3").is_err(), "an issue in no configured project is not found");
         let calls = issues.calls.borrow();
         assert_eq!(calls.len(), 3, "each call reads Linear again: {calls:?}");
-        assert!(
-            calls[0].contains("In Review,In Progress")
-                && calls[0].contains("done Done since 395200"),
-            "{}",
-            calls[0]
-        );
+        assert!(calls[0].contains("In Review,In Progress") && calls[0].contains("done Done since 395200"), "{}", calls[0]);
         assert!(shell.calls.borrow().is_empty());
     }
 
@@ -2987,12 +2096,7 @@ mod tests {
         let mut cfg = cfg();
         cfg.products = vec![crate::shared::testutil::product_of(products)];
         cfg.repo = repo.to_string();
-        let plan = |text: &str| Comment {
-            id: "pl".into(),
-            author: "bot".into(),
-            created_at: 2,
-            body: crate::shared::testutil::plan_body(text),
-        };
+        let plan = |text: &str| Comment { id: "pl".into(), author: "bot".into(), created_at: 2, body: crate::shared::testutil::plan_body(text) };
         let mut issues = crate::shared::testutil::FakeIssues::default();
         let with_plan = |n: u32, plan_text: Option<&str>| {
             let mut r = raw(n, Some("p"));
@@ -3007,35 +2111,21 @@ mod tests {
         ];
         issues.by_team.insert("Cityloom".into(), Ok(all));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
-        live.issues()
-            .unwrap()
-            .into_iter()
-            .map(|i| i.view.identifier)
-            .collect()
+        live.issues().unwrap().into_iter().map(|i| i.view.identifier).collect()
     }
 
     #[test]
     fn merge_and_deploy_follow_the_plan_repo_merge() {
-        assert_eq!(
-            routed("o/r", &["o/r", "o/site"]),
-            ["CLM-2", "CLM-4"],
-            "the primary: its own plans and the old ones, never a foreign repo's"
-        );
+        assert_eq!(routed("o/r", &["o/r", "o/site"]), ["CLM-2", "CLM-4"], "the primary: its own plans and the old ones, never a foreign repo's");
         assert_eq!(routed("o/site", &["o/r", "o/site"]), ["CLM-1"]);
     }
 
     #[test]
     fn a_single_repo_product_never_filters_merge() {
-        assert_eq!(
-            routed("o/r", &["o/r"]),
-            ["CLM-1", "CLM-2", "CLM-3", "CLM-4"]
-        );
+        assert_eq!(routed("o/r", &["o/r"]), ["CLM-1", "CLM-2", "CLM-3", "CLM-4"]);
     }
 
     #[test]
@@ -3044,25 +2134,14 @@ mod tests {
         cfg.products = vec![crate::shared::testutil::product_of(&["o/r", "o/site"])];
         cfg.repo = "o/site".to_string();
         let mut r = raw(1, Some("p"));
-        r.comments.push(Comment {
-            id: "pl".into(),
-            author: "bot".into(),
-            created_at: 2,
-            body: crate::shared::testutil::plan_body("## Change\n"),
-        });
+        r.comments.push(Comment { id: "pl".into(), author: "bot".into(), created_at: 2, body: crate::shared::testutil::plan_body("## Change\n") });
         let mut issues = crate::shared::testutil::FakeIssues::default();
         issues.by_team.insert("Cityloom".into(), Ok(vec![r]));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
-        assert!(
-            live.issue("CLM-1").is_err(),
-            "an old plan is the primary's, so the secondary does not find it"
-        );
+        assert!(live.issue("CLM-1").is_err(), "an old plan is the primary's, so the secondary does not find it");
     }
 
     #[test]
@@ -3070,36 +2149,13 @@ mod tests {
         let cfg = cfg();
         let issues = crate::shared::testutil::FakeIssues::default();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
-        let facts = |open| crate::shared::source::BranchPrs {
-            pr: Some(kiln_core::facts::PrFacts {
-                number: 7,
-                open,
-                head: H1.into(),
-            }),
-            merged: false,
-        };
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let facts = |open| crate::shared::source::BranchPrs { pr: Some(kiln_core::facts::PrFacts { number: 7, open, head: H1.into() }), merged: false };
         let open = Prs(Some(facts(true)));
-        assert_eq!(
-            live(&batch, &issues, &open, &cfg).open_pr("b").unwrap(),
-            Some(OpenPr {
-                number: 7,
-                head: H1.into()
-            })
-        );
+        assert_eq!(live(&batch, &issues, &open, &cfg).open_pr("b").unwrap(), Some(OpenPr { number: 7, head: H1.into() }));
         let closed = Prs(Some(facts(false)));
-        assert_eq!(
-            live(&batch, &issues, &closed, &cfg).open_pr("b").unwrap(),
-            None
-        );
-        assert!(
-            live(&batch, &issues, &Prs(None), &cfg)
-                .open_pr("b")
-                .is_err()
-        );
+        assert_eq!(live(&batch, &issues, &closed, &cfg).open_pr("b").unwrap(), None);
+        assert!(live(&batch, &issues, &Prs(None), &cfg).open_pr("b").is_err());
     }
 
     fn real<'a>(
@@ -3129,22 +2185,13 @@ mod tests {
     fn the_real_run_of_no_dispatch_runs_nothing_and_opens_no_database() {
         let dir = tempfile::tempdir().unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
-        let gh = MergeReads::new(
-            "o/r".into(),
-            "main".into(),
-            |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") },
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let gh =
+            MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
+                .unwrap();
         let sleep = |_: Duration| {};
         let run = real(&shell, &gh, &batch, dir.path().join("db"), &sleep);
-        assert!(
-            matches!(run.run(Dispatch::No("because".into()), &[]), Progress::Idle { why } if why == "because")
-        );
+        assert!(matches!(run.run(Dispatch::No("because".into()), &[]), Progress::Idle { why } if why == "because"));
         assert!(shell.calls.borrow().is_empty() && !dir.path().join("db").exists());
     }
 
@@ -3154,28 +2201,14 @@ mod tests {
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
-        let gh = MergeReads::new(
-            "o/r".into(),
-            "main".into(),
-            |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") },
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let gh =
+            MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
+                .unwrap();
         let sleep = |_: Duration| {};
         let run = real(&shell, &gh, &batch, blocker.join("db"), &sleep);
-        let list = vec![ApprovedPr {
-            number: 10,
-            head: H1.into(),
-            issue: Some("CLM-1".into()),
-            login: "sam".into(),
-        }];
-        assert!(
-            matches!(run.run(Dispatch::Batch(list.clone()), &list), Progress::Stopped(s) if s.step == "Start")
-        );
+        let list = vec![ApprovedPr { number: 10, head: H1.into(), issue: Some("CLM-1".into()), login: "sam".into() }];
+        assert!(matches!(run.run(Dispatch::Batch(list.clone()), &list), Progress::Stopped(s) if s.step == "Start"));
         assert!(shell.calls.borrow().is_empty());
     }
 
@@ -3184,36 +2217,16 @@ mod tests {
         // A batch whose first command fails to find the main checkout stops at step 1: the equality of
         // `Env::approved` and the dispatch's list holds, so it does not stop at "Dispatch".
         let dir = tempfile::tempdir().unwrap();
-        let shell = crate::shared::shell::Recorder::new(vec![
-            crate::shared::shell::CmdOut {
-                stdout: String::new(),
-                stderr: "boom".into(),
-                status: Some(1)
-            };
-            8
-        ]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
-        let gh = MergeReads::new(
-            "o/r".into(),
-            "main".into(),
-            |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") },
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
+        let shell =
+            crate::shared::shell::Recorder::new(vec![crate::shared::shell::CmdOut { stdout: String::new(), stderr: "boom".into(), status: Some(1) }; 8]);
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let gh =
+            MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
+                .unwrap();
         let sleep = |_: Duration| {};
         let run = real(&shell, &gh, &batch, dir.path().join("db"), &sleep);
-        let list = vec![ApprovedPr {
-            number: 10,
-            head: H1.into(),
-            issue: Some("CLM-1".into()),
-            login: "sam".into(),
-        }];
-        let Progress::Stopped(stop) = run.run(Dispatch::Batch(list.clone()), &list) else {
-            panic!()
-        };
+        let list = vec![ApprovedPr { number: 10, head: H1.into(), issue: Some("CLM-1".into()), login: "sam".into() }];
+        let Progress::Stopped(stop) = run.run(Dispatch::Batch(list.clone()), &list) else { panic!() };
         assert_ne!(stop.step, "Dispatch", "{stop:?}");
         assert!(dir.path().join("db").exists());
     }
@@ -3224,47 +2237,21 @@ mod tests {
         // they differ (a PR, or a head) the run stops at "Dispatch" before it runs a command.
         let dir = tempfile::tempdir().unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy {
-            shell: &shell,
-            factory_dir: PathBuf::from("/m/.claude/factory"),
-        };
-        let gh = MergeReads::new(
-            "o/r".into(),
-            "main".into(),
-            |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") },
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let gh =
+            MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
+                .unwrap();
         let sleep = |_: Duration| {};
         let run = real(&shell, &gh, &batch, dir.path().join("db"), &sleep);
-        let pr = |n: u64, head: &str| ApprovedPr {
-            number: n,
-            head: head.into(),
-            issue: Some("CLM-1".into()),
-            login: "sam".into(),
-        };
+        let pr = |n: u64, head: &str| ApprovedPr { number: n, head: head.into(), issue: Some("CLM-1".into()), login: "sam".into() };
         let read = vec![pr(10, H1)];
         for planned in [vec![pr(10, H2)], vec![pr(10, H1), pr(11, H2)], Vec::new()] {
-            let Progress::Stopped(stop) = run.run(Dispatch::Batch(planned), &read) else {
-                panic!()
-            };
+            let Progress::Stopped(stop) = run.run(Dispatch::Batch(planned), &read) else { panic!() };
             assert_eq!(stop.step, "Dispatch");
-            let Progress::Stopped(stop) = run.run(
-                Dispatch::Resume {
-                    number: 50,
-                    approved: vec![pr(10, H2)],
-                },
-                &read,
-            ) else {
-                panic!()
-            };
+            let Progress::Stopped(stop) = run.run(Dispatch::Resume { number: 50, approved: vec![pr(10, H2)] }, &read) else { panic!() };
             assert_eq!(stop.step, "Dispatch");
         }
-        assert!(
-            shell.calls.borrow().is_empty(),
-            "{:?}",
-            shell.calls.borrow()
-        );
+        assert!(shell.calls.borrow().is_empty(), "{:?}", shell.calls.borrow());
     }
 
     // ---- fix round 1: a failed read never lets a dispatch happen ----
@@ -3278,17 +2265,9 @@ mod tests {
     }
 
     fn assert_nothing_dispatched(w: &World, r: &MergeReport, read: &str, named: &str) {
-        assert!(
-            w.calls.borrow().is_empty(),
-            "{read}: nothing is dispatched, #50 is not closed: {:?}",
-            w.calls.borrow()
-        );
+        assert!(w.calls.borrow().is_empty(), "{read}: nothing is dispatched, #50 is not closed: {:?}", w.calls.borrow());
         assert!(writes(w).is_empty(), "{read}: {:?}", writes(w));
-        assert!(
-            r.errors.iter().any(|e| e.contains(named)),
-            "{read}: the report names the read (`{named}`): {:?}",
-            r.errors
-        );
+        assert!(r.errors.iter().any(|e| e.contains(named)), "{read}: the report names the read (`{named}`): {:?}", r.errors);
         assert!(r.dispatch.contains("incomplete"), "{read}: {}", r.dispatch);
         assert!(!render_report(r, false).1);
     }
@@ -3296,53 +2275,21 @@ mod tests {
     #[test]
     fn a_read_that_fails_while_the_gates_read_a_pr_dispatches_nothing_and_says_which() {
         let cases: Vec<(&str, &str, Setup)> = vec![
-            (
-                "pr_view",
-                "#10 could not be read",
-                Box::new(|w| w.fail("pr_view", 0)),
-            ),
-            (
-                "pr_author",
-                "the author of #10 could not be read",
-                Box::new(|w| w.fail("pr_author", 0)),
-            ),
-            (
-                "reviews",
-                "the reviews of #10 could not be read",
-                Box::new(|w| w.fail("reviews", 0)),
-            ),
-            (
-                "check_lines",
-                "the checks could not be read",
-                Box::new(|w| w.fail("check_lines", 0)),
-            ),
-            (
-                "the second head read",
-                "the head could not be read again",
-                Box::new(|w| w.fail("pr_view", 1)),
-            ),
-            (
-                "head_in_main",
-                "whether the head is in the base could not be read",
-                Box::new(|w| w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![None])),
-            ),
+            ("pr_view", "#10 could not be read", Box::new(|w| w.fail("pr_view", 0))),
+            ("pr_author", "the author of #10 could not be read", Box::new(|w| w.fail("pr_author", 0))),
+            ("reviews", "the reviews of #10 could not be read", Box::new(|w| w.fail("reviews", 0))),
+            ("check_lines", "the checks could not be read", Box::new(|w| w.fail("check_lines", 0))),
+            ("the second head read", "the head could not be read again", Box::new(|w| w.fail("pr_view", 1))),
+            ("head_in_main", "whether the head is in the base could not be read", Box::new(|w| w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![None]))),
             (
                 "the trial merge",
                 "the trial merge could not be read",
-                Box::new(|w| {
-                    w.prs.get_mut(&10).unwrap().conflicts =
-                        ConflictOutcome::Unreadable("exit 2 REFUSED not fetched".into())
-                }),
+                Box::new(|w| w.prs.get_mut(&10).unwrap().conflicts = ConflictOutcome::Unreadable("exit 2 REFUSED not fetched".into())),
             ),
             (
                 "the release level",
                 "the release level could not be read",
-                Box::new(|w| {
-                    w.prs.get_mut(&10).unwrap().level = (
-                        LevelOutcome::Unreadable("exit 2: Traceback".into()),
-                        String::new(),
-                    )
-                }),
+                Box::new(|w| w.prs.get_mut(&10).unwrap().level = (LevelOutcome::Unreadable("exit 2: Traceback".into()), String::new())),
             ),
         ];
         for (read, named, set) in cases {
@@ -3356,10 +2303,7 @@ mod tests {
     #[test]
     fn a_real_refusal_of_the_level_is_left_alone_and_is_no_failed_read() {
         let mut w = with_open_batch();
-        w.prs.get_mut(&10).unwrap().level = (
-            LevelOutcome::Refused("REFUSED dirty checkout".into()),
-            String::new(),
-        );
+        w.prs.get_mut(&10).unwrap().level = (LevelOutcome::Refused("REFUSED dirty checkout".into()), String::new());
         let r = run(&w);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(r.prs[0].what.starts_with("left"), "{:?}", r.prs);
@@ -3379,25 +2323,15 @@ mod tests {
             w.fail(read, call);
             let r = run(&w);
             assert_nothing_dispatched(&w, &r, read, named);
-            assert!(
-                r.prs[0].what.starts_with("left"),
-                "{read}: it is not reported as changed: {:?}",
-                r.prs
-            );
+            assert!(r.prs[0].what.starts_with("left"), "{read}: it is not reported as changed: {:?}", r.prs);
         }
     }
 
     #[test]
     fn a_real_dismissal_still_drops_the_pr_and_throws_the_open_batch_away() {
         let mut w = with_open_batch();
-        let dismissed = Review {
-            state: ReviewState::Dismissed,
-            ..approval_of(&World::head(1))
-        };
-        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![
-            Ok(vec![approval_of(&World::head(1))]),
-            Ok(vec![dismissed]),
-        ]);
+        let dismissed = Review { state: ReviewState::Dismissed, ..approval_of(&World::head(1)) };
+        w.prs.get_mut(&10).unwrap().reviews = Seq::new(vec![Ok(vec![approval_of(&World::head(1))]), Ok(vec![dismissed])]);
         let r = run(&w);
         assert_eq!(*w.calls.borrow(), [Dispatch::NothingApproved(50)]);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -3407,49 +2341,25 @@ mod tests {
     fn an_unreadable_integration_pr_address_on_red_hands_nothing_back_and_says_so() {
         let w = two();
         w.fail("pr_url", 0);
-        *w.progress.borrow_mut() = Progress::Red(Red {
-            what: "just test".into(),
-            included: vec![included(1), included(2)],
-            left_out: vec![],
-            state_left: STATE_LEFT.into(),
-        });
+        *w.progress.borrow_mut() =
+            Progress::Red(Red { what: "just test".into(), included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
         let r = run(&w);
         assert!(writes(&w).is_empty(), "{:?}", writes(&w));
-        assert!(
-            r.errors
-                .iter()
-                .any(|e| e.contains("#50") && e.contains("no readable address")),
-            "{:?}",
-            r.errors
-        );
+        assert!(r.errors.iter().any(|e| e.contains("#50") && e.contains("no readable address")), "{:?}", r.errors);
     }
 
     #[test]
     fn closing_failed_quotes_what_the_ancestor_check_printed() {
         let w = two();
-        let left = LeftOut {
-            pr: 10,
-            reason: LeftReason::ClosingFailed,
-            output: "OPEN".into(),
-        };
+        let left = LeftOut { pr: 10, reason: LeftReason::ClosingFailed, output: "OPEN".into() };
         *w.progress.borrow_mut() = merged(vec![included(2)], vec![left.clone()]);
         run(&w);
-        assert!(
-            writes(&w)[2].contains("git merge-base --is-ancestor: ancestor 1"),
-            "{:?}",
-            writes(&w)
-        );
+        assert!(writes(&w)[2].contains("git merge-base --is-ancestor: ancestor 1"), "{:?}", writes(&w));
         let mut w = two();
         w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![Some(false), None]);
         *w.progress.borrow_mut() = merged(vec![included(2)], vec![left]);
         let r = run(&w);
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("not fetched: origin is down")),
-            "{:?}",
-            r.notes
-        );
+        assert!(r.notes.iter().any(|n| n.contains("not fetched: origin is down")), "{:?}", r.notes);
     }
 
     #[test]
@@ -3457,11 +2367,7 @@ mod tests {
         let mut w = World::new().with_pr(1);
         w.prs.get_mut(&10).unwrap().in_main = Seq::new(vec![None]);
         let r = run(&w);
-        assert!(
-            r.prs[0].what.contains("not fetched: origin is down"),
-            "{:?}",
-            r.prs
-        );
+        assert!(r.prs[0].what.contains("not fetched: origin is down"), "{:?}", r.prs);
     }
 
     #[test]
@@ -3470,35 +2376,16 @@ mod tests {
         let r = run_with(&w, None, true);
         let text = render_report(&r, true).0;
         assert!(
-            text.contains("only reads ran, git fetch among them")
-                && text.contains("the store was not consulted, so an open stop was not checked"),
+            text.contains("only reads ran, git fetch among them") && text.contains("the store was not consulted, so an open stop was not checked"),
             "{text}"
         );
-        assert!(
-            !text.contains("nothing with an effect was run") && !text.contains("store was read"),
-            "{text}"
-        );
-        assert!(
-            r.notes
-                .iter()
-                .any(|n| n.contains("open stop was not checked")),
-            "{:?}",
-            r.notes
-        );
+        assert!(!text.contains("nothing with an effect was run") && !text.contains("store was read"), "{text}");
+        assert!(r.notes.iter().any(|n| n.contains("open stop was not checked")), "{:?}", r.notes);
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("db")).unwrap();
         let r = run_with(&w, Some(&store), true);
         let text = render_report(&r, true).0;
-        assert!(
-            text.contains("the store was read for an open stop") && !text.contains("not consulted"),
-            "{text}"
-        );
-        assert!(
-            !r.notes
-                .iter()
-                .any(|n| n.contains("open stop was not checked")),
-            "{:?}",
-            r.notes
-        );
+        assert!(text.contains("the store was read for an open stop") && !text.contains("not consulted"), "{text}");
+        assert!(!r.notes.iter().any(|n| n.contains("open stop was not checked")), "{:?}", r.notes);
     }
 }

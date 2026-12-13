@@ -15,10 +15,7 @@ pub struct Expect<'a> {
 
 /// `clm-12-foo` -> `CLM-12`: a case-insensitive `clm-`, digits, then the end or `-`.
 pub fn branch_issue(head_ref: &str) -> Option<String> {
-    let rest = head_ref
-        .get(..4)
-        .filter(|p| p.eq_ignore_ascii_case("clm-"))
-        .map(|_| &head_ref[4..])?;
+    let rest = head_ref.get(..4).filter(|p| p.eq_ignore_ascii_case("clm-")).map(|_| &head_ref[4..])?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 || rest[digits..].chars().next().is_some_and(|c| c != '-') {
         return None;
@@ -35,13 +32,7 @@ fn str_at<'a>(v: &'a Value, path: &[&str]) -> Option<&'a str> {
 }
 
 fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
-    Wake {
-        kind,
-        project: project.map(String::from),
-        issue: issue.map(String::from),
-        reason,
-    }
-    .normalised()
+    Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }.normalised()
 }
 
 /// The implement wakes for pull requests (`prs` holds objects with `head.ref`):
@@ -56,10 +47,7 @@ fn implement_wakes<'a>(prs: impl Iterator<Item = &'a Value>) -> Vec<Wake> {
     if issues.is_empty() {
         return vec![wake(LoopKind::Implement, None, None, Reason::Github)];
     }
-    issues
-        .iter()
-        .map(|i| wake(LoopKind::Implement, None, Some(i), Reason::Github))
-        .collect()
+    issues.iter().map(|i| wake(LoopKind::Implement, None, Some(i), Reason::Github)).collect()
 }
 
 /// `event` is the `X-GitHub-Event` value.
@@ -81,17 +69,13 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
             if str_at(&v, &["action"]) != Some("completed") {
                 return vec![];
             }
-            let prs = v
-                .get(event)
-                .and_then(|o| o.get("pull_requests"))
-                .and_then(Value::as_array);
+            let prs = v.get(event).and_then(|o| o.get("pull_requests")).and_then(Value::as_array);
             let mut out = implement_wakes(prs.into_iter().flatten());
             out.extend([merge, deploy]);
             out
         }
         "push" => {
-            let on_default = str_at(&v, &["ref"]).and_then(|r| r.strip_prefix("refs/heads/"))
-                == Some(e.default_branch);
+            let on_default = str_at(&v, &["ref"]).and_then(|r| r.strip_prefix("refs/heads/")) == Some(e.default_branch);
             if !on_default {
                 return vec![];
             }
@@ -110,34 +94,22 @@ pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
     if str_at(&v, &["organizationId"]) != Some(e.linear_org) {
         return vec![];
     }
-    if !matches!(str_at(&v, &["type"]), Some("Issue" | "Comment"))
-        || !matches!(str_at(&v, &["action"]), Some("create" | "update"))
-    {
+    if !matches!(str_at(&v, &["type"]), Some("Issue" | "Comment")) || !matches!(str_at(&v, &["action"]), Some("create" | "update")) {
         return vec![];
     }
-    let project =
-        str_at(&v, &["data", "projectId"]).or_else(|| str_at(&v, &["data", "project", "id"]));
+    let project = str_at(&v, &["data", "projectId"]).or_else(|| str_at(&v, &["data", "project", "id"]));
     if project.is_some_and(|p| !e.linear_projects.iter().any(|c| c == p)) {
         return vec![];
     }
-    let issue = str_at(&v, &["data", "issue", "identifier"])
-        .or_else(|| str_at(&v, &["data", "identifier"]))
-        .filter(|k| is_key(k));
+    let issue = str_at(&v, &["data", "issue", "identifier"]).or_else(|| str_at(&v, &["data", "identifier"])).filter(|k| is_key(k));
     let l = Reason::Linear;
-    vec![
-        wake(LoopKind::Intake, project, issue, l),
-        wake(LoopKind::Implement, project, issue, l),
-    ]
+    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
 }
 
 /// An issue key such as `CLM-12`: ASCII letters, `-`, digits.
 fn is_key(s: &str) -> bool {
-    s.split_once('-').is_some_and(|(team, n)| {
-        !team.is_empty()
-            && team.bytes().all(|b| b.is_ascii_alphabetic())
-            && !n.is_empty()
-            && n.bytes().all(|b| b.is_ascii_digit())
-    })
+    s.split_once('-')
+        .is_some_and(|(team, n)| !team.is_empty() && team.bytes().all(|b| b.is_ascii_alphabetic()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[cfg(test)]
@@ -148,8 +120,7 @@ mod tests {
     const CHECK: &str = include_str!("../../kiln/tests/fixtures/hooks/github_check_suite.json");
     const PUSH_MAIN: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_main.json");
     const PUSH_OTHER: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_other.json");
-    const L_COMMENT: &str =
-        include_str!("../../kiln/tests/fixtures/hooks/linear_comment_create.json");
+    const L_COMMENT: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_comment_create.json");
     const L_ISSUE: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_issue_update.json");
     const L_OTHER_ORG: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_other_org.json");
 
@@ -158,21 +129,11 @@ mod tests {
     }
 
     fn expect(projects: &[String]) -> Expect<'_> {
-        Expect {
-            repo: "landovskis/cityloom",
-            linear_org: "org-1",
-            linear_projects: projects,
-            default_branch: "main",
-        }
+        Expect { repo: "landovskis/cityloom", linear_org: "org-1", linear_projects: projects, default_branch: "main" }
     }
 
     fn w(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
-        Wake {
-            kind,
-            project: project.map(String::from),
-            issue: issue.map(String::from),
-            reason,
-        }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason }
     }
 
     fn gh(event: &str, body: &str) -> Vec<Wake> {
@@ -190,16 +151,7 @@ mod tests {
         assert_eq!(branch_issue("clm-12-foo").as_deref(), Some("CLM-12"));
         assert_eq!(branch_issue("CLM-7").as_deref(), Some("CLM-7"));
         assert_eq!(branch_issue("Clm-30-x-y").as_deref(), Some("CLM-30"));
-        for bad in [
-            "",
-            "clm-",
-            "clm-x",
-            "clm-12foo",
-            "xclm-12",
-            "feature",
-            "main",
-            "clm12",
-        ] {
+        for bad in ["", "clm-", "clm-x", "clm-12foo", "xclm-12", "feature", "main", "clm12"] {
             assert_eq!(branch_issue(bad), None, "{bad}");
         }
     }
@@ -207,15 +159,8 @@ mod tests {
     #[test]
     fn pull_request_wakes_implement_for_its_issue_and_merge() {
         let g = Reason::Github;
-        let want = vec![
-            w(LoopKind::Implement, None, Some("CLM-12"), g),
-            w(LoopKind::Merge, None, None, g),
-        ];
-        for ev in [
-            "pull_request",
-            "pull_request_review",
-            "pull_request_review_comment",
-        ] {
+        let want = vec![w(LoopKind::Implement, None, Some("CLM-12"), g), w(LoopKind::Merge, None, None, g)];
+        for ev in ["pull_request", "pull_request_review", "pull_request_review_comment"] {
             assert_eq!(gh(ev, PR), want, "{ev}");
         }
     }
@@ -223,11 +168,7 @@ mod tests {
     #[test]
     fn check_suite_wakes_implement_merge_and_deploy() {
         let g = Reason::Github;
-        let want = vec![
-            w(LoopKind::Implement, None, Some("CLM-12"), g),
-            w(LoopKind::Merge, None, None, g),
-            w(LoopKind::Deploy, None, None, g),
-        ];
+        let want = vec![w(LoopKind::Implement, None, Some("CLM-12"), g), w(LoopKind::Merge, None, None, g), w(LoopKind::Deploy, None, None, g)];
         assert_eq!(gh("check_suite", CHECK), want);
         let run = CHECK.replace("\"check_suite\"", "\"workflow_run\"");
         assert_eq!(gh("workflow_run", &run), want);
@@ -235,16 +176,7 @@ mod tests {
 
     #[test]
     fn check_suite_not_completed_wakes_nothing() {
-        assert!(
-            gh(
-                "check_suite",
-                &CHECK.replace(
-                    "\"completed\",\n  \"check_suite\"",
-                    "\"requested\",\n  \"check_suite\""
-                )
-            )
-            .is_empty()
-        );
+        assert!(gh("check_suite", &CHECK.replace("\"completed\",\n  \"check_suite\"", "\"requested\",\n  \"check_suite\"")).is_empty());
     }
 
     #[test]
@@ -259,11 +191,7 @@ mod tests {
     #[test]
     fn push_to_main_wakes_merge_deploy_and_implement_whole() {
         let g = Reason::Github;
-        let want = vec![
-            w(LoopKind::Merge, None, None, g),
-            w(LoopKind::Deploy, None, None, g),
-            w(LoopKind::Implement, None, None, g),
-        ];
+        let want = vec![w(LoopKind::Merge, None, None, g), w(LoopKind::Deploy, None, None, g), w(LoopKind::Implement, None, None, g)];
         assert_eq!(gh("push", PUSH_MAIN), want);
     }
 
@@ -276,67 +204,35 @@ mod tests {
     fn pr_without_a_clm_branch_wakes_implement_whole_loop() {
         let body = PR.replace("clm-12-foo", "feature");
         let g = Reason::Github;
-        assert_eq!(
-            gh("pull_request", &body),
-            vec![
-                w(LoopKind::Implement, None, None, g),
-                w(LoopKind::Merge, None, None, g)
-            ]
-        );
+        assert_eq!(gh("pull_request", &body), vec![w(LoopKind::Implement, None, None, g), w(LoopKind::Merge, None, None, g)]);
     }
 
     #[test]
     fn linear_issue_update_wakes_intake_and_implement() {
         let l = Reason::Linear;
-        let want = vec![
-            w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l),
-            w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l),
-        ];
+        let want = vec![w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l), w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l)];
         assert_eq!(lin(L_ISSUE), want);
         assert_eq!(lin(L_COMMENT), want);
     }
 
     #[test]
     fn linear_comment_takes_the_key_from_the_nested_issue() {
-        let body = L_COMMENT.replace(
-            "\"identifier\": \"CLM-12\"",
-            "\"issue\": { \"identifier\": \"CLM-13\" }",
-        );
-        assert_eq!(
-            lin(&body)[0],
-            w(
-                LoopKind::Intake,
-                Some("proj-1"),
-                Some("CLM-13"),
-                Reason::Linear
-            )
-        );
+        let body = L_COMMENT.replace("\"identifier\": \"CLM-12\"", "\"issue\": { \"identifier\": \"CLM-13\" }");
+        assert_eq!(lin(&body)[0], w(LoopKind::Intake, Some("proj-1"), Some("CLM-13"), Reason::Linear));
     }
 
     #[test]
     fn linear_without_a_project_queues_for_every_project() {
         let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
         let l = Reason::Linear;
-        assert_eq!(
-            lin(&body),
-            vec![
-                w(LoopKind::Intake, None, Some("CLM-12"), l),
-                w(LoopKind::Implement, None, Some("CLM-12"), l)
-            ]
-        );
+        assert_eq!(lin(&body), vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]);
     }
 
     #[test]
     fn linear_without_an_issue_key_wakes_the_whole_loops() {
         let body = L_ISSUE.replace("\"identifier\": \"CLM-12\",", "");
         let l = Reason::Linear;
-        assert_eq!(
-            lin(&body),
-            vec![
-                w(LoopKind::Intake, Some("proj-1"), None, l),
-                w(LoopKind::Implement, Some("proj-1"), None, l)
-            ]
-        );
+        assert_eq!(lin(&body), vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]);
     }
 
     #[test]
@@ -356,15 +252,8 @@ mod tests {
 
     #[test]
     fn other_repository_wakes_nothing() {
-        for (ev, body) in [
-            ("pull_request", PR),
-            ("check_suite", CHECK),
-            ("push", PUSH_MAIN),
-        ] {
-            assert!(
-                gh(ev, &body.replace("landovskis/cityloom", "someone/else")).is_empty(),
-                "{ev}"
-            );
+        for (ev, body) in [("pull_request", PR), ("check_suite", CHECK), ("push", PUSH_MAIN)] {
+            assert!(gh(ev, &body.replace("landovskis/cityloom", "someone/else")).is_empty(), "{ev}");
         }
     }
 
@@ -388,10 +277,7 @@ mod tests {
 
     #[test]
     fn deploy_and_merge_wakes_carry_no_project_or_issue() {
-        for wake in gh("check_suite", CHECK)
-            .into_iter()
-            .chain(gh("push", PUSH_MAIN))
-        {
+        for wake in gh("check_suite", CHECK).into_iter().chain(gh("push", PUSH_MAIN)) {
             if wake.kind.is_global() {
                 assert_eq!((wake.project, wake.issue), (None, None));
             }

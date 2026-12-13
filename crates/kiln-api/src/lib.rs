@@ -40,46 +40,25 @@ mod tests {
     }
 
     fn fresh_sample() -> Fresh {
-        Fresh {
-            as_of: Some(100),
-            stale: false,
-        }
+        Fresh { as_of: Some(100), stale: false }
     }
 
     fn limits() -> Limits {
         Limits {
             in_flight: Counted { used: 2, of: 5 },
             prs_awaiting: Counted { used: 1, of: 5 },
-            merging: Some(MergingNote {
-                held: true,
-                reason: "deploy pending".into(),
-            }),
+            merging: Some(MergingNote { held: true, reason: "deploy pending".into() }),
             heavy_builds: None,
         }
     }
 
     fn row() -> AttentionRow {
-        AttentionRow {
-            key: Some("CLM-904".into()),
-            title: "t".into(),
-            detail: "d".into(),
-            link: Link {
-                label: "open".into(),
-                href: "#/issue/CLM-904".into(),
-            },
-        }
+        AttentionRow { key: Some("CLM-904".into()), title: "t".into(), detail: "d".into(), link: Link { label: "open".into(), href: "#/issue/CLM-904".into() } }
     }
 
     #[test]
     fn an_overview_without_unlisted_issues_still_parses_as_zero() {
-        let mut v = serde_json::to_value(Overview {
-            fresh: fresh_sample(),
-            projects: vec![],
-            limits: limits(),
-            waiting: vec![],
-            unlisted_issues: 4,
-        })
-        .unwrap();
+        let mut v = serde_json::to_value(Overview { fresh: fresh_sample(), projects: vec![], limits: limits(), waiting: vec![], unlisted_issues: 4 }).unwrap();
         v.as_object_mut().unwrap().remove("unlisted_issues");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.unlisted_issues, 0);
@@ -95,21 +74,10 @@ mod tests {
                 in_flight: 1,
                 prs_awaiting: 2,
                 waiting: 3,
-                now: vec![NowItem {
-                    key: "CLM-1".into(),
-                    title: Some("T".into()),
-                    what: "to build".into(),
-                    task: None,
-                }],
+                now: vec![NowItem { key: "CLM-1".into(), title: Some("T".into()), what: "to build".into(), task: None }],
             }],
             limits: limits(),
-            waiting: vec![WaitingRow {
-                key: "CLM-2".into(),
-                project: "cityloom".into(),
-                title: None,
-                what: Waiting::Decide,
-                detail: "x".into(),
-            }],
+            waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
             unlisted_issues: 2,
         });
         round_trips(Line {
@@ -122,10 +90,7 @@ mod tests {
                     title: Some("T".into()),
                     place: PlaceName::InReview,
                     owner: Owner::Merge,
-                    pr: Some(PrRef {
-                        number: 7,
-                        head: "abc".into(),
-                    }),
+                    pr: Some(PrRef { number: 7, head: "abc".into() }),
                     at: 5,
                     waits_for: Some("approval".into()),
                 }],
@@ -137,11 +102,7 @@ mod tests {
             project: "cityloom".into(),
             title: None,
             state: Some("Todo".into()),
-            place_history: vec![PlacePoint {
-                at: 1,
-                place: PlaceName::Plan,
-                owner: Owner::Intake,
-            }],
+            place_history: vec![PlacePoint { at: 1, place: PlaceName::Plan, owner: Owner::Intake }],
             attempts: vec![Attempt {
                 station: "build".into(),
                 provider: "claude".into(),
@@ -151,72 +112,30 @@ mod tests {
                 started_at: 1,
                 ended_at: 2,
             }],
-            deploy_actions: vec![DeployStep {
-                at: 3,
-                action: "watch".into(),
-                detail: "d".into(),
-            }],
+            deploy_actions: vec![DeployStep { at: 3, action: "watch".into(), detail: "d".into() }],
             records_note: "n".into(),
             hidden_tests: HiddenTestsAccess::NeedsToken,
         });
-        round_trips(JudgingRun {
-            key: "CLM-5".into(),
-            project: "cityloom".into(),
-            at: 9,
-            reason: "r".into(),
-            attempt: 1,
-            of: 3,
-        });
+        round_trips(JudgingRun { key: "CLM-5".into(), project: "cityloom".into(), at: 9, reason: "r".into(), attempt: 1, of: 3 });
         round_trips(Health {
             fresh: fresh_sample(),
-            providers: vec![ProviderState {
-                name: "claude".into(),
-                state: "ok".into(),
-                until: Some(10),
-                note: "".into(),
-            }],
-            queue: vec![QueueRow {
-                key: "CLM-6".into(),
-                project: "cityloom".into(),
-                next_step: "plan".into(),
-                why: "w".into(),
-            }],
-            webhooks: vec![WebhookState {
-                source: "linear".into(),
-                last_delivery: None,
-                state: "idle".into(),
-            }],
-            sweep: Some(SweepState {
-                last_at: Some(4),
-                note: "n".into(),
-            }),
-            passes: vec![PassNote {
-                loop_name: "intake".into(),
-                ended_at: 8,
-                summary: "s".into(),
-            }],
+            providers: vec![ProviderState { name: "claude".into(), state: "ok".into(), until: Some(10), note: "".into() }],
+            queue: vec![QueueRow { key: "CLM-6".into(), project: "cityloom".into(), next_step: "plan".into(), why: "w".into() }],
+            webhooks: vec![WebhookState { source: "linear".into(), last_delivery: None, state: "idle".into() }],
+            sweep: Some(SweepState { last_at: Some(4), note: "n".into() }),
+            passes: vec![PassNote { loop_name: "intake".into(), ended_at: 8, summary: "s".into() }],
             judging: vec![],
             unrecorded: vec!["heavy builds: not recorded yet".into()],
         });
-        round_trips(Attention {
-            fresh: fresh_sample(),
-            decide: vec![row()],
-            check: vec![],
-            no_action: vec![row()],
-        });
+        round_trips(Attention { fresh: fresh_sample(), decide: vec![row()], check: vec![], no_action: vec![row()] });
         round_trips(Morning {
             fresh: fresh_sample(),
             summary: "s".into(),
             totals: limits(),
             start_here: vec![row()],
-            since: vec![TimelineEntry {
-                at: 1,
-                text: "t".into(),
-            }],
+            since: vec![TimelineEntry { at: 1, text: "t".into() }],
             today: vec![],
         });
-        round_trips(ApiError {
-            error: "nope".into(),
-        });
+        round_trips(ApiError { error: "nope".into() });
     }
 }

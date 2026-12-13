@@ -82,14 +82,7 @@ impl Store {
 
     /// When `kind` was last swept; `None` until the first sweep.
     pub fn last_sweep(&self, kind: LoopKind) -> Result<Option<i64>, StoreError> {
-        let last = self
-            .db
-            .query_row(
-                "SELECT last_sweep FROM daemon_loops WHERE kind = ?1",
-                [kind.name()],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let last = self.db.query_row("SELECT last_sweep FROM daemon_loops WHERE kind = ?1", [kind.name()], |r| r.get(0)).optional()?;
         Ok(last.flatten())
     }
 
@@ -105,24 +98,12 @@ impl Store {
 
     /// Notes that a run of `kind` ended at `now`. A clean run (`Ok`, `Errors`, `Refused`) resets both streaks and
     /// clears the back-off; a panic extends the panic streak and backs the loop off; a busy lock changes neither.
-    pub fn record_run_end(
-        &self,
-        kind: LoopKind,
-        now: i64,
-        how: Recorded,
-    ) -> Result<(), StoreError> {
+    pub fn record_run_end(&self, kind: LoopKind, now: i64, how: Recorded) -> Result<(), StoreError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO daemon_loops (kind) VALUES (?1)",
-            [kind.name()],
-        )?;
+        tx.execute("INSERT OR IGNORE INTO daemon_loops (kind) VALUES (?1)", [kind.name()])?;
         match how {
             Recorded::Panic => {
-                let panics: u32 = tx.query_row(
-                    "SELECT consecutive_panics FROM daemon_loops WHERE kind = ?1",
-                    [kind.name()],
-                    |r| r.get(0),
-                )?;
+                let panics: u32 = tx.query_row("SELECT consecutive_panics FROM daemon_loops WHERE kind = ?1", [kind.name()], |r| r.get(0))?;
                 let panics = panics.saturating_add(1);
                 tx.execute(
                     "UPDATE daemon_loops SET consecutive_panics = ?1, backoff_until = ?2, last_run_ended = ?3, last_outcome = ?4 WHERE kind = ?5",
@@ -148,20 +129,10 @@ impl Store {
     /// before the daemon exits, so the next start still knows.
     pub fn bump_timeouts(&self, kind: LoopKind, now: i64) -> Result<u32, StoreError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO daemon_loops (kind) VALUES (?1)",
-            [kind.name()],
-        )?;
-        let streak: u32 = tx.query_row(
-            "SELECT consecutive_timeouts FROM daemon_loops WHERE kind = ?1",
-            [kind.name()],
-            |r| r.get(0),
-        )?;
+        tx.execute("INSERT OR IGNORE INTO daemon_loops (kind) VALUES (?1)", [kind.name()])?;
+        let streak: u32 = tx.query_row("SELECT consecutive_timeouts FROM daemon_loops WHERE kind = ?1", [kind.name()], |r| r.get(0))?;
         let streak = streak.saturating_add(1);
-        tx.execute(
-            "UPDATE daemon_loops SET consecutive_timeouts = ?1, backoff_until = ?2 WHERE kind = ?3",
-            params![streak, until(now, streak), kind.name()],
-        )?;
+        tx.execute("UPDATE daemon_loops SET consecutive_timeouts = ?1, backoff_until = ?2 WHERE kind = ?3", params![streak, until(now, streak), kind.name()])?;
         tx.commit()?;
         Ok(streak)
     }
@@ -189,85 +160,43 @@ mod tests {
         s.record_run_start(LoopKind::Merge, 100).unwrap();
         let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
         assert_eq!(st.last_run_started, Some(100));
-        assert_eq!(
-            (st.last_run_ended, st.last_outcome, st.backoff_until),
-            (None, None, None)
-        );
+        assert_eq!((st.last_run_ended, st.last_outcome, st.backoff_until), (None, None, None));
         assert_eq!((st.consecutive_panics, st.consecutive_timeouts), (0, 0));
     }
 
     #[test]
     fn a_panic_backs_off_and_a_clean_run_clears_it() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Deploy, 100, Recorded::Panic)
-            .unwrap();
-        s.record_run_end(LoopKind::Deploy, 200, Recorded::Panic)
-            .unwrap();
+        s.record_run_end(LoopKind::Deploy, 100, Recorded::Panic).unwrap();
+        s.record_run_end(LoopKind::Deploy, 200, Recorded::Panic).unwrap();
         let st = s.loop_state(LoopKind::Deploy).unwrap().unwrap();
-        assert_eq!(
-            (
-                st.consecutive_panics,
-                st.backoff_until,
-                st.last_outcome.as_deref()
-            ),
-            (2, Some(320), Some("panic"))
-        );
-        s.record_run_end(LoopKind::Deploy, 400, Recorded::Errors)
-            .unwrap();
+        assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref()), (2, Some(320), Some("panic")));
+        s.record_run_end(LoopKind::Deploy, 400, Recorded::Errors).unwrap();
         let st = s.loop_state(LoopKind::Deploy).unwrap().unwrap();
-        assert_eq!(
-            (
-                st.consecutive_panics,
-                st.consecutive_timeouts,
-                st.backoff_until
-            ),
-            (0, 0, None)
-        );
-        assert_eq!(
-            (st.last_outcome.as_deref(), st.last_run_ended),
-            (Some("errors"), Some(400))
-        );
+        assert_eq!((st.consecutive_panics, st.consecutive_timeouts, st.backoff_until), (0, 0, None));
+        assert_eq!((st.last_outcome.as_deref(), st.last_run_ended), (Some("errors"), Some(400)));
     }
 
     #[test]
     fn refused_and_ok_are_clean_runs() {
         let (_d, s) = open();
         for (how, name) in [(Recorded::Ok, "ok"), (Recorded::Refused, "refused")] {
-            s.record_run_end(LoopKind::Intake, 10, Recorded::Panic)
-                .unwrap();
+            s.record_run_end(LoopKind::Intake, 10, Recorded::Panic).unwrap();
             s.record_run_end(LoopKind::Intake, 20, how).unwrap();
             let st = s.loop_state(LoopKind::Intake).unwrap().unwrap();
-            assert_eq!(
-                (
-                    st.consecutive_panics,
-                    st.backoff_until,
-                    st.last_outcome.as_deref()
-                ),
-                (0, None, Some(name))
-            );
+            assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref()), (0, None, Some(name)));
         }
     }
 
     #[test]
     fn a_busy_lock_neither_sets_nor_clears_the_back_off() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic)
-            .unwrap();
-        s.record_run_end(LoopKind::Merge, 110, Recorded::LockBusy)
-            .unwrap();
+        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic).unwrap();
+        s.record_run_end(LoopKind::Merge, 110, Recorded::LockBusy).unwrap();
         let st = s.loop_state(LoopKind::Merge).unwrap().unwrap();
-        assert_eq!(
-            (
-                st.consecutive_panics,
-                st.backoff_until,
-                st.last_outcome.as_deref(),
-                st.last_run_ended
-            ),
-            (1, Some(160), Some("lock_busy"), Some(110))
-        );
+        assert_eq!((st.consecutive_panics, st.backoff_until, st.last_outcome.as_deref(), st.last_run_ended), (1, Some(160), Some("lock_busy"), Some(110)));
 
-        s.record_run_end(LoopKind::Intake, 100, Recorded::LockBusy)
-            .unwrap();
+        s.record_run_end(LoopKind::Intake, 100, Recorded::LockBusy).unwrap();
         let st = s.loop_state(LoopKind::Intake).unwrap().unwrap();
         assert_eq!((st.consecutive_panics, st.backoff_until), (0, None));
     }
@@ -275,22 +204,16 @@ mod tests {
     #[test]
     fn timeouts_count_up_and_back_off_up_to_ten_minutes() {
         let (_d, s) = open();
-        let got: Vec<u32> = (0..7)
-            .map(|i| s.bump_timeouts(LoopKind::Implement, 1000 + i).unwrap())
-            .collect();
+        let got: Vec<u32> = (0..7).map(|i| s.bump_timeouts(LoopKind::Implement, 1000 + i).unwrap()).collect();
         assert_eq!(got, [1, 2, 3, 4, 5, 6, 7]);
         let st = s.loop_state(LoopKind::Implement).unwrap().unwrap();
-        assert_eq!(
-            (st.consecutive_timeouts, st.backoff_until),
-            (7, Some(1006 + 600))
-        );
+        assert_eq!((st.consecutive_timeouts, st.backoff_until), (7, Some(1006 + 600)));
     }
 
     #[test]
     fn loops_keep_separate_state() {
         let (_d, s) = open();
-        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic)
-            .unwrap();
+        s.record_run_end(LoopKind::Merge, 100, Recorded::Panic).unwrap();
         assert_eq!(s.loop_state(LoopKind::Deploy).unwrap(), None);
     }
 }

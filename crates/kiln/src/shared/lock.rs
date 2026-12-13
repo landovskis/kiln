@@ -44,14 +44,7 @@ pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
         return Ok(Some(PassLock { _file: file }));
     }
     let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        Ok(None)
-    } else {
-        Err(format!(
-            "the pass lock {} cannot be taken: {err}",
-            path.display()
-        ))
-    }
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(None) } else { Err(format!("the pass lock {} cannot be taken: {err}", path.display())) }
 }
 
 /// For tests that take the lock again after it was dropped: whether it is free within two seconds.
@@ -98,9 +91,7 @@ mod tests {
     #[test]
     fn a_missing_directory_is_an_error_not_a_held_lock() {
         let dir = tempfile::tempdir().unwrap();
-        let err = try_lock(&dir.path().join("nope").join("pass.lock"))
-            .err()
-            .unwrap();
+        let err = try_lock(&dir.path().join("nope").join("pass.lock")).err().unwrap();
         assert!(err.contains("cannot be opened"), "{err}");
         assert!(!dir.path().join("nope").exists());
     }
@@ -110,10 +101,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pass.lock");
         let _lock = try_lock(&path).unwrap().unwrap();
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     /// Not a test of its own: the child the next test spawns. It takes the lock
@@ -135,24 +123,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pass.lock");
         let mut child = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "shared::lock::tests::lock_holder_child",
-                "--nocapture",
-                "--test-threads=1",
-            ])
+            .args(["--exact", "shared::lock::tests::lock_holder_child", "--nocapture", "--test-threads=1"])
             .env("KILN_TEST_LOCK_PATH", &path)
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         // The harness prints its own "test … ... " prefix on the same line.
-        while !lines
-            .next()
-            .expect("the holder ended before it locked")
-            .unwrap()
-            .ends_with("LOCKED")
-        {}
+        while !lines.next().expect("the holder ended before it locked").unwrap().ends_with("LOCKED") {}
         assert!(try_lock(&path).unwrap().is_none(), "the child holds it");
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
         child.wait().unwrap();
@@ -162,10 +140,7 @@ mod tests {
     #[test]
     fn the_implement_lock_sits_beside_the_database_and_is_not_another_loops() {
         let db = Path::new("/var/lib/kiln/kiln.db");
-        assert_eq!(
-            implement_lock_path(db),
-            Path::new("/var/lib/kiln/implement.lock")
-        );
+        assert_eq!(implement_lock_path(db), Path::new("/var/lib/kiln/implement.lock"));
         for other in ["intake.lock", "merge.lock"] {
             assert_ne!(implement_lock_path(db), db.with_file_name(other));
         }

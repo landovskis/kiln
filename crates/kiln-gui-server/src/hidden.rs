@@ -77,9 +77,7 @@ impl fmt::Display for TokenError {
         f.write_str(match self {
             TokenError::Missing => "the hidden-test token file does not exist",
             TokenError::Unreadable => "the hidden-test token file is not a readable regular file",
-            TokenError::TooPermissive => {
-                "the hidden-test token file must not be accessible to group or others (mode 0600)"
-            }
+            TokenError::TooPermissive => "the hidden-test token file must not be accessible to group or others (mode 0600)",
             TokenError::Empty => "the hidden-test token file is empty",
         })
     }
@@ -89,13 +87,8 @@ impl std::error::Error for TokenError {}
 
 /// Reads the token from `path`: a regular file with no group or other permission, not empty.
 pub fn load_token(path: &Path) -> Result<Token, TokenError> {
-    let mut file = std::fs::File::open(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            TokenError::Missing
-        } else {
-            TokenError::Unreadable
-        }
-    })?;
+    let mut file =
+        std::fs::File::open(path).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { TokenError::Missing } else { TokenError::Unreadable })?;
     // The mode of the opened file, so it cannot change between the check and the read.
     let meta = file.metadata().map_err(|_| TokenError::Unreadable)?;
     if !meta.is_file() {
@@ -105,8 +98,7 @@ pub fn load_token(path: &Path) -> Result<Token, TokenError> {
         return Err(TokenError::TooPermissive);
     }
     let mut text = String::new();
-    file.read_to_string(&mut text)
-        .map_err(|_| TokenError::Unreadable)?;
+    file.read_to_string(&mut text).map_err(|_| TokenError::Unreadable)?;
     let text = text.strip_suffix('\n').unwrap_or(&text);
     if text.trim().is_empty() {
         return Err(TokenError::Empty);
@@ -117,8 +109,7 @@ pub fn load_token(path: &Path) -> Result<Token, TokenError> {
 /// Answers `GET /api/issue/{raw}/hidden-tests`.
 pub(crate) fn respond(app: &App, raw: &str, req: &Req) -> Resp {
     let mut resp = answer(app, raw, req);
-    resp.headers
-        .push(("Cache-Control".to_string(), "no-store".to_string()));
+    resp.headers.push(("Cache-Control".to_string(), "no-store".to_string()));
     resp
 }
 
@@ -130,21 +121,14 @@ fn answer(app: &App, raw: &str, req: &Req) -> Resp {
     let Some(token) = &app.hidden_token else {
         return error(404, "not available");
     };
-    let presented = req
-        .authorization
-        .as_deref()
-        .and_then(|v| v.strip_prefix("Bearer "));
+    let presented = req.authorization.as_deref().and_then(|v| v.strip_prefix("Bearer "));
     if !presented.is_some_and(|p| token.matches(p)) {
         let mut resp = error(401, "token required");
-        resp.headers
-            .push(("WWW-Authenticate".to_string(), "Bearer".to_string()));
+        resp.headers.push(("WWW-Authenticate".to_string(), "Bearer".to_string()));
         return resp;
     }
     match app.hidden.report(&key) {
-        Some(report) => json(
-            200,
-            serde_json::to_vec(&serde_json::json!({ "report": report })).unwrap_or_default(),
-        ),
+        Some(report) => json(200, serde_json::to_vec(&serde_json::json!({ "report": report })).unwrap_or_default()),
         None => error(404, "no report"),
     }
 }
@@ -158,10 +142,7 @@ pub(crate) struct Fixed {
 #[cfg(test)]
 impl Fixed {
     pub(crate) fn new(key: &str, report: &str) -> Fixed {
-        Fixed {
-            key: key.into(),
-            report: report.into(),
-        }
+        Fixed { key: key.into(), report: report.into() }
     }
 }
 
@@ -192,19 +173,14 @@ mod tests {
     }
 
     fn header<'a>(resp: &'a Resp, name: &str) -> Option<&'a str> {
-        resp.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        resp.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
     fn fixture(dir: &TempDir) -> App {
         let db = db(dir);
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         put(&db, "p1", "CLM-2", "Plan", "intake", 100, None);
-        app(dir)
-            .with_hidden(Box::new(Fixed::new("CLM-1", MARKER)))
-            .with_hidden_token(Token::for_test(TOKEN))
+        app(dir).with_hidden(Box::new(Fixed::new("CLM-1", MARKER))).with_hidden_token(Token::for_test(TOKEN))
     }
 
     fn token_file(dir: &TempDir, name: &str, mode: u32, content: &str) -> std::path::PathBuf {
@@ -235,28 +211,18 @@ mod tests {
         for auth in cases {
             let resp = app.handle(&with_auth("/api/issue/CLM-1/hidden-tests", auth));
             assert_eq!(resp.status, 401, "{auth:?}");
-            assert_eq!(
-                String::from_utf8(resp.body.clone()).unwrap(),
-                "{\"error\":\"token required\"}"
-            );
+            assert_eq!(String::from_utf8(resp.body.clone()).unwrap(), "{\"error\":\"token required\"}");
             assert_eq!(header(&resp, "WWW-Authenticate"), Some("Bearer"));
             assert_eq!(header(&resp, "Cache-Control"), Some("no-store"));
         }
-        assert_eq!(
-            app.handle(&with_auth("/api/issue/CLM-1/hidden-tests", Some(&right)))
-                .status,
-            200
-        );
+        assert_eq!(app.handle(&with_auth("/api/issue/CLM-1/hidden-tests", Some(&right))).status, 200);
     }
 
     #[test]
     fn a_right_token_returns_the_report_with_no_store() {
         let dir = TempDir::new();
         let app = fixture(&dir);
-        let resp = app.handle(&with_auth(
-            "/api/issue/CLM-1/hidden-tests",
-            Some(&format!("Bearer {TOKEN}")),
-        ));
+        let resp = app.handle(&with_auth("/api/issue/CLM-1/hidden-tests", Some(&format!("Bearer {TOKEN}"))));
         assert_eq!(resp.status, 200);
         assert_eq!(header(&resp, "Cache-Control"), Some("no-store"));
         assert_eq!(header(&resp, "Content-Type"), Some("application/json"));
@@ -268,15 +234,9 @@ mod tests {
     fn a_source_with_no_report_is_404_even_with_the_token() {
         let dir = TempDir::new();
         let app = fixture(&dir);
-        let resp = app.handle(&with_auth(
-            "/api/issue/CLM-2/hidden-tests",
-            Some(&format!("Bearer {TOKEN}")),
-        ));
+        let resp = app.handle(&with_auth("/api/issue/CLM-2/hidden-tests", Some(&format!("Bearer {TOKEN}"))));
         assert_eq!(resp.status, 404);
-        assert_eq!(
-            String::from_utf8(resp.body.clone()).unwrap(),
-            "{\"error\":\"no report\"}"
-        );
+        assert_eq!(String::from_utf8(resp.body.clone()).unwrap(), "{\"error\":\"no report\"}");
         assert_eq!(header(&resp, "Cache-Control"), Some("no-store"));
         // Without the token it is still 401: the answer does not tell whether a report exists.
         assert_eq!(app_status(&app, "/api/issue/CLM-2/hidden-tests", None), 401);
@@ -295,10 +255,7 @@ mod tests {
         for auth in [None, Some("Bearer anything")] {
             let resp = app.handle(&with_auth("/api/issue/CLM-1/hidden-tests", auth));
             assert_eq!(resp.status, 404);
-            assert_eq!(
-                String::from_utf8(resp.body.clone()).unwrap(),
-                "{\"error\":\"not available\"}"
-            );
+            assert_eq!(String::from_utf8(resp.body.clone()).unwrap(), "{\"error\":\"not available\"}");
             assert_eq!(header(&resp, "Cache-Control"), Some("no-store"));
             assert!(header(&resp, "WWW-Authenticate").is_none());
         }
@@ -309,10 +266,7 @@ mod tests {
         let dir = TempDir::new();
         let app = fixture(&dir);
         for key in ["..", "%2e%2e", "a%2Fb", "%00", "%27"] {
-            let resp = app.handle(&with_auth(
-                &format!("/api/issue/{key}/hidden-tests"),
-                Some(&format!("Bearer {TOKEN}")),
-            ));
+            let resp = app.handle(&with_auth(&format!("/api/issue/{key}/hidden-tests"), Some(&format!("Bearer {TOKEN}"))));
             assert_eq!(resp.status, 404, "{key}");
             assert_eq!(header(&resp, "Cache-Control"), Some("no-store"), "{key}");
         }
@@ -322,10 +276,7 @@ mod tests {
     fn only_get_reaches_the_route() {
         let dir = TempDir::new();
         let app = fixture(&dir);
-        let mut req = with_auth(
-            "/api/issue/CLM-1/hidden-tests",
-            Some(&format!("Bearer {TOKEN}")),
-        );
+        let mut req = with_auth("/api/issue/CLM-1/hidden-tests", Some(&format!("Bearer {TOKEN}")));
         req.method = "POST".into();
         assert_eq!(app.handle(&req).status, 405);
     }
@@ -334,17 +285,7 @@ mod tests {
     fn matches_is_exact() {
         let t = Token::for_test("abc");
         assert!(t.matches("abc"));
-        for no in [
-            "abd",
-            "ab",
-            "abcd",
-            "",
-            "ABC",
-            "abc\n",
-            "\u{e9}bc",
-            "abc\u{e9}",
-            "xbc",
-        ] {
+        for no in ["abd", "ab", "abcd", "", "ABC", "abc\n", "\u{e9}bc", "abc\u{e9}", "xbc"] {
             assert!(!t.matches(no), "{no:?}");
         }
         let u = Token::for_test("t\u{f6}ken-\u{1f510}");
@@ -359,11 +300,7 @@ mod tests {
         let dir = TempDir::new();
         for mode in [0o644, 0o640, 0o604, 0o660, 0o666, 0o601, 0o710] {
             let path = token_file(&dir, &format!("t{mode:o}"), mode, "abc\n");
-            assert_eq!(
-                load_token(&path).err(),
-                Some(TokenError::TooPermissive),
-                "{mode:o}"
-            );
+            assert_eq!(load_token(&path).err(), Some(TokenError::TooPermissive), "{mode:o}");
         }
         for mode in [0o600, 0o400] {
             let path = token_file(&dir, &format!("ok{mode:o}"), mode, "abc\n");
@@ -379,43 +316,20 @@ mod tests {
         assert!(t.matches("abc\n"));
         let t = load_token(&token_file(&dir, "b", 0o600, "abc")).unwrap();
         assert!(t.matches("abc"));
-        assert_eq!(
-            load_token(&token_file(&dir, "c", 0o600, "")).err(),
-            Some(TokenError::Empty)
-        );
-        assert_eq!(
-            load_token(&token_file(&dir, "d", 0o600, "\n")).err(),
-            Some(TokenError::Empty)
-        );
+        assert_eq!(load_token(&token_file(&dir, "c", 0o600, "")).err(), Some(TokenError::Empty));
+        assert_eq!(load_token(&token_file(&dir, "d", 0o600, "\n")).err(), Some(TokenError::Empty));
         // Only whitespace after the one trailing newline is gone: no usable token.
-        for (name, content) in [
-            ("e", "   \n"),
-            ("f", "\t"),
-            ("g", "\n\n"),
-            ("h", " \r\n"),
-            ("i", "  "),
-        ] {
-            assert_eq!(
-                load_token(&token_file(&dir, name, 0o600, content)).err(),
-                Some(TokenError::Empty),
-                "{content:?}"
-            );
+        for (name, content) in [("e", "   \n"), ("f", "\t"), ("g", "\n\n"), ("h", " \r\n"), ("i", "  ")] {
+            assert_eq!(load_token(&token_file(&dir, name, 0o600, content)).err(), Some(TokenError::Empty), "{content:?}");
         }
         // A token with inner or edge whitespace is otherwise kept as written.
-        assert!(
-            load_token(&token_file(&dir, "j", 0o600, " a b \n"))
-                .unwrap()
-                .matches(" a b ")
-        );
+        assert!(load_token(&token_file(&dir, "j", 0o600, " a b \n")).unwrap().matches(" a b "));
     }
 
     #[test]
     fn a_missing_or_non_file_token_path_is_a_distinct_error() {
         let dir = TempDir::new();
-        assert_eq!(
-            load_token(&dir.path().join("nope")).err(),
-            Some(TokenError::Missing)
-        );
+        assert_eq!(load_token(&dir.path().join("nope")).err(), Some(TokenError::Missing));
         assert_eq!(load_token(dir.path()).err(), Some(TokenError::Unreadable));
         let bin = dir.path().join("bin");
         std::fs::write(&bin, [0xff, 0xfe, 0x00]).unwrap();
@@ -429,12 +343,7 @@ mod tests {
         let token = load_token(&token_file(&dir, "a", 0o600, "very-secret-value\n")).unwrap();
         assert_eq!(format!("{token:?}"), "Token(<redacted>)");
         assert_eq!(format!("{token:#?}"), "Token(<redacted>)");
-        for e in [
-            TokenError::Missing,
-            TokenError::Unreadable,
-            TokenError::TooPermissive,
-            TokenError::Empty,
-        ] {
+        for e in [TokenError::Missing, TokenError::Unreadable, TokenError::TooPermissive, TokenError::Empty] {
             assert!(!format!("{e} {e:?}").contains("very-secret"));
         }
     }
@@ -443,41 +352,21 @@ mod tests {
     fn the_report_never_appears_elsewhere() {
         let dir = TempDir::new();
         let app = fixture(&dir);
-        let paths = [
-            "/api/overview",
-            "/api/line/cityloom",
-            "/api/issue/CLM-1",
-            "/api/issue/CLM-2",
-            "/api/attention",
-            "/api/morning",
-            "/api/health",
-        ];
+        let paths = ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1", "/api/issue/CLM-2", "/api/attention", "/api/morning", "/api/health"];
         let bearer = format!("Bearer {TOKEN}");
         for path in paths {
             for auth in [None, Some(bearer.as_str())] {
                 let resp = app.handle(&with_auth(path, auth));
                 assert_eq!(resp.status, 200, "{path}");
-                assert!(
-                    !String::from_utf8_lossy(&resp.body).contains(MARKER),
-                    "{path} body"
-                );
-                assert!(
-                    resp.headers
-                        .iter()
-                        .all(|(k, v)| !k.contains(MARKER) && !v.contains(MARKER)),
-                    "{path} headers"
-                );
+                assert!(!String::from_utf8_lossy(&resp.body).contains(MARKER), "{path} body");
+                assert!(resp.headers.iter().all(|(k, v)| !k.contains(MARKER) && !v.contains(MARKER)), "{path} headers");
             }
         }
         // The hidden endpoint for another key, with and without the token.
         for auth in [None, Some(bearer.as_str())] {
             let resp = app.handle(&with_auth("/api/issue/CLM-2/hidden-tests", auth));
             assert!(!String::from_utf8_lossy(&resp.body).contains(MARKER));
-            assert!(
-                resp.headers
-                    .iter()
-                    .all(|(k, v)| !k.contains(MARKER) && !v.contains(MARKER))
-            );
+            assert!(resp.headers.iter().all(|(k, v)| !k.contains(MARKER) && !v.contains(MARKER)));
         }
         // The issue says a token is needed, and nothing more.
         let (_, issue) = get(&app, "/api/issue/CLM-1");
@@ -507,11 +396,7 @@ mod tests {
             for auth in [None, Some(right.as_str()), Some(wrong)] {
                 let resp = app.handle(&with_auth(path, auth));
                 let body = String::from_utf8_lossy(&resp.body).into_owned();
-                let headers: String = resp
-                    .headers
-                    .iter()
-                    .map(|(k, v)| format!("{k}: {v}\n"))
-                    .collect();
+                let headers: String = resp.headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
                 for secret in [TOKEN, "wrong-token-value", right.as_str(), wrong] {
                     assert!(!body.contains(secret), "{path} body leaks");
                     assert!(!headers.contains(secret), "{path} headers leak");
@@ -546,12 +431,8 @@ mod tests {
                     let text = std::fs::read_to_string(&path).unwrap();
                     for (n, line) in text.lines().enumerate() {
                         for bad in &forbidden {
-                            let found = line.match_indices(bad.as_str()).any(|(i, _)| {
-                                !line[..i]
-                                    .chars()
-                                    .next_back()
-                                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                            });
+                            let found =
+                                line.match_indices(bad.as_str()).any(|(i, _)| !line[..i].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_'));
                             assert!(!found, "{}:{} uses {bad}", path.display(), n + 1);
                         }
                     }

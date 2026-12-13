@@ -36,14 +36,10 @@ pub trait GhRunner {
 /// Both streams of a finished command, whatever its exit status; a failure that printed nothing
 /// is an error, since nothing says what it read.
 pub(crate) fn read_lenient(output: std::process::Output) -> Result<(String, String), SourceError> {
-    let stdout =
-        String::from_utf8(output.stdout).map_err(|e| SourceError::Malformed(e.to_string()))?;
+    let stdout = String::from_utf8(output.stdout).map_err(|e| SourceError::Malformed(e.to_string()))?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     if !output.status.success() && stdout.trim().is_empty() && stderr.trim().is_empty() {
-        return Err(SourceError::Command(format!(
-            "gh failed ({}) and said nothing",
-            output.status
-        )));
+        return Err(SourceError::Command(format!("gh failed ({}) and said nothing", output.status)));
     }
     Ok((stdout, stderr))
 }
@@ -59,20 +55,10 @@ pub struct Gh;
 
 /// Runs a program as `gh` and gives its standard output and error; a failure quotes the
 /// standard error redacted. A function of the program so a test can use a fake one.
-pub(crate) fn run_program(
-    program: &std::ffi::OsStr,
-    args: &[String],
-) -> Result<(String, String), SourceError> {
-    let output = Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?;
+pub(crate) fn run_program(program: &std::ffi::OsStr, args: &[String]) -> Result<(String, String), SourceError> {
+    let output = Command::new(program).args(args).output().map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?;
     if !output.status.success() {
-        return Err(SourceError::Command(format!(
-            "gh {} failed: {}",
-            args.join(" "),
-            redact(String::from_utf8_lossy(&output.stderr).trim(), &[])
-        )));
+        return Err(SourceError::Command(format!("gh {} failed: {}", args.join(" "), redact(String::from_utf8_lossy(&output.stderr).trim(), &[]))));
     }
     read_lenient(output)
 }
@@ -87,12 +73,7 @@ impl GhRunner for Gh {
     }
 
     fn run_lenient(&self, args: &[String]) -> Result<(String, String), SourceError> {
-        read_lenient(
-            Command::new("gh")
-                .args(args)
-                .output()
-                .map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?,
-        )
+        read_lenient(Command::new("gh").args(args).output().map_err(|e| SourceError::Command(format!("gh cannot be run: {e}")))?)
     }
 }
 
@@ -134,11 +115,7 @@ impl GhRunner for ShellGh<'_> {
     fn run_with_stderr(&self, args: &[String]) -> Result<(String, String), SourceError> {
         let out = self.ended(args)?;
         if out.status != Some(0) {
-            return Err(SourceError::Command(format!(
-                "gh {} failed: {}",
-                args.join(" "),
-                redact(out.stderr.trim(), &[])
-            )));
+            return Err(SourceError::Command(format!("gh {} failed: {}", args.join(" "), redact(out.stderr.trim(), &[]))));
         }
         Ok((out.stdout, out.stderr))
     }
@@ -146,10 +123,7 @@ impl GhRunner for ShellGh<'_> {
     fn run_lenient(&self, args: &[String]) -> Result<(String, String), SourceError> {
         let out = self.ended(args)?;
         if out.status != Some(0) && out.stdout.trim().is_empty() && out.stderr.trim().is_empty() {
-            return Err(SourceError::Command(format!(
-                "gh failed ({:?}) and said nothing",
-                out.status
-            )));
+            return Err(SourceError::Command(format!("gh failed ({:?}) and said nothing", out.status)));
         }
         Ok((out.stdout, out.stderr))
     }
@@ -168,22 +142,13 @@ impl<R: GhRunner> GitHub<R> {
     /// The factory PRs (bot-authored) whose head is the branch, any state.
     fn factory_prs(&self, branch: &str) -> Result<Vec<Value>, SourceError> {
         let owner = self.repo.split('/').next().unwrap_or_default();
-        let endpoint = format!(
-            "repos/{}/pulls?head={owner}:{branch}&state=all&per_page=100",
-            self.repo
-        );
+        let endpoint = format!("repos/{}/pulls?head={owner}:{branch}&state=all&per_page=100", self.repo);
         let text = self.runner.run(&["api".to_string(), endpoint])?;
-        let list: Value = serde_json::from_str(&text)
-            .map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
-        let prs = list
-            .as_array()
-            .ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?;
+        let list: Value = serde_json::from_str(&text).map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))?;
+        let prs = list.as_array().ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?;
         Ok(prs
             .iter()
-            .filter(|pr| {
-                pr.pointer("/head/ref").and_then(Value::as_str) == Some(branch)
-                    && pr.pointer("/user/type").and_then(Value::as_str) == Some("Bot")
-            })
+            .filter(|pr| pr.pointer("/head/ref").and_then(Value::as_str) == Some(branch) && pr.pointer("/user/type").and_then(Value::as_str) == Some("Bot"))
             .cloned()
             .collect())
     }
@@ -194,35 +159,18 @@ impl<R: GhRunner> PrSource for GitHub<R> {
     /// else the latest by number; and whether any factory PR was merged.
     fn prs_for_branch(&self, branch: &str) -> Result<BranchPrs, SourceError> {
         let mut prs = self.factory_prs(branch)?;
-        let merged = prs
-            .iter()
-            .any(|pr| pr.get("merged_at").is_some_and(|m| !m.is_null()));
-        prs.sort_by_key(|pr| {
-            (
-                pr.get("state").and_then(Value::as_str) == Some("open"),
-                pr.get("number").and_then(Value::as_u64),
-            )
-        });
+        let merged = prs.iter().any(|pr| pr.get("merged_at").is_some_and(|m| !m.is_null()));
+        prs.sort_by_key(|pr| (pr.get("state").and_then(Value::as_str) == Some("open"), pr.get("number").and_then(Value::as_u64)));
         let Some(pr) = prs.last() else {
             return Ok(BranchPrs { pr: None, merged });
         };
         let field = |p: &str| SourceError::Malformed(format!("a pull request has no {p}"));
         let pr = PrFacts {
-            number: pr
-                .get("number")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| field("number"))?,
+            number: pr.get("number").and_then(Value::as_u64).ok_or_else(|| field("number"))?,
             open: pr.get("state").and_then(Value::as_str) == Some("open"),
-            head: pr
-                .pointer("/head/sha")
-                .and_then(Value::as_str)
-                .ok_or_else(|| field("head sha"))?
-                .to_string(),
+            head: pr.pointer("/head/sha").and_then(Value::as_str).ok_or_else(|| field("head sha"))?.to_string(),
         };
-        Ok(BranchPrs {
-            pr: Some(pr),
-            merged,
-        })
+        Ok(BranchPrs { pr: Some(pr), merged })
     }
 }
 
@@ -230,65 +178,33 @@ impl<R: GhRunner> PrSource for GitHub<R> {
 const OPEN_PR_LIMIT: usize = 200;
 
 fn json_of(text: &str) -> Result<Value, SourceError> {
-    serde_json::from_str(text)
-        .map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))
+    serde_json::from_str(text).map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))
 }
 
 /// Whether the branch names an issue: it holds `clm-<n>`. An integration branch is not one.
 fn is_issue_branch(head: &str) -> bool {
-    !head.starts_with("integration/")
-        && head
-            .match_indices("clm-")
-            .any(|(i, _)| head[i + 4..].starts_with(|c: char| c.is_ascii_digit()))
+    !head.starts_with("integration/") && head.match_indices("clm-").any(|(i, _)| head[i + 4..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 impl<R: GhRunner> OpenPrs for GitHub<R> {
     /// `gh pr list` names the open PRs; the REST author type of each one on an issue's branch says whether the App opened it.
     fn open_factory_prs(&self) -> Result<u32, SourceError> {
-        let args = [
-            "pr",
-            "list",
-            "--repo",
-            &self.repo,
-            "--state",
-            "open",
-            "--limit",
-            &OPEN_PR_LIMIT.to_string(),
-            "--json",
-            "number,headRefName,author",
-        ];
+        let args = ["pr", "list", "--repo", &self.repo, "--state", "open", "--limit", &OPEN_PR_LIMIT.to_string(), "--json", "number,headRefName,author"];
         let list = json_of(&self.runner.run(&args.map(String::from))?)?;
-        let prs = list
-            .as_array()
-            .ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?;
+        let prs = list.as_array().ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?;
         if prs.len() >= OPEN_PR_LIMIT {
-            return Err(SourceError::Malformed(format!(
-                "{} open PRs fill the listing; some may be unread",
-                prs.len()
-            )));
+            return Err(SourceError::Malformed(format!("{} open PRs fill the listing; some may be unread", prs.len())));
         }
         let mut count = 0;
         for pr in prs {
-            let head = pr
-                .get("headRefName")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    SourceError::Malformed("a pull request has no headRefName".to_string())
-                })?;
+            let head = pr.get("headRefName").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed("a pull request has no headRefName".to_string()))?;
             if !is_issue_branch(head) {
                 continue;
             }
-            let number = pr.get("number").and_then(Value::as_u64).ok_or_else(|| {
-                SourceError::Malformed("a pull request has no number".to_string())
-            })?;
+            let number = pr.get("number").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a pull request has no number".to_string()))?;
             let endpoint = format!("repos/{}/pulls/{number}", self.repo);
             // The jq expression is a fixed constant, never built from input.
-            let author = self.runner.run(&[
-                "api".to_string(),
-                endpoint,
-                "--jq".to_string(),
-                ".user.type".to_string(),
-            ])?;
+            let author = self.runner.run(&["api".to_string(), endpoint, "--jq".to_string(), ".user.type".to_string()])?;
             if author.trim() == "Bot" {
                 count += 1;
             }
@@ -304,15 +220,9 @@ pub trait BranchHasPr {
 
 impl<R: GhRunner> BranchHasPr for GitHub<R> {
     fn has_pr(&self, branch: &str) -> Result<bool, SourceError> {
-        let args = [
-            "pr", "list", "--repo", &self.repo, "--head", branch, "--state", "all", "--json",
-            "number",
-        ];
+        let args = ["pr", "list", "--repo", &self.repo, "--head", branch, "--state", "all", "--json", "number"];
         let list = json_of(&self.runner.run(&args.map(String::from))?)?;
-        Ok(!list
-            .as_array()
-            .ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?
-            .is_empty())
+        Ok(!list.as_array().ok_or_else(|| SourceError::Malformed("gh did not answer with a list".to_string()))?.is_empty())
     }
 }
 
@@ -346,10 +256,7 @@ impl Remote for OriginGit {
             .output()
             .map_err(|e| SourceError::Command(format!("git cannot be run: {e}")))?;
         if !output.status.success() {
-            return Err(SourceError::Command(format!(
-                "git ls-remote failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            return Err(SourceError::Command(format!("git ls-remote failed: {}", String::from_utf8_lossy(&output.stderr).trim())));
         }
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -368,11 +275,7 @@ pub struct LocalWork<P: BranchHasPr, G: Remote> {
 
 impl<P: BranchHasPr, G: Remote> LocalWork<P, G> {
     pub fn new(worktrees: PathBuf, prs: P, remote: G) -> LocalWork<P, G> {
-        LocalWork {
-            worktrees,
-            prs,
-            remote,
-        }
+        LocalWork { worktrees, prs, remote }
     }
 }
 
@@ -380,28 +283,16 @@ impl<P: BranchHasPr, G: Remote> TakenElsewhere for LocalWork<P, G> {
     fn has_work(&self, identifier: &str, branch: &str) -> Result<bool, SourceError> {
         // A branch comes from Linear: one that git could read as an option is refused before anything runs.
         if branch.is_empty() || branch.starts_with('-') {
-            return Err(SourceError::Malformed(format!(
-                "{branch:?} is not a branch name"
-            )));
+            return Err(SourceError::Malformed(format!("{branch:?} is not a branch name")));
         }
         // A missing folder is an error: it must never read as "no worktrees".
-        let meta = std::fs::metadata(&self.worktrees).map_err(|e| {
-            SourceError::Command(format!(
-                "the worktrees folder {} cannot be read: {e}",
-                self.worktrees.display()
-            ))
-        })?;
+        let meta = std::fs::metadata(&self.worktrees)
+            .map_err(|e| SourceError::Command(format!("the worktrees folder {} cannot be read: {e}", self.worktrees.display())))?;
         if !meta.is_dir() {
-            return Err(SourceError::Command(format!(
-                "{} is not a folder",
-                self.worktrees.display()
-            )));
+            return Err(SourceError::Command(format!("{} is not a folder", self.worktrees.display())));
         }
-        if identifier.is_empty() || identifier.contains(['/', '\\']) || identifier.starts_with('.')
-        {
-            return Err(SourceError::Malformed(format!(
-                "{identifier:?} is not an issue key"
-            )));
+        if identifier.is_empty() || identifier.contains(['/', '\\']) || identifier.starts_with('.') {
+            return Err(SourceError::Malformed(format!("{identifier:?} is not an issue key")));
         }
         if self.worktrees.join(identifier.to_lowercase()).is_dir() {
             return Ok(true);
@@ -425,69 +316,35 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("gh");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\necho 'HTTP 401 Bearer abcdef0123456789abcdef' >&2\nexit 1\n",
-        )
-        .unwrap();
+        std::fs::write(&fake, "#!/bin/sh\necho 'HTTP 401 Bearer abcdef0123456789abcdef' >&2\nexit 1\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let args = vec!["api".to_string(), "repos/o/r".to_string()];
-        for result in [
-            run_program(fake.as_os_str(), &args).map(|o| o.0),
-            run_program(fake.as_os_str(), &args).map(|o| o.1),
-        ] {
+        for result in [run_program(fake.as_os_str(), &args).map(|o| o.0), run_program(fake.as_os_str(), &args).map(|o| o.1)] {
             let err = result.unwrap_err().to_string();
-            assert!(
-                err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"),
-                "{err}"
-            );
+            assert!(err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"), "{err}");
         }
     }
 
     fn timed_out() -> crate::shared::shell::CmdOut {
-        crate::shared::shell::CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: None,
-        }
+        crate::shared::shell::CmdOut { stdout: String::new(), stderr: String::new(), status: None }
     }
 
     #[test]
     fn a_gh_read_that_times_out_is_a_failed_read_with_the_limit_set() {
-        let shell =
-            crate::shared::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]);
+        let shell = crate::shared::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]);
         let gh = ShellGh { shell: &shell };
         let args = vec!["pr".to_string(), "view".to_string(), "7".to_string()];
         assert!(gh.run(&args).unwrap_err().to_string().contains("timed out"));
-        assert!(
-            gh.run_with_stderr(&args)
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
-        assert!(
-            gh.run_lenient(&args)
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
+        assert!(gh.run_with_stderr(&args).unwrap_err().to_string().contains("timed out"));
+        assert!(gh.run_lenient(&args).unwrap_err().to_string().contains("timed out"));
         let calls = shell.calls.borrow();
         assert_eq!(calls.len(), 3);
-        assert!(
-            calls.iter().all(|c| c.program == "gh"
-                && c.args == args
-                && c.timeout == std::time::Duration::from_secs(60)),
-            "{calls:?}"
-        );
+        assert!(calls.iter().all(|c| c.program == "gh" && c.args == args && c.timeout == std::time::Duration::from_secs(60)), "{calls:?}");
     }
 
     #[test]
     fn a_shell_gh_gives_its_output_and_quotes_a_failure_redacted() {
-        let ok = |out: &str, err: &str, code: i32| crate::shared::shell::CmdOut {
-            stdout: out.into(),
-            stderr: err.into(),
-            status: Some(code),
-        };
+        let ok = |out: &str, err: &str, code: i32| crate::shared::shell::CmdOut { stdout: out.into(), stderr: err.into(), status: Some(code) };
         let shell = crate::shared::shell::Recorder::new(vec![
             ok("[1]", "", 0),
             ok("", "HTTP 401 Bearer abcdef0123456789abcdef", 1),
@@ -499,15 +356,9 @@ mod tests {
         let args = vec!["api".to_string()];
         assert_eq!(gh.run(&args).unwrap(), "[1]");
         let err = gh.run(&args).unwrap_err().to_string();
-        assert!(
-            err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"),
-            "{err}"
-        );
+        assert!(err.contains("HTTP 401") && !err.contains("abcdef0123456789abcdef"), "{err}");
         // The lenient read keeps what a failing command printed, and fails only when it printed nothing.
-        assert_eq!(
-            gh.run_lenient(&args).unwrap(),
-            ("[{}]".to_string(), String::new())
-        );
+        assert_eq!(gh.run_lenient(&args).unwrap(), ("[{}]".to_string(), String::new()));
         assert_eq!(gh.run_lenient(&args).unwrap().1, "no checks reported");
         assert!(gh.run_lenient(&args).is_err());
     }
@@ -519,10 +370,7 @@ mod tests {
                "merged_at": if merged { json!("2026-12-01T10:00:00Z") } else { Value::Null }})
     }
 
-    fn github(
-        prs: Vec<Value>,
-        asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-    ) -> GitHub<impl GhRunner> {
+    fn github(prs: Vec<Value>, asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>) -> GitHub<impl GhRunner> {
         let text = Value::Array(prs).to_string();
         GitHub::new("o/r".into(), move |args: &[String]| {
             asked.borrow_mut().extend(args.iter().cloned());
@@ -533,63 +381,24 @@ mod tests {
     #[test]
     fn a_pr_whose_author_is_not_a_bot_is_not_a_factory_pr() {
         let asked = Default::default();
-        let gh = github(
-            vec![pr(7, "open", "User", false, "aaa")],
-            std::rc::Rc::clone(&asked),
-        );
-        assert_eq!(
-            gh.prs_for_branch(BRANCH).unwrap(),
-            BranchPrs {
-                pr: None,
-                merged: false
-            }
-        );
+        let gh = github(vec![pr(7, "open", "User", false, "aaa")], std::rc::Rc::clone(&asked));
+        assert_eq!(gh.prs_for_branch(BRANCH).unwrap(), BranchPrs { pr: None, merged: false });
         assert_eq!(asked.borrow()[0], "api");
-        assert_eq!(
-            asked.borrow()[1],
-            format!("repos/o/r/pulls?head=o:{BRANCH}&state=all&per_page=100")
-        );
+        assert_eq!(asked.borrow()[1], format!("repos/o/r/pulls?head=o:{BRANCH}&state=all&per_page=100"));
     }
 
     #[test]
     fn the_open_bot_pr_wins_and_a_merged_one_is_seen() {
-        let gh = github(
-            vec![
-                pr(5, "closed", "Bot", true, "old"),
-                pr(9, "open", "Bot", false, "new"),
-                pr(11, "open", "User", false, "x"),
-            ],
-            Default::default(),
-        );
+        let gh = github(vec![pr(5, "closed", "Bot", true, "old"), pr(9, "open", "Bot", false, "new"), pr(11, "open", "User", false, "x")], Default::default());
         let answer = gh.prs_for_branch(BRANCH).unwrap();
-        assert_eq!(
-            answer.pr,
-            Some(PrFacts {
-                number: 9,
-                open: true,
-                head: "new".into()
-            })
-        );
+        assert_eq!(answer.pr, Some(PrFacts { number: 9, open: true, head: "new".into() }));
         assert!(answer.merged);
     }
 
     #[test]
     fn a_closed_unmerged_pr_is_not_merged() {
-        let gh = github(
-            vec![pr(5, "closed", "Bot", false, "old")],
-            Default::default(),
-        );
-        assert_eq!(
-            gh.prs_for_branch(BRANCH).unwrap(),
-            BranchPrs {
-                pr: Some(PrFacts {
-                    number: 5,
-                    open: false,
-                    head: "old".into()
-                }),
-                merged: false
-            }
-        );
+        let gh = github(vec![pr(5, "closed", "Bot", false, "old")], Default::default());
+        assert_eq!(gh.prs_for_branch(BRANCH).unwrap(), BranchPrs { pr: Some(PrFacts { number: 5, open: false, head: "old".into() }), merged: false });
     }
 
     #[test]
@@ -602,31 +411,17 @@ mod tests {
             Ok(text.clone())
         });
         let answer = gh.prs_for_branch(BRANCH).unwrap();
-        assert_eq!(
-            answer,
-            BranchPrs {
-                pr: Some(PrFacts {
-                    number: 5,
-                    open: false,
-                    head: "old".into()
-                }),
-                merged: true
-            }
-        );
+        assert_eq!(answer, BranchPrs { pr: Some(PrFacts { number: 5, open: false, head: "old".into() }), merged: true });
         assert_eq!(runs.get(), 1);
     }
 
     #[test]
     fn a_failing_gh_is_an_error() {
-        let gh = GitHub::new("o/r".into(), |_: &[String]| {
-            Err(SourceError::Command("gh failed".into()))
-        });
+        let gh = GitHub::new("o/r".into(), |_: &[String]| Err(SourceError::Command("gh failed".into())));
         assert!(gh.prs_for_branch(BRANCH).is_err());
     }
 
-    fn recorded(
-        answers: Vec<(&'static str, String)>,
-    ) -> (impl GhRunner, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    fn recorded(answers: Vec<(&'static str, String)>) -> (impl GhRunner, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
         let calls: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
         let log = std::rc::Rc::clone(&calls);
         let runner = move |args: &[String]| {
@@ -650,78 +445,39 @@ mod tests {
             {"number": 4, "headRefName": "alex/clm-14-lanes", "author": {"login": "app", "is_bot": true}},
             {"number": 5, "headRefName": "dependabot/cargo/serde", "author": {"login": "dependabot", "is_bot": true}},
         ]);
-        let (runner, calls) = recorded(vec![
-            ("pr list", list.to_string()),
-            ("pulls/1 ", "Bot\n".into()),
-            ("pulls/2 ", "User\n".into()),
-            ("pulls/4 ", "Bot\n".into()),
-        ]);
-        assert_eq!(
-            GitHub::new("o/r".into(), runner)
-                .open_factory_prs()
-                .unwrap(),
-            2
-        );
+        let (runner, calls) =
+            recorded(vec![("pr list", list.to_string()), ("pulls/1 ", "Bot\n".into()), ("pulls/2 ", "User\n".into()), ("pulls/4 ", "Bot\n".into())]);
+        assert_eq!(GitHub::new("o/r".into(), runner).open_factory_prs().unwrap(), 2);
         let calls = calls.borrow();
-        assert_eq!(
-            calls[0],
-            format!(
-                "pr list --repo o/r --state open --limit {OPEN_PR_LIMIT} --json number,headRefName,author"
-            )
-        );
-        assert!(
-            calls.contains(&"api repos/o/r/pulls/1 --jq .user.type".to_string()),
-            "{calls:?}"
-        );
-        assert!(
-            !calls
-                .iter()
-                .any(|c| c.contains("pulls/3") || c.contains("pulls/5")),
-            "only an issue's branch is looked up: {calls:?}"
-        );
+        assert_eq!(calls[0], format!("pr list --repo o/r --state open --limit {OPEN_PR_LIMIT} --json number,headRefName,author"));
+        assert!(calls.contains(&"api repos/o/r/pulls/1 --jq .user.type".to_string()), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("pulls/3") || c.contains("pulls/5")), "only an issue's branch is looked up: {calls:?}");
     }
 
     #[test]
     fn a_full_listing_of_open_prs_is_an_error() {
-        let list: Vec<Value> = (0..OPEN_PR_LIMIT)
-            .map(|n| json!({"number": n, "headRefName": "x", "author": {}}))
-            .collect();
+        let list: Vec<Value> = (0..OPEN_PR_LIMIT).map(|n| json!({"number": n, "headRefName": "x", "author": {}})).collect();
         let (runner, _) = recorded(vec![("pr list", Value::Array(list).to_string())]);
-        assert!(
-            GitHub::new("o/r".into(), runner)
-                .open_factory_prs()
-                .is_err()
-        );
+        assert!(GitHub::new("o/r".into(), runner).open_factory_prs().is_err());
     }
 
     #[test]
     fn a_failing_gh_is_an_error_for_the_open_prs_too() {
-        let gh = GitHub::new("o/r".into(), |_: &[String]| {
-            Err(SourceError::Command("gh failed".into()))
-        });
+        let gh = GitHub::new("o/r".into(), |_: &[String]| Err(SourceError::Command("gh failed".into())));
         assert!(gh.open_factory_prs().is_err());
         assert!(gh.has_pr("b").is_err());
     }
 
     #[test]
     fn a_branch_with_a_pr_of_any_author_is_work() {
-        let (runner, calls) = recorded(vec![
-            ("--head alex/clm-12-a", json!([{"number": 8}]).to_string()),
-            ("--head alex/clm-12-b", "[]".into()),
-        ]);
+        let (runner, calls) = recorded(vec![("--head alex/clm-12-a", json!([{"number": 8}]).to_string()), ("--head alex/clm-12-b", "[]".into())]);
         let gh = GitHub::new("o/r".into(), runner);
         assert!(gh.has_pr("alex/clm-12-a").unwrap());
         assert!(!gh.has_pr("alex/clm-12-b").unwrap());
-        assert_eq!(
-            calls.borrow()[0],
-            "pr list --repo o/r --head alex/clm-12-a --state all --json number"
-        );
+        assert_eq!(calls.borrow()[0], "pr list --repo o/r --head alex/clm-12-a --state all --json number");
     }
 
-    struct Heads(
-        Result<Vec<String>, SourceError>,
-        std::cell::RefCell<Vec<String>>,
-    );
+    struct Heads(Result<Vec<String>, SourceError>, std::cell::RefCell<Vec<String>>);
 
     impl Remote for Heads {
         fn heads(&self, pattern: &str) -> Result<Vec<String>, SourceError> {
@@ -738,46 +494,23 @@ mod tests {
         }
     }
 
-    fn work(
-        dir: &std::path::Path,
-        with_pr: Vec<&'static str>,
-        heads: &[&str],
-    ) -> LocalWork<Prs, Heads> {
-        LocalWork::new(
-            dir.to_path_buf(),
-            Prs(with_pr),
-            Heads(
-                Ok(heads.iter().map(|h| h.to_string()).collect()),
-                Default::default(),
-            ),
-        )
+    fn work(dir: &std::path::Path, with_pr: Vec<&'static str>, heads: &[&str]) -> LocalWork<Prs, Heads> {
+        LocalWork::new(dir.to_path_buf(), Prs(with_pr), Heads(Ok(heads.iter().map(|h| h.to_string()).collect()), Default::default()))
     }
 
     #[test]
     fn an_origin_branch_without_a_pr_is_not_work_by_itself_but_a_worktree_is() {
         let dir = tempfile::tempdir().unwrap();
         let w = work(dir.path(), vec![], &["alex/clm-12-a"]);
-        assert!(
-            !w.has_work("CLM-12", "alex/clm-12").unwrap(),
-            "a branch alone is not work"
-        );
+        assert!(!w.has_work("CLM-12", "alex/clm-12").unwrap(), "a branch alone is not work");
         assert_eq!(*w.remote.1.borrow(), ["alex/clm-12*"]);
         let w = work(dir.path(), vec!["alex/clm-12-a"], &["alex/clm-12-a"]);
-        assert!(
-            w.has_work("CLM-12", "alex/clm-12").unwrap(),
-            "a branch with a PR is"
-        );
+        assert!(w.has_work("CLM-12", "alex/clm-12").unwrap(), "a branch with a PR is");
         let w = work(dir.path(), vec![], &[]);
         assert!(!w.has_work("CLM-12", "alex/clm-12").unwrap());
         std::fs::create_dir(dir.path().join("clm-12")).unwrap();
-        assert!(
-            w.has_work("CLM-12", "alex/clm-12").unwrap(),
-            "a worktree is"
-        );
-        assert!(
-            w.remote.1.borrow().len() == 1,
-            "a worktree needs no remote read"
-        );
+        assert!(w.has_work("CLM-12", "alex/clm-12").unwrap(), "a worktree is");
+        assert!(w.remote.1.borrow().len() == 1, "a worktree needs no remote read");
     }
 
     #[test]
@@ -790,14 +523,7 @@ mod tests {
     #[test]
     fn a_failing_remote_is_an_error_not_no_work() {
         let dir = tempfile::tempdir().unwrap();
-        let w = LocalWork::new(
-            dir.path().to_path_buf(),
-            Prs(vec![]),
-            Heads(
-                Err(SourceError::Command("no network".into())),
-                Default::default(),
-            ),
-        );
+        let w = LocalWork::new(dir.path().to_path_buf(), Prs(vec![]), Heads(Err(SourceError::Command("no network".into())), Default::default()));
         assert!(w.has_work("CLM-12", "alex/clm-12").is_err());
     }
 
@@ -812,18 +538,8 @@ mod tests {
     #[test]
     fn origin_branches_are_listed_by_prefix_from_a_real_remote() {
         let git = |dir: &std::path::Path, args: &[&str]| {
-            let out = Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+            let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         };
         let root = tempfile::tempdir().unwrap();
         let (bare, clone) = (root.path().join("bare.git"), root.path().join("clone"));
@@ -834,18 +550,11 @@ mod tests {
         git(&clone, &["remote", "add", "origin", bare.to_str().unwrap()]);
         git(&clone, &["commit", "--allow-empty", "-q", "-m", "first"]);
         for branch in ["alex/clm-12-a", "alex/clm-12-b", "alex/clm-120-other"] {
-            git(
-                &clone,
-                &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
-            );
+            git(&clone, &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")]);
         }
         let heads = OriginGit::new(clone).heads("alex/clm-12-*").unwrap();
         assert_eq!(heads, ["alex/clm-12-a", "alex/clm-12-b"]);
-        assert!(
-            OriginGit::new(root.path().join("nowhere"))
-                .heads("x*")
-                .is_err()
-        );
+        assert!(OriginGit::new(root.path().join("nowhere")).heads("x*").is_err());
     }
 
     #[test]
@@ -854,18 +563,12 @@ mod tests {
         for branch in ["--upload-pack=evil", "-x", ""] {
             let w = work(dir.path(), vec![], &["x"]);
             assert!(w.has_work("CLM-12", branch).is_err(), "{branch:?}");
-            assert!(
-                w.remote.1.borrow().is_empty(),
-                "no remote read for {branch:?}"
-            );
+            assert!(w.remote.1.borrow().is_empty(), "no remote read for {branch:?}");
         }
     }
 
     #[test]
     fn the_listing_puts_double_dash_right_before_the_pattern() {
-        assert_eq!(
-            ls_remote_args("alex/clm-12*"),
-            ["ls-remote", "--heads", "origin", "--", "alex/clm-12*"]
-        );
+        assert_eq!(ls_remote_args("alex/clm-12*"), ["ls-remote", "--heads", "origin", "--", "alex/clm-12*"]);
     }
 }

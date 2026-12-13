@@ -13,19 +13,8 @@ use crate::shared::source::{SourceError, with_retries};
 /// local branch, never forcing either: a dirty or locked worktree is an error
 /// for the caller. An absent worktree or branch is not an error. No remote
 /// branch is touched.
-pub fn remove_worktree(
-    main_checkout: &Path,
-    worktrees: &Path,
-    identifier: &str,
-    branch: &str,
-) -> Result<(), SourceError> {
-    remove_worktree_with(
-        worktrees,
-        identifier,
-        branch,
-        Duration::from_secs(1),
-        &mut |args| run_git(main_checkout, args),
-    )
+pub fn remove_worktree(main_checkout: &Path, worktrees: &Path, identifier: &str, branch: &str) -> Result<(), SourceError> {
+    remove_worktree_with(worktrees, identifier, branch, Duration::from_secs(1), &mut |args| run_git(main_checkout, args))
 }
 
 /// `remove_worktree` with the git runner and the pause between tries given.
@@ -39,31 +28,14 @@ fn remove_worktree_with(
 ) -> Result<(), SourceError> {
     check_branch(branch)?;
     if let Some(dir) = worktree_dir(worktrees, identifier)? {
-        let args = [
-            "worktree".to_string(),
-            "remove".into(),
-            "--".into(),
-            dir.to_string_lossy().into_owned(),
-        ];
+        let args = ["worktree".to_string(), "remove".into(), "--".into(), dir.to_string_lossy().into_owned()];
         with_retries(pause, || run(&args))?;
     }
     // Only a branch that exists is deleted; `for-each-ref` matches by prefix, so compare.
     let wanted = format!("refs/heads/{branch}");
-    let args = [
-        "for-each-ref".to_string(),
-        "--format=%(refname)".into(),
-        wanted.clone(),
-    ];
-    if with_retries(pause, || run(&args))?
-        .lines()
-        .any(|l| l == wanted)
-    {
-        let args = [
-            "branch".to_string(),
-            "-D".into(),
-            "--".into(),
-            branch.to_string(),
-        ];
+    let args = ["for-each-ref".to_string(), "--format=%(refname)".into(), wanted.clone()];
+    if with_retries(pause, || run(&args))?.lines().any(|l| l == wanted) {
+        let args = ["branch".to_string(), "-D".into(), "--".into(), branch.to_string()];
         with_retries(pause, || run(&args))?;
     }
     Ok(())
@@ -71,13 +43,8 @@ fn remove_worktree_with(
 
 /// A branch name is one word that cannot be read as an option or a pattern.
 fn check_branch(branch: &str) -> Result<(), SourceError> {
-    if branch.is_empty()
-        || branch.starts_with('-')
-        || branch.contains(|c: char| c.is_whitespace() || matches!(c, '*' | '?' | '[' | '\\'))
-    {
-        return Err(SourceError::Malformed(format!(
-            "not a usable branch name: {branch:?}"
-        )));
+    if branch.is_empty() || branch.starts_with('-') || branch.contains(|c: char| c.is_whitespace() || matches!(c, '*' | '?' | '[' | '\\')) {
+        return Err(SourceError::Malformed(format!("not a usable branch name: {branch:?}")));
     }
     Ok(())
 }
@@ -86,9 +53,7 @@ fn check_branch(branch: &str) -> Result<(), SourceError> {
 /// `<worktrees root>/<lowercase identifier>` itself, or it is refused.
 fn worktree_dir(worktrees: &Path, identifier: &str) -> Result<Option<PathBuf>, SourceError> {
     if identifier.is_empty() || identifier.contains(['/', '\\']) || identifier.starts_with('.') {
-        return Err(SourceError::Malformed(format!(
-            "not one plain name: {identifier:?}"
-        )));
+        return Err(SourceError::Malformed(format!("not one plain name: {identifier:?}")));
     }
     // No root, no worktree.
     let Ok(root) = std::fs::canonicalize(worktrees) else {
@@ -99,33 +64,19 @@ fn worktree_dir(worktrees: &Path, identifier: &str) -> Result<Option<PathBuf>, S
     if std::fs::symlink_metadata(&dir).is_err() {
         return Ok(None);
     }
-    let resolved = std::fs::canonicalize(&dir)
-        .map_err(|e| SourceError::Command(format!("{} cannot be resolved: {e}", dir.display())))?;
+    let resolved = std::fs::canonicalize(&dir).map_err(|e| SourceError::Command(format!("{} cannot be resolved: {e}", dir.display())))?;
     // Exactly `<root>/<id>`: a link to a sibling worktree would remove the wrong one.
     if resolved != dir {
-        return Err(SourceError::Malformed(format!(
-            "{} is not inside {}",
-            dir.display(),
-            root.display()
-        )));
+        return Err(SourceError::Malformed(format!("{} is not inside {}", dir.display(), root.display())));
     }
     Ok(Some(resolved))
 }
 
 /// Runs git in the main checkout; gives its trimmed standard output.
 fn run_git(main_checkout: &Path, args: &[String]) -> Result<String, SourceError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(main_checkout)
-        .args(args)
-        .output()
-        .map_err(|e| SourceError::Command(format!("git cannot be run: {e}")))?;
+    let output = Command::new("git").arg("-C").arg(main_checkout).args(args).output().map_err(|e| SourceError::Command(format!("git cannot be run: {e}")))?;
     if !output.status.success() {
-        return Err(SourceError::Command(format!(
-            "git {} failed: {}",
-            args[0],
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        return Err(SourceError::Command(format!("git {} failed: {}", args[0], String::from_utf8_lossy(&output.stderr).trim())));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -138,22 +89,11 @@ mod tests {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "-c",
-                "commit.gpgsign=false",
-            ])
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
             .args(args)
             .output()
             .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -166,25 +106,12 @@ mod tests {
         std::fs::create_dir_all(&worktrees).unwrap();
         git(&main, &["init", "-q", "-b", "main"]);
         git(&main, &["commit", "-q", "--allow-empty", "-m", "base"]);
-        git(
-            &main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "factory/clm-12",
-                worktrees.join("clm-12").to_str().unwrap(),
-            ],
-        );
+        git(&main, &["worktree", "add", "-q", "-b", "factory/clm-12", worktrees.join("clm-12").to_str().unwrap()]);
         (tmp, main, worktrees)
     }
 
     fn branches(main: &Path) -> String {
-        git(
-            main,
-            &["branch", "--list", "--format=%(refname:short)", "factory/*"],
-        )
+        git(main, &["branch", "--list", "--format=%(refname:short)", "factory/*"])
     }
 
     #[test]
@@ -202,14 +129,7 @@ mod tests {
         // Nothing to remove, and no such branch either.
         remove_worktree(&main, &worktrees, "CLM-99", "factory/clm-99").unwrap();
         // The directory is gone but the branch is still deleted.
-        git(
-            &main,
-            &[
-                "worktree",
-                "remove",
-                worktrees.join("clm-12").to_str().unwrap(),
-            ],
-        );
+        git(&main, &["worktree", "remove", worktrees.join("clm-12").to_str().unwrap()]);
         assert_eq!(branches(&main), "factory/clm-12");
         remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12").unwrap();
         assert_eq!(branches(&main), "");
@@ -237,10 +157,7 @@ mod tests {
         std::os::unix::fs::symlink(worktrees.join("clm-12"), worktrees.join("clm-13")).unwrap();
         let err = remove_worktree(&main, &worktrees, "CLM-13", "factory/clm-13").unwrap_err();
         assert!(matches!(err, SourceError::Malformed(_)), "{err:?}");
-        assert!(
-            worktrees.join("clm-12").is_dir(),
-            "the other issue's worktree is untouched"
-        );
+        assert!(worktrees.join("clm-12").is_dir(), "the other issue's worktree is untouched");
         assert_eq!(branches(&main), "factory/clm-12");
     }
 
@@ -272,20 +189,12 @@ mod tests {
     #[test]
     fn a_lock_error_is_retried_up_to_five_times_then_reported() {
         let (_tmp, _main, worktrees) = setup();
-        let lock = SourceError::Command(
-            "git worktree failed: fatal: cannot lock ref 'refs/heads/x'".into(),
-        );
+        let lock = SourceError::Command("git worktree failed: fatal: cannot lock ref 'refs/heads/x'".into());
         let mut calls = 0;
-        let err = remove_worktree_with(
-            &worktrees,
-            "CLM-12",
-            "factory/clm-12",
-            Duration::ZERO,
-            &mut |_| {
-                calls += 1;
-                Err(lock.clone())
-            },
-        )
+        let err = remove_worktree_with(&worktrees, "CLM-12", "factory/clm-12", Duration::ZERO, &mut |_| {
+            calls += 1;
+            Err(lock.clone())
+        })
         .unwrap_err();
         assert_eq!(err, lock);
         assert_eq!(calls, 5);
@@ -295,22 +204,14 @@ mod tests {
     fn a_lock_that_clears_is_waited_out_and_the_commands_never_force() {
         let (_tmp, _main, worktrees) = setup();
         let mut seen: Vec<Vec<String>> = Vec::new();
-        remove_worktree_with(
-            &worktrees,
-            "CLM-12",
-            "factory/clm-12",
-            Duration::ZERO,
-            &mut |args| {
-                seen.push(args.to_vec());
-                match (args[0].as_str(), seen.len()) {
-                    ("worktree", 1) => Err(SourceError::Command(
-                        "Unable to create '.git/index.lock': File exists".into(),
-                    )),
-                    ("for-each-ref", _) => Ok("refs/heads/factory/clm-12".into()),
-                    _ => Ok(String::new()),
-                }
-            },
-        )
+        remove_worktree_with(&worktrees, "CLM-12", "factory/clm-12", Duration::ZERO, &mut |args| {
+            seen.push(args.to_vec());
+            match (args[0].as_str(), seen.len()) {
+                ("worktree", 1) => Err(SourceError::Command("Unable to create '.git/index.lock': File exists".into())),
+                ("for-each-ref", _) => Ok("refs/heads/factory/clm-12".into()),
+                _ => Ok(String::new()),
+            }
+        })
         .unwrap();
         let words: Vec<&str> = seen.iter().map(|a| a[0].as_str()).collect();
         assert_eq!(words, ["worktree", "worktree", "for-each-ref", "branch"]);

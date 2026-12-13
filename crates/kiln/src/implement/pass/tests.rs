@@ -8,9 +8,7 @@ use kiln_core::accept::OwnerInputs;
 use kiln_core::approval::Review;
 use kiln_core::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use kiln_core::facts::{IssueKey, PrFacts, WorktreeFacts};
-use kiln_core::implement_answers::{
-    Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone,
-};
+use kiln_core::implement_answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
 use kiln_core::record::Comment;
 
 use super::to_review::{PrReading, RollupCheck};
@@ -32,12 +30,7 @@ fn sha(n: u32) -> String {
 }
 
 fn pass_answer() -> ReviewerAnswer {
-    ReviewerAnswer {
-        verdict: ReviewVerdict::Pass,
-        findings: vec![],
-        test_notes: "reads well".into(),
-        changes_stored_data: false,
-    }
+    ReviewerAnswer { verdict: ReviewVerdict::Pass, findings: vec![], test_notes: "reads well".into(), changes_stored_data: false }
 }
 
 fn findings_answer() -> ReviewerAnswer {
@@ -56,22 +49,11 @@ fn findings_answer() -> ReviewerAnswer {
 }
 
 fn evidence_pass() -> EvidenceAnswer {
-    EvidenceAnswer {
-        verdict: EvidenceVerdict::Pass,
-        gaps: vec![],
-        proof: vec![Proof {
-            behaviour: "the page exists".into(),
-            steps: vec![1, 2],
-        }],
-    }
+    EvidenceAnswer { verdict: EvidenceVerdict::Pass, gaps: vec![], proof: vec![Proof { behaviour: "the page exists".into(), steps: vec![1, 2] }] }
 }
 
 fn evidence_gaps() -> EvidenceAnswer {
-    EvidenceAnswer {
-        verdict: EvidenceVerdict::Gaps,
-        gaps: vec!["no fr-CA page".into()],
-        proof: vec![],
-    }
+    EvidenceAnswer { verdict: EvidenceVerdict::Gaps, gaps: vec!["no fr-CA page".into()], proof: vec![] }
 }
 
 #[derive(Default)]
@@ -274,10 +256,7 @@ fn brief_catches_nothing() -> String {
 impl World {
     fn new(dir: &Path, flow_line: &str) -> World {
         let w = World {
-            s: RefCell::new(State {
-                pr_bot: true,
-                ..State::default()
-            }),
+            s: RefCell::new(State { pr_bot: true, ..State::default() }),
             writes: RefCell::default(),
             calls: RefCell::default(),
             gate_reqs: RefCell::default(),
@@ -314,18 +293,9 @@ impl World {
             gate_passed: Cell::new(false),
             dir: dir.to_path_buf(),
         };
-        w.add_comment(
-            "bot",
-            &format!("**Factory \u{b7} triage: feasible**\n{flow_line}\nbuild it"),
-        );
+        w.add_comment("bot", &format!("**Factory \u{b7} triage: feasible**\n{flow_line}\nbuild it"));
         if flow_line == "Flow: tests" {
-            w.add_comment(
-                "bot",
-                &format!(
-                    "**Factory \u{b7} plan**\n\n{}",
-                    tests_plan(&faults_json(FAULT_MARKER))
-                ),
-            );
+            w.add_comment("bot", &format!("**Factory \u{b7} plan**\n\n{}", tests_plan(&faults_json(FAULT_MARKER))));
         } else if flow_line == "Flow: docs" {
             w.add_comment("bot", "**Factory \u{b7} plan**\n\n## Change\nDocument the page.\n\n## Where\nwebsite/docs/a.md\n\n## Out of scope\nNothing else.\n");
         } else {
@@ -339,12 +309,7 @@ impl World {
         s.clock += 1000;
         let id = format!("c{}", s.clock);
         let at = s.clock;
-        s.comments.push(Comment {
-            id,
-            author: author.into(),
-            created_at: at,
-            body: body.into(),
-        });
+        s.comments.push(Comment { id, author: author.into(), created_at: at, body: body.into() });
     }
 
     /// One write to the outside world. The failing one is not applied; a kill panics, an error returns.
@@ -357,11 +322,7 @@ impl World {
             }
             return Err(format!("write {n} failed"));
         }
-        self.writes.borrow_mut().push(
-            what.replace(&sha(1), "H1")
-                .replace(&sha(2), "H2")
-                .replace(&sha(3), "H3"),
-        );
+        self.writes.borrow_mut().push(what.replace(&sha(1), "H1").replace(&sha(2), "H2").replace(&sha(3), "H3"));
         self.trace.borrow_mut().push(format!("W:{what}"));
         Ok(())
     }
@@ -383,26 +344,15 @@ impl World {
     }
 
     fn called(&self, what: &str) -> usize {
-        self.calls
-            .borrow()
-            .iter()
-            .filter(|c| c.as_str() == what)
-            .count()
+        self.calls.borrow().iter().filter(|c| c.as_str() == what).count()
     }
 
     fn raw(&self) -> RawIssue {
         let s = self.s.borrow();
         RawIssue {
-            key: IssueKey {
-                repo: "o/r".into(),
-                identifier: ID.into(),
-            },
+            key: IssueKey { repo: "o/r".into(), identifier: ID.into() },
             title: "Document the page".into(),
-            state: if s.state.is_empty() {
-                "In Progress".into()
-            } else {
-                s.state.clone()
-            },
+            state: if s.state.is_empty() { "In Progress".into() } else { s.state.clone() },
             labels: s.labels.clone(),
             project_id: Some("p1".into()),
             branch: BRANCH.into(),
@@ -412,13 +362,7 @@ impl World {
 }
 
 impl IssueSource for World {
-    fn issues_for_team(
-        &self,
-        _: &str,
-        _: &[String],
-        _: &str,
-        _: i64,
-    ) -> Result<Vec<RawIssue>, SourceError> {
+    fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
         let mut all = vec![self.raw()];
         all.extend(self.s.borrow().extra.clone());
         Ok(all)
@@ -440,12 +384,7 @@ impl IssueReader for World {
         })
     }
 
-    fn recent_with_labels(
-        &self,
-        _: &str,
-        _: &[String],
-        _: usize,
-    ) -> Result<Vec<IssueText>, SourceError> {
+    fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
         Ok(vec![])
     }
 }
@@ -453,14 +392,7 @@ impl IssueReader for World {
 impl PrSource for World {
     fn prs_for_branch(&self, _: &str) -> Result<BranchPrs, SourceError> {
         let s = self.s.borrow();
-        Ok(BranchPrs {
-            pr: s.pr.as_ref().map(|p| PrFacts {
-                number: p.number,
-                open: true,
-                head: p.head.clone(),
-            }),
-            merged: false,
-        })
+        Ok(BranchPrs { pr: s.pr.as_ref().map(|p| PrFacts { number: p.number, open: true, head: p.head.clone() }), merged: false })
     }
 }
 
@@ -471,24 +403,12 @@ impl GitSource for World {
             return Err(SourceError::Command("not a repository".into()));
         }
         // The commits of red records are in the history (the red commit stays in the branch), and then it has the trailer too.
-        let reds: Vec<String> = s
-            .comments
-            .iter()
-            .filter_map(parse_record)
-            .filter_map(|r| {
-                if let RecordKind::Red { sha } = r.kind {
-                    Some(sha)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let reds: Vec<String> =
+            s.comments.iter().filter_map(parse_record).filter_map(|r| if let RecordKind::Red { sha } = r.kind { Some(sha) } else { None }).collect();
         Ok(s.wt.as_ref().map(|head| WorktreeFacts {
             head: head.clone(),
             commits_after_base: *head != sha(0),
-            history: std::iter::once(head.clone())
-                .chain(reds.iter().cloned())
-                .collect(),
+            history: std::iter::once(head.clone()).chain(reds.iter().cloned()).collect(),
             red_trailer: !reds.is_empty(),
         }))
     }
@@ -497,8 +417,7 @@ impl GitSource for World {
 impl IssueWriter for World {
     fn post_comment(&self, _: &str, body: &str) -> Result<(), SourceError> {
         let first = body.lines().next().unwrap_or_default();
-        self.write(&format!("comment {first}"))
-            .map_err(SourceError::Command)?;
+        self.write(&format!("comment {first}")).map_err(SourceError::Command)?;
         if body.starts_with("**Factory \u{b7} accepted**") && !self.gate_passed.get() {
             self.accepted_early.set(true);
         }
@@ -513,40 +432,29 @@ impl IssueWriter for World {
     }
 
     fn set_state(&self, _: &str, state: &str) -> Result<(), SourceError> {
-        self.write(&format!("state {state}"))
-            .map_err(SourceError::Command)?;
+        self.write(&format!("state {state}")).map_err(SourceError::Command)?;
         self.s.borrow_mut().state = state.to_string();
         self.after_write();
         Ok(())
     }
 
     fn add_label(&self, _: &str, label: &str) -> Result<(), SourceError> {
-        self.write(&format!("label+ {label}"))
-            .map_err(SourceError::Command)?;
+        self.write(&format!("label+ {label}")).map_err(SourceError::Command)?;
         self.s.borrow_mut().labels.push(label.to_string());
         Ok(())
     }
 
     fn remove_label(&self, _: &str, label: &str) -> Result<(), SourceError> {
-        self.write(&format!("label- {label}"))
-            .map_err(SourceError::Command)?;
+        self.write(&format!("label- {label}")).map_err(SourceError::Command)?;
         self.s.borrow_mut().labels.retain(|l| l != label);
         Ok(())
     }
 }
 
 impl IssueCreator for World {
-    fn create_in_triage(
-        &self,
-        _: &str,
-        _: &str,
-        title: &str,
-        _: &str,
-        related_to: &str,
-    ) -> Result<String, SourceError> {
+    fn create_in_triage(&self, _: &str, _: &str, title: &str, _: &str, related_to: &str) -> Result<String, SourceError> {
         assert_eq!(related_to, ID);
-        self.write(&format!("bug {title}"))
-            .map_err(SourceError::Command)?;
+        self.write(&format!("bug {title}")).map_err(SourceError::Command)?;
         let mut s = self.s.borrow_mut();
         let key = format!("CLM-{}", 100 + s.bugs.len());
         s.bugs.push((title.to_string(), key.clone()));
@@ -554,22 +462,14 @@ impl IssueCreator for World {
     }
 
     fn find_filed(&self, _: &str, title: &str) -> Result<Option<String>, SourceError> {
-        Ok(self
-            .s
-            .borrow()
-            .bugs
-            .iter()
-            .find(|(t, _)| t == title)
-            .map(|(_, key)| key.clone()))
+        Ok(self.s.borrow().bugs.iter().find(|(t, _)| t == title).map(|(_, key)| key.clone()))
     }
 }
 
 impl ImplementStations for World {
     fn writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<WriterAnswer>> {
         self.call("writer");
-        self.problems_seen
-            .borrow_mut()
-            .push(problems.map(str::to_string));
+        self.problems_seen.borrow_mut().push(problems.map(str::to_string));
         assert!(!brief.plan.is_empty());
         let mut s = self.s.borrow_mut();
         if let Some(run) = s.writers.pop_front() {
@@ -578,66 +478,29 @@ impl ImplementStations for World {
         let next = sha(s.made + 1);
         let head = if s.head_lie { sha(99) } else { next.clone() };
         Ran::Done(Written {
-            answer: WriterAnswer::Done(WriterDone {
-                head,
-                commits: vec![next],
-                pages: vec![],
-                checks: String::new(),
-                notes: "wrote it".into(),
-            }),
+            answer: WriterAnswer::Done(WriterDone { head, commits: vec![next], pages: vec![], checks: String::new(), notes: "wrote it".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
     fn reviewer(&self, _: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
         self.call("reviewer");
-        self.reviewer_seen
-            .borrow_mut()
-            .push((k, report.to_string()));
-        self.s
-            .borrow_mut()
-            .reviewers
-            .pop_front()
-            .unwrap_or(Ran::Done(pass_answer()))
+        self.reviewer_seen.borrow_mut().push((k, report.to_string()));
+        self.s.borrow_mut().reviewers.pop_front().unwrap_or(Ran::Done(pass_answer()))
     }
 
     fn evidence_check(&self, _: &Brief, _: &Captured) -> Ran<EvidenceAnswer> {
         self.call("evidence_check");
-        self.s
-            .borrow_mut()
-            .evidence
-            .pop_front()
-            .unwrap_or(Ran::Done(evidence_pass()))
+        self.s.borrow_mut().evidence.pop_front().unwrap_or(Ran::Done(evidence_pass()))
     }
 
-    fn test_writer(
-        &self,
-        brief: &Brief,
-        brief_report: &str,
-        findings: &str,
-    ) -> Ran<Written<TestWriterAnswer>> {
+    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Ran<Written<TestWriterAnswer>> {
         self.call("test_writer");
-        self.problems_seen
-            .borrow_mut()
-            .push(Some(format!("{brief_report}|{findings}")));
+        self.problems_seen.borrow_mut().push(Some(format!("{brief_report}|{findings}")));
         // Everything the pass hands over: the pieces themselves, the job the real station builds from them (its text and its
         // command line), and the files it would put in the sandbox (none).
-        let key = IssueKey {
-            repo: "o/r".into(),
-            identifier: ID.into(),
-        };
-        let job = crate::sandbox::runner::test_writer_job(
-            &key,
-            brief.plan,
-            brief_report,
-            findings,
-            "AGENT",
-            brief.dir,
-            brief.head,
-            1000,
-            &[],
-        )
-        .expect("a job");
+        let key = IssueKey { repo: "o/r".into(), identifier: ID.into() };
+        let job = crate::sandbox::runner::test_writer_job(&key, brief.plan, brief_report, findings, "AGENT", brief.dir, brief.head, 1000, &[]).expect("a job");
         let sj = job.job();
         assert!(sj.files.is_empty());
         let runner = crate::config::RunnerConfig {
@@ -648,34 +511,13 @@ impl ImplementStations for World {
             source_repo: std::path::PathBuf::from("/srv/repo"),
             source_remote: "https://example.com/o/r.git".to_string(),
             restricted_uid: 2001,
-            claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS
-                .iter()
-                .map(|t| t.to_string())
-                .collect(),
+            claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             per_station: Default::default(),
         };
-        let prompt = crate::sandbox::claude_cmd::station_prompt(
-            "AGENT",
-            sj.issue_block,
-            &crate::sandbox::claude_cmd::allowed_tools(sj.station, &runner),
-        );
-        let argv = crate::sandbox::claude_cmd::build(
-            sj.station,
-            &prompt,
-            sj.schema,
-            &runner,
-            "CLM-7",
-            "0123456789abcdef0123456789abcdef",
-        )
-        .unwrap()
-        .argv
-        .join(" ");
-        let comments: Vec<&str> = brief
-            .issue
-            .comments
-            .iter()
-            .map(|c| c.body.as_str())
-            .collect();
+        let prompt = crate::sandbox::claude_cmd::station_prompt("AGENT", sj.issue_block, &crate::sandbox::claude_cmd::allowed_tools(sj.station, &runner));
+        let argv =
+            crate::sandbox::claude_cmd::build(sj.station, &prompt, sj.schema, &runner, "CLM-7", "0123456789abcdef0123456789abcdef").unwrap().argv.join(" ");
+        let comments: Vec<&str> = brief.issue.comments.iter().map(|c| c.body.as_str()).collect();
         self.handed.borrow_mut().push(format!(
             "plan:{}\nreport:{brief_report}\nfindings:{findings}\ncomments:{comments:?}\ndescription:{}\ndir:{:?} head:{}\njob:{}\nargv:{argv}",
             brief.plan, brief.issue.description, brief.dir, brief.head, sj.issue_block
@@ -687,39 +529,21 @@ impl ImplementStations for World {
         let next = sha(s.made + 1);
         let head = if s.head_lie { sha(99) } else { next.clone() };
         Ran::Done(Written {
-            answer: TestWriterAnswer::Done(TestWriterDone {
-                head,
-                tests: vec!["a_test".into()],
-                bugs: vec![],
-                notes: "wrote the test".into(),
-            }),
+            answer: TestWriterAnswer::Done(TestWriterDone { head, tests: vec!["a_test".into()], bugs: vec![], notes: "wrote the test".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
     fn replan(&self, brief: &Brief, full: &str) -> Ran<String> {
         self.call("replan");
-        self.replan_seen
-            .borrow_mut()
-            .push(format!("{}\n{full}", brief.plan));
-        let revised = format!(
-            "**Factory \u{b7} plan**\n\nThe faults were revised.\n\n{}",
-            tests_plan(&faults_json("REVISED-FAULT"))
-        );
-        self.s
-            .borrow_mut()
-            .replans
-            .pop_front()
-            .unwrap_or(Ran::Done(revised))
+        self.replan_seen.borrow_mut().push(format!("{}\n{full}", brief.plan));
+        let revised = format!("**Factory \u{b7} plan**\n\nThe faults were revised.\n\n{}", tests_plan(&faults_json("REVISED-FAULT")));
+        self.s.borrow_mut().replans.pop_front().unwrap_or(Ran::Done(revised))
     }
 
     fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
         self.call("red_test_writer");
-        self.red_asked.borrow_mut().push((
-            problems.map(str::to_string),
-            brief.head.to_string(),
-            brief.port,
-        ));
+        self.red_asked.borrow_mut().push((problems.map(str::to_string), brief.head.to_string(), brief.port));
         assert!(!brief.plan.is_empty());
         let mut s = self.s.borrow_mut();
         if let Some(run) = s.red_writers.pop_front() {
@@ -728,28 +552,14 @@ impl ImplementStations for World {
         let next = sha(s.made + 1);
         let red = if s.head_lie { sha(99) } else { next };
         Ran::Done(Written {
-            answer: RedAnswer::Done(RedDone {
-                red,
-                tests: vec!["a_test".into()],
-                stubs: vec!["fn a()".into()],
-                notes: "wrote the red tests".into(),
-            }),
+            answer: RedAnswer::Done(RedDone { red, tests: vec!["a_test".into()], stubs: vec!["fn a()".into()], notes: "wrote the red tests".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
-    fn implement(
-        &self,
-        brief: &Brief,
-        red: &RedCtx,
-        problems: Option<&str>,
-    ) -> Ran<Written<ImplementAnswer>> {
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
         self.call("implement");
-        self.implement_asked.borrow_mut().push((
-            problems.map(str::to_string),
-            red.sha.to_string(),
-            red.report.to_string(),
-        ));
+        self.implement_asked.borrow_mut().push((problems.map(str::to_string), red.sha.to_string(), red.report.to_string()));
         assert!(!brief.plan.is_empty());
         let mut s = self.s.borrow_mut();
         if let Some(run) = s.implementers.pop_front() {
@@ -768,28 +578,11 @@ impl ImplementStations for World {
         })
     }
 
-    fn product_owner(
-        &self,
-        inputs: &OwnerInputs,
-        head: &str,
-        port: u16,
-        scratch: &Path,
-        dir: &Path,
-    ) -> Ran<OwnerRun> {
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
         self.call("product_owner");
         assert_eq!(dir, self.dir, "the owner is run on the issue's worktree");
-        self.owner_asked.borrow_mut().push((
-            inputs.render(),
-            head.to_string(),
-            port,
-            scratch.to_path_buf(),
-        ));
-        let run = self
-            .s
-            .borrow_mut()
-            .owners
-            .pop_front()
-            .unwrap_or_else(|| Ran::Failed("no product owner was scripted".into()));
+        self.owner_asked.borrow_mut().push((inputs.render(), head.to_string(), port, scratch.to_path_buf()));
+        let run = self.s.borrow_mut().owners.pop_front().unwrap_or_else(|| Ran::Failed("no product owner was scripted".into()));
         if let Some(hook) = self.on_owner.borrow().as_ref() {
             hook(self);
         }
@@ -801,36 +594,18 @@ impl AcceptGates for World {
     fn accept_scope(&self, issue: &str, wt: &Path, base: &str) -> GateVerdict {
         self.call("accept_scope");
         assert_eq!((issue, wt, base), (ID, self.dir.as_path(), sha(0).as_str()));
-        self.s
-            .borrow_mut()
-            .scopes
-            .pop_front()
-            .unwrap_or(GateVerdict::Pass)
+        self.s.borrow_mut().scopes.pop_front().unwrap_or(GateVerdict::Pass)
     }
 
     fn verdict(&self, wt: &Path, verdict_file: &Path, folder: &Path) -> GateVerdict {
         self.call("accept_verdict");
         assert_eq!(wt, self.dir);
-        assert!(
-            verdict_file.is_absolute()
-                && folder.is_absolute()
-                && !folder.starts_with(wt)
-                && !verdict_file.starts_with(wt)
-        );
-        let text = std::fs::read_to_string(verdict_file)
-            .expect("the verdict file is saved before the gate runs");
-        let mut names: Vec<String> = std::fs::read_dir(folder)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
+        assert!(verdict_file.is_absolute() && folder.is_absolute() && !folder.starts_with(wt) && !verdict_file.starts_with(wt));
+        let text = std::fs::read_to_string(verdict_file).expect("the verdict file is saved before the gate runs");
+        let mut names: Vec<String> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
         self.verdict_seen.borrow_mut().push((text, names));
-        let said = self
-            .s
-            .borrow_mut()
-            .verdicts
-            .pop_front()
-            .unwrap_or(GateVerdict::Pass);
+        let said = self.s.borrow_mut().verdicts.pop_front().unwrap_or(GateVerdict::Pass);
         if said == GateVerdict::Pass {
             self.gate_passed.set(true);
         }
@@ -852,11 +627,7 @@ impl crate::gates::faults::FaultsCheck for World {
     fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
         self.call("faults_check");
         self.plan_checked.borrow_mut().push(plan.to_string());
-        self.s
-            .borrow_mut()
-            .faults
-            .pop_front()
-            .unwrap_or(FaultsOutcome::Passed)
+        self.s.borrow_mut().faults.pop_front().unwrap_or(FaultsOutcome::Passed)
     }
 }
 
@@ -864,10 +635,7 @@ impl WorkGit for World {
     fn ensure_workspace(&self, _: &WorkIssue, _: i64) -> Result<Workspace, WorkspaceProblem> {
         self.call("ensure_workspace");
         self.s.borrow_mut().wt.get_or_insert_with(|| sha(0));
-        Ok(Workspace {
-            dir: self.dir.clone(),
-            port: 20007,
-        })
+        Ok(Workspace { dir: self.dir.clone(), port: 20007 })
     }
 
     fn owe_setup(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
@@ -875,34 +643,18 @@ impl WorkGit for World {
         Ok(())
     }
 
-    fn import(
-        &self,
-        _: &Path,
-        mode: Mode,
-        _: &[u8],
-        expect_head: &str,
-        ctx: &ImportCtx,
-    ) -> Result<Imported, ImportRefusal> {
+    fn import(&self, _: &Path, mode: Mode, _: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
         self.call("import");
-        self.imports.borrow_mut().push((
-            mode,
-            ctx.plan.to_string(),
-            ctx.red_key.map(str::to_string),
-        ));
+        self.imports.borrow_mut().push((mode, ctx.plan.to_string(), ctx.red_key.map(str::to_string)));
         let mut s = self.s.borrow_mut();
         assert_eq!(s.wt.as_deref(), Some(expect_head));
         if s.import_refused {
-            return Err(ImportRefusal(vec![
-                s.refusal.clone().unwrap_or_else(|| "a symlink".into()),
-            ]));
+            return Err(ImportRefusal(vec![s.refusal.clone().unwrap_or_else(|| "a symlink".into())]));
         }
         s.made += 1;
         let head = sha(s.made);
         s.wt = Some(head.clone());
-        Ok(Imported {
-            head: head.clone(),
-            commits: vec![head],
-        })
+        Ok(Imported { head: head.clone(), commits: vec![head] })
     }
 
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
@@ -918,8 +670,7 @@ impl WorkGit for World {
 
     fn is_ancestor(&self, _: &Path, ancestor: &str, descendant: &str) -> bool {
         let mut s = self.s.borrow_mut();
-        s.ancestors_asked
-            .push((ancestor.to_string(), descendant.to_string()));
+        s.ancestors_asked.push((ancestor.to_string(), descendant.to_string()));
         s.ancestor.unwrap_or(true)
     }
 
@@ -929,17 +680,7 @@ impl WorkGit for World {
         if let Some(found) = &s.trailer {
             return found.clone();
         }
-        s.comments
-            .iter()
-            .filter_map(parse_record)
-            .filter_map(|r| {
-                if let RecordKind::Red { sha } = r.kind {
-                    Some(sha)
-                } else {
-                    None
-                }
-            })
-            .next_back()
+        s.comments.iter().filter_map(parse_record).filter_map(|r| if let RecordKind::Red { sha } = r.kind { Some(sha) } else { None }).next_back()
     }
 }
 
@@ -969,44 +710,22 @@ impl Publisher for World {
         PushOutcome::Pushed
     }
 
-    fn publish_evidence(
-        &self,
-        _: &str,
-        head: &str,
-        _: &Path,
-        names: &[String],
-    ) -> Result<Vec<String>, String> {
+    fn publish_evidence(&self, _: &str, head: &str, _: &Path, names: &[String]) -> Result<Vec<String>, String> {
         self.write(&format!("evidence {head}"))?;
         self.s.borrow_mut().published.push(head.to_string());
         self.after_write();
         Ok(names.iter().map(|n| format!("https://x/{n}")).collect())
     }
 
-    fn publish_accept(
-        &self,
-        key: &str,
-        head: &str,
-        k: u32,
-        folder: &Path,
-        names: &[String],
-    ) -> Result<Vec<String>, String> {
+    fn publish_accept(&self, key: &str, head: &str, k: u32, folder: &Path, names: &[String]) -> Result<Vec<String>, String> {
         self.write(&format!("accept {head} {k} {}", names.join(",")))?;
-        assert!(
-            names.iter().all(|n| folder.join(n).is_file()),
-            "every published name is a file of the folder"
-        );
-        self.s
-            .borrow_mut()
-            .accepted
-            .push((key.to_string(), head.to_string(), k, names.to_vec()));
+        assert!(names.iter().all(|n| folder.join(n).is_file()), "every published name is a file of the folder");
+        self.s.borrow_mut().accepted.push((key.to_string(), head.to_string(), k, names.to_vec()));
         self.after_write();
         if let Some(hook) = self.on_publish.borrow().as_ref() {
             hook(self);
         }
-        Ok(names
-            .iter()
-            .map(|n| format!("https://x/accept-{k}/{n}"))
-            .collect())
+        Ok(names.iter().map(|n| format!("https://x/accept-{k}/{n}")).collect())
     }
 
     fn find_pr(&self, _: &str) -> Result<Found, PrError> {
@@ -1014,50 +733,29 @@ impl Publisher for World {
         if s.pr_multiple {
             return Err(PrError::Multiple(vec![9, 10]));
         }
-        Ok(Found {
-            pr: s.pr.clone().map(|p| PrRef {
-                author_is_bot: s.pr_bot,
-                ..p
-            }),
-            ignored_forks: s.pr_forks.clone(),
-        })
+        Ok(Found { pr: s.pr.clone().map(|p| PrRef { author_is_bot: s.pr_bot, ..p }), ignored_forks: s.pr_forks.clone() })
     }
 
     fn open_or_edit_pr(&self, _: &str, _: &str, input: &PrInput) -> Result<PrWrite, PrError> {
         self.write("pr open").map_err(PrError::Failed)?;
         self.inputs.borrow_mut().push(format!("{input:?}"));
-        self.bodies
-            .borrow_mut()
-            .push(kiln_core::pr_text::pr_body(input));
+        self.bodies.borrow_mut().push(kiln_core::pr_text::pr_body(input));
         let mut s = self.s.borrow_mut();
         let head = s.pushed.clone().or_else(|| s.wt.clone()).unwrap();
         let url = s.pr_url.clone().unwrap_or_else(|| PR_URL.to_string());
-        s.pr = Some(PrRef {
-            number: 9,
-            url: url.clone(),
-            head,
-            author_is_bot: true,
-        });
+        s.pr = Some(PrRef { number: 9, url: url.clone(), head, author_is_bot: true });
         let wt = s.wt.clone().unwrap();
         s.linked.push(wt);
         drop(s);
         self.after_write();
         let s = self.s.borrow();
-        Ok(PrWrite::Opened {
-            number: 9,
-            url: s.pr.clone().unwrap().url,
-            body_pending: s.body_pending,
-            ignored_forks: vec![],
-        })
+        Ok(PrWrite::Opened { number: 9, url: s.pr.clone().unwrap().url, body_pending: s.body_pending, ignored_forks: vec![] })
     }
 
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError> {
         self.inputs.borrow_mut().push(format!("{input:?}"));
-        self.bodies
-            .borrow_mut()
-            .push(kiln_core::pr_text::pr_body(input));
-        self.write(&format!("pr edit #{number}"))
-            .map_err(PrError::Failed)?;
+        self.bodies.borrow_mut().push(kiln_core::pr_text::pr_body(input));
+        self.write(&format!("pr edit #{number}")).map_err(PrError::Failed)?;
         let mut s = self.s.borrow_mut();
         if !s.edit_noop {
             let wt = s.wt.clone().unwrap();
@@ -1075,12 +773,7 @@ impl Publisher for World {
         if block.unwrap_or_default() == held {
             return Ok(());
         }
-        self.write(if block.is_some() {
-            "owner block set"
-        } else {
-            "owner block removed"
-        })
-        .map_err(PrError::Failed)?;
+        self.write(if block.is_some() { "owner block set" } else { "owner block removed" }).map_err(PrError::Failed)?;
         self.s.borrow_mut().body_extra = block.unwrap_or_default().to_string();
         self.after_write();
         Ok(())
@@ -1098,39 +791,15 @@ impl Gates for World {
 
     fn docs(&self, req: &GateReq) -> GateState {
         self.call("gate");
-        self.gate_reqs.borrow_mut().push((
-            req.round,
-            req.database_url.to_string(),
-            req.head.to_string(),
-        ));
-        self.s
-            .borrow_mut()
-            .gates
-            .pop_front()
-            .unwrap_or(GateState::Done {
-                verdict: GateVerdict::Pass,
-                report: "PASS docs gate\n2 pages".into(),
-            })
+        self.gate_reqs.borrow_mut().push((req.round, req.database_url.to_string(), req.head.to_string()));
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS docs gate\n2 pages".into() })
     }
 
     fn red(&self, req: &GateReq) -> GateState {
         self.call("red");
-        self.gate_bases
-            .borrow_mut()
-            .push(req.base.map(str::to_string));
-        self.gate_reqs.borrow_mut().push((
-            req.round,
-            req.database_url.to_string(),
-            req.head.to_string(),
-        ));
-        self.s
-            .borrow_mut()
-            .gates
-            .pop_front()
-            .unwrap_or(GateState::Done {
-                verdict: GateVerdict::Pass,
-                report: "PASS red gate\n".into(),
-            })
+        self.gate_bases.borrow_mut().push(req.base.map(str::to_string));
+        self.gate_reqs.borrow_mut().push((req.round, req.database_url.to_string(), req.head.to_string()));
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS red gate\n".into() })
     }
 
     fn green(&self, req: &GreenReq) -> GateState {
@@ -1139,54 +808,27 @@ impl Gates for World {
             panic!("killed at the green gate");
         }
         self.green_reds.borrow_mut().push(req.red_sha.to_string());
-        self.gate_reqs.borrow_mut().push((
-            req.gate.round,
-            req.gate.database_url.to_string(),
-            req.gate.head.to_string(),
-        ));
-        self.s
-            .borrow_mut()
-            .gates
-            .pop_front()
-            .unwrap_or(GateState::Done {
-                verdict: GateVerdict::Pass,
-                report: "PASS green gate\n".into(),
-            })
+        self.gate_reqs.borrow_mut().push((req.gate.round, req.gate.database_url.to_string(), req.gate.head.to_string()));
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: "PASS green gate\n".into() })
     }
 
     fn tests(&self, req: &TestsReq) -> GateState {
         self.call("gate");
-        self.gate_reqs.borrow_mut().push((
-            req.gate.round,
-            req.gate.database_url.to_string(),
-            req.gate.head.to_string(),
-        ));
+        self.gate_reqs.borrow_mut().push((req.gate.round, req.gate.database_url.to_string(), req.gate.head.to_string()));
         self.tests_reqs.borrow_mut().push(TestsSeen {
             round: req.gate.round,
             head: req.gate.head.to_string(),
             faults: req.faults.to_string(),
             proved: req.proved.map(str::to_string),
         });
-        self.s
-            .borrow_mut()
-            .gates
-            .pop_front()
-            .unwrap_or(GateState::Done {
-                verdict: GateVerdict::Pass,
-                report: brief_pass(),
-            })
+        self.s.borrow_mut().gates.pop_front().unwrap_or(GateState::Done { verdict: GateVerdict::Pass, report: brief_pass() })
     }
 
     fn full_report(&self, _: &GateReq) -> Result<String, String> {
         if self.s.borrow().full_report_fails {
             return Err("the report file is gone".to_string());
         }
-        Ok(self
-            .s
-            .borrow()
-            .full_report
-            .clone()
-            .unwrap_or_else(full_report))
+        Ok(self.s.borrow().full_report.clone().unwrap_or_else(full_report))
     }
 
     fn release(&self, _: &str, step: &str) {
@@ -1203,42 +845,15 @@ impl Capturer for World {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         self.call("capture");
         // The code flow's capture runs in the app sandbox, which makes its own database: it is given none.
-        assert_eq!(
-            req.database_url,
-            if req.flow == Flow::Code {
-                ""
-            } else {
-                "postgres://issue7"
-            }
-        );
+        assert_eq!(req.database_url, if req.flow == Flow::Code { "" } else { "postgres://issue7" });
         assert!(req.gate_report.contains("PASS "));
-        self.capture_seen.borrow_mut().push((
-            req.flow,
-            req.database_url.to_string(),
-            req.gate_report.to_string(),
-        ));
+        self.capture_seen.borrow_mut().push((req.flow, req.database_url.to_string(), req.gate_report.to_string()));
         if let Some(canned) = self.s.borrow_mut().captures.pop_front() {
             return canned;
         }
-        let shot = |n: u32, file: &str, text: Option<&str>| Shot {
-            n,
-            caption: format!("step {n}"),
-            file: file.into(),
-            text: text.map(str::to_string),
-        };
-        let report = if req.flow == Flow::Code {
-            req.gate_report
-        } else {
-            "PASS docs gate"
-        };
-        Ok(Captured {
-            dir: self.dir.clone(),
-            shots: vec![
-                shot(1, "01-gate-report.txt", Some(report)),
-                shot(2, "02-page-en.png", None),
-            ],
-            skipped: vec![],
-        })
+        let shot = |n: u32, file: &str, text: Option<&str>| Shot { n, caption: format!("step {n}"), file: file.into(), text: text.map(str::to_string) };
+        let report = if req.flow == Flow::Code { req.gate_report } else { "PASS docs gate" };
+        Ok(Captured { dir: self.dir.clone(), shots: vec![shot(1, "01-gate-report.txt", Some(report)), shot(2, "02-page-en.png", None)], skipped: vec![] })
     }
 }
 
@@ -1246,12 +861,7 @@ impl Preparer for World {
     fn prepare(&self, req: &PrepareReq) -> PrepOutcome {
         self.call("prepare");
         self.prepared.borrow_mut().push(req.minutes_waited);
-        let outcome = self
-            .s
-            .borrow_mut()
-            .prepares
-            .pop_front()
-            .unwrap_or(PrepOutcome::Waiting("a check is still pending".into()));
+        let outcome = self.s.borrow_mut().prepares.pop_front().unwrap_or(PrepOutcome::Waiting("a check is still pending".into()));
         if outcome == PrepOutcome::Ready
             && let Some(hook) = self.on_ready.borrow().as_ref()
         {
@@ -1270,31 +880,14 @@ impl ReviewReads for World {
         }
         let pr = s.pr.clone().ok_or("no PR")?;
         assert_eq!(pr.number, number);
-        let links: Vec<String> = s
-            .linked
-            .iter()
-            .map(|h| {
-                format!(
-                    "![shot]({})",
-                    evidence_url("o/r", "factory-evidence", ID, h, "02-page-en.png")
-                )
-            })
-            .collect();
+        let links: Vec<String> = s.linked.iter().map(|h| format!("![shot]({})", evidence_url("o/r", "factory-evidence", ID, h, "02-page-en.png"))).collect();
         Ok(PrReading {
             state: "OPEN".into(),
             author_is_bot: s.pr_bot,
             head: pr.head,
             merge_state: "CLEAN".into(),
-            body: format!(
-                "Part of CLM-7: Document the page\n\nRelease: none\n\n## Proof\n{}\n{}",
-                links.join("\n"),
-                s.body_extra
-            ),
-            checks: vec![RollupCheck {
-                name: "CI".into(),
-                status: "COMPLETED".into(),
-                conclusion: "SUCCESS".into(),
-            }],
+            body: format!("Part of CLM-7: Document the page\n\nRelease: none\n\n## Proof\n{}\n{}", links.join("\n"), s.body_extra),
+            checks: vec![RollupCheck { name: "CI".into(), status: "COMPLETED".into(), conclusion: "SUCCESS".into() }],
         })
     }
 
@@ -1316,10 +909,7 @@ impl ReviewReads for World {
         }
         let mut files = s.extra_files.clone();
         if s.published.iter().any(|h| h == head) {
-            files.extend([
-                "01-gate-report.txt".to_string(),
-                "02-page-en.png".to_string(),
-            ]);
+            files.extend(["01-gate-report.txt".to_string(), "02-page-en.png".to_string()]);
         }
         Ok(files)
     }
@@ -1365,11 +955,7 @@ impl Rig {
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
             max_import_bytes: 1 << 20,
-            sonar: Some(SonarConfig {
-                base_url: "https://sonarcloud.io".into(),
-                project_key: "k".into(),
-                token_file: None,
-            }),
+            sonar: Some(SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: None,
         });
         let store = Store::open(&tmp.path().join("t.db")).unwrap();
@@ -1431,12 +1017,7 @@ impl Rig {
     }
 
     /// One pass over the world, with the gates, the merge station and the acceptance gates of the caller.
-    fn run_over_all(
-        &self,
-        gates: &dyn Gates,
-        prepare: &dyn Preparer,
-        accept_gates: &dyn AcceptGates,
-    ) -> ImplementReport {
+    fn run_over_all(&self, gates: &dyn Gates, prepare: &dyn Preparer, accept_gates: &dyn AcceptGates) -> ImplementReport {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
         let env = ImplementEnv {
@@ -1485,40 +1066,11 @@ fn a_docs_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
     let report = rig.run();
     assert_eq!(rig.w.written(), golden());
     assert!(report.errors.is_empty(), "{report:?}");
-    assert_eq!(
-        (report.advanced, report.handed_back, report.waiting),
-        (1, 0, 1),
-        "{report:?}"
-    );
-    let order: Vec<String> = rig
-        .w
-        .calls
-        .borrow()
-        .iter()
-        .filter(|c| !c.starts_with("release") && *c != "ensure_workspace")
-        .cloned()
-        .collect();
-    assert_eq!(
-        order,
-        [
-            "sweep",
-            "writer",
-            "import",
-            "gate",
-            "reviewer",
-            "capture",
-            "evidence_check",
-            "prepare"
-        ]
-    );
+    assert_eq!((report.advanced, report.handed_back, report.waiting), (1, 0, 1), "{report:?}");
+    let order: Vec<String> = rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace").cloned().collect();
+    assert_eq!(order, ["sweep", "writer", "import", "gate", "reviewer", "capture", "evidence_check", "prepare"]);
     // The gate and the capture always got the issue's own database.
-    assert!(
-        rig.w
-            .gate_reqs
-            .borrow()
-            .iter()
-            .all(|(_, db, _)| db == "postgres://issue7")
-    );
+    assert!(rig.w.gate_reqs.borrow().iter().all(|(_, db, _)| db == "postgres://issue7"));
     let (text, ok) = render_report(&report, false);
     assert!(!ok || text.contains("Implement"));
 }
@@ -1552,22 +1104,14 @@ fn a_write_that_fails_and_a_second_pass_never_duplicates_a_write() {
         let rig = Rig::new();
         rig.w.fail_at.set(Some(n));
         let first = rig.run();
-        assert!(
-            first.errors.len() + first.handed_back as usize > 0,
-            "write {n} failed silently: {first:?}"
-        );
+        assert!(first.errors.len() + first.handed_back as usize > 0, "write {n} failed silently: {first:?}");
         rig.w.fail_at.set(None);
         rig.run();
         let mut writes = rig.w.written();
         let total = writes.len();
         writes.sort();
         writes.dedup();
-        assert_eq!(
-            writes.len(),
-            total,
-            "duplicate after a failure at write {n}: {:?}",
-            rig.w.written()
-        );
+        assert_eq!(writes.len(), total, "duplicate after a failure at write {n}: {:?}", rig.w.written());
     }
 }
 
@@ -1583,11 +1127,7 @@ fn a_read_failure_posts_and_pushes_nothing_for_that_issue_and_the_pass_reports_i
         let report = rig.run();
         assert!(rig.w.written().is_empty(), "{which}: {:?}", rig.w.written());
         assert_eq!(report.errors.len(), 1, "{which}: {report:?}");
-        assert!(
-            report.errors[0].contains("CLM-7") && report.errors[0].contains("could not be read"),
-            "{}",
-            report.errors[0]
-        );
+        assert!(report.errors[0].contains("CLM-7") && report.errors[0].contains("could not be read"), "{}", report.errors[0]);
         for call in ["writer", "gate", "capture", "reviewer", "import"] {
             assert_eq!(rig.w.called(call), 0, "{which}: {call}");
         }
@@ -1600,197 +1140,96 @@ fn a_read_failure_posts_and_pushes_nothing_for_that_issue_and_the_pass_reports_i
 fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_green() {
     let rig = Rig::new();
     for _ in 0..10 {
-        rig.w.s.borrow_mut().gates.push_back(GateState::Done {
-            verdict: GateVerdict::Fail("FAIL docs gate\n- page b is missing its fr-CA twin".into()),
-            report: String::new(),
-        });
+        rig.w
+            .s
+            .borrow_mut()
+            .gates
+            .push_back(GateState::Done { verdict: GateVerdict::Fail("FAIL docs gate\n- page b is missing its fr-CA twin".into()), report: String::new() });
     }
     let report = rig.run();
     // The first round and rounds.green (3) rounds of fixes; the next failure is the hand-back.
     assert_eq!(rig.w.called("writer"), 4);
     let seen = rig.w.problems_seen.borrow().clone();
     assert_eq!(seen[0], None);
-    assert!(
-        seen[1..]
-            .iter()
-            .all(|p| p.as_deref().is_some_and(|p| p.contains("fr-CA twin"))),
-        "{seen:?}"
-    );
+    assert!(seen[1..].iter().all(|p| p.as_deref().is_some_and(|p| p.contains("fr-CA twin"))), "{seen:?}");
     assert_eq!(report.handed_back, 1, "{report:?}");
     let writes = rig.w.written();
     assert_eq!(writes.len(), 2, "{writes:?}");
     assert!(writes[0].starts_with("comment **Factory \u{b7} handed back** (implement)"));
     assert_eq!(writes[1], "label+ S-needs-review");
     let last = rig.w.s.borrow().comments.last().unwrap().body.clone();
-    assert!(
-        last.contains("fr-CA twin") && last.contains("failed 4 times"),
-        "{last}"
-    );
-    assert!(
-        !writes.iter().any(|w| w.starts_with("push")),
-        "nothing is pushed before the gate passes"
-    );
+    assert!(last.contains("fr-CA twin") && last.contains("failed 4 times"), "{last}");
+    assert!(!writes.iter().any(|w| w.starts_with("push")), "nothing is pushed before the gate passes");
 }
 
 #[test]
 fn a_reviewer_reply_without_changes_stored_data_is_re_dispatched_once() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().reviewers.extend([
-        Ran::Bad("invalid result: changesStoredData is missing".into()),
-        Ran::Done(pass_answer()),
-    ]);
+    rig.w.s.borrow_mut().reviewers.extend([Ran::Bad("invalid result: changesStoredData is missing".into()), Ran::Done(pass_answer())]);
     let report = rig.run();
     assert_eq!(rig.w.called("reviewer"), 2);
-    assert!(
-        rig.w
-            .written()
-            .contains(&"comment **Factory \u{b7} review 1: pass** `H1`".to_string())
-    );
+    assert!(rig.w.written().contains(&"comment **Factory \u{b7} review 1: pass** `H1`".to_string()));
     assert_eq!(report.handed_back, 0);
     // The record carries the line, second.
-    let body = rig
-        .w
-        .s
-        .borrow()
-        .comments
-        .iter()
-        .find(|c| c.body.contains("review 1: pass"))
-        .unwrap()
-        .body
-        .clone();
+    let body = rig.w.s.borrow().comments.iter().find(|c| c.body.contains("review 1: pass")).unwrap().body.clone();
     assert_eq!(body.lines().nth(1), Some("Changes stored data: false"));
 
     let rig = Rig::new();
-    rig.w.s.borrow_mut().reviewers.extend([
-        Ran::Bad("no structured result".into()),
-        Ran::Bad("no structured result".into()),
-    ]);
+    rig.w.s.borrow_mut().reviewers.extend([Ran::Bad("no structured result".into()), Ran::Bad("no structured result".into())]);
     let report = rig.run();
     assert_eq!(rig.w.called("reviewer"), 2, "once more, not a third time");
     assert_eq!(report.handed_back, 1);
-    assert!(
-        !rig.w.written().iter().any(|w| w.contains("review 1")),
-        "no review record from a bad reply"
-    );
+    assert!(!rig.w.written().iter().any(|w| w.contains("review 1")), "no review record from a bad reply");
 }
 
 #[test]
 fn a_reviewer_that_never_converges_is_handed_back() {
     let rig = Rig::new();
     for _ in 0..10 {
-        rig.w
-            .s
-            .borrow_mut()
-            .reviewers
-            .push_back(Ran::Done(findings_answer()));
+        rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(findings_answer()));
     }
     let report = rig.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
     assert_eq!(rig.w.called("reviewer"), 3, "rounds.review is 3");
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("did not converge")
-    );
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("did not converge"));
 }
 
 #[test]
 fn findings_at_head_goes_back_to_the_writer_not_the_orchestrator() {
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .reviewers
-        .push_back(Ran::Done(findings_answer()));
+    rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(findings_answer()));
     let report = rig.run();
     let seen = rig.w.problems_seen.borrow().clone();
     assert_eq!(seen.len(), 2);
-    assert!(
-        seen[1]
-            .as_deref()
-            .is_some_and(|p| p.contains("wrong claim") && p.contains("say it right")),
-        "{seen:?}"
-    );
+    assert!(seen[1].as_deref().is_some_and(|p| p.contains("wrong claim") && p.contains("say it right")), "{seen:?}");
     assert_eq!(report.handed_back, 0, "{report:?}");
-    assert!(
-        rig.w
-            .written()
-            .contains(&"comment **Factory \u{b7} review 2: pass** `H2`".to_string()),
-        "{:?}",
-        rig.w.written()
-    );
-    assert_eq!(
-        rig.w.called("reviewer"),
-        2,
-        "the reviewer was not asked again about the findings it made"
-    );
+    assert!(rig.w.written().contains(&"comment **Factory \u{b7} review 2: pass** `H2`".to_string()), "{:?}", rig.w.written());
+    assert_eq!(rig.w.called("reviewer"), 2, "the reviewer was not asked again about the findings it made");
 }
 
 #[test]
 fn evidence_gaps_recapture_up_to_rounds_evidence() {
     let rig = Rig::new();
     for _ in 0..10 {
-        rig.w
-            .s
-            .borrow_mut()
-            .evidence
-            .push_back(Ran::Done(evidence_gaps()));
+        rig.w.s.borrow_mut().evidence.push_back(Ran::Done(evidence_gaps()));
     }
     let report = rig.run();
-    assert_eq!(
-        rig.w.called("capture"),
-        4,
-        "the first capture and rounds.evidence (3) more"
-    );
+    assert_eq!(rig.w.called("capture"), 4, "the first capture and rounds.evidence (3) more");
     assert_eq!(report.handed_back, 1, "{report:?}");
-    assert!(
-        !rig.w
-            .written()
-            .iter()
-            .any(|w| w == "evidence H1" || w == "pr open")
-    );
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("no fr-CA page")
-    );
+    assert!(!rig.w.written().iter().any(|w| w == "evidence H1" || w == "pr open"));
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("no fr-CA page"));
 }
 
 #[test]
 fn evidence_that_names_a_step_never_captured_is_a_bad_reply_asked_once_more() {
     let rig = Rig::new();
-    let wild = EvidenceAnswer {
-        verdict: EvidenceVerdict::Pass,
-        gaps: vec![],
-        proof: vec![Proof {
-            behaviour: "b".into(),
-            steps: vec![7],
-        }],
-    };
-    rig.w
-        .s
-        .borrow_mut()
-        .evidence
-        .extend([Ran::Done(wild.clone()), Ran::Done(evidence_pass())]);
+    let wild = EvidenceAnswer { verdict: EvidenceVerdict::Pass, gaps: vec![], proof: vec![Proof { behaviour: "b".into(), steps: vec![7] }] };
+    rig.w.s.borrow_mut().evidence.extend([Ran::Done(wild.clone()), Ran::Done(evidence_pass())]);
     rig.run();
     assert_eq!(rig.w.called("evidence_check"), 2);
     assert!(rig.w.written().contains(&"evidence H1".to_string()));
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .evidence
-        .extend([Ran::Done(wild.clone()), Ran::Done(wild)]);
+    rig.w.s.borrow_mut().evidence.extend([Ran::Done(wild.clone()), Ran::Done(wild)]);
     let report = rig.run();
     assert_eq!((report.handed_back, rig.w.called("evidence_check")), (1, 2));
     assert!(!rig.w.written().contains(&"evidence H1".to_string()));
@@ -1803,10 +1242,7 @@ fn no_pr_opens_when_awaiting_approval_is_full() {
     let report = rig.run();
     assert!(!rig.w.written().contains(&"pr open".to_string()));
     assert_eq!(report.waiting, 1);
-    assert!(
-        report.lines.iter().any(|l| l.contains("await approval")),
-        "{report:?}"
-    );
+    assert!(report.lines.iter().any(|l| l.contains("await approval")), "{report:?}");
     // Room again: the next pass opens it, and the evidence is not published a second time.
     rig.w.s.borrow_mut().open_prs = 2;
     rig.run();
@@ -1816,10 +1252,7 @@ fn no_pr_opens_when_awaiting_approval_is_full() {
 #[test]
 fn login_error_stops_the_pass() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Stop(Stop {
-        phrase: "Claude login failed",
-        detail: "Claude is not signed in".into(),
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Stop(Stop { phrase: "Claude login failed", detail: "Claude is not signed in".into() }));
     let report = rig.run();
     assert_eq!(report.stopped.as_deref(), Some("Claude login failed"));
     assert!(rig.w.written().is_empty());
@@ -1829,11 +1262,7 @@ fn login_error_stops_the_pass() {
 #[test]
 fn a_failed_station_run_writes_nothing() {
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .writers
-        .push_back(Ran::Failed("the sandbox timed out".into()));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Failed("the sandbox timed out".into()));
     let report = rig.run();
     assert!(rig.w.written().is_empty());
     assert!(report.errors[0].contains("timed out"));
@@ -1842,43 +1271,17 @@ fn a_failed_station_run_writes_nothing() {
 #[test]
 fn a_writer_question_is_a_hand_back_with_the_question() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     let report = rig.run();
     assert_eq!(report.handed_back, 1);
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("Which page?")
-    );
-    assert_eq!(
-        rig.w.written().last().map(String::as_str),
-        Some("label+ S-needs-review")
-    );
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("Which page?"));
+    assert_eq!(rig.w.written().last().map(String::as_str), Some("label+ S-needs-review"));
     // A pass run again (the label lifted by nobody) posts the question once.
     rig.w.s.borrow_mut().labels.clear();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
-    let asked = rig
-        .w
-        .written()
-        .iter()
-        .filter(|w| w.starts_with("comment **Factory \u{b7} handed back**"))
-        .count();
-    assert_eq!(
-        asked, 1,
-        "the same question with no comment since is not posted again"
-    );
+    let asked = rig.w.written().iter().filter(|w| w.starts_with("comment **Factory \u{b7} handed back**")).count();
+    assert_eq!(asked, 1, "the same question with no comment since is not posted again");
 }
 
 #[test]
@@ -1886,90 +1289,39 @@ fn a_refused_import_a_head_that_lies_and_a_push_rejection_are_hand_backs() {
     let rig = Rig::new();
     rig.w.s.borrow_mut().import_refused = true;
     assert_eq!(rig.run().handed_back, 1);
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("a symlink")
-    );
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("a symlink"));
 
     let rig = Rig::new();
     rig.w.s.borrow_mut().head_lie = true;
     assert_eq!(rig.run().handed_back, 1);
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("reported the head")
-    );
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("reported the head"));
     assert_eq!(rig.w.called("gate"), 0, "an unchecked head is never gated");
 
     let rig = Rig::new();
     rig.w.s.borrow_mut().push_rejected = true;
     assert_eq!(rig.run().handed_back, 1);
-    assert!(
-        !rig.w.written().iter().any(|w| w.contains("docs")),
-        "{:?}",
-        rig.w.written()
-    );
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("non-fast-forward")
-    );
+    assert!(!rig.w.written().iter().any(|w| w.contains("docs")), "{:?}", rig.w.written());
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("non-fast-forward"));
 }
 
 #[test]
 fn an_unverified_dead_gate_is_a_hand_back_and_nothing_starts() {
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .gates
-        .push_back(GateState::Unverified("not shown to be ours".into()));
+    rig.w.s.borrow_mut().gates.push_back(GateState::Unverified("not shown to be ours".into()));
     let report = rig.run();
     assert_eq!(report.handed_back, 1);
-    assert!(
-        rig.w
-            .s
-            .borrow()
-            .comments
-            .last()
-            .unwrap()
-            .body
-            .contains("not shown to be ours")
-    );
+    assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("not shown to be ours"));
 }
 
 #[test]
 fn a_site_not_set_up_is_set_up_and_gated_again_once_then_handed_back() {
     let rig = Rig::new();
-    let refused = || GateState::Done {
-        verdict: GateVerdict::Refused(
-            "REFUSED docs gate: the site is not set up (`just setup-docs`)".into(),
-        ),
-        report: String::new(),
-    };
+    let refused =
+        || GateState::Done { verdict: GateVerdict::Refused("REFUSED docs gate: the site is not set up (`just setup-docs`)".into()), report: String::new() };
     rig.w.s.borrow_mut().gates.extend([refused()]);
     let report = rig.run();
     assert_eq!(rig.w.called("owe_setup"), 1);
-    assert!(
-        rig.w.written().contains(&format!("push {BRANCH}@H1")),
-        "the second gate passed: {report:?}"
-    );
+    assert!(rig.w.written().contains(&format!("push {BRANCH}@H1")), "the second gate passed: {report:?}");
     let rig = Rig::new();
     rig.w.s.borrow_mut().gates.extend([refused(), refused()]);
     let report = rig.run();
@@ -1980,17 +1332,11 @@ fn a_site_not_set_up_is_set_up_and_gated_again_once_then_handed_back() {
 fn a_missing_gate_tool_is_needs_setup_with_the_command() {
     let rig = Rig::new();
     let why = "REFUSED docs gate: cargo-mutants is missing: install it with `cargo install cargo-mutants --version 27.1.0 --locked`";
-    rig.w.s.borrow_mut().gates.push_back(GateState::Done {
-        verdict: GateVerdict::Refused(why.into()),
-        report: String::new(),
-    });
+    rig.w.s.borrow_mut().gates.push_back(GateState::Done { verdict: GateVerdict::Refused(why.into()), report: String::new() });
     rig.run();
     let labelled = rig.w.s.borrow().labels.clone();
     // Only a refusal that names its setup command takes the setup label; any other is for review.
-    assert!(
-        labelled == ["S-needs-setup"] || labelled == ["S-needs-review"],
-        "{labelled:?}"
-    );
+    assert!(labelled == ["S-needs-setup"] || labelled == ["S-needs-review"], "{labelled:?}");
 }
 
 #[test]
@@ -1998,43 +1344,20 @@ fn a_pr_with_two_open_heads_stops_the_issue_and_is_reported() {
     let rig = Rig::new();
     rig.w.s.borrow_mut().pr_multiple = true;
     let report = rig.run();
-    assert!(
-        report
-            .errors
-            .iter()
-            .any(|e| e.contains("more than one open PR")),
-        "{report:?}"
-    );
+    assert!(report.errors.iter().any(|e| e.contains("more than one open PR")), "{report:?}");
     assert!(!rig.w.written().contains(&"pr open".to_string()));
-    assert!(
-        !rig.w
-            .written()
-            .iter()
-            .any(|w| w.contains("Factory \u{b7} PR"))
-    );
-    assert!(
-        rig.w.s.borrow().labels.is_empty(),
-        "no hand-back: it is reported"
-    );
+    assert!(!rig.w.written().iter().any(|w| w.contains("Factory \u{b7} PR")));
+    assert!(rig.w.s.borrow().labels.is_empty(), "no hand-back: it is reported");
 }
 
 #[test]
 fn an_existing_pr_of_another_author_is_never_edited() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().pr = Some(PrRef {
-        number: 9,
-        url: PR_URL.into(),
-        head: sha(1),
-        author_is_bot: false,
-    });
+    rig.w.s.borrow_mut().pr = Some(PrRef { number: 9, url: PR_URL.into(), head: sha(1), author_is_bot: false });
     rig.w.s.borrow_mut().pr_bot = false;
     rig.w.s.borrow_mut().wt = Some(sha(1));
     let report = rig.run();
-    assert!(
-        !rig.w.written().iter().any(|w| w.starts_with("pr ")),
-        "{:?}",
-        rig.w.written()
-    );
+    assert!(!rig.w.written().iter().any(|w| w.starts_with("pr ")), "{:?}", rig.w.written());
     assert_eq!(report.handed_back, 1);
 }
 
@@ -2043,19 +1366,8 @@ fn a_pr_url_that_is_not_the_prs_own_address_is_not_recorded() {
     let rig = Rig::new();
     rig.w.s.borrow_mut().pr_url = Some("https://github.com/evil/repo/pull/9".into());
     let report = rig.run();
-    assert!(
-        report
-            .errors
-            .iter()
-            .any(|e| e.contains("is not the address of PR #9")),
-        "{report:?}"
-    );
-    assert!(
-        !rig.w
-            .written()
-            .iter()
-            .any(|w| w.contains("Factory \u{b7} PR"))
-    );
+    assert!(report.errors.iter().any(|e| e.contains("is not the address of PR #9")), "{report:?}");
+    assert!(!rig.w.written().iter().any(|w| w.contains("Factory \u{b7} PR")));
 }
 
 #[test]
@@ -2064,32 +1376,12 @@ fn a_body_the_open_left_pending_is_written_again_by_the_next_pass_once() {
     rig.w.s.borrow_mut().body_pending = true;
     // The open leaves the body pending; the next action of the same pass (prepare) writes it again.
     rig.run();
-    assert_eq!(
-        rig.w
-            .written()
-            .iter()
-            .filter(|w| w.starts_with("pr edit #9"))
-            .count(),
-        1
-    );
+    assert_eq!(rig.w.written().iter().filter(|w| w.starts_with("pr edit #9")).count(), 1);
     let open_at = rig.w.written().iter().position(|w| w == "pr open").unwrap();
-    let edit_at = rig
-        .w
-        .written()
-        .iter()
-        .position(|w| w.starts_with("pr edit"))
-        .unwrap();
+    let edit_at = rig.w.written().iter().position(|w| w.starts_with("pr edit")).unwrap();
     assert!(open_at < edit_at);
     rig.run();
-    assert_eq!(
-        rig.w
-            .written()
-            .iter()
-            .filter(|w| w.starts_with("pr edit #9"))
-            .count(),
-        1,
-        "edited once"
-    );
+    assert_eq!(rig.w.written().iter().filter(|w| w.starts_with("pr edit #9")).count(), 1, "edited once");
 }
 
 #[test]
@@ -2097,23 +1389,12 @@ fn fork_prs_that_were_ignored_are_reported() {
     let rig = Rig::new();
     rig.w.s.borrow_mut().pr_forks = vec![41, 42];
     let report = rig.run();
-    assert!(
-        report
-            .lines
-            .iter()
-            .any(|l| l.contains("#41") && l.contains("#42")),
-        "{report:?}"
-    );
+    assert!(report.lines.iter().any(|l| l.contains("#41") && l.contains("#42")), "{report:?}");
 }
 
 #[test]
 fn evidence_names_that_differ_only_in_case_are_refused() {
-    let shot = |n, file: &str| Shot {
-        n,
-        caption: String::new(),
-        file: file.into(),
-        text: None,
-    };
+    let shot = |n, file: &str| Shot { n, caption: String::new(), file: file.into(), text: None };
     assert!(flat_names(&[shot(1, "a.png"), shot(2, "b.png")]).is_ok());
     assert!(flat_names(&[shot(1, "Page.png"), shot(2, "page.PNG")]).is_err());
     assert!(flat_names(&[shot(1, "a/b.png")]).is_err());
@@ -2122,20 +1403,7 @@ fn evidence_names_that_differ_only_in_case_are_refused() {
     let rig = Rig::new();
     let colliding = Captured {
         dir: rig.w.dir.clone(),
-        shots: vec![
-            Shot {
-                n: 1,
-                caption: "g".into(),
-                file: "A.png".into(),
-                text: None,
-            },
-            Shot {
-                n: 2,
-                caption: "g".into(),
-                file: "a.png".into(),
-                text: None,
-            },
-        ],
+        shots: vec![Shot { n: 1, caption: "g".into(), file: "A.png".into(), text: None }, Shot { n: 2, caption: "g".into(), file: "a.png".into(), text: None }],
         skipped: vec![],
     };
     rig.w.s.borrow_mut().captures.push_back(Ok(colliding));
@@ -2147,18 +1415,10 @@ fn evidence_names_that_differ_only_in_case_are_refused() {
 #[test]
 fn a_gap_in_the_capture_is_a_hand_back_and_a_busy_one_waits() {
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .captures
-        .push_back(Err(CaptureError::Gap("website/x.md has no facts".into())));
+    rig.w.s.borrow_mut().captures.push_back(Err(CaptureError::Gap("website/x.md has no facts".into())));
     assert_eq!(rig.run().handed_back, 1);
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .captures
-        .push_back(Err(CaptureError::Busy));
+    rig.w.s.borrow_mut().captures.push_back(Err(CaptureError::Busy));
     let report = rig.run();
     assert_eq!((report.handed_back, report.waiting), (0, 1));
 }
@@ -2177,31 +1437,17 @@ fn a_stop_or_an_interrupt_in_the_merge_station_ends_the_issue_with_no_hand_back(
     use crate::intake::pass::Stop;
     // Sign-in or limit: the pass stops (the row says why); no label and no comment is written for the PR.
     let rig = Rig::new();
-    let stop = Stop {
-        phrase: "Claude limit reached",
-        detail: "the Claude usage limit was reached".into(),
-    };
-    rig.w
-        .s
-        .borrow_mut()
-        .prepares
-        .push_back(PrepOutcome::Stopped(stop));
+    let stop = Stop { phrase: "Claude limit reached", detail: "the Claude usage limit was reached".into() };
+    rig.w.s.borrow_mut().prepares.push_back(PrepOutcome::Stopped(stop));
     let report = rig.run();
     assert_eq!(report.stopped.as_deref(), Some("Claude limit reached"));
     assert_eq!(report.handed_back, 0);
     assert_eq!(rig.w.written(), golden(), "nothing after the PR record");
     // Ctrl-C during the station: the issue waits, and nothing is written for it.
     let rig = Rig::new();
-    rig.w
-        .s
-        .borrow_mut()
-        .prepares
-        .push_back(PrepOutcome::Interrupted);
+    rig.w.s.borrow_mut().prepares.push_back(PrepOutcome::Interrupted);
     let report = rig.run();
-    assert_eq!(
-        (report.handed_back, report.waiting, report.stopped.clone()),
-        (0, 1, None)
-    );
+    assert_eq!((report.handed_back, report.waiting, report.stopped.clone()), (0, 1, None));
     assert_eq!(rig.w.written(), golden());
 }
 
@@ -2212,31 +1458,16 @@ fn the_pass_refuses_without_the_sonar_section_and_a_dry_run_does_not() {
     implement.sonar = None;
     rig.cfg.implement = Ok(implement);
     let report = rig.run();
-    assert!(
-        report
-            .errors
-            .iter()
-            .any(|e| e.contains("[implement.sonar]")),
-        "{report:?}"
-    );
-    assert!(
-        rig.w.calls.borrow().is_empty() && rig.w.written().is_empty(),
-        "nothing is read, run or written"
-    );
-    let dry = rig.run_with(ImplementOpts {
-        dry_run: true,
-        ..Default::default()
-    });
+    assert!(report.errors.iter().any(|e| e.contains("[implement.sonar]")), "{report:?}");
+    assert!(rig.w.calls.borrow().is_empty() && rig.w.written().is_empty(), "nothing is read, run or written");
+    let dry = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert!(dry.errors.is_empty(), "{dry:?}");
 }
 
 #[test]
 fn a_dry_run_says_what_it_would_do_and_does_nothing() {
     let rig = Rig::new();
-    let report = rig.run_with(ImplementOpts {
-        dry_run: true,
-        ..Default::default()
-    });
+    let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
     assert_eq!(report.lines, ["CLM-7: would make the workspace"]);
     assert!(rig.w.calls.borrow().is_empty() && rig.w.written().is_empty());
 }
@@ -2246,16 +1477,9 @@ fn max_and_an_interrupt_bound_the_pass() {
     let rig = Rig::new();
     rig.stop.set(true);
     rig.run();
-    assert!(
-        rig.w.calls.borrow().iter().all(|c| c == "sweep"),
-        "{:?}",
-        rig.w.calls.borrow()
-    );
+    assert!(rig.w.calls.borrow().iter().all(|c| c == "sweep"), "{:?}", rig.w.calls.borrow());
     let rig = Rig::new();
-    let report = rig.run_with(ImplementOpts {
-        max: Some(0),
-        ..Default::default()
-    });
+    let report = rig.run_with(ImplementOpts { max: Some(0), ..Default::default() });
     assert!(report.lines.is_empty() && rig.w.written().is_empty());
 }
 
@@ -2329,38 +1553,17 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
     // done exactly as when it is alone, and the second is not so much as read: nothing is pushed, opened or written for it.
     struct Two<'a>(&'a Rig);
     impl IssueSource for Two<'_> {
-        fn issues_for_team(
-            &self,
-            _: &str,
-            _: &[String],
-            _: &str,
-            _: i64,
-        ) -> Result<Vec<RawIssue>, SourceError> {
-            let second = RawIssue {
-                key: IssueKey {
-                    repo: "o/r".into(),
-                    identifier: "CLM-8".into(),
-                },
-                branch: "clm-8-other-page".into(),
-                ..self.0.w.raw()
-            };
+        fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
+            let second = RawIssue { key: IssueKey { repo: "o/r".into(), identifier: "CLM-8".into() }, branch: "clm-8-other-page".into(), ..self.0.w.raw() };
             Ok(vec![self.0.w.raw(), second])
         }
     }
     impl IssueReader for Two<'_> {
         fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
-            assert_ne!(
-                identifier, "CLM-8",
-                "the second issue was read after the interrupt"
-            );
+            assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.issue(identifier)
         }
-        fn recent_with_labels(
-            &self,
-            team: &str,
-            labels: &[String],
-            limit: usize,
-        ) -> Result<Vec<IssueText>, SourceError> {
+        fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
             self.0.w.recent_with_labels(team, labels, limit)
         }
     }
@@ -2412,34 +1615,17 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         secrets: &[],
     };
     let report = implement_once(&env, &ImplementOpts::default());
-    assert_eq!(
-        rig.w.written(),
-        golden(),
-        "the first issue is done as when alone, and the second has no write"
-    );
-    assert_eq!(
-        (report.advanced, report.errors.is_empty(), report.stopped),
-        (1, true, None)
-    );
-    assert!(
-        report.lines.iter().all(|l| l.starts_with("CLM-7")),
-        "{:?}",
-        report.lines
-    );
+    assert_eq!(rig.w.written(), golden(), "the first issue is done as when alone, and the second has no write");
+    assert_eq!((report.advanced, report.errors.is_empty(), report.stopped), (1, true, None));
+    assert!(report.lines.iter().all(|l| l.starts_with("CLM-7")), "{:?}", report.lines);
     // The command's answer: the interrupt wins over whatever the report says.
-    assert_eq!(
-        crate::exit_code(&Ok(report.errors.is_empty()), (env.interrupted)()),
-        130
-    );
+    assert_eq!(crate::exit_code(&Ok(report.errors.is_empty()), (env.interrupted)()), 130);
 }
 
 #[test]
 fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     for kind in [GREEN, EVIDENCE, "merge-fix", "merge-main", "merge-rerun"] {
@@ -2449,10 +1635,7 @@ fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
     rig.run();
     assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1);
     rig.w.add_comment("bot", "Use the about page; carry on.");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page now?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
     for kind in [GREEN, EVIDENCE, "merge-fix", "merge-main", "merge-rerun"] {
         assert_eq!(rig.store.round(ID, kind).unwrap(), 0, "{kind}");
@@ -2467,46 +1650,27 @@ fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
 #[test]
 fn a_stranger_s_comment_after_a_hand_back_does_not_reset_the_counters() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     rig.store.bump_round(ID, "merge-fix").unwrap();
-    rig.w
-        .add_comment("stranger", "Use the about page; carry on.");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page now?".into()),
-        bundle: None,
-    }));
+    rig.w.add_comment("stranger", "Use the about page; carry on.");
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
-    assert_eq!(
-        rig.store.round(ID, "merge-fix").unwrap(),
-        1,
-        "an untrusted author cannot lift the bounds"
-    );
+    assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1, "an untrusted author cannot lift the bounds");
 }
 
 #[test]
 fn the_factorys_own_records_after_a_hand_back_are_not_a_continue() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page?".into()),
-        bundle: None,
-    }));
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     rig.store.bump_round(ID, "merge-fix").unwrap();
     // Kiln's own account, a record that is not a hand-back: not a person's word.
-    rig.w
-        .add_comment("bot", "**Factory \u{b7} PR** https://github.com/o/r/pull/9");
-    rig.w
-        .add_comment("bot", "**Factory \u{b7} something new** text");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written {
-        answer: WriterAnswer::Question("Which page now?".into()),
-        bundle: None,
-    }));
+    rig.w.add_comment("bot", "**Factory \u{b7} PR** https://github.com/o/r/pull/9");
+    rig.w.add_comment("bot", "**Factory \u{b7} something new** text");
+    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
     assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1);
 }
@@ -2514,27 +1678,15 @@ fn the_factorys_own_records_after_a_hand_back_are_not_a_continue() {
 #[test]
 fn a_secret_inside_an_evidence_proof_behaviour_never_reaches_the_pr_body() {
     let rig = Rig::new();
-    rig.secrets
-        .borrow_mut()
-        .push("s3cr3t-token-value".to_string());
-    rig.w
-        .s
-        .borrow_mut()
-        .evidence
-        .push_back(Ran::Done(EvidenceAnswer {
-            verdict: EvidenceVerdict::Pass,
-            gaps: vec![],
-            proof: vec![Proof {
-                behaviour: "the page shows s3cr3t-token-value".into(),
-                steps: vec![1, 2],
-            }],
-        }));
+    rig.secrets.borrow_mut().push("s3cr3t-token-value".to_string());
+    rig.w.s.borrow_mut().evidence.push_back(Ran::Done(EvidenceAnswer {
+        verdict: EvidenceVerdict::Pass,
+        gaps: vec![],
+        proof: vec![Proof { behaviour: "the page shows s3cr3t-token-value".into(), steps: vec![1, 2] }],
+    }));
     rig.run();
     let inputs = rig.w.inputs.borrow().join("\n");
-    assert!(
-        inputs.contains("the page shows"),
-        "the proof is in the body: {inputs}"
-    );
+    assert!(inputs.contains("the page shows"), "the proof is in the body: {inputs}");
     assert!(!inputs.contains("s3cr3t-token-value"), "{inputs}");
 }
 
@@ -2550,25 +1702,10 @@ fn a_kill_after_the_pr_opened_and_before_its_bookkeeping_still_gets_its_body_fix
     rig.w.kill_after.set(None);
     rig.run();
     let w = rig.w.written();
-    assert_eq!(
-        w.iter().filter(|x| x.as_str() == "pr open").count(),
-        1,
-        "{w:?}"
-    );
-    assert_eq!(
-        w.iter().filter(|x| x.starts_with("pr edit #9")).count(),
-        1,
-        "the body is written again once: {w:?}"
-    );
+    assert_eq!(w.iter().filter(|x| x.as_str() == "pr open").count(), 1, "{w:?}");
+    assert_eq!(w.iter().filter(|x| x.starts_with("pr edit #9")).count(), 1, "the body is written again once: {w:?}");
     rig.run();
-    assert_eq!(
-        rig.w
-            .written()
-            .iter()
-            .filter(|x| x.starts_with("pr edit #9"))
-            .count(),
-        1
-    );
+    assert_eq!(rig.w.written().iter().filter(|x| x.starts_with("pr edit #9")).count(), 1);
 }
 
 #[test]
@@ -2580,15 +1717,8 @@ fn a_kill_after_the_evidence_was_published_and_before_its_mark_publishes_it_agai
     rig.w.kill_after.set(None);
     rig.run();
     let w = rig.w.written();
-    assert_eq!(
-        w.iter().filter(|x| x.starts_with("pr open")).count(),
-        1,
-        "{w:?}"
-    );
-    assert_eq!(
-        w.last().unwrap(),
-        &format!("comment **Factory \u{b7} PR** {PR_URL}")
-    );
+    assert_eq!(w.iter().filter(|x| x.starts_with("pr open")).count(), 1, "{w:?}");
+    assert_eq!(w.last().unwrap(), &format!("comment **Factory \u{b7} PR** {PR_URL}"));
 }
 
 mod accept;
@@ -2605,24 +1735,12 @@ fn accept_names_lists_plain_png_names_sorted_and_refuses_anything_else() {
     for n in ["b.png", "a-1.v2.png"] {
         std::fs::write(dir.path().join(n), b"x").unwrap();
     }
-    assert_eq!(
-        super::accept_names(dir.path()).unwrap(),
-        ["a-1.v2.png", "b.png"]
-    );
+    assert_eq!(super::accept_names(dir.path()).unwrap(), ["a-1.v2.png", "b.png"]);
     // A plain script beside the pictures is the gate's to read: allowed, never named for publishing.
     std::fs::write(dir.path().join("drive.cjs"), b"x").unwrap();
-    assert_eq!(
-        super::accept_names(dir.path()).unwrap(),
-        ["a-1.v2.png", "b.png"]
-    );
+    assert_eq!(super::accept_names(dir.path()).unwrap(), ["a-1.v2.png", "b.png"]);
     std::fs::remove_file(dir.path().join("drive.cjs")).unwrap();
-    for (bad, link) in [
-        ("notes.txt", false),
-        (".hidden.png", false),
-        ("a_b.png", false),
-        ("sub", false),
-        ("l.png", true),
-    ] {
+    for (bad, link) in [("notes.txt", false), (".hidden.png", false), ("a_b.png", false), ("sub", false), ("l.png", true)] {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("ok.png"), b"x").unwrap();
         let p = d.path().join(bad);
@@ -2641,10 +1759,7 @@ fn accept_names_lists_plain_png_names_sorted_and_refuses_anything_else() {
 /// A working issue of the project `project` besides CLM-7 (which is in `p1`).
 fn other_issue(n: u32, project: &str) -> RawIssue {
     RawIssue {
-        key: IssueKey {
-            repo: "o/r".into(),
-            identifier: format!("CLM-{n}"),
-        },
+        key: IssueKey { repo: "o/r".into(), identifier: format!("CLM-{n}") },
         title: format!("Other {n}"),
         project_id: Some(project.into()),
         ..crate::shared::testutil::issue(n, "In Progress", None)
@@ -2659,12 +1774,7 @@ fn rig_with_others() -> Rig {
 }
 
 fn dry(rig: &Rig, project: Option<&str>, issue: Option<&str>) -> Vec<String> {
-    let opts = ImplementOpts {
-        dry_run: true,
-        project: project.map(str::to_string),
-        issue: issue.map(str::to_string),
-        ..Default::default()
-    };
+    let opts = ImplementOpts { dry_run: true, project: project.map(str::to_string), issue: issue.map(str::to_string), ..Default::default() };
     let report = rig.run_with(opts);
     assert!(report.errors.is_empty(), "{report:?}");
     report.lines
@@ -2673,30 +1783,14 @@ fn dry(rig: &Rig, project: Option<&str>, issue: Option<&str>) -> Vec<String> {
 #[test]
 fn implement_restricted_to_one_issue_leaves_the_others_untouched() {
     let rig = rig_with_others();
-    assert_eq!(
-        dry(&rig, None, None),
-        [
-            "CLM-7: would make the workspace",
-            "CLM-8: would make the workspace",
-            "CLM-9: would make the workspace"
-        ]
-    );
+    assert_eq!(dry(&rig, None, None), ["CLM-7: would make the workspace", "CLM-8: would make the workspace", "CLM-9: would make the workspace"]);
     // The key's case does not matter, as in Linear's identifiers.
-    assert_eq!(
-        dry(&rig, None, Some("clm-8")),
-        ["CLM-8: would make the workspace"]
-    );
+    assert_eq!(dry(&rig, None, Some("clm-8")), ["CLM-8: would make the workspace"]);
     // A live pass works that issue alone: nothing is read or written for the others.
-    let opts = ImplementOpts {
-        issue: Some("CLM-9".into()),
-        ..Default::default()
-    };
+    let opts = ImplementOpts { issue: Some("CLM-9".into()), ..Default::default() };
     let report = rig.run_with(opts);
     assert!(report.errors.is_empty(), "{report:?}");
-    assert!(
-        report.advanced == 1 && report.lines.iter().all(|l| l.starts_with("CLM-9:")),
-        "{report:?}"
-    );
+    assert!(report.advanced == 1 && report.lines.iter().all(|l| l.starts_with("CLM-9:")), "{report:?}");
     // The start-up sweep of the gates is not the restriction's: it still ran.
     assert_eq!(rig.w.called("sweep"), 1);
 }
@@ -2704,22 +1798,9 @@ fn implement_restricted_to_one_issue_leaves_the_others_untouched() {
 #[test]
 fn implement_restricted_to_a_project_considers_only_its_issues() {
     let rig = rig_with_others();
-    assert_eq!(
-        dry(&rig, Some("p1"), None),
-        [
-            "CLM-7: would make the workspace",
-            "CLM-8: would make the workspace"
-        ]
-    );
-    assert_eq!(
-        dry(&rig, Some("p2"), None),
-        ["CLM-9: would make the workspace"]
-    );
-    assert_eq!(
-        dry(&rig, Some("p2"), Some("CLM-8")),
-        Vec::<String>::new(),
-        "both restrictions must hold"
-    );
+    assert_eq!(dry(&rig, Some("p1"), None), ["CLM-7: would make the workspace", "CLM-8: would make the workspace"]);
+    assert_eq!(dry(&rig, Some("p2"), None), ["CLM-9: would make the workspace"]);
+    assert_eq!(dry(&rig, Some("p2"), Some("CLM-8")), Vec::<String>::new(), "both restrictions must hold");
 }
 
 #[test]
@@ -2727,14 +1808,8 @@ fn an_unknown_issue_key_is_a_no_op_not_an_error() {
     let rig = rig_with_others();
     assert!(dry(&rig, None, Some("NOPE-1")).is_empty());
     assert!(dry(&rig, Some("ghost"), None).is_empty());
-    let report = rig.run_with(ImplementOpts {
-        issue: Some("NOPE-1".into()),
-        ..Default::default()
-    });
-    assert!(
-        report.errors.is_empty() && report.lines.is_empty() && report.advanced == 0,
-        "{report:?}"
-    );
+    let report = rig.run_with(ImplementOpts { issue: Some("NOPE-1".into()), ..Default::default() });
+    assert!(report.errors.is_empty() && report.lines.is_empty() && report.advanced == 0, "{report:?}");
     assert!(rig.w.written().is_empty());
 }
 
@@ -2744,34 +1819,14 @@ fn unrestricted_pass_is_unchanged() {
     let a = Rig::new();
     let plain = a.run();
     let b = Rig::new();
-    let explicit = b.run_with(ImplementOpts {
-        max: None,
-        dry_run: false,
-        project: None,
-        issue: None,
-    });
+    let explicit = b.run_with(ImplementOpts { max: None, dry_run: false, project: None, issue: None });
     // What the pass reported before the restriction existed (the workspace's path differs from rig to rig).
     for report in [&plain, &explicit] {
-        assert_eq!(
-            (
-                report.advanced,
-                report.handed_back,
-                report.waiting,
-                report.stopped.clone()
-            ),
-            (1, 0, 1, None),
-            "{report:?}"
-        );
+        assert_eq!((report.advanced, report.handed_back, report.waiting, report.stopped.clone()), (1, 0, 1, None), "{report:?}");
         assert!(report.errors.is_empty(), "{report:?}");
-        assert!(
-            report.lines[0].starts_with("CLM-7: workspace ready at "),
-            "{report:?}"
-        );
+        assert!(report.lines[0].starts_with("CLM-7: workspace ready at "), "{report:?}");
         assert_eq!(report.lines.len(), 6, "{report:?}");
-        assert_eq!(
-            report.lines.last().unwrap(),
-            "CLM-7: waiting: a check is still pending"
-        );
+        assert_eq!(report.lines.last().unwrap(), "CLM-7: waiting: a check is still pending");
     }
     assert_eq!(plain.lines[1..], explicit.lines[1..]);
     assert_eq!(a.w.written(), b.w.written());

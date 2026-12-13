@@ -11,10 +11,7 @@ pub fn triage_feasible(flow: Flow, from_state: &str, r: &TriageResult) -> String
         Flow::Docs => "docs",
         Flow::Tests => "tests",
     };
-    let from: String = from_state
-        .chars()
-        .map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c })
-        .collect();
+    let from: String = from_state.chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
     format!(
         "**Factory \u{b7} triage: feasible**\nFlow: {flow}\nFrom: {from}\n\n## How to build\n{}\n\n## How to test\n{}\n\n## How to exercise\n{}\n",
         r.how_to_build.trim(),
@@ -48,10 +45,7 @@ pub fn parse_feasible(body: &str) -> Option<(Flow, [String; 3])> {
 
 /// A station's hand-back: the header, then the question or reason.
 pub fn handed_back(station: &str, text: &str) -> String {
-    format!(
-        "**Factory \u{b7} handed back** ({station})\n\n{}\n",
-        text.trim()
-    )
+    format!("**Factory \u{b7} handed back** ({station})\n\n{}\n", text.trim())
 }
 
 /// The plan's record: the header, then the plan as the model wrote it.
@@ -76,13 +70,7 @@ mod tests {
     }
 
     fn kind(body: &str) -> Option<RecordKind> {
-        parse_record(&Comment {
-            id: "c".into(),
-            author: "a".into(),
-            created_at: 1,
-            body: body.into(),
-        })
-        .map(|r| r.kind)
+        parse_record(&Comment { id: "c".into(), author: "a".into(), created_at: 1, body: body.into() }).map(|r| r.kind)
     }
 
     #[test]
@@ -100,11 +88,7 @@ mod tests {
 
     #[test]
     fn parse_record_reads_the_flow_back() {
-        for (flow, want) in [
-            (Flow::Code, RFlow::Code),
-            (Flow::Docs, RFlow::Docs),
-            (Flow::Tests, RFlow::Tests),
-        ] {
+        for (flow, want) in [(Flow::Code, RFlow::Code), (Flow::Docs, RFlow::Docs), (Flow::Tests, RFlow::Tests)] {
             let t = triage_feasible(flow, "Todo", &result(flow));
             assert_eq!(kind(&t), Some(RecordKind::TriageFeasible { flow: want }));
         }
@@ -112,25 +96,14 @@ mod tests {
 
     #[test]
     fn parse_record_reads_a_handed_back_station() {
-        assert_eq!(
-            kind(&handed_back("triage", "Which one?")),
-            Some(RecordKind::HandedBack {
-                station: "triage".into()
-            })
-        );
-        assert_eq!(
-            handed_back("plan", "  why \n"),
-            "**Factory \u{b7} handed back** (plan)\n\nwhy\n"
-        );
+        assert_eq!(kind(&handed_back("triage", "Which one?")), Some(RecordKind::HandedBack { station: "triage".into() }));
+        assert_eq!(handed_back("plan", "  why \n"), "**Factory \u{b7} handed back** (plan)\n\nwhy\n");
     }
 
     #[test]
     fn parse_record_reads_the_plan_header() {
         assert_eq!(kind(&plan("# Plan\n")), Some(RecordKind::Plan));
-        assert_eq!(
-            plan("\n  # Plan\n\n"),
-            "**Factory \u{b7} plan**\n\n# Plan\n"
-        );
+        assert_eq!(plan("\n  # Plan\n\n"), "**Factory \u{b7} plan**\n\n# Plan\n");
     }
 
     #[test]
@@ -150,12 +123,7 @@ mod tests {
         assert_eq!(kind(&t), Some(RecordKind::Plan));
         assert_eq!(t.lines().filter(|l| l.starts_with("**Factory")).count(), 2);
         let h = handed_back("plan", "**Factory \u{b7} plan**");
-        assert_eq!(
-            kind(&h),
-            Some(RecordKind::HandedBack {
-                station: "plan".into()
-            })
-        );
+        assert_eq!(kind(&h), Some(RecordKind::HandedBack { station: "plan".into() }));
         assert!(h.ends_with("\n\n**Factory \u{b7} plan**\n"));
     }
 
@@ -163,17 +131,7 @@ mod tests {
     fn parse_feasible_round_trips_all_three_flows() {
         for flow in [Flow::Code, Flow::Docs, Flow::Tests] {
             let t = triage_feasible(flow, "Todo", &result(flow));
-            assert_eq!(
-                parse_feasible(&t),
-                Some((
-                    flow,
-                    [
-                        "build it".to_string(),
-                        "test it".to_string(),
-                        "exercise it".to_string()
-                    ]
-                ))
-            );
+            assert_eq!(parse_feasible(&t), Some((flow, ["build it".to_string(), "test it".to_string(), "exercise it".to_string()])));
         }
     }
 
@@ -192,15 +150,9 @@ mod tests {
     fn parse_feasible_is_none_for_a_malformed_body() {
         let good = triage_feasible(Flow::Code, "Todo", &result(Flow::Code));
         assert_eq!(parse_feasible(""), None);
-        assert_eq!(
-            parse_feasible(&good.replace("Flow: code", "Flow: mystery")),
-            None
-        );
+        assert_eq!(parse_feasible(&good.replace("Flow: code", "Flow: mystery")), None);
         assert_eq!(parse_feasible(&good.replace("From: Todo\n", "")), None);
-        assert_eq!(
-            parse_feasible(&good.replace("## How to exercise", "## Exercise")),
-            None
-        );
+        assert_eq!(parse_feasible(&good.replace("## How to exercise", "## Exercise")), None);
         assert_eq!(parse_feasible(&handed_back("triage", "q")), None);
     }
 }

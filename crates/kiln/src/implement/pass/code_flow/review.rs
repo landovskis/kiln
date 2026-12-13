@@ -31,12 +31,7 @@ fn invisible(c: char) -> bool {
 /// commit, is not. Not covered: homoglyphs (a Cyrillic letter in the phrase); the reviewer is an agent of ours, not an adversary.
 pub(super) fn has_red_commit_finding(record: &str) -> bool {
     record.lines().filter(|l| l.starts_with("- `")).any(|line| {
-        let squeezed: String = line
-            .chars()
-            .filter(|c| !invisible(*c))
-            .flat_map(char::to_lowercase)
-            .filter(|c| c.is_alphanumeric())
-            .collect();
+        let squeezed: String = line.chars().filter(|c| !invisible(*c)).flat_map(char::to_lowercase).filter(|c| c.is_alphanumeric()).collect();
         squeezed.contains("redcommit") || squeezed.contains("factoryred")
     })
 }
@@ -44,22 +39,9 @@ pub(super) fn has_red_commit_finding(record: &str) -> bool {
 /// The fenced report of the newest counting record of a kind (between its fences), and nothing else of the record: what the
 /// writer said of its work is not the reviewer's to read.
 fn fenced(env: &ImplementEnv, cx: &Ctx, pick: impl Fn(&RecordKind) -> bool) -> Option<String> {
-    let record = cx
-        .facts
-        .records
-        .iter()
-        .filter(|r| env.trust.counts(r) && pick(&r.kind))
-        .max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
-    let body = &cx
-        .text
-        .comments
-        .iter()
-        .find(|c| c.id == record.comment_id)?
-        .body;
-    let mut lines = body
-        .lines()
-        .skip(1)
-        .skip_while(|l| !l.trim_start().starts_with("```"));
+    let record = cx.facts.records.iter().filter(|r| env.trust.counts(r) && pick(&r.kind)).max_by_key(|r| (r.created_at, r.comment_id.clone()))?;
+    let body = &cx.text.comments.iter().find(|c| c.id == record.comment_id)?.body;
+    let mut lines = body.lines().skip(1).skip_while(|l| !l.trim_start().starts_with("```"));
     let fence = lines.next()?.trim().to_string();
     let inner: Vec<&str> = lines.take_while(|l| l.trim() != fence).collect();
     Some(inner.join("\n"))
@@ -68,14 +50,8 @@ fn fenced(env: &ImplementEnv, cx: &Ctx, pick: impl Fn(&RecordKind) -> bool) -> O
 /// What both gates said: the red gate's report (the tests fail) and the green gate's at the head (they pass).
 pub(in crate::implement::pass) fn gate_report(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
     let red = fenced(env, cx, |k| matches!(k, RecordKind::Red { .. }))?;
-    let green = fenced(
-        env,
-        cx,
-        |k| matches!(k, RecordKind::Green { sha, .. } if *sha == cx.head),
-    )?;
-    Some(format!(
-        "The red gate's report:\n{red}\n\nThe green gate's report at the head:\n{green}"
-    ))
+    let green = fenced(env, cx, |k| matches!(k, RecordKind::Green { sha, .. } if *sha == cx.head))?;
+    Some(format!("The red gate's report:\n{red}\n\nThe green gate's report at the head:\n{green}"))
 }
 
 /// The findings of the latest review, at the head, to the implementer: unless one is against a red commit, which a person decides.
@@ -99,8 +75,7 @@ pub(in crate::implement::pass) fn review(env: &ImplementEnv, cx: &Ctx) -> Result
         return findings_back(env, cx);
     }
     if gate_report(env, cx).is_none() {
-        let why =
-            "The red or green record has no gate report to show the reviewer, so it was not asked.";
+        let why = "The red or green record has no gate report to show the reviewer, so it was not asked.";
         return Err(ends(env, cx.id, &env.cfg.needs_review_label, why));
     }
     crate::implement::pass::review(env, cx)

@@ -71,9 +71,7 @@ impl Wake {
     /// Whether this whole-loop wake makes `other` redundant: same kind, this
     /// one names no issue, and its project is `None` or `other`'s.
     fn covers(&self, other: &Wake) -> bool {
-        self.kind == other.kind
-            && self.issue.is_none()
-            && (self.project.is_none() || self.project == other.project)
+        self.kind == other.kind && self.issue.is_none() && (self.project.is_none() || self.project == other.project)
     }
 }
 
@@ -112,9 +110,7 @@ pub fn merge_into(queue: &[Pending], new: Wake, now: i64, w: Window) -> (Vec<Pen
     let mut out = queue.to_vec();
 
     if let Some(row) = out.iter_mut().find(|p| p.wake.same_key(&new)) {
-        let moved = now
-            .saturating_add(w.delay)
-            .min(row.queued_at.saturating_add(w.cap));
+        let moved = now.saturating_add(w.delay).min(row.queued_at.saturating_add(w.cap));
         row.not_before = row.not_before.max(moved);
         let updated = row.clone();
         return (out, Merge::Updated(updated));
@@ -125,30 +121,14 @@ pub fn merge_into(queue: &[Pending], new: Wake, now: i64, w: Window) -> (Vec<Pen
     let before = out.len();
     out.retain(|p| !new.covers(&p.wake));
     let absorbed = out.len() != before;
-    let row = Pending {
-        wake: new,
-        queued_at: now,
-        not_before: now.saturating_add(w.delay),
-    };
+    let row = Pending { wake: new, queued_at: now, not_before: now.saturating_add(w.delay) };
     out.push(row.clone());
-    (
-        out,
-        if absorbed {
-            Merge::Absorbed
-        } else {
-            Merge::Added(row)
-        },
-    )
+    (out, if absorbed { Merge::Absorbed } else { Merge::Added(row) })
 }
 
 /// The index of the oldest-queued row of `kind` that is due at `now`.
 pub fn next_due(queue: &[Pending], kind: LoopKind, now: i64) -> Option<usize> {
-    queue
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.wake.kind == kind && p.not_before <= now)
-        .min_by_key(|(_, p)| p.queued_at)
-        .map(|(i, _)| i)
+    queue.iter().enumerate().filter(|(_, p)| p.wake.kind == kind && p.not_before <= now).min_by_key(|(_, p)| p.queued_at).map(|(i, _)| i)
 }
 
 /// How long a loop stays off after `streak` panics or timeouts in a row: 0 for none, then 60 s doubling to 600 s.
@@ -174,13 +154,7 @@ pub fn sweep_due(last_sweep: Option<i64>, now: i64, sweep_secs: u64) -> bool {
 /// `slack_secs`. The monotonic clock must be one that stops during system sleep (on macOS `Instant` is, being
 /// `CLOCK_UPTIME_RAW`-like), so a sleep shows as wall time the monotonic clock never counted. Clocks that go backwards
 /// count as no advance.
-pub fn woke_from_sleep(
-    prev_wall: i64,
-    prev_mono_ms: u64,
-    wall: i64,
-    mono_ms: u64,
-    slack_secs: u64,
-) -> bool {
+pub fn woke_from_sleep(prev_wall: i64, prev_mono_ms: u64, wall: i64, mono_ms: u64, slack_secs: u64) -> bool {
     let wall_ms = (i128::from(wall) - i128::from(prev_wall)) * 1000;
     let mono_ms = i128::from(mono_ms.saturating_sub(prev_mono_ms));
     wall_ms - mono_ms > i128::from(slack_secs) * 1000
@@ -190,13 +164,7 @@ pub fn woke_from_sleep(
 /// have announced) yet the source has been quiet for more than `silent_secs`. The quiet time runs from its last
 /// delivery, or from `started_at` when it never delivered (never heard counts from start-up). A clock behind the last
 /// delivery is not silence.
-pub fn silent(
-    last_delivery: Option<i64>,
-    started_at: i64,
-    sweep_found_changes: bool,
-    now: i64,
-    silent_secs: u64,
-) -> bool {
+pub fn silent(last_delivery: Option<i64>, started_at: i64, sweep_found_changes: bool, now: i64, silent_secs: u64) -> bool {
     let since = last_delivery.unwrap_or(started_at);
     // i128 holds any difference of two i64 and any u64, so nothing here overflows.
     sweep_found_changes && i128::from(now) - i128::from(since) > i128::from(silent_secs)
@@ -229,11 +197,7 @@ mod tests {
             (Some(100), 0, true, 101, 0, true),
         ];
         for (ld, st, f, now, secs, want) in rows {
-            assert_eq!(
-                silent(ld, st, f, now, secs),
-                want,
-                "{ld:?} {st} {f} {now} {secs}"
-            );
+            assert_eq!(silent(ld, st, f, now, secs), want, "{ld:?} {st} {f} {now} {secs}");
         }
     }
 
@@ -270,12 +234,7 @@ mod tests {
     const W: Window = Window { delay: 3, cap: 30 };
 
     fn wake(kind: LoopKind, project: Option<&str>, issue: Option<&str>) -> Wake {
-        Wake {
-            kind,
-            project: project.map(String::from),
-            issue: issue.map(String::from),
-            reason: Reason::Linear,
-        }
+        Wake { kind, project: project.map(String::from), issue: issue.map(String::from), reason: Reason::Linear }
     }
 
     fn feed(queue: Vec<Pending>, w: Wake, now: i64) -> (Vec<Pending>, Merge) {
@@ -284,10 +243,7 @@ mod tests {
 
     #[test]
     fn a_window_of_i64_max_does_not_overflow() {
-        let huge = Window {
-            delay: i64::MAX,
-            cap: i64::MAX,
-        };
+        let huge = Window { delay: i64::MAX, cap: i64::MAX };
         let w = wake(LoopKind::Intake, Some("p"), None);
         let (q, m) = merge_into(&[], w.clone(), i64::MAX, huge);
         assert!(matches!(m, Merge::Added(ref p) if p.not_before == i64::MAX));
@@ -299,12 +255,7 @@ mod tests {
 
     #[test]
     fn kind_names_round_trip() {
-        for k in [
-            LoopKind::Deploy,
-            LoopKind::Merge,
-            LoopKind::Intake,
-            LoopKind::Implement,
-        ] {
+        for k in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Implement] {
             assert_eq!(LoopKind::parse(k.name()), Some(k));
         }
         assert_eq!(LoopKind::parse("other"), None);
@@ -350,11 +301,7 @@ mod tests {
     #[test]
     fn issue_arriving_under_a_whole_loop_row_is_dropped() {
         let (q, _) = feed(vec![], wake(LoopKind::Implement, Some("p"), None), 10);
-        let (q2, m) = feed(
-            q.clone(),
-            wake(LoopKind::Implement, Some("p"), Some("CLM-1")),
-            11,
-        );
+        let (q2, m) = feed(q.clone(), wake(LoopKind::Implement, Some("p"), Some("CLM-1")), 11);
         assert_eq!(m, Merge::Dropped);
         assert_eq!(q2, q);
     }
@@ -399,11 +346,7 @@ mod tests {
 
     #[test]
     fn next_due_skips_rows_not_yet_due_and_other_kinds() {
-        let row = |kind, issue, queued_at, not_before| Pending {
-            wake: wake(kind, Some("p"), Some(issue)),
-            queued_at,
-            not_before,
-        };
+        let row = |kind, issue, queued_at, not_before| Pending { wake: wake(kind, Some("p"), Some(issue)), queued_at, not_before };
         let q = vec![
             row(LoopKind::Intake, "a", 5, 100),
             row(LoopKind::Implement, "b", 1, 10),
@@ -432,19 +375,10 @@ mod tests {
 
     #[test]
     fn sweep_is_due_when_the_clock_stepped_back_past_the_interval() {
-        assert!(
-            !sweep_due(Some(10_000), 9_500, 600),
-            "a small step back is not due"
-        );
-        assert!(
-            !sweep_due(Some(10_000), 9_400, 600),
-            "exactly the interval back is not yet due"
-        );
+        assert!(!sweep_due(Some(10_000), 9_500, 600), "a small step back is not due");
+        assert!(!sweep_due(Some(10_000), 9_400, 600), "exactly the interval back is not yet due");
         assert!(sweep_due(Some(10_000), 9_399, 600));
-        assert!(
-            sweep_due(Some(i64::MAX), i64::MIN, 600),
-            "extreme values do not overflow"
-        );
+        assert!(sweep_due(Some(i64::MAX), i64::MIN, 600), "extreme values do not overflow");
     }
 
     #[test]
@@ -457,22 +391,13 @@ mod tests {
     fn a_normal_tick_is_not_a_wake_from_sleep() {
         assert!(!woke_from_sleep(1000, 5_000, 1001, 6_000, 60));
         assert!(!woke_from_sleep(1000, 5_000, 1000, 5_000, 60));
-        assert!(
-            !woke_from_sleep(1000, 5_000, 1000, 9_000, 60),
-            "mono ahead of wall is not a sleep"
-        );
-        assert!(
-            !woke_from_sleep(1000, 9_000, 1001, 5_000, 60),
-            "a backwards monotonic clock is no advance"
-        );
+        assert!(!woke_from_sleep(1000, 5_000, 1000, 9_000, 60), "mono ahead of wall is not a sleep");
+        assert!(!woke_from_sleep(1000, 9_000, 1001, 5_000, 60), "a backwards monotonic clock is no advance");
     }
 
     #[test]
     fn a_small_wall_drift_under_the_slack_is_not_a_wake_from_sleep() {
-        assert!(
-            !woke_from_sleep(1000, 0, 1060, 0, 60),
-            "exactly the slack is not a wake"
-        );
+        assert!(!woke_from_sleep(1000, 0, 1060, 0, 60), "exactly the slack is not a wake");
         assert!(woke_from_sleep(1000, 0, 1061, 0, 60));
         assert!(!woke_from_sleep(i64::MIN, 0, i64::MAX, u64::MAX, u64::MAX));
     }

@@ -20,20 +20,13 @@ fn is_head(s: &str) -> bool {
 /// `- #<N> <40-hex> CLM-<n> <level>` or `- #<N> <40-hex> <level>`.
 fn parse_batch_line(line: &str) -> Result<BatchLine, String> {
     let bad = || format!("not a batch line: `{line}`");
-    let words: Vec<&str> = line
-        .strip_prefix("- ")
-        .ok_or_else(bad)?
-        .split_whitespace()
-        .collect();
+    let words: Vec<&str> = line.strip_prefix("- ").ok_or_else(bad)?.split_whitespace().collect();
     let (pr, head, issue, level) = match words[..] {
         [pr, head, level] => (pr, head, None, level),
         [pr, head, issue, level] => (pr, head, Some(issue), level),
         _ => return Err(bad()),
     };
-    let pr = pr
-        .strip_prefix('#')
-        .and_then(|n| n.parse::<u64>().ok())
-        .ok_or_else(bad)?;
+    let pr = pr.strip_prefix('#').and_then(|n| n.parse::<u64>().ok()).ok_or_else(bad)?;
     if !is_head(head) || level.is_empty() || !level.bytes().all(|b| b.is_ascii_lowercase()) {
         return Err(bad());
     }
@@ -43,12 +36,7 @@ fn parse_batch_line(line: &str) -> Result<BatchLine, String> {
             return Err(bad());
         }
     }
-    Ok(BatchLine {
-        pr,
-        head: head.to_string(),
-        issue: issue.map(String::from),
-        level: level.to_string(),
-    })
+    Ok(BatchLine { pr, head: head.to_string(), issue: issue.map(String::from), level: level.to_string() })
 }
 
 /// A PR the gates approved: one `PR:` line of the dispatch.
@@ -66,14 +54,8 @@ impl ApprovedPr {
     /// no issue has no `issue` words.
     pub fn line(&self) -> String {
         match &self.issue {
-            Some(issue) => format!(
-                "PR: #{} head {} issue {} approval person {}",
-                self.number, self.head, issue, self.login
-            ),
-            None => format!(
-                "PR: #{} head {} approval person {}",
-                self.number, self.head, self.login
-            ),
+            Some(issue) => format!("PR: #{} head {} issue {} approval person {}", self.number, self.head, issue, self.login),
+            None => format!("PR: #{} head {} approval person {}", self.number, self.head, self.login),
         }
     }
 }
@@ -184,12 +166,7 @@ impl Dispatch {
 }
 
 /// Section 4's table, after section 1's reads and section 2's clearance.
-pub fn decide_dispatch(
-    deploy_clear: bool,
-    open: &OpenIntegration,
-    approved: &[ApprovedPr],
-    reads_complete: bool,
-) -> Dispatch {
+pub fn decide_dispatch(deploy_clear: bool, open: &OpenIntegration, approved: &[ApprovedPr], reads_complete: bool) -> Dispatch {
     if !reads_complete {
         return Dispatch::No("a read was incomplete: dispatching nothing this pass".to_string());
     }
@@ -212,10 +189,7 @@ pub fn decide_dispatch(
         (None, true) => Dispatch::No("no PR is approved".to_string()),
         (None, false) => Dispatch::Batch(list),
         (Some(number), true) => Dispatch::NothingApproved(number),
-        (Some(number), false) => Dispatch::Resume {
-            number,
-            approved: list,
-        },
+        (Some(number), false) => Dispatch::Resume { number, approved: list },
     }
 }
 
@@ -223,14 +197,7 @@ pub fn decide_dispatch(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissingRecord {
     /// Post the `merged` record (see `merged_record_body`).
-    Post {
-        issue: String,
-        pr: u64,
-        pr_url: String,
-        batch_url: String,
-        merge_commit: String,
-        version: Option<String>,
-    },
+    Post { issue: String, pr: u64, pr_url: String, batch_url: String, merge_commit: String, version: Option<String> },
     /// The head is not shown to be in the merge commit: post nothing, report.
     NotProved { issue: String, why: String },
 }
@@ -240,12 +207,7 @@ pub enum MissingRecord {
 /// and updated in the last seven days (the caller filters). `head_in_merge(head,
 /// merge commit)` is `Some(true)` for `ancestor 0`, `Some(false)` for 1, `None`
 /// when it could not be read.
-pub fn missing_records(
-    batches: &[MergedBatch],
-    issues: &[IssueView],
-    head_in_merge: &dyn Fn(&str, &str) -> Option<bool>,
-    trust: &Trust,
-) -> Vec<MissingRecord> {
+pub fn missing_records(batches: &[MergedBatch], issues: &[IssueView], head_in_merge: &dyn Fn(&str, &str) -> Option<bool>, trust: &Trust) -> Vec<MissingRecord> {
     let mut out = Vec::new();
     for batch in batches.iter().filter(|b| b.bot) {
         for l in &batch.lines {
@@ -274,17 +236,11 @@ pub fn missing_records(
                 }),
                 Some(false) => out.push(MissingRecord::NotProved {
                     issue: id.clone(),
-                    why: format!(
-                        "#{} head {} is not in merge commit {} of {}",
-                        l.pr, l.head, batch.merge_commit, batch.url
-                    ),
+                    why: format!("#{} head {} is not in merge commit {} of {}", l.pr, l.head, batch.merge_commit, batch.url),
                 }),
                 None => out.push(MissingRecord::NotProved {
                     issue: id.clone(),
-                    why: format!(
-                        "whether #{} head {} is in merge commit {} could not be read",
-                        l.pr, l.head, batch.merge_commit
-                    ),
+                    why: format!("whether #{} head {} is in merge commit {} could not be read", l.pr, l.head, batch.merge_commit),
                 }),
             }
         }
@@ -317,27 +273,18 @@ pub fn red_hand_backs(
         for l in &batch.lines {
             let Some(id) = &l.issue else { continue };
             let Some((state, head)) = pr_state(l.pr) else {
-                out.push(HandBack::Unreadable(format!(
-                    "the state of #{} (listed by {}) could not be read",
-                    l.pr, batch.url
-                )));
+                out.push(HandBack::Unreadable(format!("the state of #{} (listed by {}) could not be read", l.pr, batch.url)));
                 continue;
             };
             if state != "OPEN" || head != l.head {
                 continue;
             }
             let Some(issue) = issues(id) else {
-                out.push(HandBack::Unreadable(format!(
-                    "{id} (listed by {}) could not be read",
-                    batch.url
-                )));
+                out.push(HandBack::Unreadable(format!("{id} (listed by {}) could not be read", batch.url)));
                 continue;
             };
             let marker = format!("Integration PR: {}", batch.url);
-            let done = issue.comments.iter().any(|c| {
-                c.starts_with(HANDED_BACK_MERGE)
-                    && c.replace('\r', "").lines().any(|x| x.trim_end() == marker)
-            });
+            let done = issue.comments.iter().any(|c| c.starts_with(HANDED_BACK_MERGE) && c.replace('\r', "").lines().any(|x| x.trim_end() == marker));
             if done {
                 continue;
             }
@@ -372,19 +319,12 @@ pub struct PostsubmitRun {
 }
 
 /// Section 2. `Err` is why the deploy is not clear.
-pub fn deploy_clear(
-    missing_records_done: bool,
-    merged: &[MergedIssue],
-    newest_postsubmit: Option<&PostsubmitRun>,
-) -> Result<(), String> {
+pub fn deploy_clear(missing_records_done: bool, merged: &[MergedIssue], newest_postsubmit: Option<&PostsubmitRun>) -> Result<(), String> {
     if !missing_records_done {
         return Err("the missing-records read is not done whole".to_string());
     }
     if let Some(m) = merged.iter().find(|m| m.deploy_failed) {
-        return Err(format!(
-            "{} has a failed deploy waiting for a person",
-            m.issue
-        ));
+        return Err(format!("{} has a failed deploy waiting for a person", m.issue));
     }
     if let Some(m) = merged.iter().find(|m| !m.deployed) {
         return Err(format!("{} is merged and not yet deployed", m.issue));
@@ -392,27 +332,16 @@ pub fn deploy_clear(
     match newest_postsubmit {
         None => Err("the newest Postsubmit run could not be read".to_string()),
         Some(r) if r.status == "completed" && r.conclusion.as_deref() == Some("success") => Ok(()),
-        Some(r) if r.status != "completed" => {
-            Err(format!("the newest Postsubmit run is {}", r.status))
+        Some(r) if r.status != "completed" => Err(format!("the newest Postsubmit run is {}", r.status)),
+        Some(r) => {
+            Err(format!("the newest Postsubmit run ended {}: main is red or its deploy failed", r.conclusion.as_deref().unwrap_or("without a conclusion")))
         }
-        Some(r) => Err(format!(
-            "the newest Postsubmit run ended {}: main is red or its deploy failed",
-            r.conclusion.as_deref().unwrap_or("without a conclusion")
-        )),
     }
 }
 
 /// `**Factory · merged** <pr url> `<sha>` (batch <batch url>, <version>)`.
-pub fn merged_record_body(
-    pr_url: &str,
-    sha: &str,
-    batch_url: &str,
-    version: Option<&str>,
-) -> String {
-    format!(
-        "**Factory \u{b7} merged** {pr_url} `{sha}` (batch {batch_url}, {})",
-        version.unwrap_or("no version")
-    )
+pub fn merged_record_body(pr_url: &str, sha: &str, batch_url: &str, version: Option<&str>) -> String {
+    format!("**Factory \u{b7} merged** {pr_url} `{sha}` (batch {batch_url}, {})", version.unwrap_or("no version"))
 }
 
 /// `**Factory · handed back** (merge)`, the reason, and the `Integration PR:` line.
@@ -439,62 +368,27 @@ mod tests {
     }
 
     fn line(pr: u64, head: &str, issue: Option<&str>) -> BatchLine {
-        BatchLine {
-            pr,
-            head: head.into(),
-            issue: issue.map(String::from),
-            level: "patch".into(),
-        }
+        BatchLine { pr, head: head.into(), issue: issue.map(String::from), level: "patch".into() }
     }
 
     fn batch(bot: bool, lines: Vec<BatchLine>) -> MergedBatch {
-        MergedBatch {
-            number: 50,
-            url: BATCH_URL.into(),
-            title: "Release 0.37.0: CLM-1".into(),
-            merge_commit: MERGE.into(),
-            bot,
-            lines,
-        }
+        MergedBatch { number: 50, url: BATCH_URL.into(), title: "Release 0.37.0: CLM-1".into(), merge_commit: MERGE.into(), bot, lines }
     }
 
     fn rec(author: &str, kind: RecordKind) -> Record {
-        Record {
-            comment_id: "c".into(),
-            author: author.into(),
-            created_at: 1,
-            kind,
-        }
+        Record { comment_id: "c".into(), author: author.into(), created_at: 1, kind }
     }
 
     fn pr_record(n: u64) -> Record {
-        rec(
-            "alex",
-            RecordKind::Pr {
-                url: format!("https://github.com/o/r/pull/{n}"),
-            },
-        )
+        rec("alex", RecordKind::Pr { url: format!("https://github.com/o/r/pull/{n}") })
     }
 
     fn merged_record(n: u64) -> Record {
-        rec(
-            "alex",
-            RecordKind::Merged {
-                url: format!("https://github.com/o/r/pull/{n}"),
-                sha: "abc".into(),
-            },
-        )
+        rec("alex", RecordKind::Merged { url: format!("https://github.com/o/r/pull/{n}"), sha: "abc".into() })
     }
 
     fn issue(id: &str, records: Vec<Record>) -> IssueView {
-        IssueView {
-            identifier: id.into(),
-            state: "In Review".into(),
-            labels: vec![],
-            updated_at: 0,
-            records,
-            comments: vec![],
-        }
+        IssueView { identifier: id.into(), state: "In Review".into(), labels: vec![], updated_at: 0, records, comments: vec![] }
     }
 
     fn proves(_: &str, _: &str) -> Option<bool> {
@@ -502,24 +396,13 @@ mod tests {
     }
 
     fn approved(n: u64) -> ApprovedPr {
-        ApprovedPr {
-            number: n,
-            head: H1.into(),
-            issue: Some(format!("CLM-{n}")),
-            login: "sam".into(),
-        }
+        ApprovedPr { number: n, head: H1.into(), issue: Some(format!("CLM-{n}")), login: "sam".into() }
     }
 
     #[test]
     fn approved_pr_line_is_the_dispatch_line() {
-        assert_eq!(
-            approved(7).line(),
-            format!("PR: #7 head {H1} issue CLM-7 approval person sam")
-        );
-        let none = ApprovedPr {
-            issue: None,
-            ..approved(7)
-        };
+        assert_eq!(approved(7).line(), format!("PR: #7 head {H1} issue CLM-7 approval person sam"));
+        let none = ApprovedPr { issue: None, ..approved(7) };
         assert_eq!(none.line(), format!("PR: #7 head {H1} approval person sam"));
     }
 
@@ -529,18 +412,8 @@ mod tests {
         assert_eq!(
             parse_batch_body(&body).unwrap(),
             vec![
-                BatchLine {
-                    pr: 12,
-                    head: H1.into(),
-                    issue: Some("CLM-34".into()),
-                    level: "minor".into()
-                },
-                BatchLine {
-                    pr: 13,
-                    head: H2.into(),
-                    issue: None,
-                    level: "patch".into()
-                },
+                BatchLine { pr: 12, head: H1.into(), issue: Some("CLM-34".into()), level: "minor".into() },
+                BatchLine { pr: 13, head: H2.into(), issue: None, level: "patch".into() },
             ]
         );
     }
@@ -549,36 +422,18 @@ mod tests {
     fn parse_batch_body_rejects_a_stray_list_line() {
         let ok = format!("- #12 {H1} CLM-34 minor\n");
         assert!(parse_batch_body(&format!("{ok}- remember to be careful\n")).is_err());
-        assert!(
-            parse_batch_body(&format!("{ok}- #13 abc CLM-35 minor\n")).is_err(),
-            "short head"
-        );
-        assert!(
-            parse_batch_body(&format!("{ok}- #13 {H2} CLM-35\n")).is_err(),
-            "no level"
-        );
-        assert!(
-            parse_batch_body(&format!("{ok}- #13 {H2} CLM-35 minor extra\n")).is_err(),
-            "extra word"
-        );
-        assert!(
-            parse_batch_body(&format!("{ok}- #x {H2} minor\n")).is_err(),
-            "bad number"
-        );
-        assert!(
-            parse_batch_body(&format!("{ok}- #13 {}z minor\n", &H2[..39])).is_err(),
-            "non-hex head"
-        );
+        assert!(parse_batch_body(&format!("{ok}- #13 abc CLM-35 minor\n")).is_err(), "short head");
+        assert!(parse_batch_body(&format!("{ok}- #13 {H2} CLM-35\n")).is_err(), "no level");
+        assert!(parse_batch_body(&format!("{ok}- #13 {H2} CLM-35 minor extra\n")).is_err(), "extra word");
+        assert!(parse_batch_body(&format!("{ok}- #x {H2} minor\n")).is_err(), "bad number");
+        assert!(parse_batch_body(&format!("{ok}- #13 {}z minor\n", &H2[..39])).is_err(), "non-hex head");
         assert!(parse_batch_body("just prose\n").is_err(), "no line at all");
         assert!(parse_batch_body("").is_err());
     }
 
     #[test]
     fn version_of_title_reads_the_version_or_none() {
-        assert_eq!(
-            version_of_title("Release 0.37.0: CLM-1, CLM-2"),
-            Some("0.37.0".to_string())
-        );
+        assert_eq!(version_of_title("Release 0.37.0: CLM-1, CLM-2"), Some("0.37.0".to_string()));
         assert_eq!(version_of_title("Release: CLM-1"), None);
         assert_eq!(version_of_title("Something else"), None);
     }
@@ -599,10 +454,7 @@ mod tests {
     #[test]
     fn a_merged_batch_with_no_record_is_posted_once() {
         let b = batch(true, vec![line(12, H1, Some("CLM-1")), line(13, H2, None)]);
-        let issues = [
-            issue("CLM-1", vec![pr_record(12)]),
-            issue("CLM-2", vec![pr_record(13)]),
-        ];
+        let issues = [issue("CLM-1", vec![pr_record(12)]), issue("CLM-2", vec![pr_record(13)])];
         let got = missing_records(&[b], &issues, &proves, &trust());
         assert_eq!(
             got,
@@ -624,32 +476,10 @@ mod tests {
     #[test]
     fn a_record_from_an_untrusted_author_neither_proves_the_pr_nor_the_merge() {
         let b = batch(true, vec![line(12, H1, Some("CLM-1"))]);
-        let forged_merged = [issue(
-            "CLM-1",
-            vec![
-                pr_record(12),
-                rec(
-                    "mallory",
-                    RecordKind::Merged {
-                        url: "https://github.com/o/r/pull/12".into(),
-                        sha: "abc".into(),
-                    },
-                ),
-            ],
-        )];
-        assert_eq!(
-            missing_records(std::slice::from_ref(&b), &forged_merged, &proves, &trust()).len(),
-            1
-        );
-        let forged_pr = [issue(
-            "CLM-1",
-            vec![rec(
-                "mallory",
-                RecordKind::Pr {
-                    url: "https://github.com/o/r/pull/12".into(),
-                },
-            )],
-        )];
+        let forged_merged =
+            [issue("CLM-1", vec![pr_record(12), rec("mallory", RecordKind::Merged { url: "https://github.com/o/r/pull/12".into(), sha: "abc".into() })])];
+        assert_eq!(missing_records(std::slice::from_ref(&b), &forged_merged, &proves, &trust()).len(), 1);
+        let forged_pr = [issue("CLM-1", vec![rec("mallory", RecordKind::Pr { url: "https://github.com/o/r/pull/12".into() })])];
         assert!(missing_records(&[b], &forged_pr, &proves, &trust()).is_empty());
     }
 
@@ -676,10 +506,7 @@ mod tests {
         let b = batch(true, vec![line(12, H1, Some("CLM-1"))]);
         let issues = [issue("CLM-1", vec![pr_record(12)])];
         let got = missing_records(&[b], &issues, &|_, _| Some(false), &trust());
-        assert!(
-            matches!(&got[..], [MissingRecord::NotProved { issue, .. }] if issue == "CLM-1"),
-            "{got:?}"
-        );
+        assert!(matches!(&got[..], [MissingRecord::NotProved { issue, .. }] if issue == "CLM-1"), "{got:?}");
     }
 
     #[test]
@@ -687,19 +514,11 @@ mod tests {
         let b = batch(true, vec![line(12, H1, Some("CLM-1"))]);
         let issues = [issue("CLM-1", vec![pr_record(12)])];
         let got = missing_records(&[b], &issues, &|_, _| None, &trust());
-        assert!(
-            matches!(&got[..], [MissingRecord::NotProved { .. }]),
-            "{got:?}"
-        );
+        assert!(matches!(&got[..], [MissingRecord::NotProved { .. }]), "{got:?}");
     }
 
     fn closed(bot: bool, lines: Vec<BatchLine>) -> ClosedBatch {
-        ClosedBatch {
-            number: 60,
-            url: "https://github.com/o/r/pull/60".into(),
-            bot,
-            lines,
-        }
+        ClosedBatch { number: 60, url: "https://github.com/o/r/pull/60".into(), bot, lines }
     }
 
     fn open_at_h1(_: u64) -> Option<(String, String)> {
@@ -712,21 +531,10 @@ mod tests {
         let got = red_hand_backs(&[c], &open_at_h1, &|id| Some(issue(id, vec![])));
         assert_eq!(got.len(), 1, "{got:?}");
         match &got[0] {
-            HandBack::Post {
-                issue,
-                pr,
-                integration_pr_url,
-                body,
-            } => {
-                assert_eq!(
-                    (issue.as_str(), *pr, integration_pr_url.as_str()),
-                    ("CLM-1", 12, "https://github.com/o/r/pull/60")
-                );
+            HandBack::Post { issue, pr, integration_pr_url, body } => {
+                assert_eq!((issue.as_str(), *pr, integration_pr_url.as_str()), ("CLM-1", 12, "https://github.com/o/r/pull/60"));
                 assert!(body.starts_with("**Factory \u{b7} handed back** (merge)"));
-                assert!(
-                    body.lines()
-                        .any(|l| l == "Integration PR: https://github.com/o/r/pull/60")
-                );
+                assert!(body.lines().any(|l| l == "Integration PR: https://github.com/o/r/pull/60"));
             }
             other => panic!("{other:?}"),
         }
@@ -736,21 +544,11 @@ mod tests {
     fn red_hand_back_skips_a_pr_already_handed_back_for_that_integration_pr() {
         let c = closed(true, vec![line(12, H1, Some("CLM-1"))]);
         let handed = handed_back_merge_body("red", Some("https://github.com/o/r/pull/60"));
-        let got = red_hand_backs(std::slice::from_ref(&c), &open_at_h1, &|id| {
-            Some(IssueView {
-                comments: vec![handed.clone()],
-                ..issue(id, vec![])
-            })
-        });
+        let got = red_hand_backs(std::slice::from_ref(&c), &open_at_h1, &|id| Some(IssueView { comments: vec![handed.clone()], ..issue(id, vec![]) }));
         assert!(got.is_empty(), "{got:?}");
         // A hand-back for another integration PR does not count.
         let other = handed_back_merge_body("red", Some("https://github.com/o/r/pull/61"));
-        let got = red_hand_backs(&[c], &open_at_h1, &|id| {
-            Some(IssueView {
-                comments: vec![other.clone()],
-                ..issue(id, vec![])
-            })
-        });
+        let got = red_hand_backs(&[c], &open_at_h1, &|id| Some(IssueView { comments: vec![other.clone()], ..issue(id, vec![]) }));
         assert_eq!(got.len(), 1);
     }
 
@@ -758,21 +556,9 @@ mod tests {
     fn red_hand_back_skips_a_pr_that_moved() {
         let c = closed(true, vec![line(12, H1, Some("CLM-1"))]);
         let moved = |_: u64| Some(("OPEN".to_string(), H2.to_string()));
-        assert!(
-            red_hand_backs(std::slice::from_ref(&c), &moved, &|id| Some(issue(
-                id,
-                vec![]
-            )))
-            .is_empty()
-        );
+        assert!(red_hand_backs(std::slice::from_ref(&c), &moved, &|id| Some(issue(id, vec![]))).is_empty());
         let merged = |_: u64| Some(("MERGED".to_string(), H1.to_string()));
-        assert!(
-            red_hand_backs(std::slice::from_ref(&c), &merged, &|id| Some(issue(
-                id,
-                vec![]
-            )))
-            .is_empty()
-        );
+        assert!(red_hand_backs(std::slice::from_ref(&c), &merged, &|id| Some(issue(id, vec![]))).is_empty());
         let closed_pr = |_: u64| Some(("CLOSED".to_string(), H1.to_string()));
         assert!(red_hand_backs(&[c], &closed_pr, &|id| Some(issue(id, vec![]))).is_empty());
     }
@@ -786,9 +572,7 @@ mod tests {
     #[test]
     fn red_hand_back_reports_a_read_that_failed() {
         let c = closed(true, vec![line(12, H1, Some("CLM-1"))]);
-        let got = red_hand_backs(std::slice::from_ref(&c), &|_| None, &|id| {
-            Some(issue(id, vec![]))
-        });
+        let got = red_hand_backs(std::slice::from_ref(&c), &|_| None, &|id| Some(issue(id, vec![])));
         assert!(matches!(&got[..], [HandBack::Unreadable(_)]), "{got:?}");
         let got = red_hand_backs(&[c], &open_at_h1, &|_| None);
         assert!(matches!(&got[..], [HandBack::Unreadable(_)]), "{got:?}");
@@ -796,20 +580,12 @@ mod tests {
 
     #[test]
     fn dispatch_table_none_open_and_nothing_approved_is_no_dispatch() {
-        assert!(matches!(
-            decide_dispatch(true, &OpenIntegration::None, &[], true),
-            Dispatch::No(_)
-        ));
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::None, &[], true), Dispatch::No(_)));
     }
 
     #[test]
     fn dispatch_table_none_open_and_approved_is_a_new_batch_in_number_order() {
-        let got = decide_dispatch(
-            true,
-            &OpenIntegration::None,
-            &[approved(9), approved(3)],
-            true,
-        );
+        let got = decide_dispatch(true, &OpenIntegration::None, &[approved(9), approved(3)], true);
         assert_eq!(got, Dispatch::Batch(vec![approved(3), approved(9)]));
         assert_eq!(got.set(), DispatchSet::New);
     }
@@ -817,13 +593,7 @@ mod tests {
     #[test]
     fn dispatch_table_open_and_approved_resumes_with_the_list() {
         let got = decide_dispatch(true, &OpenIntegration::One(50), &[approved(4)], true);
-        assert_eq!(
-            got,
-            Dispatch::Resume {
-                number: 50,
-                approved: vec![approved(4)]
-            }
-        );
+        assert_eq!(got, Dispatch::Resume { number: 50, approved: vec![approved(4)] });
         assert_eq!(got.set(), DispatchSet::Resume(50));
     }
 
@@ -836,56 +606,32 @@ mod tests {
 
     #[test]
     fn dispatch_table_uncertain_reads_dispatch_nothing() {
-        assert!(matches!(
-            decide_dispatch(true, &OpenIntegration::None, &[approved(1)], false),
-            Dispatch::No(_)
-        ));
-        assert!(matches!(
-            decide_dispatch(true, &OpenIntegration::One(50), &[], false),
-            Dispatch::No(_)
-        ));
-        assert!(
-            matches!(decide_dispatch(true, &OpenIntegration::Unreadable("boom".into()), &[approved(1)], true), Dispatch::No(r) if r.contains("boom"))
-        );
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::None, &[approved(1)], false), Dispatch::No(_)));
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::One(50), &[], false), Dispatch::No(_)));
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::Unreadable("boom".into()), &[approved(1)], true), Dispatch::No(r) if r.contains("boom")));
     }
 
     #[test]
     fn dispatch_table_two_open_integration_prs_dispatch_nothing() {
-        assert!(matches!(
-            decide_dispatch(true, &OpenIntegration::Many, &[approved(1)], true),
-            Dispatch::No(_)
-        ));
-        assert!(matches!(
-            decide_dispatch(true, &OpenIntegration::Many, &[], true),
-            Dispatch::No(_)
-        ));
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::Many, &[approved(1)], true), Dispatch::No(_)));
+        assert!(matches!(decide_dispatch(true, &OpenIntegration::Many, &[], true), Dispatch::No(_)));
     }
 
     #[test]
     fn dispatch_table_deploy_not_clear_dispatches_nothing() {
         for open in [OpenIntegration::None, OpenIntegration::One(50)] {
             for list in [vec![], vec![approved(1)]] {
-                assert!(
-                    matches!(decide_dispatch(false, &open, &list, true), Dispatch::No(_)),
-                    "{open:?} {list:?}"
-                );
+                assert!(matches!(decide_dispatch(false, &open, &list, true), Dispatch::No(_)), "{open:?} {list:?}");
             }
         }
     }
 
     fn clear_merged() -> Vec<MergedIssue> {
-        vec![MergedIssue {
-            issue: "CLM-1".into(),
-            deployed: true,
-            deploy_failed: false,
-        }]
+        vec![MergedIssue { issue: "CLM-1".into(), deployed: true, deploy_failed: false }]
     }
 
     fn green() -> PostsubmitRun {
-        PostsubmitRun {
-            status: "completed".into(),
-            conclusion: Some("success".into()),
-        }
+        PostsubmitRun { status: "completed".into(), conclusion: Some("success".into()) }
     }
 
     #[test]
@@ -901,77 +647,30 @@ mod tests {
 
     #[test]
     fn deploy_clear_fails_alone_on_an_undeployed_or_failed_merge() {
-        let undeployed = [MergedIssue {
-            issue: "CLM-1".into(),
-            deployed: false,
-            deploy_failed: false,
-        }];
-        assert!(
-            deploy_clear(true, &undeployed, Some(&green()))
-                .unwrap_err()
-                .contains("CLM-1")
-        );
-        let failed = [MergedIssue {
-            issue: "CLM-2".into(),
-            deployed: true,
-            deploy_failed: true,
-        }];
-        assert!(
-            deploy_clear(true, &failed, Some(&green()))
-                .unwrap_err()
-                .contains("CLM-2")
-        );
+        let undeployed = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false }];
+        assert!(deploy_clear(true, &undeployed, Some(&green())).unwrap_err().contains("CLM-1"));
+        let failed = [MergedIssue { issue: "CLM-2".into(), deployed: true, deploy_failed: true }];
+        assert!(deploy_clear(true, &failed, Some(&green())).unwrap_err().contains("CLM-2"));
     }
 
     #[test]
     fn deploy_clear_fails_alone_on_the_newest_postsubmit_run() {
-        let running = PostsubmitRun {
-            status: "in_progress".into(),
-            conclusion: None,
-        };
-        let red = PostsubmitRun {
-            status: "completed".into(),
-            conclusion: Some("failure".into()),
-        };
+        let running = PostsubmitRun { status: "in_progress".into(), conclusion: None };
+        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()) };
         assert!(deploy_clear(true, &clear_merged(), Some(&running)).is_err());
         assert!(deploy_clear(true, &clear_merged(), Some(&red)).is_err());
-        assert!(
-            deploy_clear(true, &clear_merged(), None).is_err(),
-            "an unread run is not green"
-        );
+        assert!(deploy_clear(true, &clear_merged(), None).is_err(), "an unread run is not green");
     }
 
     #[test]
     fn merged_record_body_is_the_skills_text_and_round_trips() {
-        let body = merged_record_body(
-            "https://github.com/o/r/pull/12",
-            H1,
-            BATCH_URL,
-            Some("0.37.0"),
-        );
-        assert_eq!(
-            body,
-            format!(
-                "**Factory \u{b7} merged** https://github.com/o/r/pull/12 `{H1}` (batch {BATCH_URL}, 0.37.0)"
-            )
-        );
+        let body = merged_record_body("https://github.com/o/r/pull/12", H1, BATCH_URL, Some("0.37.0"));
+        assert_eq!(body, format!("**Factory \u{b7} merged** https://github.com/o/r/pull/12 `{H1}` (batch {BATCH_URL}, 0.37.0)"));
         let none = merged_record_body("https://github.com/o/r/pull/12", H1, BATCH_URL, None);
         assert!(none.ends_with(", no version)"));
         for b in [body, none] {
-            let r = parse_record(&Comment {
-                id: "c".into(),
-                author: "a".into(),
-                created_at: 1,
-                body: b,
-            })
-            .unwrap();
-            assert_eq!(
-                r.kind,
-                RecordKind::Merged {
-                    url: "https://github.com/o/r/pull/12".into(),
-                    sha: H1.into()
-                }
-            );
+            let r = parse_record(&Comment { id: "c".into(), author: "a".into(), created_at: 1, body: b }).unwrap();
+            assert_eq!(r.kind, RecordKind::Merged { url: "https://github.com/o/r/pull/12".into(), sha: H1.into() });
         }
     }
 
@@ -980,26 +679,12 @@ mod tests {
         let with = handed_back_merge_body("Red: tests failed", Some(BATCH_URL));
         assert!(with.starts_with("**Factory \u{b7} handed back** (merge)\n"));
         assert!(with.contains("Red: tests failed"));
-        assert!(
-            with.lines()
-                .any(|l| l == format!("Integration PR: {BATCH_URL}"))
-        );
+        assert!(with.lines().any(|l| l == format!("Integration PR: {BATCH_URL}")));
         let without = handed_back_merge_body("major release", None);
         assert!(!without.contains("Integration PR:"));
         for b in [with, without] {
-            let r = parse_record(&Comment {
-                id: "c".into(),
-                author: "a".into(),
-                created_at: 1,
-                body: b,
-            })
-            .unwrap();
-            assert_eq!(
-                r.kind,
-                RecordKind::HandedBack {
-                    station: "merge".into()
-                }
-            );
+            let r = parse_record(&Comment { id: "c".into(), author: "a".into(), created_at: 1, body: b }).unwrap();
+            assert_eq!(r.kind, RecordKind::HandedBack { station: "merge".into() });
         }
     }
 
@@ -1007,36 +692,19 @@ mod tests {
     fn the_records_the_implement_loop_writes_are_read_by_the_merge_loops_readers() {
         use crate::implement_text as text;
         use crate::record::Verdict;
-        let read = |body: String| {
-            parse_record(&Comment {
-                id: "c".into(),
-                author: "alex".into(),
-                created_at: 1,
-                body,
-            })
-            .expect("a record the old readers parse")
-        };
+        let read =
+            |body: String| parse_record(&Comment { id: "c".into(), author: "alex".into(), created_at: 1, body }).expect("a record the old readers parse");
         let docs = read(text::docs_record(H1, "pages: 2", "notes").unwrap());
         let tests = read(text::tests_record(H1, "caught: 3", "notes", &[]).unwrap());
         let review = read(text::review_record(1, Verdict::Pass, H1, false, &[], "").unwrap());
         let pr = read(text::pr_record("https://github.com/o/r/pull/7"));
         assert_eq!(docs.kind, RecordKind::Docs { sha: H1.into() });
         assert_eq!(tests.kind, RecordKind::Tests { sha: H1.into() });
-        assert_eq!(
-            review.kind,
-            RecordKind::Review {
-                k: 1,
-                verdict: Verdict::Pass,
-                sha: H1.into()
-            }
-        );
+        assert_eq!(review.kind, RecordKind::Review { k: 1, verdict: Verdict::Pass, sha: H1.into() });
         // The merge loop's missing-records reader finds the PR by Kiln's own `PR` record, as it does the skill's.
         let issues = [issue("CLM-7", vec![docs, review, pr])];
         let batches = [batch(true, vec![line(7, H1, Some("CLM-7"))])];
         let missing = missing_records(&batches, &issues, &proves, &trust());
-        assert!(
-            matches!(missing.as_slice(), [MissingRecord::Post { issue, pr: 7, .. }] if issue == "CLM-7"),
-            "{missing:?}"
-        );
+        assert!(matches!(missing.as_slice(), [MissingRecord::Post { issue, pr: 7, .. }] if issue == "CLM-7"), "{missing:?}");
     }
 }

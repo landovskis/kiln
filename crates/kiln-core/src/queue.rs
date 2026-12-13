@@ -58,16 +58,10 @@ pub enum Room {
 /// The room: the smaller of the two caps' remainders, or why there is none.
 pub fn room(in_flight: u32, open_prs: u32, cfg: &QueueConfig) -> Room {
     if in_flight >= cfg.caps_in_flight {
-        return Room::Full(format!(
-            "{in_flight} issues in flight reaches caps.inFlight ({})",
-            cfg.caps_in_flight
-        ));
+        return Room::Full(format!("{in_flight} issues in flight reaches caps.inFlight ({})", cfg.caps_in_flight));
     }
     if open_prs >= cfg.caps_awaiting_approval {
-        return Room::Full(format!(
-            "{open_prs} open factory PRs reaches caps.awaitingApproval ({})",
-            cfg.caps_awaiting_approval
-        ));
+        return Room::Full(format!("{open_prs} open factory PRs reaches caps.awaitingApproval ({})", cfg.caps_awaiting_approval));
     }
     Room::Open((cfg.caps_in_flight - in_flight).min(cfg.caps_awaiting_approval - open_prs))
 }
@@ -126,12 +120,7 @@ mod tests {
         QueueConfig {
             intake: "Todo".into(),
             fallback: vec!["Triage".into(), "Backlog".into()],
-            wait_labels: vec![
-                "needsReview".into(),
-                "needsSetup".into(),
-                "deployFailed".into(),
-                "blocked".into(),
-            ],
+            wait_labels: vec!["needsReview".into(), "needsSetup".into(), "deployFailed".into(), "blocked".into()],
             feasible_label: "feasible".into(),
             caps_in_flight: 3,
             caps_awaiting_approval: 2,
@@ -166,21 +155,14 @@ mod tests {
 
     #[test]
     fn full_when_in_flight_reaches_its_cap() {
-        let Room::Full(why) = room(3, 0, &cfg()) else {
-            panic!("expected Full")
-        };
+        let Room::Full(why) = room(3, 0, &cfg()) else { panic!("expected Full") };
         assert!(why.contains("caps.inFlight") && why.contains('3'), "{why}");
     }
 
     #[test]
     fn full_when_open_prs_reach_theirs() {
-        let Room::Full(why) = room(0, 2, &cfg()) else {
-            panic!("expected Full")
-        };
-        assert!(
-            why.contains("caps.awaitingApproval") && why.contains('2'),
-            "{why}"
-        );
+        let Room::Full(why) = room(0, 2, &cfg()) else { panic!("expected Full") };
+        assert!(why.contains("caps.awaitingApproval") && why.contains('2'), "{why}");
     }
 
     #[test]
@@ -215,10 +197,7 @@ mod tests {
     fn an_open_blocker_skips_and_is_named() {
         let mut c = cand("CLM-31", 2, 1);
         c.open_blockers = vec!["CLM-30".into()];
-        assert_eq!(
-            skip_reason(&c, &cfg()),
-            Some(Skip::Blocked("CLM-30".into()))
-        );
+        assert_eq!(skip_reason(&c, &cfg()), Some(Skip::Blocked("CLM-30".into())));
     }
 
     #[test]
@@ -230,12 +209,7 @@ mod tests {
 
     #[test]
     fn urgent_before_high_before_medium_before_low() {
-        let r = rank(vec![
-            cand("L", 4, 1),
-            cand("M", 3, 1),
-            cand("U", 1, 1),
-            cand("H", 2, 1),
-        ]);
+        let r = rank(vec![cand("L", 4, 1), cand("M", 3, 1), cand("U", 1, 1), cand("H", 2, 1)]);
         assert_eq!(ids(&r), ["U", "H", "M", "L"]);
     }
 

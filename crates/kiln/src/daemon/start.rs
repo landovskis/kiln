@@ -18,31 +18,18 @@ pub struct Eligibility {
 /// not refuse it: each loop's own refusal function decides, so the two cannot drift apart, and its first message line
 /// is the reason a loop is skipped. An owners file that cannot be read is an error (fail closed), never "no loops".
 pub fn eligible_loops(root: &Path, cfg: &Config, dry_run: bool) -> Result<Eligibility, String> {
-    let kinds = [
-        LoopKind::Deploy,
-        LoopKind::Merge,
-        LoopKind::Implement,
-        LoopKind::Intake,
-    ];
+    let kinds = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
     if dry_run {
-        return Ok(Eligibility {
-            run: kinds.to_vec(),
-            skipped: Vec::new(),
-        });
+        return Ok(Eligibility { run: kinds.to_vec(), skipped: Vec::new() });
     }
     for kind in kinds {
         config::owner(root, kind.name())?;
     }
-    let mut out = Eligibility {
-        run: Vec::new(),
-        skipped: Vec::new(),
-    };
+    let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
     for kind in kinds {
         match refusal(kind, root, cfg) {
             Ok(()) => out.run.push(kind),
-            Err(message) => out
-                .skipped
-                .push((kind, message.lines().next().unwrap_or_default().to_string())),
+            Err(message) => out.skipped.push((kind, message.lines().next().unwrap_or_default().to_string())),
         }
     }
     Ok(out)
@@ -51,30 +38,13 @@ pub fn eligible_loops(root: &Path, cfg: &Config, dry_run: bool) -> Result<Eligib
 /// `eligible_loops` over every repository's root: a loop runs when it is eligible for at least one repository, and is
 /// skipped (with the first repository's reason) only when it is ineligible everywhere. An owners file that cannot be
 /// read for any root is an error, as for one.
-pub fn eligible_loops_all(
-    roots: &[(PathBuf, Config)],
-    dry_run: bool,
-) -> Result<Eligibility, String> {
-    let all = roots
-        .iter()
-        .map(|(root, cfg)| eligible_loops(root, cfg, dry_run))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut out = Eligibility {
-        run: Vec::new(),
-        skipped: Vec::new(),
-    };
-    for kind in [
-        LoopKind::Deploy,
-        LoopKind::Merge,
-        LoopKind::Implement,
-        LoopKind::Intake,
-    ] {
+pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Result<Eligibility, String> {
+    let all = roots.iter().map(|(root, cfg)| eligible_loops(root, cfg, dry_run)).collect::<Result<Vec<_>, _>>()?;
+    let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
+    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake] {
         if all.iter().any(|e| e.run.contains(&kind)) {
             out.run.push(kind);
-        } else if let Some((_, reason)) = all
-            .first()
-            .and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind))
-        {
+        } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
             out.skipped.push((kind, reason.clone()));
         }
     }
@@ -124,12 +94,7 @@ mod tests {
     use crate::shared::testutil;
     use std::fs;
 
-    const ALL: [LoopKind; 4] = [
-        LoopKind::Deploy,
-        LoopKind::Merge,
-        LoopKind::Implement,
-        LoopKind::Intake,
-    ];
+    const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
 
     fn root_with_owners(body: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -152,26 +117,12 @@ mod tests {
         runner: bool,
     }
 
-    const ALL_ON: Sections = Sections {
-        intake: true,
-        merge: true,
-        implement: true,
-        sonar: true,
-        sandbox: true,
-        runner: true,
-    };
+    const ALL_ON: Sections = Sections { intake: true, merge: true, implement: true, sonar: true, sandbox: true, runner: true };
 
     fn cfg_with(s: &Sections) -> Config {
         let mut cfg = testutil::config(vec![]);
-        cfg.intake = Ok(config::IntakeConfig {
-            enabled: s.intake,
-            tools_dir: "t".into(),
-        });
-        cfg.merge = Ok(config::MergeConfig {
-            enabled: s.merge,
-            integration_dir: "i".into(),
-            test_timeout_minutes: 180,
-        });
+        cfg.intake = Ok(config::IntakeConfig { enabled: s.intake, tools_dir: "t".into() });
+        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
             scratch_dir: "s".into(),
@@ -181,11 +132,7 @@ mod tests {
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
             max_import_bytes: 1 << 20,
-            sonar: s.sonar.then(|| config::SonarConfig {
-                base_url: "https://sonarcloud.io".into(),
-                project_key: "k".into(),
-                token_file: None,
-            }),
+            sonar: s.sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: s.sandbox.then(|| config::GateSandboxConfig {
                 cpus: 4,
                 memory: "8g".into(),
@@ -215,9 +162,7 @@ mod tests {
     }
 
     fn owners(deploy: &str, merge: &str, implement: &str, intake: &str) -> tempfile::TempDir {
-        root_with_owners(&format!(
-            r#"{{"deploy":"{deploy}","merge":"{merge}","implement":"{implement}","intake":"{intake}"}}"#
-        ))
+        root_with_owners(&format!(r#"{{"deploy":"{deploy}","merge":"{merge}","implement":"{implement}","intake":"{intake}"}}"#))
     }
 
     fn run_of(root: &Path, cfg: &Config) -> Vec<LoopKind> {
@@ -230,23 +175,14 @@ mod tests {
         let got = eligible_loops(root.path(), &cfg_with(&ALL_ON), false).unwrap();
         // Implement also needs the merge loop to be Kiln's, so it goes with it.
         assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Intake]);
-        assert_eq!(
-            got.skipped.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-            vec![LoopKind::Merge, LoopKind::Implement]
-        );
-        assert!(
-            got.skipped[0].1.contains("merge loop to \"skill\""),
-            "{:?}",
-            got.skipped
-        );
+        assert_eq!(got.skipped.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![LoopKind::Merge, LoopKind::Implement]);
+        assert!(got.skipped[0].1.contains("merge loop to \"skill\""), "{:?}", got.skipped);
         assert!(!got.skipped[0].1.contains('\n'));
     }
 
     #[test]
     fn dry_run_makes_every_loop_eligible() {
-        let root = root_with_owners(
-            r#"{"deploy":"skill","merge":"skill","intake":"skill","implement":"skill"}"#,
-        );
+        let root = root_with_owners(r#"{"deploy":"skill","merge":"skill","intake":"skill","implement":"skill"}"#);
         let got = eligible_loops(root.path(), &testutil::config(vec![]), true).unwrap();
         assert_eq!(got.run, ALL.to_vec());
         assert!(got.skipped.is_empty());
@@ -254,55 +190,22 @@ mod tests {
 
     #[test]
     fn a_disabled_implement_section_is_not_eligible() {
-        let got = eligible_loops(
-            all_kiln().path(),
-            &cfg_with(&Sections {
-                implement: false,
-                ..ALL_ON
-            }),
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            got.run,
-            vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]
-        );
+        let got = eligible_loops(all_kiln().path(), &cfg_with(&Sections { implement: false, ..ALL_ON }), false).unwrap();
+        assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]);
         assert_eq!(got.skipped.len(), 1);
-        assert!(
-            got.skipped[0].1.contains("[implement] enabled"),
-            "{:?}",
-            got.skipped
-        );
+        assert!(got.skipped[0].1.contains("[implement] enabled"), "{:?}", got.skipped);
     }
 
     #[test]
     fn intake_with_enabled_false_is_skipped() {
-        let run = run_of(
-            all_kiln().path(),
-            &cfg_with(&Sections {
-                intake: false,
-                ..ALL_ON
-            }),
-        );
-        assert_eq!(
-            run,
-            vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement]
-        );
+        let run = run_of(all_kiln().path(), &cfg_with(&Sections { intake: false, ..ALL_ON }));
+        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement]);
     }
 
     #[test]
     fn merge_with_enabled_false_is_skipped() {
-        let run = run_of(
-            all_kiln().path(),
-            &cfg_with(&Sections {
-                merge: false,
-                ..ALL_ON
-            }),
-        );
-        assert_eq!(
-            run,
-            vec![LoopKind::Deploy, LoopKind::Implement, LoopKind::Intake]
-        );
+        let run = run_of(all_kiln().path(), &cfg_with(&Sections { merge: false, ..ALL_ON }));
+        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Implement, LoopKind::Intake]);
     }
 
     #[test]
@@ -313,54 +216,22 @@ mod tests {
 
     #[test]
     fn implement_is_skipped_without_sonar_or_gate_sandbox_or_runner() {
-        for s in [
-            Sections {
-                sonar: false,
-                ..ALL_ON
-            },
-            Sections {
-                sandbox: false,
-                ..ALL_ON
-            },
-            Sections {
-                runner: false,
-                ..ALL_ON
-            },
-        ] {
+        for s in [Sections { sonar: false, ..ALL_ON }, Sections { sandbox: false, ..ALL_ON }, Sections { runner: false, ..ALL_ON }] {
             let got = eligible_loops(all_kiln().path(), &cfg_with(&s), false).unwrap();
-            assert_eq!(
-                got.run,
-                vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]
-            );
+            assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]);
             assert_eq!(got.skipped[0].0, LoopKind::Implement);
         }
     }
 
     #[test]
     fn eligibility_equals_the_refusals() {
-        let owner_sets = [
-            ("kiln", "kiln", "kiln", "kiln"),
-            ("skill", "kiln", "skill", "kiln"),
-            ("kiln", "skill", "kiln", "skill"),
-        ];
+        let owner_sets = [("kiln", "kiln", "kiln", "kiln"), ("skill", "kiln", "skill", "kiln"), ("kiln", "skill", "kiln", "skill")];
         let section_sets = [
             ALL_ON,
-            Sections {
-                intake: false,
-                ..ALL_ON
-            },
-            Sections {
-                merge: false,
-                ..ALL_ON
-            },
-            Sections {
-                sonar: false,
-                ..ALL_ON
-            },
-            Sections {
-                runner: false,
-                ..ALL_ON
-            },
+            Sections { intake: false, ..ALL_ON },
+            Sections { merge: false, ..ALL_ON },
+            Sections { sonar: false, ..ALL_ON },
+            Sections { runner: false, ..ALL_ON },
         ];
         for (d, m, i, n) in owner_sets {
             let root = owners(d, m, i, n);
@@ -368,28 +239,12 @@ mod tests {
                 let cfg = cfg_with(s);
                 let run = run_of(root.path(), &cfg);
                 for (kind, refused) in [
-                    (
-                        LoopKind::Deploy,
-                        crate::deploy_dry_run(root.path(), true).map(|_| ()),
-                    ),
-                    (
-                        LoopKind::Merge,
-                        crate::loops::merge_refusal(&cfg, root.path(), false),
-                    ),
-                    (
-                        LoopKind::Implement,
-                        crate::implement::cmd::implement_refusal(root.path(), &cfg, false),
-                    ),
-                    (
-                        LoopKind::Intake,
-                        crate::intake_refusal(root.path(), &cfg, false),
-                    ),
+                    (LoopKind::Deploy, crate::deploy_dry_run(root.path(), true).map(|_| ())),
+                    (LoopKind::Merge, crate::loops::merge_refusal(&cfg, root.path(), false)),
+                    (LoopKind::Implement, crate::implement::cmd::implement_refusal(root.path(), &cfg, false)),
+                    (LoopKind::Intake, crate::intake_refusal(root.path(), &cfg, false)),
                 ] {
-                    assert_eq!(
-                        run.contains(&kind),
-                        refused.is_ok(),
-                        "{kind:?} with owners {d}/{m}/{i}/{n}"
-                    );
+                    assert_eq!(run.contains(&kind), refused.is_ok(), "{kind:?} with owners {d}/{m}/{i}/{n}");
                 }
             }
         }
@@ -401,64 +256,28 @@ mod tests {
         cfg.merge = Err(vec!["bad key".to_string()]);
         let got = eligible_loops(all_kiln().path(), &cfg, false).unwrap();
         assert_eq!(got.skipped[0].0, LoopKind::Merge);
-        assert!(
-            got.skipped[0]
-                .1
-                .contains("[merge] section has problems: bad key"),
-            "{:?}",
-            got.skipped
-        );
+        assert!(got.skipped[0].1.contains("[merge] section has problems: bad key"), "{:?}", got.skipped);
     }
 
     #[test]
     fn an_invalid_owners_file_is_an_error_not_an_empty_list() {
         let root = root_with_owners("not json");
-        assert!(
-            eligible_loops(root.path(), &cfg_with(&ALL_ON), false)
-                .unwrap_err()
-                .contains("not valid JSON")
-        );
+        assert!(eligible_loops(root.path(), &cfg_with(&ALL_ON), false).unwrap_err().contains("not valid JSON"));
         let missing = tempfile::tempdir().unwrap();
         assert!(eligible_loops(missing.path(), &cfg_with(&ALL_ON), false).is_err());
     }
 
     #[test]
-    fn a_loop_runs_when_any_repository_is_eligible_and_is_skipped_with_the_first_reason_only_when_none_is()
-     {
-        let (a, b) = (
-            owners("kiln", "skill", "skill", "skill"),
-            owners("skill", "kiln", "skill", "skill"),
-        );
+    fn a_loop_runs_when_any_repository_is_eligible_and_is_skipped_with_the_first_reason_only_when_none_is() {
+        let (a, b) = (owners("kiln", "skill", "skill", "skill"), owners("skill", "kiln", "skill", "skill"));
         let cfg = cfg_with(&ALL_ON);
-        let roots = [
-            (a.path().to_path_buf(), cfg.clone()),
-            (b.path().to_path_buf(), cfg.clone()),
-        ];
+        let roots = [(a.path().to_path_buf(), cfg.clone()), (b.path().to_path_buf(), cfg.clone())];
         let got = eligible_loops_all(&roots, false).unwrap();
-        assert!(
-            got.run.contains(&LoopKind::Deploy) && got.run.contains(&LoopKind::Merge),
-            "{got:?}"
-        );
+        assert!(got.run.contains(&LoopKind::Deploy) && got.run.contains(&LoopKind::Merge), "{got:?}");
         let only_a = eligible_loops(a.path(), &cfg, false).unwrap();
-        let reason = only_a
-            .skipped
-            .iter()
-            .find(|(k, _)| *k == LoopKind::Intake)
-            .unwrap()
-            .1
-            .clone();
-        assert_eq!(
-            got.skipped
-                .iter()
-                .find(|(k, _)| *k == LoopKind::Intake)
-                .map(|(_, r)| r.clone()),
-            Some(reason)
-        );
-        assert!(
-            !got.skipped
-                .iter()
-                .any(|(k, _)| *k == LoopKind::Deploy || *k == LoopKind::Merge)
-        );
+        let reason = only_a.skipped.iter().find(|(k, _)| *k == LoopKind::Intake).unwrap().1.clone();
+        assert_eq!(got.skipped.iter().find(|(k, _)| *k == LoopKind::Intake).map(|(_, r)| r.clone()), Some(reason));
+        assert!(!got.skipped.iter().any(|(k, _)| *k == LoopKind::Deploy || *k == LoopKind::Merge));
         assert_eq!(got.run.len() + got.skipped.len(), 4);
     }
 
@@ -467,15 +286,8 @@ mod tests {
         let good = all_kiln();
         let bad = root_with_owners("not json");
         let cfg = cfg_with(&ALL_ON);
-        let roots = [
-            (good.path().to_path_buf(), cfg.clone()),
-            (bad.path().to_path_buf(), cfg),
-        ];
-        assert!(
-            eligible_loops_all(&roots, false)
-                .unwrap_err()
-                .contains("not valid JSON")
-        );
+        let roots = [(good.path().to_path_buf(), cfg.clone()), (bad.path().to_path_buf(), cfg)];
+        assert!(eligible_loops_all(&roots, false).unwrap_err().contains("not valid JSON"));
     }
 
     #[test]
@@ -501,9 +313,7 @@ mod tests {
     fn held_loop_lock_is_reported_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("kiln.db");
-        let held = lock::try_lock(&loop_lock_path(LoopKind::Merge, &db))
-            .unwrap()
-            .unwrap();
+        let held = lock::try_lock(&loop_lock_path(LoopKind::Merge, &db)).unwrap().unwrap();
         assert_eq!(warn_held_locks(&db, &ALL).unwrap(), vec![LoopKind::Merge]);
         drop(held);
         assert!(lock::is_free_soon(&loop_lock_path(LoopKind::Merge, &db)));
@@ -512,25 +322,10 @@ mod tests {
 
     #[test]
     fn daemon_lock_path_is_beside_the_database() {
-        assert_eq!(
-            lock::daemon_lock_path(Path::new("/var/x/kiln.db")),
-            PathBuf::from("/var/x/daemon.lock")
-        );
-        assert_eq!(
-            loop_lock_path(LoopKind::Intake, Path::new("/v/db")),
-            PathBuf::from("/v/intake.lock")
-        );
-        assert_eq!(
-            loop_lock_path(LoopKind::Merge, Path::new("/v/db")),
-            PathBuf::from("/v/merge.lock")
-        );
-        assert_eq!(
-            loop_lock_path(LoopKind::Implement, Path::new("/v/db")),
-            PathBuf::from("/v/implement.lock")
-        );
-        assert_eq!(
-            loop_lock_path(LoopKind::Deploy, Path::new("/v/db")),
-            PathBuf::from("/v/deploy.lock")
-        );
+        assert_eq!(lock::daemon_lock_path(Path::new("/var/x/kiln.db")), PathBuf::from("/var/x/daemon.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Intake, Path::new("/v/db")), PathBuf::from("/v/intake.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Merge, Path::new("/v/db")), PathBuf::from("/v/merge.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Implement, Path::new("/v/db")), PathBuf::from("/v/implement.lock"));
+        assert_eq!(loop_lock_path(LoopKind::Deploy, Path::new("/v/db")), PathBuf::from("/v/deploy.lock"));
     }
 }

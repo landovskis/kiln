@@ -43,11 +43,7 @@ mod tests {
         }
         let mut hits = Vec::new();
         let mut files = 0;
-        walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut hits,
-            &mut files,
-        );
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut hits, &mut files);
         // A wrong root would find nothing and pass.
         assert!(files >= 10, "scanned only {files} files");
         assert!(hits.is_empty(), "{hits:?}");

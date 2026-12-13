@@ -79,61 +79,29 @@ pub(super) fn owner_ran(run: StationRun) -> Ran<OwnerRun> {
 
 impl ClaudeImplementStations<'_> {
     /// `ImplementStations::product_owner`: `dir` is the issue's worktree on the host, `scratch` the new folder in the sandbox.
-    pub(super) fn owner(
-        &self,
-        inputs: &OwnerInputs,
-        head: &str,
-        port: u16,
-        scratch: &Path,
-        dir: &Path,
-    ) -> Ran<OwnerRun> {
+    pub(super) fn owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
         let agent = format!(".claude/agents/{}.md", agent_name(Station::ProductOwner));
         let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
             Ok(text) => text,
             Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
         };
-        let Some(scratch) = scratch
-            .to_str()
-            .filter(|s| crate::sandbox::runner_owner::valid_dir(s))
-        else {
-            return Ran::Failed(
-                "the product owner's scratch folder is not a plain folder below /tmp".to_string(),
-            );
+        let Some(scratch) = scratch.to_str().filter(|s| crate::sandbox::runner_owner::valid_dir(s)) else {
+            return Ran::Failed("the product owner's scratch folder is not a plain folder below /tmp".to_string());
         };
         let implement = match self.cfg.implement() {
             Ok(implement) => implement,
             Err(problems) => {
-                return Ran::Failed(format!(
-                    "[implement] does not load: {}",
-                    problems.join("; ")
-                ));
+                return Ran::Failed(format!("[implement] does not load: {}", problems.join("; ")));
             }
         };
         let Some(gate) = implement.gate_sandbox.as_ref() else {
-            return Ran::Failed(
-                "[implement.gate_sandbox] is required: the product owner runs the app in a sandbox"
-                    .to_string(),
-            );
+            return Ran::Failed("[implement.gate_sandbox] is required: the product owner runs the app in a sandbox".to_string());
         };
         let block = owner_block(inputs, head, port, scratch);
-        let key = IssueKey {
-            repo: self.cfg.repo.clone(),
-            identifier: inputs.key().to_string(),
-        };
-        let provisioning = Provisioning {
-            gate,
-            main: self.root,
-            port,
-            out_dir: Some(scratch),
-        };
+        let key = IssueKey { repo: self.cfg.repo.clone(), identifier: inputs.key().to_string() };
+        let provisioning = Provisioning { gate, main: self.root, port, out_dir: Some(scratch) };
         let job = owner_job(&key, &block, &agent_file, dir, provisioning, self.secrets);
-        owner_ran(run_station(
-            self.sandbox,
-            self.store,
-            self.runner,
-            &job,
-            self.now,
-        ))
+        owner_ran(run_station(self.sandbox, self.store, self.runner, &job, self.now))
     }
 }
 
@@ -149,32 +117,15 @@ mod tests {
     const PLAN: &str = "**Factory \u{b7} plan**\n\n## Change\nDraw the street.\n\n## Where\nIMPLEMENTER-WHERE-NOTE\n\n## Release\nminor\n";
 
     fn comment(author: &str, body: &str, at: i64) -> Comment {
-        Comment {
-            id: format!("c{at}"),
-            author: author.into(),
-            created_at: at,
-            body: body.into(),
-        }
+        Comment { id: format!("c{at}"), author: author.into(), created_at: at, body: body.into() }
     }
 
     fn inputs() -> OwnerInputs {
-        let issue = OwnerIssue {
-            key: "CLM-7".into(),
-            title: "Draw a street".into(),
-            description: "As a person I draw.".into(),
-        };
+        let issue = OwnerIssue { key: "CLM-7".into(), title: "Draw a street".into(), description: "As a person I draw.".into() };
         let comments = [
             comment("alex", "Please make it blue.", 1_800_000_000_000),
-            comment(
-                "bot",
-                "**Factory \u{b7} green** `abc`\nIMPLEMENTER-NOTE the implementer said it works",
-                2,
-            ),
-            comment(
-                "bot",
-                "**Factory \u{b7} review 1: pass** `abc`\nREVIEWER-NOTE all fine",
-                3,
-            ),
+            comment("bot", "**Factory \u{b7} green** `abc`\nIMPLEMENTER-NOTE the implementer said it works", 2),
+            comment("bot", "**Factory \u{b7} review 1: pass** `abc`\nREVIEWER-NOTE all fine", 3),
             comment("bot", "a plain comment of the factory's own account", 4),
             comment("github-app", "EVIDENCE-LINK https://x/evidence.png", 5),
         ];
@@ -191,25 +142,10 @@ mod tests {
             inputs().render()
         );
         assert_eq!(block, expected);
-        for text in [
-            "IMPLEMENTER",
-            "REVIEWER",
-            "EVIDENCE",
-            "Factory",
-            "plain comment of the factory",
-            "Where",
-            "Release",
-            "review",
-            "green",
-        ] {
+        for text in ["IMPLEMENTER", "REVIEWER", "EVIDENCE", "Factory", "plain comment of the factory", "Where", "Release", "review", "green"] {
             assert!(!block.contains(text), "{text}: {block}");
         }
-        assert!(
-            block.contains("Please make it blue.")
-                && block.contains("Draw the street.")
-                && block.contains("As a person I draw."),
-            "{block}"
-        );
+        assert!(block.contains("Please make it blue.") && block.contains("Draw the street.") && block.contains("As a person I draw."), "{block}");
     }
 
     #[test]
@@ -227,38 +163,16 @@ mod tests {
             registries: vec!["index.crates.io".into()],
             template: None,
         };
-        let key = IssueKey {
-            repo: "o/r".into(),
-            identifier: "CLM-7".into(),
-        };
+        let key = IssueKey { repo: "o/r".into(), identifier: "CLM-7".into() };
         let block = owner_block(&inputs(), HEAD, 20007, "/tmp/owner-1");
         let dir = Path::new("/work/clm-7");
         let secrets = vec!["s3cret".to_string()];
-        let provisioning = Provisioning {
-            gate: &gate,
-            main: Path::new("/srv/main"),
-            port: 20007,
-            out_dir: Some("/tmp/owner-1"),
-        };
+        let provisioning = Provisioning { gate: &gate, main: Path::new("/srv/main"), port: 20007, out_dir: Some("/tmp/owner-1") };
         let job = owner_job(&key, &block, "AGENT", dir, provisioning, &secrets);
-        assert_eq!(
-            (job.station, job.mode, job.provision),
-            (Station::ProductOwner, StationMode::Default, Some(Role::App))
-        );
+        assert_eq!((job.station, job.mode, job.provision), (Station::ProductOwner, StationMode::Default, Some(Role::App)));
         assert_eq!(job.issue_block, block);
-        assert_eq!(
-            (
-                job.schema,
-                job.workspace,
-                job.export_from.as_deref(),
-                job.max_bundle_bytes
-            ),
-            (Some(OWNER_SCHEMA), Some(dir), None, 0)
-        );
-        assert!(
-            job.files.is_empty(),
-            "no file is put into the sandbox besides the worktree"
-        );
+        assert_eq!((job.schema, job.workspace, job.export_from.as_deref(), job.max_bundle_bytes), (Some(OWNER_SCHEMA), Some(dir), None, 0));
+        assert!(job.files.is_empty(), "no file is put into the sandbox besides the worktree");
         assert_eq!(job.provisioning.unwrap().out_dir, Some("/tmp/owner-1"));
         assert_eq!(job.secrets, &secrets[..]);
     }
@@ -276,36 +190,11 @@ mod tests {
             reply: Some("RAW".into()),
             files: vec![("a.png".into(), vec![1])],
         };
-        assert_eq!(
-            owner_ran(ok.clone()),
-            Ran::Done(OwnerRun {
-                raw: "RAW".into(),
-                files: vec![("a.png".into(), vec![1])]
-            })
-        );
+        assert_eq!(owner_ran(ok.clone()), Ran::Done(OwnerRun { raw: "RAW".into(), files: vec![("a.png".into(), vec![1])] }));
+        assert!(matches!(owner_ran(StationRun { reply: None, ..ok.clone() }), Ran::Failed(_)));
+        assert!(matches!(owner_ran(StationRun { outcome: Outcome::LoginError, result: None, ..ok.clone() }), Ran::Stop(_)));
         assert!(matches!(
-            owner_ran(StationRun {
-                reply: None,
-                ..ok.clone()
-            }),
-            Ran::Failed(_)
-        ));
-        assert!(matches!(
-            owner_ran(StationRun {
-                outcome: Outcome::LoginError,
-                result: None,
-                ..ok.clone()
-            }),
-            Ran::Stop(_)
-        ));
-        assert!(matches!(
-            owner_ran(StationRun {
-                outcome: Outcome::Failed {
-                    reason: "REFUSED credential scan: x".into()
-                },
-                result: None,
-                ..ok
-            }),
+            owner_ran(StationRun { outcome: Outcome::Failed { reason: "REFUSED credential scan: x".into() }, result: None, ..ok }),
             Ran::Failed(_)
         ));
     }

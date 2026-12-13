@@ -66,9 +66,6 @@ mod tests {
     #[test]
     fn no_result_is_not_a_failed_attempt() {
         assert_ne!(AttemptOutcome::NoResult, AttemptOutcome::Failed);
-        assert_ne!(
-            serde_json::to_string(&AttemptOutcome::NoResult).unwrap(),
-            serde_json::to_string(&AttemptOutcome::Failed).unwrap()
-        );
+        assert_ne!(serde_json::to_string(&AttemptOutcome::NoResult).unwrap(), serde_json::to_string(&AttemptOutcome::Failed).unwrap());
     }
 }

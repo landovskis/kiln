@@ -90,37 +90,16 @@ pub struct MergeReads<R: GhRunner> {
 impl<R: GhRunner> MergeReads<R> {
     /// `repo` is `owner/name` and `base` a branch name, both made of safe characters, so that
     /// they can be put into an endpoint or an argument.
-    pub fn new(
-        repo: String,
-        base: String,
-        runner: R,
-        main_dir: PathBuf,
-    ) -> Result<MergeReads<R>, SourceError> {
-        let part_ok = |p: &str| {
-            !p.is_empty()
-                && !p.starts_with('-')
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        };
+    pub fn new(repo: String, base: String, runner: R, main_dir: PathBuf) -> Result<MergeReads<R>, SourceError> {
+        let part_ok = |p: &str| !p.is_empty() && !p.starts_with('-') && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
         match repo.split_once('/') {
             Some((owner, name)) if part_ok(owner) && part_ok(name) => {}
             _ => {
-                return Err(SourceError::Malformed(format!(
-                    "not a repository `owner/name`: {repo:?}"
-                )));
+                return Err(SourceError::Malformed(format!("not a repository `owner/name`: {repo:?}")));
             }
         }
         check_branch(&base)?;
-        Ok(MergeReads {
-            repo,
-            base,
-            runner,
-            main_dir,
-            closed: RefCell::new(None),
-            shell: Box::new(RealShell {
-                interrupted: crate::sandbox::interrupted,
-            }),
-        })
+        Ok(MergeReads { repo, base, runner, main_dir, closed: RefCell::new(None), shell: Box::new(RealShell { interrupted: crate::sandbox::interrupted }) })
     }
 
     /// Runs git through another shell (the tests').
@@ -142,10 +121,7 @@ impl<R: GhRunner> MergeReads<R> {
     fn is_bot(&self, pr: u64) -> Result<bool, SourceError> {
         let text = self.gh(&["api", &format!("repos/{}/pulls/{pr}", self.repo)])?;
         let v = json_of(&text)?;
-        let kind = v
-            .pointer("/user/type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no author type")))?;
+        let kind = v.pointer("/user/type").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no author type")))?;
         Ok(kind == "Bot")
     }
 
@@ -157,26 +133,15 @@ impl<R: GhRunner> MergeReads<R> {
         let mut all = Vec::new();
         let mut pages = 0;
         for page in serde_json::Deserializer::from_str(&text).into_iter::<Value>() {
-            let page = page.map_err(|e| {
-                SourceError::Malformed(format!("the {what} are cut off or not JSON: {e}"))
-            })?;
-            all.extend(
-                page.as_array()
-                    .ok_or_else(|| {
-                        SourceError::Malformed(format!("a page of the {what} is not a list"))
-                    })?
-                    .iter()
-                    .cloned(),
-            );
+            let page = page.map_err(|e| SourceError::Malformed(format!("the {what} are cut off or not JSON: {e}")))?;
+            all.extend(page.as_array().ok_or_else(|| SourceError::Malformed(format!("a page of the {what} is not a list")))?.iter().cloned());
             pages += 1;
         }
         if pages == 0 {
             return Err(SourceError::Malformed(format!("no page of the {what}")));
         }
         if all.len() > MAX_READ {
-            return Err(SourceError::Malformed(format!(
-                "more than {MAX_READ} {what}; refusing to read them"
-            )));
+            return Err(SourceError::Malformed(format!("more than {MAX_READ} {what}; refusing to read them")));
         }
         Ok(all)
     }
@@ -191,13 +156,7 @@ impl<R: GhRunner> MergeReads<R> {
         if let Some(list) = self.closed.borrow().as_ref() {
             return Ok(list.clone());
         }
-        let list = self.paginated(
-            &format!(
-                "repos/{}/pulls?state=closed&base={}&per_page=100",
-                self.repo, self.base
-            ),
-            "closed PRs",
-        )?;
+        let list = self.paginated(&format!("repos/{}/pulls?state=closed&base={}&per_page=100", self.repo, self.base), "closed PRs")?;
         *self.closed.borrow_mut() = Some(list.clone());
         Ok(list)
     }
@@ -214,16 +173,10 @@ impl<R: GhRunner> MergeReads<R> {
             }
             let merge_commit = text_of(pr, "merge_commit_sha")
                 .and_then(|c| check_sha(c).map(|()| c))
-                .map_err(|_| {
-                    SourceError::Malformed(format!("merged PR #{number} has no merge commit"))
-                })?;
+                .map_err(|_| SourceError::Malformed(format!("merged PR #{number} has no merge commit")))?;
             let bot = rest_is_bot(pr)?;
-            let lines = if bot {
-                parse_batch_body(&rest_body(pr))
-                    .map_err(|e| SourceError::Malformed(format!("the body of PR #{number}: {e}")))?
-            } else {
-                Vec::new()
-            };
+            let lines =
+                if bot { parse_batch_body(&rest_body(pr)).map_err(|e| SourceError::Malformed(format!("the body of PR #{number}: {e}")))? } else { Vec::new() };
             batches.push(MergedBatch {
                 number,
                 url: text_of(pr, "html_url")?.to_string(),
@@ -247,10 +200,7 @@ impl<R: GhRunner> MergeReads<R> {
             let malformed = || SourceError::Malformed(format!("unexpected ls-remote line: {line}"));
             let (sha, name) = line.split_once('\t').ok_or_else(malformed)?;
             check_sha(sha)?;
-            let branch = name
-                .strip_prefix("refs/heads/")
-                .filter(|b| b.starts_with("integration/"))
-                .ok_or_else(malformed)?;
+            let branch = name.strip_prefix("refs/heads/").filter(|b| b.starts_with("integration/")).ok_or_else(malformed)?;
             check_branch(branch)?;
             branches.push(branch.to_string());
         }
@@ -268,26 +218,16 @@ impl<R: GhRunner> MergeReads<R> {
         for pr in &self.closed_prs()? {
             let number = number_of(pr)?;
             let merged = is_merged(pr)?;
-            if pr.pointer("/head/ref").and_then(Value::as_str) != Some(branch)
-                || !rest_same_repo(pr)?
-                || merged
-            {
+            if pr.pointer("/head/ref").and_then(Value::as_str) != Some(branch) || !rest_same_repo(pr)? || merged {
                 continue;
             }
             let bot = rest_is_bot(pr)?;
             let lines = if bot {
-                parse_batch_body(&rest_body(pr)).map_err(|e| {
-                    SourceError::Malformed(format!("the body of closed PR #{number}: {e}"))
-                })?
+                parse_batch_body(&rest_body(pr)).map_err(|e| SourceError::Malformed(format!("the body of closed PR #{number}: {e}")))?
             } else {
                 Vec::new()
             };
-            closed.push(ClosedBatch {
-                number,
-                url: text_of(pr, "html_url")?.to_string(),
-                bot,
-                lines,
-            });
+            closed.push(ClosedBatch { number, url: text_of(pr, "html_url")?.to_string(), bot, lines });
         }
         Ok(closed)
     }
@@ -330,9 +270,7 @@ impl<R: GhRunner> MergeReads<R> {
             if is_same_repo_integration(pr)? {
                 let number = number_of(pr)?;
                 if !self.is_bot(number)? {
-                    return Ok(Err(format!(
-                        "PR #{number} is an integration PR not opened by the App; close it and delete its branch"
-                    )));
+                    return Ok(Err(format!("PR #{number} is an integration PR not opened by the App; close it and delete its branch")));
                 }
                 numbers.push(number);
             }
@@ -342,24 +280,13 @@ impl<R: GhRunner> MergeReads<R> {
 
     /// `gh pr view`: the state, draft flag, base and full head of a PR.
     pub fn pr_view(&self, pr: u64) -> Result<PrState, SourceError> {
-        let text = self.gh(&[
-            "pr",
-            "view",
-            &pr.to_string(),
-            "--repo",
-            &self.repo,
-            "--json",
-            "state,isDraft,baseRefName,headRefOid,mergeStateStatus",
-        ])?;
+        let text = self.gh(&["pr", "view", &pr.to_string(), "--repo", &self.repo, "--json", "state,isDraft,baseRefName,headRefOid,mergeStateStatus"])?;
         let v = json_of(&text)?;
         let head = text_of(&v, "headRefOid")?;
         check_sha(head)?;
         Ok(PrState {
             state: text_of(&v, "state")?.to_string(),
-            is_draft: v
-                .get("isDraft")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| SourceError::Malformed("a PR has no isDraft".into()))?,
+            is_draft: v.get("isDraft").and_then(Value::as_bool).ok_or_else(|| SourceError::Malformed("a PR has no isDraft".into()))?,
             base: text_of(&v, "baseRefName")?.to_string(),
             head: head.to_string(),
             merge_state: text_of(&v, "mergeStateStatus")?.to_string(),
@@ -368,10 +295,7 @@ impl<R: GhRunner> MergeReads<R> {
 
     /// Every review of the PR, every page.
     pub fn reviews(&self, pr: u64) -> Result<Vec<Review>, SourceError> {
-        let all = self.paginated(
-            &format!("repos/{}/pulls/{pr}/reviews", self.repo),
-            &format!("reviews of PR #{pr}"),
-        )?;
+        let all = self.paginated(&format!("repos/{}/pulls/{pr}/reviews", self.repo), &format!("reviews of PR #{pr}"))?;
         parse_reviews(&Value::Array(all).to_string()).map_err(SourceError::Malformed)
     }
 
@@ -380,20 +304,11 @@ impl<R: GhRunner> MergeReads<R> {
     /// deleted account has no `user`).
     pub fn reviews_checked(&self, pr: u64) -> Result<Vec<Review>, ReviewsError> {
         let all = self
-            .paginated(
-                &format!("repos/{}/pulls/{pr}/reviews", self.repo),
-                &format!("reviews of PR #{pr}"),
-            )
+            .paginated(&format!("repos/{}/pulls/{pr}/reviews", self.repo), &format!("reviews of PR #{pr}"))
             .map_err(|e| ReviewsError::Failed(e.to_string()))?;
         // `parse_reviews` names an entry it cannot read `review <i>: ...`; any other error says the
         // answer as a whole is not a list of reviews.
-        parse_reviews(&Value::Array(all).to_string()).map_err(|e| {
-            if e.starts_with("review ") {
-                ReviewsError::Unparseable(e)
-            } else {
-                ReviewsError::Failed(e)
-            }
-        })
+        parse_reviews(&Value::Array(all).to_string()).map_err(|e| if e.starts_with("review ") { ReviewsError::Unparseable(e) } else { ReviewsError::Failed(e) })
     }
 
     /// `gh pr checks`, as JSON, with its standard error (it says `no checks reported`). The
@@ -402,35 +317,21 @@ impl<R: GhRunner> MergeReads<R> {
     /// status; what is not a list of checks is an error. A missing or null `link` is empty; a
     /// missing `name` or `bucket` is an error.
     pub fn check_lines(&self, pr: u64) -> Result<(Vec<CheckLine>, String), SourceError> {
-        let args = strings(&[
-            "pr",
-            "checks",
-            &pr.to_string(),
-            "--repo",
-            &self.repo,
-            "--json",
-            "name,bucket,link",
-        ]);
+        let args = strings(&["pr", "checks", &pr.to_string(), "--repo", &self.repo, "--json", "name,bucket,link"]);
         check_gh(&args)?;
         let (stdout, stderr) = self.runner.run_lenient(&args)?;
         if stdout.trim().is_empty() {
             return Ok((Vec::new(), stderr));
         }
         let list = json_of(&stdout)?;
-        let items = list.as_array().ok_or_else(|| {
-            SourceError::Malformed("gh pr checks did not answer with a list".into())
-        })?;
+        let items = list.as_array().ok_or_else(|| SourceError::Malformed("gh pr checks did not answer with a list".into()))?;
         let lines = items
             .iter()
             .map(|c| {
                 Ok(CheckLine {
                     bucket: text_of(c, "bucket")?.to_string(),
                     name: text_of(c, "name")?.to_string(),
-                    link: c
-                        .get("link")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
+                    link: c.get("link").and_then(Value::as_str).unwrap_or_default().to_string(),
                 })
             })
             .collect::<Result<Vec<_>, SourceError>>()?;
@@ -439,8 +340,7 @@ impl<R: GhRunner> MergeReads<R> {
 
     /// Brings `origin/<base>` up to date (`git fetch -q origin <base>`).
     pub fn fetch_base(&self) -> Result<(), SourceError> {
-        self.git(&strings(&["fetch", "-q", "origin", &self.base]))
-            .map(|_| ())
+        self.git(&strings(&["fetch", "-q", "origin", &self.base])).map(|_| ())
     }
 
     /// Brings a PR's head into the main checkout (`git fetch -q origin refs/pull/<pr>/head`).
@@ -453,15 +353,8 @@ impl<R: GhRunner> MergeReads<R> {
     /// not, and a head git does not have is an error.
     pub fn changed_files(&self, head: &str) -> Result<Vec<String>, SourceError> {
         check_sha(head)?;
-        let out = self.git(&strings(&[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--name-only",
-            "--no-renames",
-            &format!("origin/{}...{head}", self.base),
-            "--",
-        ]))?;
+        let out =
+            self.git(&strings(&["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", &format!("origin/{}...{head}", self.base), "--"]))?;
         Ok(out.lines().map(str::to_string).collect())
     }
 
@@ -501,10 +394,7 @@ impl<R: GhRunner> MergeReads<R> {
         match output.status {
             Some(0) => (Some(true), "ancestor 0".to_string()),
             Some(1) => (Some(false), "ancestor 1".to_string()),
-            other => (
-                None,
-                format!("ancestor {other:?}: {}", redact(output.stderr.trim(), &[])),
-            ),
+            other => (None, format!("ancestor {other:?}: {}", redact(output.stderr.trim(), &[]))),
         }
     }
 
@@ -531,16 +421,9 @@ impl<R: GhRunner> MergeReads<R> {
             .first()
             .ok_or_else(|| SourceError::Malformed("no Postsubmit run on the base branch".into()))?;
         Ok(RunSummary {
-            id: run
-                .get("databaseId")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
+            id: run.get("databaseId").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a run has no databaseId".into()))?,
             status: text_of(run, "status")?.to_string(),
-            conclusion: run
-                .get("conclusion")
-                .and_then(Value::as_str)
-                .filter(|c| !c.is_empty())
-                .map(str::to_string),
+            conclusion: run.get("conclusion").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string),
             url: text_of(run, "url")?.to_string(),
         })
     }
@@ -552,64 +435,30 @@ impl<R: GhRunner> MergeReads<R> {
 
     /// One field of `gh pr view <pr> --json <field>`; the answer is an object that has the field.
     fn pr_field(&self, pr: u64, field: &str) -> Result<Value, SourceError> {
-        let text = self.gh(&[
-            "pr",
-            "view",
-            &pr.to_string(),
-            "--repo",
-            &self.repo,
-            "--json",
-            field,
-        ])?;
+        let text = self.gh(&["pr", "view", &pr.to_string(), "--repo", &self.repo, "--json", field])?;
         let v = json_of(&text)?;
-        v.get(field)
-            .cloned()
-            .ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no {field}")))
+        v.get(field).cloned().ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no {field}")))
     }
 
     /// The login of a PR's author (`gh pr view --json author`).
     pub fn pr_author(&self, pr: u64) -> Result<String, SourceError> {
         let author = self.pr_field(pr, "author")?;
-        Ok(text_of(&author, "login")
-            .map_err(|_| SourceError::Malformed(format!("PR #{pr} has no author login")))?
-            .to_string())
+        Ok(text_of(&author, "login").map_err(|_| SourceError::Malformed(format!("PR #{pr} has no author login")))?.to_string())
     }
 
     /// A PR's web address.
     pub fn pr_url(&self, pr: u64) -> Result<String, SourceError> {
-        self.pr_field(pr, "url")?
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no url")))
+        self.pr_field(pr, "url")?.as_str().map(str::to_string).ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no url")))
     }
 
     /// `gh run view <run> --log-failed`: whatever it printed. A run whose log cannot be read is an error.
     fn run_log_failed(&self, run: u64) -> Result<String, SourceError> {
-        self.gh(&[
-            "run",
-            "view",
-            &run.to_string(),
-            "--repo",
-            &self.repo,
-            "--log-failed",
-        ])
+        self.gh(&["run", "view", &run.to_string(), "--repo", &self.repo, "--log-failed"])
     }
 
     fn run_attempt_read(&self, run: u64) -> Result<u32, SourceError> {
-        let text = self.gh(&[
-            "run",
-            "view",
-            &run.to_string(),
-            "--repo",
-            &self.repo,
-            "--json",
-            "attempt",
-        ])?;
-        let attempt = json_of(&text)?
-            .get("attempt")
-            .and_then(Value::as_u64)
-            .filter(|a| *a >= 1)
-            .and_then(|a| u32::try_from(a).ok());
+        let text = self.gh(&["run", "view", &run.to_string(), "--repo", &self.repo, "--json", "attempt"])?;
+        let attempt = json_of(&text)?.get("attempt").and_then(Value::as_u64).filter(|a| *a >= 1).and_then(|a| u32::try_from(a).ok());
         attempt.ok_or_else(|| SourceError::Malformed(format!("run {run} has no attempt")))
     }
 
@@ -618,11 +467,7 @@ impl<R: GhRunner> MergeReads<R> {
         with_retries(Duration::from_secs(1), || {
             let output = self.git_output(args)?;
             if output.status != Some(0) {
-                return Err(SourceError::Command(format!(
-                    "git {} failed: {}",
-                    args.join(" "),
-                    redact(output.stderr.trim(), &[])
-                )));
+                return Err(SourceError::Command(format!("git {} failed: {}", args.join(" "), redact(output.stderr.trim(), &[]))));
             }
             Ok(output.stdout)
         })
@@ -632,11 +477,7 @@ impl<R: GhRunner> MergeReads<R> {
     /// and any other read one; a command that runs past its limit (or cannot be run) has no status and is an error.
     fn git_output(&self, args: &[String]) -> Result<CmdOut, SourceError> {
         check_git(args)?;
-        let timeout = if args.iter().any(|a| a == "fetch") {
-            GIT_FETCH_TIMEOUT
-        } else {
-            GIT_READ_TIMEOUT
-        };
+        let timeout = if args.iter().any(|a| a == "fetch") { GIT_FETCH_TIMEOUT } else { GIT_READ_TIMEOUT };
         let dir = self.main_dir.to_string_lossy();
         let mut argv: Vec<&str> = vec!["-C", dir.as_ref()];
         argv.extend(args.iter().map(String::as_str));
@@ -687,61 +528,29 @@ impl<R: GhRunner> IGh for MergeReads<R> {
     }
     fn merge_read(&self, pr: u64) -> Result<MergeRead, String> {
         let read = || -> Result<MergeRead, SourceError> {
-            let text = self.gh(&[
-                "pr",
-                "view",
-                &pr.to_string(),
-                "--repo",
-                &self.repo,
-                "--json",
-                "state,mergeCommit",
-            ])?;
+            let text = self.gh(&["pr", "view", &pr.to_string(), "--repo", &self.repo, "--json", "state,mergeCommit"])?;
             let v = json_of(&text)?;
             let state = text_of(&v, "state")?.to_string();
-            let merge_commit = match v
-                .get("mergeCommit")
-                .ok_or_else(|| SourceError::Malformed("no mergeCommit".into()))?
-            {
+            let merge_commit = match v.get("mergeCommit").ok_or_else(|| SourceError::Malformed("no mergeCommit".into()))? {
                 Value::Null => None,
                 commit => {
-                    let oid = commit.get("oid").and_then(Value::as_str).ok_or_else(|| {
-                        SourceError::Malformed("a merge commit has no oid".into())
-                    })?;
+                    let oid = commit.get("oid").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed("a merge commit has no oid".into()))?;
                     check_sha(oid)?;
                     Some(oid.to_string())
                 }
             };
-            Ok(MergeRead {
-                state,
-                merge_commit,
-            })
+            Ok(MergeRead { state, merge_commit })
         };
         read().map_err(text_of_error)
     }
     fn pr_branch(&self, pr: u64) -> Result<PrBranch, String> {
         let read = || -> Result<PrBranch, SourceError> {
-            let text = self.gh(&[
-                "pr",
-                "view",
-                &pr.to_string(),
-                "--repo",
-                &self.repo,
-                "--json",
-                "state,headRefOid,isCrossRepository,headRefName",
-            ])?;
+            let text = self.gh(&["pr", "view", &pr.to_string(), "--repo", &self.repo, "--json", "state,headRefOid,isCrossRepository,headRefName"])?;
             let v = json_of(&text)?;
             let head = text_of(&v, "headRefOid")?;
             check_sha(head)?;
-            let cross_repo = v
-                .get("isCrossRepository")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| SourceError::Malformed("no isCrossRepository".into()))?;
-            Ok(PrBranch {
-                state: text_of(&v, "state")?.to_string(),
-                head: head.to_string(),
-                cross_repo,
-                branch: text_of(&v, "headRefName")?.to_string(),
-            })
+            let cross_repo = v.get("isCrossRepository").and_then(Value::as_bool).ok_or_else(|| SourceError::Malformed("no isCrossRepository".into()))?;
+            Ok(PrBranch { state: text_of(&v, "state")?.to_string(), head: head.to_string(), cross_repo, branch: text_of(&v, "headRefName")?.to_string() })
         };
         read().map_err(text_of_error)
     }
@@ -750,26 +559,19 @@ impl<R: GhRunner> IGh for MergeReads<R> {
             let text = self.gh(&["api", &format!("repos/{}/pulls/{pr}", self.repo)])?;
             let v = json_of(&text)?;
             let at = |pointer: &str| {
-                v.pointer(pointer)
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no {pointer}")))
+                v.pointer(pointer).and_then(Value::as_str).map(str::to_string).ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no {pointer}")))
             };
             let head_sha = at("/head/sha")?;
             check_sha(&head_sha)?;
             Ok(IntegrationPr {
                 user_type: at("/user/type")?,
                 state: at("/state")?,
-                draft: v
-                    .get("draft")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no draft flag")))?,
+                draft: v.get("draft").and_then(Value::as_bool).ok_or_else(|| SourceError::Malformed(format!("PR #{pr} has no draft flag")))?,
                 base: at("/base/ref")?,
                 head_repo: at("/head/repo/full_name")?,
                 head_ref: at("/head/ref")?,
                 head_sha,
-                created_at: kiln_core::approval::parse_time(&at("/created_at")?)
-                    .map_err(SourceError::Malformed)?,
+                created_at: kiln_core::approval::parse_time(&at("/created_at")?).map_err(SourceError::Malformed)?,
             })
         };
         read().map_err(text_of_error)
@@ -796,18 +598,13 @@ fn check_git(args: &[String]) -> Result<(), SourceError> {
             break;
         }
         if setting != GIT_CONFIG {
-            return Err(SourceError::Malformed(format!(
-                "git -c {setting} is not allowed here"
-            )));
+            return Err(SourceError::Malformed(format!("git -c {setting} is not allowed here")));
         }
         rest = tail;
     }
     match rest.first() {
         Some(verb) if GIT_VERBS.contains(&verb.as_str()) => Ok(()),
-        other => Err(SourceError::Malformed(format!(
-            "git {} is not allowed here",
-            other.map_or("", String::as_str)
-        ))),
+        other => Err(SourceError::Malformed(format!("git {} is not allowed here", other.map_or("", String::as_str)))),
     }
 }
 
@@ -826,19 +623,9 @@ fn gh_call_allowed(args: &[String]) -> bool {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         ["api", ref rest @ ..] => api_allowed(rest),
-        ["pr", "list", ref rest @ ..] => flags_allowed(
-            rest,
-            &["--repo", "--base", "--state", "--limit", "--json"],
-            false,
-        ),
-        ["pr", "view" | "checks", ref rest @ ..] => {
-            flags_allowed(rest, &["--repo", "--json"], true)
-        }
-        ["run", "list", ref rest @ ..] => flags_allowed(
-            rest,
-            &["--repo", "--branch", "--workflow", "--limit", "--json"],
-            false,
-        ),
+        ["pr", "list", ref rest @ ..] => flags_allowed(rest, &["--repo", "--base", "--state", "--limit", "--json"], false),
+        ["pr", "view" | "checks", ref rest @ ..] => flags_allowed(rest, &["--repo", "--json"], true),
+        ["run", "list", ref rest @ ..] => flags_allowed(rest, &["--repo", "--branch", "--workflow", "--limit", "--json"], false),
         ["run", "view", ref rest @ ..] => run_view_allowed(rest),
         _ => false,
     }
@@ -881,10 +668,7 @@ fn api_allowed(rest: &[&str]) -> bool {
 
 /// Whether an endpoint has a `..` segment (or an encoded dot), which could leave `repos/`.
 fn climbs_out(endpoint: &str) -> bool {
-    endpoint.to_ascii_lowercase().contains("%2e")
-        || endpoint
-            .split(['/', '?', '&', '='])
-            .any(|segment| segment == "..")
+    endpoint.to_ascii_lowercase().contains("%2e") || endpoint.split(['/', '?', '&', '=']).any(|segment| segment == "..")
 }
 
 /// Flags of `allowed` with a value that does not start with `-`, and, when `number`, one
@@ -909,14 +693,7 @@ fn flags_allowed(rest: &[&str], allowed: &[&str], number: bool) -> bool {
 }
 
 fn check_gh(args: &[String]) -> Result<(), SourceError> {
-    if gh_call_allowed(args) {
-        Ok(())
-    } else {
-        Err(SourceError::Malformed(format!(
-            "gh {} is not a read this module may run",
-            args.join(" ")
-        )))
-    }
+    if gh_call_allowed(args) { Ok(()) } else { Err(SourceError::Malformed(format!("gh {} is not a read this module may run", args.join(" ")))) }
 }
 
 fn strings(parts: &[&str]) -> Vec<String> {
@@ -929,18 +706,11 @@ fn fetch_pr_head_args(pr: u64) -> Vec<String> {
 
 /// `git ls-remote --heads origin -- 'refs/heads/integration/*'`; the pattern is after `--`.
 fn ls_remote_args() -> Vec<String> {
-    strings(&[
-        "ls-remote",
-        "--heads",
-        "origin",
-        "--",
-        "refs/heads/integration/*",
-    ])
+    strings(&["ls-remote", "--heads", "origin", "--", "refs/heads/integration/*"])
 }
 
 fn json_of(text: &str) -> Result<Value, SourceError> {
-    serde_json::from_str(text)
-        .map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))
+    serde_json::from_str(text).map_err(|e| SourceError::Malformed(format!("gh answered with invalid JSON: {e}")))
 }
 
 /// A `--limit` listing: a list, and not one that fills the limit.
@@ -948,81 +718,54 @@ fn list_of(text: &str, what: &str) -> Result<Vec<Value>, SourceError> {
     let list = match json_of(text)? {
         Value::Array(list) => list,
         _ => {
-            return Err(SourceError::Malformed(
-                "gh did not answer with a list".into(),
-            ));
+            return Err(SourceError::Malformed("gh did not answer with a list".into()));
         }
     };
     if list.len() >= LIST_LIMIT {
-        return Err(SourceError::Malformed(format!(
-            "more than {LIST_LIMIT} {what}; some may be unread"
-        )));
+        return Err(SourceError::Malformed(format!("more than {LIST_LIMIT} {what}; some may be unread")));
     }
     Ok(list)
 }
 
 fn text_of<'a>(v: &'a Value, field: &str) -> Result<&'a str, SourceError> {
-    v.get(field)
-        .and_then(Value::as_str)
-        .ok_or_else(|| SourceError::Malformed(format!("an answer has no {field}")))
+    v.get(field).and_then(Value::as_str).ok_or_else(|| SourceError::Malformed(format!("an answer has no {field}")))
 }
 
 fn number_of(pr: &Value) -> Result<u64, SourceError> {
-    pr.get("number")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| SourceError::Malformed("a PR has no number".into()))
+    pr.get("number").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a PR has no number".into()))
 }
 
 /// An `integration/*` head in the same repository.
 fn is_same_repo_integration(pr: &Value) -> Result<bool, SourceError> {
     let head = text_of(pr, "headRefName")?;
-    let cross = pr
-        .get("isCrossRepository")
-        .and_then(Value::as_bool)
-        .ok_or_else(|| SourceError::Malformed("a PR has no isCrossRepository".into()))?;
+    let cross = pr.get("isCrossRepository").and_then(Value::as_bool).ok_or_else(|| SourceError::Malformed("a PR has no isCrossRepository".into()))?;
     Ok(head.starts_with("integration/") && !cross)
 }
 
 /// A REST PR: an `integration/*` head in the same repository as its base.
 fn rest_integration_in_this_repo(pr: &Value) -> Result<bool, SourceError> {
-    Ok(pr
-        .pointer("/head/ref")
-        .and_then(Value::as_str)
-        .ok_or_else(|| SourceError::Malformed("a PR has no head.ref".into()))?
-        .starts_with("integration/")
+    Ok(pr.pointer("/head/ref").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed("a PR has no head.ref".into()))?.starts_with("integration/")
         && rest_same_repo(pr)?)
 }
 
 /// The head's repository is the base's (a deleted fork has none: not the same).
 fn rest_same_repo(pr: &Value) -> Result<bool, SourceError> {
-    let base = pr
-        .pointer("/base/repo/id")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| SourceError::Malformed("a PR has no base.repo.id".into()))?;
+    let base = pr.pointer("/base/repo/id").and_then(Value::as_u64).ok_or_else(|| SourceError::Malformed("a PR has no base.repo.id".into()))?;
     Ok(pr.pointer("/head/repo/id").and_then(Value::as_u64) == Some(base))
 }
 
 /// `merged_at` is a time for a merged PR and `null` for one closed unmerged; absent is an error.
 fn is_merged(pr: &Value) -> Result<bool, SourceError> {
-    pr.get("merged_at")
-        .map(|m| !m.is_null())
-        .ok_or_else(|| SourceError::Malformed("a PR has no merged_at".into()))
+    pr.get("merged_at").map(|m| !m.is_null()).ok_or_else(|| SourceError::Malformed("a PR has no merged_at".into()))
 }
 
 fn rest_is_bot(pr: &Value) -> Result<bool, SourceError> {
-    Ok(pr
-        .pointer("/user/type")
-        .and_then(Value::as_str)
-        .ok_or_else(|| SourceError::Malformed("a PR has no author type".into()))?
-        == "Bot")
+    Ok(pr.pointer("/user/type").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed("a PR has no author type".into()))? == "Bot")
 }
 
 /// A PR with no description has a `null` body.
 fn rest_body(pr: &Value) -> String {
-    pr.get("body")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    pr.get("body").and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
 /// A branch name made of the characters git branches here use, never leading with `-`: nothing
@@ -1033,16 +776,8 @@ fn check_branch(name: &str) -> Result<(), SourceError> {
         && !name.starts_with(['-', '/'])
         && !name.ends_with('/')
         && !name.contains("..")
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
-    if safe {
-        Ok(())
-    } else {
-        Err(SourceError::Malformed(format!(
-            "not a branch name: {name:?}"
-        )))
-    }
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    if safe { Ok(()) } else { Err(SourceError::Malformed(format!("not a branch name: {name:?}"))) }
 }
 
 /// A full commit sha: 40 lowercase hex characters; anything else (a leading `-` included) never
@@ -1051,9 +786,7 @@ fn check_sha(sha: &str) -> Result<(), SourceError> {
     if sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
     } else {
-        Err(SourceError::Malformed(format!(
-            "not a full commit sha: {sha}"
-        )))
+        Err(SourceError::Malformed(format!("not a full commit sha: {sha}")))
     }
 }
 
@@ -1077,10 +810,7 @@ mod tests {
 
     impl Rec {
         fn new(answer: impl Fn(&[String]) -> Result<String, SourceError> + 'static) -> Rec {
-            Rec {
-                calls: RefCell::new(Vec::new()),
-                answer: Box::new(answer),
-            }
+            Rec { calls: RefCell::new(Vec::new()), answer: Box::new(answer) }
         }
     }
 
@@ -1096,9 +826,7 @@ mod tests {
 
     impl GhRunner for Lenient {
         fn run(&self, _: &[String]) -> Result<String, SourceError> {
-            Err(SourceError::Command(
-                "the strict path must not be used for checks".into(),
-            ))
+            Err(SourceError::Command("the strict path must not be used for checks".into()))
         }
 
         fn run_lenient(&self, _: &[String]) -> Result<(String, String), SourceError> {
@@ -1123,31 +851,17 @@ mod tests {
     }
 
     /// `api repos/o/r/pulls/<n>`: the author's type by number.
-    fn authors(
-        kinds: &'static [(u64, &'static str)],
-    ) -> impl Fn(&[String]) -> Option<Result<String, SourceError>> {
+    fn authors(kinds: &'static [(u64, &'static str)]) -> impl Fn(&[String]) -> Option<Result<String, SourceError>> {
         move |args| {
             let n = is_pulls(args)?;
             let kind = kinds.iter().find(|(m, _)| *m == n)?.1;
-            Some(Ok(format!(
-                r#"{{"number":{n},"user":{{"login":"x","type":"{kind}"}}}}"#
-            )))
+            Some(Ok(format!(r#"{{"number":{n},"user":{{"login":"x","type":"{kind}"}}}}"#)))
         }
     }
 
     fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
@@ -1182,11 +896,7 @@ mod tests {
     }
 
     fn pages(items: &[Value], per_page: usize) -> String {
-        items
-            .chunks(per_page)
-            .map(|c| Value::Array(c.to_vec()).to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
+        items.chunks(per_page).map(|c| Value::Array(c.to_vec()).to_string()).collect::<Vec<_>>().join("\n")
     }
 
     fn rest_reads(text: String) -> MergeReads<Rec> {
@@ -1197,9 +907,7 @@ mod tests {
 
     #[test]
     fn merged_batches_marks_only_bot_authors() {
-        let r = rest_reads(
-            include_str!("../../tests/fixtures/merge/merged-integration.json").to_string(),
-        );
+        let r = rest_reads(include_str!("../../tests/fixtures/merge/merged-integration.json").to_string());
         let batches = r.merged_batches().unwrap();
         // A fork's integration PR (#303), a feature PR (#304), a closed unmerged one (#305) and one
         // whose fork is gone (#306) are not batches.
@@ -1207,10 +915,7 @@ mod tests {
         assert_eq!(seen, [(301, true), (302, false)]);
         assert_eq!(batches[0].merge_commit, "a".repeat(40));
         assert_eq!(batches[0].title, "Release 0.40.0: CLM-5, CLM-6");
-        assert_eq!(
-            batches[0].url,
-            "https://github.com/alandovskis/cityloom/pull/301"
-        );
+        assert_eq!(batches[0].url, "https://github.com/alandovskis/cityloom/pull/301");
         assert_eq!(batches[0].lines.len(), 2);
         assert_eq!(batches[0].lines[1].issue.as_deref(), Some("CLM-6"));
         // A body that is not the factory's counts for nothing and is not parsed.
@@ -1221,25 +926,15 @@ mod tests {
 
     #[test]
     fn the_real_closed_listing_of_this_repository_is_read() {
-        let r = rest_reads(
-            include_str!("../../tests/fixtures/merge/merged-rest-real.json").to_string(),
-        );
+        let r = rest_reads(include_str!("../../tests/fixtures/merge/merged-rest-real.json").to_string());
         // None of the five is an integration PR.
         assert_eq!(r.merged_batches().unwrap(), []);
     }
 
     #[test]
     fn more_than_200_prs_across_pages_are_read_whole() {
-        let mut items: Vec<Value> = (1..=450)
-            .map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", ""))
-            .collect();
-        items.push(rest_pr(
-            900,
-            "integration/20261201-1000",
-            true,
-            "Bot",
-            BATCH_BODY,
-        ));
+        let mut items: Vec<Value> = (1..=450).map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", "")).collect();
+        items.push(rest_pr(900, "integration/20261201-1000", true, "Bot", BATCH_BODY));
         let batches = rest_reads(pages(&items, 100)).merged_batches().unwrap();
         assert_eq!(batches.iter().map(|b| b.number).collect::<Vec<_>>(), [900]);
         assert_eq!(batches[0].lines.len(), 1);
@@ -1247,41 +942,21 @@ mod tests {
 
     #[test]
     fn an_absurd_number_of_prs_is_an_error() {
-        let items: Vec<Value> = (1..=3001)
-            .map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", ""))
-            .collect();
-        let err = rest_reads(pages(&items, 100))
-            .merged_batches()
-            .unwrap_err()
-            .to_string();
+        let items: Vec<Value> = (1..=3001).map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", "")).collect();
+        let err = rest_reads(pages(&items, 100)).merged_batches().unwrap_err().to_string();
         assert!(err.contains("more than 3000"), "{err}");
         let items: Vec<Value> = items.into_iter().take(3000).collect();
-        assert!(
-            rest_reads(pages(&items, 100)).merged_batches().is_ok(),
-            "3000 is still read"
-        );
+        assert!(rest_reads(pages(&items, 100)).merged_batches().is_ok(), "3000 is still read");
     }
 
     #[test]
     fn a_cut_off_or_missing_page_of_closed_prs_is_an_error() {
-        let items: Vec<Value> = (1..=150)
-            .map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", ""))
-            .collect();
+        let items: Vec<Value> = (1..=150).map(|n| rest_pr(n, "alex/clm-1-x", true, "Bot", "")).collect();
         let text = pages(&items, 100);
-        for bad in [
-            text[..text.len() - 30].to_string(),
-            String::new(),
-            "{}".to_string(),
-        ] {
+        for bad in [text[..text.len() - 30].to_string(), String::new(), "{}".to_string()] {
             assert!(rest_reads(bad).merged_batches().is_err());
         }
-        assert!(
-            reads(Rec::new(|_| Err(SourceError::Command(
-                "page 2 failed".into()
-            ))))
-            .merged_batches()
-            .is_err()
-        );
+        assert!(reads(Rec::new(|_| Err(SourceError::Command("page 2 failed".into())))).merged_batches().is_err());
     }
 
     #[test]
@@ -1290,65 +965,27 @@ mod tests {
         no_commit["merge_commit_sha"] = Value::Null;
         let mut no_type = rest_pr(5, "integration/x", true, "Bot", BATCH_BODY);
         no_type["user"] = Value::Null;
-        for item in [
-            rest_pr(5, "integration/x", true, "Bot", "no lines"),
-            no_commit,
-            no_type,
-        ] {
-            assert!(
-                rest_reads(pages(std::slice::from_ref(&item), 100))
-                    .merged_batches()
-                    .is_err(),
-                "{item}"
-            );
+        for item in [rest_pr(5, "integration/x", true, "Bot", "no lines"), no_commit, no_type] {
+            assert!(rest_reads(pages(std::slice::from_ref(&item), 100)).merged_batches().is_err(), "{item}");
         }
         // A person's batch with any body is not read, and a null body is not a crash.
         let mut person = rest_pr(5, "integration/x", true, "User", "");
         person["body"] = Value::Null;
-        assert_eq!(
-            rest_reads(pages(&[person], 100))
-                .merged_batches()
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(rest_reads(pages(&[person], 100)).merged_batches().unwrap().len(), 1);
     }
 
     #[test]
-    fn kept_integration_branches_lists_the_remote_and_a_failing_ls_remote_is_an_error_not_no_branches()
-     {
+    fn kept_integration_branches_lists_the_remote_and_a_failing_ls_remote_is_an_error_not_no_branches() {
         let root = tempfile::tempdir().unwrap();
         let clone = clone_with_main(root.path());
         let r = reads_in(Rec::new(|_| unreachable!()), &clone);
-        assert_eq!(
-            r.kept_integration_branches().unwrap(),
-            Vec::<String>::new(),
-            "a read remote with none is none"
-        );
-        for b in [
-            "integration/20261201-1000",
-            "integration/20261202-0900",
-            "alex/clm-1",
-        ] {
-            git(
-                &clone,
-                &["push", "-q", "origin", &format!("HEAD:refs/heads/{b}")],
-            );
+        assert_eq!(r.kept_integration_branches().unwrap(), Vec::<String>::new(), "a read remote with none is none");
+        for b in ["integration/20261201-1000", "integration/20261202-0900", "alex/clm-1"] {
+            git(&clone, &["push", "-q", "origin", &format!("HEAD:refs/heads/{b}")]);
         }
-        assert_eq!(
-            r.kept_integration_branches().unwrap(),
-            ["integration/20261201-1000", "integration/20261202-0900"]
-        );
+        assert_eq!(r.kept_integration_branches().unwrap(), ["integration/20261201-1000", "integration/20261202-0900"]);
         // The same call against a remote that cannot be read.
-        git(
-            &clone,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                root.path().join("gone.git").to_str().unwrap(),
-            ],
-        );
+        git(&clone, &["remote", "set-url", "origin", root.path().join("gone.git").to_str().unwrap()]);
         assert!(r.kept_integration_branches().is_err());
         // And against a directory that is no repository.
         let r = reads_in(Rec::new(|_| unreachable!()), &root.path().join("nowhere"));
@@ -1357,16 +994,7 @@ mod tests {
 
     #[test]
     fn ls_remote_puts_double_dash_before_the_pattern() {
-        assert_eq!(
-            ls_remote_args(),
-            [
-                "ls-remote",
-                "--heads",
-                "origin",
-                "--",
-                "refs/heads/integration/*"
-            ]
-        );
+        assert_eq!(ls_remote_args(), ["ls-remote", "--heads", "origin", "--", "refs/heads/integration/*"]);
     }
 
     #[test]
@@ -1382,10 +1010,7 @@ mod tests {
         ];
         let r = rest_reads(pages(&items, 2));
         let closed = r.closed_unmerged_for("integration/20261201-1000").unwrap();
-        let seen: Vec<(u64, bool, usize)> = closed
-            .iter()
-            .map(|c| (c.number, c.bot, c.lines.len()))
-            .collect();
+        let seen: Vec<(u64, bool, usize)> = closed.iter().map(|c| (c.number, c.bot, c.lines.len())).collect();
         assert_eq!(seen, [(11, true, 1), (14, false, 0)]);
         assert_eq!(closed[0].url, "u11");
         // The same list merged_batches reads, with no `head=` filter: the owner string cannot hide a PR.
@@ -1401,19 +1026,10 @@ mod tests {
         ];
         // The configured repo's owner is not the one the API shows; nothing depends on it.
         let text = pages(&items, 100);
-        let r = MergeReads::new(
-            "zzz/renamed".into(),
-            "main".into(),
-            Rec::new(move |_| Ok(text.clone())),
-            PathBuf::from("/nonexistent"),
-        )
-        .unwrap();
+        let r = MergeReads::new("zzz/renamed".into(), "main".into(), Rec::new(move |_| Ok(text.clone())), PathBuf::from("/nonexistent")).unwrap();
         let closed = r.closed_unmerged_for("integration/a").unwrap();
         assert_eq!(closed.iter().map(|c| c.number).collect::<Vec<_>>(), [21]);
-        assert_eq!(
-            r.runner.calls.borrow()[0][2],
-            "repos/zzz/renamed/pulls?state=closed&base=main&per_page=100"
-        );
+        assert_eq!(r.runner.calls.borrow()[0][2], "repos/zzz/renamed/pulls?state=closed&base=main&per_page=100");
     }
 
     #[test]
@@ -1422,33 +1038,15 @@ mod tests {
         for branch in ["--delete", "", "a b", "x/../y", "x;y", "a&head=b"] {
             assert!(r.closed_unmerged_for(branch).is_err(), "{branch:?}");
         }
-        assert!(
-            r.runner.calls.borrow().is_empty(),
-            "no command for a bad branch name"
-        );
+        assert!(r.runner.calls.borrow().is_empty(), "no command for a bad branch name");
         // A counted PR whose body has no batch line is an error, so that nothing is dispatched.
-        assert!(
-            rest_reads(pages(
-                &[rest_pr(11, "integration/x", false, "Bot", "nothing")],
-                100
-            ))
-            .closed_unmerged_for("integration/x")
-            .is_err()
-        );
+        assert!(rest_reads(pages(&[rest_pr(11, "integration/x", false, "Bot", "nothing")], 100)).closed_unmerged_for("integration/x").is_err());
         // A page that fails is an error, not no PR.
-        assert!(
-            reads(Rec::new(|_| Err(SourceError::Command("down".into()))))
-                .closed_unmerged_for("integration/x")
-                .is_err()
-        );
+        assert!(reads(Rec::new(|_| Err(SourceError::Command("down".into())))).closed_unmerged_for("integration/x").is_err());
         // More than 200 across pages is read whole.
-        let mut items: Vec<Value> = (1..=250)
-            .map(|n| rest_pr(n, "integration/x", true, "Bot", BATCH_BODY))
-            .collect();
+        let mut items: Vec<Value> = (1..=250).map(|n| rest_pr(n, "integration/x", true, "Bot", BATCH_BODY)).collect();
         items.push(rest_pr(999, "integration/x", false, "Bot", BATCH_BODY));
-        let closed = rest_reads(pages(&items, 100))
-            .closed_unmerged_for("integration/x")
-            .unwrap();
+        let closed = rest_reads(pages(&items, 100)).closed_unmerged_for("integration/x").unwrap();
         assert_eq!(closed.iter().map(|c| c.number).collect::<Vec<_>>(), [999]);
     }
 
@@ -1461,64 +1059,20 @@ mod tests {
         let kinds: &'static [(u64, &str)] = &[(21, "Bot"), (22, "Bot"), (23, "Bot")];
         let answer = |list: String| {
             let who = authors(kinds);
-            reads(Rec::new(move |args| {
-                if args[0] == "pr" {
-                    Ok(list.clone())
-                } else {
-                    who(args).unwrap()
-                }
-            }))
+            reads(Rec::new(move |args| if args[0] == "pr" { Ok(list.clone()) } else { who(args).unwrap() }))
         };
-        assert_eq!(
-            answer(open_list(&[(1, "alex/clm-1-a", false)])).open_integration(),
-            OpenIntegration::None
-        );
-        assert_eq!(
-            answer(open_list(&[])).open_integration(),
-            OpenIntegration::None
-        );
-        assert_eq!(
-            answer(open_list(&[
-                (21, "integration/20261201-1000", false),
-                (1, "alex/clm-1-a", false)
-            ]))
-            .open_integration(),
-            OpenIntegration::One(21)
-        );
-        assert_eq!(
-            answer(open_list(&[
-                (21, "integration/a", false),
-                (22, "integration/b", false)
-            ]))
-            .open_integration(),
-            OpenIntegration::Many
-        );
-        assert!(matches!(
-            reads(Rec::new(|_| Err(SourceError::Command("down".into())))).open_integration(),
-            OpenIntegration::Unreadable(_)
-        ));
-        assert!(matches!(
-            answer("{}".into()).open_integration(),
-            OpenIntegration::Unreadable(_)
-        ));
+        assert_eq!(answer(open_list(&[(1, "alex/clm-1-a", false)])).open_integration(), OpenIntegration::None);
+        assert_eq!(answer(open_list(&[])).open_integration(), OpenIntegration::None);
+        assert_eq!(answer(open_list(&[(21, "integration/20261201-1000", false), (1, "alex/clm-1-a", false)])).open_integration(), OpenIntegration::One(21));
+        assert_eq!(answer(open_list(&[(21, "integration/a", false), (22, "integration/b", false)])).open_integration(), OpenIntegration::Many);
+        assert!(matches!(reads(Rec::new(|_| Err(SourceError::Command("down".into())))).open_integration(), OpenIntegration::Unreadable(_)));
+        assert!(matches!(answer("{}".into()).open_integration(), OpenIntegration::Unreadable(_)));
         // The listing that fills its limit may hide a second integration PR.
         let full: Vec<(u64, &str, bool)> = (100..300).map(|n| (n, "alex/clm-1-a", false)).collect();
-        assert!(matches!(
-            answer(open_list(&full)).open_integration(),
-            OpenIntegration::Unreadable(_)
-        ));
+        assert!(matches!(answer(open_list(&full)).open_integration(), OpenIntegration::Unreadable(_)));
         // An author that cannot be read is not "not a bot".
-        let r = reads(Rec::new(|args| {
-            if args[0] == "pr" {
-                Ok(open_list(&[(21, "integration/a", false)]))
-            } else {
-                Err(SourceError::Command("down".into()))
-            }
-        }));
-        assert!(matches!(
-            r.open_integration(),
-            OpenIntegration::Unreadable(_)
-        ));
+        let r = reads(Rec::new(|args| if args[0] == "pr" { Ok(open_list(&[(21, "integration/a", false)])) } else { Err(SourceError::Command("down".into())) }));
+        assert!(matches!(r.open_integration(), OpenIntegration::Unreadable(_)));
     }
 
     #[test]
@@ -1531,71 +1085,25 @@ mod tests {
         let argv = r.runner.calls.borrow()[0].clone();
         assert_eq!(
             argv,
-            [
-                "pr",
-                "list",
-                "--repo",
-                "o/r",
-                "--base",
-                "main",
-                "--state",
-                "open",
-                "--limit",
-                "200",
-                "--json",
-                "number,headRefName,isCrossRepository"
-            ]
+            ["pr", "list", "--repo", "o/r", "--base", "main", "--state", "open", "--limit", "200", "--json", "number,headRefName,isCrossRepository"]
         );
     }
 
     #[test]
     fn an_integration_pr_a_person_opened_stops_dispatch_until_a_person_acts() {
         let who = authors(&[(41, "User")]);
-        let r = reads(Rec::new(move |args| {
-            if args[0] == "pr" {
-                Ok(open_list(&[(41, "integration/mine", false)]))
-            } else {
-                who(args).unwrap()
-            }
-        }));
-        let OpenIntegration::Unreadable(why) = r.open_integration() else {
-            panic!("a person's integration PR must stop dispatch")
-        };
-        assert_eq!(
-            why,
-            "PR #41 is an integration PR not opened by the App; close it and delete its branch"
-        );
+        let r = reads(Rec::new(move |args| if args[0] == "pr" { Ok(open_list(&[(41, "integration/mine", false)])) } else { who(args).unwrap() }));
+        let OpenIntegration::Unreadable(why) = r.open_integration() else { panic!("a person's integration PR must stop dispatch") };
+        assert_eq!(why, "PR #41 is an integration PR not opened by the App; close it and delete its branch");
     }
 
     #[test]
     fn pr_view_reads_state_draft_base_and_head() {
-        let text = format!(
-            r#"{{"state":"OPEN","isDraft":true,"baseRefName":"main","headRefOid":"{SHA_A}","mergeStateStatus":"CLEAN"}}"#
-        );
+        let text = format!(r#"{{"state":"OPEN","isDraft":true,"baseRefName":"main","headRefOid":"{SHA_A}","mergeStateStatus":"CLEAN"}}"#);
         let r = reads(Rec::new(move |_| Ok(text.clone())));
         let v = r.pr_view(7).unwrap();
-        assert_eq!(
-            v,
-            PrState {
-                state: "OPEN".into(),
-                is_draft: true,
-                base: "main".into(),
-                head: SHA_A.into(),
-                merge_state: "CLEAN".into()
-            }
-        );
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            [
-                "pr",
-                "view",
-                "7",
-                "--repo",
-                "o/r",
-                "--json",
-                "state,isDraft,baseRefName,headRefOid,mergeStateStatus"
-            ]
-        );
+        assert_eq!(v, PrState { state: "OPEN".into(), is_draft: true, base: "main".into(), head: SHA_A.into(), merge_state: "CLEAN".into() });
+        assert_eq!(r.runner.calls.borrow()[0], ["pr", "view", "7", "--repo", "o/r", "--json", "state,isDraft,baseRefName,headRefOid,mergeStateStatus"]);
         for bad in [
             r#"{"state":"OPEN","isDraft":true,"baseRefName":"main"}"#,
             r#"{"state":"OPEN","isDraft":true,"baseRefName":"main","headRefOid":"abc"}"#,
@@ -1609,9 +1117,7 @@ mod tests {
     #[test]
     fn reviews_follows_pagination_arguments() {
         let page = include_str!("../../../kiln-core/tests/fixtures/reviews-approved-twice.json");
-        let two = include_str!(
-            "../../../kiln-core/tests/fixtures/reviews-changes-requested-then-approved.json"
-        );
+        let two = include_str!("../../../kiln-core/tests/fixtures/reviews-changes-requested-then-approved.json");
         let both = format!("{page}\n{two}");
         let r = reads(Rec::new({
             let both = both.clone();
@@ -1625,11 +1131,7 @@ mod tests {
         assert!(argv.contains(&"--paginate".to_string()), "{argv:?}");
         assert_eq!(argv, ["api", "--paginate", "repos/o/r/pulls/9/reviews"]);
         // A page cut off in the middle, no page at all, and a page that is no list are errors.
-        for bad in [
-            both[..both.len() - 40].to_string(),
-            String::new(),
-            "{}".to_string(),
-        ] {
+        for bad in [both[..both.len() - 40].to_string(), String::new(), "{}".to_string()] {
             let shown = bad.chars().take(30).collect::<String>();
             let r = reads(Rec::new(move |_| Ok(bad.clone())));
             assert!(r.reviews(9).is_err(), "{shown}");
@@ -1641,37 +1143,19 @@ mod tests {
     #[test]
     fn check_lines_reads_buckets_and_keeps_the_stderr() {
         let fixture = include_str!("../../tests/fixtures/merge/checks-mixed.json");
-        let (lines, err) = reads(Lenient(fixture.into(), "a warning".into()))
-            .check_lines(5)
-            .unwrap();
+        let (lines, err) = reads(Lenient(fixture.into(), "a warning".into())).check_lines(5).unwrap();
         assert_eq!(err, "a warning");
-        let seen: Vec<(&str, &str, &str)> = lines
-            .iter()
-            .map(|l| (l.bucket.as_str(), l.name.as_str(), l.link.as_str()))
-            .collect();
-        assert_eq!(
-            seen,
-            [
-                ("pass", "CI", "https://x/1"),
-                ("fail", "Sonar\tCloud", "https://x/2")
-            ]
-        );
+        let seen: Vec<(&str, &str, &str)> = lines.iter().map(|l| (l.bucket.as_str(), l.name.as_str(), l.link.as_str())).collect();
+        assert_eq!(seen, [("pass", "CI", "https://x/1"), ("fail", "Sonar\tCloud", "https://x/2")]);
         for bad in ["not json", r#"[{"bucket":"pass","link":"l"}]"#, "{}"] {
-            assert!(
-                reads(Lenient(bad.into(), String::new()))
-                    .check_lines(5)
-                    .is_err(),
-                "{bad}"
-            );
+            assert!(reads(Lenient(bad.into(), String::new())).check_lines(5).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn check_lines_keeps_stderr_when_no_checks_reported() {
         let said = "no checks reported on the 'x' branch";
-        let (lines, err) = reads(Lenient(String::new(), said.into()))
-            .check_lines(5)
-            .unwrap();
+        let (lines, err) = reads(Lenient(String::new(), said.into())).check_lines(5).unwrap();
         assert!(lines.is_empty());
         assert_eq!(err, said);
         // The plain runner, which has no standard error, still answers.
@@ -1693,40 +1177,17 @@ mod tests {
         }
         let r = reads(Seen(RefCell::new(Vec::new())));
         r.check_lines(5).unwrap();
-        assert_eq!(
-            *r.runner.0.borrow(),
-            [
-                "pr",
-                "checks",
-                "5",
-                "--repo",
-                "o/r",
-                "--json",
-                "name,bucket,link"
-            ]
-        );
+        assert_eq!(*r.runner.0.borrow(), ["pr", "checks", "5", "--repo", "o/r", "--json", "name,bucket,link"]);
     }
 
     #[test]
     fn a_failing_gh_pr_checks_is_still_read_but_a_silent_failure_is_not() {
         use std::os::unix::process::ExitStatusExt;
         use std::process::{ExitStatus, Output};
-        let out = |code: i32, stdout: &str, stderr: &str| Output {
-            status: ExitStatus::from_raw(code << 8),
-            stdout: stdout.into(),
-            stderr: stderr.into(),
-        };
+        let out = |code: i32, stdout: &str, stderr: &str| Output { status: ExitStatus::from_raw(code << 8), stdout: stdout.into(), stderr: stderr.into() };
         // Exit 1 with failing checks, exit 8 with pending ones: stdout is the answer.
-        assert_eq!(
-            crate::git::github::read_lenient(out(1, "[{}]", "")).unwrap(),
-            ("[{}]".to_string(), String::new())
-        );
-        assert_eq!(
-            crate::git::github::read_lenient(out(1, "", "no checks reported on the 'x' branch"))
-                .unwrap()
-                .1,
-            "no checks reported on the 'x' branch"
-        );
+        assert_eq!(crate::git::github::read_lenient(out(1, "[{}]", "")).unwrap(), ("[{}]".to_string(), String::new()));
+        assert_eq!(crate::git::github::read_lenient(out(1, "", "no checks reported on the 'x' branch")).unwrap().1, "no checks reported on the 'x' branch");
         // Nothing at all from a failed run says nothing about the checks.
         assert!(crate::git::github::read_lenient(out(1, "", "")).is_err());
         assert!(crate::git::github::read_lenient(out(0, "[]", "")).is_ok());
@@ -1764,30 +1225,14 @@ mod tests {
         let r = reads_in(Rec::new(|_| unreachable!()), &clone);
         assert_eq!(r.head_in_main(1, &merged), Some(true));
         assert_eq!(r.head_in_main(2, &topic), Some(false));
-        assert_eq!(
-            r.head_in_main(1, SHA_B),
-            None,
-            "an unknown commit is not 'not in main'"
-        );
+        assert_eq!(r.head_in_main(1, SHA_B), None, "an unknown commit is not 'not in main'");
         assert_eq!(r.head_in_main(1, "--help"), None);
-        assert_eq!(
-            r.head_in_main(9, &merged),
-            None,
-            "a PR whose head cannot be fetched"
-        );
+        assert_eq!(r.head_in_main(9, &merged), None, "a PR whose head cannot be fetched");
         assert_eq!(r.head_in_merge(2, &merged, &merged), Some(true));
         assert_eq!(r.head_in_merge(2, &topic, &merged), Some(false));
         assert_eq!(r.head_in_merge(2, &merged, "-x"), None);
         // A remote that cannot be fetched is "not fetched", whatever the old refs say.
-        git(
-            &clone,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                root.path().join("gone.git").to_str().unwrap(),
-            ],
-        );
+        git(&clone, &["remote", "set-url", "origin", root.path().join("gone.git").to_str().unwrap()]);
         assert_eq!(r.head_in_main(1, &merged), None);
         assert_eq!(r.head_in_merge(1, &merged, &merged), None);
         let r = reads_in(Rec::new(|_| unreachable!()), &root.path().join("nowhere"));
@@ -1800,33 +1245,12 @@ mod tests {
         let clone = clone_with_main(root.path());
         // Another checkout pushes a PR head this one has never seen.
         let other = root.path().join("other");
-        git(
-            root.path(),
-            &[
-                "clone",
-                "-q",
-                root.path().join("bare.git").to_str().unwrap(),
-                other.to_str().unwrap(),
-            ],
-        );
+        git(root.path(), &["clone", "-q", root.path().join("bare.git").to_str().unwrap(), other.to_str().unwrap()]);
         git(&other, &["checkout", "-q", "-b", "feature"]);
-        git(
-            &other,
-            &["commit", "-q", "--allow-empty", "-m", "remote only"],
-        );
+        git(&other, &["commit", "-q", "--allow-empty", "-m", "remote only"]);
         let head = git(&other, &["rev-parse", "HEAD"]);
         git(&other, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(&clone)
-                .args(["cat-file", "-e", &head])
-                .status()
-                .unwrap()
-                .code()
-                != Some(0),
-            "the clone does not have it"
-        );
+        assert!(Command::new("git").arg("-C").arg(&clone).args(["cat-file", "-e", &head]).status().unwrap().code() != Some(0), "the clone does not have it");
         let r = reads_in(Rec::new(|_| unreachable!()), &clone);
         assert_eq!(r.head_in_main(7, &head), Some(false));
         // And main having moved on the remote is seen too.
@@ -1834,66 +1258,33 @@ mod tests {
         git(&other, &["merge", "-q", "--ff-only", &head]);
         git(&other, &["push", "-q", "origin", "main"]);
         assert_eq!(r.head_in_main(7, &head), Some(true));
-        assert_eq!(
-            r.head_in_main_said(7, &head),
-            (Some(true), "ancestor 0".to_string())
-        );
+        assert_eq!(r.head_in_main_said(7, &head), (Some(true), "ancestor 0".to_string()));
         assert_eq!(r.head_in_merge(7, &head, &head), Some(true));
     }
 
     #[test]
     fn postsubmit_latest_reads_status_and_conclusion() {
         let argv = |r: &MergeReads<Rec>| r.runner.calls.borrow()[0].clone();
-        let r = reads(Rec::new(|_| {
-            Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","url":"https://x/runs/99"}]"#.into())
-        }));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":99,"status":"completed","conclusion":"success","url":"https://x/runs/99"}]"#.into())));
         assert_eq!(
             r.postsubmit_latest().unwrap(),
-            RunSummary {
-                id: 99,
-                status: "completed".into(),
-                conclusion: Some("success".into()),
-                url: "https://x/runs/99".into()
-            }
+            RunSummary { id: 99, status: "completed".into(), conclusion: Some("success".into()), url: "https://x/runs/99".into() }
         );
         assert_eq!(
             argv(&r),
-            [
-                "run",
-                "list",
-                "--repo",
-                "o/r",
-                "--branch",
-                "main",
-                "--workflow",
-                "postsubmit.yml",
-                "--limit",
-                "1",
-                "--json",
-                "databaseId,status,conclusion,url"
-            ]
+            ["run", "list", "--repo", "o/r", "--branch", "main", "--workflow", "postsubmit.yml", "--limit", "1", "--json", "databaseId,status,conclusion,url"]
         );
-        let r = reads(Rec::new(|_| {
-            Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","url":"u"}]"#.into())
-        }));
+        let r = reads(Rec::new(|_| Ok(r#"[{"databaseId":100,"status":"in_progress","conclusion":"","url":"u"}]"#.into())));
         assert_eq!(r.postsubmit_latest().unwrap().conclusion, None);
         // No run is not a green main.
         for bad in ["[]", "{}", r#"[{"status":"completed"}]"#] {
-            assert!(
-                reads(Rec::new(move |_| Ok(bad.into())))
-                    .postsubmit_latest()
-                    .is_err(),
-                "{bad}"
-            );
+            assert!(reads(Rec::new(move |_| Ok(bad.into()))).postsubmit_latest().is_err(), "{bad}");
         }
     }
 
     #[test]
     fn fetch_pr_head_fetches_the_pull_ref_in_the_main_checkout() {
-        assert_eq!(
-            fetch_pr_head_args(12),
-            ["fetch", "-q", "origin", "refs/pull/12/head"]
-        );
+        assert_eq!(fetch_pr_head_args(12), ["fetch", "-q", "origin", "refs/pull/12/head"]);
         let root = tempfile::tempdir().unwrap();
         let clone = clone_with_main(root.path());
         git(&clone, &["push", "-q", "origin", "HEAD:refs/pull/5/head"]);
@@ -1908,23 +1299,9 @@ mod tests {
     fn quoted_git_stderr_is_redacted() {
         let root = tempfile::tempdir().unwrap();
         let clone = clone_with_main(root.path());
-        git(
-            &clone,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                root.path().join("token=abcdef0123456789").to_str().unwrap(),
-            ],
-        );
-        let err = reads_in(Rec::new(|_| unreachable!()), &clone)
-            .kept_integration_branches()
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("does not appear to be a git repository") || err.contains("fatal"),
-            "{err}"
-        );
+        git(&clone, &["remote", "set-url", "origin", root.path().join("token=abcdef0123456789").to_str().unwrap()]);
+        let err = reads_in(Rec::new(|_| unreachable!()), &clone).kept_integration_branches().unwrap_err().to_string();
+        assert!(err.contains("does not appear to be a git repository") || err.contains("fatal"), "{err}");
         assert!(!err.contains("abcdef0123456789"), "{err}");
     }
 
@@ -1964,10 +1341,7 @@ mod tests {
                     rest = &inner[inner.find(')')? + 1..];
                 }
                 rest = rest.strip_prefix(' ')?;
-                while let Some(tail) = ["const ", "async ", "unsafe "]
-                    .iter()
-                    .find_map(|q| rest.strip_prefix(q))
-                {
+                while let Some(tail) = ["const ", "async ", "unsafe "].iter().find_map(|q| rest.strip_prefix(q)) {
                     rest = tail;
                 }
                 rest.strip_prefix("fn ")?.split(['(', '<']).next()
@@ -1989,10 +1363,7 @@ mod tests {
         found.sort_unstable();
         let mut listed = EXERCISED.to_vec();
         listed.sort_unstable();
-        assert_eq!(
-            found, listed,
-            "add the method to EXERCISED and to every_call_is_a_read_of_the_allowed_kind"
-        );
+        assert_eq!(found, listed, "add the method to EXERCISED and to every_call_is_a_read_of_the_allowed_kind");
     }
 
     #[test]
@@ -2001,24 +1372,12 @@ mod tests {
         let clone = clone_with_main(root.path());
         let head = git(&clone, &["rev-parse", "HEAD"]);
         git(&clone, &["push", "-q", "origin", "HEAD:refs/pull/7/head"]);
-        git(
-            &clone,
-            &[
-                "push",
-                "-q",
-                "origin",
-                "HEAD:refs/heads/integration/20261201-1000",
-            ],
-        );
+        git(&clone, &["push", "-q", "origin", "HEAD:refs/heads/integration/20261201-1000"]);
         let closed = pages(
-            &[
-                rest_pr(301, "integration/20261201-1000", true, "Bot", BATCH_BODY),
-                rest_pr(302, "integration/20261202-0900", false, "Bot", BATCH_BODY),
-            ],
+            &[rest_pr(301, "integration/20261201-1000", true, "Bot", BATCH_BODY), rest_pr(302, "integration/20261202-0900", false, "Bot", BATCH_BODY)],
             100,
         );
-        let reviews = include_str!("../../../kiln-core/tests/fixtures/reviews-approved-twice.json")
-            .to_string();
+        let reviews = include_str!("../../../kiln-core/tests/fixtures/reviews-approved-twice.json").to_string();
         let checks = include_str!("../../tests/fixtures/merge/checks-mixed.json").to_string();
         let view = format!(
             r#"{{"state":"OPEN","isDraft":false,"baseRefName":"main","headRefOid":"{head}","mergeStateStatus":"CLEAN","author":{{"login":"app"}},"url":"https://github.com/o/r/pull/7"}}"#
@@ -2028,35 +1387,19 @@ mod tests {
             Ok(match a[..] {
                 ["api", "--paginate", e] if e.contains("/reviews") => reviews.clone(),
                 ["api", "--paginate", _] => closed.clone(),
-                ["api", e] if e.starts_with("repos/o/r/pulls/") => {
-                    r#"{"user":{"type":"Bot"}}"#.to_string()
-                }
-                ["pr", "list", ..] => open_list(&[
-                    (21, "integration/20261203-0900", false),
-                    (1, "alex/clm-1-a", false),
-                ]),
+                ["api", e] if e.starts_with("repos/o/r/pulls/") => r#"{"user":{"type":"Bot"}}"#.to_string(),
+                ["pr", "list", ..] => open_list(&[(21, "integration/20261203-0900", false), (1, "alex/clm-1-a", false)]),
                 ["pr", "view", ..] => view.clone(),
                 ["pr", "checks", ..] => checks.clone(),
-                ["run", "list", ..] => {
-                    r#"[{"databaseId":1,"status":"completed","conclusion":"success","url":"u"}]"#
-                        .to_string()
-                }
+                ["run", "list", ..] => r#"[{"databaseId":1,"status":"completed","conclusion":"success","url":"u"}]"#.to_string(),
                 ["run", "view", ..] => r#"{"attempt":1}"#.to_string(),
                 _ => panic!("unexpected call {args:?}"),
             })
         });
         let r = reads_in(runner, &clone);
         assert_eq!(r.merged_batches().unwrap().len(), 1);
-        assert_eq!(
-            r.kept_integration_branches().unwrap(),
-            ["integration/20261201-1000"]
-        );
-        assert_eq!(
-            r.closed_unmerged_for("integration/20261202-0900")
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(r.kept_integration_branches().unwrap(), ["integration/20261201-1000"]);
+        assert_eq!(r.closed_unmerged_for("integration/20261202-0900").unwrap().len(), 1);
         assert_eq!(r.open_integration(), OpenIntegration::One(21));
         assert_eq!(r.pr_view(7).unwrap().head, head);
         assert_eq!(r.reviews(7).unwrap().len(), 2);
@@ -2073,27 +1416,9 @@ mod tests {
         assert_eq!(r.pr_url(7).unwrap(), "https://github.com/o/r/pull/7");
         assert_eq!(IGh::run_attempt(&r, 1).unwrap(), 1);
         let calls = r.runner.calls.borrow();
-        let kinds: std::collections::BTreeSet<String> = calls
-            .iter()
-            .map(|c| {
-                c.iter()
-                    .take(if c[0] == "api" { 1 } else { 2 })
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect();
-        assert_eq!(
-            kinds.into_iter().collect::<Vec<_>>(),
-            [
-                "api",
-                "pr checks",
-                "pr list",
-                "pr view",
-                "run list",
-                "run view"
-            ]
-        );
+        let kinds: std::collections::BTreeSet<String> =
+            calls.iter().map(|c| c.iter().take(if c[0] == "api" { 1 } else { 2 }).cloned().collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["api", "pr checks", "pr list", "pr view", "run list", "run view"]);
         for call in calls.iter() {
             assert!(gh_call_allowed(call), "{call:?}");
         }
@@ -2102,40 +1427,12 @@ mod tests {
     #[test]
     fn gh_calls_are_a_strict_allow_list_of_reads() {
         for ok in [
-            &[
-                "api",
-                "--paginate",
-                "repos/o/r/pulls?state=closed&per_page=100",
-            ][..],
+            &["api", "--paginate", "repos/o/r/pulls?state=closed&per_page=100"][..],
             &["api", "repos/o/r/pulls/1"],
-            &[
-                "pr", "list", "--repo", "o/r", "--base", "main", "--state", "open", "--limit",
-                "200", "--json", "number",
-            ],
+            &["pr", "list", "--repo", "o/r", "--base", "main", "--state", "open", "--limit", "200", "--json", "number"],
             &["pr", "view", "1", "--repo", "o/r", "--json", "state"],
-            &[
-                "pr",
-                "checks",
-                "1",
-                "--repo",
-                "o/r",
-                "--json",
-                "name,bucket,link",
-            ],
-            &[
-                "run",
-                "list",
-                "--repo",
-                "o/r",
-                "--branch",
-                "main",
-                "--workflow",
-                "postsubmit.yml",
-                "--limit",
-                "1",
-                "--json",
-                "url",
-            ],
+            &["pr", "checks", "1", "--repo", "o/r", "--json", "name,bucket,link"],
+            &["run", "list", "--repo", "o/r", "--branch", "main", "--workflow", "postsubmit.yml", "--limit", "1", "--json", "url"],
         ] {
             assert!(gh_call_allowed(&strings(ok)), "{ok:?}");
         }
@@ -2169,17 +1466,8 @@ mod tests {
             &["api", "--input", "f", "repos/o/r/x"],
             &["api", "--input=f", "repos/o/r/x"],
             &["api", "-H", "X-HTTP-Method-Override: POST", "repos/o/r/x"],
-            &[
-                "api",
-                "--header",
-                "X-HTTP-Method-Override: POST",
-                "repos/o/r/x",
-            ],
-            &[
-                "api",
-                "--header=X-HTTP-Method-Override: POST",
-                "repos/o/r/x",
-            ],
+            &["api", "--header", "X-HTTP-Method-Override: POST", "repos/o/r/x"],
+            &["api", "--header=X-HTTP-Method-Override: POST", "repos/o/r/x"],
             // A jq expression is evaluated in the process and can read the environment.
             &["api", "--jq", "$ENV.GH_TOKEN", "repos/x/y"],
             &["api", "-q", "env", "repos/x/y"],
@@ -2224,30 +1512,12 @@ mod tests {
 
     #[test]
     fn a_git_read_has_a_limit_and_one_that_times_out_is_a_failed_read() {
-        let timed_out = || crate::shared::shell::CmdOut {
-            stdout: String::new(),
-            stderr: String::new(),
-            status: None,
-        };
-        let recorder = std::rc::Rc::new(crate::shared::shell::Recorder::new(vec![
-            timed_out(),
-            timed_out(),
-            timed_out(),
-        ]));
+        let timed_out = || crate::shared::shell::CmdOut { stdout: String::new(), stderr: String::new(), status: None };
+        let recorder = std::rc::Rc::new(crate::shared::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]));
         let r = reads(Rec::new(|_| unreachable!())).with_shell(Box::new(Shared(recorder.clone())));
         // A fetch has five minutes; the other reads a minute.
-        assert!(
-            r.fetch_base()
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
-        assert!(
-            r.changed_files(&"a".repeat(40))
-                .unwrap_err()
-                .to_string()
-                .contains("timed out")
-        );
+        assert!(r.fetch_base().unwrap_err().to_string().contains("timed out"));
+        assert!(r.changed_files(&"a".repeat(40)).unwrap_err().to_string().contains("timed out"));
         // A head that cannot be told from a timed-out check is unknown, never "not in main".
         assert_eq!(r.head_in_main(7, &"a".repeat(40)), None);
         let calls = recorder.calls.borrow();
@@ -2255,11 +1525,7 @@ mod tests {
         assert!(calls.iter().all(|c| c.program == "git"));
         assert_eq!(calls[0].timeout, Duration::from_secs(300), "{:?}", calls[0]);
         assert_eq!(calls[1].timeout, Duration::from_secs(60), "{:?}", calls[1]);
-        assert_eq!(
-            calls[2].timeout,
-            Duration::from_secs(300),
-            "the fetch of head_in_main"
-        );
+        assert_eq!(calls[2].timeout, Duration::from_secs(300), "the fetch of head_in_main");
     }
 
     #[test]
@@ -2267,29 +1533,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let clone = clone_with_main(root.path());
         let r = reads_in(Rec::new(|_| unreachable!()), &clone);
-        for verb in [
-            "merge",
-            "rebase",
-            "cherry-pick",
-            "commit",
-            "push",
-            "branch",
-            "reset",
-            "checkout",
-            "worktree",
-            "config",
-        ] {
+        for verb in ["merge", "rebase", "cherry-pick", "commit", "push", "branch", "reset", "checkout", "worktree", "config"] {
             let err = r.git(&strings(&[verb, "-q"])).unwrap_err().to_string();
             assert!(err.contains("not allowed"), "{verb}: {err}");
             assert!(r.git_output(&strings(&[verb])).is_err(), "{verb}");
         }
         // `-c key=value` before the verb does not hide it, and only one `-c` is let through.
-        assert!(
-            r.git(&strings(&["-c", "core.quotePath=false", "push"]))
-                .unwrap_err()
-                .to_string()
-                .contains("not allowed")
-        );
+        assert!(r.git(&strings(&["-c", "core.quotePath=false", "push"])).unwrap_err().to_string().contains("not allowed"));
         for (key, verb) in [
             ("core.sshCommand=x", "fetch"),
             ("diff.external=x", "diff"),
@@ -2300,21 +1550,8 @@ mod tests {
             let err = r.git(&strings(&["-c", key, verb])).unwrap_err().to_string();
             assert!(err.contains("not allowed"), "{key}: {err}");
         }
-        assert!(
-            r.git(&strings(&[
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--name-only",
-                "HEAD",
-                "--"
-            ]))
-            .is_ok()
-        );
-        assert!(
-            r.git(&strings(&["--exec-path=/x", "diff"])).is_err(),
-            "an option before the verb is refused"
-        );
+        assert!(r.git(&strings(&["-c", "core.quotePath=false", "diff", "--name-only", "HEAD", "--"])).is_ok());
+        assert!(r.git(&strings(&["--exec-path=/x", "diff"])).is_err(), "an option before the verb is refused");
         for verb in ["ls-remote", "fetch", "diff", "merge-base"] {
             assert!(GIT_VERBS.contains(&verb));
         }
@@ -2322,19 +1559,9 @@ mod tests {
 
     #[test]
     fn new_checks_the_repository_and_the_base() {
-        let ok = |repo: &str, base: &str| {
-            MergeReads::new(
-                repo.into(),
-                base.into(),
-                Rec::new(|_| unreachable!()),
-                PathBuf::from("/x"),
-            )
-            .is_ok()
-        };
+        let ok = |repo: &str, base: &str| MergeReads::new(repo.into(), base.into(), Rec::new(|_| unreachable!()), PathBuf::from("/x")).is_ok();
         assert!(ok("alandovskis/cityloom", "main"));
-        for repo in [
-            "", "cityloom", "a/b/c", "a/", "/b", "-a/b", "a/-b", "a b/c", "a/b?x=1", "a/b;c",
-        ] {
+        for repo in ["", "cityloom", "a/b/c", "a/", "/b", "-a/b", "a/-b", "a b/c", "a/b?x=1", "a/b;c"] {
             assert!(!ok(repo, "main"), "{repo:?}");
         }
         for base in ["", "-x", "a b", "main..x"] {
@@ -2344,26 +1571,11 @@ mod tests {
 
     #[test]
     fn a_check_without_a_link_has_an_empty_one_but_not_without_a_name_or_bucket() {
-        let (lines, _) = reads(Lenient(
-            r#"[{"bucket":"pass","name":"CI"},{"bucket":"fail","name":"S","link":null}]"#.into(),
-            String::new(),
-        ))
-        .check_lines(5)
-        .unwrap();
-        assert_eq!(
-            lines.iter().map(|l| l.link.as_str()).collect::<Vec<_>>(),
-            ["", ""]
-        );
-        for bad in [
-            r#"[{"bucket":"pass","link":"l"}]"#,
-            r#"[{"name":"CI","link":"l"}]"#,
-        ] {
-            assert!(
-                reads(Lenient(bad.into(), String::new()))
-                    .check_lines(5)
-                    .is_err(),
-                "{bad}"
-            );
+        let (lines, _) =
+            reads(Lenient(r#"[{"bucket":"pass","name":"CI"},{"bucket":"fail","name":"S","link":null}]"#.into(), String::new())).check_lines(5).unwrap();
+        assert_eq!(lines.iter().map(|l| l.link.as_str()).collect::<Vec<_>>(), ["", ""]);
+        for bad in [r#"[{"bucket":"pass","link":"l"}]"#, r#"[{"name":"CI","link":"l"}]"#] {
+            assert!(reads(Lenient(bad.into(), String::new())).check_lines(5).is_err(), "{bad}");
         }
     }
 
@@ -2371,43 +1583,18 @@ mod tests {
     fn merged_at_must_be_present_and_null_means_unmerged() {
         let mut absent = rest_pr(5, "integration/x", true, "Bot", BATCH_BODY);
         absent.as_object_mut().unwrap().remove("merged_at");
-        assert!(
-            rest_reads(pages(std::slice::from_ref(&absent), 100))
-                .merged_batches()
-                .is_err()
-        );
-        assert!(
-            rest_reads(pages(std::slice::from_ref(&absent), 100))
-                .closed_unmerged_for("integration/x")
-                .is_err()
-        );
+        assert!(rest_reads(pages(std::slice::from_ref(&absent), 100)).merged_batches().is_err());
+        assert!(rest_reads(pages(std::slice::from_ref(&absent), 100)).closed_unmerged_for("integration/x").is_err());
         // Null is an unmerged PR: not a batch, and a closed one.
         let unmerged = rest_pr(6, "integration/x", false, "Bot", BATCH_BODY);
-        assert_eq!(
-            rest_reads(pages(std::slice::from_ref(&unmerged), 100))
-                .merged_batches()
-                .unwrap(),
-            []
-        );
-        assert_eq!(
-            rest_reads(pages(std::slice::from_ref(&unmerged), 100))
-                .closed_unmerged_for("integration/x")
-                .unwrap()
-                .len(),
-            1
-        );
+        assert_eq!(rest_reads(pages(std::slice::from_ref(&unmerged), 100)).merged_batches().unwrap(), []);
+        assert_eq!(rest_reads(pages(std::slice::from_ref(&unmerged), 100)).closed_unmerged_for("integration/x").unwrap().len(), 1);
     }
 
     #[test]
     fn a_quoted_gh_failure_in_an_unreadable_open_integration_is_redacted() {
-        let r = reads(Rec::new(|_| {
-            Err(SourceError::Command(
-                "gh failed: Bearer abcdef0123456789abcdef".into(),
-            ))
-        }));
-        let OpenIntegration::Unreadable(why) = r.open_integration() else {
-            panic!()
-        };
+        let r = reads(Rec::new(|_| Err(SourceError::Command("gh failed: Bearer abcdef0123456789abcdef".into()))));
+        let OpenIntegration::Unreadable(why) = r.open_integration() else { panic!() };
         assert!(!why.contains("abcdef0123456789abcdef"), "{why}");
     }
 
@@ -2432,9 +1619,7 @@ mod tests {
     }
 
     fn failing() -> MergeReads<Rec> {
-        reads(Rec::new(|_| {
-            Err(SourceError::Command("gh failed: boom".into()))
-        }))
+        reads(Rec::new(|_| Err(SourceError::Command("gh failed: boom".into()))))
     }
 
     #[test]
@@ -2475,10 +1660,7 @@ mod tests {
     fn failed_log_reads_the_log_of_the_run() {
         let r = answering("line one\nline two\n");
         assert_eq!(IGh::failed_log(&r, 123).unwrap(), "line one\nline two\n");
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            strings(&["run", "view", "123", "--repo", "o/r", "--log-failed"])
-        );
+        assert_eq!(r.runner.calls.borrow()[0], strings(&["run", "view", "123", "--repo", "o/r", "--log-failed"]));
     }
 
     #[test]
@@ -2495,22 +1677,9 @@ mod tests {
     fn run_attempt_reads_the_attempt() {
         let r = answering(r#"{"attempt":2}"#);
         assert_eq!(IGh::run_attempt(&r, 9).unwrap(), 2);
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            strings(&["run", "view", "9", "--repo", "o/r", "--json", "attempt"])
-        );
-        for bad in [
-            r#"{}"#,
-            r#"{"attempt":null}"#,
-            r#"{"attempt":"2"}"#,
-            r#"{"attempt":0}"#,
-            "",
-            "x",
-        ] {
-            assert!(
-                IGh::run_attempt(&reads(Rec::new(move |_| Ok(bad.to_string()))), 9).is_err(),
-                "{bad}"
-            );
+        assert_eq!(r.runner.calls.borrow()[0], strings(&["run", "view", "9", "--repo", "o/r", "--json", "attempt"]));
+        for bad in [r#"{}"#, r#"{"attempt":null}"#, r#"{"attempt":"2"}"#, r#"{"attempt":0}"#, "", "x"] {
+            assert!(IGh::run_attempt(&reads(Rec::new(move |_| Ok(bad.to_string()))), 9).is_err(), "{bad}");
         }
         assert!(IGh::run_attempt(&failing(), 9).is_err());
     }
@@ -2519,82 +1688,24 @@ mod tests {
     fn merge_read_reads_the_state_and_the_merge_commit() {
         let merged = format!(r#"{{"state":"MERGED","mergeCommit":{{"oid":"{SHA_A}"}}}}"#);
         let r = reads(Rec::new(move |_| Ok(merged.clone())));
-        assert_eq!(
-            IGh::merge_read(&r, 5).unwrap(),
-            MergeRead {
-                state: "MERGED".into(),
-                merge_commit: Some(SHA_A.into())
-            }
-        );
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            strings(&[
-                "pr",
-                "view",
-                "5",
-                "--repo",
-                "o/r",
-                "--json",
-                "state,mergeCommit"
-            ])
-        );
+        assert_eq!(IGh::merge_read(&r, 5).unwrap(), MergeRead { state: "MERGED".into(), merge_commit: Some(SHA_A.into()) });
+        assert_eq!(r.runner.calls.borrow()[0], strings(&["pr", "view", "5", "--repo", "o/r", "--json", "state,mergeCommit"]));
         let open = answering(r#"{"state":"OPEN","mergeCommit":null}"#);
-        assert_eq!(
-            IGh::merge_read(&open, 5).unwrap(),
-            MergeRead {
-                state: "OPEN".into(),
-                merge_commit: None
-            }
-        );
-        for bad in [
-            r#"{"state":"MERGED"}"#,
-            r#"{"mergeCommit":null}"#,
-            r#"{"state":"MERGED","mergeCommit":{"oid":"abc"}}"#,
-            "[]",
-        ] {
-            assert!(
-                IGh::merge_read(&reads(Rec::new(move |_| Ok(bad.to_string()))), 5).is_err(),
-                "{bad}"
-            );
+        assert_eq!(IGh::merge_read(&open, 5).unwrap(), MergeRead { state: "OPEN".into(), merge_commit: None });
+        for bad in [r#"{"state":"MERGED"}"#, r#"{"mergeCommit":null}"#, r#"{"state":"MERGED","mergeCommit":{"oid":"abc"}}"#, "[]"] {
+            assert!(IGh::merge_read(&reads(Rec::new(move |_| Ok(bad.to_string()))), 5).is_err(), "{bad}");
         }
         assert!(IGh::merge_read(&failing(), 5).is_err());
     }
 
     #[test]
     fn pr_branch_reads_the_state_head_fork_flag_and_branch() {
-        let json = format!(
-            r#"{{"state":"MERGED","headRefOid":"{SHA_A}","isCrossRepository":false,"headRefName":"alex/clm-1-x"}}"#
-        );
+        let json = format!(r#"{{"state":"MERGED","headRefOid":"{SHA_A}","isCrossRepository":false,"headRefName":"alex/clm-1-x"}}"#);
         let r = reads(Rec::new(move |_| Ok(json.clone())));
-        assert_eq!(
-            IGh::pr_branch(&r, 7).unwrap(),
-            PrBranch {
-                state: "MERGED".into(),
-                head: SHA_A.into(),
-                cross_repo: false,
-                branch: "alex/clm-1-x".into()
-            }
-        );
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            strings(&[
-                "pr",
-                "view",
-                "7",
-                "--repo",
-                "o/r",
-                "--json",
-                "state,headRefOid,isCrossRepository,headRefName"
-            ])
-        );
-        for bad in [
-            r#"{"state":"MERGED"}"#,
-            r#"{"state":"MERGED","headRefOid":"abc","isCrossRepository":false,"headRefName":"b"}"#,
-        ] {
-            assert!(
-                IGh::pr_branch(&reads(Rec::new(move |_| Ok(bad.to_string()))), 7).is_err(),
-                "{bad}"
-            );
+        assert_eq!(IGh::pr_branch(&r, 7).unwrap(), PrBranch { state: "MERGED".into(), head: SHA_A.into(), cross_repo: false, branch: "alex/clm-1-x".into() });
+        assert_eq!(r.runner.calls.borrow()[0], strings(&["pr", "view", "7", "--repo", "o/r", "--json", "state,headRefOid,isCrossRepository,headRefName"]));
+        for bad in [r#"{"state":"MERGED"}"#, r#"{"state":"MERGED","headRefOid":"abc","isCrossRepository":false,"headRefName":"b"}"#] {
+            assert!(IGh::pr_branch(&reads(Rec::new(move |_| Ok(bad.to_string()))), 7).is_err(), "{bad}");
         }
         assert!(IGh::pr_branch(&failing(), 7).is_err());
     }
@@ -2623,19 +1734,12 @@ mod tests {
                 created_at: 1_796_479_202,
             }
         );
-        assert_eq!(
-            r.runner.calls.borrow()[0],
-            strings(&["api", "repos/o/r/pulls/50"])
-        );
+        assert_eq!(r.runner.calls.borrow()[0], strings(&["api", "repos/o/r/pulls/50"]));
     }
 
     #[test]
     fn an_integration_pr_with_a_deleted_fork_or_a_bad_time_is_an_error_not_a_pr_that_looks_right() {
-        for json in [
-            integration_json("null"),
-            integration_json(r#"{"full_name":"o/r"}"#).replace("2026-12-05T14:00:02Z", "yesterday"),
-            "{}".to_string(),
-        ] {
+        for json in [integration_json("null"), integration_json(r#"{"full_name":"o/r"}"#).replace("2026-12-05T14:00:02Z", "yesterday"), "{}".to_string()] {
             assert!(IGh::integration_pr(&reads(Rec::new(move |_| Ok(json.clone()))), 50).is_err());
         }
         assert!(IGh::integration_pr(&failing(), 50).is_err());
@@ -2643,71 +1747,38 @@ mod tests {
 
     #[test]
     fn the_pr_reads_of_the_pass_use_pr_view_json() {
-        let r = answering(
-            r#"{"author":{"login":"app"},"body":"text\r\n","url":"https://github.com/o/r/pull/9"}"#,
-        );
+        let r = answering(r#"{"author":{"login":"app"},"body":"text\r\n","url":"https://github.com/o/r/pull/9"}"#);
         assert_eq!(r.pr_author(9).unwrap(), "app");
         assert_eq!(IGh::pr_body(&r, 9).unwrap(), "text\r\n");
         assert_eq!(r.pr_url(9).unwrap(), "https://github.com/o/r/pull/9");
         let calls = r.runner.calls.borrow();
-        assert_eq!(
-            calls[0],
-            strings(&["pr", "view", "9", "--repo", "o/r", "--json", "author"])
-        );
-        assert_eq!(
-            calls[1],
-            strings(&["pr", "view", "9", "--repo", "o/r", "--json", "body"])
-        );
-        assert_eq!(
-            calls[2],
-            strings(&["pr", "view", "9", "--repo", "o/r", "--json", "url"])
-        );
+        assert_eq!(calls[0], strings(&["pr", "view", "9", "--repo", "o/r", "--json", "author"]));
+        assert_eq!(calls[1], strings(&["pr", "view", "9", "--repo", "o/r", "--json", "body"]));
+        assert_eq!(calls[2], strings(&["pr", "view", "9", "--repo", "o/r", "--json", "url"]));
         drop(calls);
-        assert_eq!(
-            IGh::pr_body(&answering(r#"{"body":null}"#), 9).unwrap(),
-            "",
-            "a PR with no description has a null body"
-        );
+        assert_eq!(IGh::pr_body(&answering(r#"{"body":null}"#), 9).unwrap(), "", "a PR with no description has a null body");
         for bad in ["{}", "[]", r#"{"author":null}"#] {
             let r = reads(Rec::new(move |_| Ok(bad.to_string())));
-            assert!(
-                r.pr_author(9).is_err() && IGh::pr_body(&r, 9).is_err() && r.pr_url(9).is_err(),
-                "{bad}"
-            );
+            assert!(r.pr_author(9).is_err() && IGh::pr_body(&r, 9).is_err() && r.pr_url(9).is_err(), "{bad}");
         }
-        assert!(
-            failing().pr_author(9).is_err()
-                && IGh::pr_body(&failing(), 9).is_err()
-                && failing().pr_url(9).is_err()
-        );
+        assert!(failing().pr_author(9).is_err() && IGh::pr_body(&failing(), 9).is_err() && failing().pr_url(9).is_err());
     }
 
     #[test]
     fn the_trait_reads_are_the_inherent_reads_with_text_errors() {
-        let json = format!(
-            r#"{{"state":"OPEN","isDraft":false,"baseRefName":"main","headRefOid":"{SHA_A}","mergeStateStatus":"CLEAN"}}"#
-        );
+        let json = format!(r#"{{"state":"OPEN","isDraft":false,"baseRefName":"main","headRefOid":"{SHA_A}","mergeStateStatus":"CLEAN"}}"#);
         let r = reads(Rec::new(move |_| Ok(json.clone())));
         assert_eq!(IGh::pr_view(&r, 3).unwrap().head, SHA_A);
         assert!(IGh::pr_view(&failing(), 3).is_err());
         assert!(IGh::reviews(&answering("not json"), 3).is_err());
-        let (lines, stderr) = IGh::check_lines(
-            &reads(Lenient(
-                "[]".into(),
-                "no checks reported on the 'x' branch".into(),
-            )),
-            3,
-        )
-        .unwrap();
+        let (lines, stderr) = IGh::check_lines(&reads(Lenient("[]".into(), "no checks reported on the 'x' branch".into())), 3).unwrap();
         assert!(lines.is_empty() && stderr.contains("no checks reported"));
     }
 
     #[test]
     fn postsubmit_latest_is_an_error_when_no_run_exists() {
         assert!(IGh::postsubmit_latest(&answering("[]")).is_err());
-        let ok = answering(
-            r#"[{"databaseId":9,"status":"completed","conclusion":"success","url":"https://x/9"}]"#,
-        );
+        let ok = answering(r#"[{"databaseId":9,"status":"completed","conclusion":"success","url":"https://x/9"}]"#);
         assert_eq!(IGh::postsubmit_latest(&ok).unwrap().id, 9);
         assert!(IGh::postsubmit_latest(&failing()).is_err());
     }
@@ -2715,20 +1786,13 @@ mod tests {
     #[test]
     fn the_closed_pr_list_is_read_once_per_pass() {
         let r = reads(Rec::new(|args| {
-            assert!(
-                args.iter().any(|a| a.contains("state=closed")),
-                "only the closed list is read here: {args:?}"
-            );
+            assert!(args.iter().any(|a| a.contains("state=closed")), "only the closed list is read here: {args:?}");
             Ok("[]".to_string())
         }));
         r.merged_batches().unwrap();
         r.closed_unmerged_for("integration/20261205-1400").unwrap();
         r.closed_unmerged_for("integration/20261205-1500").unwrap();
-        assert_eq!(
-            r.runner.calls.borrow().len(),
-            1,
-            "one read, however many branches are kept"
-        );
+        assert_eq!(r.runner.calls.borrow().len(), 1, "one read, however many branches are kept");
     }
 
     #[test]
@@ -2736,11 +1800,7 @@ mod tests {
         let n = std::cell::Cell::new(0);
         let r = reads(Rec::new(move |_| {
             n.set(n.get() + 1);
-            if n.get() == 1 {
-                Err(SourceError::Command("boom".into()))
-            } else {
-                Ok("[]".to_string())
-            }
+            if n.get() == 1 { Err(SourceError::Command("boom".into())) } else { Ok("[]".to_string()) }
         }));
         assert!(r.merged_batches().is_err());
         assert!(r.merged_batches().is_ok(), "the next call reads again");
@@ -2750,23 +1810,13 @@ mod tests {
     fn reviews_checked_tells_a_ghost_account_from_a_failed_read() {
         let page = |body: &'static str| reads(Rec::new(move |_| Ok(body.to_string())));
         let ghost = r#"[{"id":1,"user":null,"state":"CHANGES_REQUESTED","author_association":"MEMBER","commit_id":"x","submitted_at":"2026-12-05T14:00:02Z"}]"#;
-        assert!(
-            matches!(page(ghost).reviews_checked(7), Err(ReviewsError::Unparseable(e)) if e.contains("review 0"))
-        );
+        assert!(matches!(page(ghost).reviews_checked(7), Err(ReviewsError::Unparseable(e)) if e.contains("review 0")));
         let unknown_state = r#"[{"id":1,"user":{"id":1,"login":"a","type":"User"},"state":"WHAT","author_association":"MEMBER","commit_id":"x","submitted_at":"2026-12-05T14:00:02Z"}]"#;
-        assert!(matches!(
-            page(unknown_state).reviews_checked(7),
-            Err(ReviewsError::Unparseable(_))
-        ));
+        assert!(matches!(page(unknown_state).reviews_checked(7), Err(ReviewsError::Unparseable(_))));
         // Nothing was learned: the read failed, came back cut off, empty or not a list.
-        assert!(
-            matches!(failing().reviews_checked(7), Err(ReviewsError::Failed(e)) if e.contains("boom"))
-        );
+        assert!(matches!(failing().reviews_checked(7), Err(ReviewsError::Failed(e)) if e.contains("boom")));
         for bad in ["", "[{\"id\":1", "{}", "null", "text"] {
-            assert!(
-                matches!(page(bad).reviews_checked(7), Err(ReviewsError::Failed(_))),
-                "{bad:?}"
-            );
+            assert!(matches!(page(bad).reviews_checked(7), Err(ReviewsError::Failed(_))), "{bad:?}");
         }
         assert_eq!(page("[]").reviews_checked(7).unwrap(), vec![]);
     }

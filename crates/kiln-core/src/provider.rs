@@ -82,12 +82,7 @@ pub trait Provider {
 /// The capabilities a provider needs to serve `station`: the four every
 /// station needs, and a guard for `Implement`.
 pub fn required_for(station: Station) -> Vec<Capability> {
-    let mut required = vec![
-        Capability::Unattended,
-        Capability::SafeSignIn,
-        Capability::EnforceablePermissions,
-        Capability::DetectableFailures,
-    ];
+    let mut required = vec![Capability::Unattended, Capability::SafeSignIn, Capability::EnforceablePermissions, Capability::DetectableFailures];
     if station == Station::Implement {
         required.push(Capability::Guard);
     }
@@ -98,15 +93,8 @@ pub fn required_for(station: Station) -> Vec<Capability> {
 /// of `required_for`.
 pub fn qualifies(p: &dyn Provider, s: Station) -> Result<(), Vec<Capability>> {
     let have = p.capabilities();
-    let missing: Vec<Capability> = required_for(s)
-        .into_iter()
-        .filter(|c| !have.contains(c))
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
+    let missing: Vec<Capability> = required_for(s).into_iter().filter(|c| !have.contains(c)).collect();
+    if missing.is_empty() { Ok(()) } else { Err(missing) }
 }
 
 #[cfg(test)]
@@ -121,11 +109,7 @@ mod tests {
 
     impl FakeProvider {
         fn new(caps: impl IntoIterator<Item = Capability>, limit_text: &str) -> FakeProvider {
-            FakeProvider {
-                id: "fake".into(),
-                capabilities: Capabilities::new(caps),
-                limit_text: limit_text.into(),
-            }
+            FakeProvider { id: "fake".into(), capabilities: Capabilities::new(caps), limit_text: limit_text.into() }
         }
     }
 
@@ -145,27 +129,17 @@ mod tests {
             } else if exit_code == 0 {
                 Outcome::Succeeded
             } else {
-                Outcome::Failed {
-                    reason: output.to_string(),
-                }
+                Outcome::Failed { reason: output.to_string() }
             }
         }
     }
 
-    const REQUIRED: [Capability; 4] = [
-        Capability::Unattended,
-        Capability::SafeSignIn,
-        Capability::EnforceablePermissions,
-        Capability::DetectableFailures,
-    ];
+    const REQUIRED: [Capability; 4] = [Capability::Unattended, Capability::SafeSignIn, Capability::EnforceablePermissions, Capability::DetectableFailures];
 
     #[test]
     fn a_provider_without_a_guard_does_not_qualify_for_implement() {
         let p = FakeProvider::new(REQUIRED, "limit");
-        assert_eq!(
-            qualifies(&p, Station::Implement),
-            Err(vec![Capability::Guard])
-        );
+        assert_eq!(qualifies(&p, Station::Implement), Err(vec![Capability::Guard]));
     }
 
     #[test]
@@ -198,12 +172,7 @@ mod tests {
         let p = FakeProvider::new([Capability::SafeSignIn, Capability::Usage], "limit");
         assert_eq!(
             qualifies(&p, Station::Implement),
-            Err(vec![
-                Capability::Unattended,
-                Capability::EnforceablePermissions,
-                Capability::DetectableFailures,
-                Capability::Guard
-            ])
+            Err(vec![Capability::Unattended, Capability::EnforceablePermissions, Capability::DetectableFailures, Capability::Guard])
         );
     }
 
@@ -217,15 +186,7 @@ mod tests {
     #[test]
     fn a_limit_is_never_a_gate_failure() {
         let p = FakeProvider::new(REQUIRED, "usage limit reached");
-        assert_eq!(
-            p.classify(1, "usage limit reached"),
-            Outcome::LimitReached { reset_at: None }
-        );
-        assert_eq!(
-            p.classify(1, "gate failed: tests red"),
-            Outcome::Failed {
-                reason: "gate failed: tests red".into()
-            }
-        );
+        assert_eq!(p.classify(1, "usage limit reached"), Outcome::LimitReached { reset_at: None });
+        assert_eq!(p.classify(1, "gate failed: tests red"), Outcome::Failed { reason: "gate failed: tests red".into() });
     }
 }

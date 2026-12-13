@@ -61,24 +61,11 @@ impl RiskLevel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProofItem {
     /// A step's capture that is an image.
-    Image {
-        step: Option<u32>,
-        caption: String,
-        url: String,
-    },
+    Image { step: Option<u32>, caption: String, url: String },
     /// A step's capture that is text, shown in a code block and linked to its file.
-    Text {
-        step: Option<u32>,
-        caption: String,
-        text: String,
-        url: String,
-    },
+    Text { step: Option<u32>, caption: String, text: String, url: String },
     /// A gate's report (red, green, docs, tests), shown in a code block and linked to its file.
-    Report {
-        caption: String,
-        text: String,
-        url: String,
-    },
+    Report { caption: String, text: String, url: String },
     /// Tests flow: a row of the table of each new test and one fault it caught.
     TestFault { test: String, fault: String },
     /// Tests flow: a fault no new test caught; listed under Unknowns.
@@ -115,14 +102,7 @@ fn defuse(text: &str) -> String {
         .lines()
         .map(|l| {
             let t = l.trim_start();
-            if t.starts_with(RELEASE_PREFIX)
-                || t.starts_with(OWNER_HEADING)
-                || t.starts_with("🤖 Generated with")
-            {
-                format!("> {l}")
-            } else {
-                l.to_string()
-            }
+            if t.starts_with(RELEASE_PREFIX) || t.starts_with(OWNER_HEADING) || t.starts_with("🤖 Generated with") { format!("> {l}") } else { l.to_string() }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -149,11 +129,7 @@ fn cell(text: &str) -> String {
 fn ok_url(url: &str) -> Option<&str> {
     let url = url.trim();
     let rest = url.strip_prefix("https://")?;
-    let plain = !rest.is_empty()
-        && rest.bytes().all(|b| {
-            b.is_ascii_graphic()
-                && !matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'`' | b'"')
-        });
+    let plain = !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'`' | b'"'));
     plain.then_some(url)
 }
 
@@ -188,38 +164,18 @@ fn proof_section(items: &[ProofItem]) -> String {
                 };
                 blocks.push(format!("**{}**\n\n{image}", label(*step, caption)));
             }
-            ProofItem::Text {
-                step,
-                caption,
-                text,
-                url,
-            } => {
-                blocks.push(format!(
-                    "**{}**\n\n{}\n\n{}",
-                    label(*step, caption),
-                    code_block(text),
-                    link(url)
-                ));
+            ProofItem::Text { step, caption, text, url } => {
+                blocks.push(format!("**{}**\n\n{}\n\n{}", label(*step, caption), code_block(text), link(url)));
             }
             ProofItem::Report { caption, text, url } => {
-                blocks.push(format!(
-                    "**{}**\n\n{}\n\n{}",
-                    one_line(caption),
-                    code_block(text),
-                    link(url)
-                ));
+                blocks.push(format!("**{}**\n\n{}\n\n{}", one_line(caption), code_block(text), link(url)));
             }
-            ProofItem::TestFault { test, fault } => {
-                rows.push(format!("| {} | {} |", cell(test), cell(fault)))
-            }
+            ProofItem::TestFault { test, fault } => rows.push(format!("| {} | {} |", cell(test), cell(fault))),
             ProofItem::Uncaught { .. } => {}
         }
     }
     if !rows.is_empty() {
-        let table = format!(
-            "| Test | A fault it caught |\n| --- | --- |\n{}",
-            rows.join("\n")
-        );
+        let table = format!("| Test | A fault it caught |\n| --- | --- |\n{}", rows.join("\n"));
         blocks.insert(0, table);
     }
     if blocks.is_empty() {
@@ -229,39 +185,20 @@ fn proof_section(items: &[ProofItem]) -> String {
 }
 
 fn unknowns_section(input: &PrInput) -> String {
-    let mut lines: Vec<String> = input
-        .unknowns
-        .iter()
-        .map(|u| one_line(u))
-        .filter(|u| !u.is_empty())
-        .map(|u| format!("- {u}"))
-        .collect();
+    let mut lines: Vec<String> = input.unknowns.iter().map(|u| one_line(u)).filter(|u| !u.is_empty()).map(|u| format!("- {u}")).collect();
     for item in &input.proof {
         if let ProofItem::Uncaught { fault } = item {
-            lines.push(format!(
-                "- No new test caught this fault: {}",
-                one_line(fault)
-            ));
+            lines.push(format!("- No new test caught this fault: {}", one_line(fault)));
         }
     }
-    if lines.is_empty() {
-        "no unknowns identified within the checks performed".to_string()
-    } else {
-        lines.join("\n")
-    }
+    if lines.is_empty() { "no unknowns identified within the checks performed".to_string() } else { lines.join("\n") }
 }
 
 fn rollback_when(flow: Flow) -> &'static str {
     match flow {
-        Flow::Code => {
-            "a regression of the changed behaviour, or of a page near it, seen on the live site."
-        }
-        Flow::Docs => {
-            "a page of the site that is broken, wrong or missing its other language, seen on the live site."
-        }
-        Flow::Tests => {
-            "never for the live site, since tests change no product behaviour; only when the tests break the build on `main`."
-        }
+        Flow::Code => "a regression of the changed behaviour, or of a page near it, seen on the live site.",
+        Flow::Docs => "a page of the site that is broken, wrong or missing its other language, seen on the live site.",
+        Flow::Tests => "never for the live site, since tests change no product behaviour; only when the tests break the build on `main`.",
     }
 }
 
@@ -284,33 +221,16 @@ pub fn pr_title(_flow: Flow, what: &str, key: &str) -> String {
     let key = one_line(key);
     let what = one_line(what);
     let suffix = format!(" ({key})");
-    let what = what
-        .strip_suffix(&suffix)
-        .map(str::trim_end)
-        .unwrap_or(&what);
+    let what = what.strip_suffix(&suffix).map(str::trim_end).unwrap_or(&what);
     format!("{what} ({key})")
 }
 
 fn render(input: &PrInput, release: &str, owner_block: Option<&str>) -> String {
     let key = one_line(&input.key);
-    let behaviours: Vec<String> = input
-        .behaviours
-        .iter()
-        .map(|b| one_line(b))
-        .filter(|b| !b.is_empty())
-        .map(|b| format!("- {b}"))
-        .collect();
-    let behaviour = if behaviours.is_empty() {
-        format!("- {}", one_line(&input.what_it_does))
-    } else {
-        behaviours.join("\n")
-    };
+    let behaviours: Vec<String> = input.behaviours.iter().map(|b| one_line(b)).filter(|b| !b.is_empty()).map(|b| format!("- {b}")).collect();
+    let behaviour = if behaviours.is_empty() { format!("- {}", one_line(&input.what_it_does)) } else { behaviours.join("\n") };
     let out_of_scope = defuse(input.out_of_scope.trim());
-    let out_of_scope = if out_of_scope.is_empty() {
-        "Nothing the plan names.".to_string()
-    } else {
-        out_of_scope
-    };
+    let out_of_scope = if out_of_scope.is_empty() { "Nothing the plan names.".to_string() } else { out_of_scope };
     let merge = match input.pr_number_hint {
         Some(n) => format!("Merge #{n} ({key})"),
         None => format!("Merge #<PR number> ({key})"),
@@ -338,26 +258,17 @@ pub fn pr_body(input: &PrInput) -> String {
 
 /// The `Release:` line of `body`: `Ok(None)` without one, `Err` for two or one that names no level.
 fn release_line(body: &str) -> Result<Option<String>, String> {
-    let lines: Vec<&str> = body
-        .split('\n')
-        .filter(|l| l.trim_start().starts_with(RELEASE_PREFIX))
-        .collect();
+    let lines: Vec<&str> = body.split('\n').filter(|l| l.trim_start().starts_with(RELEASE_PREFIX)).collect();
     match lines.as_slice() {
         [] => Ok(None),
         [one] => {
-            let level = one
-                .strip_prefix(RELEASE_PREFIX)
-                .and_then(|r| r.strip_prefix(' '))
-                .map(|r| r.trim_end_matches([' ', '\t', '\r', '\x0c', '\x0b']));
+            let level = one.strip_prefix(RELEASE_PREFIX).and_then(|r| r.strip_prefix(' ')).map(|r| r.trim_end_matches([' ', '\t', '\r', '\x0c', '\x0b']));
             match level {
                 Some(l) if LEVELS.contains(&l) => Ok(Some(format!("{RELEASE_PREFIX} {l}"))),
                 _ => Err(format!("the body's Release line names no level: {one:?}")),
             }
         }
-        many => Err(format!(
-            "the body has {} Release: lines; there must be one",
-            many.len()
-        )),
+        many => Err(format!("the body has {} Release: lines; there must be one", many.len())),
     }
 }
 
@@ -419,27 +330,16 @@ pub fn edit_body(old: &str, new: &PrInput) -> Result<String, String> {
     let old = old.replace("\r\n", "\n");
     let span = owner_span(&old)?;
     let (outside, block) = match span {
-        Some((start, end)) => (
-            format!("{}{}", &old[..start], &old[end..]),
-            Some(old[start..end].trim_end_matches('\n')),
-        ),
+        Some((start, end)) => (format!("{}{}", &old[..start], &old[end..]), Some(old[start..end].trim_end_matches('\n'))),
         None => (old.clone(), None),
     };
-    let release = release_line(&outside)?
-        .unwrap_or_else(|| format!("{RELEASE_PREFIX} {}", new.release.as_str()));
+    let release = release_line(&outside)?.unwrap_or_else(|| format!("{RELEASE_PREFIX} {}", new.release.as_str()));
     if let Some(block) = block
-        && let Some(other) = block
-            .lines()
-            .find(|l| l.trim_start().starts_with(RELEASE_PREFIX) && l.trim_end() != release)
+        && let Some(other) = block.lines().find(|l| l.trim_start().starts_with(RELEASE_PREFIX) && l.trim_end() != release)
     {
-        return Err(format!(
-            "the Product owner block has a Release line, {other:?}, other than the body's: {release:?}"
-        ));
+        return Err(format!("the Product owner block has a Release line, {other:?}, other than the body's: {release:?}"));
     }
-    let number = new
-        .pr_number_hint
-        .or_else(|| old_pr_number(&old))
-        .ok_or("neither the new input nor the old body has the PR number")?;
+    let number = new.pr_number_hint.or_else(|| old_pr_number(&old)).ok_or("neither the new input nor the old body has the PR number")?;
     let mut new = new.clone();
     new.pr_number_hint = Some(number);
     Ok(render(&new, &release, block))
@@ -448,10 +348,7 @@ pub fn edit_body(old: &str, new: &PrInput) -> Result<String, String> {
 fn encode(text: &str, keep_slash: bool) -> String {
     let mut out = String::new();
     for b in text.bytes() {
-        if b.is_ascii_alphanumeric()
-            || matches!(b, b'.' | b'_' | b'-' | b'~')
-            || (keep_slash && b == b'/')
-        {
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'~') || (keep_slash && b == b'/') {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -461,16 +358,7 @@ fn encode(text: &str, keep_slash: bool) -> String {
 }
 
 fn encode_path(text: &str) -> String {
-    text.split('/')
-        .map(|s| {
-            if s == ".." || s == "." {
-                s.replace('.', "%2E")
-            } else {
-                encode(s, false)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    text.split('/').map(|s| if s == ".." || s == "." { s.replace('.', "%2E") } else { encode(s, false) }).collect::<Vec<_>>().join("/")
 }
 
 /// `https://github.com/<repo>/raw/<branch>/clm-<n>/<head>/<file>`; every part is percent-encoded, so a name cannot
@@ -496,10 +384,7 @@ mod tests {
             issue_title: "Document the share links".into(),
             flow,
             what_it_does: "Documents the share links".into(),
-            behaviours: vec![
-                "A page explains share links.".into(),
-                "It exists in fr-CA too.".into(),
-            ],
+            behaviours: vec!["A page explains share links.".into(), "It exists in fr-CA too.".into()],
             proof: vec![ProofItem::Report {
                 caption: "Docs gate".into(),
                 text: "pages: 2\nsite built".into(),
@@ -530,10 +415,7 @@ mod tests {
         i.release = Release::Patch;
         i.pr_number_hint = Some(77);
         i.proof = vec![
-            ProofItem::TestFault {
-                test: "a_t".into(),
-                fault: "flip the sign".into(),
-            },
+            ProofItem::TestFault { test: "a_t".into(), fault: "flip the sign".into() },
             ProofItem::Text {
                 step: Some(1),
                 caption: "a_t at the head".into(),
@@ -555,23 +437,14 @@ mod tests {
 
     #[test]
     fn title_has_no_version() {
-        assert_eq!(
-            pr_title(Flow::Code, "Adds a lane picker", "CLM-9"),
-            "Adds a lane picker (CLM-9)"
-        );
-        assert_eq!(
-            pr_title(Flow::Docs, "  Documents\nshares (CLM-9)", "CLM-9"),
-            "Documents shares (CLM-9)"
-        );
+        assert_eq!(pr_title(Flow::Code, "Adds a lane picker", "CLM-9"), "Adds a lane picker (CLM-9)");
+        assert_eq!(pr_title(Flow::Docs, "  Documents\nshares (CLM-9)", "CLM-9"), "Documents shares (CLM-9)");
         assert!(!pr_title(Flow::Tests, "Checks lanes", "CLM-9").contains("0."));
     }
 
     #[test]
     fn unknowns_sentence_when_none() {
-        assert!(
-            pr_body(&input(Flow::Docs))
-                .contains("## Unknowns\nno unknowns identified within the checks performed\n")
-        );
+        assert!(pr_body(&input(Flow::Docs)).contains("## Unknowns\nno unknowns identified within the checks performed\n"));
         let mut i = input(Flow::Docs);
         i.unknowns = vec!["fr-CA\nnot proofread".into()];
         let body = pr_body(&i);
@@ -583,17 +456,9 @@ mod tests {
     fn a_tests_pr_lists_test_to_fault_caught_and_uncaught_faults() {
         let mut i = input(Flow::Tests);
         i.proof = vec![
-            ProofItem::TestFault {
-                test: "a_t".into(),
-                fault: "flip | sign".into(),
-            },
-            ProofItem::TestFault {
-                test: "b_t".into(),
-                fault: "drop the call".into(),
-            },
-            ProofItem::Uncaught {
-                fault: "swap the order".into(),
-            },
+            ProofItem::TestFault { test: "a_t".into(), fault: "flip | sign".into() },
+            ProofItem::TestFault { test: "b_t".into(), fault: "drop the call".into() },
+            ProofItem::Uncaught { fault: "swap the order".into() },
         ];
         let body = pr_body(&i);
         assert!(body.contains("| Test | A fault it caught |\n| --- | --- |\n| a_t | flip \\| sign |\n| b_t | drop the call |\n"));
@@ -605,11 +470,7 @@ mod tests {
 
     fn old_body_with_owner(release: &str) -> String {
         let mut i = input(Flow::Code);
-        i.proof = vec![ProofItem::Report {
-            caption: "Old".into(),
-            text: "old head".into(),
-            url: "https://x.test/old".into(),
-        }];
+        i.proof = vec![ProofItem::Report { caption: "Old".into(), text: "old head".into(), url: "https://x.test/old".into() }];
         let base = pr_body(&i).replacen("Release: none", release, 1);
         base.replacen("\n\n🤖", &format!("\n\n{OWNER}\n\n🤖"), 1)
     }
@@ -618,24 +479,13 @@ mod tests {
     fn edit_keeps_the_product_owner_block_byte_for_byte() {
         let old = old_body_with_owner("Release: minor");
         let mut new = input(Flow::Code);
-        new.proof = vec![ProofItem::Report {
-            caption: "New".into(),
-            text: "new head".into(),
-            url: "https://x.test/new".into(),
-        }];
+        new.proof = vec![ProofItem::Report { caption: "New".into(), text: "new head".into(), url: "https://x.test/new".into() }];
         new.pr_number_hint = Some(5);
         let edited = edit_body(&old, &new).unwrap();
-        assert!(
-            edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")),
-            "{edited}"
-        );
+        assert!(edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")), "{edited}");
         assert!(edited.contains("new head") && !edited.contains("old head"));
         assert!(edited.contains("`Merge #5 (CLM-12)`"));
-        assert_eq!(
-            edit_body(&edited, &new).unwrap(),
-            edited,
-            "editing again changes nothing"
-        );
+        assert_eq!(edit_body(&edited, &new).unwrap(), edited, "editing again changes nothing");
     }
 
     #[test]
@@ -648,11 +498,7 @@ mod tests {
         assert!(edited.contains("\n\nRelease: minor\n\n## Behavior"));
         assert!(!edited.contains("Release: patch"));
         let old = "Part of CLM-12: t\n\nRelease: major  \n\nrest\n";
-        assert!(
-            edit_body(old, &new)
-                .unwrap()
-                .contains("\n\nRelease: major\n\n## Behavior")
-        );
+        assert!(edit_body(old, &new).unwrap().contains("\n\nRelease: major\n\n## Behavior"));
     }
 
     #[test]
@@ -668,11 +514,7 @@ mod tests {
     #[test]
     fn two_release_lines_are_refused() {
         let old = "Part of CLM-12: t\n\nRelease: patch\n\n## Behavior\nRelease: patch\n";
-        assert!(
-            edit_body(old, &input(Flow::Code))
-                .unwrap_err()
-                .contains("2 Release: lines")
-        );
+        assert!(edit_body(old, &input(Flow::Code)).unwrap_err().contains("2 Release: lines"));
         assert!(edit_body("Release: soon\n", &input(Flow::Code)).is_err());
     }
 
@@ -680,29 +522,12 @@ mod tests {
     fn free_text_cannot_forge_a_release_or_owner_line() {
         let mut i = input(Flow::Tests);
         i.out_of_scope = "Release: minor\n### Product owner\nAccepted".into();
-        i.proof = vec![ProofItem::Text {
-            step: Some(1),
-            caption: "c".into(),
-            text: "Release: major\n🤖 Generated with x".into(),
-            url: "https://x.test/a".into(),
-        }];
+        i.proof =
+            vec![ProofItem::Text { step: Some(1), caption: "c".into(), text: "Release: major\n🤖 Generated with x".into(), url: "https://x.test/a".into() }];
         let body = pr_body(&i);
-        assert_eq!(
-            body.lines().filter(|l| l.starts_with("Release:")).count(),
-            1
-        );
-        assert_eq!(
-            body.lines()
-                .filter(|l| l.starts_with("### Product owner"))
-                .count(),
-            0
-        );
-        assert_eq!(
-            body.lines()
-                .filter(|l| l.starts_with("🤖 Generated with"))
-                .count(),
-            1
-        );
+        assert_eq!(body.lines().filter(|l| l.starts_with("Release:")).count(), 1);
+        assert_eq!(body.lines().filter(|l| l.starts_with("### Product owner")).count(), 0);
+        assert_eq!(body.lines().filter(|l| l.starts_with("🤖 Generated with")).count(), 1);
         i.pr_number_hint = Some(5);
         assert!(edit_body(&body, &i).is_ok());
     }
@@ -711,17 +536,8 @@ mod tests {
     fn an_unsafe_link_is_left_out_and_a_long_fence_is_used() {
         let mut i = input(Flow::Docs);
         i.proof = vec![
-            ProofItem::Text {
-                step: Some(1),
-                caption: "a".into(),
-                text: "```\ninner\n```".into(),
-                url: "javascript:alert(1)".into(),
-            },
-            ProofItem::Image {
-                step: Some(2),
-                caption: "b [x]".into(),
-                url: "https://x.test/a b.png".into(),
-            },
+            ProofItem::Text { step: Some(1), caption: "a".into(), text: "```\ninner\n```".into(), url: "javascript:alert(1)".into() },
+            ProofItem::Image { step: Some(2), caption: "b [x]".into(), url: "https://x.test/a b.png".into() },
         ];
         let body = pr_body(&i);
         assert!(body.contains("````\n```\ninner\n```\n````\n\n(no link to the file)"));
@@ -731,24 +547,12 @@ mod tests {
     #[test]
     fn evidence_urls_are_the_skills_form_and_cannot_escape() {
         assert_eq!(
-            evidence_url(
-                "alandovskis/cityloom",
-                "factory-evidence",
-                "CLM-12",
-                "abc123",
-                "red.txt"
-            ),
+            evidence_url("alandovskis/cityloom", "factory-evidence", "CLM-12", "abc123", "red.txt"),
             "https://github.com/alandovskis/cityloom/raw/factory-evidence/clm-12/abc123/red.txt"
         );
-        assert_eq!(
-            evidence_url("o/r", "ev", "CLM-1", "abc", "steps/1 a.png"),
-            "https://github.com/o/r/raw/ev/clm-1/abc/steps/1%20a.png"
-        );
+        assert_eq!(evidence_url("o/r", "ev", "CLM-1", "abc", "steps/1 a.png"), "https://github.com/o/r/raw/ev/clm-1/abc/steps/1%20a.png");
         let u = evidence_url("o/r", "ev", "CLM-1", "abc", "../../x?y#z)");
-        assert_eq!(
-            u,
-            "https://github.com/o/r/raw/ev/clm-1/abc/%2E%2E/%2E%2E/x%3Fy%23z%29"
-        );
+        assert_eq!(u, "https://github.com/o/r/raw/ev/clm-1/abc/%2E%2E/%2E%2E/x%3Fy%23z%29");
     }
 
     fn with_hint(flow: Flow) -> PrInput {
@@ -772,42 +576,28 @@ mod tests {
     fn a_crlf_body_keeps_its_owner_block() {
         let old = old_body_with_owner("Release: minor").replace('\n', "\r\n");
         let edited = edit_body(&old, &with_hint(Flow::Code)).unwrap();
-        assert!(
-            edited.contains("### Product owner\nAccepted `abc`."),
-            "{edited}"
-        );
+        assert!(edited.contains("### Product owner\nAccepted `abc`."), "{edited}");
         assert!(edited.contains("  trailing spaces  \n\n🤖"));
     }
 
     #[test]
     fn an_owner_block_that_cannot_be_found_is_an_error() {
         let old = "Part of CLM-12: t\n\nRelease: none\n\n### Product owner\nAccepted\n\n## Reviewers\n- x\n";
-        assert!(
-            edit_body(old, &with_hint(Flow::Code))
-                .unwrap_err()
-                .contains("Product owner")
-        );
+        assert!(edit_body(old, &with_hint(Flow::Code)).unwrap_err().contains("Product owner"));
     }
 
     #[test]
     fn an_attribution_line_inside_the_block_is_ambiguous() {
         let owner = "### Product owner\nAccepted\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\nmore verdict";
         let old = body_with("before", owner);
-        assert!(
-            edit_body(&old, &with_hint(Flow::Code))
-                .unwrap_err()
-                .contains("attribution")
-        );
+        assert!(edit_body(&old, &with_hint(Flow::Code)).unwrap_err().contains("attribution"));
     }
 
     #[test]
     fn a_block_after_the_attribution_is_kept_whole() {
         let old = body_with("after", OWNER);
         let edited = edit_body(&old, &with_hint(Flow::Code)).unwrap();
-        assert!(
-            edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")),
-            "{edited}"
-        );
+        assert!(edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")), "{edited}");
         assert_eq!(edited.matches("🤖 Generated").count(), 1);
     }
 
@@ -815,10 +605,7 @@ mod tests {
     fn a_block_followed_by_another_heading_ends_there() {
         let old = body_with("before", OWNER).replace("\n\n🤖", "\n\n## Notes\nsomething\n\n🤖");
         let edited = edit_body(&old, &with_hint(Flow::Code)).unwrap();
-        assert!(
-            edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")),
-            "{edited}"
-        );
+        assert!(edited.contains(&format!("passed.\n\n{OWNER}\n\n🤖 Generated")), "{edited}");
         assert!(!edited.contains("## Notes"));
     }
 
@@ -834,33 +621,16 @@ mod tests {
     #[test]
     fn a_release_line_in_the_owner_block_with_another_level_is_refused() {
         let old = body_with("before", "### Product owner\nRelease: patch\n");
-        assert!(
-            edit_body(&old, &with_hint(Flow::Code))
-                .unwrap_err()
-                .contains("Release")
-        );
+        assert!(edit_body(&old, &with_hint(Flow::Code)).unwrap_err().contains("Release"));
     }
 
     #[test]
     fn a_proof_item_without_a_step_has_no_step_label() {
         let mut i = input(Flow::Docs);
         i.proof = vec![
-            ProofItem::Image {
-                step: None,
-                caption: "en page".into(),
-                url: "https://x.test/a.png".into(),
-            },
-            ProofItem::Text {
-                step: None,
-                caption: "out".into(),
-                text: "ok".into(),
-                url: "https://x.test/o.txt".into(),
-            },
-            ProofItem::Image {
-                step: Some(3),
-                caption: "s".into(),
-                url: "https://x.test/s.png".into(),
-            },
+            ProofItem::Image { step: None, caption: "en page".into(), url: "https://x.test/a.png".into() },
+            ProofItem::Text { step: None, caption: "out".into(), text: "ok".into(), url: "https://x.test/o.txt".into() },
+            ProofItem::Image { step: Some(3), caption: "s".into(), url: "https://x.test/s.png".into() },
         ];
         let body = pr_body(&i);
         assert!(body.contains("**en page**\n\n![en page](https://x.test/a.png)"));
@@ -878,21 +648,13 @@ mod tests {
         assert!(edited.contains("`Merge #77 (CLM-12)`"));
         let mut other = input(Flow::Docs);
         other.pr_number_hint = Some(78);
-        assert!(
-            edit_body(&old, &other)
-                .unwrap()
-                .contains("`Merge #78 (CLM-12)`")
-        );
+        assert!(edit_body(&old, &other).unwrap().contains("`Merge #78 (CLM-12)`"));
     }
 
     #[test]
     fn an_edit_with_no_pr_number_anywhere_is_an_error() {
         let old = pr_body(&input(Flow::Docs));
-        assert!(
-            edit_body(&old, &input(Flow::Docs))
-                .unwrap_err()
-                .contains("PR number")
-        );
+        assert!(edit_body(&old, &input(Flow::Docs)).unwrap_err().contains("PR number"));
     }
 
     #[test]

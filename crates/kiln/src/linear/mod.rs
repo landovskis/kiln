@@ -36,17 +36,8 @@ pub struct LinearClient {
 
 impl LinearClient {
     pub fn new(base_url: String, token: SecretString) -> LinearClient {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .into();
-        LinearClient {
-            base_url,
-            token,
-            repo: String::new(),
-            triage_state: "Triage".to_string(),
-            agent,
-        }
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into();
+        LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), agent }
     }
 
     /// The repository the issues belong to; it keys what is saved.
@@ -71,26 +62,16 @@ impl LinearClient {
 
     pub(crate) fn query(&self, query: &str, variables: Value) -> Result<Value, SourceError> {
         // A personal API key is sent as it is, without `Bearer`.
-        let mut response = self
-            .agent
-            .post(&self.base_url)
-            .header("Authorization", self.token.expose())
-            .send_json(json!({ "query": query, "variables": variables }))
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(code) => SourceError::Status(code),
-                other => SourceError::Transport(other.to_string()),
-            })?;
-        let body: Value = response
-            .body_mut()
-            .read_json()
-            .map_err(|e| SourceError::Malformed(e.to_string()))?;
+        let mut response =
+            self.agent.post(&self.base_url).header("Authorization", self.token.expose()).send_json(json!({ "query": query, "variables": variables })).map_err(
+                |e| match e {
+                    ureq::Error::StatusCode(code) => SourceError::Status(code),
+                    other => SourceError::Transport(other.to_string()),
+                },
+            )?;
+        let body: Value = response.body_mut().read_json().map_err(|e| SourceError::Malformed(e.to_string()))?;
         if let Some(errors) = body.get("errors") {
-            let messages: Vec<&str> = errors
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.get("message")?.as_str())
-                .collect();
+            let messages: Vec<&str> = errors.as_array().into_iter().flatten().filter_map(|e| e.get("message")?.as_str()).collect();
             // A server may echo the request, so the key is cut out of what it says.
             let mut said = messages.join("; ");
             if !self.token.expose().is_empty() {
@@ -98,36 +79,21 @@ impl LinearClient {
             }
             return Err(SourceError::Malformed(format!("GraphQL errors: {said}")));
         }
-        body.get("data")
-            .cloned()
-            .ok_or_else(|| SourceError::Malformed("no data in the answer".to_string()))
+        body.get("data").cloned().ok_or_else(|| SourceError::Malformed("no data in the answer".to_string()))
     }
 
     /// The Linear user id the key belongs to.
     pub fn viewer_id(&self) -> Result<String, SourceError> {
         let data = self.query("query { viewer { id } }", json!({}))?;
-        data.pointer("/viewer/id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| missing("the key's user"))
+        data.pointer("/viewer/id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string).ok_or_else(|| missing("the key's user"))
     }
 
     /// The rest of an issue's comments after the first page.
-    fn more_comments(
-        &self,
-        issue_id: &str,
-        mut after: String,
-        out: &mut Vec<Comment>,
-    ) -> Result<(), SourceError> {
-        let query = format!(
-            "query($id: String!, $after: String) {{ issue(id: $id) {{ comments(first: {PAGE}, after: $after) {{ {COMMENT_FIELDS} }} }} }}"
-        );
+    fn more_comments(&self, issue_id: &str, mut after: String, out: &mut Vec<Comment>) -> Result<(), SourceError> {
+        let query = format!("query($id: String!, $after: String) {{ issue(id: $id) {{ comments(first: {PAGE}, after: $after) {{ {COMMENT_FIELDS} }} }} }}");
         for pages in 2.. {
             let data = self.query(&query, json!({ "id": issue_id, "after": after }))?;
-            let page = data
-                .pointer("/issue/comments")
-                .ok_or_else(|| missing("issue.comments"))?;
+            let page = data.pointer("/issue/comments").ok_or_else(|| missing("issue.comments"))?;
             out.extend(comments_of(page)?);
             match next_cursor(page, Some(&after), pages)? {
                 Some(c) => after = c,
@@ -141,18 +107,13 @@ impl LinearClient {
         let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string);
         let need = |p: &str| text(p).ok_or_else(|| missing(p));
         let id = need("/id")?;
-        let comments_page = node
-            .pointer("/comments")
-            .ok_or_else(|| missing("comments"))?;
+        let comments_page = node.pointer("/comments").ok_or_else(|| missing("comments"))?;
         let mut comments = comments_of(comments_page)?;
         if let Some(cursor) = next_cursor(comments_page, None, 1)? {
             self.more_comments(&id, cursor, &mut comments)?;
         }
         Ok(RawIssue {
-            key: IssueKey {
-                repo: self.repo.clone(),
-                identifier: need("/identifier")?,
-            },
+            key: IssueKey { repo: self.repo.clone(), identifier: need("/identifier")? },
             title: need("/title")?,
             state: need("/state/name")?,
             labels: node
@@ -170,13 +131,7 @@ impl LinearClient {
 }
 
 impl IssueSource for LinearClient {
-    fn issues_for_team(
-        &self,
-        team: &str,
-        states: &[String],
-        done_state: &str,
-        done_since: i64,
-    ) -> Result<Vec<RawIssue>, SourceError> {
+    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
         // The open states, or the done state if updated since `done_since`:
         // Linear may close an issue when its PR merges, and it then waits for its deploy.
         let query = format!(
@@ -194,11 +149,7 @@ impl IssueSource for LinearClient {
             let variables = json!({ "team": team, "states": states, "done": done_state, "since": since, "after": after });
             let data = self.query(&query, variables)?;
             let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            for node in page
-                .get("nodes")
-                .and_then(Value::as_array)
-                .ok_or_else(|| missing("issues.nodes"))?
-            {
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
                 issues.push(self.raw_issue(node)?);
             }
             match next_cursor(page, after.as_deref(), pages)? {
@@ -217,9 +168,7 @@ impl LinearClient {
     fn issue_text(&self, node: &Value) -> Result<IssueText, SourceError> {
         let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string);
         let id = text("/id").ok_or_else(|| missing("id"))?;
-        let comments_page = node
-            .pointer("/comments")
-            .ok_or_else(|| missing("comments"))?;
+        let comments_page = node.pointer("/comments").ok_or_else(|| missing("comments"))?;
         let mut comments = comments_of(comments_page)?;
         if let Some(cursor) = next_cursor(comments_page, None, 1)? {
             self.more_comments(&id, cursor, &mut comments)?;
@@ -243,24 +192,15 @@ impl LinearClient {
 impl IssueReader for LinearClient {
     fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
         // Linear takes an identifier such as `CLM-12` where an id is asked for.
-        let query = format!(
-            "query($id: String!) {{ issue(id: $id) {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} }}"
-        );
+        let query = format!("query($id: String!) {{ issue(id: $id) {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} }}");
         let data = self.query(&query, json!({ "id": identifier }))?;
         match data.get("issue").filter(|node| !node.is_null()) {
             Some(node) => self.issue_text(node),
-            None => Err(SourceError::Malformed(format!(
-                "issue {identifier} was not found"
-            ))),
+            None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
         }
     }
 
-    fn recent_with_labels(
-        &self,
-        team: &str,
-        labels: &[String],
-        limit: usize,
-    ) -> Result<Vec<IssueText>, SourceError> {
+    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
         let mut issues = Vec::new();
         if limit == 0 {
             return Ok(issues);
@@ -273,16 +213,9 @@ impl IssueReader for LinearClient {
         );
         let mut after: Option<String> = None;
         for pages in 1.. {
-            let data = self.query(
-                &query,
-                json!({ "team": team, "labels": labels, "after": after }),
-            )?;
+            let data = self.query(&query, json!({ "team": team, "labels": labels, "after": after }))?;
             let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            for node in page
-                .get("nodes")
-                .and_then(Value::as_array)
-                .ok_or_else(|| missing("issues.nodes"))?
-            {
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
                 if issues.len() == limit {
                     return Ok(issues);
                 }
@@ -311,22 +244,11 @@ impl LinearClient {
         let mut after: Option<String> = None;
         for pages in 1.. {
             let data = self.query(&query, json!({ "team": team, "after": after }))?;
-            let page = data.pointer("/teams/nodes/0/projects").ok_or_else(|| {
-                SourceError::NotFound(format!(
-                    "there is no team named {team} (names are compared exactly)"
-                ))
-            })?;
-            for node in page
-                .get("nodes")
-                .and_then(Value::as_array)
-                .ok_or_else(|| missing("projects.nodes"))?
-            {
-                let text = |key: &str| {
-                    node.get(key)
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| missing(&format!("project {key}")))
-                };
+            let page = data
+                .pointer("/teams/nodes/0/projects")
+                .ok_or_else(|| SourceError::NotFound(format!("there is no team named {team} (names are compared exactly)")))?;
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("projects.nodes"))? {
+                let text = |key: &str| node.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(&format!("project {key}")));
                 found.push((text("id")?, text("name")?));
             }
             match next_cursor(page, after.as_deref(), pages)? {
@@ -350,12 +272,7 @@ const COMPLETED_TYPE: &str = "completed";
 
 impl LinearClient {
     /// Every page of the team's issues whose state is named `state`, as raw nodes.
-    fn issues_in_state(
-        &self,
-        team: &str,
-        state: &str,
-        fields: &str,
-    ) -> Result<Vec<Value>, SourceError> {
+    fn issues_in_state(&self, team: &str, state: &str, fields: &str) -> Result<Vec<Value>, SourceError> {
         let query = format!(
             "query($team: String!, $state: String!, $after: String) {{ \
              issues(first: {PAGE}, after: $after, filter: {{ team: {{ name: {{ eq: $team }} }}, state: {{ name: {{ eq: $state }} }} }}) {{ \
@@ -364,18 +281,9 @@ impl LinearClient {
         let mut nodes = Vec::new();
         let mut after: Option<String> = None;
         for pages in 1.. {
-            let data = self.query(
-                &query,
-                json!({ "team": team, "state": state, "after": after }),
-            )?;
+            let data = self.query(&query, json!({ "team": team, "state": state, "after": after }))?;
             let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            nodes.extend(
-                page.get("nodes")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| missing("issues.nodes"))?
-                    .iter()
-                    .cloned(),
-            );
+            nodes.extend(page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))?.iter().cloned());
             match next_cursor(page, after.as_deref(), pages)? {
                 Some(c) => after = Some(c),
                 None => break,
@@ -386,40 +294,17 @@ impl LinearClient {
 }
 
 fn label_names(node: &Value) -> Vec<String> {
-    node.pointer("/labels/nodes")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|l| l.get("name")?.as_str().map(str::to_string))
-        .collect()
+    node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
 }
 
 fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
-    let text = |p: &str| {
-        node.pointer(p)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| missing(p))
-    };
-    let sub_issues = node
-        .get(SUB_ISSUES_FIELD)
-        .and_then(|c| c.get("nodes"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
-    let relations = node
-        .get(RELATIONS_FIELD)
-        .ok_or_else(|| missing(RELATIONS_FIELD))?;
+    let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
+    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
     let mut open_blockers = Vec::new();
     // More relations than one page: the rest are unread, so the pass fails closed.
-    let mut unreadable_blocker = relations
-        .pointer("/pageInfo/hasNextPage")
-        .and_then(Value::as_bool)
-        != Some(false);
-    for relation in relations
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| missing("relations.nodes"))?
-    {
+    let mut unreadable_blocker = relations.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false);
+    for relation in relations.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("relations.nodes"))? {
         match relation.get("type").and_then(Value::as_str) {
             Some(BLOCKS_RELATION) => {}
             Some(_) => continue,
@@ -428,15 +313,8 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
                 continue;
             }
         }
-        let blocker = relation
-            .pointer("/issue/identifier")
-            .and_then(Value::as_str);
-        match (
-            blocker,
-            relation
-                .pointer("/issue/state/type")
-                .and_then(Value::as_str),
-        ) {
+        let blocker = relation.pointer("/issue/identifier").and_then(Value::as_str);
+        match (blocker, relation.pointer("/issue/state/type").and_then(Value::as_str)) {
             (Some(_), Some(COMPLETED_TYPE)) => {}
             (Some(id), Some(_)) => open_blockers.push(id.to_string()),
             _ => unreadable_blocker = true,
@@ -447,16 +325,9 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         title: text("/title")?,
         branch: text("/branchName")?,
         status: text("/state/name")?,
-        priority: node
-            .get("priority")
-            .and_then(Value::as_u64)
-            .and_then(|p| u8::try_from(p).ok())
-            .ok_or_else(|| missing("priority"))?,
+        priority: node.get("priority").and_then(Value::as_u64).and_then(|p| u8::try_from(p).ok()).ok_or_else(|| missing("priority"))?,
         labels: label_names(node),
-        project_id: node
-            .pointer("/project/id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
         has_sub_issues: !sub_issues.is_empty(),
         open_blockers,
@@ -471,39 +342,20 @@ impl QueueSource for LinearClient {
              {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }} \
              {RELATIONS_FIELD}(first: {PAGE}) {{ nodes {{ type issue {{ identifier state {{ type }} }} }} pageInfo {{ hasNextPage }} }}"
         );
-        self.issues_in_state(team, state, &fields)?
-            .iter()
-            .map(candidate_of)
-            .collect()
+        self.issues_in_state(team, state, &fields)?.iter().map(candidate_of).collect()
     }
 
-    fn working_issues(
-        &self,
-        team: &str,
-        working_state: &str,
-    ) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(
-            team,
-            working_state,
-            "identifier branchName labels { nodes { name } } project { id }",
-        )?;
+    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
         nodes
             .iter()
             .map(|n| {
-                let text = |p: &str| {
-                    n.get(p)
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| missing(p))
-                };
+                let text = |p: &str| n.get(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
                 Ok(WorkingIssue {
                     identifier: text("identifier")?,
                     branch: text("branchName")?,
                     labels: label_names(n),
-                    project_id: n
-                        .pointer("/project/id")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
                 })
             })
             .collect()
@@ -512,9 +364,7 @@ impl QueueSource for LinearClient {
 
 /// `2026-12-02T10:00:00Z` for seconds since the Unix epoch, as a Linear filter takes it.
 fn iso_time(secs: i64) -> String {
-    crate::shadow::status::utc_time(secs)
-        .replace(" UTC", "Z")
-        .replace(' ', "T")
+    crate::shadow::status::utc_time(secs).replace(" UTC", "Z").replace(' ', "T")
 }
 
 fn missing(what: &str) -> SourceError {
@@ -524,36 +374,21 @@ fn missing(what: &str) -> SourceError {
 /// The cursor of the next page after `pages_read` pages, given the cursor
 /// that fetched the page just read; `None` on the last page. A cursor that
 /// does not advance, or too many pages, is an error: it would never end.
-pub(crate) fn next_cursor(
-    page: &Value,
-    previous: Option<&str>,
-    pages_read: usize,
-) -> Result<Option<String>, SourceError> {
-    match page
-        .pointer("/pageInfo/hasNextPage")
-        .and_then(Value::as_bool)
-    {
+pub(crate) fn next_cursor(page: &Value, previous: Option<&str>, pages_read: usize) -> Result<Option<String>, SourceError> {
+    match page.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) {
         Some(false) => return Ok(None),
         Some(true) => {}
         None => {
-            return Err(SourceError::Malformed(
-                "hasNextPage is missing or not a boolean".to_string(),
-            ));
+            return Err(SourceError::Malformed("hasNextPage is missing or not a boolean".to_string()));
         }
     }
-    let cursor = page
-        .pointer("/pageInfo/endCursor")
-        .and_then(Value::as_str)
-        .ok_or_else(|| SourceError::Malformed("a next page without a cursor".to_string()))?;
+    let cursor =
+        page.pointer("/pageInfo/endCursor").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed("a next page without a cursor".to_string()))?;
     if previous == Some(cursor) {
-        return Err(SourceError::Malformed(
-            "the page cursor did not advance".to_string(),
-        ));
+        return Err(SourceError::Malformed("the page cursor did not advance".to_string()));
     }
     if pages_read >= MAX_PAGES {
-        return Err(SourceError::Malformed(format!(
-            "more than {MAX_PAGES} pages"
-        )));
+        return Err(SourceError::Malformed(format!("more than {MAX_PAGES} pages")));
     }
     Ok(Some(cursor.to_string()))
 }
@@ -564,17 +399,8 @@ fn comments_of(page: &Value) -> Result<Vec<Comment>, SourceError> {
         .ok_or_else(|| missing("comments.nodes"))?
         .iter()
         .map(|c| {
-            let field = |k: &str| {
-                c.get(k)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| missing(&format!("comment {k}")))
-            };
-            Ok(Comment {
-                id: field("id")?.to_string(),
-                author: author_of(c),
-                created_at: parse_time(field("createdAt")?)?,
-                body: field("body")?.to_string(),
-            })
+            let field = |k: &str| c.get(k).and_then(Value::as_str).ok_or_else(|| missing(&format!("comment {k}")));
+            Ok(Comment { id: field("id")?.to_string(), author: author_of(c), created_at: parse_time(field("createdAt")?)?, body: field("body")?.to_string() })
         })
         .collect()
 }
@@ -588,11 +414,7 @@ fn author_of(comment: &Value) -> String {
     if set("botActor") || set("externalUser") {
         return String::new();
     }
-    comment
-        .pointer("/user/id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string()
+    comment.pointer("/user/id").and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
 /// Milliseconds since the epoch of an RFC 3339 UTC time such as
@@ -646,14 +468,8 @@ mod tests {
     fn a_teams_projects_are_read_by_the_teams_name_and_paged() {
         let url = serve(|_, req| {
             let query = req["query"].as_str().unwrap();
-            assert!(
-                query.trim_start().starts_with("query") && !query.contains("mutation"),
-                "{query}"
-            );
-            assert!(
-                query.contains("teams(filter: { name: { eq: $team } })"),
-                "{query}"
-            );
+            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
+            assert!(query.contains("teams(filter: { name: { eq: $team } })"), "{query}");
             assert_eq!(req["variables"]["team"], "Cityloom");
             let (nodes, more, cursor) = if req["variables"]["after"].is_null() {
                 (json!([{"id": "p1", "name": "CityLoom"}]), true, "c1")
@@ -664,23 +480,14 @@ mod tests {
             let body = json!({"data": {"teams": {"nodes": [{"projects": {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}]}}});
             (200, body.to_string())
         });
-        assert_eq!(
-            client(url).team_projects("Cityloom").unwrap(),
-            [
-                ("p1".to_string(), "CityLoom".to_string()),
-                ("p2".to_string(), "Docs".to_string())
-            ]
-        );
+        assert_eq!(client(url).team_projects("Cityloom").unwrap(), [("p1".to_string(), "CityLoom".to_string()), ("p2".to_string(), "Docs".to_string())]);
     }
 
     #[test]
     fn an_unknown_team_is_an_error() {
         let url = serve(|_, _| (200, json!({"data": {"teams": {"nodes": []}}}).to_string()));
         let err = client(url).team_projects("Nope").unwrap_err().to_string();
-        assert_eq!(
-            err,
-            "there is no team named Nope (names are compared exactly)"
-        );
+        assert_eq!(err, "there is no team named Nope (names are compared exactly)");
     }
 
     #[test]
@@ -688,52 +495,21 @@ mod tests {
         let url = serve(|auth, req| {
             assert_eq!(auth, "lin_api_SECRET", "sent as it is, without Bearer");
             let query = req["query"].as_str().unwrap();
-            assert!(
-                query.contains("user { id }")
-                    && query.contains("botActor")
-                    && query.contains("externalUser"),
-                "{query}"
-            );
-            assert!(
-                !query.contains("user { name"),
-                "a display name is never asked for"
-            );
+            assert!(query.contains("user { id }") && query.contains("botActor") && query.contains("externalUser"), "{query}");
+            assert!(!query.contains("user { name"), "a display name is never asked for");
             assert_eq!(req["variables"]["team"], "Cityloom");
             assert_eq!(req["variables"]["states"], json!(["Todo", "In Progress"]));
             assert_eq!(req["variables"]["done"], "Done");
-            assert_eq!(
-                req["variables"]["since"], "2026-11-25T10:00:00Z",
-                "seven days before the pass, as a Linear time"
-            );
-            assert!(
-                query.contains("team: { name: { eq: $team } }")
-                    && query.contains("updatedAt: { gte: $since }"),
-                "{query}"
-            );
-            assert!(
-                !query.contains("$project"),
-                "issues are read by team, not by project"
-            );
+            assert_eq!(req["variables"]["since"], "2026-11-25T10:00:00Z", "seven days before the pass, as a Linear time");
+            assert!(query.contains("team: { name: { eq: $team } }") && query.contains("updatedAt: { gte: $since }"), "{query}");
+            assert!(!query.contains("$project"), "issues are read by team, not by project");
             match req["variables"]["after"].as_str() {
-                None => (
-                    200,
-                    include_str!("../../tests/fixtures/linear_issues_page1.json").to_string(),
-                ),
-                Some("cursor-1") => (
-                    200,
-                    include_str!("../../tests/fixtures/linear_issues_page2.json").to_string(),
-                ),
+                None => (200, include_str!("../../tests/fixtures/linear_issues_page1.json").to_string()),
+                Some("cursor-1") => (200, include_str!("../../tests/fixtures/linear_issues_page2.json").to_string()),
                 other => panic!("unexpected cursor {other:?}"),
             }
         });
-        let issues = client(url)
-            .issues_for_team(
-                "Cityloom",
-                &["Todo".into(), "In Progress".into()],
-                "Done",
-                SINCE,
-            )
-            .unwrap();
+        let issues = client(url).issues_for_team("Cityloom", &["Todo".into(), "In Progress".into()], "Done", SINCE).unwrap();
         let ids: Vec<&str> = issues.iter().map(|i| i.key.identifier.as_str()).collect();
         assert_eq!(ids, ["CLM-12", "CLM-13"]);
         assert_eq!(issues[0].key.repo, "o/r");
@@ -743,14 +519,8 @@ mod tests {
         assert_eq!(issues[0].branch, "alex/clm-12-show-the-bus-stops");
         assert_eq!(issues[0].comments.len(), 2);
         assert_eq!(issues[0].comments[0].created_at, 1_796_120_430_000);
-        assert_eq!(
-            issues[0].comments[1].created_at, 1_796_120_700_500,
-            "milliseconds are kept"
-        );
-        assert_eq!(
-            issues[0].comments[0].author, "user-1",
-            "the author is the Linear user id"
-        );
+        assert_eq!(issues[0].comments[1].created_at, 1_796_120_700_500, "milliseconds are kept");
+        assert_eq!(issues[0].comments[0].author, "user-1", "the author is the Linear user id");
         assert_eq!(issues[0].comments[1].author, "", "no user: no author");
     }
 
@@ -769,15 +539,7 @@ mod tests {
         let url = serve(|auth, req| {
             assert_eq!(auth, "lin_api_SECRET");
             let query = req["query"].as_str().unwrap();
-            for field in [
-                "priority",
-                "createdAt",
-                "branchName",
-                "state { name }",
-                "children",
-                "inverseRelations",
-                "state { type }",
-            ] {
+            for field in ["priority", "createdAt", "branchName", "state { name }", "children", "inverseRelations", "state { type }"] {
                 assert!(query.contains(field), "{field} in {query}");
             }
             assert!(query.contains("state: { name: { eq: $state } }"), "{query}");
@@ -788,43 +550,19 @@ mod tests {
                 {"type": "blocks", "issue": {"identifier": "CLM-29", "state": {"type": "completed"}}},
                 {"type": "related", "issue": {"identifier": "CLM-28", "state": {"type": "started"}}},
             ]);
-            (
-                200,
-                page(
-                    vec![
-                        queue_node("CLM-31", "Todo", blockers, json!([{"id": "c1"}])),
-                        queue_node("CLM-32", "Backlog", json!([]), json!([])),
-                    ],
-                    None,
-                ),
-            )
+            (200, page(vec![queue_node("CLM-31", "Todo", blockers, json!([{"id": "c1"}])), queue_node("CLM-32", "Backlog", json!([]), json!([]))], None))
         });
         let got = client(url).candidates("Cityloom", "Todo").unwrap();
         assert_eq!(got.len(), 2);
         let c = &got[0];
-        assert_eq!(
-            (
-                c.identifier.as_str(),
-                c.title.as_str(),
-                c.branch.as_str(),
-                c.status.as_str()
-            ),
-            ("CLM-31", "title CLM-31", "alex/clm-31", "Todo")
-        );
+        assert_eq!((c.identifier.as_str(), c.title.as_str(), c.branch.as_str(), c.status.as_str()), ("CLM-31", "title CLM-31", "alex/clm-31", "Todo"));
         assert_eq!(c.priority, 2);
         assert_eq!(c.labels, ["P-high", "x"]);
         assert_eq!(c.created_at, 1_796_119_200_000);
         assert!(c.has_sub_issues);
-        assert_eq!(
-            c.open_blockers,
-            ["CLM-30"],
-            "completed and non-blocking relations are not open blockers"
-        );
+        assert_eq!(c.open_blockers, ["CLM-30"], "completed and non-blocking relations are not open blockers");
         assert!(!c.unreadable_blocker);
-        assert_eq!(
-            got[1].status, "Backlog",
-            "the status is as Linear returns it"
-        );
+        assert_eq!(got[1].status, "Backlog", "the status is as Linear returns it");
         assert!(!got[1].has_sub_issues && got[1].open_blockers.is_empty());
     }
 
@@ -835,66 +573,24 @@ mod tests {
         let mut none = queue_node("CLM-32", "Todo", json!([]), json!([]));
         none["project"] = json!(null);
         let url = serve(move |_, req| {
-            assert!(
-                req["query"].as_str().unwrap().contains("project { id }"),
-                "{}",
-                req["query"]
-            );
-            (
-                200,
-                page(
-                    vec![
-                        with.clone(),
-                        none.clone(),
-                        queue_node("CLM-33", "Todo", json!([]), json!([])),
-                    ],
-                    None,
-                ),
-            )
+            assert!(req["query"].as_str().unwrap().contains("project { id }"), "{}", req["query"]);
+            (200, page(vec![with.clone(), none.clone(), queue_node("CLM-33", "Todo", json!([]), json!([]))], None))
         });
         let got = client(url.clone()).candidates("Cityloom", "Todo").unwrap();
-        assert_eq!(
-            [
-                got[0].project_id.as_deref(),
-                got[1].project_id.as_deref(),
-                got[2].project_id.as_deref()
-            ],
-            [Some("proj-1"), None, None]
-        );
-        let working = client(url)
-            .working_issues("Cityloom", "In Progress")
-            .unwrap();
+        assert_eq!([got[0].project_id.as_deref(), got[1].project_id.as_deref(), got[2].project_id.as_deref()], [Some("proj-1"), None, None]);
+        let working = client(url).working_issues("Cityloom", "In Progress").unwrap();
         assert_eq!(working[0].project_id.as_deref(), Some("proj-1"));
     }
 
     #[test]
     fn a_blocker_without_a_state_type_is_unreadable() {
         let relations = json!([{"type": "blocks", "issue": {"identifier": "CLM-30", "state": {}}}]);
-        let url = serve(move |_, _| {
-            (
-                200,
-                page(
-                    vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))],
-                    None,
-                ),
-            )
-        });
-        let c = client(url)
-            .candidates("Cityloom", "Todo")
-            .unwrap()
-            .remove(0);
+        let url = serve(move |_, _| (200, page(vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))], None)));
+        let c = client(url).candidates("Cityloom", "Todo").unwrap().remove(0);
         assert!(c.unreadable_blocker);
         assert!(c.open_blockers.is_empty());
         let relations = json!([{"type": "blocks", "issue": null}]);
-        let url = serve(move |_, _| {
-            (
-                200,
-                page(
-                    vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))],
-                    None,
-                ),
-            )
-        });
+        let url = serve(move |_, _| (200, page(vec![queue_node("CLM-31", "Todo", relations.clone(), json!([]))], None)));
         assert!(client(url).candidates("Cityloom", "Todo").unwrap()[0].unreadable_blocker);
     }
 
@@ -909,28 +605,11 @@ mod tests {
     #[test]
     fn queue_issues_are_paged_to_the_end() {
         let url = serve(|_, req| match req["variables"]["after"].as_str() {
-            None => (
-                200,
-                page(
-                    vec![queue_node("CLM-1", "Todo", json!([]), json!([]))],
-                    Some("k1"),
-                ),
-            ),
-            Some("k1") => (
-                200,
-                page(
-                    vec![queue_node("CLM-2", "Todo", json!([]), json!([]))],
-                    None,
-                ),
-            ),
+            None => (200, page(vec![queue_node("CLM-1", "Todo", json!([]), json!([]))], Some("k1"))),
+            Some("k1") => (200, page(vec![queue_node("CLM-2", "Todo", json!([]), json!([]))], None)),
             other => panic!("unexpected cursor {other:?}"),
         });
-        let ids: Vec<String> = client(url)
-            .candidates("Cityloom", "Todo")
-            .unwrap()
-            .into_iter()
-            .map(|c| c.identifier)
-            .collect();
+        let ids: Vec<String> = client(url).candidates("Cityloom", "Todo").unwrap().into_iter().map(|c| c.identifier).collect();
         assert_eq!(ids, ["CLM-1", "CLM-2"]);
     }
 
@@ -941,18 +620,8 @@ mod tests {
             let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
             (200, page(vec![node], None))
         });
-        let got = client(url)
-            .working_issues("Cityloom", "In Progress")
-            .unwrap();
-        assert_eq!(
-            got,
-            [WorkingIssue {
-                identifier: "CLM-5".into(),
-                branch: "alex/clm-5".into(),
-                labels: vec!["S-blocked".into()],
-                project_id: None
-            }]
-        );
+        let got = client(url).working_issues("Cityloom", "In Progress").unwrap();
+        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
     }
 
     #[test]
@@ -978,33 +647,14 @@ mod tests {
         let page = |comment: Value| json!({"nodes": [comment], "pageInfo": {"hasNextPage": false, "endCursor": null}});
         let author = |extra: Value| {
             let mut c = json!({"id": "c", "body": "b", "createdAt": "2026-12-01T10:00:00.000Z"});
-            c.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
+            c.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             comments_of(&page(c)).unwrap()[0].author.clone()
         };
-        assert_eq!(
-            author(json!({"user": {"id": "u-7", "name": "Alex"}})),
-            "u-7"
-        );
-        assert_eq!(
-            author(json!({"user": {"id": "u-7"}, "botActor": null, "externalUser": null})),
-            "u-7"
-        );
-        assert_eq!(
-            author(json!({"user": {"id": "u-7"}, "botActor": {"id": "bot"}})),
-            "",
-            "an integration's comment never counts"
-        );
-        assert_eq!(
-            author(json!({"user": {"id": "u-7"}, "externalUser": {"id": "ext"}})),
-            "",
-            "a synced comment never counts"
-        );
-        assert_eq!(
-            author(json!({"user": null, "externalUser": {"id": "ext"}})),
-            ""
-        );
+        assert_eq!(author(json!({"user": {"id": "u-7", "name": "Alex"}})), "u-7");
+        assert_eq!(author(json!({"user": {"id": "u-7"}, "botActor": null, "externalUser": null})), "u-7");
+        assert_eq!(author(json!({"user": {"id": "u-7"}, "botActor": {"id": "bot"}})), "", "an integration's comment never counts");
+        assert_eq!(author(json!({"user": {"id": "u-7"}, "externalUser": {"id": "ext"}})), "", "a synced comment never counts");
+        assert_eq!(author(json!({"user": null, "externalUser": {"id": "ext"}})), "");
         assert_eq!(author(json!({"user": null})), "");
     }
 
@@ -1029,9 +679,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        let issues = client(url)
-            .issues_for_team("Cityloom", &["Todo".into()], "Done", SINCE)
-            .unwrap();
+        let issues = client(url).issues_for_team("Cityloom", &["Todo".into()], "Done", SINCE).unwrap();
         let bodies: Vec<String> = issues[0].comments.iter().map(|c| c.body.clone()).collect();
         assert_eq!(bodies.len(), 120);
         assert_eq!(bodies[0], "comment 0");
@@ -1040,16 +688,9 @@ mod tests {
 
     #[test]
     fn the_token_never_appears_in_an_error_or_debug_output() {
-        let url = serve(|_, _| {
-            (
-                401,
-                r#"{"errors":[{"message":"Authentication required"}]}"#.to_string(),
-            )
-        });
+        let url = serve(|_, _| (401, r#"{"errors":[{"message":"Authentication required"}]}"#.to_string()));
         let c = client(url);
-        let error = c
-            .issues_for_team("Cityloom", &[], "Done", SINCE)
-            .unwrap_err();
+        let error = c.issues_for_team("Cityloom", &[], "Done", SINCE).unwrap_err();
         assert_eq!(error, SourceError::Status(401));
         assert!(!error.to_string().contains("lin_api_SECRET"));
         assert!(!format!("{error:?}").contains("lin_api_SECRET"));
@@ -1063,16 +704,13 @@ mod tests {
     #[test]
     fn a_repeated_cursor_on_issues_is_an_error_not_a_loop() {
         let url = serve(|_, _| (200, stuck_issues_page()));
-        assert!(
-            matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor"))
-        );
+        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
     }
 
     #[test]
     fn a_repeated_cursor_on_comments_is_an_error_not_a_loop() {
         let url = serve(|_, req| {
-            let comments =
-                json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": "same"}});
+            let comments = json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": "same"}});
             let answer = if req["variables"]["id"].is_null() {
                 let node = json!({"id": "id-1", "identifier": "CLM-1", "title": "t", "state": {"name": "Todo"}, "labels": {"nodes": []},
                     "project": null, "branchName": "b", "comments": comments});
@@ -1082,9 +720,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        assert!(
-            matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor"))
-        );
+        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
     }
 
     #[test]
@@ -1094,44 +730,27 @@ mod tests {
             let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (200, json!({"data": {"issues": {"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": format!("c{n}")}}}}).to_string())
         });
-        assert!(
-            matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("pages"))
-        );
+        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("pages")));
     }
 
     #[test]
     fn a_has_next_page_that_is_not_a_boolean_is_an_error() {
         let page = json!({"nodes": [], "pageInfo": {"hasNextPage": "yes", "endCursor": "x"}});
-        assert!(matches!(
-            next_cursor(&page, None, 1),
-            Err(SourceError::Malformed(_))
-        ));
+        assert!(matches!(next_cursor(&page, None, 1), Err(SourceError::Malformed(_))));
     }
 
     #[test]
     fn times_are_read_as_epoch_milliseconds() {
         assert_eq!(parse_time("1970-01-01T00:00:00.000Z").unwrap(), 0);
-        assert_eq!(
-            parse_time("2024-02-29T12:00:01Z").unwrap(),
-            1_709_208_001_000
-        );
-        assert_eq!(
-            parse_time("2024-02-29T12:00:01.7Z").unwrap(),
-            1_709_208_001_700,
-            "a short fraction is a fraction"
-        );
-        assert_eq!(
-            parse_time("2024-02-29T12:00:01.123456Z").unwrap(),
-            1_709_208_001_123,
-            "finer than a millisecond is dropped"
-        );
+        assert_eq!(parse_time("2024-02-29T12:00:01Z").unwrap(), 1_709_208_001_000);
+        assert_eq!(parse_time("2024-02-29T12:00:01.7Z").unwrap(), 1_709_208_001_700, "a short fraction is a fraction");
+        assert_eq!(parse_time("2024-02-29T12:00:01.123456Z").unwrap(), 1_709_208_001_123, "finer than a millisecond is dropped");
         assert!(parse_time("yesterday").is_err());
     }
 
     #[test]
     fn two_records_a_millisecond_apart_order_by_time_not_by_comment_id() {
-        let at =
-            |id: &str, t: &str| json!({"id": id, "body": "b", "createdAt": t, "user": {"id": "u"}});
+        let at = |id: &str, t: &str| json!({"id": id, "body": "b", "createdAt": t, "user": {"id": "u"}});
         // The later one has the smaller id, so only the milliseconds can order them.
         let page = json!({"nodes": [at("z", "2026-12-01T10:00:00.001Z"), at("a", "2026-12-01T10:00:00.002Z")]});
         let comments = comments_of(&page).unwrap();
@@ -1158,39 +777,22 @@ mod tests {
         let url = serve(|auth, req| {
             assert_eq!(auth, "lin_api_SECRET");
             let query = req["query"].as_str().unwrap();
-            assert!(
-                query.trim_start().starts_with("query") && !query.contains("mutation"),
-                "{query}"
-            );
+            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
             let vars = &req["variables"];
-            assert!(
-                vars["after"].is_null()
-                    == (query.contains("description") && query.contains("labels")),
-                "{query}"
-            );
+            assert!(vars["after"].is_null() == (query.contains("description") && query.contains("labels")), "{query}");
             assert!(query.contains("user { id }"), "{query}");
             let page = |from: usize, to: usize, next: Option<&str>| json!({"nodes": (from..to).map(comment).collect::<Vec<_>>(), "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}});
             let answer = if vars["after"].is_null() {
                 assert_eq!(vars["id"], "CLM-7");
                 json!({"data": {"issue": text_node(7, &["bug", "S-feasible"], page(0, 50, Some("k1")))}})
             } else {
-                assert_eq!(
-                    (vars["id"].as_str(), vars["after"].as_str()),
-                    (Some("id-7"), Some("k1"))
-                );
+                assert_eq!((vars["id"].as_str(), vars["after"].as_str()), (Some("id-7"), Some("k1")));
                 json!({"data": {"issue": {"comments": page(50, 60, None)}}})
             };
             (200, answer.to_string())
         });
         let issue = client(url).issue("CLM-7").unwrap();
-        assert_eq!(
-            (
-                issue.identifier.as_str(),
-                issue.title.as_str(),
-                issue.description.as_str()
-            ),
-            ("CLM-7", "Title 7", "Description 7")
-        );
+        assert_eq!((issue.identifier.as_str(), issue.title.as_str(), issue.description.as_str()), ("CLM-7", "Title 7", "Description 7"));
         assert_eq!(issue.labels, ["bug", "S-feasible"]);
         assert_eq!(issue.comments.len(), 60);
         assert_eq!(issue.comments[59].body, "comment 59");
@@ -1205,9 +807,7 @@ mod tests {
         });
         assert_eq!(client(url).issue("CLM-7").unwrap().description, "");
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
-        assert!(
-            matches!(client(url).issue("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404"))
-        );
+        assert!(matches!(client(url).issue("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
     }
 
     #[test]
@@ -1217,25 +817,15 @@ mod tests {
         let url = serve(move |_, req| {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let query = req["query"].as_str().unwrap();
+            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
             assert!(
-                query.trim_start().starts_with("query") && !query.contains("mutation"),
-                "{query}"
-            );
-            assert!(
-                query.contains("orderBy: createdAt")
-                    && query.contains("labels: { name: { in: $labels } }")
-                    && query.contains("team: { name: { eq: $team } }"),
+                query.contains("orderBy: createdAt") && query.contains("labels: { name: { in: $labels } }") && query.contains("team: { name: { eq: $team } }"),
                 "{query}"
             );
             let vars = &req["variables"];
-            assert_eq!(
-                (vars["team"].as_str(), &vars["labels"]),
-                (Some("Cityloom"), &json!(["a", "b", "c"]))
-            );
+            assert_eq!((vars["team"].as_str(), &vars["labels"]), (Some("Cityloom"), &json!(["a", "b", "c"])));
             let page = |from: usize, next: Option<&str>| {
-                let nodes: Vec<Value> = (from..from + 2)
-                    .map(|n| text_node(n, &["a"], one_page(vec![comment(n)])))
-                    .collect();
+                let nodes: Vec<Value> = (from..from + 2).map(|n| text_node(n, &["a"], one_page(vec![comment(n)]))).collect();
                 json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}}})
             };
             let answer = match vars["after"].as_str() {
@@ -1245,9 +835,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        let issues = client(url)
-            .recent_with_labels("Cityloom", &["a".into(), "b".into(), "c".into()], 3)
-            .unwrap();
+        let issues = client(url).recent_with_labels("Cityloom", &["a".into(), "b".into(), "c".into()], 3).unwrap();
         let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
         assert_eq!(ids, ["CLM-10", "CLM-11", "CLM-8"]);
         assert_eq!(issues[0].comments.len(), 1);
@@ -1257,11 +845,6 @@ mod tests {
     #[test]
     fn a_limit_of_zero_asks_for_nothing() {
         let url = serve(|_, _| panic!("no request is made for a limit of 0"));
-        assert!(
-            client(url)
-                .recent_with_labels("Cityloom", &["a".into()], 0)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(client(url).recent_with_labels("Cityloom", &["a".into()], 0).unwrap().is_empty());
     }
 }

@@ -42,12 +42,7 @@ use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
 use crate::store::Store;
 
-const ALL: [LoopKind; 4] = [
-    LoopKind::Deploy,
-    LoopKind::Merge,
-    LoopKind::Implement,
-    LoopKind::Intake,
-];
+const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
 
 const GH_PR: &str = include_str!("../../tests/fixtures/hooks/github_pull_request.json");
 const GH_CHECK: &str = include_str!("../../tests/fixtures/hooks/github_check_suite.json");
@@ -57,13 +52,7 @@ const PROJECT: &str = "proj-1";
 const ISSUE: &str = "CLM-12";
 
 fn real_now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap()
+    i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()
 }
 
 fn no_signals() -> u32 {
@@ -73,10 +62,7 @@ fn no_signals() -> u32 {
 fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
     let start = Instant::now();
     while !cond() {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "timed out waiting for {what}"
-        );
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -93,9 +79,7 @@ impl World {
     fn new(dir: &Path) -> Arc<World> {
         std::fs::create_dir_all(dir.join("facts")).unwrap();
         std::fs::create_dir_all(dir.join("marks")).unwrap();
-        Arc::new(World {
-            dir: dir.to_path_buf(),
-        })
+        Arc::new(World { dir: dir.to_path_buf() })
     }
 
     fn set_fact(&self, name: &str) {
@@ -107,19 +91,13 @@ impl World {
     }
 
     fn append(&self, file: &str, line: &str) {
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(file))
-            .unwrap();
+        let mut f = OpenOptions::new().create(true).append(true).open(self.dir.join(file)).unwrap();
         // One `write` call per line, so two threads never interleave one.
         f.write_all(format!("{line}\n").as_bytes()).unwrap();
     }
 
     fn lines(&self, file: &str) -> Vec<String> {
-        std::fs::read_to_string(self.dir.join(file))
-            .map(|t| t.lines().map(String::from).collect())
-            .unwrap_or_default()
+        std::fs::read_to_string(self.dir.join(file)).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
     }
 
     /// An idempotent write: read the marker, and write (and record the write) only when it is missing. A second
@@ -145,10 +123,7 @@ impl World {
     }
 
     fn runs_of(&self, kind: LoopKind) -> usize {
-        self.calls()
-            .iter()
-            .filter(|c| c.starts_with(kind.name()))
-            .count()
+        self.calls().iter().filter(|c| c.starts_with(kind.name())).count()
     }
 }
 
@@ -169,10 +144,7 @@ struct PassRunner {
 
 impl PassRunner {
     fn new(world: &Arc<World>, kill: Option<Kill>) -> Arc<PassRunner> {
-        Arc::new(PassRunner {
-            world: world.clone(),
-            kill,
-        })
+        Arc::new(PassRunner { world: world.clone(), kill })
     }
 
     /// The process ends here, at once, as a SIGKILL ends it: no destructor, no flush, no handler.
@@ -187,17 +159,8 @@ impl PassRunner {
 impl Runner for PassRunner {
     fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
         let w = &self.world;
-        w.append(
-            "calls.log",
-            &format!(
-                "{} {} {}",
-                kind.name(),
-                wake.project.as_deref().unwrap_or("-"),
-                wake.issue.as_deref().unwrap_or("-")
-            ),
-        );
-        let in_scope = wake.project.as_deref().is_none_or(|p| p == PROJECT)
-            && wake.issue.as_deref().is_none_or(|i| i == ISSUE);
+        w.append("calls.log", &format!("{} {} {}", kind.name(), wake.project.as_deref().unwrap_or("-"), wake.issue.as_deref().unwrap_or("-")));
+        let in_scope = wake.project.as_deref().is_none_or(|p| p == PROJECT) && wake.issue.as_deref().is_none_or(|i| i == ISSUE);
         let mut changed = false;
         if in_scope {
             match kind {
@@ -207,9 +170,7 @@ impl Runner for PassRunner {
                     self.die_at(Kill::MidRun);
                     changed |= w.write("implement:pr:CLM-12");
                 }
-                LoopKind::Merge if w.fact("pr_open") && w.fact("checks_green") => {
-                    changed |= w.write("merge:#42")
-                }
+                LoopKind::Merge if w.fact("pr_open") && w.fact("checks_green") => changed |= w.write("merge:#42"),
                 LoopKind::Deploy if w.fact("checks_green") => changed |= w.write("deploy:main"),
                 _ => {}
             }
@@ -259,13 +220,7 @@ fn base_opts(
         db_path: db,
         kinds: kinds.to_vec(),
         // A window of 0: a wake-up is due at once, so a test drains the queue in milliseconds, not seconds.
-        daemon: DaemonConfig {
-            grace_secs: 1,
-            lock_retry_secs: 1,
-            merge_window_secs: 0,
-            merge_window_cap_secs: 0,
-            ..DaemonConfig::default()
-        },
+        daemon: DaemonConfig { grace_secs: 1, lock_retry_secs: 1, merge_window_secs: 0, merge_window_cap_secs: 0, ..DaemonConfig::default() },
         hooks,
         runner,
         clock: Arc::new(SystemClock::new()),
@@ -288,14 +243,7 @@ impl Rig {
         let dir = tempfile::tempdir().unwrap();
         let world = World::new(&dir.path().join("world"));
         std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
-        Rig {
-            dir,
-            world,
-            lines: Arc::default(),
-            exits: Arc::default(),
-            github_secret: github.to_string(),
-            linear_secret: linear.to_string(),
-        }
+        Rig { dir, world, lines: Arc::default(), exits: Arc::default(), github_secret: github.to_string(), linear_secret: linear.to_string() }
     }
 
     fn db(&self) -> PathBuf {
@@ -317,11 +265,7 @@ impl Rig {
         let setup = match hooks {
             Hooks::Off => None,
             Hooks::On { .. } | Hooks::BadSecret => {
-                let mode = if hooks == Hooks::BadSecret {
-                    0o644
-                } else {
-                    0o600
-                };
+                let mode = if hooks == Hooks::BadSecret { 0o644 } else { 0o600 };
                 let capture = matches!(hooks, Hooks::On { capture: true });
                 Some(HooksSetup {
                     cfg: HooksConfig {
@@ -340,22 +284,11 @@ impl Rig {
                 })
             }
         };
-        let daemon = match assemble(base_opts(
-            self.db(),
-            kinds,
-            setup,
-            runner,
-            &self.lines,
-            &self.exits,
-        )) {
+        let daemon = match assemble(base_opts(self.db(), kinds, setup, runner, &self.lines, &self.exits)) {
             Ok(d) => d,
             Err(e) => panic!("the daemon did not start: {e:?}"),
         };
-        let addr = self.log().lines().find_map(|l| {
-            l.strip_prefix("the webhook receiver listens on ")?
-                .parse()
-                .ok()
-        });
+        let addr = self.log().lines().find_map(|l| l.strip_prefix("the webhook receiver listens on ")?.parse().ok());
         Booted { daemon, addr }
     }
 
@@ -369,10 +302,7 @@ impl Rig {
 
     fn unfinished(&self, kinds: &[LoopKind]) -> u32 {
         let store = self.store();
-        kinds
-            .iter()
-            .map(|k| store.unfinished_wakeups(*k).unwrap())
-            .sum()
+        kinds.iter().map(|k| store.unfinished_wakeups(*k).unwrap()).sum()
     }
 
     /// Waits until every wake-up of `kinds` is done.
@@ -384,19 +314,13 @@ impl Rig {
     fn settle_start(&self, kinds: &[LoopKind]) {
         wait_until("the start sweep to run every loop", || {
             let store = self.store();
-            kinds
-                .iter()
-                .all(|k| store.last_sweep(*k).unwrap().is_some())
+            kinds.iter().all(|k| store.last_sweep(*k).unwrap().is_some())
         });
         self.drain(kinds);
     }
 
     fn no_exit(&self) {
-        assert!(
-            self.exits.lock().unwrap().is_empty(),
-            "the daemon asked to exit: {:?}",
-            self.exits.lock().unwrap()
-        );
+        assert!(self.exits.lock().unwrap().is_empty(), "the daemon asked to exit: {:?}", self.exits.lock().unwrap());
     }
 }
 
@@ -444,57 +368,24 @@ fn sequence(note: Option<&str>) -> Vec<Delivery> {
         serde_json::to_string(&v).unwrap()
     };
     vec![
-        Delivery {
-            from: From::Github,
-            event: "pull_request",
-            id: "gh-1-pr-opened",
-            body: with_note(GH_PR, &["pull_request"]),
-            fact: "pr_open",
-        },
-        Delivery {
-            from: From::Github,
-            event: "pull_request_review",
-            id: "gh-2-review",
-            body: with_note(GH_PR, &["pull_request"]),
-            fact: "review",
-        },
-        Delivery {
-            from: From::Github,
-            event: "check_suite",
-            id: "gh-3-check-suite",
-            body: with_note(GH_CHECK, &["check_suite"]),
-            fact: "checks_green",
-        },
-        Delivery {
-            from: From::Linear,
-            event: "Issue",
-            id: "lin-4-issue-update",
-            body: with_note(LIN_ISSUE, &["data"]),
-            fact: "linear_updated",
-        },
+        Delivery { from: From::Github, event: "pull_request", id: "gh-1-pr-opened", body: with_note(GH_PR, &["pull_request"]), fact: "pr_open" },
+        Delivery { from: From::Github, event: "pull_request_review", id: "gh-2-review", body: with_note(GH_PR, &["pull_request"]), fact: "review" },
+        Delivery { from: From::Github, event: "check_suite", id: "gh-3-check-suite", body: with_note(GH_CHECK, &["check_suite"]), fact: "checks_green" },
+        Delivery { from: From::Linear, event: "Issue", id: "lin-4-issue-update", body: with_note(LIN_ISSUE, &["data"]), fact: "linear_updated" },
     ]
 }
 
 impl Rig {
     fn agent() -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into()
+        ureq::Agent::config_builder().http_status_as_error(false).build().into()
     }
 
     fn post(addr: SocketAddr, path: &str, headers: &[(&str, &str)], body: &[u8]) -> u16 {
-        let mut req = ureq::http::Request::builder()
-            .method("POST")
-            .uri(format!("http://{addr}{path}"));
+        let mut req = ureq::http::Request::builder().method("POST").uri(format!("http://{addr}{path}"));
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
-        Rig::agent()
-            .run(req.body(body.to_vec()).unwrap())
-            .unwrap()
-            .status()
-            .as_u16()
+        Rig::agent().run(req.body(body.to_vec()).unwrap()).unwrap().status().as_u16()
     }
 
     /// Posts a delivery signed with `secret` (the rig's own for a good one). A Linear body gets the time of now, which
@@ -502,32 +393,15 @@ impl Rig {
     fn send_signed(&self, addr: SocketAddr, d: &Delivery, secret: Option<&str>) -> u16 {
         match d.from {
             From::Github => {
-                let sig = format!(
-                    "sha256={}",
-                    sign(secret.unwrap_or(&self.github_secret), d.body.as_bytes())
-                );
-                Rig::post(
-                    addr,
-                    "/hooks/github",
-                    &[
-                        ("X-GitHub-Event", d.event),
-                        ("X-GitHub-Delivery", d.id),
-                        ("X-Hub-Signature-256", &sig),
-                    ],
-                    d.body.as_bytes(),
-                )
+                let sig = format!("sha256={}", sign(secret.unwrap_or(&self.github_secret), d.body.as_bytes()));
+                Rig::post(addr, "/hooks/github", &[("X-GitHub-Event", d.event), ("X-GitHub-Delivery", d.id), ("X-Hub-Signature-256", &sig)], d.body.as_bytes())
             }
             From::Linear => {
                 let mut v: serde_json::Value = serde_json::from_str(&d.body).unwrap();
                 v["webhookTimestamp"] = serde_json::json!(real_now() * 1000);
                 let body = serde_json::to_string(&v).unwrap();
                 let sig = sign(secret.unwrap_or(&self.linear_secret), body.as_bytes());
-                Rig::post(
-                    addr,
-                    "/hooks/linear",
-                    &[("Linear-Delivery", d.id), ("Linear-Signature", &sig)],
-                    body.as_bytes(),
-                )
+                Rig::post(addr, "/hooks/linear", &[("Linear-Delivery", d.id), ("Linear-Signature", &sig)], body.as_bytes())
             }
         }
     }
@@ -577,30 +451,13 @@ impl Rig {
             })
             .collect();
         let db = Connection::open_with_flags(self.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        let rows_not_done: u32 = db
-            .query_row(
-                "SELECT COUNT(*) FROM wakeups WHERE done_at IS NULL",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let mut stmt = db
-            .prepare("SELECT source || ':' || id FROM deliveries")
-            .unwrap();
-        let delivered = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+        let rows_not_done: u32 = db.query_row("SELECT COUNT(*) FROM wakeups WHERE done_at IS NULL", [], |r| r.get(0)).unwrap();
+        let mut stmt = db.prepare("SELECT source || ':' || id FROM deliveries").unwrap();
+        let delivered = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect();
         let writes_in_order = self.world.writes();
         let calls = self.world.calls();
         Seen {
-            end: End {
-                writes: writes_in_order.iter().cloned().collect(),
-                passes: calls.iter().cloned().collect(),
-                rows_not_done,
-                loops,
-            },
+            end: End { writes: writes_in_order.iter().cloned().collect(), passes: calls.iter().cloned().collect(), rows_not_done, loops },
             writes_in_order,
             runs: calls.len(),
             delivered,
@@ -640,14 +497,7 @@ fn replay(order: &[usize], mode: &Mode) -> Seen {
     }
     if matches!(mode, Mode::Dropped(_)) {
         let store = Store::open(&rig.db()).unwrap();
-        scheduler::sweep(
-            &store,
-            &ALL,
-            real_now(),
-            Window { delay: 0, cap: 0 },
-            Reason::Sweep,
-        )
-        .unwrap();
+        scheduler::sweep(&store, &ALL, real_now(), Window { delay: 0, cap: 0 }, Reason::Sweep).unwrap();
         rig.drain(&ALL);
     }
     rig.no_exit();
@@ -658,40 +508,18 @@ fn replay(order: &[usize], mode: &Mode) -> Seen {
 /// The passes `replay` must have run, whatever the order or the copies: every loop once for the start sweep, then
 /// the ones the deliveries woke by name.
 fn expected_passes() -> BTreeSet<String> {
-    [
-        "deploy - -",
-        "merge - -",
-        "intake - -",
-        "implement - -",
-        "implement - CLM-12",
-        "implement proj-1 CLM-12",
-        "intake proj-1 CLM-12",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+    ["deploy - -", "merge - -", "intake - -", "implement - -", "implement - CLM-12", "implement proj-1 CLM-12", "intake proj-1 CLM-12"]
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 fn expected_writes() -> BTreeSet<String> {
-    [
-        "intake:CLM-12",
-        "implement:branch:CLM-12",
-        "implement:pr:CLM-12",
-        "merge:#42",
-        "deploy:main",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
+    ["intake:CLM-12", "implement:branch:CLM-12", "implement:pr:CLM-12", "merge:#42", "deploy:main"].into_iter().map(String::from).collect()
 }
 
 fn no_repeated_write(seen: &Seen, what: &str) {
-    assert_eq!(
-        seen.writes_in_order.len(),
-        seen.end.writes.len(),
-        "{what}: a write was made twice: {:?}",
-        seen.writes_in_order
-    );
+    assert_eq!(seen.writes_in_order.len(), seen.end.writes.len(), "{what}: a write was made twice: {:?}", seen.writes_in_order);
 }
 
 fn ids(list: &[&str]) -> BTreeSet<String> {
@@ -711,36 +539,20 @@ fn clean_duplicated_and_dropped_deliveries_reach_the_same_end_state() {
 
     // The same final rows and the same passes, three ways.
     assert_eq!(once.end, twice.end, "every delivery twice");
-    assert_eq!(
-        once.end, dropped.end,
-        "two deliveries dropped, then a sweep"
-    );
+    assert_eq!(once.end, dropped.end, "two deliveries dropped, then a sweep");
     assert_eq!(once.end.writes, expected_writes());
     assert_eq!(once.end.passes, expected_passes());
     assert_eq!(once.end.rows_not_done, 0, "every queue row is done");
-    assert_eq!(
-        once.end.loops,
-        ALL.iter()
-            .map(|k| format!("{} ok timeouts=0 panics=0 backed-off=false", k.name()))
-            .collect::<Vec<_>>()
-    );
+    assert_eq!(once.end.loops, ALL.iter().map(|k| format!("{} ok timeouts=0 panics=0 backed-off=false", k.name())).collect::<Vec<_>>());
     for (what, seen) in [("once", &once), ("twice", &twice), ("dropped", &dropped)] {
         no_repeated_write(seen, what);
     }
 
     // The deliveries table is what each way delivered, a repeat adding nothing.
-    let every = ids(&[
-        "github:gh-1-pr-opened",
-        "github:gh-2-review",
-        "github:gh-3-check-suite",
-        "linear:lin-4-issue-update",
-    ]);
+    let every = ids(&["github:gh-1-pr-opened", "github:gh-2-review", "github:gh-3-check-suite", "linear:lin-4-issue-update"]);
     assert_eq!(once.delivered, every);
     assert_eq!(twice.delivered, every, "a repeated id is one row");
-    assert_eq!(
-        dropped.delivered,
-        ids(&["github:gh-1-pr-opened", "linear:lin-4-issue-update"])
-    );
+    assert_eq!(dropped.delivered, ids(&["github:gh-1-pr-opened", "linear:lin-4-issue-update"]));
 
     // A repeat wakes nothing: the same number of runs as sending once (4 start + 2 + 2 + 3 + 2).
     assert_eq!(once.runs, 13);
@@ -761,16 +573,8 @@ fn clean_duplicated_and_dropped_deliveries_reach_the_same_end_state() {
         rig.drain(&kinds);
     }
     std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(
-        rig.world.runs_of(LoopKind::Deploy),
-        0,
-        "a loop without a worker never runs"
-    );
-    assert_eq!(
-        rig.store().unfinished_wakeups(LoopKind::Deploy).unwrap(),
-        0,
-        "no row is queued for it"
-    );
+    assert_eq!(rig.world.runs_of(LoopKind::Deploy), 0, "a loop without a worker never runs");
+    assert_eq!(rig.store().unfinished_wakeups(LoopKind::Deploy).unwrap(), 0, "no row is queued for it");
     assert!(!rig.world.writes().contains(&"deploy:main".to_string()));
     let mut want = expected_writes();
     want.remove("deploy:main");
@@ -801,11 +605,9 @@ fn with_the_receiver_off_and_the_tunnel_down_the_sweep_moves_an_issue() {
     // The world has changed (every event happened), and no delivery ever arrives: no receiver at all, a receiver
     // that is up but never reached (the tunnel is down; to the daemon that is the same as the receiver being off, since
     // nothing ever arrives, so this also covers a tunnel outage), and a receiver that could not start (a bad secret file).
-    for (what, hooks) in [
-        ("no [hooks]", Hooks::Off),
-        ("receiver up, tunnel down", Hooks::On { capture: false }),
-        ("receiver refused its secret", Hooks::BadSecret),
-    ] {
+    for (what, hooks) in
+        [("no [hooks]", Hooks::Off), ("receiver up, tunnel down", Hooks::On { capture: false }), ("receiver refused its secret", Hooks::BadSecret)]
+    {
         let rig = Rig::new();
         for d in sequence(None) {
             rig.world.set_fact(d.fact);
@@ -813,26 +615,14 @@ fn with_the_receiver_off_and_the_tunnel_down_the_sweep_moves_an_issue() {
         let booted = rig.boot(&ALL, hooks);
         match hooks {
             Hooks::On { .. } => assert!(booted.addr.is_some(), "{what}"),
-            Hooks::Off => assert!(
-                !rig.log().contains("webhook receiver"),
-                "{what}: {}",
-                rig.log()
-            ),
-            Hooks::BadSecret => assert!(
-                rig.log().contains("the webhook receiver is not started"),
-                "{what}: {}",
-                rig.log()
-            ),
+            Hooks::Off => assert!(!rig.log().contains("webhook receiver"), "{what}: {}", rig.log()),
+            Hooks::BadSecret => assert!(rig.log().contains("the webhook receiver is not started"), "{what}: {}", rig.log()),
         }
         // Only the start-up sweep wakes anything.
         rig.settle_start(&ALL);
         let seen = rig.seen(&ALL);
         assert_eq!(seen.end.writes, webhook_driven, "{what}");
-        assert_eq!(
-            seen.end.passes,
-            ids(&["deploy - -", "merge - -", "intake - -", "implement - -"]),
-            "{what}: only whole-loop sweep runs"
-        );
+        assert_eq!(seen.end.passes, ids(&["deploy - -", "merge - -", "intake - -", "implement - -"]), "{what}: only whole-loop sweep runs");
         assert_eq!(seen.end.rows_not_done, 0, "{what}");
         assert!(seen.delivered.is_empty(), "{what}");
         assert_eq!(seen.runs, 4, "{what}");
@@ -886,14 +676,7 @@ fn kill_child(spec: &str) {
     };
     let world = World::new(&dir.join("world"));
     let (lines, exits) = (Arc::default(), Arc::default());
-    let opts = base_opts(
-        dir.join("state").join("kiln.db"),
-        &[LoopKind::Implement],
-        None,
-        PassRunner::new(&world, kill),
-        &lines,
-        &exits,
-    );
+    let opts = base_opts(dir.join("state").join("kiln.db"), &[LoopKind::Implement], None, PassRunner::new(&world, kill), &lines, &exits);
     let _daemon = assemble(opts).expect("the child daemon starts");
     loop {
         std::thread::park();
@@ -916,10 +699,7 @@ fn run_to_quiet(rig: &Rig) {
 
 fn restarts_max(rig: &Rig) -> i64 {
     let db = Connection::open_with_flags(rig.db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    db.query_row("SELECT COALESCE(MAX(restarts), 0) FROM wakeups", [], |r| {
-        r.get(0)
-    })
-    .unwrap()
+    db.query_row("SELECT COALESCE(MAX(restarts), 0) FROM wakeups", [], |r| r.get(0)).unwrap()
 }
 
 /// Leaves the database and the world as a daemon killed at `point` leaves them.
@@ -931,40 +711,18 @@ fn kill_at(rig: &Rig, point: Point) {
         Point::AfterTake | Point::AfterRunStart | Point::AfterRunEnd => {
             let store = Store::open(&rig.db()).unwrap();
             let now = real_now();
-            store
-                .enqueue(
-                    Wake {
-                        kind: LoopKind::Implement,
-                        project: None,
-                        issue: None,
-                        reason: Reason::Start,
-                    },
-                    now,
-                    w,
-                )
-                .unwrap();
+            store.enqueue(Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start }, now, w).unwrap();
             assert!(store.take_due(LoopKind::Implement, now).unwrap().is_some());
             if matches!(point, Point::AfterRunStart | Point::AfterRunEnd) {
                 store.record_run_start(LoopKind::Implement, now).unwrap();
             }
             if point == Point::AfterRunEnd {
                 // The pass ran to its end (its writes are in the world) and the outcome was recorded; `finish` was not.
-                let wake = Wake {
-                    kind: LoopKind::Implement,
-                    project: None,
-                    issue: None,
-                    reason: Reason::Start,
-                };
+                let wake = Wake { kind: LoopKind::Implement, project: None, issue: None, reason: Reason::Start };
                 PassRunner::new(&rig.world, None).run(LoopKind::Implement, &wake);
-                store
-                    .record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok)
-                    .unwrap();
+                store.record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok).unwrap();
             }
-            assert_eq!(
-                store.unfinished_wakeups(LoopKind::Implement).unwrap(),
-                1,
-                "left taken"
-            );
+            assert_eq!(store.unfinished_wakeups(LoopKind::Implement).unwrap(), 1, "left taken");
         }
         // A real process, killed for real (`_exit` from inside the pass; SIGKILL from here).
         Point::MidRun | Point::AfterRunner | Point::AfterFinish => {
@@ -983,12 +741,7 @@ fn kill_at(rig: &Rig, point: Point) {
                     let Ok(store) = Store::open_read_only(&rig.db()) else {
                         return false;
                     };
-                    store
-                        .last_sweep(LoopKind::Implement)
-                        .ok()
-                        .flatten()
-                        .is_some()
-                        && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
+                    store.last_sweep(LoopKind::Implement).ok().flatten().is_some() && store.unfinished_wakeups(LoopKind::Implement).ok() == Some(0)
                 });
                 child.0.kill().unwrap();
                 child.0.wait().unwrap();
@@ -1003,11 +756,7 @@ fn kill_at(rig: &Rig, point: Point) {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 };
-                assert_eq!(
-                    status.code(),
-                    Some(137),
-                    "the child ended at {point:?}, not by its own kill"
-                );
+                assert_eq!(status.code(), Some(137), "the child ended at {point:?}, not by its own kill");
             }
         }
     }
@@ -1030,10 +779,7 @@ fn a_daemon_killed_at_every_point_of_a_run_repeats_no_write() {
     facts(&golden_rig);
     run_to_quiet(&golden_rig);
     let golden = golden_rig.seen(&[LoopKind::Implement]);
-    assert_eq!(
-        golden.writes_in_order,
-        ["implement:branch:CLM-12", "implement:pr:CLM-12"]
-    );
+    assert_eq!(golden.writes_in_order, ["implement:branch:CLM-12", "implement:pr:CLM-12"]);
     assert_eq!(golden.runs, 1);
 
     // The design is at-least-once: a run is repeated when the daemon dies after the pass began and before the row was
@@ -1060,51 +806,21 @@ fn a_daemon_killed_at_every_point_of_a_run_repeats_no_write() {
         // What the dead daemon left in the world.
         let at_death = rig.world.writes();
         match point {
-            Point::AfterTake | Point::AfterRunStart => assert!(
-                at_death.is_empty() && rig.world.calls().is_empty(),
-                "{point:?}: the pass had not run"
-            ),
-            Point::MidRun => assert_eq!(
-                at_death,
-                ["implement:branch:CLM-12"],
-                "killed between the two writes"
-            ),
+            Point::AfterTake | Point::AfterRunStart => assert!(at_death.is_empty() && rig.world.calls().is_empty(), "{point:?}: the pass had not run"),
+            Point::MidRun => assert_eq!(at_death, ["implement:branch:CLM-12"], "killed between the two writes"),
             Point::AfterRunner | Point::AfterRunEnd | Point::AfterFinish => {
-                assert_eq!(
-                    at_death, golden.writes_in_order,
-                    "{point:?}: the pass had finished its writes"
-                )
+                assert_eq!(at_death, golden.writes_in_order, "{point:?}: the pass had finished its writes")
             }
         }
 
         // The restart: a new assembly on the same database.
         run_to_quiet(&rig);
         let seen = rig.seen(&[LoopKind::Implement]);
-        assert_eq!(
-            seen.writes_in_order, golden.writes_in_order,
-            "{point:?}: the writes after the restart are the clean run's, none twice"
-        );
-        assert_eq!(
-            seen.end, golden.end,
-            "{point:?}: the same end state as a clean run"
-        );
-        assert!(
-            runs.contains(&seen.runs),
-            "{point:?}: {} runs of the pass, expected {runs:?}",
-            seen.runs
-        );
-        assert_eq!(
-            restarts_max(&rig),
-            restarts,
-            "{point:?}: a taken row is requeued at most once"
-        );
-        assert!(
-            rig.log()
-                .contains("wake-up(s) a stopped daemon had taken run again, once")
-                == (restarts == 1),
-            "{point:?}: {}",
-            rig.log()
-        );
+        assert_eq!(seen.writes_in_order, golden.writes_in_order, "{point:?}: the writes after the restart are the clean run's, none twice");
+        assert_eq!(seen.end, golden.end, "{point:?}: the same end state as a clean run");
+        assert!(runs.contains(&seen.runs), "{point:?}: {} runs of the pass, expected {runs:?}", seen.runs);
+        assert_eq!(restarts_max(&rig), restarts, "{point:?}: a taken row is requeued at most once");
+        assert!(rig.log().contains("wake-up(s) a stopped daemon had taken run again, once") == (restarts == 1), "{point:?}: {}", rig.log());
     }
 }
 
@@ -1134,9 +850,7 @@ fn table_values(db: &Path) -> (Vec<(String, Vec<u8>)>, usize) {
             rows += 1;
             for (i, column) in columns.iter().enumerate() {
                 match row.get_ref(i).unwrap() {
-                    ValueRef::Text(t) | ValueRef::Blob(t) => {
-                        values.push((format!("{table}.{column}"), t.to_vec()))
-                    }
+                    ValueRef::Text(t) | ValueRef::Blob(t) => values.push((format!("{table}.{column}"), t.to_vec())),
                     _ => {}
                 }
             }
@@ -1146,9 +860,7 @@ fn table_values(db: &Path) -> (Vec<(String, Vec<u8>)>, usize) {
 }
 
 fn contains(haystack: &[u8], needle: &str) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|w| w == needle.as_bytes())
+    haystack.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
 /// Every file under `dir`: its path and bytes.
@@ -1183,12 +895,7 @@ fn no_secret_appears_in_any_table_log_or_status() {
     assert_eq!(rig.send_signed(addr, &seq[0], Some("not-the-secret")), 401);
     assert_eq!(rig.send_signed(addr, &seq[3], Some("not-the-secret")), 401);
     rig.drain(&ALL);
-    assert_eq!(
-        rig.world.writes().len(),
-        5,
-        "the passes ran: {:?}",
-        rig.world.writes()
-    );
+    assert_eq!(rig.world.writes().len(), 5, "the passes ran: {:?}", rig.world.writes());
     rig.no_exit();
 
     let secrets = [GH_SECRET, LIN_SECRET];
@@ -1197,10 +904,7 @@ fn no_secret_appears_in_any_table_log_or_status() {
     // Every table of the database.
     let (values, rows) = table_values(&db);
     assert!(rows > 10, "the scan read {rows} rows");
-    assert!(
-        values.iter().any(|(c, _)| c == "deliveries.id"),
-        "the deliveries table was scanned"
-    );
+    assert!(values.iter().any(|(c, _)| c == "deliveries.id"), "the deliveries table was scanned");
     for (column, value) in &values {
         for secret in secrets.iter().chain([&PAYLOAD]) {
             assert!(!contains(value, secret), "{secret} is in {column}");
@@ -1211,24 +915,16 @@ fn no_secret_appears_in_any_table_log_or_status() {
     // nor the payload text.
     let state = db.parent().unwrap();
     let capture_dir = state.join("hook-capture");
-    for (path, bytes) in files_under(state)
-        .into_iter()
-        .filter(|(p, _)| !p.starts_with(&capture_dir))
-    {
+    for (path, bytes) in files_under(state).into_iter().filter(|(p, _)| !p.starts_with(&capture_dir)) {
         for secret in secrets.iter().chain([&PAYLOAD]) {
-            assert!(
-                !contains(&bytes, secret),
-                "{secret} is in {}",
-                path.display()
-            );
+            assert!(!contains(&bytes, secret), "{secret} is in {}", path.display());
         }
     }
 
     // The logs: the daemon's (the receiver's lines are among them) and what the passes recorded.
     let log = rig.log();
     assert!(
-        log.contains("hook github pull_request gh-1-pr-opened -> queued")
-            && log.contains("-> bad signature"),
+        log.contains("hook github pull_request gh-1-pr-opened -> queued") && log.contains("-> bad signature"),
         "the receiver's lines are in the log: {log}"
     );
     let recorded = rig.world.calls().join("\n");
@@ -1253,22 +949,11 @@ fn no_secret_appears_in_any_table_log_or_status() {
 
     // The capture folder holds the raw bodies: the payload text is there (that is what capture is for), a secret never.
     let captured = files_under(&capture_dir);
-    assert!(
-        captured.len() >= 4,
-        "capture wrote {} files",
-        captured.len()
-    );
-    assert!(
-        captured.iter().any(|(_, b)| contains(b, PAYLOAD)),
-        "capture holds the raw body"
-    );
+    assert!(captured.len() >= 4, "capture wrote {} files", captured.len());
+    assert!(captured.iter().any(|(_, b)| contains(b, PAYLOAD)), "capture holds the raw body");
     for (path, bytes) in &captured {
         for secret in secrets {
-            assert!(
-                !contains(bytes, secret),
-                "{secret} is in {}",
-                path.display()
-            );
+            assert!(!contains(bytes, secret), "{secret} is in {}", path.display());
         }
     }
     booted.daemon.stop_and_join();
@@ -1278,16 +963,8 @@ fn no_secret_appears_in_any_table_log_or_status() {
 fn a_failed_parent_does_not_orphan_the_child() {
     let pid = std::sync::atomic::AtomicI32::new(0);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let child = Guarded(
-            std::process::Command::new("sleep")
-                .arg("60")
-                .spawn()
-                .unwrap(),
-        );
-        pid.store(
-            i32::try_from(child.0.id()).unwrap(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        let child = Guarded(std::process::Command::new("sleep").arg("60").spawn().unwrap());
+        pid.store(i32::try_from(child.0.id()).unwrap(), std::sync::atomic::Ordering::SeqCst);
         panic!("the parent fails while its child runs");
     }));
     assert!(result.is_err());

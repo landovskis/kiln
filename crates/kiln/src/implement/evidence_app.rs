@@ -26,8 +26,7 @@ use crate::config::GateSandboxConfig;
 use crate::gates::cmd::GateCmd;
 use crate::gates::sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
 use crate::implement::evidence::{
-    self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment,
-    plan_capture, spec, sweep, write_new,
+    self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment, plan_capture, spec, sweep, write_new,
 };
 use crate::implement::pass::{CaptureError, CaptureReq, Captured, Capturer, Shot};
 use crate::sandbox::Sandbox;
@@ -53,11 +52,7 @@ const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 /// known shape is a `Capture::Gap`. Called by `plan_capture` for `Flow::Code`.
 pub fn plan_code(changed: &[String], port: u16, dir: &Path) -> Plan {
     let caption = "The red gate's report (the new tests failing) and the green gate's report at the head (the same tests passing)".to_string();
-    let mut caps = vec![Capture::Text {
-        caption,
-        file: file_name(1, "gate-report", "txt"),
-        source: TextSource::GateReport,
-    }];
+    let mut caps = vec![Capture::Text { caption, file: file_name(1, "gate-report", "txt"), source: TextSource::GateReport }];
     let (mut pages, mut gaps): (Vec<&str>, Vec<Capture>) = (Vec::new(), Vec::new());
     for path in changed {
         if web_asset_of(path).is_some() {
@@ -65,25 +60,17 @@ pub fn plan_code(changed: &[String], port: u16, dir: &Path) -> Plan {
             gaps.push(Capture::Gap(format!("{path}: no page of the app loads it, so it cannot be shown (a person decides; a file that is not at the top level of web/, such as a font or a glyph file, or any file no page names literally in its text, is a case)")));
             continue;
         }
-        let Some(name) = path
-            .strip_prefix("web/")
-            .and_then(|rest| rest.strip_suffix(".html"))
-        else {
+        let Some(name) = path.strip_prefix("web/").and_then(|rest| rest.strip_suffix(".html")) else {
             continue;
         };
         if !plain_segment(name) {
-            gaps.push(Capture::Gap(format!(
-                "{path}: not a plain page name, so it is not served or shown"
-            )));
+            gaps.push(Capture::Gap(format!("{path}: not a plain page name, so it is not served or shown")));
         } else if !pages.contains(&name) {
             pages.push(name);
         }
     }
     if pages.len() > MAX_PAGES {
-        gaps.push(Capture::Gap(format!(
-            "the branch changes more than {MAX_PAGES} pages of the app ({}): too many to show",
-            pages.len()
-        )));
+        gaps.push(Capture::Gap(format!("the branch changes more than {MAX_PAGES} pages of the app ({}): too many to show", pages.len())));
         pages.clear();
     }
     for page in pages {
@@ -104,10 +91,7 @@ pub fn plan_code(changed: &[String], port: u16, dir: &Path) -> Plan {
         }
     }
     caps.extend(gaps);
-    Plan {
-        captures: caps,
-        skipped: Vec::new(),
-    }
+    Plan { captures: caps, skipped: Vec::new() }
 }
 
 /// The pages (`web/<page>.html`) and what each page, script and style sheet of the folder names, read from the worktree: a bounded
@@ -144,11 +128,7 @@ fn quoted_paths(text: &str) -> BTreeSet<String> {
                 let path = raw.split(['?', '#']).next().unwrap_or_default();
                 let path = path.strip_prefix("v/{{build}}/").unwrap_or(path);
                 let path = path.trim_start_matches("./").trim_start_matches('/');
-                if !path.is_empty()
-                    && !path.contains("://")
-                    && !path.starts_with("../")
-                    && !path.contains("/../")
-                {
+                if !path.is_empty() && !path.contains("://") && !path.starts_with("../") && !path.contains("/../") {
                     found.insert(path.to_string());
                 }
             }
@@ -169,11 +149,7 @@ const MAX_LISTED: usize = 2000;
 /// gap), within the caps on files and bytes. The strings kept are only those that name a file of the folder, so what a branch writes
 /// into a file cannot grow what is held.
 fn read_site(root: &Path) -> Site {
-    let mut site = Site {
-        limit: None,
-        pages: Vec::new(),
-        refs: BTreeMap::new(),
-    };
+    let mut site = Site { limit: None, pages: Vec::new(), refs: BTreeMap::new() };
     let web = root.join("web");
     match std::fs::symlink_metadata(&web) {
         Ok(m) if m.is_dir() => {}
@@ -195,9 +171,7 @@ fn read_site(root: &Path) -> Site {
     let mut all: Vec<String> = Vec::new();
     for (listed, entry) in entries.enumerate() {
         if listed >= MAX_LISTED {
-            site.limit = Some(format!(
-                "web/ lists more than {MAX_LISTED} entries: too many files to read"
-            ));
+            site.limit = Some(format!("web/ lists more than {MAX_LISTED} entries: too many files to read"));
             return site;
         }
         let Ok(entry) = entry else {
@@ -218,37 +192,27 @@ fn read_site(root: &Path) -> Site {
     all.sort();
     let readable: Vec<&String> = all.iter().filter(|n| is_code(n)).collect();
     if readable.len() > MAX_FILES {
-        site.limit = Some(format!(
-            "web/ holds {} pages, scripts and style sheets, more than {MAX_FILES}: too many files to read",
-            readable.len()
-        ));
+        site.limit = Some(format!("web/ holds {} pages, scripts and style sheets, more than {MAX_FILES}: too many files to read", readable.len()));
         return site;
     }
     let known: BTreeSet<&String> = all.iter().collect();
     let mut total = 0usize;
     for name in readable {
         // A file that cannot be read as text may name anything: no change can be mapped to pages, so every one is a gap.
-        let text = evidence::read_worktree_file(root, &format!("web/{name}"))
-            .ok()
-            .and_then(|b| {
-                total += b.len();
-                String::from_utf8(b).ok()
-            });
+        let text = evidence::read_worktree_file(root, &format!("web/{name}")).ok().and_then(|b| {
+            total += b.len();
+            String::from_utf8(b).ok()
+        });
         let Some(text) = text else {
             site.limit = Some(format!("web/{name} could not be read as text"));
             return site;
         };
         if total > MAX_BYTES {
-            site.limit = Some(format!(
-                "web/'s pages, scripts and style sheets hold more than {MAX_BYTES} bytes: too large to read"
-            ));
+            site.limit = Some(format!("web/'s pages, scripts and style sheets hold more than {MAX_BYTES} bytes: too large to read"));
             return site;
         }
         // A page's links to other pages are not what it loads.
-        let refs = quoted_paths(&text)
-            .into_iter()
-            .filter(|r| !r.ends_with(".html") && known.contains(r))
-            .collect();
+        let refs = quoted_paths(&text).into_iter().filter(|r| !r.ends_with(".html") && known.contains(r)).collect();
         if name.to_ascii_lowercase().ends_with(".html") {
             site.pages.push(name.clone());
         }
@@ -260,9 +224,7 @@ fn read_site(root: &Path) -> Site {
 /// A page, script or style sheet by its name, whatever the case.
 fn is_code(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".html", ".js", ".css"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
+    [".html", ".js", ".css"].iter().any(|ext| lower.ends_with(ext))
 }
 
 impl Site {
@@ -289,9 +251,7 @@ impl Site {
 /// A file below `web/` that a page may load, as its path below `web/`: not a page, and not what is vendored, built or data.
 fn web_asset_of(path: &str) -> Option<&str> {
     let rel = path.strip_prefix("web/")?;
-    let outside = ["vendor/", "pkg/", "data/"]
-        .iter()
-        .any(|dir| rel.starts_with(dir));
+    let outside = ["vendor/", "pkg/", "data/"].iter().any(|dir| rel.starts_with(dir));
     (!rel.ends_with(".html") && !outside).then_some(rel)
 }
 
@@ -304,42 +264,16 @@ struct Shown {
 }
 
 fn shown_of(cap: &Capture, port: u16) -> Result<Option<Shown>, Gap> {
-    let Capture::Screenshot {
-        caption,
-        file,
-        url,
-        spec,
-        ..
-    } = cap
-    else {
+    let Capture::Screenshot { caption, file, url, spec, .. } = cap else {
         return Ok(None);
     };
-    let lang = spec
-        .args
-        .iter()
-        .position(|a| a == "--lang")
-        .and_then(|i| spec.args.get(i + 1))
-        .cloned()
-        .unwrap_or_default();
-    let plain = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    let url_ok = url
-        .strip_prefix(&format!("http://127.0.0.1:{port}/"))
-        .is_some_and(plain);
+    let lang = spec.args.iter().position(|a| a == "--lang").and_then(|i| spec.args.get(i + 1)).cloned().unwrap_or_default();
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    let url_ok = url.strip_prefix(&format!("http://127.0.0.1:{port}/")).is_some_and(plain);
     if !(plain(&lang) && plain(file) && file.ends_with(".png") && url_ok) {
-        return Err(Gap(format!(
-            "the plan for {file} is not one the app sandbox takes"
-        )));
+        return Err(Gap(format!("the plan for {file} is not one the app sandbox takes")));
     }
-    Ok(Some(Shown {
-        lang,
-        url: url.clone(),
-        file: file.clone(),
-        caption: caption.clone(),
-    }))
+    Ok(Some(Shown { lang, url: url.clone(), file: file.clone(), caption: caption.clone() }))
 }
 
 // ------------------------------------------------------------------------------------------------------- the capture
@@ -385,13 +319,7 @@ fn gap(why: impl Into<String>) -> CaptureError {
 
 /// One line of the sandbox's output, short, with nothing that pings anyone, and withheld when it holds a secret.
 fn excerpt(out: &str, secrets: &[String]) -> String {
-    let line: String = out
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or_default()
-        .chars()
-        .take(200)
-        .collect();
+    let line: String = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(200).collect();
     match evidence::scan(out.as_bytes(), secrets) {
         Some(what) => format!("(its output is withheld: it holds {what})"),
         None => line.replace('@', "@\u{200b}"),
@@ -401,9 +329,7 @@ fn excerpt(out: &str, secrets: &[String]) -> String {
 impl Capturer for AppCapturer<'_> {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
         if req.flow != Flow::Code {
-            return Err(gap(
-                "the app sandbox captures only the code flow's evidence",
-            ));
+            return Err(gap("the app sandbox captures only the code flow's evidence"));
         }
         match self.store.running_heavy(req.now) {
             Ok(running) if running >= self.heavy_limit => return Err(CaptureError::Busy),
@@ -416,14 +342,11 @@ impl Capturer for AppCapturer<'_> {
             head: req.head.to_string(),
             pid: 0,
             started_at: req.now,
-            expires_at: req.now
-                + i64::try_from(lease_for(self.timeout).as_secs()).unwrap_or(i64::MAX / 2),
+            expires_at: req.now + i64::try_from(lease_for(self.timeout).as_secs()).unwrap_or(i64::MAX / 2),
             heavy: true,
             verdict_path: None,
         };
-        self.store
-            .begin_step(&lease)
-            .map_err(|e| gap(e.to_string()))?;
+        self.store.begin_step(&lease).map_err(|e| gap(e.to_string()))?;
         let result = self.capture_held(req);
         let _ = self.store.finish_step(req.issue, CAPTURE_STEP);
         result
@@ -463,33 +386,14 @@ impl AppCapturer<'_> {
             if pages.is_empty() {
                 add(path.clone());
             }
-            pages
-                .into_iter()
-                .for_each(|page| add(format!("web/{page}")));
+            pages.into_iter().for_each(|page| add(format!("web/{page}")));
         }
         Ok(out)
     }
 
     fn in_sandbox(&self, req: &CaptureReq, dir: &Path) -> Result<Captured, CaptureError> {
-        let plan = plan_capture(
-            Flow::Code,
-            &self.changed_with_pages(req).map_err(gap)?,
-            &Facts::new(),
-            &[],
-            req.port,
-            dir,
-        );
-        let gaps: Vec<&str> = plan
-            .captures
-            .iter()
-            .filter_map(|c| {
-                if let Capture::Gap(why) = c {
-                    Some(why.as_str())
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let plan = plan_capture(Flow::Code, &self.changed_with_pages(req).map_err(gap)?, &Facts::new(), &[], req.port, dir);
+        let gaps: Vec<&str> = plan.captures.iter().filter_map(|c| if let Capture::Gap(why) = c { Some(why.as_str()) } else { None }).collect();
         if !gaps.is_empty() {
             return Err(gap(gaps.join("; ")));
         }
@@ -503,21 +407,10 @@ impl AppCapturer<'_> {
             // Nothing a person sees: the gate reports alone, and no app job.
             write_new(&dir.join(&report), req.gate_report.as_bytes()).map_err(|g| gap(g.0))?;
             sweep(dir, &self.secrets).map_err(|g| gap(g.0))?;
-            let shot = Shot {
-                n: 1,
-                caption,
-                file: report,
-                text: Some(req.gate_report.chars().take(TEXT_SHOWN).collect()),
-            };
-            return Ok(Captured {
-                dir: dir.to_path_buf(),
-                shots: vec![shot],
-                skipped: plan.skipped,
-            });
+            let shot = Shot { n: 1, caption, file: report, text: Some(req.gate_report.chars().take(TEXT_SHOWN).collect()) };
+            return Ok(Captured { dir: dir.to_path_buf(), shots: vec![shot], skipped: plan.skipped });
         }
-        let mut command: Vec<String> = ["sh", APP_SCRIPT, &req.port.to_string()]
-            .map(String::from)
-            .to_vec();
+        let mut command: Vec<String> = ["sh", APP_SCRIPT, &req.port.to_string()].map(String::from).to_vec();
         for shot in &shots {
             command.extend([shot.lang.clone(), shot.url.clone(), shot.file.clone()]);
         }
@@ -541,33 +434,16 @@ impl AppCapturer<'_> {
         };
         let result = self.runner.run(&job);
         if result.exit != 0 {
-            return Err(gap(format!(
-                "the app could not be captured in its sandbox (exit {}): {}",
-                result.exit,
-                excerpt(&result.out, &self.secrets)
-            )));
+            return Err(gap(format!("the app could not be captured in its sandbox (exit {}): {}", result.exit, excerpt(&result.out, &self.secrets))));
         }
         if !result.dropped.is_empty() {
-            let named: Vec<String> = result
-                .dropped
-                .iter()
-                .map(|d| excerpt(d, &self.secrets))
-                .collect();
-            return Err(gap(format!(
-                "the app sandbox's outputs were refused: {}",
-                named.join("; ")
-            )));
+            let named: Vec<String> = result.dropped.iter().map(|d| excerpt(d, &self.secrets)).collect();
+            return Err(gap(format!("the app sandbox's outputs were refused: {}", named.join("; "))));
         }
         if result.files.is_empty() {
-            return Err(gap(
-                "the capture has no screenshot of the running app: the sandbox returned none",
-            ));
+            return Err(gap("the capture has no screenshot of the running app: the sandbox returned none"));
         }
-        let mut steps = vec![evidence::Step {
-            n: 1,
-            caption,
-            file: report,
-        }];
+        let mut steps = vec![evidence::Step { n: 1, caption, file: report }];
         write_new(&dir.join(&steps[0].file), req.gate_report.as_bytes()).map_err(|g| gap(g.0))?;
         for shot in &shots {
             let bytes = result
@@ -575,24 +451,12 @@ impl AppCapturer<'_> {
                 .iter()
                 .find(|(name, _)| *name == shot.file)
                 .map(|(_, bytes)| bytes)
-                .ok_or_else(|| {
-                    gap(format!(
-                        "{}: the app sandbox returned no such screenshot",
-                        shot.file
-                    ))
-                })?;
+                .ok_or_else(|| gap(format!("{}: the app sandbox returned no such screenshot", shot.file)))?;
             if !bytes.starts_with(&PNG_MAGIC) || bytes.len() > MAX_FILE {
-                return Err(gap(format!(
-                    "{}: not a picture within the size cap",
-                    shot.file
-                )));
+                return Err(gap(format!("{}: not a picture within the size cap", shot.file)));
             }
             write_new(&dir.join(&shot.file), bytes).map_err(|g| gap(g.0))?;
-            steps.push(evidence::Step {
-                n: u32::try_from(steps.len() + 1).unwrap_or(u32::MAX),
-                caption: shot.caption.clone(),
-                file: shot.file.clone(),
-            });
+            steps.push(evidence::Step { n: u32::try_from(steps.len() + 1).unwrap_or(u32::MAX), caption: shot.caption.clone(), file: shot.file.clone() });
         }
         // The scan covers every file the folder holds: the report as well as the pictures (a text chunk of one included).
         sweep(dir, &self.secrets).map_err(|g| gap(g.0))?;
@@ -605,44 +469,18 @@ impl AppCapturer<'_> {
                 text: (s.n == 1).then(|| req.gate_report.chars().take(TEXT_SHOWN).collect()),
             })
             .collect();
-        Ok(Captured {
-            dir: dir.to_path_buf(),
-            shots,
-            skipped: plan.skipped,
-        })
+        Ok(Captured { dir: dir.to_path_buf(), shots, skipped: plan.skipped })
     }
 }
 
 fn report_file(plan: &Plan) -> Option<String> {
-    plan.captures.iter().find_map(|c| {
-        if let Capture::Text {
-            file,
-            source: TextSource::GateReport,
-            ..
-        } = c
-        {
-            Some(file.clone())
-        } else {
-            None
-        }
-    })
+    plan.captures.iter().find_map(|c| if let Capture::Text { file, source: TextSource::GateReport, .. } = c { Some(file.clone()) } else { None })
 }
 
 fn plan_caption(plan: &Plan) -> String {
     plan.captures
         .iter()
-        .find_map(|c| {
-            if let Capture::Text {
-                caption,
-                source: TextSource::GateReport,
-                ..
-            } = c
-            {
-                Some(caption.clone())
-            } else {
-                None
-            }
-        })
+        .find_map(|c| if let Capture::Text { caption, source: TextSource::GateReport, .. } = c { Some(caption.clone()) } else { None })
         .unwrap_or_default()
 }
 
@@ -654,11 +492,7 @@ pub struct RoutedCapturer<'a> {
 
 impl Capturer for RoutedCapturer<'_> {
     fn capture(&self, req: &CaptureReq) -> Result<Captured, CaptureError> {
-        if req.flow == Flow::Code {
-            self.app.capture(req)
-        } else {
-            self.host.capture(req)
-        }
+        if req.flow == Flow::Code { self.app.capture(req) } else { self.host.capture(req) }
     }
 }
 
@@ -701,12 +535,7 @@ mod tests {
             parent_env: Vec::new(),
         };
         let store = Store::open(&root.join("t.db")).unwrap();
-        World {
-            _tmp: tmp,
-            gate,
-            wt,
-            store,
-        }
+        World { _tmp: tmp, gate, wt, store }
     }
 
     /// A runner that records its jobs and answers with `answer`.
@@ -723,31 +552,14 @@ mod tests {
     }
 
     fn pictures(job: &GateSandboxJob) -> JobResult {
-        JobResult {
-            exit: 0,
-            out: String::new(),
-            files: job
-                .outputs
-                .iter()
-                .map(|n| (n.clone(), png(n.as_bytes())))
-                .collect(),
-            dropped: vec![],
-        }
+        JobResult { exit: 0, out: String::new(), files: job.outputs.iter().map(|n| (n.clone(), png(n.as_bytes()))).collect(), dropped: vec![] }
     }
 
     fn fake<'a>(answer: impl Fn(&GateSandboxJob) -> JobResult + 'a) -> Fake<'a> {
-        Fake {
-            jobs: RefCell::default(),
-            answer: Box::new(answer),
-        }
+        Fake { jobs: RefCell::default(), answer: Box::new(answer) }
     }
 
-    fn capturer<'a>(
-        w: &'a World,
-        runner: &'a dyn AppRunner,
-        limit: u32,
-        secrets: Vec<String>,
-    ) -> AppCapturer<'a> {
+    fn capturer<'a>(w: &'a World, runner: &'a dyn AppRunner, limit: u32, secrets: Vec<String>) -> AppCapturer<'a> {
         AppCapturer {
             gate: &w.gate,
             runner,
@@ -762,27 +574,14 @@ mod tests {
     }
 
     fn req<'a>(w: &'a World, changed: &'a [String], report: &'a str) -> CaptureReq<'a> {
-        CaptureReq {
-            issue: "CLM-7",
-            dir: &w.wt,
-            head: HEAD,
-            port: 20007,
-            flow: Flow::Code,
-            changed,
-            gate_report: report,
-            database_url: "",
-            now: 1_800_000_000,
-        }
+        CaptureReq { issue: "CLM-7", dir: &w.wt, head: HEAD, port: 20007, flow: Flow::Code, changed, gate_report: report, database_url: "", now: 1_800_000_000 }
     }
 
     /// A small site: pages that load a script and style sheets (some by the build's template path), scripts that import others.
     fn site(w: &World) {
         let web = w.wt.join("web");
         let files = [
-            (
-                "index.html",
-                "<script src=\"v/{{build}}/home.js\"></script><link href=\"v/{{build}}/home.css\" rel=\"stylesheet\">",
-            ),
+            ("index.html", "<script src=\"v/{{build}}/home.js\"></script><link href=\"v/{{build}}/home.css\" rel=\"stylesheet\">"),
             (
                 "street.html",
                 "<script src=\"boot.js\"></script><script src=\"v/{{build}}/app.js\"></script><link href=\"v/{{build}}/app.css\"><link href=\"v/{{build}}/editor.css\">",
@@ -791,16 +590,10 @@ mod tests {
                 "intersection.html",
                 "<a class=\"brand\" href=\"index.html\">x</a><script src=\"boot.js\"></script><script src=\"v/{{build}}/junction.js\"></script><link href=\"v/{{build}}/app.css\">",
             ),
-            (
-                "map.html",
-                "<a href=\"index.html\">x</a><script src='map.js'></script><link href=\"app.css\">",
-            ),
+            ("map.html", "<a href=\"index.html\">x</a><script src='map.js'></script><link href=\"app.css\">"),
             ("app.js", "import { placeParam } from \"./city.js\";\n"),
             ("junction.js", "import { placeParam } from \"./city.js\";\n"),
-            (
-                "map.js",
-                "import { createMapCanvas } from \"./mapcanvas.js\";\n",
-            ),
+            ("map.js", "import { createMapCanvas } from \"./mapcanvas.js\";\n"),
             ("city.js", ""),
             ("home.js", ""),
             ("boot.js", ""),
@@ -824,15 +617,8 @@ mod tests {
         match capturer(&w, &runner, 5, vec![]).capture(&req(&w, &changed, "r")) {
             Ok(_) => {
                 let jobs = runner.jobs.borrow();
-                let urls: Vec<String> = jobs
-                    .iter()
-                    .flat_map(|j| j.command.clone().unwrap())
-                    .filter(|a| a.starts_with("http://"))
-                    .collect();
-                let mut pages: Vec<String> = urls
-                    .iter()
-                    .map(|u| u.rsplit('/').next().unwrap().to_string())
-                    .collect();
+                let urls: Vec<String> = jobs.iter().flat_map(|j| j.command.clone().unwrap()).filter(|a| a.starts_with("http://")).collect();
+                let mut pages: Vec<String> = urls.iter().map(|u| u.rsplit('/').next().unwrap().to_string()).collect();
                 pages.dedup();
                 Ok(pages)
             }
@@ -843,42 +629,21 @@ mod tests {
     #[test]
     fn a_page_script_or_style_sheet_is_shown_by_the_pages_that_load_it() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            pages_for(&["web/junction.js"]),
-            Ok(s(&["intersection.html"]))
-        );
+        assert_eq!(pages_for(&["web/junction.js"]), Ok(s(&["intersection.html"])));
         assert_eq!(pages_for(&["web/app.js"]), Ok(s(&["street.html"])));
-        assert_eq!(
-            pages_for(&["web/home.js", "web/home.css"]),
-            Ok(s(&["index.html"]))
-        );
+        assert_eq!(pages_for(&["web/home.js", "web/home.css"]), Ok(s(&["index.html"])));
         // A style sheet several pages load plans each of them; an imported script is the pages' that load its importers.
-        assert_eq!(
-            pages_for(&["web/app.css"]),
-            Ok(s(&["intersection.html", "map.html", "street.html"]))
-        );
-        assert_eq!(
-            pages_for(&["web/city.js"]),
-            Ok(s(&["intersection.html", "street.html"]))
-        );
+        assert_eq!(pages_for(&["web/app.css"]), Ok(s(&["intersection.html", "map.html", "street.html"])));
+        assert_eq!(pages_for(&["web/city.js"]), Ok(s(&["intersection.html", "street.html"])));
         assert_eq!(pages_for(&["web/mapcanvas.js"]), Ok(s(&["map.html"])));
-        assert_eq!(
-            pages_for(&["web/boot.js", "web/street.html"]),
-            Ok(s(&["intersection.html", "street.html"]))
-        );
+        assert_eq!(pages_for(&["web/boot.js", "web/street.html"]), Ok(s(&["intersection.html", "street.html"])));
     }
 
     #[test]
     fn a_link_to_another_page_does_not_hand_it_the_pages_scripts() {
         // Every fixture page links to index.html, which loads home.js: home.js is still the home page's alone.
-        assert_eq!(
-            pages_for(&["web/home.js"]),
-            Ok(vec!["index.html".to_string()])
-        );
-        assert_eq!(
-            pages_for(&["web/home.css"]),
-            Ok(vec!["index.html".to_string()])
-        );
+        assert_eq!(pages_for(&["web/home.js"]), Ok(vec!["index.html".to_string()]));
+        assert_eq!(pages_for(&["web/home.css"]), Ok(vec!["index.html".to_string()]));
     }
 
     #[test]
@@ -897,14 +662,8 @@ mod tests {
         for map in ["map.js", "mapcanvas.js", "report.js"] {
             assert_eq!(pages(map), s(&["map.html"]), "{map}");
         }
-        assert_eq!(
-            pages("city.js"),
-            s(&["intersection.html", "map.html", "street.html"])
-        );
-        assert_eq!(
-            pages("editor.css"),
-            s(&["compare.html", "intersection.html", "street.html"])
-        );
+        assert_eq!(pages("city.js"), s(&["intersection.html", "map.html", "street.html"]));
+        assert_eq!(pages("editor.css"), s(&["compare.html", "intersection.html", "street.html"]));
         assert_eq!(pages("tray.css"), s(&["intersection.html", "street.html"]));
     }
 
@@ -916,30 +675,18 @@ mod tests {
             std::fs::write(many.wt.join(format!("web/f{n}.js")), "").unwrap();
         }
         let runner = fake(pictures);
-        let why = gap_of(capturer(&many, &runner, 5, vec![]).capture(&req(
-            &many,
-            &paths(&["web/junction.js"]),
-            "r",
-        )));
+        let why = gap_of(capturer(&many, &runner, 5, vec![]).capture(&req(&many, &paths(&["web/junction.js"]), "r")));
         assert!(why.contains("too many files"), "{why}");
         let big = world();
         site(&big);
         for n in 0..9 {
             std::fs::write(big.wt.join(format!("web/big{n}.js")), vec![b'a'; 1_000_000]).unwrap();
         }
-        let why = gap_of(capturer(&big, &runner, 5, vec![]).capture(&req(
-            &big,
-            &paths(&["web/junction.js"]),
-            "r",
-        )));
+        let why = gap_of(capturer(&big, &runner, 5, vec![]).capture(&req(&big, &paths(&["web/junction.js"]), "r")));
         assert!(why.contains("too large"), "{why}");
         assert!(runner.jobs.borrow().is_empty());
         // A branch that changes no web file is not held up by the folder's size.
-        assert!(
-            capturer(&big, &runner, 5, vec![])
-                .capture(&req(&big, &paths(&["crates/x/a.rs"]), "r"))
-                .is_ok()
-        );
+        assert!(capturer(&big, &runner, 5, vec![]).capture(&req(&big, &paths(&["crates/x/a.rs"]), "r")).is_ok());
     }
 
     #[test]
@@ -950,11 +697,7 @@ mod tests {
         std::fs::rename(w.wt.join("web"), &elsewhere).unwrap();
         std::os::unix::fs::symlink(&elsewhere, w.wt.join("web")).unwrap();
         let runner = fake(pictures);
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/junction.js"]),
-            "r",
-        )));
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/junction.js"]), "r")));
         assert!(why.contains("is a link"), "{why}");
         assert!(runner.jobs.borrow().is_empty());
     }
@@ -963,30 +706,10 @@ mod tests {
     fn a_web_entry_that_is_not_a_plain_file_makes_every_changed_web_file_a_gap() {
         // (what replaces the entry, the entry, the changed file, the part of the gap naming it)
         let cases = [
-            (
-                "a linked script",
-                "junction.js",
-                "web/city.js",
-                "web/junction.js",
-            ),
-            (
-                "a linked page",
-                "intersection.html",
-                "web/city.js",
-                "web/intersection.html",
-            ),
-            (
-                "a folder named like a script",
-                "boot.js",
-                "web/app.css",
-                "web/boot.js",
-            ),
-            (
-                "a name that is not plain",
-                "cafe\u{301}.js",
-                "web/city.js",
-                "cafe",
-            ),
+            ("a linked script", "junction.js", "web/city.js", "web/junction.js"),
+            ("a linked page", "intersection.html", "web/city.js", "web/intersection.html"),
+            ("a folder named like a script", "boot.js", "web/app.css", "web/boot.js"),
+            ("a name that is not plain", "cafe\u{301}.js", "web/city.js", "cafe"),
         ];
         for (what, entry, changed, named) in cases {
             let w = world();
@@ -1002,12 +725,8 @@ mod tests {
                 _ => std::fs::write(&path, "x").unwrap(),
             }
             let runner = fake(pictures);
-            let why =
-                gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&[changed]), "r")));
-            assert!(
-                why.contains(named) && why.contains("could not be read as a plain file"),
-                "{what}: {why}"
-            );
+            let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&[changed]), "r")));
+            assert!(why.contains(named) && why.contains("could not be read as a plain file"), "{what}: {why}");
             assert!(runner.jobs.borrow().is_empty(), "{what}");
         }
     }
@@ -1019,21 +738,14 @@ mod tests {
         std::fs::remove_dir_all(w.wt.join("web")).unwrap();
         std::fs::write(w.wt.join("web"), "x").unwrap();
         let runner = fake(pictures);
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/junction.js"]),
-            "r",
-        )));
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/junction.js"]), "r")));
         assert!(why.contains("web/ could not be listed"), "{why}");
         assert!(runner.jobs.borrow().is_empty());
     }
 
     #[test]
     fn a_page_that_cannot_be_read_as_text_makes_every_changed_web_file_a_gap() {
-        let cases: [(&str, Vec<u8>); 2] = [
-            ("too large", vec![b'a'; 1_100_000]),
-            ("not text", vec![0xff, 0xfe, 0x00, 0xc3, 0x28]),
-        ];
+        let cases: [(&str, Vec<u8>); 2] = [("too large", vec![b'a'; 1_100_000]), ("not text", vec![0xff, 0xfe, 0x00, 0xc3, 0x28])];
         for (name, bytes) in cases {
             let w = world();
             site(&w);
@@ -1041,15 +753,8 @@ mod tests {
             // be the only page of the change.
             std::fs::write(w.wt.join("web/intersection.html"), bytes).unwrap();
             let runner = fake(pictures);
-            let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-                &w,
-                &paths(&["web/city.js"]),
-                "r",
-            )));
-            assert!(
-                why.contains("web/intersection.html could not be read as text"),
-                "{name}: {why}"
-            );
+            let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/city.js"]), "r")));
+            assert!(why.contains("web/intersection.html could not be read as text"), "{name}: {why}");
             assert!(runner.jobs.borrow().is_empty(), "{name}");
         }
         // The same for a script or a style sheet.
@@ -1057,15 +762,8 @@ mod tests {
         site(&w);
         std::fs::write(w.wt.join("web/junction.js"), [0xffu8, 0xfe]).unwrap();
         let runner = fake(pictures);
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/app.css"]),
-            "r",
-        )));
-        assert!(
-            why.contains("web/junction.js could not be read as text"),
-            "{why}"
-        );
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/app.css"]), "r")));
+        assert!(why.contains("web/junction.js could not be read as text"), "{why}");
     }
 
     #[test]
@@ -1076,76 +774,29 @@ mod tests {
             std::fs::write(w.wt.join(format!("web/n{n}.txt")), "").unwrap();
         }
         let runner = fake(pictures);
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/junction.js"]),
-            "r",
-        )));
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/junction.js"]), "r")));
         assert!(why.contains("lists more than 2000 entries"), "{why}");
     }
 
     #[test]
     fn a_web_file_no_page_loads_is_a_gap_never_a_skip() {
-        for changed in [
-            &["web/orphan.js"][..],
-            &["web/icon-192.png"],
-            &["web/fonts/x.woff2"],
-            &["crates/x/a.rs", "web/nothing.css"],
-        ] {
+        for changed in [&["web/orphan.js"][..], &["web/icon-192.png"], &["web/fonts/x.woff2"], &["crates/x/a.rs", "web/nothing.css"]] {
             let why = pages_for(changed).unwrap_err();
-            assert!(
-                why.contains("no page of the app loads it"),
-                "{changed:?}: {why}"
-            );
+            assert!(why.contains("no page of the app loads it"), "{changed:?}: {why}");
         }
         // Vendored code, the built module and the data are not the branch's pages.
-        for changed in [
-            &["web/vendor/maplibre.js"][..],
-            &["web/pkg/x.js"],
-            &["web/data/metro/a.json"],
-        ] {
+        for changed in [&["web/vendor/maplibre.js"][..], &["web/pkg/x.js"], &["web/data/metro/a.json"]] {
             assert_eq!(pages_for(changed), Ok(vec![]), "{changed:?}");
         }
     }
 
     #[test]
     fn more_than_six_pages_is_a_gap() {
-        let plan = plan_code(
-            &paths(&[
-                "web/a.html",
-                "web/b.html",
-                "web/c.html",
-                "web/d.html",
-                "web/e.html",
-                "web/f.html",
-                "web/g.html",
-            ]),
-            20007,
-            Path::new("/e"),
-        );
-        assert!(
-            plan.captures
-                .iter()
-                .any(|c| matches!(c, Capture::Gap(why) if why.contains("more than 6")))
-        );
-        assert!(
-            !plan
-                .captures
-                .iter()
-                .any(|c| matches!(c, Capture::Screenshot { .. }))
-        );
-        let six = plan_code(
-            &paths(&[
-                "web/a.html",
-                "web/b.html",
-                "web/c.html",
-                "web/d.html",
-                "web/e.html",
-                "web/f.html",
-            ]),
-            20007,
-            Path::new("/e"),
-        );
+        let plan =
+            plan_code(&paths(&["web/a.html", "web/b.html", "web/c.html", "web/d.html", "web/e.html", "web/f.html", "web/g.html"]), 20007, Path::new("/e"));
+        assert!(plan.captures.iter().any(|c| matches!(c, Capture::Gap(why) if why.contains("more than 6"))));
+        assert!(!plan.captures.iter().any(|c| matches!(c, Capture::Screenshot { .. })));
+        let six = plan_code(&paths(&["web/a.html", "web/b.html", "web/c.html", "web/d.html", "web/e.html", "web/f.html"]), 20007, Path::new("/e"));
         assert!(!six.captures.iter().any(|c| matches!(c, Capture::Gap(_))));
     }
 
@@ -1159,10 +810,7 @@ mod tests {
         let mut loose = Vec::new();
         for entry in std::fs::read_dir(&web).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().is_file()
-                && (name.ends_with(".js") || name.ends_with(".css"))
-                && read_site(&root).pages_of(&name).is_empty()
-            {
+            if entry.path().is_file() && (name.ends_with(".js") || name.ends_with(".css")) && read_site(&root).pages_of(&name).is_empty() {
                 loose.push(name);
             }
         }
@@ -1182,11 +830,7 @@ mod tests {
 
     #[test]
     fn the_plan_has_the_reports_then_both_languages_per_page_and_gaps_for_the_rest() {
-        let plan = plan_code(
-            &paths(&["crates/x/src/a.rs", "web/map.html", "web/about.html"]),
-            20007,
-            Path::new("/e"),
-        );
+        let plan = plan_code(&paths(&["crates/x/src/a.rs", "web/map.html", "web/about.html"]), 20007, Path::new("/e"));
         let files: Vec<&str> = plan
             .captures
             .iter()
@@ -1195,78 +839,27 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        assert_eq!(
-            files,
-            [
-                "01-gate-report.txt",
-                "02-map-en.png",
-                "03-map-fr-CA.png",
-                "04-about-en.png",
-                "05-about-fr-CA.png"
-            ]
-        );
-        let Capture::Screenshot { url, spec, .. } = &plan.captures[2] else {
-            panic!()
-        };
+        assert_eq!(files, ["01-gate-report.txt", "02-map-en.png", "03-map-fr-CA.png", "04-about-en.png", "05-about-fr-CA.png"]);
+        let Capture::Screenshot { url, spec, .. } = &plan.captures[2] else { panic!() };
         assert_eq!(url, "http://127.0.0.1:20007/map.html");
-        assert!(
-            spec.args.windows(2).any(|w| w == ["--lang", "fr-CA"]),
-            "{spec:?}"
-        );
+        assert!(spec.args.windows(2).any(|w| w == ["--lang", "fr-CA"]), "{spec:?}");
         // A branch with no page of the app has the gate reports alone: nothing to show is no gap.
-        for none in [
-            paths(&["crates/x/src/a.rs"]),
-            paths(&["web/vendor/m.js", "web/pkg/a.wasm"]),
-            paths(&[]),
-        ] {
+        for none in [paths(&["crates/x/src/a.rs"]), paths(&["web/vendor/m.js", "web/pkg/a.wasm"]), paths(&[])] {
             let plan = plan_code(&none, 20007, Path::new("/e"));
-            assert!(
-                matches!(plan.captures.as_slice(), [Capture::Text { .. }]),
-                "{none:?}: {plan:?}"
-            );
+            assert!(matches!(plan.captures.as_slice(), [Capture::Text { .. }]), "{none:?}: {plan:?}");
         }
         // The pictures say what they are: the first load of the page, not the feature exercised.
-        let Capture::Screenshot { caption, .. } = &plan.captures[1] else {
-            panic!()
-        };
-        assert!(
-            caption.contains("initial load")
-                && caption.contains("requested URL")
-                && caption.contains("not the feature exercised"),
-            "{caption}"
-        );
-        let hostile = plan_code(
-            &paths(&["web/a b.html", "web/../x.html"]),
-            20007,
-            Path::new("/e"),
-        );
-        assert_eq!(
-            hostile
-                .captures
-                .iter()
-                .filter(|c| matches!(c, Capture::Gap(_)))
-                .count(),
-            2
-        );
-        assert!(
-            !hostile
-                .captures
-                .iter()
-                .any(|c| matches!(c, Capture::Screenshot { .. }))
-        );
+        let Capture::Screenshot { caption, .. } = &plan.captures[1] else { panic!() };
+        assert!(caption.contains("initial load") && caption.contains("requested URL") && caption.contains("not the feature exercised"), "{caption}");
+        let hostile = plan_code(&paths(&["web/a b.html", "web/../x.html"]), 20007, Path::new("/e"));
+        assert_eq!(hostile.captures.iter().filter(|c| matches!(c, Capture::Gap(_))).count(), 2);
+        assert!(!hostile.captures.iter().any(|c| matches!(c, Capture::Screenshot { .. })));
     }
 
     #[test]
     fn plan_capture_plans_the_code_flow_with_this_plan() {
         let changed = paths(&["web/map.html"]);
-        let plan = plan_capture(
-            Flow::Code,
-            &changed,
-            &Facts::new(),
-            &[],
-            20007,
-            Path::new("/e"),
-        );
+        let plan = plan_capture(Flow::Code, &changed, &Facts::new(), &[], 20007, Path::new("/e"));
         assert_eq!(plan, plan_code(&changed, 20007, Path::new("/e")));
     }
 
@@ -1280,67 +873,28 @@ mod tests {
             pictures(job)
         });
         let changed = paths(&["crates/x/src/a.rs", "web/map.js"]);
-        let captured = capturer(&w, &runner, 5, vec![])
-            .capture(&req(&w, &changed, "red\n\ngreen"))
-            .unwrap();
+        let captured = capturer(&w, &runner, 5, vec![]).capture(&req(&w, &changed, "red\n\ngreen")).unwrap();
         // One job, the app step, the trusted script from the read-only main mount, over a copy of the issue's workspace.
         let jobs = runner.jobs.borrow();
         assert_eq!(jobs.len(), 1);
         let job = &jobs[0];
-        assert_eq!(
-            (
-                job.step.as_str(),
-                job.workspace.as_path(),
-                job.head.as_str(),
-                job.port
-            ),
-            ("app", w.wt.as_path(), HEAD, 20007)
-        );
+        assert_eq!((job.step.as_str(), job.workspace.as_path(), job.head.as_str(), job.port), ("app", w.wt.as_path(), HEAD, 20007));
         let command = job.command.clone().unwrap();
         assert_eq!(command[..3], ["sh", APP_SCRIPT, "20007"]);
-        assert_eq!(
-            command[3..],
-            [
-                "en-CA",
-                "http://127.0.0.1:20007/map.html",
-                "02-map-en.png",
-                "fr-CA",
-                "http://127.0.0.1:20007/map.html",
-                "03-map-fr-CA.png"
-            ]
-        );
+        assert_eq!(command[3..], ["en-CA", "http://127.0.0.1:20007/map.html", "02-map-en.png", "fr-CA", "http://127.0.0.1:20007/map.html", "03-map-fr-CA.png"]);
         assert_eq!(job.outputs, ["02-map-en.png", "03-map-fr-CA.png"]);
         assert!(job.red.is_none() && job.faults_file.is_none() && job.report.is_none());
         crate::gates::sandbox::valid_job(job).unwrap();
         // The capture held a heavy lease while it ran, and let it go.
-        assert_eq!(
-            (
-                *during.borrow(),
-                w.store.running_heavy(1_800_000_000).unwrap()
-            ),
-            (Some(1), 0)
-        );
+        assert_eq!((*during.borrow(), w.store.running_heavy(1_800_000_000).unwrap()), (Some(1), 0));
         // What came back is in the evidence folder, outside the worktree, with the report first.
         assert!(!captured.dir.starts_with(&w.wt));
         let names: Vec<&str> = captured.shots.iter().map(|s| s.file.as_str()).collect();
-        assert_eq!(
-            names,
-            ["01-gate-report.txt", "02-map-en.png", "03-map-fr-CA.png"]
-        );
+        assert_eq!(names, ["01-gate-report.txt", "02-map-en.png", "03-map-fr-CA.png"]);
         assert_eq!(captured.shots[0].text.as_deref(), Some("red\n\ngreen"));
-        assert_eq!(
-            std::fs::read_to_string(captured.dir.join("01-gate-report.txt")).unwrap(),
-            "red\n\ngreen"
-        );
-        assert!(
-            std::fs::read(captured.dir.join("02-map-en.png"))
-                .unwrap()
-                .starts_with(&PNG_MAGIC)
-        );
-        assert_eq!(
-            captured.shots.iter().map(|s| s.n).collect::<Vec<_>>(),
-            [1, 2, 3]
-        );
+        assert_eq!(std::fs::read_to_string(captured.dir.join("01-gate-report.txt")).unwrap(), "red\n\ngreen");
+        assert!(std::fs::read(captured.dir.join("02-map-en.png")).unwrap().starts_with(&PNG_MAGIC));
+        assert_eq!(captured.shots.iter().map(|s| s.n).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]
@@ -1361,17 +915,11 @@ mod tests {
                 verdict_path: None,
             })
             .unwrap();
-        assert_eq!(
-            busy.capture(&req(&w, &changed, "r")),
-            Err(CaptureError::Busy)
-        );
+        assert_eq!(busy.capture(&req(&w, &changed, "r")), Err(CaptureError::Busy));
         assert!(runner.jobs.borrow().is_empty());
         let mut docs = req(&w, &changed, "r");
         docs.flow = Flow::Docs;
-        assert!(matches!(
-            capturer(&w, &runner, 5, vec![]).capture(&docs),
-            Err(CaptureError::Gap(_))
-        ));
+        assert!(matches!(capturer(&w, &runner, 5, vec![]).capture(&docs), Err(CaptureError::Gap(_))));
         assert!(runner.jobs.borrow().is_empty());
     }
 
@@ -1403,18 +951,10 @@ mod tests {
         for (name, answer, report) in cases {
             let w = world();
             let runner = fake(answer);
-            let report = if report == "gate report" {
-                "clean report".to_string()
-            } else {
-                format!("report with {report}")
-            };
-            let result = capturer(&w, &runner, 5, vec!["the-exact-secret-value".into()])
-                .capture(&req(&w, &changed, &report));
+            let report = if report == "gate report" { "clean report".to_string() } else { format!("report with {report}") };
+            let result = capturer(&w, &runner, 5, vec!["the-exact-secret-value".into()]).capture(&req(&w, &changed, &report));
             let why = gap_of(result);
-            assert!(
-                !why.contains(TOKEN) && !why.contains("the-exact-secret-value"),
-                "{name}: {why}"
-            );
+            assert!(!why.contains(TOKEN) && !why.contains("the-exact-secret-value"), "{name}: {why}");
             assert!(why.contains("not published"), "{name}: {why}");
             // Nothing is left of the capture: no folder holds the token.
             let folder = w.gate.scratch_dir.join("clm-7/evidence-1");
@@ -1426,36 +966,12 @@ mod tests {
     #[test]
     fn a_secret_in_the_sandbox_output_is_not_repeated_in_the_gap() {
         let w = world();
-        let runner = fake(|_| JobResult {
-            exit: 1,
-            out: format!("boom {TOKEN}\n"),
-            files: vec![],
-            dropped: vec![],
-        });
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/map.html"]),
-            "r",
-        )));
-        assert!(
-            why.contains("exit 1") && why.contains("withheld") && !why.contains(TOKEN),
-            "{why}"
-        );
-        let runner = fake(|_| JobResult {
-            exit: 1,
-            out: "failed @everyone\n".into(),
-            files: vec![],
-            dropped: vec![],
-        });
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/map.html"]),
-            "r",
-        )));
-        assert!(
-            !why.contains("@everyone") && why.contains("failed"),
-            "{why}"
-        );
+        let runner = fake(|_| JobResult { exit: 1, out: format!("boom {TOKEN}\n"), files: vec![], dropped: vec![] });
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/map.html"]), "r")));
+        assert!(why.contains("exit 1") && why.contains("withheld") && !why.contains(TOKEN), "{why}");
+        let runner = fake(|_| JobResult { exit: 1, out: "failed @everyone\n".into(), files: vec![], dropped: vec![] });
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/map.html"]), "r")));
+        assert!(!why.contains("@everyone") && why.contains("failed"), "{why}");
     }
 
     #[test]
@@ -1463,78 +979,27 @@ mod tests {
         let changed = paths(&["web/map.html"]);
         let w = world();
         // The sandbox ran and returned nothing.
-        let none = fake(|_| JobResult {
-            exit: 0,
-            out: String::new(),
-            files: vec![],
-            dropped: vec![],
-        });
-        assert!(
-            gap_of(capturer(&w, &none, 5, vec![]).capture(&req(&w, &changed, "r")))
-                .contains("no screenshot")
-        );
+        let none = fake(|_| JobResult { exit: 0, out: String::new(), files: vec![], dropped: vec![] });
+        assert!(gap_of(capturer(&w, &none, 5, vec![]).capture(&req(&w, &changed, "r"))).contains("no screenshot"));
         // One of two came back; one was dropped by the runner; a wrong picture; a failing run.
-        let half = fake(|job| JobResult {
-            files: pictures(job).files.into_iter().take(1).collect(),
-            ..pictures(job)
-        });
-        assert!(
-            gap_of(capturer(&w, &half, 5, vec![]).capture(&req(&w, &changed, "r")))
-                .contains("03-map-fr-CA.png")
-        );
-        let dropped = fake(|job| JobResult {
-            dropped: vec!["02-map-en.png: too large".into()],
-            ..pictures(job)
-        });
-        assert!(
-            gap_of(capturer(&w, &dropped, 5, vec![]).capture(&req(&w, &changed, "r")))
-                .contains("too large")
-        );
-        let wrong = fake(|job| JobResult {
-            files: job
-                .outputs
-                .iter()
-                .map(|n| (n.clone(), b"not a picture".to_vec()))
-                .collect(),
-            ..pictures(job)
-        });
-        assert!(
-            gap_of(capturer(&w, &wrong, 5, vec![]).capture(&req(&w, &changed, "r")))
-                .contains("picture")
-        );
-        let failing = fake(|job| JobResult {
-            exit: 2,
-            out: "REFUSED gate sandbox: x\n".into(),
-            ..pictures(job)
-        });
-        assert!(
-            gap_of(capturer(&w, &failing, 5, vec![]).capture(&req(&w, &changed, "r")))
-                .contains("exit 2")
-        );
+        let half = fake(|job| JobResult { files: pictures(job).files.into_iter().take(1).collect(), ..pictures(job) });
+        assert!(gap_of(capturer(&w, &half, 5, vec![]).capture(&req(&w, &changed, "r"))).contains("03-map-fr-CA.png"));
+        let dropped = fake(|job| JobResult { dropped: vec!["02-map-en.png: too large".into()], ..pictures(job) });
+        assert!(gap_of(capturer(&w, &dropped, 5, vec![]).capture(&req(&w, &changed, "r"))).contains("too large"));
+        let wrong = fake(|job| JobResult { files: job.outputs.iter().map(|n| (n.clone(), b"not a picture".to_vec())).collect(), ..pictures(job) });
+        assert!(gap_of(capturer(&w, &wrong, 5, vec![]).capture(&req(&w, &changed, "r"))).contains("picture"));
+        let failing = fake(|job| JobResult { exit: 2, out: "REFUSED gate sandbox: x\n".into(), ..pictures(job) });
+        assert!(gap_of(capturer(&w, &failing, 5, vec![]).capture(&req(&w, &changed, "r"))).contains("exit 2"));
         // No gap leaves a folder or a lease behind.
         assert_eq!(w.store.running_heavy(1_800_000_000).unwrap(), 0);
-        assert!(
-            std::fs::read_dir(w.gate.scratch_dir.join("clm-7"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
+        assert!(std::fs::read_dir(w.gate.scratch_dir.join("clm-7")).unwrap().next().is_none());
     }
 
     #[test]
     fn a_planned_page_with_no_screenshot_is_a_gap() {
         let w = world();
-        let none = fake(|_| JobResult {
-            exit: 0,
-            out: String::new(),
-            files: vec![],
-            dropped: vec![],
-        });
-        let why = gap_of(capturer(&w, &none, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/map.html"]),
-            "r",
-        )));
+        let none = fake(|_| JobResult { exit: 0, out: String::new(), files: vec![], dropped: vec![] });
+        let why = gap_of(capturer(&w, &none, 5, vec![]).capture(&req(&w, &paths(&["web/map.html"]), "r")));
         assert!(why.contains("no screenshot"), "{why}");
         assert_eq!(none.jobs.borrow().len(), 1);
     }
@@ -1544,47 +1009,23 @@ mod tests {
         let w = world();
         let runner = fake(pictures);
         let backend = paths(&["crates/cityloom_server/src/a.rs", "Cargo.lock"]);
-        let captured = capturer(&w, &runner, 5, vec![])
-            .capture(&req(&w, &backend, "red\n\ngreen"))
-            .unwrap();
+        let captured = capturer(&w, &runner, 5, vec![]).capture(&req(&w, &backend, "red\n\ngreen")).unwrap();
         assert!(runner.jobs.borrow().is_empty(), "no app job is started");
         assert_eq!(captured.shots.len(), 1);
-        assert_eq!(
-            (
-                captured.shots[0].file.as_str(),
-                captured.shots[0].text.as_deref()
-            ),
-            ("01-gate-report.txt", Some("red\n\ngreen"))
-        );
-        assert_eq!(
-            std::fs::read_to_string(captured.dir.join("01-gate-report.txt")).unwrap(),
-            "red\n\ngreen"
-        );
+        assert_eq!((captured.shots[0].file.as_str(), captured.shots[0].text.as_deref()), ("01-gate-report.txt", Some("red\n\ngreen")));
+        assert_eq!(std::fs::read_to_string(captured.dir.join("01-gate-report.txt")).unwrap(), "red\n\ngreen");
         assert_eq!(w.store.running_heavy(1_800_000_000).unwrap(), 0);
         // The report is still scanned.
         let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &backend, TOKEN)));
-        assert!(
-            why.contains("not published") && !why.contains(TOKEN),
-            "{why}"
-        );
+        assert!(why.contains("not published") && !why.contains(TOKEN), "{why}");
     }
 
     #[test]
     fn what_the_runner_dropped_is_scanned_before_it_is_shown() {
         let w = world();
-        let runner = fake(|job| JobResult {
-            dropped: vec![format!("02-map-en.png: {TOKEN} @all")],
-            ..pictures(job)
-        });
-        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(
-            &w,
-            &paths(&["web/map.html"]),
-            "r",
-        )));
-        assert!(
-            !why.contains(TOKEN) && !why.contains("@all") && why.contains("withheld"),
-            "{why}"
-        );
+        let runner = fake(|job| JobResult { dropped: vec![format!("02-map-en.png: {TOKEN} @all")], ..pictures(job) });
+        let why = gap_of(capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/map.html"]), "r")));
+        assert!(!why.contains(TOKEN) && !why.contains("@all") && why.contains("withheld"), "{why}");
     }
 
     #[test]
@@ -1595,9 +1036,7 @@ mod tests {
             r.files.push(("extra.png".into(), png(b"x")));
             r
         });
-        let captured = capturer(&w, &runner, 5, vec![])
-            .capture(&req(&w, &paths(&["web/map.html"]), "r"))
-            .unwrap();
+        let captured = capturer(&w, &runner, 5, vec![]).capture(&req(&w, &paths(&["web/map.html"]), "r")).unwrap();
         assert!(!captured.dir.join("extra.png").exists());
         assert_eq!(captured.shots.len(), 3);
     }
@@ -1611,24 +1050,15 @@ mod tests {
                 Err(CaptureError::Busy)
             }
         }
-        let (host, app) = (
-            Named("host", RefCell::default()),
-            Named("app", RefCell::default()),
-        );
+        let (host, app) = (Named("host", RefCell::default()), Named("app", RefCell::default()));
         let w = world();
         let changed = paths(&[]);
-        let routed = RoutedCapturer {
-            host: &host,
-            app: &app,
-        };
+        let routed = RoutedCapturer { host: &host, app: &app };
         for flow in [Flow::Docs, Flow::Tests, Flow::Code] {
             let mut r = req(&w, &changed, "r");
             r.flow = flow;
             let _ = routed.capture(&r);
         }
-        assert_eq!(
-            (host.1.borrow().len(), app.1.borrow().clone()),
-            (2, vec!["app"])
-        );
+        assert_eq!((host.1.borrow().len(), app.1.borrow().clone()), (2, vec!["app"]));
     }
 }

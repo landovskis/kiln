@@ -116,10 +116,7 @@ mod tests {
     }
 
     fn header<'a>(r: &'a Resp, name: &str) -> Option<&'a str> {
-        r.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
     #[test]
@@ -138,15 +135,8 @@ mod tests {
         ] {
             let r = static_response(&site, path);
             assert_eq!(r.status, 200, "{path}");
-            assert!(
-                header(&r, "Content-Type").unwrap().starts_with(ty),
-                "{path}"
-            );
-            assert_eq!(
-                header(&r, "X-Content-Type-Options"),
-                Some("nosniff"),
-                "{path}"
-            );
+            assert!(header(&r, "Content-Type").unwrap().starts_with(ty), "{path}");
+            assert_eq!(header(&r, "X-Content-Type-Options"), Some("nosniff"), "{path}");
             assert_eq!(header(&r, "Cache-Control"), Some("no-cache"), "{path}");
         }
     }
