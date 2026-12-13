@@ -7,7 +7,7 @@ Kiln is the software factory's coordinator, written in Rust, with the gates arou
 
 ## Commands
 
-`just` lists the recipes; `just check` runs all of them.
+`just` lists the recipes; `just check` runs every check.
 
 ## Layout
 
