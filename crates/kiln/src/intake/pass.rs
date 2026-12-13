@@ -22,14 +22,14 @@ use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
 use crate::gates::faults::{FaultsCheck, FaultsOutcome};
-use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
+use crate::intake::queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
+use crate::intake::triage_cmd::{issue_block_all, read_texts, run_result};
 use crate::linear::projects::Scope;
 use crate::linear::write::IssueWriter;
 use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station};
 use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
-use crate::triage_cmd::{issue_block_all, read_texts, run_result};
 
 /// What a station run came to. `Failed` means nothing may be written: the run says nothing about the issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1874,7 +1874,7 @@ mod tests {
 
     use kiln_core::queue::Candidate;
 
-    use crate::intake_queue::WorkingIssue;
+    use crate::intake::queue::WorkingIssue;
     use crate::shared::source::{BranchPrs, PrSource};
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";

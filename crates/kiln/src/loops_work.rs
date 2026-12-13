@@ -10,12 +10,12 @@ use kiln_core::trust::Trust;
 use crate::git::github::ShellGh;
 use crate::implement_cmd::{self, ImplementDeps, ImplementEnd};
 use crate::implement_pass::ImplementOpts;
-use crate::intake_pass::{self, IntakeOpts, IntakeReport};
+use crate::intake::pass::{self, IntakeOpts, IntakeReport};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
-use crate::{gates::faults, git::github, sandbox, triage_cmd};
+use crate::{gates::faults, git::github, intake::triage_cmd, sandbox};
 
 /// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -138,7 +138,7 @@ fn intake_pass_once(
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
         triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)?;
-        claude = Some(intake_pass::ClaudeStations {
+        claude = Some(pass::ClaudeStations {
             cfg: &cfg,
             runner,
             root: &args.root,
@@ -155,11 +155,11 @@ fn intake_pass_once(
         });
     }
     let idle = crate::NoStation;
-    let stations: &dyn intake_pass::Stations = claude.as_ref().map_or(&idle, |c| c);
+    let stations: &dyn pass::Stations = claude.as_ref().map_or(&idle, |c| c);
     let faults: &dyn faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
-    let env = intake_pass::IntakeEnv {
+    let env = pass::IntakeEnv {
         cfg: &cfg,
         trust: &trust,
         issues: &linear,
@@ -176,7 +176,7 @@ fn intake_pass_once(
         github::GitHub::new(cfg.repo.clone(), github::Gh),
         github::OriginGit::new(cfg.main_checkout.clone()),
     );
-    let sources = intake_pass::IntakeSources {
+    let sources = pass::IntakeSources {
         queue: &linear,
         prs: &prs,
         open: &prs,
@@ -184,7 +184,7 @@ fn intake_pass_once(
     };
 
     let started_at = now();
-    let report = intake_pass::intake_once(&env, &sources, opts);
+    let report = pass::intake_once(&env, &sources, opts);
     let ended_at = now();
     let log = store.as_ref().map(|st| st as &dyn crate::PassLog);
     let ok = crate::finish_pass(

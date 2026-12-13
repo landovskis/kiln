@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use kiln_core::queue::Candidate;
 
-use crate::intake_queue::{QueueSource, WorkingIssue};
+use crate::intake::queue::{QueueSource, WorkingIssue};
 use crate::shared::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError};
 
 pub const LINEAR_URL: &str = "https://api.linear.app/graphql";

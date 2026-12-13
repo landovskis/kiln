@@ -17,8 +17,7 @@ mod implement_pass;
 mod implement_real;
 mod import;
 mod import_modes;
-mod intake_pass;
-mod intake_queue;
+mod intake;
 mod integrate;
 mod linear;
 mod loops;
@@ -34,7 +33,6 @@ mod site;
 mod sonar;
 mod status;
 mod store;
-mod triage_cmd;
 mod workspace;
 
 use std::io::Write;
@@ -85,9 +83,9 @@ struct Args {
     /// `--apply`: act, when `owners.json` gives the loop to Kiln. Without it, a dry run.
     apply: bool,
     /// `station run triage` or `triage compare`.
-    triage: Option<triage_cmd::TriageCmd>,
+    triage: Option<intake::triage_cmd::TriageCmd>,
     /// `intake once`.
-    intake: Option<intake_pass::IntakeOpts>,
+    intake: Option<intake::pass::IntakeOpts>,
     /// `merge once` or `merge clear`.
     merge: Option<MergeCmd>,
     /// `--repo <owner/name>`: which paired repository a single-repository command works in.
@@ -112,7 +110,7 @@ fn parse_triage(args: &[String]) -> Result<Args, String> {
         rest.next().map(String::as_str),
     ) {
         (Some("station"), Some("run"), Some("triage")) => None,
-        (Some("triage"), Some("compare"), _) => Some(triage_cmd::DEFAULT_LIMIT),
+        (Some("triage"), Some("compare"), _) => Some(intake::triage_cmd::DEFAULT_LIMIT),
         _ => return Err(USAGE.to_string()),
     };
     // `triage compare` has no further positional word, so the third word was already an option.
@@ -140,7 +138,7 @@ fn parse_triage(args: &[String]) -> Result<Args, String> {
             other
                 if command.is_none()
                     && identifier.is_none()
-                    && triage_cmd::valid_identifier(other) =>
+                    && intake::triage_cmd::valid_identifier(other) =>
             {
                 identifier = Some(other.to_string())
             }
@@ -148,8 +146,8 @@ fn parse_triage(args: &[String]) -> Result<Args, String> {
         }
     }
     let triage = match (limit, identifier) {
-        (Some(limit), None) => triage_cmd::TriageCmd::Compare { limit },
-        (None, Some(identifier)) => triage_cmd::TriageCmd::Run { identifier },
+        (Some(limit), None) => intake::triage_cmd::TriageCmd::Compare { limit },
+        (None, Some(identifier)) => intake::triage_cmd::TriageCmd::Run { identifier },
         _ => {
             return Err(format!(
                 "station run triage needs an issue identifier such as CLM-12\n{USAGE}"
@@ -182,8 +180,11 @@ fn parse_intake(args: &[String]) -> Result<Args, String> {
         return Err(USAGE.to_string());
     }
     let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut opts) =
-        (None, PathBuf::from("."), intake_pass::IntakeOpts::default());
+    let (mut config, mut root, mut opts) = (
+        None,
+        PathBuf::from("."),
+        intake::pass::IntakeOpts::default(),
+    );
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
@@ -505,11 +506,11 @@ fn run_deploy(args: &Args) -> Result<bool, String> {
 /// The `[runner]` settings a station command needs, or the exit code and the problems (one per line).
 fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, String)> {
     cfg.runner()
-        .map_err(|problems| (triage_cmd::EXIT_REFUSED, problems.join("\n")))
+        .map_err(|problems| (intake::triage_cmd::EXIT_REFUSED, problems.join("\n")))
 }
 
 /// Runs a triage command against the real Linear, `sbx`, git and clock. Returns the exit code.
-fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String> {
+fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8, String> {
     let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
     let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
     let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
@@ -529,7 +530,7 @@ fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String
             .and_then(|d| i64::try_from(d.as_secs()).ok())
             .unwrap_or(0)
     };
-    let env = triage_cmd::Env {
+    let env = intake::triage_cmd::Env {
         cfg: &cfg,
         runner,
         root: &root,
@@ -543,11 +544,11 @@ fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
     Ok(match command {
-        triage_cmd::TriageCmd::Run { identifier } => {
-            triage_cmd::station_run(&env, identifier, &mut out, &mut err)
+        intake::triage_cmd::TriageCmd::Run { identifier } => {
+            intake::triage_cmd::station_run(&env, identifier, &mut out, &mut err)
         }
-        triage_cmd::TriageCmd::Compare { limit } => {
-            triage_cmd::compare(&env, *limit, &mut out, &mut err)
+        intake::triage_cmd::TriageCmd::Compare { limit } => {
+            intake::triage_cmd::compare(&env, *limit, &mut out, &mut err)
         }
     })
 }
@@ -629,7 +630,7 @@ fn pass_lock(path: &Path, out: &mut dyn Write) -> Result<Option<shared::lock::Pa
 }
 
 /// Why the pass ended other than cleanly, as a fixed phrase for the `intake_passes` row (never an issue's text).
-fn stopped_on(report: &intake_pass::IntakeReport, interrupted: bool) -> Option<String> {
+fn stopped_on(report: &intake::pass::IntakeReport, interrupted: bool) -> Option<String> {
     match (interrupted, report.errors.len()) {
         (true, _) => Some("interrupted".to_string()),
         (false, _) if report.stopped.is_some() => report.stopped.clone(),
@@ -661,7 +662,7 @@ impl PassLog for store::Store {
 /// What follows `intake_once`: prints the report; for a live pass (`log` is `Some`) records its row and prints the
 /// status line. Answers whether the pass succeeded: not when it had errors, nor when its row could not be written.
 fn finish_pass(
-    report: &intake_pass::IntakeReport,
+    report: &intake::pass::IntakeReport,
     dry_run: bool,
     (started_at, ended_at): (i64, i64),
     interrupted: bool,
@@ -669,7 +670,7 @@ fn finish_pass(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
-    let (text, mut ok) = intake_pass::render_report(report, dry_run);
+    let (text, mut ok) = intake::pass::render_report(report, dry_run);
     let _ = write!(out, "{text}");
     // A dry run leaves no row.
     let Some(log) = log.filter(|_| !dry_run) else {
@@ -724,21 +725,21 @@ fn begin_live_pass_with(
 /// Stands in for the stations and the faults gate of a dry run, which calls neither.
 struct NoStation;
 
-impl intake_pass::Stations for NoStation {
+impl intake::pass::Stations for NoStation {
     fn triage(
         &self,
         _: &shared::source::IssueText,
-    ) -> intake_pass::Ran<Option<kiln_core::triage::TriageResult>> {
-        intake_pass::Ran::Failed("a dry run calls no station".to_string())
+    ) -> intake::pass::Ran<Option<kiln_core::triage::TriageResult>> {
+        intake::pass::Ran::Failed("a dry run calls no station".to_string())
     }
     fn plan(
         &self,
         _: &shared::source::IssueText,
-        _: &intake_pass::TriageTexts,
+        _: &intake::pass::TriageTexts,
         _: kiln_core::triage::Flow,
         _: Option<&str>,
-    ) -> intake_pass::Ran<String> {
-        intake_pass::Ran::Failed("a dry run calls no station".to_string())
+    ) -> intake::pass::Ran<String> {
+        intake::pass::Ran::Failed("a dry run calls no station".to_string())
     }
 }
 
@@ -750,7 +751,7 @@ impl gates::faults::FaultsCheck for NoStation {
 
 /// `kiln intake once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
 /// it, Err for a refusal (configuration, owner, self-check, refresh, usage).
-fn run_intake(args: &Args, opts: &intake_pass::IntakeOpts) -> Result<bool, String> {
+fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, String> {
     let largs = loops::LoopArgs {
         config: args.config.clone(),
         root: args.root.clone(),
@@ -827,8 +828,8 @@ fn run(args: &[String]) -> Result<bool, String> {
     if let Some(command) = &args.triage {
         // Exit codes 0 and 1 are the commands' own; a refusal is the `Err` below (exit 2).
         return match run_triage(&args, command)? {
-            triage_cmd::EXIT_OK => Ok(true),
-            triage_cmd::EXIT_FAILED => Ok(false),
+            intake::triage_cmd::EXIT_OK => Ok(true),
+            intake::triage_cmd::EXIT_FAILED => Ok(false),
             _ => Err(String::new()),
         };
     }
@@ -1521,10 +1522,10 @@ mod tests {
 
     #[test]
     fn a_pass_stopped_early_says_why_in_a_fixed_phrase() {
-        let clean = intake_pass::IntakeReport::default();
+        let clean = intake::pass::IntakeReport::default();
         assert_eq!(stopped_on(&clean, false), None);
         assert_eq!(stopped_on(&clean, true).as_deref(), Some("interrupted"));
-        let failed = intake_pass::IntakeReport {
+        let failed = intake::pass::IntakeReport {
             errors: vec!["CLM-1: secret detail".into(), "x".into()],
             ..clean
         };
@@ -1532,7 +1533,7 @@ mod tests {
             stopped_on(&failed, false).as_deref(),
             Some("finished with 2 errors")
         );
-        let one = intake_pass::IntakeReport {
+        let one = intake::pass::IntakeReport {
             errors: vec!["x".into()],
             ..Default::default()
         };
@@ -1541,7 +1542,7 @@ mod tests {
             Some("finished with 1 error")
         );
         assert_eq!(stopped_on(&failed, true).as_deref(), Some("interrupted"));
-        let limit = intake_pass::IntakeReport {
+        let limit = intake::pass::IntakeReport {
             stopped: Some("Claude limit reached".into()),
             errors: vec!["x".into()],
             ..Default::default()
@@ -1573,7 +1574,7 @@ mod tests {
     }
 
     fn finish(
-        report: &intake_pass::IntakeReport,
+        report: &intake::pass::IntakeReport,
         dry_run: bool,
         interrupted: bool,
         log: Option<&FakeLog>,
@@ -1597,7 +1598,7 @@ mod tests {
 
     #[test]
     fn a_live_pass_records_its_row_and_prints_the_report_and_the_status_line() {
-        let report = intake_pass::IntakeReport {
+        let report = intake::pass::IntakeReport {
             taken: 2,
             planned: 1,
             handed_back: 1,
@@ -1634,7 +1635,7 @@ mod tests {
 
     #[test]
     fn a_dry_run_records_no_row_and_prints_no_status_line() {
-        let report = intake_pass::IntakeReport {
+        let report = intake::pass::IntakeReport {
             room: "room for 3".into(),
             ..Default::default()
         };
@@ -1652,7 +1653,7 @@ mod tests {
 
     #[test]
     fn errors_or_an_unwritable_row_make_the_pass_exit_1_and_an_interrupt_is_recorded() {
-        let failed = intake_pass::IntakeReport {
+        let failed = intake::pass::IntakeReport {
             errors: vec!["CLM-1: boom".into()],
             ..Default::default()
         };
@@ -1665,7 +1666,7 @@ mod tests {
         );
         let log = FakeLog::default();
         finish(
-            &intake_pass::IntakeReport::default(),
+            &intake::pass::IntakeReport::default(),
             false,
             true,
             Some(&log),
@@ -1680,7 +1681,7 @@ mod tests {
             ..Default::default()
         };
         let (ok, out, err) = finish(
-            &intake_pass::IntakeReport::default(),
+            &intake::pass::IntakeReport::default(),
             false,
             false,
             Some(&broken),

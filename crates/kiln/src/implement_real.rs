@@ -36,7 +36,8 @@ use crate::implement_pass::{
     ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot, TestsReq, WorkGit, Written,
 };
 use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
-use crate::intake_pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
+use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
+use crate::intake::triage_cmd::{issue_block_all, run_result};
 use crate::merge_real::MergeRunner;
 use crate::merge_station::{Halt, StationResult};
 use crate::sandbox::Sandbox;
@@ -45,7 +46,6 @@ use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::Shell;
 use crate::shared::source::IssueText;
 use crate::store::{Step, Store};
-use crate::triage_cmd::{issue_block_all, run_result};
 use crate::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
 
 /// The step name of the docs gate's lease (the pass names it the same).

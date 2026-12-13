@@ -1530,7 +1530,7 @@ mod tests {
 
     #[test]
     fn the_intake_reads_a_bad_model_answer_from_the_reasons_this_runner_gives() {
-        use crate::intake_pass::is_bad_answer;
+        use crate::intake::pass::is_bad_answer;
         let (_dir, store) = new_store();
         let missing = run(
             &Fake::answering(done(stream("null", "[]", false, "just words"))),

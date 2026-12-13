@@ -456,7 +456,7 @@ fn no_reply_posts_judging_void_and_hands_back() {
 #[test]
 fn an_interrupted_judging_is_voided_and_the_pass_stops() {
     let rig = eligible();
-    let stop = crate::intake_pass::Stop {
+    let stop = crate::intake::pass::Stop {
         phrase: "the Claude usage limit was reached",
         detail: "x".into(),
     };

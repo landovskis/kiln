@@ -23,7 +23,7 @@ use kiln_core::record::Flow;
 use crate::git::host::{GitHost, RebaseOutcome};
 use crate::git::write::{Pub, PushOutcome};
 use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
-use crate::intake_pass::Stop;
+use crate::intake::pass::Stop;
 use crate::merge_github::PrState;
 use crate::sonar::{SonarReads, SonarReport};
 use crate::store::Store;

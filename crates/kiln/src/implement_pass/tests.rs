@@ -19,7 +19,7 @@ use crate::config::{ImplementConfig, SonarConfig};
 use crate::gates::cmd::GateVerdict;
 use crate::gates::cmd_accept::AcceptGates;
 use crate::gates::faults::FaultsOutcome;
-use crate::intake_queue::OpenPrs;
+use crate::intake::queue::OpenPrs;
 use crate::shared::source::SourceError;
 use crate::shared::testutil::{config, project};
 
@@ -2174,7 +2174,7 @@ fn the_merge_station_is_told_how_long_a_head_has_waited() {
 
 #[test]
 fn a_stop_or_an_interrupt_in_the_merge_station_ends_the_issue_with_no_hand_back() {
-    use crate::intake_pass::Stop;
+    use crate::intake::pass::Stop;
     // Sign-in or limit: the pass stops (the row says why); no label and no comment is written for the PR.
     let rig = Rig::new();
     let stop = Stop {

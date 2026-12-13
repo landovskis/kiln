@@ -9,7 +9,7 @@ use kiln_core::claude::redact;
 use kiln_core::facts::PrFacts;
 use serde_json::Value;
 
-use crate::intake_queue::{OpenPrs, TakenElsewhere};
+use crate::intake::queue::{OpenPrs, TakenElsewhere};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::shared::source::{BranchPrs, PrSource, SourceError};
 
