@@ -62,7 +62,7 @@ pub fn run_intake_loop(
             interrupted: sandbox::interrupted,
         },
         err,
-        &|a| crate::team_projects::load_resolved(&a.root, &a.config),
+        &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
         &mut |a, cfg, err| run_intake_loop_one(a, cfg, &opts, out, err),
     )
 }
@@ -267,7 +267,7 @@ fn implement_pass_once(
             args.config.display()
         )
     })?;
-    let cfg = crate::team_projects::load_resolved(&root, &args.config)?;
+    let cfg = crate::linear::team_projects::load_resolved(&root, &args.config)?;
     let now = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

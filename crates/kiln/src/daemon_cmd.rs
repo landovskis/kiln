@@ -165,7 +165,7 @@ fn render_repos(
 }
 
 fn load(root: &Path, config: &Path) -> Result<Config, String> {
-    crate::team_projects::load_resolved(root, config)
+    crate::linear::team_projects::load_resolved(root, config)
 }
 
 fn real_now() -> i64 {

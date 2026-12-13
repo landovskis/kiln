@@ -35,8 +35,6 @@ mod merge_github;
 mod merge_pass;
 mod merge_real;
 mod merge_station;
-mod plan_routing;
-mod projects;
 mod repos;
 mod runner;
 mod runner_owner;
@@ -53,10 +51,8 @@ mod sonar;
 mod source_repo;
 mod status;
 mod store;
-mod team_projects;
 mod triage_cmd;
 mod workspace;
-mod write;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -375,7 +371,7 @@ pub(crate) fn shadow_pass(
     repo: Option<&str>,
 ) -> Result<(Config, ShadowReport), String> {
     let root = single_root(config, root, repo)?;
-    let cfg = team_projects::load_resolved(&root, config)?;
+    let cfg = linear::team_projects::load_resolved(&root, config)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let issues = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token)
         .with_repo(cfg.repo.clone());
@@ -532,7 +528,7 @@ fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, St
 /// Runs a triage command against the real Linear, `sbx`, git and clock. Returns the exit code.
 fn run_triage(args: &Args, command: &triage_cmd::TriageCmd) -> Result<u8, String> {
     let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
-    let cfg = team_projects::load_resolved(&root, &args.config)?;
+    let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
     let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
     // The read-only key: Linear is only read.
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;

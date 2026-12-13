@@ -23,13 +23,13 @@ use serde_json::Value;
 use crate::config::{Config, RunnerConfig};
 use crate::faults_gate::{FaultsCheck, FaultsOutcome};
 use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
-use crate::projects::Scope;
+use crate::linear::projects::Scope;
+use crate::linear::write::IssueWriter;
 use crate::runner::{StationJob, run_station};
 use crate::sandbox::Sandbox;
 use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
 use crate::triage_cmd::{issue_block_all, read_texts, run_result};
-use crate::write::IssueWriter;
 
 /// What a station run came to. `Failed` means nothing may be written: the run says nothing about the issue.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -48,14 +48,14 @@ use crate::import::{ImportCtx, ImportRefusal, Imported};
 use crate::intake_pass::Stop;
 use crate::intake_queue::OpenPrs;
 use crate::integrate::pr_number_of;
+use crate::linear::projects::{Projects, Scope};
+use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge_station::PrepOutcome;
-use crate::projects::{Projects, Scope};
 use crate::shared::source::{
     BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts,
 };
 use crate::store::Store;
 use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
-use crate::write::{IssueCreator, IssueWriter};
 use to_review::ReviewReads;
 
 /// Actions one issue gets in one pass; each is a station, a gate poll or a write, followed by a fresh read.
@@ -567,7 +567,7 @@ fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIss
             raw.state == env.cfg.place.working
                 && routes.route(raw.project_id.as_deref()).is_some()
                 && scope.admits(&raw.key.identifier, raw.project_id.as_deref())
-                && crate::plan_routing::takes(env.cfg, raw)
+                && crate::linear::plan_routing::takes(env.cfg, raw)
         }));
     }
     Ok(found)

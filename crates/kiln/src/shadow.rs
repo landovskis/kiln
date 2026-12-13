@@ -8,7 +8,7 @@ use kiln_core::place::place;
 use kiln_core::trust::Trust;
 
 use crate::config::Config;
-use crate::projects::Projects;
+use crate::linear::projects::Projects;
 use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError, to_facts};
 use crate::store::{Decision, Store, StoreError};
 

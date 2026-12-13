@@ -46,6 +46,7 @@ use crate::implement_pass::{
 use crate::implement_real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
 use crate::import::{ImportCtx, ImportRefusal, Imported};
 use crate::linear::LinearClient;
+use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge_real::RealPreparer;
 use crate::merge_station::PrepOutcome;
 use crate::sandbox::{Process, Sandbox, Sbx};
@@ -55,7 +56,6 @@ use crate::shared::source::{SecretString, SourceError};
 use crate::sonar::SonarReads;
 use crate::store::{ImplementPass, Store};
 use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
-use crate::write::{IssueCreator, IssueWriter};
 use crate::{config, shared::lock, status};
 
 /// What the command line asked for.

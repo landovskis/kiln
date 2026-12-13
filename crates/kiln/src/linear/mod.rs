@@ -1,6 +1,11 @@
 //! Linear, through its GraphQL API. The read methods use a read-only key; the
 //! write methods (see `write.rs`) need a key with write access.
 
+pub(crate) mod plan_routing;
+pub(crate) mod projects;
+pub(crate) mod team_projects;
+pub(crate) mod write;
+
 use std::time::Duration;
 
 use kiln_core::facts::{IssueKey, RawIssue};
@@ -712,11 +717,11 @@ mod tests {
             match req["variables"]["after"].as_str() {
                 None => (
                     200,
-                    include_str!("../tests/fixtures/linear_issues_page1.json").to_string(),
+                    include_str!("../../tests/fixtures/linear_issues_page1.json").to_string(),
                 ),
                 Some("cursor-1") => (
                     200,
-                    include_str!("../tests/fixtures/linear_issues_page2.json").to_string(),
+                    include_str!("../../tests/fixtures/linear_issues_page2.json").to_string(),
                 ),
                 other => panic!("unexpected cursor {other:?}"),
             }

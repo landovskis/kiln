@@ -31,12 +31,12 @@ use crate::github::GhRunner;
 use crate::integrate::{
     Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private,
 };
+use crate::linear::projects::Projects;
+use crate::linear::write::IssueWriter;
 use crate::merge_github::{MergeReads, PrState, ReviewsError, RunSummary};
-use crate::projects::Projects;
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
-use crate::write::IssueWriter;
 
 /// An issue as the pass reads it from Linear.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1334,7 +1334,7 @@ impl<R: GhRunner> LiveSources<'_, R> {
                 let Some(project) = routes.route(raw.project_id.as_deref()) else {
                     continue;
                 };
-                if !crate::plan_routing::takes(cfg, &raw) {
+                if !crate::linear::plan_routing::takes(cfg, &raw) {
                     continue;
                 }
                 out.push(IssueRead {

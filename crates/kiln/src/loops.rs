@@ -493,7 +493,7 @@ fn with_real_deps<T>(
             args.root.display()
         )
     })?;
-    let cfg = crate::team_projects::load_resolved(&root, &args.config)?;
+    let cfg = crate::linear::team_projects::load_resolved(&root, &args.config)?;
     let now = || {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -689,7 +689,7 @@ fn deploy_pass_once(
         Mode::DryRun => true,
         Mode::Live => crate::deploy_dry_run(&args.root, apply)?,
     };
-    let cfg = crate::team_projects::load_resolved(&args.root, &args.config)?;
+    let cfg = crate::linear::team_projects::load_resolved(&args.root, &args.config)?;
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token)

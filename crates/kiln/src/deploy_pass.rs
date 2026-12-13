@@ -16,11 +16,11 @@ use kiln_core::trust::Trust;
 use crate::config::Config;
 use crate::deploy_github::{DeployReads, GitDiff, MergedPr};
 use crate::github::GhRunner;
-use crate::projects::Projects;
+use crate::linear::projects::Projects;
+use crate::linear::write::IssueWriter;
 use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
 use crate::site::{self, SiteFailure, SiteProbe};
 use crate::store::{DeployAction, Store};
-use crate::write::IssueWriter;
 
 /// The deploy-side reads, behind one trait so tests need no GitHub.
 pub trait DeployReader {
@@ -267,7 +267,7 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
             };
         for raw in raws.iter().filter(|raw| {
             routes.route(raw.project_id.as_deref()).is_some()
-                && crate::plan_routing::takes(cfg, raw)
+                && crate::linear::plan_routing::takes(cfg, raw)
         }) {
             match see(raw, cfg, &trust, r.prs) {
                 Ok(Seeing::Finish(seen)) => finish.push(seen),
