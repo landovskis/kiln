@@ -774,7 +774,7 @@ fn field_of(problem: &str) -> String {
 
 /// A tool name made safe for the row: it comes from the model's stream.
 fn tool_name_for_row(name: &str) -> String {
-    name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*')).take(40).collect()
+    name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '*' | '(' | ')' | '.')).take(40).collect()
 }
 
 /// Reads Claude's answer. `Succeeded` needs Claude's own success, no denied tool and a result the station accepts.
