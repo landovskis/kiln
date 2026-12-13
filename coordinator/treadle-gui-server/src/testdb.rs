@@ -85,6 +85,14 @@ CREATE TABLE station_attempts (
     started_at INTEGER NOT NULL,
     ended_at INTEGER NOT NULL
 );
+CREATE TABLE station_runs (
+    repo TEXT NOT NULL,
+    issue TEXT NOT NULL,
+    station TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, issue, station)
+);
 CREATE TABLE steps (
     issue TEXT NOT NULL,
     step TEXT NOT NULL,

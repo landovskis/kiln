@@ -412,6 +412,13 @@ fn run_with(
     // The station's own model, memory and timeout (`[runner.stations.<name>]`) on top of the shared settings.
     let cfg = &cfg.for_station(job.station);
     let started_at = now();
+    // Noted while it runs, for the GUI; the note outlives a run that dies only until the run's timeout (and a minute's slack
+    // for the sandbox's setup and removal) has passed.
+    let (repo, issue, station) = (job.issue.repo.as_str(), job.issue.identifier.as_str(), station_name(job.station));
+    let expires_at = started_at.saturating_add(i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2)).saturating_add(300);
+    if let Err(e) = store.begin_run(repo, issue, &station, started_at, expires_at) {
+        eprintln!("treadle: the run of {issue} was not noted: {e}");
+    }
     // Everything that can fail before a sandbox exists is checked first, so a bad request costs no sandbox.
     let (name, body) = match prepare(cfg, job, started_at) {
         Err(reason) => (String::new(), Body::failed(reason, "the run could not be prepared")),
@@ -427,7 +434,11 @@ fn run_with(
             (name, body)
         }
     };
-    finish(store, cfg, job, name, body, started_at, now())
+    let run = finish(store, cfg, job, name, body, started_at, now());
+    if let Err(e) = store.end_run(repo, issue, &station) {
+        eprintln!("treadle: the run of {issue} was not cleared: {e}");
+    }
+    run
 }
 
 /// The sandbox name, the command and the validator for a run, or why it cannot run.

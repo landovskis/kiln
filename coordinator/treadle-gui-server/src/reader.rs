@@ -241,6 +241,15 @@ impl Reader {
 
     /// The gates running now: `(issue, step)` of each lease not yet expired at `now`, oldest first. A database without
     /// the table reads as none.
+    /// The stations running now for `repo`: `(issue, station)` of each note not yet expired at `now`.
+    pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<(String, String)>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db.prepare("SELECT issue, station FROM station_runs WHERE repo = ?1 AND expires_at > ?2 ORDER BY started_at")?;
+            let rows = stmt.query_map(params![repo, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
     pub fn running_steps(&self, now: i64) -> Result<Vec<(String, String)>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare("SELECT issue, step FROM steps WHERE expires_at > ?1 ORDER BY started_at")?;

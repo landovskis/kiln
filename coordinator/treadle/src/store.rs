@@ -235,6 +235,14 @@ impl Store {
                 started_at INTEGER NOT NULL,
                 ended_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS station_runs (
+                repo TEXT NOT NULL,
+                issue TEXT NOT NULL,
+                station TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY (repo, issue, station)
+            );
             CREATE TABLE IF NOT EXISTS intake_passes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at INTEGER NOT NULL,
@@ -397,6 +405,22 @@ impl Store {
             params![a.repo, a.issue, a.station, a.provider, a.model, a.sandbox, a.outcome, a.detail, a.started_at, a.ended_at],
         )?;
         Ok(self.db.last_insert_rowid())
+    }
+
+    /// Notes that a station is running for an issue, until `expires_at` (a run that dies without ending leaves its row, which
+    /// readers ignore once it has expired). The GUI reads it to show the task in progress.
+    pub fn begin_run(&self, repo: &str, issue: &str, station: &str, started_at: i64, expires_at: i64) -> Result<(), StoreError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO station_runs (repo, issue, station, started_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![repo, issue, station, started_at, expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the note of a station's run, when it ends.
+    pub fn end_run(&self, repo: &str, issue: &str, station: &str) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM station_runs WHERE repo = ?1 AND issue = ?2 AND station = ?3", params![repo, issue, station])?;
+        Ok(())
     }
 
     /// Records one intake pass; every pass is a row of its own. Returns the row's id.
@@ -846,6 +870,21 @@ mod tests {
         assert_eq!(store.deploy_actions(), vec![action.clone(), DeployAction { at: 200, ..action }]);
         // The decisions table is untouched.
         assert!(store.rows().is_empty());
+    }
+
+    #[test]
+    fn a_running_station_is_noted_once_and_cleared_when_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let count = |store: &Store| -> i64 { store.db.query_row("SELECT COUNT(*) FROM station_runs", [], |r| r.get(0)).unwrap() };
+        store.begin_run("o/r", "CLM-1", "testwriter", 10, 400).unwrap();
+        store.begin_run("o/r", "CLM-1", "testwriter", 20, 500).unwrap();
+        assert_eq!(count(&store), 1, "a second note of the same run replaces the first");
+        store.begin_run("o/r", "CLM-2", "implement", 20, 500).unwrap();
+        store.end_run("o/r", "CLM-1", "testwriter").unwrap();
+        assert_eq!(count(&store), 1);
+        store.end_run("o/r", "CLM-1", "testwriter").unwrap();
+        assert_eq!(count(&store), 1, "ending a run that is not noted is no error");
     }
 
     #[test]

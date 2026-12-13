@@ -9,9 +9,13 @@ use crate::router::App;
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let rows = app.reader.latest_decisions(&app.config.repo)?;
     let running = app.reader.running_steps(app.now())?;
+    let stations = app.reader.running_stations(&app.config.repo, app.now())?;
     let attempts = app.reader.recent_attempts(&app.config.repo, 500)?;
     // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
     let task_of = |key: &str| -> Option<String> {
+        if let Some((_, station)) = stations.iter().find(|(issue, _)| issue == key) {
+            return Some(format!("{station} running"));
+        }
         if let Some((_, step)) = running.iter().find(|(issue, _)| issue == key) {
             return Some(format!("{step} gate running"));
         }
@@ -109,9 +113,11 @@ mod tests {
         // CLM-2 has a gate running now (the lease ends after NOW), CLM-3 one that has expired.
         db.execute("INSERT INTO steps VALUES ('CLM-2', 'green', 'h', 1, 70, ?1, 1, NULL)", [NOW + 60]).unwrap();
         db.execute("INSERT INTO steps VALUES ('CLM-3', 'green', 'h', 1, 70, ?1, 1, NULL)", [NOW - 1]).unwrap();
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-1', 'testwriter', 95, ?2)", rusqlite::params![REPO, NOW + 60]).unwrap();
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-3', 'implement', 95, ?2)", rusqlite::params![REPO, NOW - 1]).unwrap();
         let o = body(&app(&dir));
         let task = |k: &str| o.projects[0].now.iter().find(|n| n.key == k).unwrap().task.clone();
-        assert_eq!(task("CLM-1").as_deref(), Some("build failed"), "the last station run");
+        assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");
         assert_eq!(task("CLM-2").as_deref(), Some("green gate running"), "a running gate wins");
         assert_eq!(task("CLM-3"), None, "an expired lease is not running");
     }
