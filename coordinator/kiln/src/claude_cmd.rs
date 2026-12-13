@@ -36,7 +36,7 @@ const READ_ONLY_DENIED: [&str; 8] = [
 /// What a station that writes may use: edit the clone, commit locally, and run the project's build and test tools. Bash
 /// only as patterns, never bare. `claude_allowed_tools` cannot hold `Edit`, `Write` or `Bash` (it is the read-only
 /// stations' list), so a writing station has this fixed list.
-pub const WRITING_ALLOWED: [&str; 15] = [
+pub const WRITING_ALLOWED: [&str; 20] = [
     "Read",
     "Glob",
     "Grep",
@@ -47,6 +47,11 @@ pub const WRITING_ALLOWED: [&str; 15] = [
     "Bash(git status *)",
     "Bash(git diff *)",
     "Bash(git log *)",
+    "Bash(git -C * add *)",
+    "Bash(git -C * commit *)",
+    "Bash(git -C * status*)",
+    "Bash(git -C * diff*)",
+    "Bash(git -C * log*)",
     "Bash(cargo *)",
     "Bash(npm *)",
     "Bash(npx *)",
@@ -55,14 +60,23 @@ pub const WRITING_ALLOWED: [&str; 15] = [
 ];
 
 /// Denied to a writing station (deny wins over allow): no push (Kiln pushes), no `git -c` (it can name a command to run),
-/// no rewriting of history (Kiln imports the new commits on top of the base).
-const WRITING_DENIED: [&str; 6] = [
+/// no rewriting of history (Kiln imports the new commits on top of the base). The `git -C <dir>` form of each
+/// is denied too: the verbs of [`WRITING_ALLOWED`] are allowed in that form (a station runs git against its clone's path), and
+/// the prefix `-C <dir>` must not get around a denial.
+/// A pattern's `*` spans spaces, so the `-C` forms are wider than their verb (`git -C d remote add ...` matches `add`) and a
+/// commit message naming a denied verb is refused. That widens nothing that matters: the station already runs `python3`, and
+/// the sandbox is the boundary.
+const WRITING_DENIED: [&str; 10] = [
     "NotebookEdit",
     "Bash(git push*)",
     "Bash(git -c*)",
     "Bash(git * --amend*)",
     "Bash(git rebase*)",
     "Bash(git reset --hard*)",
+    "Bash(git -C * push*)",
+    "Bash(git -C * -c *)",
+    "Bash(git -C * rebase*)",
+    "Bash(git -C * reset --hard*)",
 ];
 
 /// What the product owner may use: it reads the clone, runs the project's `just` recipes and `node`/`npx` scripts to
@@ -678,7 +692,7 @@ mod tests {
     }
 
     /// What a writing station may use, written out: a change to the list must change this test.
-    const WRITING_ALLOWED: [&str; 15] = [
+    const WRITING_ALLOWED: [&str; 20] = [
         "Read",
         "Glob",
         "Grep",
@@ -689,6 +703,11 @@ mod tests {
         "Bash(git status *)",
         "Bash(git diff *)",
         "Bash(git log *)",
+        "Bash(git -C * add *)",
+        "Bash(git -C * commit *)",
+        "Bash(git -C * status*)",
+        "Bash(git -C * diff*)",
+        "Bash(git -C * log*)",
         "Bash(cargo *)",
         "Bash(npm *)",
         "Bash(npx *)",
@@ -696,13 +715,17 @@ mod tests {
         "Bash(just *)",
     ];
     /// What a writing station is denied: it commits locally and never pushes, rewrites or runs configured commands.
-    const WRITING_DENIED: [&str; 6] = [
+    const WRITING_DENIED: [&str; 10] = [
         "NotebookEdit",
         "Bash(git push*)",
         "Bash(git -c*)",
         "Bash(git * --amend*)",
         "Bash(git rebase*)",
         "Bash(git reset --hard*)",
+        "Bash(git -C * push*)",
+        "Bash(git -C * -c *)",
+        "Bash(git -C * rebase*)",
+        "Bash(git -C * reset --hard*)",
     ];
 
     #[test]
