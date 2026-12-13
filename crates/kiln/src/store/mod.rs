@@ -12,7 +12,7 @@ use kiln_core::facts::IssueKey;
 use kiln_core::place::{Loop, Place};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::status::loop_name;
+use crate::shadow::status::loop_name;
 
 /// One placement, made at `at` (seconds since the Unix epoch).
 #[derive(Debug, Clone, PartialEq, Eq)]

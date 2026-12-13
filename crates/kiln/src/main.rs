@@ -11,7 +11,6 @@ mod merge;
 mod sandbox;
 mod shadow;
 mod shared;
-mod status;
 mod store;
 
 use std::io::Write;
@@ -360,7 +359,10 @@ pub(crate) fn shadow_pass(
 /// The text `shadow once` prints, and whether it succeeded: not when a project
 /// or team, or an issue, could not be read (the table is printed all the same).
 fn once_result(report: &ShadowReport, cfg: &Config) -> (String, bool) {
-    (status::render_status(report, cfg), report.errors.is_empty())
+    (
+        shadow::status::render_status(report, cfg),
+        report.errors.is_empty(),
+    )
 }
 
 /// Whether this run is a dry run: always, unless `--apply` was given and
@@ -665,7 +667,11 @@ fn finish_pass(
     };
     match log.record(&row).and_then(|()| log.last()) {
         Ok(last) => {
-            let _ = writeln!(out, "{}", status::last_intake_pass_line(last.as_ref()));
+            let _ = writeln!(
+                out,
+                "{}",
+                shadow::status::last_intake_pass_line(last.as_ref())
+            );
         }
         Err(e) => {
             let _ = writeln!(err, "the pass could not be recorded: {e}");
@@ -829,7 +835,8 @@ fn run(args: &[String]) -> Result<bool, String> {
         print!("{text}");
         return Ok(ok);
     };
-    let (text, ok) = status::render_comparison(&report, &status::compare(&report, &saved));
+    let (text, ok) =
+        shadow::status::render_comparison(&report, &shadow::status::compare(&report, &saved));
     print!("{text}");
     Ok(ok)
 }

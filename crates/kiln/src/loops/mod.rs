@@ -14,8 +14,8 @@ use crate::deploy::site::Site;
 use crate::shared::source::SecretString;
 use crate::{
     MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github,
-    merge::integrate, merge::pass, open_store, render_pass, sandbox, shared::lock, shared::shell,
-    status, store,
+    merge::integrate, merge::pass, open_store, render_pass, sandbox, shadow::status, shared::lock,
+    shared::shell, store,
 };
 
 /// Whether a run acts or only looks.

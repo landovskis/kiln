@@ -1,6 +1,8 @@
 //! One shadow pass: place every issue the factory has in hand, record the
 //! decisions in Kiln's own store, and change nothing anywhere else.
 
+pub(crate) mod status;
+
 use std::fmt;
 
 use kiln_core::facts::{IssueFacts, IssueKey, RawIssue};

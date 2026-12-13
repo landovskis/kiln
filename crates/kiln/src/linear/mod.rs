@@ -512,7 +512,7 @@ impl QueueSource for LinearClient {
 
 /// `2026-12-02T10:00:00Z` for seconds since the Unix epoch, as a Linear filter takes it.
 fn iso_time(secs: i64) -> String {
-    crate::status::utc_time(secs)
+    crate::shadow::status::utc_time(secs)
         .replace(" UTC", "Z")
         .replace(' ', "T")
 }

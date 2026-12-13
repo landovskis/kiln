@@ -284,7 +284,7 @@ pub fn version_diff_ok(numstat: &str, diff: &str) -> bool {
 
 /// `yyyymmdd-hhmm`, UTC.
 fn stamp_of(secs: i64) -> String {
-    let t = crate::status::utc_time(secs);
+    let t = crate::shadow::status::utc_time(secs);
     format!(
         "{}{}{}-{}{}",
         &t[0..4],

@@ -56,7 +56,7 @@ use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
-use crate::{config, shared::lock, status};
+use crate::{config, shadow::status, shared::lock};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
