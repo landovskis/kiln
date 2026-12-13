@@ -1,0 +1,16 @@
+$ just --list
+Available recipes:
+    build        # Build every crate of the workspace.
+    build-gui    # Build the GUI's front end into crates/kiln-gui/dist (needs trunk).
+    build-wasm   # A type-check of the GUI's wasm-only code, which the host tests do not compile.
+    check        # Every check: format, lint, tests and both GUI builds.
+    format       # Format the Rust code.
+    format-check # Only check the formatting, as CI does.
+    lint         # Clippy over every target; a warning fails.
+    test         # Every test of the workspace.
+$ just --dry-run check
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+cargo test --workspace
+cargo build --target wasm32-unknown-unknown -p kiln-gui
+./scripts/build-gui.sh

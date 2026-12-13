@@ -1,0 +1,10 @@
+$ CARGO_TARGET_DIR=<empty dir> just build
+cargo build --workspace
+   Compiling kiln-api v0.1.0 (<repo>/crates/kiln-api)
+   Compiling kiln-gui-server v0.1.0 (<repo>/crates/kiln-gui-server)
+   Compiling kiln-core v0.1.0 (<repo>/crates/kiln-core)
+   Compiling kiln-gui-bin v0.1.0 (<repo>/crates/kiln-gui-bin)
+   Compiling kiln v0.1.0 (<repo>/crates/kiln)
+   Compiling kiln-gui v0.1.0 (<repo>/crates/kiln-gui)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.98s
+exit=0

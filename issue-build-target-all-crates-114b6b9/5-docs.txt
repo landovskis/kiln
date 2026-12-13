@@ -1,0 +1,45 @@
+$ git diff origin/main...HEAD -- README.md CLAUDE.md
+diff --git a/CLAUDE.md b/CLAUDE.md
+index 2f90ecc..dd57b92 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -15,15 +15,16 @@ factory's settings; they expect to sit in the served repository's `.claude/facto
+ `just` lists the recipes.
+ 
+ ```sh
++just build         # cargo build --workspace
+ just test          # cargo test --workspace
+ just lint          # clippy, warnings fail
+ just format        # rustfmt; `just format-check` only checks, as CI does
+ just build-wasm    # type-check of the GUI's wasm-only code
+ just build-gui     # trunk, into crates/kiln-gui/dist
+-just check         # everything
++just check         # format check, lint, tests and both GUI builds
+ ```
+ 
+-CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build-gui`: the trunk build is checked only by `just check`.
++CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build` (clippy and the tests compile the crates already) and `build-gui`: the trunk build is checked only by `just check`.
+ 
+ ## Conventions
+ 
+diff --git a/README.md b/README.md
+index 70b8715..4f4da54 100644
+--- a/README.md
++++ b/README.md
+@@ -7,7 +7,7 @@ Kiln is the software factory's coordinator, written in Rust, with the gates arou
+ 
+ ## Commands
+ 
+-`just` lists the recipes; `just check` runs all of them.
++`just` lists the recipes; `just check` runs every check.
+ 
+ ## Layout
+ 
+$ grep -n "run: just" .github/workflows/ci.yml
+39:      - run: just format-check
+40:      - run: just lint
+41:      - run: just test
+42:      - run: just build-wasm
+$ grep -n -A1 "^# Every check\|^check:" justfile
+35:# Every check: format, lint, tests and both GUI builds.
+36:check: format-check lint test build-wasm build-gui

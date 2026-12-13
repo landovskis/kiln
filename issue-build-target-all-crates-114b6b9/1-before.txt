@@ -1,0 +1,3 @@
+$ just build   # with the justfile from main
+error: justfile does not contain recipe `build`
+exit=1

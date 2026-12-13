@@ -1,0 +1,10 @@
+$ RUSTFLAGS='-D warnings' just <recipe>, for each recipe
+format-check exit=0
+lint exit=0
+build exit=0
+test exit=0
+build-wasm exit=0
+build-gui exit=0
+
+[exited with code 0]
+tests: 2587 passed, 0 failed, 1 ignored
