@@ -13,6 +13,7 @@ use treadle_core::facts::{IssueFacts, IssueKey};
 use treadle_core::intake_text::{self, handed_back, parse_feasible, triage_feasible};
 use treadle_core::place::{Place, place};
 use treadle_core::plan_check::{Reply, check_plan, has_browser_test, parse_reply};
+use treadle_core::plan_repo::{plan_repo, plan_repo_for};
 use treadle_core::provider::{Outcome, Station};
 use treadle_core::queue::{Candidate, QueueConfig};
 use treadle_core::record::{Record, RecordKind, parse_record};
@@ -271,8 +272,27 @@ fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
     if !problems.is_empty() {
         return Checked::Problems(problems);
     }
-    // Only the tests flow has a `## Faults` section; the code and docs flows skip the gate.
+    // A product of several repositories needs the plan to name one; with one repository the line is not read.
+    let repos = env.cfg.product_repos();
+    if repos.len() > 1 {
+        match plan_repo(&plan) {
+            Ok(Some(_)) => {}
+            Ok(None) => return Checked::Problems(vec![format!("the plan must start with a line `Repo: owner/name`, one of: {}", repos.join(", "))]),
+            Err(problem) => return Checked::Problems(vec![problem]),
+        }
+        if let Err(problem) = plan_repo_for(&plan, &repos) {
+            return Checked::Problems(vec![problem]);
+        }
+    }
+    // Only the tests flow has a `## Faults` section; the code and docs flows skip the gate. The gate runs in the
+    // primary's clone, so a tests-flow plan for another repository cannot be checked yet: retrying cannot help.
     if flow == Flow::Tests {
+        if repos.len() > 1 && plan_repo_for(&plan, &repos).is_ok_and(|r| Some(&r) != repos.first()) {
+            return Checked::Hand {
+                label: env.cfg.needs_review_label.clone(),
+                text: "tests-flow plans for a secondary repository are not supported yet".to_string(),
+            };
+        }
         match env.faults.check(&plan, has_browser_test(&plan)) {
             FaultsOutcome::Passed => {}
             FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
@@ -676,15 +696,18 @@ fn triage_reply(run: Result<Value, RunErr>) -> Ran<Option<TriageResult>> {
 }
 
 /// What the planner reads as the issue: the issue, the flow and the triage's three texts. The failed checks of a
-/// first plan are not part of it: they are the factory's own words (see `planner_instructions`).
-fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow) -> String {
+/// first plan are not part of it: they are the factory's own words (see `planner_instructions`). A product of
+/// several repositories adds a `Repos:` line after the flow, from the operator's config, primary first, which the
+/// planner needs to start its plan with `Repo: owner/name`.
+fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow, repos: &[String]) -> String {
     let flow = match flow {
         Flow::Code => "code",
         Flow::Docs => "docs",
         Flow::Tests => "tests",
     };
+    let repos = if repos.len() > 1 { format!("Repos: {}\n", repos.join(", ")) } else { String::new() };
     format!(
-        "{}\nFlow: {flow}\n\nhowToBuild:\n{}\n\nhowToTest:\n{}\n\nhowToExercise:\n{}\n",
+        "{}\nFlow: {flow}\n{repos}\nhowToBuild:\n{}\n\nhowToTest:\n{}\n\nhowToExercise:\n{}\n",
         issue_block_all(issue),
         texts.how_to_build,
         texts.how_to_test,
@@ -754,7 +777,7 @@ impl Stations for ClaudeStations<'_> {
             Ok(text) => text,
             Err(e) => return Ran::Failed(format!("{} cannot be read: {e}", path.display())),
         };
-        let block = planner_block(issue, triage_texts, flow);
+        let block = planner_block(issue, triage_texts, flow, &self.cfg.product_repos());
         let instructions = planner_instructions(&agent_file, returned_with);
         match self.run(Station::Planner, issue, &block, &instructions, None) {
             Ok(Value::String(plan)) => Ran::Done(plan),
@@ -1217,11 +1240,25 @@ mod tests {
     fn the_planner_block_has_the_issue_the_flow_the_texts_and_the_returned_report() {
         let texts = TriageTexts { how_to_build: "BUILD".into(), how_to_test: "TEST".into(), how_to_exercise: "EXERCISE".into() };
         let i = issue(vec![comment("u-2", "my reply")]);
-        let first = planner_block(&i, &texts, Flow::Tests);
+        let first = planner_block(&i, &texts, Flow::Tests, &[]);
         for part in ["Title: T", "my reply", "Flow: tests", "BUILD", "TEST", "EXERCISE"] {
             assert!(first.contains(part), "{part}: {first}");
         }
         assert!(!first.contains("failed checks") && !first.contains("Faults"));
+    }
+
+    #[test]
+    fn the_planner_block_lists_the_repos_of_a_multi_repo_product_after_the_flow_and_only_then() {
+        let texts = TriageTexts { how_to_build: "BUILD".into(), how_to_test: "TEST".into(), how_to_exercise: "EXERCISE".into() };
+        let i = issue(vec![]);
+        let two = ["o/site".to_string(), "o/app".to_string()];
+        let multi = planner_block(&i, &texts, Flow::Code, &two);
+        assert!(multi.contains("\nFlow: code\nRepos: o/site, o/app\n\nhowToBuild:"), "{multi}");
+        let none = planner_block(&i, &texts, Flow::Code, &[]);
+        let one = planner_block(&i, &texts, Flow::Code, &["o/site".to_string()]);
+        assert_eq!(one, none);
+        assert!(!none.contains("Repos:"), "{none}");
+        assert_eq!(multi.replace("Repos: o/site, o/app\n", ""), none);
     }
 
     #[test]
@@ -1322,7 +1359,19 @@ mod tests {
     }
 
     fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Ran<String>>, faults: Vec<FaultsOutcome>) -> Planned {
-        let cfg = config(vec![]);
+        plan_run_in(config(vec![]), issues, flow, plans, faults)
+    }
+
+    /// A config whose clone's repository (`o/r`) belongs to a product of the given repositories.
+    fn product_config(repos: &[&str]) -> Config {
+        use crate::config::{ProductConfig, ProductRepo};
+        let mut cfg = config(vec![]);
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        cfg.products = vec![ProductConfig { name: "P".into(), team: "T".into(), paused_projects: vec![], repos }];
+        cfg
+    }
+
+    fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Ran<String>>, faults: Vec<FaultsOutcome>) -> Planned {
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::new(vec![issues]);
         let writer = FakeWriter::default();
@@ -1386,6 +1435,80 @@ mod tests {
         assert!(why.contains("## Where is missing"), "{why}");
         assert!(got.writes.iter().all(|w| !w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
         assert_eq!(got.writes[0], "label CLM-7 S-needs-review");
+    }
+
+    fn multi(plans: Vec<Ran<String>>) -> Planned {
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], Flow::Code, plans, vec![])
+    }
+
+    #[test]
+    fn a_multi_repo_plan_with_a_repo_line_is_posted() {
+        let plan = format!("Repo: O/SITE\n{CODE}");
+        let got = multi(vec![plan_ok(&plan)]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.planner_calls.len(), 1);
+    }
+
+    #[test]
+    fn planner_reply_without_repo_line_goes_back_once() {
+        let got = multi(vec![plan_ok(CODE), plan_ok(&format!("Repo: o/site\n{CODE}"))]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.planner_calls.len(), 2);
+        assert!(got.planner_calls[1].as_deref().unwrap().contains("Repo:"), "{:?}", got.planner_calls);
+        // Twice without it: handed back.
+        let got = multi(vec![plan_ok(CODE), plan_ok(CODE)]);
+        assert!(matches!(got.end, PlanEnd::HandedBack(_)), "{:?}", got.end);
+    }
+
+    #[test]
+    fn foreign_repo_hands_back_after_second_failure() {
+        let bad = format!("Repo: x/y\n{CODE}");
+        let got = multi(vec![plan_ok(&bad), plan_ok(&bad)]);
+        assert_eq!(got.planner_calls.len(), 2);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("the plan names x/y, which is not one of: o/r, o/site"), "{why}");
+        assert!(got.writes.iter().all(|w| !w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
+    }
+
+    fn multi_in(flow: Flow, plan: &str, faults: Vec<FaultsOutcome>) -> Planned {
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], flow, vec![plan_ok(plan)], faults)
+    }
+
+    #[test]
+    fn a_tests_flow_plan_for_a_secondary_repo_is_handed_back_without_the_faults_gate() {
+        let plan = format!("Repo: o/site\n{TESTS}");
+        let got = multi_in(Flow::Tests, &plan, vec![]);
+        let text = "tests-flow plans for a secondary repository are not supported yet";
+        assert_eq!(got.end, PlanEnd::HandedBack(text.into()));
+        assert_eq!(got.faults_calls, 0);
+        assert_eq!(got.planner_calls.len(), 1, "retrying cannot help");
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", text))]);
+    }
+
+    #[test]
+    fn a_tests_flow_plan_for_the_primary_still_runs_the_faults_gate() {
+        let plan = format!("Repo: O/R\n{TESTS}");
+        let got = multi_in(Flow::Tests, &plan, vec![FaultsOutcome::Passed]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.faults_calls, 1);
+    }
+
+    #[test]
+    fn code_and_docs_flow_plans_for_a_secondary_repo_are_unaffected() {
+        const DOCS: &str = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
+        for (flow, body) in [(Flow::Code, CODE), (Flow::Docs, DOCS)] {
+            let got = multi_in(flow, &format!("Repo: o/site\n{body}"), vec![]);
+            assert_eq!(got.end, PlanEnd::Posted, "{flow:?}");
+            assert_eq!(got.faults_calls, 0);
+        }
+    }
+
+    #[test]
+    fn a_single_repo_product_ignores_the_repo_line() {
+        let plan = format!("Repo: x/y\n{CODE}");
+        let got = plan_run_in(product_config(&["o/r"]), vec![issue(vec![])], Flow::Code, vec![plan_ok(&plan)], vec![]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.planner_calls.len(), 1);
     }
 
     #[test]
@@ -2216,6 +2339,13 @@ mod tests {
             assert!(prompts[1].contains("reply with the whole plan again, corrected:"));
             assert!(!prompts[1].contains("## Faults"), "{}", prompts[1]);
         }
+        // A product of several repositories: the first prompt lists them, primary first, as the planner prompt says.
+        let multi_cfg = product_config(&["o/r", "o/site"]);
+        let multi_sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
+        let multi = ClaudeStations { cfg: &multi_cfg, runner: &runner, root: dir.path(), sandbox: &multi_sandbox, store: &store, now: &now, secrets: &[] };
+        assert_eq!(multi.plan(&i, &texts(), Flow::Code, None), Ran::Done(CODE.to_string()));
+        assert!(multi_sandbox.prompts.borrow()[0].contains("Flow: code\nRepos: o/r, o/site\n"), "{:?}", multi_sandbox.prompts.borrow());
+        assert!(!sandbox.prompts.borrow()[0].contains("Repos:"));
         // A signed-out Claude stops the pass: the run says so, it is not an ordinary failure.
         let signed_out = PlannerSandbox {
             answer: String::new(),

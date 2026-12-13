@@ -228,6 +228,33 @@ impl IssueReader for LinearClient {
     }
 }
 
+impl LinearClient {
+    /// The id and name of every project of the team, found by the team's name.
+    pub fn team_projects(&self, team: &str) -> Result<Vec<(String, String)>, SourceError> {
+        let query = format!(
+            "query($team: String!, $after: String) {{ teams(filter: {{ name: {{ eq: $team }} }}) {{ \
+             nodes {{ projects(first: {PAGE}, after: $after) {{ nodes {{ id name }} pageInfo {{ hasNextPage endCursor }} }} }} }} }}"
+        );
+        let mut found = Vec::new();
+        let mut after: Option<String> = None;
+        for pages in 1.. {
+            let data = self.query(&query, json!({ "team": team, "after": after }))?;
+            let page = data
+                .pointer("/teams/nodes/0/projects")
+                .ok_or_else(|| SourceError::NotFound(format!("there is no team named {team} (names are compared exactly)")))?;
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("projects.nodes"))? {
+                let text = |key: &str| node.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(&format!("project {key}")));
+                found.push((text("id")?, text("name")?));
+            }
+            match next_cursor(page, after.as_deref(), pages)? {
+                Some(c) => after = Some(c),
+                None => break,
+            }
+        }
+        Ok(found)
+    }
+}
+
 // The names of Linear's GraphQL fields for sub-issues and relations. They are
 // unproven against the live API (the tests use the documented shape): if the
 // first live read fails or finds nothing, these are the lines to check.
@@ -428,6 +455,32 @@ mod tests {
 
     fn comment(n: usize) -> Value {
         json!({"id": format!("c{n}"), "body": format!("comment {n}"), "createdAt": "2026-12-01T10:00:00.000Z", "user": {"id": "user-1"}, "botActor": null, "externalUser": null})
+    }
+
+    #[test]
+    fn a_teams_projects_are_read_by_the_teams_name_and_paged() {
+        let url = serve(|_, req| {
+            let query = req["query"].as_str().unwrap();
+            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
+            assert!(query.contains("teams(filter: { name: { eq: $team } })"), "{query}");
+            assert_eq!(req["variables"]["team"], "Cityloom");
+            let (nodes, more, cursor) = if req["variables"]["after"].is_null() {
+                (json!([{"id": "p1", "name": "CityLoom"}]), true, "c1")
+            } else {
+                assert_eq!(req["variables"]["after"], "c1");
+                (json!([{"id": "p2", "name": "Docs"}]), false, "c2")
+            };
+            let body = json!({"data": {"teams": {"nodes": [{"projects": {"nodes": nodes, "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}]}}});
+            (200, body.to_string())
+        });
+        assert_eq!(client(url).team_projects("Cityloom").unwrap(), [("p1".to_string(), "CityLoom".to_string()), ("p2".to_string(), "Docs".to_string())]);
+    }
+
+    #[test]
+    fn an_unknown_team_is_an_error() {
+        let url = serve(|_, _| (200, json!({"data": {"teams": {"nodes": []}}}).to_string()));
+        let err = client(url).team_projects("Nope").unwrap_err().to_string();
+        assert_eq!(err, "there is no team named Nope (names are compared exactly)");
     }
 
     #[test]

@@ -83,6 +83,8 @@ mod tests {
             needs_setup_label: "S-needs-setup".to_string(),
             deploy_failed_label: "S-deploy-failed".to_string(),
             projects,
+            products: vec![],
+            workspace: None,
             db_path: PathBuf::from("db"),
             linear_token_file: PathBuf::from("t"),
             runner: Err(Vec::new()),

@@ -1726,6 +1726,7 @@ mod code_pass;
 mod flow;
 mod prepare;
 mod review_move;
+mod routing;
 
 #[test]
 fn accept_names_lists_plain_png_names_sorted_and_refuses_anything_else() {

@@ -28,7 +28,7 @@ impl Store {
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(crate::store::BUSY_TIMEOUT)?;
-        Ok(Store { db })
+        Ok(Store { db, repo: String::new() })
     }
 
     /// The source's row; the default (never heard, never warned, not silent) when it has none.

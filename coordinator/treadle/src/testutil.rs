@@ -42,6 +42,8 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         needs_setup_label: "S-needs-setup".to_string(),
         deploy_failed_label: "S-deploy-failed".to_string(),
         projects,
+        products: vec![],
+        workspace: None,
         db_path: PathBuf::from("db"),
         linear_token_file: PathBuf::from("t"),
         runner: Err(Vec::new()),
@@ -173,4 +175,19 @@ pub fn serve(handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send 
         handler(r.header("authorization"), &request)
     });
     format!("{base}/graphql")
+}
+
+/// A product of these repositories (the first is the primary), for a test that routes by repository.
+pub fn product_of(repos: &[&str]) -> crate::config::ProductConfig {
+    crate::config::ProductConfig {
+        name: "Prod".to_string(),
+        team: "Cityloom".to_string(),
+        paused_projects: vec![],
+        repos: repos.iter().map(|r| crate::config::ProductRepo { repo: (*r).to_string(), site: None }).collect(),
+    }
+}
+
+/// A plan record's comment body: the header, then the plan.
+pub fn plan_body(plan: &str) -> String {
+    treadle_core::intake_text::plan(plan)
 }

@@ -18,6 +18,8 @@ pub enum SourceError {
     Malformed(String),
     /// A command (`gh`, `git`) failed.
     Command(String),
+    /// What was asked for is not there (a Linear team no name matches); said as it is.
+    NotFound(String),
 }
 
 impl fmt::Display for SourceError {
@@ -27,6 +29,7 @@ impl fmt::Display for SourceError {
             SourceError::Status(s) => write!(f, "the service answered with status {s}"),
             SourceError::Malformed(m) => write!(f, "unexpected answer: {m}"),
             SourceError::Command(m) => write!(f, "command failed: {m}"),
+            SourceError::NotFound(m) => write!(f, "{m}"),
         }
     }
 }

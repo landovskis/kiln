@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use treadle_core::wake::{LoopKind, Reason, Wake, Window};
 
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::config_daemon::{DaemonConfig, HooksConfig, read_secret_0600};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
@@ -24,6 +24,7 @@ use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_wo
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::loops_work::Restrict;
+use crate::shell::RealShell;
 use crate::store::Store;
 use crate::{USAGE, loops, loops_work};
 
@@ -86,22 +87,50 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     match parse(args)? {
         Cmd::Run { config, root, dry_run } => run_daemon(&config, &root, dry_run),
         Cmd::Status { config, root } => {
-            let cfg = load(&root, &config)?;
-            let (text, ok) = status_text(&cfg.db_path, real_now());
+            let (text, ok) = per_repo(&config, &root, |cfg, _| status_text(&cfg.db_path, real_now()))?;
             print!("{text}");
             Ok(ok)
         }
         Cmd::Check { config, root } => {
-            let cfg = load(&root, &config)?;
-            let (text, ok) = check_report(&cfg, &root);
+            let (text, ok) = per_repo(&config, &root, check_report)?;
             print!("{text}");
             Ok(ok)
         }
     }
 }
 
+/// What a command that reports on every paired repository found: the repositories loaded, and each one that could not
+/// be cloned or loaded with the first line of why (`(owner/name, reason)`; never any without a `[workspace]`).
+struct Loaded {
+    ok: Vec<(PathBuf, Config)>,
+    failed: Vec<(String, String)>,
+}
+
+/// One report per paired repository, each under a heading naming it; without a `[workspace]` the one report as it is.
+/// A repository that did not load fails the command, with a `FAIL` line naming it.
+fn per_repo(config: &Path, root: &Path, report: impl Fn(&Config, &Path) -> (String, bool)) -> Result<(String, bool), String> {
+    Ok(render_repos(&load_report(config, root, &mut std::io::stderr())?, report))
+}
+
+fn render_repos(loaded: &Loaded, report: impl Fn(&Config, &Path) -> (String, bool)) -> (String, bool) {
+    let (mut text, mut all_ok) = (String::new(), true);
+    for (root, cfg) in &loaded.ok {
+        let (part, ok) = report(cfg, root);
+        if cfg.workspace.is_some() {
+            text.push_str(&format!("== {} ==\n", cfg.repo));
+        }
+        text.push_str(&part);
+        all_ok &= ok;
+    }
+    for (repo, why) in &loaded.failed {
+        text.push_str(&format!("FAIL {repo} did not load: {why}\n"));
+        all_ok = false;
+    }
+    (text, all_ok)
+}
+
 fn load(root: &Path, config: &Path) -> Result<Config, String> {
-    config::load(root, config).map_err(|problems| problems.join("\n"))
+    crate::team_projects::load_resolved(root, config)
 }
 
 fn real_now() -> i64 {
@@ -115,11 +144,85 @@ fn sections(cfg: &Config) -> Result<(DaemonConfig, Option<HooksConfig>), String>
     Ok((daemon, hooks))
 }
 
+/// Each root's configuration, loaded by `loader`. A root that cannot be loaded is said on `err` and left out; `Err` when
+/// none can be (a single root's own message as it is).
+fn load_each(roots: &[LoopArgs], loader: &dyn Fn(&Path, &Path) -> Result<Config, String>, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
+    load_each_failed(roots, loader, err).map(|(loaded, _)| loaded)
+}
+
+/// A root and its loaded configuration.
+type RootConfig = (PathBuf, Config);
+
+/// A root that could not be loaded, and the first line of why.
+type Unloaded = (PathBuf, String);
+
+/// `load_each`, and with it each root that could not be loaded and the first line of why.
+fn load_each_failed(
+    roots: &[LoopArgs],
+    loader: &dyn Fn(&Path, &Path) -> Result<Config, String>,
+    err: &mut dyn Write,
+) -> Result<(Vec<RootConfig>, Vec<Unloaded>), String> {
+    let mut loaded = Vec::new();
+    let mut failed = Vec::new();
+    let mut first_error = None;
+    for args in roots {
+        match loader(&args.root, &args.config) {
+            Ok(cfg) => loaded.push((args.root.clone(), cfg)),
+            Err(e) => {
+                if roots.len() > 1 {
+                    let _ = writeln!(err, "treadle daemon: {} skipped: {}", args.root.display(), e.lines().next().unwrap_or_default());
+                }
+                failed.push((args.root.clone(), e.lines().next().unwrap_or_default().to_string()));
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    match (loaded.is_empty(), first_error) {
+        (true, Some(e)) if roots.len() == 1 => Err(e),
+        (true, Some(e)) => Err(format!("the daemon will not start: no paired repository could be loaded ({})", e.lines().next().unwrap_or_default())),
+        _ => Ok((loaded, failed)),
+    }
+}
+
+/// `load_all`, and with it each paired repository that could not be cloned or loaded.
+fn load_report(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Loaded, String> {
+    let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
+    let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    let (roots, mut failed) = crate::repos::roots_and_skips(&args, &shell, err)?;
+    let (ok, unloaded) = load_each_failed(&roots, &load, err)?;
+    let dir = crate::repos::paired(config, root).ok().flatten().map(|p| p.dir);
+    for (path, why) in unloaded {
+        let name = dir.as_deref().and_then(|d| crate::repos::repo_of_root(d, &path)).unwrap_or_else(|| path.display().to_string());
+        failed.push((name, why));
+    }
+    Ok(Loaded { ok, failed })
+}
+
+/// The paired repositories' roots (without a `[workspace]` the one root given) with each one's resolved configuration.
+fn load_all(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
+    let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
+    let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    let roots = crate::repos::roots(&args, &shell, err)?;
+    load_each(&roots, &load, err)
+}
+
+/// Every Linear project of every repository's configuration, once, in first-seen order.
+fn union_projects(cfgs: &[Config]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for p in cfgs.iter().flat_map(|c| &c.projects) {
+        if !ids.contains(&p.linear_project_id) {
+            ids.push(p.linear_project_id.clone());
+        }
+    }
+    ids
+}
+
 /// Why the daemon is not running a loop is said once, at start-up.
 fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String> {
-    let cfg = load(root, config)?;
-    let (daemon, hooks) = sections(&cfg)?;
-    let eligibility = start::eligible_loops(root, &cfg, dry_run)?;
+    let loaded = load_all(config, root, &mut std::io::stderr())?;
+    let cfg = &loaded[0].1;
+    let (daemon, hooks) = sections(cfg)?;
+    let eligibility = start::eligible_loops_all(&loaded, dry_run)?;
     if dry_run {
         eprintln!("treadle daemon: dry run: every loop runs in its own dry-run mode, whoever owns it");
     }
@@ -127,15 +230,19 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         eprintln!("treadle daemon: the {} loop is not run: {reason}", kind.name());
     }
     let mode = if dry_run { Mode::DryRun } else { Mode::Live };
+    let cfgs: Vec<Config> = loaded.iter().map(|(_, c)| c.clone()).collect();
+    let mut repos: Vec<String> = Vec::new();
+    for c in &cfgs {
+        if !repos.contains(&c.repo) {
+            repos.push(c.repo.clone());
+        }
+    }
     let opts = AssembleOpts {
         db_path: cfg.db_path.clone(),
         kinds: eligibility.run,
         daemon,
-        hooks: hooks.map(|cfg_hooks| HooksSetup {
-            cfg: cfg_hooks,
-            repo: cfg.repo.clone(),
-            linear_projects: cfg.projects.iter().map(|p| p.linear_project_id.clone()).collect(),
-        }),
+        hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
+        // The loops expand the original arguments per repository themselves.
         runner: Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
         clock: Arc::new(SystemClock::new()),
         now: real_now,
@@ -253,7 +360,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 /// The receiver's settings beyond `[hooks]`: what it accepts comes from the project table.
 pub struct HooksSetup {
     pub cfg: HooksConfig,
-    pub repo: String,
+    pub repos: Vec<String>,
     pub linear_projects: Vec<String>,
 }
 
@@ -381,7 +488,7 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
         match read_secrets(&h.cfg) {
             Err(why) => log(&format!("the webhook receiver is not started: {why}; the loops still run on the sweep")),
             Ok(secrets) => {
-                let accept = Accept { repo: h.repo, linear_projects: h.linear_projects, window, kinds: kinds.clone() };
+                let accept = Accept { repos: h.repos, linear_projects: h.linear_projects, window, kinds: kinds.clone() };
                 // The receiver's lines already name the daemon; the log adds its own prefix.
                 let receiver_log = log.clone();
                 let rx_log: receiver::LogFn = Arc::new(move |line| receiver_log(line.strip_prefix("treadle daemon: ").unwrap_or(&line)));
@@ -732,7 +839,7 @@ mod tests {
     }
 
     fn setup(h: HooksConfig) -> Option<HooksSetup> {
-        Some(HooksSetup { cfg: h, repo: "o/r".into(), linear_projects: vec!["p1".into()] })
+        Some(HooksSetup { cfg: h, repos: vec!["o/r".into()], linear_projects: vec!["p1".into()] })
     }
 
     // --- parsing
@@ -1211,6 +1318,80 @@ mod tests {
         assert!(!ok);
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("cannot be read now"), "{text}");
+    }
+
+    fn project(id: &str) -> crate::config::ProjectConfig {
+        crate::config::ProjectConfig { name: id.to_uppercase(), linear_project_id: id.to_string(), team: "T".to_string(), paused: false }
+    }
+
+    #[test]
+    fn the_projects_of_every_repository_are_united_without_repeats_in_first_seen_order() {
+        let (a, b) = (testutil::config(vec![project("p2"), project("p1")]), testutil::config(vec![project("p1"), project("p3")]));
+        assert_eq!(union_projects(&[a.clone(), b]), ["p2", "p1", "p3"]);
+        assert_eq!(union_projects(&[a]), ["p2", "p1"]);
+        assert!(union_projects(&[]).is_empty());
+    }
+
+    fn loaded_cfg(repo: &str) -> (PathBuf, Config) {
+        let mut cfg = testutil::config(vec![]);
+        cfg.repo = repo.to_string();
+        cfg.workspace = Some(crate::config::WorkspaceConfig { dir: PathBuf::from("/w") });
+        (PathBuf::from(format!("/w/{repo}/main")), cfg)
+    }
+
+    #[test]
+    fn a_repository_that_did_not_load_fails_the_report_and_is_named() {
+        let loaded = Loaded { ok: vec![loaded_cfg("o/b")], failed: vec![("o/a".into(), "clone of o/a failed: no such repository".into())] };
+        let (text, ok) = render_repos(&loaded, |_, _| ("ok   fine\n".to_string(), true));
+        assert!(!ok, "{text}");
+        assert!(text.contains("== o/b ==\nok   fine\n"), "{text}");
+        let fail: Vec<&str> = text.lines().filter(|l| l.starts_with("FAIL")).collect();
+        assert_eq!(fail.len(), 1, "{text}");
+        assert!(fail[0].contains("o/a") && fail[0].contains("no such repository"), "{text}");
+    }
+
+    #[test]
+    fn every_repository_loaded_is_the_reports_own_verdict_and_text() {
+        let loaded = Loaded { ok: vec![loaded_cfg("o/a"), loaded_cfg("o/b")], failed: vec![] };
+        let (text, ok) = render_repos(&loaded, |_, _| ("ok   fine\n".to_string(), true));
+        assert!(ok);
+        assert_eq!(text, "== o/a ==\nok   fine\n== o/b ==\nok   fine\n");
+    }
+
+    #[test]
+    fn without_a_workspace_the_report_is_byte_for_byte_the_reports_own() {
+        let cfg = testutil::config(vec![]);
+        let loaded = Loaded { ok: vec![(PathBuf::from("/r"), cfg)], failed: vec![] };
+        assert_eq!(render_repos(&loaded, |_, _| ("a\nb\n".to_string(), true)), ("a\nb\n".to_string(), true));
+        assert_eq!(render_repos(&loaded, |_, _| ("a\n".to_string(), false)), ("a\n".to_string(), false));
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_loaded_is_reported_with_its_first_line() {
+        let roots = ["/w/a/main", "/w/b/main"].map(|r| LoopArgs { config: "t.toml".into(), root: r.into() });
+        let loader = |root: &Path, _: &Path| {
+            if root.ends_with("a/main") { Err("boom\nsecond".to_string()) } else { Ok(testutil::config(vec![project("p1")])) }
+        };
+        let (got, failed) = load_each_failed(&roots, &loader, &mut Vec::new()).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(failed, [(PathBuf::from("/w/a/main"), "boom".to_string())]);
+    }
+
+    #[test]
+    fn one_repository_that_cannot_be_loaded_is_said_and_the_others_still_serve() {
+        let roots = ["/w/a/main", "/w/b/main"].map(|r| LoopArgs { config: "t.toml".into(), root: r.into() });
+        let loader = |root: &Path, _: &Path| {
+            if root.ends_with("a/main") { Err("boom".to_string()) } else { Ok(testutil::config(vec![project("p1")])) }
+        };
+        let mut err = Vec::new();
+        let got = load_each(&roots, &loader, &mut err).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, Path::new("/w/b/main"));
+        let said = String::from_utf8(err).unwrap();
+        assert!(said.contains("/w/a/main") && said.contains("boom"), "{said}");
+        let none = |_: &Path, _: &Path| Err::<Config, String>("boom".to_string());
+        assert!(load_each(&roots, &none, &mut Vec::new()).unwrap_err().contains("boom"));
+        assert_eq!(load_each(&roots[..1], &none, &mut Vec::new()).unwrap_err(), "boom", "one root: the error as it is");
     }
 
     // --- check

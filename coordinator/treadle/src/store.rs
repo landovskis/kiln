@@ -173,8 +173,23 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
+/// One row per integration PR of a repository; every PR of a lineage carries the lineage's counters, kept in step by
+/// first_pr.
+const MERGE_BATCHES_TABLE: &str = "CREATE TABLE merge_batches (
+    repo TEXT NOT NULL DEFAULT '',
+    pr INTEGER NOT NULL,
+    first_pr INTEGER NOT NULL,
+    rebuilds INTEGER NOT NULL,
+    began_at INTEGER NOT NULL,
+    rerun_used INTEGER NOT NULL,
+    rerun_at INTEGER,
+    PRIMARY KEY (repo, pr)
+)";
+
 pub struct Store {
     pub(crate) db: Connection,
+    /// The repository the merge records (lineages and stops) belong to; empty for a store not scoped to one.
+    pub(crate) repo: String,
 }
 
 /// How long a write waits for a lock another pass holds (rusqlite's own default is 5 s; this is set on purpose).
@@ -229,14 +244,6 @@ impl Store {
                 handed_back INTEGER NOT NULL,
                 stopped_on TEXT
             );
-            -- One row per integration PR; every PR of a lineage carries the lineage's counters, kept in step by first_pr.
-            CREATE TABLE IF NOT EXISTS merge_batches (
-                pr INTEGER PRIMARY KEY,
-                first_pr INTEGER NOT NULL,
-                rebuilds INTEGER NOT NULL,
-                began_at INTEGER NOT NULL,
-                rerun_used INTEGER NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS merge_stops (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 step TEXT NOT NULL,
@@ -244,10 +251,9 @@ impl Store {
                 integration_pr INTEGER,
                 head TEXT,
                 at INTEGER NOT NULL,
-                cleared_at INTEGER
+                cleared_at INTEGER,
+                repo TEXT NOT NULL DEFAULT ''
             );
-            -- At most one open stop at a time.
-            CREATE UNIQUE INDEX IF NOT EXISTS merge_stops_one_open ON merge_stops ((1)) WHERE cleared_at IS NULL;
             CREATE TABLE IF NOT EXISTS merge_passes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at INTEGER NOT NULL,
@@ -300,11 +306,36 @@ impl Store {
                 PRIMARY KEY (issue, kind)
             )",
         )?;
+        db.execute_batch(&MERGE_BATCHES_TABLE.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1))?;
         // Additive: a database made before `rerun_at` existed gets the column; one that has it is left alone.
         let has_rerun_at = db.prepare("SELECT 1 FROM pragma_table_info('merge_batches') WHERE name = 'rerun_at'")?.exists([])?;
         if !has_rerun_at {
             db.execute_batch("ALTER TABLE merge_batches ADD COLUMN rerun_at INTEGER")?;
         }
+        // A database made before the merge records were kept per repository: its rows get the empty repository, which
+        // `scoped` hands to the first repository that asks. `merge_batches` is keyed by (repo, pr) now, which SQLite
+        // cannot add to a key in place, so the table is made again and its rows copied.
+        let has_repo = db.prepare("SELECT 1 FROM pragma_table_info('merge_batches') WHERE name = 'repo'")?.exists([])?;
+        if !has_repo {
+            db.execute_batch(&format!(
+                "BEGIN;
+                 ALTER TABLE merge_batches RENAME TO merge_batches_old;
+                 {MERGE_BATCHES_TABLE};
+                 INSERT INTO merge_batches (repo, pr, first_pr, rebuilds, began_at, rerun_used, rerun_at)
+                     SELECT '', pr, first_pr, rebuilds, began_at, rerun_used, rerun_at FROM merge_batches_old;
+                 DROP TABLE merge_batches_old;
+                 COMMIT;"
+            ))?;
+        }
+        let has_stop_repo = db.prepare("SELECT 1 FROM pragma_table_info('merge_stops') WHERE name = 'repo'")?.exists([])?;
+        if !has_stop_repo {
+            db.execute_batch("ALTER TABLE merge_stops ADD COLUMN repo TEXT NOT NULL DEFAULT ''")?;
+        }
+        // At most one open stop per repository.
+        db.execute_batch(
+            "DROP INDEX IF EXISTS merge_stops_one_open;
+             CREATE UNIQUE INDEX IF NOT EXISTS merge_stops_one_open_per_repo ON merge_stops (repo) WHERE cleared_at IS NULL;",
+        )?;
         // Additive: a database made before the decisions kept their title, state and open PR gets those columns.
         for (name, sql_type) in [("title", "TEXT"), ("state", "TEXT"), ("pr_number", "INTEGER"), ("pr_head", "TEXT")] {
             let has = db.prepare("SELECT 1 FROM pragma_table_info('decisions') WHERE name = ?1")?.exists([name])?;
@@ -313,7 +344,20 @@ impl Store {
             }
         }
         crate::store_daemon::create_tables(&db)?;
-        Ok(Store { db })
+        Ok(Store { db, repo: String::new() })
+    }
+
+    /// The same store with its merge records (lineages and stops) scoped to `repo`.
+    /// Merge records made before they were kept per repository (empty repository) become the first scoped repository's.
+    pub fn scoped(mut self, repo: &str) -> Result<Store, StoreError> {
+        if !repo.is_empty() {
+            let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute("UPDATE OR IGNORE merge_batches SET repo = ?1 WHERE repo = ''", params![repo])?;
+            tx.execute("UPDATE OR IGNORE merge_stops SET repo = ?1 WHERE repo = ''", params![repo])?;
+            tx.commit()?;
+        }
+        self.repo = repo.to_string();
+        Ok(self)
     }
 
     /// Records one decision. This is the only write the program makes.
@@ -376,14 +420,14 @@ impl Store {
 
     /// The lineage `pr` belongs to (as its first PR or a later rebuild of it), if any.
     pub fn lineage_for(&self, pr: u64) -> Result<Option<Lineage>, StoreError> {
-        lineage_of(&self.db, pr)
+        lineage_of(&self.db, &self.repo, pr)
     }
 
     /// Starts a lineage at `first_pr`. A PR already in a lineage is left as it is.
     pub fn begin_lineage(&self, first_pr: u64, now: i64) -> Result<(), StoreError> {
         self.db.execute(
-            "INSERT OR IGNORE INTO merge_batches (pr, first_pr, rebuilds, began_at, rerun_used) VALUES (?1, ?1, 0, ?2, 0)",
-            params![pr_to_sql(first_pr)?, now],
+            "INSERT OR IGNORE INTO merge_batches (repo, pr, first_pr, rebuilds, began_at, rerun_used) VALUES (?3, ?1, ?1, 0, ?2, 0)",
+            params![pr_to_sql(first_pr)?, now, self.repo],
         )?;
         Ok(())
     }
@@ -396,20 +440,24 @@ impl Store {
         // Immediate: the read below is followed by writes, and a deferred transaction that lost the race to another
         // writer fails with SQLITE_BUSY_SNAPSHOT, which `busy_timeout` does not retry.
         let tx = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let lineage = match lineage_of(&tx, old_pr)? {
+        let repo = self.repo.as_str();
+        let lineage = match lineage_of(&tx, repo, old_pr)? {
             // A replay: `new_pr` already joined this lineage, so it is not counted again.
-            Some(l) if lineage_of(&tx, new_pr)?.is_some_and(|n| n.first_pr == l.first_pr) => return Ok(l.rebuilds),
+            Some(l) if lineage_of(&tx, repo, new_pr)?.is_some_and(|n| n.first_pr == l.first_pr) => return Ok(l.rebuilds),
             Some(l) => l,
             None => {
-                tx.execute("INSERT INTO merge_batches (pr, first_pr, rebuilds, began_at, rerun_used) VALUES (?1, ?1, 0, ?2, 0)", params![old_sql, now])?;
+                tx.execute(
+                    "INSERT INTO merge_batches (repo, pr, first_pr, rebuilds, began_at, rerun_used) VALUES (?3, ?1, ?1, 0, ?2, 0)",
+                    params![old_sql, now, repo],
+                )?;
                 Lineage { first_pr: old_pr, rebuilds: 0, began_at: now, rerun_used: false, rerun_at: None }
             }
         };
         let rebuilds = lineage.rebuilds + 1;
-        tx.execute("UPDATE merge_batches SET rebuilds = ?2 WHERE first_pr = ?1", params![pr_to_sql(lineage.first_pr)?, rebuilds])?;
+        tx.execute("UPDATE merge_batches SET rebuilds = ?2 WHERE first_pr = ?1 AND repo = ?3", params![pr_to_sql(lineage.first_pr)?, rebuilds, repo])?;
         tx.execute(
-            "INSERT OR REPLACE INTO merge_batches (pr, first_pr, rebuilds, began_at, rerun_used, rerun_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![new_sql, pr_to_sql(lineage.first_pr)?, rebuilds, lineage.began_at, lineage.rerun_used, lineage.rerun_at],
+            "INSERT OR REPLACE INTO merge_batches (repo, pr, first_pr, rebuilds, began_at, rerun_used, rerun_at) VALUES (?7, ?1, ?2, ?3, ?4, ?5, ?6)",
+            params![new_sql, pr_to_sql(lineage.first_pr)?, rebuilds, lineage.began_at, lineage.rerun_used, lineage.rerun_at, repo],
         )?;
         tx.commit()?;
         Ok(rebuilds)
@@ -418,16 +466,17 @@ impl Store {
     /// Marks the lineage of `pr` as having used its one re-run, at `now`. False when `pr` is in no lineage (nothing is marked).
     pub fn note_rerun(&self, pr: u64, now: i64) -> Result<bool, StoreError> {
         let n = self.db.execute(
-            "UPDATE merge_batches SET rerun_used = 1, rerun_at = ?2 WHERE first_pr = (SELECT first_pr FROM merge_batches WHERE pr = ?1)",
-            params![pr_to_sql(pr)?, now],
+            "UPDATE merge_batches SET rerun_used = 1, rerun_at = ?2 WHERE repo = ?3 AND first_pr = (SELECT first_pr FROM merge_batches WHERE pr = ?1 AND repo = ?3)",
+            params![pr_to_sql(pr)?, now, self.repo],
         )?;
         Ok(n > 0)
     }
 
     /// The open stop, if there is one.
     pub fn open_stop(&self) -> Result<Option<MergeStop>, StoreError> {
-        let mut stmt = self.db.prepare("SELECT id, step, reason, integration_pr, head, at, cleared_at FROM merge_stops WHERE cleared_at IS NULL")?;
-        let mut rows = stmt.query_map([], |r| {
+        let mut stmt =
+            self.db.prepare("SELECT id, step, reason, integration_pr, head, at, cleared_at FROM merge_stops WHERE cleared_at IS NULL AND repo = ?1")?;
+        let mut rows = stmt.query_map(params![self.repo], |r| {
             Ok(MergeStop {
                 id: r.get(0)?,
                 step: r.get(1)?,
@@ -446,15 +495,15 @@ impl Store {
     pub fn record_stop(&self, s: &MergeStop) -> Result<i64, StoreError> {
         let reason: String = s.reason.chars().take(STOPPED_ON_LIMIT).collect();
         self.db.execute(
-            "INSERT INTO merge_stops (step, reason, integration_pr, head, at, cleared_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
-            params![s.step, reason, s.integration_pr.map(pr_to_sql).transpose()?, s.head, s.at],
+            "INSERT INTO merge_stops (step, reason, integration_pr, head, at, cleared_at, repo) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+            params![s.step, reason, s.integration_pr.map(pr_to_sql).transpose()?, s.head, s.at, self.repo],
         )?;
         Ok(self.db.last_insert_rowid())
     }
 
     /// Closes the open stop at `now`; false when none was open.
     pub fn clear_stop(&self, now: i64) -> Result<bool, StoreError> {
-        let n = self.db.execute("UPDATE merge_stops SET cleared_at = ?1 WHERE cleared_at IS NULL", params![now])?;
+        let n = self.db.execute("UPDATE merge_stops SET cleared_at = ?1 WHERE cleared_at IS NULL AND repo = ?2", params![now, self.repo])?;
         Ok(n > 0)
     }
 
@@ -730,9 +779,9 @@ fn pr_from_sql(n: i64) -> rusqlite::Result<u64> {
 }
 
 /// The lineage `pr` is in, read on a connection or inside a transaction.
-fn lineage_of(db: &Connection, pr: u64) -> Result<Option<Lineage>, StoreError> {
-    let mut stmt = db.prepare("SELECT first_pr, rebuilds, began_at, rerun_used, rerun_at FROM merge_batches WHERE pr = ?1")?;
-    let mut rows = stmt.query_map(params![pr_to_sql(pr)?], |r| {
+fn lineage_of(db: &Connection, repo: &str, pr: u64) -> Result<Option<Lineage>, StoreError> {
+    let mut stmt = db.prepare("SELECT first_pr, rebuilds, began_at, rerun_used, rerun_at FROM merge_batches WHERE pr = ?1 AND repo = ?2")?;
+    let mut rows = stmt.query_map(params![pr_to_sql(pr)?, repo], |r| {
         Ok(Lineage { first_pr: pr_from_sql(r.get(0)?)?, rebuilds: r.get(1)?, began_at: r.get(2)?, rerun_used: r.get(3)?, rerun_at: r.get(4)? })
     })?;
     Ok(rows.next().transpose()?)
@@ -1002,6 +1051,74 @@ mod tests {
         let counts: Vec<u32> = (0..4).map(|i| store.note_rebuild(10 + i, 11 + i, 200 + i as i64).unwrap()).collect();
         assert_eq!(counts, vec![1, 2, 3, 4]);
         assert_eq!(store.lineage_for(14).unwrap().unwrap().rebuilds, 4);
+    }
+
+    fn scoped_store(path: &Path, repo: &str) -> Store {
+        Store::open(path).unwrap().scoped(repo).unwrap()
+    }
+
+    #[test]
+    fn two_repositories_with_the_same_pr_number_do_not_share_counters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut a = scoped_store(&path, "o/a");
+        let mut b = scoped_store(&path, "o/b");
+        a.begin_lineage(50, 100).unwrap();
+        assert_eq!(a.note_rebuild(50, 51, 110).unwrap(), 1);
+        assert!(a.note_rerun(50, 120).unwrap());
+        assert_eq!(b.lineage_for(50).unwrap(), None);
+        assert!(!b.note_rerun(50, 130).unwrap(), "B has no lineage of #50 to mark");
+        b.begin_lineage(50, 200).unwrap();
+        assert_eq!(b.lineage_for(50).unwrap(), Some(Lineage { first_pr: 50, rebuilds: 0, began_at: 200, rerun_used: false, rerun_at: None }));
+        assert_eq!(b.note_rebuild(50, 52, 210).unwrap(), 1, "B counts from zero");
+        let a_now = a.lineage_for(50).unwrap().unwrap();
+        assert_eq!((a_now.rebuilds, a_now.rerun_used, a_now.began_at), (1, true, 100));
+        assert_eq!(a.lineage_for(52).unwrap(), None);
+    }
+
+    #[test]
+    fn a_stop_in_one_repository_leaves_the_other_free_and_clear_is_per_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let a = scoped_store(&path, "o/a");
+        let b = scoped_store(&path, "o/b");
+        a.record_stop(&stop(100)).unwrap();
+        assert_eq!(b.open_stop().unwrap(), None);
+        b.record_stop(&stop(110)).unwrap();
+        assert!(a.record_stop(&stop(120)).is_err(), "still one open stop per repository");
+        assert!(b.clear_stop(200).unwrap());
+        assert!(a.open_stop().unwrap().is_some(), "clearing B leaves A's stop open");
+        assert_eq!(b.open_stop().unwrap(), None);
+        assert!(!b.clear_stop(210).unwrap());
+        assert!(a.clear_stop(220).unwrap());
+    }
+
+    #[test]
+    fn a_database_from_before_the_repository_column_serves_the_configured_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE merge_batches (pr INTEGER PRIMARY KEY, first_pr INTEGER NOT NULL, rebuilds INTEGER NOT NULL, began_at INTEGER NOT NULL, rerun_used INTEGER NOT NULL, rerun_at INTEGER);
+                 INSERT INTO merge_batches VALUES (10, 10, 2, 100, 1, 150);
+                 CREATE TABLE merge_stops (id INTEGER PRIMARY KEY AUTOINCREMENT, step TEXT NOT NULL, reason TEXT NOT NULL, integration_pr INTEGER, head TEXT, at INTEGER NOT NULL, cleared_at INTEGER);
+                 CREATE UNIQUE INDEX merge_stops_one_open ON merge_stops ((1)) WHERE cleared_at IS NULL;
+                 INSERT INTO merge_stops (step, reason, at) VALUES ('old step', 'old reason', 90);",
+            )
+            .unwrap();
+        }
+        let mut a = scoped_store(&path, "o/a");
+        assert_eq!(a.lineage_for(10).unwrap().unwrap().rebuilds, 2);
+        assert_eq!(a.open_stop().unwrap().unwrap().step, "old step");
+        assert_eq!(a.note_rebuild(10, 11, 300).unwrap(), 3, "the old counters carry on");
+        assert!(a.clear_stop(400).unwrap());
+        a.record_stop(&stop(500)).unwrap();
+        let b = scoped_store(&path, "o/b");
+        assert_eq!(b.lineage_for(10).unwrap(), None);
+        assert_eq!(b.open_stop().unwrap(), None);
+        let n: i64 = a.db.query_row("SELECT COUNT(*) FROM merge_stops WHERE repo = 'o/a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "writes store the configured repository");
     }
 
     #[test]

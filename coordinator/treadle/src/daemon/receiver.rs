@@ -33,7 +33,7 @@ impl std::fmt::Debug for Secrets {
 /// What the receiver accepts beyond `[hooks]`: the configured repository and Linear projects (they come from the
 /// project table), and the merge window the queued wake-ups use.
 pub struct Accept {
-    pub repo: String,
+    pub repos: Vec<String>,
     pub linear_projects: Vec<String>,
     pub window: Window,
     /// The loops the daemon runs. A wake-up for any other loop (a skill-owned one) is dropped: it is never woken.
@@ -394,6 +394,11 @@ fn handle(ctx: &Ctx, store: &Store, mut req: tiny_http::Request) {
     let _ = req.respond(response);
 }
 
+/// What the daemon accepts for one paired repository.
+fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
+    Expect { repo, linear_org: &ctx.linear_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
+}
+
 fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     #[cfg(test)]
     if ctx.panic_next.swap(false, Ordering::SeqCst) {
@@ -457,11 +462,11 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
         Ok(false) => {}
         Err(_) => return refuse(500, &event, "store error"),
     }
-    let expect =
-        Expect { repo: &ctx.accept.repo, linear_org: &ctx.linear_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch };
     let wakes = match source {
-        Source::Github => map_github(github_event.unwrap_or(""), &body, &expect),
-        Source::Linear => map_linear(&body, &expect),
+        // A delivery names one repository; it is accepted when that is any of the paired ones, compared exactly.
+        Source::Github => ctx.accept.repos.iter().flat_map(|repo| map_github(github_event.unwrap_or(""), &body, &expect_for(ctx, repo))).collect(),
+        // Linear's mapping never reads the repository.
+        Source::Linear => map_linear(&body, &expect_for(ctx, "")),
     };
     let reason = if source == Source::Github { Reason::Github } else { Reason::Linear };
     // Still a 200 with the delivery recorded: only the wake-ups of loops this daemon does not run are dropped.
@@ -556,6 +561,10 @@ mod tests {
         }
 
         fn with_setup(capture: bool, limits: Limits, kinds: Vec<LoopKind>) -> Harness {
+            Harness::with_repos(capture, limits, kinds, vec!["landovskis/cityloom".to_string()])
+        }
+
+        fn with_repos(capture: bool, limits: Limits, kinds: Vec<LoopKind>, repos: Vec<String>) -> Harness {
             let dir = tempfile::tempdir().unwrap();
             let db = dir.path().join("state").join("t.db");
             crate::store::Store::open(&db).unwrap();
@@ -574,7 +583,7 @@ mod tests {
             let logs = Arc::new(Mutex::new(Vec::new()));
             let sink = logs.clone();
             let log: LogFn = Arc::new(move |l| sink.lock().unwrap().push(l));
-            let accept = Accept { repo: "landovskis/cityloom".to_string(), linear_projects: vec!["proj-1".to_string()], window: W, kinds };
+            let accept = Accept { repos, linear_projects: vec!["proj-1".to_string()], window: W, kinds };
             let secrets = Secrets { github: GH_SECRET.to_vec(), linear: LIN_SECRET.to_vec() };
             let rx = start_with(&cfg, secrets, &db, notify.clone(), clock.clone(), accept, log, limits).unwrap();
             let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
@@ -890,6 +899,18 @@ mod tests {
     }
 
     #[test]
+    fn a_delivery_for_any_listed_repository_is_accepted_and_others_are_dropped() {
+        let repos = vec!["a/x".to_string(), "b/y".to_string()];
+        let h = Harness::with_repos(false, Limits::DEFAULT, ALL.to_vec(), repos);
+        for (i, repo) in ["a/x", "b/y"].into_iter().enumerate() {
+            assert_eq!(h.github("pull_request", &format!("m{i}"), &PR.replace("landovskis/cityloom", repo)), 200);
+            assert!(h.log_lines().last().unwrap().ends_with("-> queued"), "{repo}: {:?}", h.log_lines());
+        }
+        assert_eq!(h.github("pull_request", "m9", &PR.replace("landovskis/cityloom", "c/z")), 200);
+        assert!(h.log_lines().last().unwrap().ends_with("-> nothing to queue"), "c/z is not a paired repository");
+    }
+
+    #[test]
     fn a_store_error_is_500_and_the_id_is_not_recorded() {
         let h = Harness::new(false);
         Connection::open(&h.db).unwrap().execute_batch("DROP TABLE wakeups").unwrap();
@@ -1087,7 +1108,7 @@ mod tests {
             silent_secs: 1800,
             capture: false,
         };
-        let accept = Accept { repo: "a/b".to_string(), linear_projects: vec![], window: W, kinds: ALL.to_vec() };
+        let accept = Accept { repos: vec!["a/b".to_string()], linear_projects: vec![], window: W, kinds: ALL.to_vec() };
         let secrets = Secrets { github: b"g".to_vec(), linear: b"l".to_vec() };
         let rx = start(&cfg, secrets, &db, Arc::new(Notify::new()), Arc::new(FakeClock(AtomicI64::new(NOW))), accept, Arc::new(|_| {})).unwrap();
         let addr = rx.addr;

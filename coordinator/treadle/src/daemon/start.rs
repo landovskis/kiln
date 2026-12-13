@@ -35,6 +35,22 @@ pub fn eligible_loops(root: &Path, cfg: &Config, dry_run: bool) -> Result<Eligib
     Ok(out)
 }
 
+/// `eligible_loops` over every repository's root: a loop runs when it is eligible for at least one repository, and is
+/// skipped (with the first repository's reason) only when it is ineligible everywhere. An owners file that cannot be
+/// read for any root is an error, as for one.
+pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Result<Eligibility, String> {
+    let all = roots.iter().map(|(root, cfg)| eligible_loops(root, cfg, dry_run)).collect::<Result<Vec<_>, _>>()?;
+    let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
+    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake] {
+        if all.iter().any(|e| e.run.contains(&kind)) {
+            out.run.push(kind);
+        } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
+            out.skipped.push((kind, reason.clone()));
+        }
+    }
+    Ok(out)
+}
+
 /// Why `treadle <loop> once` would refuse to run live, by the loop's own check.
 fn refusal(kind: LoopKind, root: &Path, cfg: &Config) -> Result<(), String> {
     match kind {
@@ -248,6 +264,37 @@ mod tests {
         assert!(eligible_loops(root.path(), &cfg_with(&ALL_ON), false).unwrap_err().contains("not valid JSON"));
         let missing = tempfile::tempdir().unwrap();
         assert!(eligible_loops(missing.path(), &cfg_with(&ALL_ON), false).is_err());
+    }
+
+    #[test]
+    fn a_loop_runs_when_any_repository_is_eligible_and_is_skipped_with_the_first_reason_only_when_none_is() {
+        let (a, b) = (owners("treadle", "skill", "skill", "skill"), owners("skill", "treadle", "skill", "skill"));
+        let cfg = cfg_with(&ALL_ON);
+        let roots = [(a.path().to_path_buf(), cfg.clone()), (b.path().to_path_buf(), cfg.clone())];
+        let got = eligible_loops_all(&roots, false).unwrap();
+        assert!(got.run.contains(&LoopKind::Deploy) && got.run.contains(&LoopKind::Merge), "{got:?}");
+        let only_a = eligible_loops(a.path(), &cfg, false).unwrap();
+        let reason = only_a.skipped.iter().find(|(k, _)| *k == LoopKind::Intake).unwrap().1.clone();
+        assert_eq!(got.skipped.iter().find(|(k, _)| *k == LoopKind::Intake).map(|(_, r)| r.clone()), Some(reason));
+        assert!(!got.skipped.iter().any(|(k, _)| *k == LoopKind::Deploy || *k == LoopKind::Merge));
+        assert_eq!(got.run.len() + got.skipped.len(), 4);
+    }
+
+    #[test]
+    fn one_unreadable_owners_file_among_several_is_an_error() {
+        let good = all_treadle();
+        let bad = root_with_owners("not json");
+        let cfg = cfg_with(&ALL_ON);
+        let roots = [(good.path().to_path_buf(), cfg.clone()), (bad.path().to_path_buf(), cfg)];
+        assert!(eligible_loops_all(&roots, false).unwrap_err().contains("not valid JSON"));
+    }
+
+    #[test]
+    fn a_single_root_gives_what_eligible_loops_gives() {
+        let root = owners("treadle", "skill", "treadle", "treadle");
+        let cfg = cfg_with(&ALL_ON);
+        let one = eligible_loops_all(&[(root.path().to_path_buf(), cfg.clone())], false).unwrap();
+        assert_eq!(one, eligible_loops(root.path(), &cfg, false).unwrap());
     }
 
     #[test]

@@ -222,6 +222,7 @@ pub(crate) fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>
         let _ = writeln!(err, "nothing was cleared: run `treadle merge clear` again when the pass has ended");
         return Ok(false);
     };
+    let store = store.scoped(&cfg.repo).map_err(|e| e.to_string())?;
     match store.open_stop().map_err(|e| e.to_string())? {
         None => {
             let _ = writeln!(out, "no open stop");
@@ -253,7 +254,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     let (mut _lock, mut store) = (None, None);
     if !dry_run {
         match crate::begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, out)? {
-            Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
+            Some((l, st)) => (_lock, store) = (Some(l), Some(st.scoped(&cfg.repo).map_err(|e| e.to_string())?)),
             None => return Ok(MergeEnd::LockBusy),
         }
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
@@ -375,7 +376,7 @@ pub(crate) fn run_merge_with<R: github::GhRunner>(
 /// first: the merge loop runs git and `batch.py` from other directories.
 fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<github::ShellGh<'_>>) -> T) -> Result<T, String> {
     let root = std::fs::canonicalize(&args.root).map_err(|e| format!("the repository {} cannot be found: {e}", args.root.display()))?;
-    let cfg = config::load(&root, &args.config).map_err(|problems| problems.join("\n"))?;
+    let cfg = crate::team_projects::load_resolved(&root, &args.config)?;
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     // Every `gh` read and command goes through the one shell, so each has a time limit and an interrupt ends it.
     let real_shell = shell::RealShell { interrupted: sandbox::interrupted };
@@ -406,6 +407,10 @@ pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
 ///
 /// `changed` is true when a live pass dispatched an integration, merged, recorded, handed back or sent back.
 pub fn run_merge_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    crate::repos::each(args, &crate::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, err| run_merge_loop_one(a, mode, out, err))
+}
+
+fn run_merge_loop_one(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     let dry_run = mode == Mode::DryRun;
     match with_real_deps(args, |cfg, root, deps| merge_once_with(cfg, root, dry_run, deps, out, err)).and_then(|r| r) {
         Ok(MergeEnd::LockBusy) => LoopOutcome::LockBusy,
@@ -453,7 +458,11 @@ pub(crate) fn refused_or(report: &merge_pass::MergeReport, ok: bool) -> Result<b
 /// Treadle, and is refused otherwise.
 ///
 /// `changed` is true when a live pass took an action other than waiting.
-pub fn run_deploy_loop(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write, _err: &mut dyn Write) -> LoopOutcome {
+pub fn run_deploy_loop(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    crate::repos::each(args, &crate::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, _err| run_deploy_loop_one(a, mode, apply, out))
+}
+
+fn run_deploy_loop_one(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write) -> LoopOutcome {
     match deploy_pass_once(args, mode, apply, out) {
         Ok(DeployEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(DeployEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
@@ -462,12 +471,28 @@ pub fn run_deploy_loop(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn W
     }
 }
 
+/// The site the deploy loop probes for `cfg`'s repository. Without a `[workspace]` it is the one constant; with one it
+/// is the `site` of the repository's entry in its product, and a repository with none is refused.
+fn deploy_site(cfg: &Config) -> Result<String, String> {
+    if cfg.workspace.is_none() {
+        return Ok(crate::SITE.to_string());
+    }
+    let repo = &cfg.repo;
+    cfg.products
+        .iter()
+        .flat_map(|p| &p.repos)
+        .find(|r| r.repo.eq_ignore_ascii_case(repo))
+        .and_then(|r| r.site.clone())
+        .ok_or_else(|| format!("no site is set for {repo}: add site = ... to its [[products.repos]]"))
+}
+
 fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write) -> Result<DeployEnd, String> {
     let dry_run = match mode {
         Mode::DryRun => true,
         Mode::Live => crate::deploy_dry_run(&args.root, apply)?,
     };
-    let cfg = config::load(&args.root, &args.config).map_err(|problems| problems.join("\n"))?;
+    let cfg = crate::team_projects::load_resolved(&args.root, &args.config)?;
+    let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
@@ -485,7 +510,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     }
     let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
     let deploys = DeployReads::new(cfg.repo.clone(), github::Gh, LocalGit::new(cfg.main_checkout.clone()));
-    let site = Site::new(crate::SITE.to_string());
+    let site = Site::new(site_url);
     let worktrees = LocalWorktrees { main_checkout: cfg.main_checkout.clone(), worktrees: cfg.worktrees.clone() };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let now = i64::try_from(now).map_err(|e| e.to_string())?;
@@ -563,6 +588,62 @@ mod tests {
             LoopOutcome::Refused(message) => message,
             other => panic!("expected a refusal, got {other:?}"),
         }
+    }
+
+    fn product(name: &str, repo: &str, site: Option<&str>) -> crate::config::ProductConfig {
+        crate::config::ProductConfig {
+            name: name.into(),
+            team: name.into(),
+            paused_projects: vec![],
+            repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string) }],
+        }
+    }
+
+    #[test]
+    fn the_deploy_site_is_the_constant_without_a_workspace() {
+        let cfg = crate::testutil::config(vec![]);
+        assert_eq!(deploy_site(&cfg), Ok("https://cityloom.app".to_string()));
+    }
+
+    #[test]
+    fn deploy_site_is_per_repo_of_the_product() {
+        let mut cfg = crate::testutil::config(vec![]);
+        cfg.workspace = Some(crate::config::WorkspaceConfig { dir: PathBuf::from("/w") });
+        cfg.products = vec![crate::config::ProductConfig {
+            name: "P".into(),
+            team: "P".into(),
+            paused_projects: vec![],
+            repos: vec![
+                crate::config::ProductRepo { repo: "o/a".into(), site: Some("https://a.example".into()) },
+                crate::config::ProductRepo { repo: "o/b".into(), site: Some("https://b.example".into()) },
+                crate::config::ProductRepo { repo: "o/c".into(), site: None },
+            ],
+        }];
+        cfg.repo = "o/a".into();
+        assert_eq!(deploy_site(&cfg), Ok("https://a.example".to_string()));
+        cfg.repo = "O/B".into();
+        assert_eq!(deploy_site(&cfg), Ok("https://b.example".to_string()));
+        cfg.repo = "o/c".into();
+        assert_eq!(deploy_site(&cfg).unwrap_err(), "no site is set for o/c: add site = ... to its [[products.repos]]");
+    }
+
+    #[test]
+    fn in_a_workspace_the_deploy_site_is_the_one_of_the_clones_repo() {
+        let mut cfg = crate::testutil::config(vec![]);
+        cfg.workspace = Some(crate::config::WorkspaceConfig { dir: PathBuf::from("/w") });
+        cfg.repo = "o/b".into();
+        cfg.products = vec![product("A", "o/a", None), product("B", "o/b", Some("https://b.example")), product("C", "o/c", Some("https://c.example"))];
+        assert_eq!(deploy_site(&cfg), Ok("https://b.example".to_string()));
+    }
+
+    #[test]
+    fn a_workspace_repository_without_a_site_is_refused_with_one_line() {
+        let mut cfg = crate::testutil::config(vec![]);
+        cfg.repo = "o/a".into();
+        cfg.workspace = Some(crate::config::WorkspaceConfig { dir: PathBuf::from("/w") });
+        cfg.products = vec![product("A", "o/a", None)];
+        let message = deploy_site(&cfg).unwrap_err();
+        assert_eq!(message, "no site is set for o/a: add site = ... to its [[products.repos]]");
     }
 
     #[test]

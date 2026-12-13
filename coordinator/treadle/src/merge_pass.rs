@@ -963,6 +963,9 @@ impl<R: GhRunner> LiveSources<'_, R> {
         for team in teams {
             for raw in self.issues.issues_for_team(team, &states, &cfg.done_state, self.now - DONE_WINDOW_SECS).map_err(text)? {
                 let Some(project) = routes.route(raw.project_id.as_deref()) else { continue };
+                if !crate::plan_routing::takes(cfg, &raw) {
+                    continue;
+                }
                 out.push(IssueRead {
                     view: IssueView {
                         identifier: raw.key.identifier.clone(),
@@ -1092,7 +1095,8 @@ impl IntegrateRunner for RealIntegrate<'_> {
             return Progress::Idle { why };
         }
         let stopped = |why: String| Progress::Stopped(Stop { step: "Start".to_string(), why, state_left: "nothing was run or changed".to_string() });
-        let (log, mut work) = match (Store::open(&self.db_path), Store::open(&self.db_path)) {
+        let scoped = |s: Result<Store, crate::store::StoreError>| s.and_then(|s| s.scoped(self.repo));
+        let (log, mut work) = match (scoped(Store::open(&self.db_path)), scoped(Store::open(&self.db_path))) {
             (Ok(log), Ok(work)) => (log, work),
             (Err(e), _) | (_, Err(e)) => return stopped(format!("the database cannot be opened: {e}")),
         };
@@ -2070,6 +2074,60 @@ mod tests {
         assert_eq!(calls.len(), 3, "each call reads Linear again: {calls:?}");
         assert!(calls[0].contains("In Review,In Progress") && calls[0].contains("done Done since 395200"), "{}", calls[0]);
         assert!(shell.calls.borrow().is_empty());
+    }
+
+    /// The live issues of CLM-1 (planned for `o/site`), CLM-2 (no `Repo:` line), CLM-3 (planned for `x/y`) and CLM-4
+    /// (planned for `o/r`), as read by the loop of `repo` in the product `o/r` + `o/site`.
+    fn routed(repo: &str, products: &[&str]) -> Vec<String> {
+        let mut cfg = cfg();
+        cfg.products = vec![crate::testutil::product_of(products)];
+        cfg.repo = repo.to_string();
+        let plan = |text: &str| Comment { id: "pl".into(), author: "bot".into(), created_at: 2, body: crate::testutil::plan_body(text) };
+        let mut issues = crate::testutil::FakeIssues::default();
+        let with_plan = |n: u32, plan_text: Option<&str>| {
+            let mut r = raw(n, Some("p"));
+            r.comments.extend(plan_text.map(plan));
+            r
+        };
+        let all = vec![
+            with_plan(1, Some("Repo: o/site\n## Change\n")),
+            with_plan(2, Some("## Change\n")),
+            with_plan(3, Some("Repo: x/y\n## Change\n")),
+            with_plan(4, Some("Repo: O/R\n## Change\n")),
+        ];
+        issues.by_team.insert("Cityloom".into(), Ok(all));
+        let shell = crate::shell::Recorder::new(vec![]);
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let prs = Prs(None);
+        let live = live(&batch, &issues, &prs, &cfg);
+        live.issues().unwrap().into_iter().map(|i| i.view.identifier).collect()
+    }
+
+    #[test]
+    fn merge_and_deploy_follow_the_plan_repo_merge() {
+        assert_eq!(routed("o/r", &["o/r", "o/site"]), ["CLM-2", "CLM-4"], "the primary: its own plans and the old ones, never a foreign repo's");
+        assert_eq!(routed("o/site", &["o/r", "o/site"]), ["CLM-1"]);
+    }
+
+    #[test]
+    fn a_single_repo_product_never_filters_merge() {
+        assert_eq!(routed("o/r", &["o/r"]), ["CLM-1", "CLM-2", "CLM-3", "CLM-4"]);
+    }
+
+    #[test]
+    fn the_issue_read_again_is_routed_the_same_way() {
+        let mut cfg = cfg();
+        cfg.products = vec![crate::testutil::product_of(&["o/r", "o/site"])];
+        cfg.repo = "o/site".to_string();
+        let mut r = raw(1, Some("p"));
+        r.comments.push(Comment { id: "pl".into(), author: "bot".into(), created_at: 2, body: crate::testutil::plan_body("## Change\n") });
+        let mut issues = crate::testutil::FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![r]));
+        let shell = crate::shell::Recorder::new(vec![]);
+        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let prs = Prs(None);
+        let live = live(&batch, &issues, &prs, &cfg);
+        assert!(live.issue("CLM-1").is_err(), "an old plan is the primary's, so the secondary does not find it");
     }
 
     #[test]

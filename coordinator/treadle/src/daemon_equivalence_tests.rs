@@ -279,7 +279,7 @@ impl Rig {
                         silent_secs: 86_400,
                         capture,
                     },
-                    repo: "landovskis/cityloom".into(),
+                    repos: vec!["landovskis/cityloom".into()],
                     linear_projects: vec![PROJECT.to_string()],
                 })
             }

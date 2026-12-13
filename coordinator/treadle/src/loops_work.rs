@@ -15,7 +15,7 @@ use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shell::RealShell;
 use crate::source::SecretString;
-use crate::{config, faults_gate, github, sandbox, triage_cmd};
+use crate::{faults_gate, github, sandbox, triage_cmd};
 
 /// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,7 +44,35 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
 /// `changed` is true when a live pass took, planned or handed back an issue.
 pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
-    match intake_pass_once(args, &opts, out, err) {
+    intake_in_primary(
+        args,
+        &crate::shell::RealShell { interrupted: sandbox::interrupted },
+        err,
+        &|a| crate::team_projects::load_resolved(&a.root, &a.config),
+        &mut |a, cfg, err| run_intake_loop_one(a, cfg, &opts, out, err),
+    )
+}
+
+/// Intake runs once per product, in its primary repository: in a `[workspace]` the other repositories of a product
+/// answer `Ok { changed: false }` without a pass, a line or a refusal. A repository that no product lists (and any run
+/// without products) is the repository of its own pass, as it always was. `load` reads one clone's configuration; a
+/// clone that cannot be prepared never reaches `pass`, so a secondary never takes the primary's place.
+fn intake_in_primary(
+    args: &LoopArgs,
+    shell: &dyn crate::shell::Shell,
+    err: &mut dyn Write,
+    load: &dyn Fn(&LoopArgs) -> Result<crate::config::Config, String>,
+    pass: &mut dyn FnMut(&LoopArgs, crate::config::Config, &mut dyn Write) -> LoopOutcome,
+) -> LoopOutcome {
+    crate::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
+        Err(message) => Some(LoopOutcome::Refused(message)),
+        Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
+        Ok(cfg) => Some(pass(a, cfg, err)),
+    })
+}
+
+fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    match intake_pass_once(args, cfg, opts, out, err) {
         Ok(IntakeEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(IntakeEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
         Ok(IntakeEnd::Done { ok: false, changed }) => LoopOutcome::Errors { changed },
@@ -52,8 +80,7 @@ pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u3
     }
 }
 
-fn intake_pass_once(args: &LoopArgs, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<IntakeEnd, String> {
-    let cfg = config::load(&args.root, &args.config).map_err(|problems| problems.join("\n"))?;
+fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<IntakeEnd, String> {
     crate::intake_refusal(&args.root, &cfg, opts.dry_run)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
@@ -122,6 +149,12 @@ fn intake_pass_once(args: &LoopArgs, opts: &IntakeOpts, out: &mut dyn Write, err
 ///
 /// `changed` is true when a live pass moved an issue at least one step or handed one back.
 pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    crate::repos::each(args, &crate::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, err| {
+        run_implement_loop_one(a, mode, r, max, out, err)
+    })
+}
+
+fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     let opts = ImplementOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     match implement_pass_once(args, &opts, out, err) {
         Ok(ImplementEnd::LockBusy) => LoopOutcome::LockBusy,
@@ -136,7 +169,7 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
     let root = std::fs::canonicalize(&args.root).map_err(|e| format!("the repository {} cannot be found: {e}", args.root.display()))?;
     // Absolute: the gate sandbox subcommand is started in another directory.
     let config_file = std::fs::canonicalize(&args.config).map_err(|e| format!("the configuration {} cannot be found: {e}", args.config.display()))?;
-    let cfg = config::load(&root, &args.config).map_err(|problems| problems.join("\n"))?;
+    let cfg = crate::team_projects::load_resolved(&root, &args.config)?;
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     // Every command goes through the one shell, so each has a time limit and an interrupt ends it.
     let real_shell = RealShell { interrupted: sandbox::interrupted };
@@ -157,7 +190,111 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{Config, ProductConfig, ProductRepo};
     use crate::implement_pass::ImplementReport;
+    use crate::shell::{CmdOut, Recorder};
+    use std::path::Path;
+
+    /// A workspace of one product with the repositories `o/a` (primary) and `o/b`, and `o/c` of no product.
+    fn workspace(dir: &Path, repos: &[&str]) -> LoopArgs {
+        let mut toml = format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n", dir.join("ws").display());
+        for r in repos {
+            toml.push_str(&format!("[[products.repos]]\nrepo = \"{r}\"\n"));
+        }
+        let config = dir.join("treadle.toml");
+        std::fs::write(&config, toml).unwrap();
+        LoopArgs { config, root: dir.join("root") }
+    }
+
+    /// The configuration of the clone at `root` (`<ws>/<owner>/<name>/main`) in the product of `o/a` and `o/b`.
+    fn config_of(args: &LoopArgs) -> Result<Config, String> {
+        let name = args.root.parent().unwrap();
+        let repo = format!("{}/{}", name.parent().unwrap().file_name().unwrap().to_str().unwrap(), name.file_name().unwrap().to_str().unwrap());
+        let mut cfg = crate::testutil::config(vec![]);
+        cfg.repo = repo;
+        cfg.products = vec![ProductConfig {
+            name: "A".into(),
+            team: "A".into(),
+            paused_projects: vec![],
+            repos: ["o/a", "o/b"].iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect(),
+        }];
+        Ok(cfg)
+    }
+
+    /// Runs the intake loop's per-repository choice, recording the repository of each pass that ran.
+    fn run(args: &LoopArgs, shell: &Recorder, err: &mut Vec<u8>, load: &dyn Fn(&LoopArgs) -> Result<Config, String>) -> (LoopOutcome, Vec<String>) {
+        let mut passes = Vec::new();
+        let out = intake_in_primary(args, shell, err, load, &mut |_, cfg, _| {
+            passes.push(cfg.repo);
+            LoopOutcome::Ok { changed: true }
+        });
+        (out, passes)
+    }
+
+    #[test]
+    fn intake_runs_in_the_primary_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a", "o/b"]);
+        let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
+        let (out, passes) = run(&args, &shell, &mut Vec::new(), &config_of);
+        assert_eq!(passes, ["o/a"], "one pass for the product");
+        assert_eq!(out, LoopOutcome::Ok { changed: true });
+    }
+
+    #[test]
+    fn intake_skips_a_secondary_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a", "o/b"]);
+        let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
+        let (mut err, mut out) = (Vec::new(), Vec::new());
+        let outcome = intake_in_primary(&args, &shell, &mut err, &config_of, &mut |_, cfg, _| {
+            let _ = writeln!(out, "pass in {}", cfg.repo);
+            LoopOutcome::Ok { changed: false }
+        });
+        assert_eq!(outcome, LoopOutcome::Ok { changed: false });
+        assert_eq!(String::from_utf8(out).unwrap(), "pass in o/a\n", "the secondary prints nothing");
+        assert!(err.is_empty(), "no refusal, no line: {}", String::from_utf8_lossy(&err));
+        // Alone, the secondary answers Ok { changed: false } without a pass.
+        let (mut err, shell) = (Vec::new(), Recorder::new(vec![Recorder::ok("")]));
+        let only_b = workspace(dir.path(), &["o/b"]);
+        let (outcome, passes) = run(&only_b, &shell, &mut err, &config_of);
+        assert!(passes.is_empty());
+        assert_eq!(outcome, LoopOutcome::Ok { changed: false });
+        assert!(err.is_empty());
+    }
+
+    #[test]
+    fn a_secondarys_skip_does_not_mask_the_primarys_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a", "o/b"]);
+        let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
+        let mut err = Vec::new();
+        let outcome = intake_in_primary(&args, &shell, &mut err, &config_of, &mut |_, _, _| LoopOutcome::Refused("intake is the skill's".into()));
+        assert_eq!(outcome, LoopOutcome::Refused("intake is the skill's".into()));
+    }
+
+    #[test]
+    fn primary_clone_failure_runs_no_intake() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a", "o/b"]);
+        let failed = CmdOut { stdout: String::new(), stderr: "fatal: no such repository".into(), status: Some(128) };
+        let shell = Recorder::new(vec![failed, Recorder::ok("")]);
+        let mut err = Vec::new();
+        let (out, passes) = run(&args, &shell, &mut err, &config_of);
+        assert!(passes.is_empty(), "the secondary does not take the primary's place: {passes:?}");
+        assert_eq!(out, LoopOutcome::Ok { changed: false });
+        let said = String::from_utf8(err).unwrap();
+        assert!(said.contains("o/a") && said.contains("no such repository"), "{said}");
+    }
+
+    #[test]
+    fn a_repository_of_no_product_keeps_its_own_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = workspace(dir.path(), &["o/a"]);
+        let shell = Recorder::new(vec![Recorder::ok("")]);
+        let (_, passes) = run(&args, &shell, &mut Vec::new(), &|_| Ok(crate::testutil::config(vec![])));
+        assert_eq!(passes, ["o/r"]);
+    }
 
     #[test]
     fn intake_changed_and_implement_changed_derivations() {

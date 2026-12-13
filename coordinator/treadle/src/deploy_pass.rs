@@ -208,7 +208,7 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
                 continue;
             }
         };
-        for raw in raws.iter().filter(|raw| routes.route(raw.project_id.as_deref()).is_some()) {
+        for raw in raws.iter().filter(|raw| routes.route(raw.project_id.as_deref()).is_some() && crate::plan_routing::takes(cfg, raw)) {
             match see(raw, cfg, &trust, r.prs) {
                 Ok(Seeing::Finish(seen)) => finish.push(seen),
                 Ok(Seeing::Watch(seen)) => watch.push(seen),
@@ -643,6 +643,55 @@ mod tests {
 
     fn batch_world(site_run: RunFacts) -> World {
         World::new(vec![merged_issue(11, SHA), merged_issue(12, SHA)], FakeDeploys::batch(facts(site_run)))
+    }
+
+    /// The identifiers the loop of `repo` (in the product `o/r` + `o/site`) acts on, for CLM-11 planned as `plan_11` and
+    /// CLM-12 planned as `plan_12` (`None`: an old plan with no `Repo:` line).
+    fn routed(repo: &str, products: &[&str], plan_11: &str, plan_12: Option<&str>) -> Vec<String> {
+        let plan = |text: &str| with_comment(merged_issue(11, SHA), &crate::testutil::plan_body(text));
+        let second = match plan_12 {
+            Some(text) => with_comment(merged_issue(12, SHA), &crate::testutil::plan_body(text)),
+            None => merged_issue(12, SHA),
+        };
+        let mut w = World::new(vec![plan(plan_11), second], FakeDeploys::batch(facts(deployed_run())));
+        w.cfg.products = vec![crate::testutil::product_of(products)];
+        w.cfg.repo = repo.to_string();
+        let mut ids: Vec<String> = w
+            .plan()
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::PostDeployed { identifier, .. } | Action::HandBack { identifier, .. } | Action::Finish { identifier, .. } => Some(identifier.clone()),
+                Action::Wait { .. } => None,
+            })
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn merge_and_deploy_follow_the_plan_repo_deploy() {
+        let site = "Repo: o/site\n## Change\n";
+        assert_eq!(routed("o/r", &["o/r", "o/site"], site, Some("Repo: o/r\n## Change\n")), ["CLM-12"]);
+        assert_eq!(routed("o/site", &["o/r", "o/site"], site, Some("Repo: o/r\n## Change\n")), ["CLM-11"]);
+    }
+
+    #[test]
+    fn old_plan_without_a_line_is_the_primary_in_every_loop_deploy() {
+        assert_eq!(routed("o/r", &["o/r", "o/site"], "## Change\n", None), ["CLM-11", "CLM-12"]);
+        assert!(routed("o/site", &["o/r", "o/site"], "## Change\n", None).is_empty());
+    }
+
+    #[test]
+    fn a_plan_naming_a_foreign_repo_is_taken_by_nobody_deploy() {
+        // CLM-11 names a repo nobody lists; CLM-12 has no plan and belongs to the primary.
+        assert_eq!(routed("o/r", &["o/r", "o/site"], "Repo: x/y\n## Change\n", None), ["CLM-12"]);
+        assert_eq!(routed("o/site", &["o/r", "o/site"], "Repo: x/y\n## Change\n", None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_single_repo_product_never_filters_deploy() {
+        assert_eq!(routed("o/r", &["o/r"], "Repo: x/y\n## Change\n", None), ["CLM-11", "CLM-12"]);
     }
 
     #[test]

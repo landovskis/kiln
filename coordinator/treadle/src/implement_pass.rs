@@ -493,6 +493,7 @@ fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIss
             raw.state == env.cfg.place.working
                 && routes.route(raw.project_id.as_deref()).is_some()
                 && scope.admits(&raw.key.identifier, raw.project_id.as_deref())
+                && crate::plan_routing::takes(env.cfg, raw)
         }));
     }
     Ok(found)
