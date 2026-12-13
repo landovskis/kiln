@@ -659,7 +659,7 @@ pub fn run_job(
     if !(0..=255).contains(&output.status) {
         return refused("the gate was killed");
     }
-    // gate.py's contract (`gate_cmd::verdict`): PASS with 0, FAIL with 1, REFUSED with 2, on the first line. A Python
+    // gate.py's contract (`gates::cmd::verdict`): PASS with 0, FAIL with 1, REFUSED with 2, on the first line. A Python
     // traceback also exits 1 and must not read as a failing gate.
     if job.command.is_none() && verdict(&output.stdout, output.status) == GateVerdict::NoVerdict {
         return refused("no verdict");

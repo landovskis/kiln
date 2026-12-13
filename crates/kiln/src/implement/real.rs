@@ -1,6 +1,6 @@
-//! The production side of the implement pass: what `implement_pass`'s traits stand for on the host. The pass itself is
+//! The production side of the implement pass: what `implement::pass`'s traits stand for on the host. The pass itself is
 //! tested over fakes; this module is the thin glue to the stations (`run_station`), the gates (`bgstep`), the worktree
-//! (`workspace`, `import`, git), the evidence (`evidence`) and the App's pushes (`github_write::Pub`), plus the three
+//! (`workspace`, `import`, git), the evidence (`evidence`) and the App's pushes (`git::write::Pub`), plus the three
 //! pure pieces that carry a decision and are tested here: which changed paths exist at the head (`existing_changed`),
 //! the sweep that stops a process before its lease is released (`sweep_expired`), and the gate's finished state.
 //!

@@ -1,10 +1,10 @@
 //! End-state equivalence and kill tests for the daemon (phase 3, task 17).
 //!
-//! These drive the real assembly (`daemon_cmd::assemble`: receiver, queue, scheduler and workers) with a fake `Runner`
+//! These drive the real assembly (`daemon::cmd::assemble`: receiver, queue, scheduler and workers) with a fake `Runner`
 //! over a fake world, on real SQLite files and loopback ports. Nothing here runs a real loop or leaves the machine.
 //!
 //! Why this is an in-crate module and not `kiln/tests/daemon_equivalence.rs`: `kiln` is a binary crate with no lib
-//! target, so an integration test cannot import `daemon_cmd`; the tests live here, mounted from `main.rs`.
+//! target, so an integration test cannot import `daemon::cmd`; the tests live here, mounted from `main.rs`.
 //!
 //! The fake world: events change *facts* (a PR is open, a review came in, checks went green, a Linear issue changed); a
 //! pass reads the facts and makes its idempotent writes (read the marker, write only when it is missing, as the real
@@ -15,7 +15,7 @@
 //! What rests on unit tests, not on this module: that the receiver records a delivery id only after it has queued the
 //! wake-ups (`receiver::tests::a_store_error_is_500_and_the_id_is_not_recorded`), and the lock-busy requeue (a busy
 //! loop lock puts the row back, 30 s later, at most 20 times: `worker::tests::lock_busy_requeues_30s_and_drops_after_20`,
-//! and `daemon_cmd::tests::daemon_and_a_running_once_command_never_run_a_loop_twice` for the daemon beside a `once`).
+//! and `daemon::cmd::tests::daemon_and_a_running_once_command_never_run_a_loop_twice` for the daemon beside a `once`).
 //!
 //! The idempotence assumption: the fake world is idempotent because every fake pass reads state before it writes. The
 //! real passes' own kill-safety is proved by their per-pass kill-sweep tests, not re-proved here; these tests prove what

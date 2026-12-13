@@ -1,5 +1,5 @@
 //! `kiln implement once [--dry-run] [--max N]`: one pass of the implement loop (docs and tests flows), and the wiring of its
-//! production parts. The pass itself is `implement_pass`; this module is the command around it: the refusals, the lock, the
+//! production parts. The pass itself is `implement::pass`; this module is the command around it: the refusals, the lock, the
 //! checks of the host, the row and the status line, and the one place where the real adapters are assembled (`live_pass`).
 //!
 //! Order of a live pass (each step before the next, so a pass that is refused has touched nothing): the refusal (owner, enabled,

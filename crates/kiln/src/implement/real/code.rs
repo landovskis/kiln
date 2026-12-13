@@ -1,4 +1,4 @@
-//! The code flow's stations on the host (`ClaudeImplementStations`), kept apart from `implement_real.rs`, of which this is a
+//! The code flow's stations on the host (`ClaudeImplementStations`), kept apart from `real.rs`, of which this is a
 //! child module.
 //!
 //! The red test-writer runs the branch's code (it compiles it and sees its tests fail), so its sandbox is provisioned like the

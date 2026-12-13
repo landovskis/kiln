@@ -1,4 +1,4 @@
-//! The merge station's real parts for the implement loop: the `Preparer` the move to review asks (`merge_station::prepare_pr` with
+//! The merge station's real parts for the implement loop: the `Preparer` the move to review asks (`station::prepare_pr` with
 //! its parts), the station run in the sandbox on the issue's worktree, and the project's own checks of a fix as the flow's gate.
 //!
 //! Without these a PR the merge station finds ready would never be `Ready` in production, and the pass would wait for ever.

@@ -1,6 +1,6 @@
 //! The code flow's evidence of the running app: the app is built and served in the `app` gate sandbox, which takes the screenshots
 //! (English and fr-CA, one page each) and hands them back as data. The host never runs the branch's code or the app: this module
-//! holds no shell, no process and no server, only a `AppRunner`, which in the real pass is `gate_sandbox::run_job`.
+//! holds no shell, no process and no server, only a `AppRunner`, which in the real pass is `gates::sandbox::run_job`.
 //!
 //! What comes back is what `run_job` lets out of a sandbox (an allow-listed name, a size cap, the picture's magic bytes) and
 //! nothing else: a screenshot that was not asked for is ignored, one that was asked for and did not come is a gap. Everything the
@@ -39,7 +39,7 @@ pub const APP_SCRIPT: &str = "/opt/kiln/main/.claude/factory/capture-app.sh";
 const CAPTURE_STEP: &str = "capture";
 /// The most of the gate reports the PR's code block shows.
 const TEXT_SHOWN: usize = 8000;
-/// The longest an output name may be (`gate_sandbox`'s rule).
+/// The longest an output name may be (`gates::sandbox`'s rule).
 const NAME_MAX: usize = 64;
 /// The most pages one capture shows.
 const MAX_PAGES: usize = 6;
@@ -349,7 +349,7 @@ pub trait AppRunner {
     fn run(&self, job: &GateSandboxJob) -> JobResult;
 }
 
-/// `gate_sandbox::run_job` with the real (or a fake) sandbox.
+/// `gates::sandbox::run_job` with the real (or a fake) sandbox.
 pub struct SandboxRunner<'a> {
     pub sandbox: &'a dyn Sandbox,
     pub cfg: &'a GateSandboxConfig,

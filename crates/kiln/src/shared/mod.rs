@@ -1,4 +1,4 @@
-//! shared
+//! What several features use: the command door, locks, the read-only sources, background steps and test fixtures.
 
 pub(crate) mod bgstep;
 pub(crate) mod lock;

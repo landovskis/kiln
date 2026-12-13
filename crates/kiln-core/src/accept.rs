@@ -2,7 +2,7 @@
 //! judge is shown. Pure: the caller makes the reads (the PR, the reviews, the gate's report) and posts the records.
 //!
 //! Step 0 of the skill (the issue's state, the PR, the heads, `CLEAN` and green checks, a green record, the published
-//! evidence) is `implement_pass::to_review::step_zero`'s, read from the host in the `kiln` crate, which this crate cannot
+//! evidence) is `implement::pass::to_review::step_zero`'s, read from the host in the `kiln` crate, which this crate cannot
 //! call: it holds before `eligibility` is asked and is not read a second time here. Steps 1 and 2 are `eligibility`, and
 //! step 3's reading of the review is its last rule. Step 4 (earlier judgments, an unbuilt rejection) is the driver's.
 

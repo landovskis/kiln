@@ -363,7 +363,7 @@ pub struct PrepareReq<'a> {
     pub faults: Option<String>,
 }
 
-/// The merge station's pass over one PR (`merge_station::prepare_pr` with its real parts).
+/// The merge station's pass over one PR (`merge::station::prepare_pr` with its real parts).
 pub trait Preparer {
     fn prepare(&self, req: &PrepareReq) -> PrepOutcome;
 }

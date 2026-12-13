@@ -1224,7 +1224,7 @@ pub fn remove_stale(sandbox: &dyn Sandbox, now: i64, max_age_secs: i64) -> Sweep
             return sweep;
         }
     };
-    // A gate or app sandbox is another module's (`gate_sandbox`), which sweeps its own by its own, longer, age.
+    // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age.
     for name in names.into_iter().filter(|n| {
         n.starts_with(SANDBOX_PREFIX) && !n.starts_with(crate::gates::sandbox::GATE_PREFIX)
     }) {

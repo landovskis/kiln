@@ -1,4 +1,4 @@
-//! implement
+//! The implement loop: the pass, its stations on the host, the import of their commits and the evidence.
 
 pub(crate) mod cmd;
 pub(crate) mod evidence;

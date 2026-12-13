@@ -2,7 +2,7 @@
 //! review's `ReviewReads` need, over `gh` through the `Shell` seam.
 //!
 //! Every call is `gh <fixed verb> ...` built here; the App's token (`BatchPy::app_token`, fetched afresh for each call) is in the
-//! child's environment alone (`github_write::app_gh_cmd`: `env_only`, named secret), never in an argument list, a log, `Debug` or
+//! child's environment alone (`git::write::app_gh_cmd`: `env_only`, named secret), never in an argument list, a log, `Debug` or
 //! an error text. A call that fails, answers something unreadable or is cut off is an `Err`, never "nothing there".
 
 use kiln_core::approval::{Review, parse_reviews};

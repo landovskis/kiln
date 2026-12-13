@@ -1,4 +1,4 @@
-//! gates
+//! The factory's gates as commands, and the sandbox branch code runs in.
 
 pub(crate) mod cmd;
 pub(crate) mod cmd_accept;

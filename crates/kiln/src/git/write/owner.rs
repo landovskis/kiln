@@ -1,5 +1,5 @@
 //! The one edit the acceptance step makes of a PR's body: the `### Product owner` block, set or taken out. A child module of
-//! `github_write`, whose private reads and writes it uses. Nothing but that block changes: `with_owner_block` refuses a body whose
+//! `git::write`, whose private reads and writes it uses. Nothing but that block changes: `with_owner_block` refuses a body whose
 //! block it cannot read, and a result that does not read back as exactly the block asked for.
 
 use kiln_core::pr_text::with_owner_block;
