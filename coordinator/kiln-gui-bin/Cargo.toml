@@ -1,0 +1,17 @@
+[package]
+name = "kiln-gui-bin"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "kiln-gui"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "1.2.3"
+kiln-gui-server = { version = "0.1.0", path = "../kiln-gui-server" }
+
+[dev-dependencies]
+serde_json = "1.0.157"
+kiln-gui-server = { path = "../kiln-gui-server", features = ["test-support"] }

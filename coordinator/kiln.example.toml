@@ -1,0 +1,196 @@
+# Kiln's own settings. The factory's settings stay in .claude/factory/config.json.
+
+# Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
+# send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
+# Include your own id. The implement loop hands an issue back to a person by a comment and a label, and only a comment
+# whose author is listed here counts as that person's: without your id, your "continue" after a hand-back is ignored and the
+# issue stays handed back. The Linear key's own user must be listed too, or Kiln's records would not be trusted and the
+# write commands refuse to run.
+allowed_authors = ["00000000-0000-0000-0000-000000000001"]
+
+# Where Kiln keeps its state.
+db_path = "/var/lib/kiln/kiln.db"
+
+# A read-only Linear API key, in a file with mode 0600 (chmod 600).
+linear_token_file = "/etc/kiln/linear-token"
+
+# Paired repositories. Optional: leave it out and Kiln works on the one repository named by --root, as before. With it,
+# Kiln keeps its own clone of each repository a product lists and runs every loop once per repository, so several
+# products can work in several repositories. The directory holds, per repository, owner/name/main (Kiln's clone, made with
+# git clone and fetched before each pass, using the host's git credentials, for example after gh auth setup-git) and
+# owner/name/worktrees (issue worktrees, integration, scratch and logs). Each repository's .claude/factory/config.json
+# must keep "worktrees": "../worktrees". Projects listed by hand cannot be combined with it; list a team's projects by
+# team (in a [[products]] entry). The loops ignore --root while it is set. Per-repository [runner], sandbox and Sonar settings do not exist yet.
+# [workspace]
+# An absolute path.
+# dir = "/srv/kiln/workspace"
+
+# One loop runs per Linear project. A product is one Linear team shipped from one or more repositories: every project of
+# the team gets a loop, found in Linear each time a pass starts, so a new project runs at once, and paused_projects stops
+# one by name. A project can also be listed by hand further down (not with a [workspace]); one listed both ways keeps its
+# hand-written entry. Use at least one of the two. This replaces the old [[teams]], which is refused. A repository
+# belongs to at most one product and a team to at most one product.
+# [[products]]
+# name = "Cityloom"
+# The product's Linear team.
+# team = "Cityloom"
+# Names of the team's projects (any case) that start no new steps. A name no project has is refused.
+# paused_projects = ["Docs"]
+# The product's repositories (owner/name), at least one, refused without a [workspace]. The first one listed is the
+# product's primary.
+# [[products.repos]]
+# repo = "alandovskis/cityloom"
+# The https address the deploy loop probes after a deploy of this repository. Without a [workspace] the built-in site
+# (https://cityloom.app) is used and this is ignored; with one, a repository with no site is refused by the deploy loop.
+# site = "https://cityloom.app"
+# [[products.repos]]
+# repo = "alandovskis/cityloom-site"
+
+# One project listed by hand; list each project once.
+[[projects]]
+name = "cityloom"
+linear_project_id = "00000000-0000-0000-0000-000000000000"
+# The name of the Linear team the project belongs to; issues are read by team.
+team = "Cityloom"
+# true stops new steps; the project's issues are still listed.
+paused = false
+
+# How a station's Claude run is built and bounded. Optional: the commands that only read and report ignore it; a
+# command that runs a station refuses to start until every key below is valid.
+# [runner]
+# The Claude model passed as --model. No default.
+# model = "claude-sonnet-5-5"
+# CPUs and memory of a station's sandbox (memory: a whole number and m or g).
+# cpus = 2
+# memory = "4g"
+# How long a station may run before it is killed.
+# timeout_seconds = 900
+# The repository a station's sandbox clones (an absolute path). No default.
+# source_repo = "/srv/cityloom"
+# The git remote that clone fetches before each station run (https or ssh address). No default.
+# source_remote = "https://github.com/alandovskis/cityloom.git"
+# The numeric uid a station's Claude runs as inside the sandbox.
+# restricted_uid = 2001
+# --allowedTools for stations that only read. Optional; this is the default. Never bare "Bash", "Write" or "Edit".
+# claude_allowed_tools = ["Read", "Glob", "Grep", "Bash(git log *)", "Bash(git show *)", "Bash(git diff *)",
+#   "Bash(git status *)", "Bash(ls *)", "Bash(cat *)", "Bash(head *)", "Bash(wc *)"]
+
+# Per-station overrides of the [runner] values, optional: a station without one gets the shared values. Keys: model,
+# memory, timeout_seconds. Stations: triage, planner, test_writer, implement, writer, reviewer, capture, evidence_check,
+# merge, product_owner. The merge station is meant to run on Opus:
+# [runner.stations.merge]
+# model = "claude-opus-5"
+# timeout_seconds = 3600
+
+# The intake loop. Optional: the commands that never run it ignore the section; the intake command refuses to start until
+# tools_dir is valid.
+# [intake]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# The directory of the intake tools (an absolute path). No default.
+# tools_dir = "/srv/kiln/intake-tools"
+
+# The merge loop. Optional, and every key has a default: `kiln merge once` is live by default and refuses unless
+# owners.json says "merge": "kiln" and enabled is true here.
+# [merge]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# The integration worktree (an absolute path). Default: <main checkout>/../worktrees/integration.
+# integration_dir = "/srv/worktrees/integration"
+# How long the batch's test run may take, in minutes. Default 180.
+# test_timeout_minutes = 180
+
+# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln implement once` is live by
+# default and refuses unless owners.json says "implement": "kiln" and "merge": "kiln", enabled is true here, and the
+# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
+# rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
+# .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
+# owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
+# comment counts as a person's only when its author is in allowed_authors (every other author is a machine's), and the PR is
+# the GitHub App's.
+# [implement]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# Where each issue's imports and captures are staged (an absolute path). Default: <main checkout>/../worktrees/implement-scratch.
+# scratch_dir = "/srv/worktrees/implement-scratch"
+# Where gate and capture logs are kept (an absolute path). Default: <main checkout>/../worktrees/implement-logs.
+# logs_dir = "/srv/worktrees/implement-logs"
+# The .tools directory whose bin/ holds cargo-mutants (an absolute path; the same meaning as [intake] tools_dir).
+# Default: <main checkout>/.tools.
+# tools_dir = "/srv/cityloom/.tools"
+# Heavy steps (site build, tests gate, evidence capture builds) running at once. Default 5.
+# heavy_limit = 5
+# How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120.
+# gate_docs_timeout_min = 30
+# gate_tests_timeout_min = 120
+# The most a station's commits may add, in bytes. Default 5242880 (5 MiB).
+# max_import_bytes = 5242880
+
+# Where the implement loop reads SonarCloud. Required while the loop is enabled: the merge station reads Sonar for the PR's
+# head, and without it a PR could be ready on CI alone, so the pass refuses. The calls are the unauthenticated GETs merge.md
+# makes, so no token is needed; token_file (an absolute path) is there for a host that wants one.
+# [implement.sonar]
+# base_url = "https://sonarcloud.io"
+# project_key = "alandovskis_cityloom"
+# token_file = "/etc/kiln/sonar-token"
+
+# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
+# the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
+# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with its own
+# throwaway Postgres; a pass removes the stale ones of that name when it starts.
+# [implement.gate_sandbox]
+# CPUs and memory (a whole number and m or g) the sandbox gets.
+# cpus = 4
+# memory = "8g"
+# How long the red gate, the green gate and a run of the app may take, in minutes.
+# red_timeout_min = 30
+# green_timeout_min = 90
+# app_timeout_min = 45
+# The trusted script that provisions the sandbox once its network is closed.
+# provision_script = "/srv/kiln/coordinator/kiln/sandbox/provision.sh"
+# The network tiles the app's tests read.
+# tiles_dir = "/srv/cityloom/web/data/metro"
+# The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
+# dependencies, and only then; it has no network afterwards.
+# registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
+
+# The daemon (`kiln daemon`) that runs the loops whose owner is "kiln". Optional, and every key has a default; a bad key
+# stops the daemon from starting. All times are in seconds.
+# [daemon]
+# How often every loop runs even when no webhook arrived. Default 600.
+# sweep_secs = 600
+# How long a wake-up waits for more events about the same issue before the run starts, and the longest it may keep waiting.
+# Defaults 3 and 30.
+# merge_window_secs = 3
+# merge_window_cap_secs = 30
+# How long a stopping daemon lets a running pass finish. Default 60.
+# grace_secs = 60
+# How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
+# lock_retry_secs = 30
+# lock_retry_max = 20
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600 and 7200.
+# deadline_deploy_secs = 1800
+# deadline_merge_secs = 3600
+# deadline_intake_secs = 3600
+# deadline_implement_secs = 7200
+
+# The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
+# no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with
+# mode 0600 (a relative path is taken from the main checkout); the receiver refuses to start if one is missing, empty or
+# readable by others, and the loops keep running on the sweep.
+# [hooks]
+# The local port. Default 8731.
+# listen_port = 8731
+# The public host name the tunnel serves (a bare host name).
+# public_host = "hooks.example.com"
+# github_secret_file = "/etc/kiln/github-webhook-secret"
+# linear_secret_file = "/etc/kiln/linear-webhook-secret"
+# The Linear organisation whose events are accepted.
+# linear_org = "00000000-0000-0000-0000-000000000002"
+# The branch pull requests target. Default "main".
+# default_branch = "main"
+# How long a source may be silent, while a sweep finds changes, before a warning is raised. Default 1800.
+# silent_secs = 1800
+# true keeps the latest verified payload of each event type in a 0600 file, to check the fixtures against real deliveries.
+# Default false.
+# capture = false

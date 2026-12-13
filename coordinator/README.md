@@ -1,19 +1,19 @@
-# Treadle
+# Kiln
 
-Treadle is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, outside CityLoom's
-product workspace and version; CI checks it in the `Treadle` job when a path under this folder changes.
+Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, outside CityLoom's
+product workspace and version; CI checks it in the `Kiln` job when a path under this folder changes.
 
-- `treadle-core`: the library, including the placement function (the factory README's "Where an issue is").
-- `treadle`: the command, `treadle`.
+- `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
+- `kiln`: the command, `kiln`.
 
-Phase 1 is shadow mode only. Treadle reads what the factory reads and says where it thinks every issue is, so that its
+Phase 1 is shadow mode only. Kiln reads what the factory reads and says where it thinks every issue is, so that its
 answers can be compared with `/factory`. It runs none of the factory's loops and changes nothing outside its own
 database. The factory itself is unchanged: its skills still run the line. The design is a local document kept by the
 owner; it is not in the repository.
 
 ## Build and test
 
-Run these in `.claude/factory/coordinator/`:
+Run these in `coordinator/`:
 
 ```
 cargo test
@@ -25,32 +25,32 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
 
 ## Set up
 
-1. Copy `treadle.example.toml` to a private path outside the repository, for example `~/.config/treadle/treadle.toml`.
+1. Copy `kiln.example.toml` to a private path outside the repository, for example `~/.config/kiln/kiln.toml`.
 2. Create a read-only Linear API key and save it in a file with mode 0600 (`chmod 600`); set `linear_token_file` to that
-   file. Never paste the key into a chat, an issue, a commit or a command line. Treadle refuses a token file whose mode is
+   file. Never paste the key into a chat, an issue, a commit or a command line. Kiln refuses a token file whose mode is
    not 0600.
 3. Set `allowed_authors` (the Linear user ids whose comments count as a person's; at least one. Find yours by sending
    `{ viewer { id } }` to the Linear API with your read-only key, never pasting the key anywhere), `db_path`, and the product's projects. Without a `[workspace]`, list each Linear project by hand under `[[projects]]`
    (`name`, `linear_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
-   must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Treadle reads too.
+   must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Kiln reads too.
 4. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 .claude/factory/factory.py token)` (run from the
    repository root; the token lasts about an hour).
 
 ## Run
 
-Both commands take `--config <treadle.toml>` (required) and `--root <repository>` (the repository root holding
+Both commands take `--config <kiln.toml>` (required) and `--root <repository>` (the repository root holding
 `.claude/factory/config.json`; default `.`, the current folder). Run them from the repository root, or pass `--root`.
 
 ```
-cargo run --release --manifest-path .claude/factory/coordinator/Cargo.toml -p treadle -- shadow once --config ~/.config/treadle/treadle.toml
+cargo run --release --manifest-path coordinator/Cargo.toml -p kiln -- shadow once --config ~/.config/kiln/kiln.toml
 ```
 
 `shadow once` reads Linear (once per configured team, so issues in other projects or in none are seen), GitHub (through
 `gh api`) and each issue's git worktree. It places every issue in the intake, fallback, working and review states, and
 every issue in the done state updated in the last 7 days (it may be waiting for its deploy). It prints a status table
-shaped like the factory's `Factory status`: a header (headed `Treadle shadow`), the `In flight` and `PRs open` counts,
+shaped like the factory's `Factory status`: a header (headed `Kiln shadow`), the `In flight` and `PRs open` counts,
 then one row per issue with its `Loop` and `Where`. Below the table it may list issues that are in no configured project
 (the person places them), each project or team that could not be read, and each issue that could not be read
 (`<issue>: <why>`; that issue has no row, the others do). It exits 1 when any project, team or issue could not be read,
@@ -61,7 +61,7 @@ save one, run `/factory` and copy its `Factory status` output (the header, the c
 example `status.md`; compare reads the table's `Issue` and `Loop` columns. Then:
 
 ```
-... -- shadow compare status.md --config ~/.config/treadle/treadle.toml
+... -- shadow compare status.md --config ~/.config/kiln/kiln.toml
 ```
 
 ## What it writes
@@ -74,12 +74,12 @@ paired repository if it is missing and fast-forward the managed clone. The Linea
 
 ## Products and repositories
 
-By default Treadle works on the one repository named by `--root`. A `[workspace]` section lets a `[[products]]` entry list the
-GitHub repositories its Linear team ships from, so several products can work in several repositories from one Treadle:
+By default Kiln works on the one repository named by `--root`. A `[workspace]` section lets a `[[products]]` entry list the
+GitHub repositories its Linear team ships from, so several products can work in several repositories from one Kiln:
 
 ```toml
 [workspace]
-dir = "/srv/treadle/workspace"
+dir = "/srv/kiln/workspace"
 
 [[products]]
 name = "Cityloom"
@@ -115,21 +115,21 @@ site = "https://site.example.com"
 - `site` (an `https://` address) is set on the repository entry: it is what the deploy loop probes after a deploy of that
   repository. A repository with no `site` is refused by the deploy loop with a line saying so, and the other repositories still
   run. `site` needs `[workspace]`: without it the deploy loop probes `https://cityloom.app`.
-- The layout under `dir`, per paired repository, is `<dir>/<owner>/<repo>/main` (Treadle's own clone) and
+- The layout under `dir`, per paired repository, is `<dir>/<owner>/<repo>/main` (Kiln's own clone) and
   `<dir>/<owner>/<repo>/worktrees` (issue worktrees, integration, scratch and logs). Each repository's
   `.claude/factory/config.json` must keep `"worktrees": "../worktrees"`.
-- Treadle makes the clone itself with `git clone https://github.com/<repo>.git` and runs `git fetch --prune origin` in it before
+- Kiln makes the clone itself with `git clone https://github.com/<repo>.git` and runs `git fetch --prune origin` in it before
   each pass, then fast-forwards it (`git merge --ff-only origin/<branch>`) so the configuration, `owners.json` and gate scripts
   it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
   checkout is refused (that repository is skipped). Both use the host's git credentials, so set them up once, for example with `gh auth setup-git`. A clone whose
-  `origin` is another repository is refused. Treadle never deletes or resets anything in a clone.
+  `origin` is another repository is refused. Kiln never deletes or resets anything in a clone.
 - In workspace mode `--root` is ignored by the loops (`merge once`, `deploy once`, `intake once`, `implement once` and
   `daemon`), which run once per repository, except that the intake runs once per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the pass
   is refused only if every repository failed.
 - The single-repository commands `shadow once`, `shadow compare`, `station run triage`, `triage compare` and `merge clear`
   take `--repo <owner/name>`. It is optional when the workspace has one repository and required otherwise. Without a `[workspace]` `--repo` is refused.
 - Each repository's `.claude/factory/config.json` and `owners.json` are read from its clone, so owners are per repository: a
-  repository whose loops are owned by the skill is simply skipped by Treadle's loops.
+  repository whose loops are owned by the skill is simply skipped by Kiln's loops.
 - The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. `daemon status`
   and `daemon check` print one section per repository, and exit 1 with a `FAIL` line for each paired repository that could not be cloned or loaded. The receiver learns a Linear project created after start-up only at
   the next daemon start; the sweep still covers it.
@@ -137,25 +137,25 @@ site = "https://site.example.com"
 
 ## Running the triage station
 
-`treadle station run triage <ISSUE> --config <treadle.toml> [--root <repository>]` runs the triage station on one Linear
-issue; `treadle triage compare --config <treadle.toml> [--limit N] [--root <repository>]` runs it on the most recent N
-(default 10) issues that carry one of the factory's three feasibility labels and prints, per issue, Treadle's verdict
+`kiln station run triage <ISSUE> --config <kiln.toml> [--root <repository>]` runs the triage station on one Linear
+issue; `kiln triage compare --config <kiln.toml> [--limit N] [--root <repository>]` runs it on the most recent N
+(default 10) issues that carry one of the factory's three feasibility labels and prints, per issue, Kiln's verdict
 next to the session's label and `agree` or `DISAGREE` (`AMBIGUOUS-LABELS` for an issue with two of the labels, which is
 skipped; `FAILED` for a run that failed). The labels are read from `.claude/factory/config.json`, and the session's
 verdict (its labels and its `**Factory · ...**` comments) is never shown to the station. That hides every
 `**Factory · ` comment, including a handed-back question that a person's reply answers, so some `DISAGREE` lines may be
 artefacts of the hidden context.
 
-- Both need the `[runner]` section of `treadle.toml` (every key, including `source_remote`, the git remote of the
+- Both need the `[runner]` section of `kiln.toml` (every key, including `source_remote`, the git remote of the
   coordinator's disposable clone at `source_repo`), `sbx`, and the person's Claude sign-in. Each run first refreshes
   that clone, runs the sandbox self-check (a failed check exits 2 before any station sandbox is made) and removes stale
-  `treadle-` sandboxes.
+  `kiln-` sandboxes.
 - Exit codes: 0 the verdict was printed (for `compare`, every run finished), 1 a run failed, 2 refused (configuration,
   an issue that cannot be read from Linear, a failed source refresh, a failed self-check, usage), 130 stopped by Ctrl-C or
   SIGTERM (the running station is stopped and its sandbox removed first). `source_remote` may not carry a user name or
   password (`https://user:token@...` is refused). The verdict and the attempt id go to stdout; progress and reasons to stderr, never the prompt.
 - The runner is read-only: it writes nothing to Linear or GitHub (the Linear key is only used to read), and only a row
-  per run to Treadle's own database. Stations that write are plan 2c. The old `/factory-triage` skill stays the owner of
+  per run to Kiln's own database. Stations that write are plan 2c. The old `/factory-triage` skill stays the owner of
   triage.
 
 ## Reading the output
@@ -164,8 +164,8 @@ artefacts of the hidden context.
 
 - `Project <name> could not be read: <why>` for each project it could not read;
 - `Issues in both: N`;
-- `<issue>: Treadle says <loop>, the factory says <loop>` for each loop disagreement;
-- `Only in Treadle: ...` and `Only in the factory's table: ...`, which are informational (the factory's table also lists
+- `<issue>: Kiln says <loop>, the factory says <loop>` for each loop disagreement;
+- `Only in Kiln: ...` and `Only in the factory's table: ...`, which are informational (the factory's table also lists
   issues closed in its run);
 - a closing line: `No issue differs in its loop.`, `The two sides share no issue, so nothing could be compared.` or
   `Nothing to compare.`
@@ -181,17 +181,17 @@ Exit codes:
 
 ## Running the intake loop
 
-`treadle intake once [--max <N>] [--dry-run] --config <treadle.toml> [--root <repository>]` runs one pass of the intake
+`kiln intake once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the intake
 loop (the `factory-intake` skill's job): it takes the issues the queue returns, runs the triage and planner stations on
 them in sandboxes, checks each plan and posts the `**Factory · ...**` records, labels and state moves to Linear.
 
-- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"intake": "treadle"` and the
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"intake": "kiln"` and the
   configuration has `[intake] enabled = true`. This differs from `deploy once`'s `--apply` on purpose: the owner switch
   is the guard. `owners.json` stays `"intake": "skill"` until the person switches it after the first watched pass.
 - `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left between triage and plan are planned first and do not count).
 - `--dry-run` needs neither the owner nor `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
   no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `treadle.toml` (see `treadle.example.toml`): `enabled` (default off) and `tools_dir`, the absolute path of
+- `[intake]` in `kiln.toml` (see `kiln.example.toml`): `enabled` (default off) and `tools_dir`, the absolute path of
   the directory of intake tools that the plan's faults check uses; the command refuses to start until it is valid. The
   live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
@@ -201,8 +201,8 @@ them in sandboxes, checks each plan and posts the `**Factory · ...**` records, 
   source refresh, usage), 130 stopped by Ctrl-C or SIGTERM (the running station is stopped and its sandbox removed).
 - A station failure writes nothing to Linear for that issue.
 
-Before switching the owner to `"treadle"`, check that no issue sits between triage and plan (a `**Factory · triage:
-feasible**` record written by the skill, with no `**Factory · plan**` yet): Treadle reads the record's three sections,
+Before switching the owner to `"kiln"`, check that no issue sits between triage and plan (a `**Factory · triage:
+feasible**` record written by the skill, with no `**Factory · plan**` yet): Kiln reads the record's three sections,
 and one the skill wrote at that stage fails "the feasible record cannot be read" on every pass. It fails closed (nothing
 is written for that issue), but the pass exits 1 each time until a person plans the issue or removes the record. Let the
 skill finish those issues first.
@@ -214,10 +214,10 @@ First live pass: run `--dry-run`, then set the owner and `[intake] enabled = tru
 there is a bug to fix, not a reason to post. Roll back by setting `"intake": "skill"` again; change the owner between
 passes.
 
-Schedule it with launchd (`treadle.intake.plist.example`, every 1800 seconds) or cron, for example:
+Schedule it with launchd (`kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
 
 ```
-*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 .claude/factory/factory.py token) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle intake once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-intake.log 2>&1
+*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 .claude/factory/factory.py token) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln intake once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-intake.log 2>&1
 ```
 
 Unproven until the first live pass (2b's live acceptance was skipped, and this is the first phase to run a model for
@@ -225,18 +225,18 @@ real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C remo
 sandbox image; `claude --json-schema` accepting the triage schema and the planner's output shape; deny-glob and
 compound-command behaviour; the Linear GraphQL fields for children and inverse relations; `sbx exec` passing argv
 intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`; `sbx cp` moving a file in and out of a sandbox
-(`Sandbox::put_file` and `get_file`; the fake-runner tests pass, and `TREADLE_LIVE_SANDBOX=<name> cargo test sbx_file_round_trip_live
+(`Sandbox::put_file` and `get_file`; the fake-runner tests pass, and `KILN_LIVE_SANDBOX=<name> cargo test sbx_file_round_trip_live
 -- --ignored` is the live check, not yet run; the `sbx cp` stderr wording that makes a missing file `NotFound` is unproven until then). The planner may also be denied `cargo mutants` in the tests
 flow, in which case that run fails and writes nothing.
 
 ## Running the merge loop
 
-`treadle merge once [--dry-run] --config <treadle.toml> [--root <repository>]` runs one pass of the merge loop (the
+`kiln merge once [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the merge loop (the
 `factory-merge` skill's job, with the `integrate` agent's runbook as code, and no model): it reads every factory PR in
 review, merges the approved ones as one batch (an integration PR, one merge commit, one deploy), and posts the records
-and hand-backs to Linear. `treadle merge clear --config <treadle.toml> [--root <repository>]` closes an open stop.
+and hand-backs to Linear. `kiln merge clear --config <kiln.toml> [--root <repository>]` closes an open stop.
 
-- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"merge": "treadle"` and the
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"merge": "kiln"` and the
   configuration has `[merge] enabled = true`; a `[merge]` section with a bad key refuses too, naming each key. Both
   commands check this first, before the token, the lock or any file. `owners.json` stays `"merge": "skill"` until the
   person switches it after the first watched pass.
@@ -254,7 +254,7 @@ and hand-backs to Linear. `treadle merge clear --config <treadle.toml> [--root <
 - A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
-- `[merge]` in `treadle.toml` (see `treadle.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
+- `[merge]` in `kiln.toml` (see `kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
   default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
 - A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `merge_passes` table and prints
@@ -262,7 +262,7 @@ and hand-backs to Linear. `treadle merge clear --config <treadle.toml> [--root <
 - **Stops.** A batch the runbook cannot go on with (a failed step, for example `main`'s last deploy still running)
   records a stop and reports `Stopped at`, `Why` and `State left`; the pass exits 1. While a stop is open every pass
   still reads and records, but dispatches nothing and exits 1 (`blocked by an open stop`). A person reads the state left,
-  puts it right, and runs `treadle merge clear`, which closes the stop (`no open stop` when there is none). `merge clear`
+  puts it right, and runs `kiln merge clear`, which closes the stop (`no open stop` when there is none). `merge clear`
   takes the same lock, and exits 1 without clearing when a pass holds it: run it again when the pass has ended.
 - Exit codes (`merge once`): 0 the pass finished, another pass holds the lock, or a batch waits for CI; 1 an error, a
   stopped batch or an open stop; 2 refused (the owner, `[merge]`, the configuration, a linked worktree as `--root`, a
@@ -270,27 +270,27 @@ and hand-backs to Linear. `treadle merge clear --config <treadle.toml> [--root <
   (`just test`, a read) is stopped with its process group, and no push, `gh pr create` or `gh pr merge` starts after the signal; the run
   ends with the state left said (`stopped by signal, nothing merged`) and resumable, a PR left open waiting for the next
   pass. What it does not: a push, a `gh pr create` or a `gh pr merge` already running is let finish (it is not rolled
-  back, and its result is read and reported as always), and a second signal ends Treadle at once.
+  back, and its result is read and reported as always), and a second signal ends Kiln at once.
 - The pushes and the merge are the only effects that cannot be undone. The merge is made as the person (`gh` without the
   App token) with `--match-head-commit`, only while `origin/main` is still where the batch started. `gh` and `git` reads
   have no timeout of their own.
 
 First live pass: run `--dry-run` against the real PRs, then set the owner and `[merge] enabled = true` and run one pass
 with a single approved PR, watched. A failure there is a bug to fix, not a reason to merge by hand around it. Roll back by
-setting `"merge": "skill"` again; set the owner to `skill` between passes, with no stop open (read its State left, put it right, run `treadle merge clear` first) and no batch mid-run: an open Treadle stop lives only in Treadle's database, and the skill cannot see it.
+setting `"merge": "skill"` again; set the owner to `skill` between passes, with no stop open (read its State left, put it right, run `kiln merge clear` first) and no batch mid-run: an open Kiln stop lives only in Kiln's database, and the skill cannot see it.
 
-Schedule it with launchd (`treadle.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
+Schedule it with launchd (`kiln.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
 `docker` must be on that `PATH`, and `gh` logged in as the person; no `GH_TOKEN` is set, since the merge is the
 person's):
 
 ```
-*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle merge once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-merge.log 2>&1
+*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln merge once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-merge.log 2>&1
 ```
 
-Unproven until the first live pass: `batch.py` run by Treadle; `just db` (Docker) from a launchd or cron environment;
+Unproven until the first live pass: `batch.py` run by Kiln; `just db` (Docker) from a launchd or cron environment;
 `npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a
 process whose environment holds the App token; `<main checkout>/../worktrees/integration` as the shared worktree path
-with a session that still uses it; under launchd, `gh` reaching its credential (keychain) from the agent's session. The integration-branch design has never been watched live on `main`, and Treadle
+with a session that still uses it; under launchd, `gh` reaching its credential (keychain) from the agent's session. The integration-branch design has never been watched live on `main`, and Kiln
 ports it faithfully (a bug in the runbook is ported with it); the **Resume** path for an open batch has never run live.
 `Waiting` and Resume's re-proof recompute the batch on every pass, which costs minutes.
 
@@ -298,22 +298,22 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, `shadow once`) after a live run of any loop, at most every five minutes, so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`treadle-gui` is a read-only view of the stored line: overview, morning report, attention list, a line, an issue and
-health. It reads Treadle's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
-`treadle-api` (the shared types), `treadle-gui-server`, `treadle-gui-bin` (the `treadle-gui` command) and `treadle-gui`
+`kiln-gui` is a read-only view of the stored line: overview, morning report, attention list, a line, an issue and
+health. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
+`kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
 
-Build the front end (once: `cargo install trunk --locked`), from `.claude/factory/coordinator/`:
+Build the front end (once: `cargo install trunk --locked`), from `coordinator/`:
 
 ```
 ./build-gui.sh
 ```
 
-The bundle is written to `treadle-gui/dist` and is not committed. Prefix the script with
+The bundle is written to `kiln-gui/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `treadle-gui.example.toml` to a private path, for example `~/.config/treadle/treadle-gui.toml`. Keys:
-`db_path` (Treadle's database; a missing file reads as empty and is never created), `repo` (`owner/name`), `port`,
+Configure: copy `kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
+`db_path` (Kiln's database; a missing file reads as empty and is never created), `repo` (`owner/name`), `port`,
 `static_dir` (the built `dist`; nothing outside it is served), `[[projects]]` (`name`, `linear_project_id`, `paused`),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
 other than the webhook listener's. There is no bind option, and a `bind` key is refused.
@@ -321,15 +321,15 @@ other than the webhook listener's. There is no bind option, and a `bind` key is 
 Run:
 
 ```
-cargo run -p treadle-gui-bin --release -- --config ~/.config/treadle/treadle-gui.toml
+cargo run -p kiln-gui-bin --release -- --config ~/.config/kiln/kiln-gui.toml
 ```
 
-or keep it running with launchd (`treadle.gui.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
+or keep it running with launchd (`kiln.gui.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
 placeholders):
 
 ```
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.treadle.gui.plist
-launchctl bootout gui/$(id -u)/app.cityloom.treadle.gui
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.kiln.gui.plist
+launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui
 ```
 
 Then open `http://127.0.0.1:<port>/`.
@@ -338,8 +338,8 @@ To look at the GUI without a real store, write a fixture database and a matching
 reads nothing real, and `--stale` makes the newest decision two hours old):
 
 ```
-cargo run -p treadle-gui-server --example make_fixture --features test-support -- /path/fixture.db
-treadle-gui --config /path/treadle-gui.fixture.toml
+cargo run -p kiln-gui-server --example make_fixture --features test-support -- /path/fixture.db
+kiln-gui --config /path/kiln-gui.fixture.toml
 ```
 
 Security:
@@ -358,7 +358,7 @@ columns existed show their keys only.
 
 ## Running the implement loop
 
-`treadle implement once [--dry-run] [--max N] --config <treadle.toml> --root <repository>` runs one pass of the implement
+`kiln implement once [--dry-run] [--max N] --config <kiln.toml> --root <repository>` runs one pass of the implement
 loop for **all three flows** (docs, tests and code; the `factory-implement` skill's job, with its stations'
 runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
 worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
@@ -366,7 +366,7 @@ skill's records in the skill's shapes. The model stations (`planner`, `test_writ
 and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
 checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the tests
 gate with `cargo-mutants`, and the code flow's red and green gates, evidence capture and product owner) runs only in
-sandboxes (below). With `"implement": "treadle"` the skill skips all three flows.
+sandboxes (below). With `"implement": "kiln"` the skill skips all three flows.
 
 ### The code flow
 
@@ -382,8 +382,8 @@ test-writer first when a finding needs a new test, then the implementer, green g
 `rounds.accept`; a third rejection is a deferral to a person. The records are in the skill's shapes, so the merge and
 deploy loops read them unchanged.
 
-- **Sandboxes.** Each gate job and each evidence capture gets its own `sbx` sandbox, `treadle-gate-<epoch>-<id>`, with its own
-  throwaway Postgres (a non-superuser role on a socket), provisioned by `treadle/sandbox/provision.sh` (a fixed script a
+- **Sandboxes.** Each gate job and each evidence capture gets its own `sbx` sandbox, `kiln-gate-<epoch>-<id>`, with its own
+  throwaway Postgres (a non-superuser role on a socket), provisioned by `kiln/sandbox/provision.sh` (a fixed script a
   station cannot change) while the network allows only `[implement.gate_sandbox] registries`; the branch's dependencies
   are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
   holds no GitHub or Linear credential and, for the gates, no provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
@@ -392,28 +392,28 @@ deploy loops read them unchanged.
   lock). The product owner's app run is not one of these: it happens in the model station's sandbox (below).
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database) after the provider credential is copied in.
-  **Accept and scan:** one uid holds the credential and the branch's code, so before anything leaves the sandbox Treadle
+  **Accept and scan:** one uid holds the credential and the branch's code, so before anything leaves the sandbox Kiln
   scans the exported bundle and the answer for the credential's token values (and their reversed, hex and aligned base64
   forms) and the run fails if one is there. The limit is real: a plain or simply encoded copy is caught; a split,
   encrypted or re-aligned value, one inside compressed data, or a token the branch renders into the app that the product
   owner then screenshots (the screenshots are published to the evidence branch) is not. Branch code can also still read the
   file inside the sandbox and spend the provider's quota. The user accepted this over a split judge and app sandbox.
-- **Start-up sweep.** A live pass first removes the stale `treadle-gate-*` sandboxes a crashed pass left (older than the longest
+- **Start-up sweep.** A live pass first removes the stale `kiln-gate-*` sandboxes a crashed pass left (older than the longest
   job can run, or of an unreadable name; a younger one may be another pass's gate, still running). Only names with that
   prefix are touched; a failed listing or removal is logged and never aborts the pass. The model stations' sweep leaves
   these alone.
-- **Switches.** All of these must hold for a live pass, else it refuses (exit 2): `owners.json` `"merge": "treadle"` **and**
-  `"implement": "treadle"` (the skill's merge loop merges on a product owner's `accepted` record in a person's place, so
-  Treadle's accept would deploy with no person; give the merge loop to Treadle first, then the implement loop),
+- **Switches.** All of these must hold for a live pass, else it refuses (exit 2): `owners.json` `"merge": "kiln"` **and**
+  `"implement": "kiln"` (the skill's merge loop merges on a product owner's `accepted` record in a person's place, so
+  Kiln's accept would deploy with no person; give the merge loop to Kiln first, then the implement loop),
   `[implement] enabled = true`, `[implement.sonar]` and `[implement.gate_sandbox]` (every key required;
-  `treadle.example.toml`), and `[runner]`. A dry run needs none. The product owner's step
+  `kiln.example.toml`), and `[runner]`. A dry run needs none. The product owner's step
   reads `linear.intake`, `rounds.accept` and `allowed_authors` (a comment from anyone else is a machine's) from the
   configuration, and it sees comments only from `allowed_authors`.
-- **`accepted` is advice.** Treadle's merge pass (required above) merges only on a person's approval at the head; an
+- **`accepted` is advice.** Kiln's merge pass (required above) merges only on a person's approval at the head; an
   `accepted` record never merges anything. If acceptance-based merging is ever added, a `deferred` record must win over an `accepted` one there.
 
-- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"implement": "treadle"` and
-  `"merge": "treadle"` (the skill's merge loop would merge on `accepted`), the
+- It is **live by default**. It refuses (exit 2) unless `.claude/factory/owners.json` says `"implement": "kiln"` and
+  `"merge": "kiln"` (the skill's merge loop would merge on `accepted`), the
   configuration has `[implement] enabled = true`, and `[implement.sonar]` and `[runner]` are set; a bad key refuses too,
   naming it. The refusals are checked first, before the token, the lock or any file. `owners.json` stays
   `"implement": "skill"` until the person switches it after the first watched pass.
@@ -428,7 +428,7 @@ deploy loops read them unchanged.
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
-- `[implement]` (see `treadle.example.toml`): `enabled` (default off), `scratch_dir` (default
+- `[implement]` (see `kiln.example.toml`): `enabled` (default off), `scratch_dir` (default
   `<main checkout>/../worktrees/implement-scratch`), `logs_dir` (default `<main checkout>/../worktrees/implement-logs`),
   `tools_dir` (the `.tools` directory whose `bin/` holds `cargo-mutants`; default `<main checkout>/.tools`), `heavy_limit`
   (default 5), `gate_docs_timeout_min` (30), `gate_tests_timeout_min` (120) and `max_import_bytes` (5 MiB).
@@ -457,23 +457,23 @@ deploy loops read them unchanged.
   `RUSTUP_*`, `TMPDIR`): no Linear key, no App token, no `GH_TOKEN`. The docs gate is the one gate left on the host (it runs no
   branch code); the tests gate, with its `build.rs`, proc macros and tests, runs in a gate sandbox.
 
-First live pass: run `--dry-run` against the real issues, then (with the merge loop already Treadle's) set the owner and `[implement] enabled = true` and run
-`treadle implement once --max 1`, watched, from the main checkout. A failure there is a bug to fix, not a reason to build
-by hand around it. Roll back by setting `"implement": "skill"` again, between passes, before `"merge"` (the merge loop stays Treadle's while any
-Treadle-judged PR is open).
+First live pass: run `--dry-run` against the real issues, then (with the merge loop already Kiln's) set the owner and `[implement] enabled = true` and run
+`kiln implement once --max 1`, watched, from the main checkout. A failure there is a bug to fix, not a reason to build
+by hand around it. Roll back by setting `"implement": "skill"` again, between passes, before `"merge"` (the merge loop stays Kiln's while any
+Kiln-judged PR is open).
 
-Schedule it with launchd (`treadle.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
+Schedule it with launchd (`kiln.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
 `npx`, `docker`, `python3` and `lsof` must be on that `PATH`, `cargo-mutants` must be the file
 `<tools_dir>/bin/cargo-mutants` (`tools_dir` defaults to `<main checkout>/.tools`), and `gh` logged in as the person):
 
 ```
-*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/treadle implement once --config /path/to/treadle.toml --root /path/to/cityloom >> /path/to/treadle-implement.log 2>&1
+*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln implement once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-implement.log 2>&1
 ```
 
 **Unproven until the first live pass.** The real adapters were only tested through fakes. In particular: the bundle
 import under a real `sbx` (`sbx cp` in and out, and a bundle fetched out of a sandbox); a writing station under the guard
 inside the sandbox; `gate.py docs` and `gate.py tests` run from a launchd or cron environment (database, Node, Chromium,
-`cargo-mutants`); Docusaurus serve and Playwright screenshots under Treadle; the App-token push from a credential helper;
+`cargo-mutants`); Docusaurus serve and Playwright screenshots under Kiln; the App-token push from a credential helper;
 PR-body parity with the skill's; five issues at once with the heavy-step limit; killing a pass mid-gate; and `gh`
 reaching its credential (keychain) under launchd.
 
@@ -513,17 +513,17 @@ leaving no sandbox or database behind. And these known gaps:
 
 ## Running the daemon and the webhooks
 
-`treadle daemon --config <treadle.toml> --root <main checkout>` is one long-running process, run by one launchd job
-(`treadle.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
+`kiln daemon --config <kiln.toml> --root <main checkout>` is one long-running process, run by one launchd job
+(`kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
 sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
-into wake-ups for the loops. It runs the same passes `treadle <loop> once` runs, and only the loops `.claude/factory/owners.json`
-gives to Treadle (`--dry-run` runs all four, each dry, whoever owns them). Without `[hooks]`, or while the tunnel is down, the
+into wake-ups for the loops. It runs the same passes `kiln <loop> once` runs, and only the loops `.claude/factory/owners.json`
+gives to Kiln (`--dry-run` runs all four, each dry, whoever owns them). Without `[hooks]`, or while the tunnel is down, the
 sweep alone still moves work. The `once` commands and the per-loop plists keep working; a loop must run from one of them or
 from the daemon, never both. Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
 
 ### Set-up, in order
 
-You run every step; `treadle daemon check` sends nothing.
+You run every step; `kiln daemon check` sends nothing.
 
 1. **Tunnel.** Create a Cloudflare named tunnel and a DNS hostname for it (`cloudflared tunnel create <name>`,
    `cloudflared tunnel route dns <name> <public hostname>`). Copy `cloudflared.example.yml` to the tunnel's config, fill in
@@ -531,46 +531,46 @@ You run every step; `treadle daemon check` sends nothing.
 2. **Two secrets.** Make one random secret per source, each in its own file with mode 0600, never pasted into a chat, an
    issue, a log or a command line:
    `openssl rand -hex 32 > /path/to/github-webhook-secret && chmod 600 /path/to/github-webhook-secret` (the same for the
-   Linear file; `umask 077` first avoids a window with a wider mode). In `treadle.toml` add `[hooks]` with `public_host` (the
-   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `treadle.example.toml` lists every key
+   Linear file; `umask 077` first avoids a window with a wider mode). In `kiln.toml` add `[hooks]` with `public_host` (the
+   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `kiln.example.toml` lists every key
    and its default.
 3. **Register the webhooks.**
    - GitHub: the factory GitHub App's webhook. URL `https://<public hostname>/hooks/github`, the GitHub secret, events:
      pull request, pull request review, pull request review comment, check suite, workflow run, push.
    - Linear: a webhook for the team Cityloom. URL `https://<public hostname>/hooks/linear`, the Linear secret, resources:
      issues and comments.
-4. **Check.** `treadle daemon check --config <treadle.toml> --root <main checkout>`. It sends nothing. It reads the
+4. **Check.** `kiln daemon check --config <kiln.toml> --root <main checkout>`. It sends nothing. It reads the
    `[daemon]` and `[hooks]` settings, the two secret files (there, mode 0600, not empty), whether `127.0.0.1:<port>` can be
    bound (it binds and drops it), `owners.json` (which loops the daemon would run and which it would not), and whether another
    process holds a loop's lock. It then lists the steps still yours. Exit 0 when every local check passed, 1 when one failed, 2 when the config cannot be loaded.
-5. **Dry run.** `treadle daemon --dry-run --config <treadle.toml> --root <main checkout>` and watch its output. All four
+5. **Dry run.** `kiln daemon --dry-run --config <kiln.toml> --root <main checkout>` and watch its output. All four
    loops run in their own dry-run mode, whoever owns them, so nothing is written to Linear, GitHub or git. Trigger a few
    events (comment on an issue, push a branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
 6. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of
    each source and event type in `hook-capture/`, beside the database file (`<source>-<event>.json`, mode 0600). Compare
-   them with `treadle/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
+   them with `kiln/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
    first: do not flip any owner until then. Then set `capture` back to `false`.
 7. **The switch.** One loop at a time, in this order for each: (a) unload that loop's old launchd job
-   (`launchctl bootout gui/$(id -u)/app.cityloom.treadle.<loop>`) and confirm its process has exited (for example
-   `pgrep -f 'treadle .* once'` shows none, or its log is quiet); (b) flip its entry in `owners.json` to `treadle` (merge
-   first, then implement; Treadle never flips an owner itself); (c) load the daemon job (`launchctl bootstrap gui/$(id -u)
-   <file>`). If the daemon is already running, restart it with `launchctl kickstart -k gui/$(id -u)/app.cityloom.treadle.daemon`
+   (`launchctl bootout gui/$(id -u)/app.cityloom.kiln.<loop>`) and confirm its process has exited (for example
+   `pgrep -f 'kiln .* once'` shows none, or its log is quiet); (b) flip its entry in `owners.json` to `kiln` (merge
+   first, then implement; Kiln never flips an owner itself); (c) load the daemon job (`launchctl bootstrap gui/$(id -u)
+   <file>`). If the daemon is already running, restart it with `launchctl kickstart -k gui/$(id -u)/app.cityloom.kiln.daemon`
    (or `bootout` then `bootstrap`): a stop lets a running pass finish for `grace_secs` (60; the plist's `ExitTimeOut` (120) must stay above `grace_secs` plus a clean-up margin, or launchd kills the daemon first and orphans sandboxes), and a loop whose owner was still
    `skill` is picked up only after that restart. Never leave both running for the same loop.
 
 ### Watching it
 
-`treadle daemon status --config <treadle.toml> [--root <repository>]` reads the daemon's database and works with the daemon
+`kiln daemon status --config <kiln.toml> [--root <repository>]` reads the daemon's database and works with the daemon
 stopped. It shows when the daemon last started (pid, version), and per loop the last run and its outcome, the last sweep, the
 number of unfinished wake-ups, any run of timeouts or panics and a back-off still running, and per webhook source the last
 delivery, whether it is silent as of the last sweep and when it was last warned about. Exit 1 only when the database cannot
 be read.
 
-The log (`treadle-daemon.log` in the plist) holds lines that start `treadle daemon:`:
+The log (`kiln-daemon.log` in the plist) holds lines that start `kiln daemon:`:
 
 - `hook <source> <event> <id> -> <outcome>`: one delivery and what became of it (queued, nothing to queue, or why it was refused).
   No secret, address or payload is logged.
-- `the <loop> loop is not run: <reason>` (at start-up): its owner is not `treadle`, or it is disabled in `treadle.toml`.
+- `the <loop> loop is not run: <reason>` (at start-up): its owner is not `kiln`, or it is disabled in `kiln.toml`.
 - `the <loop> loop was refused: ...`: the pass itself refused to run (the same refusals as `once`).
 - `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
 - `info: no Linear webhook delivery ...`: the same for Linear, information only.
@@ -589,12 +589,12 @@ loop's back-off. After a sleep the daemon notices the clock jump and runs a swee
 `grace_secs` (default 60), then interrupts it.
 
 **Journal mode (a deliberate deviation).** The design asked for SQLite's WAL journal. The store keeps the default rollback
-journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because `treadle daemon status`
+journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because `kiln daemon status`
 (`Store::open_read_only`) and the phase 4 GUI's read-only reader must work without depending on `-wal` and `-shm` files
 (a read-only open of a WAL database needs them, and cannot create them).
 
 **Config.** `[daemon]` (sweep, merge window and cap, grace, lock retry, per-loop deadlines) and `[hooks]` (port, public host,
-two secret files, Linear organisation, default branch, silent window, capture) are in `treadle.example.toml`, every key with
+two secret files, Linear organisation, default branch, silent window, capture) are in `kiln.example.toml`, every key with
 its default. A bad key stops the daemon from starting. A missing, empty or group- or world-readable secret file stops the
 receiver only; the loops keep running on the sweep.
 

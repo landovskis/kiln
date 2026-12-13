@@ -1101,6 +1101,81 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "kiln-core",
+ "kiln-gui-server",
+ "libc",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tiny_http",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "kiln-api"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kiln-core"
+version = "0.1.0"
+dependencies = [
+ "hmac",
+ "jsonschema",
+ "regex",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "kiln-gui"
+version = "0.1.0"
+dependencies = [
+ "any_spawner",
+ "js-sys",
+ "kiln-api",
+ "leptos",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "kiln-gui-bin"
+version = "0.1.0"
+dependencies = [
+ "kiln-gui-server",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "kiln-gui-server"
+version = "0.1.0"
+dependencies = [
+ "kiln-api",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tiny_http",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2319,81 +2394,6 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
-
-[[package]]
-name = "treadle"
-version = "0.1.0"
-dependencies = [
- "hmac",
- "libc",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "tiny_http",
- "toml",
- "treadle-core",
- "treadle-gui-server",
- "ureq",
-]
-
-[[package]]
-name = "treadle-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "treadle-core",
-]
-
-[[package]]
-name = "treadle-core"
-version = "0.1.0"
-dependencies = [
- "hmac",
- "jsonschema",
- "regex",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "treadle-gui"
-version = "0.1.0"
-dependencies = [
- "any_spawner",
- "js-sys",
- "leptos",
- "send_wrapper",
- "serde",
- "serde_json",
- "treadle-api",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "treadle-gui-bin"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "toml",
- "treadle-gui-server",
-]
-
-[[package]]
-name = "treadle-gui-server"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "tiny_http",
- "treadle-api",
-]
 
 [[package]]
 name = "typed-builder"

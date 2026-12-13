@@ -1,8 +1,8 @@
 #!/bin/sh
-# Treadle's capture of the running app, run by `gate_sandbox::run_job` for the `app` step as the restricted user in the clone
-# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the read-only main checkout (/opt/treadle/main), never from the
+# Kiln's capture of the running app, run by `gate_sandbox::run_job` for the `app` step as the restricted user in the clone
+# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the read-only main checkout (/opt/kiln/main), never from the
 # branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
-# given, writing `<file>` into /tmp/gate-out (the only folder Treadle reads from). Its exit status is 0 only when every screenshot
+# given, writing `<file>` into /tmp/gate-out (the only folder Kiln reads from). Its exit status is 0 only when every screenshot
 # was made; nothing it prints is evidence. The pictures are INITIAL loads of the pages (a cold load, not the feature exercised; a page that needs
 # a project may land on index.html?missing=1, which this script cannot tell).
 #
@@ -17,7 +17,7 @@ port=$1
 shift
 out=/tmp/gate-out
 cd /work/repo
-PATH="/opt/treadle/tools/bin:$PATH"
+PATH="/opt/kiln/tools/bin:$PATH"
 export PATH
 
 # The WebAssembly module and the test-provider server, from the locked and already fetched dependencies.
