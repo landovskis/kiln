@@ -27,6 +27,10 @@ use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxS
 pub const GATE_PREFIX: &str = "treadle-gate-";
 /// Where the clone is inside the sandbox: the path `provision.sh` expects.
 pub(crate) const CLONE: &str = "/work/repo";
+/// The station user's own cargo home (the image's is read-only to it): what the fetch downloads, the run reads.
+pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
+/// The image's rustup home, readable by every user.
+pub(crate) const RUSTUP_HOME: &str = "/opt/treadle/rustup";
 
 /// The step that puts the workspace at `CLONE`: a clone is moved, but a linked worktree is bind-mounted (`sbx` cannot clone
 /// it), and a mount cannot be moved, so it is copied: the station and the gate then work on the sandbox's own copy.
@@ -229,7 +233,7 @@ fn fetch_env() -> Vec<(String, String)> {
         ("CARGO_BUILD_RUSTC", "rustc"),
         ("CARGO_BUILD_RUSTC_WRAPPER", ""),
         ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", ""),
-        ("CARGO_NET_GIT_FETCH_WITH_CLI", "false"),
+        ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
         ("CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS", "cargo:token"),
         ("RUSTUP_TOOLCHAIN", TOOLCHAIN),
         ("npm_config_git", "/usr/bin/git"),
@@ -247,7 +251,12 @@ pub(crate) fn argv(parts: &[&str]) -> Vec<String> {
 
 /// The environment of the fetch and of the run: in-sandbox constants only, never a host value.
 pub(crate) fn base_env() -> Vec<(String, String)> {
-    vec![("HOME".to_string(), HOME.to_string()), ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string())]
+    vec![
+        ("HOME".to_string(), HOME.to_string()),
+        ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
+        ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
+        ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
+    ]
 }
 
 /// The last line of provision's output, strictly `DATABASE_URL=postgres://...` with no space, quote or control character.
@@ -837,7 +846,7 @@ mod tests {
         assert_eq!(*user, ExecUser::Uid(2001));
         let mut keys: Vec<&str> = run_env.iter().map(|(k, _)| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH"]);
+        assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME"]);
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
         assert_eq!(get("DATABASE_URL"), Some(&URL["DATABASE_URL=".len()..]));
         assert_eq!(get("E2E_PORT"), Some("8140"));
@@ -1090,7 +1099,7 @@ mod tests {
             ("CARGO_BUILD_RUSTC", "rustc"),
             ("CARGO_BUILD_RUSTC_WRAPPER", ""),
             ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", ""),
-            ("CARGO_NET_GIT_FETCH_WITH_CLI", "false"),
+            ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
             ("CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS", "cargo:token"),
             ("RUSTUP_TOOLCHAIN", "stable"),
             ("npm_config_git", "/usr/bin/git"),
@@ -1120,10 +1129,17 @@ mod tests {
     }
 
     #[test]
-    fn provisioning_installs_and_checks_the_tools_the_gates_run() {
+    fn the_image_installs_and_provisioning_checks_the_tools_the_gates_run() {
         let script = include_str!("../sandbox/provision.sh");
-        assert!(script.contains("git python3 lsof"), "installed from apt");
-        assert!(script.contains("cargo install just --locked"), "just: latest, as the other tools");
+        let image = include_str!("../sandbox/Dockerfile");
+        // Only the registries are reachable while provisioning runs, so nothing is installed then: the image holds it all.
+        for install in ["apt-get", "cargo install", "rustup toolchain install", "npx --yes"] {
+            assert!(!script.contains(install), "{install} in provision.sh");
+        }
+        assert!(script.contains("build-image.sh"), "a stale image says how to rebuild it");
+        for tool in ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@latest install"] {
+            assert!(image.contains(tool), "{tool} in the Dockerfile");
+        }
         let check = script.rfind("for tool in just git python3 lsof").expect("a presence check");
         assert!(check > script.find("PG_DATABASE} OWNER").unwrap(), "checked last, before the URL is printed");
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");

@@ -567,7 +567,7 @@ mod tests {
         // The check precedes everything with a side effect.
         let text = std::fs::read_to_string(&script).unwrap();
         let check = text.find("gate | app) ;;").unwrap();
-        for effect in ["apt-get", "cargo install", "mkdir", "ln -s", "pg_ctl", "npx"] {
+        for effect in ["rustup", "mkdir", "ln -s", "pg_ctl", "rm -rf"] {
             assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
         }
     }
@@ -584,19 +584,15 @@ mod tests {
             if code.starts_with('#') {
                 continue;
             }
-            if code.contains("cargo install") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
+            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
                 seen += 1;
                 assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
             }
         }
-        assert!(seen >= 3, "expected the cargo and npx invocations, saw {seen}");
+        assert!(seen >= 1, "expected the tool check, saw {seen}");
+        let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
         for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
-            assert!(
-                text.lines()
-                    .position(|l| l.starts_with(&format!("export {var}=")))
-                    .is_some_and(|n| n < text.find("cargo install").map(|b| text[..b].lines().count()).unwrap()),
-                "{var}"
-            );
+            assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
         }
         // Every write into the clone goes through the checked helpers.
         for (n, line) in text.lines().enumerate() {
