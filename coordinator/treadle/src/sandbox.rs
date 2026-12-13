@@ -168,6 +168,20 @@ impl CommandRunner for Process {
 }
 
 impl Process {
+    /// The environment a program is started with, beyond what it inherits.
+    fn prepare_env(command: &mut Command, program: &str) {
+        let name = Path::new(program).file_name();
+        // A host `git` that wants a password must fail, not wait on a terminal until the timeout.
+        if name.is_some_and(|name| name == "git") {
+            command.env("GIT_TERMINAL_PROMPT", "0");
+        }
+        // `sbx` hands its own environment's SSH agent on to the sandbox, where the self-check (rightly) fails: a station
+        // must not reach the host's keys. A daemon started by launchd or from a login shell inherits the variable.
+        if name.is_some_and(|name| name == "sbx") {
+            command.env_remove("SSH_AUTH_SOCK");
+        }
+    }
+
     /// Runs the program, polling every 10 ms for its exit, the deadline and `interrupted`.
     fn run_polling(
         &self,
@@ -184,10 +198,7 @@ impl Process {
         command.args(args).stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         // Its own process group, so the timeout can stop the program's children too.
         command.process_group(0);
-        // A host `git` that wants a password must fail, not wait on a terminal until the timeout.
-        if Path::new(program).file_name().is_some_and(|name| name == "git") {
-            command.env("GIT_TERMINAL_PROMPT", "0");
-        }
+        Self::prepare_env(&mut command, program);
         let mut child = command.spawn().map_err(|e| SandboxError::Failed(format!("{program} cannot be run: {e}")))?;
         let pid = child.id() as libc::pid_t;
 
@@ -893,6 +904,19 @@ mod tests {
         assert_eq!(sbx.get_file(&name, "/tmp/treadle-round-trip.bin", 1024).unwrap(), bytes);
         assert!(matches!(sbx.get_file(&name, "/tmp/treadle-round-trip.bin", 10), Err(SandboxError::Failed(_))));
         assert_eq!(sbx.get_file(&name, "/tmp/treadle-does-not-exist", 10), Err(SandboxError::NotFound));
+    }
+
+    #[test]
+    fn sbx_is_started_without_the_hosts_ssh_agent() {
+        let removed = |program: &str| {
+            let mut command = Command::new(program);
+            Process::prepare_env(&mut command, program);
+            command.get_envs().any(|(name, value)| name == "SSH_AUTH_SOCK" && value.is_none())
+        };
+        assert!(removed("sbx"));
+        assert!(removed("/opt/homebrew/bin/sbx"));
+        assert!(!removed("git"), "a host git may need its agent for an ssh remote");
+        assert!(!removed("sh"));
     }
 
     #[test]
