@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::{self, Config};
-use crate::deploy_github::{DeployReads, LocalGit};
-use crate::deploy_pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
+use crate::deploy::github::{DeployReads, LocalGit};
+use crate::deploy::pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
+use crate::deploy::site::Site;
 use crate::shared::source::SecretString;
-use crate::site::Site;
 use crate::{
     MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github,
     merge::integrate, merge::pass, open_store, render_pass, sandbox, shared::lock, shared::shell,
@@ -750,7 +750,7 @@ enum DeployEnd {
 }
 
 /// Whether a deploy pass did something: a live pass with an action other than waiting.
-fn deploy_changed(report: &crate::deploy_pass::PassReport, dry_run: bool) -> bool {
+fn deploy_changed(report: &crate::deploy::pass::PassReport, dry_run: bool) -> bool {
     !dry_run
         && report
             .plan
@@ -1031,8 +1031,8 @@ mod tests {
             ..Default::default()
         };
         assert!(merge_changed(&merged, false));
-        let deploy = crate::deploy_pass::PassReport {
-            plan: crate::deploy_pass::Plan {
+        let deploy = crate::deploy::pass::PassReport {
+            plan: crate::deploy::pass::Plan {
                 actions: vec![Action::Finish {
                     identifier: "CLM-1".into(),
                     branch: "factory/clm-1".into(),
@@ -1060,8 +1060,8 @@ mod tests {
             ..Default::default()
         };
         assert!(!merge_changed(&merged, true));
-        let deploy = crate::deploy_pass::PassReport {
-            plan: crate::deploy_pass::Plan {
+        let deploy = crate::deploy::pass::PassReport {
+            plan: crate::deploy::pass::Plan {
                 actions: vec![Action::Finish {
                     identifier: "CLM-1".into(),
                     branch: "factory/clm-1".into(),

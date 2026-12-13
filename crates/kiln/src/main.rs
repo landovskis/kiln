@@ -1,11 +1,9 @@
-mod cleanup;
 mod config;
 mod daemon;
 mod daemon_cmd;
 #[cfg(test)]
 mod daemon_equivalence_tests;
-mod deploy_github;
-mod deploy_pass;
+mod deploy;
 mod gates;
 mod git;
 mod implement;
@@ -17,7 +15,6 @@ mod merge;
 mod sandbox;
 mod shadow;
 mod shared;
-mod site;
 mod status;
 mod store;
 
@@ -27,7 +24,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use config::Config;
-use deploy_pass::{Action, PassReport};
+use deploy::pass::{Action, PassReport};
 use kiln_core::trust::Trust;
 use shadow::ShadowReport;
 use shared::source::SecretString;
@@ -1048,7 +1045,7 @@ mod tests {
 
     fn pass(actions: Vec<Action>, errors: &[&str], failures: &[&str]) -> PassReport {
         PassReport {
-            plan: deploy_pass::Plan {
+            plan: deploy::pass::Plan {
                 actions,
                 errors: errors.iter().map(|e| e.to_string()).collect(),
             },

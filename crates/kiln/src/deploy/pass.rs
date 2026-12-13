@@ -14,12 +14,12 @@ use kiln_core::record::{Record, RecordKind};
 use kiln_core::trust::Trust;
 
 use crate::config::Config;
-use crate::deploy_github::{DeployReads, GitDiff, MergedPr};
+use crate::deploy::github::{DeployReads, GitDiff, MergedPr};
+use crate::deploy::site::{self, SiteFailure, SiteProbe};
 use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
 use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
-use crate::site::{self, SiteFailure, SiteProbe};
 use crate::store::{DeployAction, Store};
 
 /// The deploy-side reads, behind one trait so tests need no GitHub.
@@ -68,7 +68,12 @@ pub struct LocalWorktrees {
 
 impl Worktrees for LocalWorktrees {
     fn remove(&self, identifier: &str, branch: &str) -> Result<(), SourceError> {
-        crate::cleanup::remove_worktree(&self.main_checkout, &self.worktrees, identifier, branch)
+        crate::deploy::cleanup::remove_worktree(
+            &self.main_checkout,
+            &self.worktrees,
+            identifier,
+            branch,
+        )
     }
 }
 
