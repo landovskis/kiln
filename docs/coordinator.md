@@ -1,7 +1,6 @@
 # Kiln
 
-Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, outside CityLoom's
-product workspace and version; CI checks it in the `Kiln` job when a path under this folder changes.
+Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, in a repository of its own.
 
 - `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
 - `kiln`: the command, `kiln`.
@@ -13,7 +12,7 @@ owner; it is not in the repository.
 
 ## Build and test
 
-Run these in `coordinator/`:
+Run these at the repository root:
 
 ```
 cargo test
@@ -25,7 +24,7 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
 
 ## Set up
 
-1. Copy `kiln.example.toml` to a private path outside the repository, for example `~/.config/kiln/kiln.toml`.
+1. Copy `deploy/kiln.example.toml` to a private path outside the repository, for example `~/.config/kiln/kiln.toml`.
 2. Create a read-only Linear API key and save it in a file with mode 0600 (`chmod 600`); set `linear_token_file` to that
    file. Never paste the key into a chat, an issue, a commit or a command line. Kiln refuses a token file whose mode is
    not 0600.
@@ -44,7 +43,7 @@ Both commands take `--config <kiln.toml>` (required) and `--root <repository>` (
 `.claude/factory/config.json`; default `.`, the current folder). Run them from the repository root, or pass `--root`.
 
 ```
-cargo run --release --manifest-path coordinator/Cargo.toml -p kiln -- shadow once --config ~/.config/kiln/kiln.toml
+cargo run --release --manifest-path /path/to/kiln/Cargo.toml -p kiln -- shadow once --config ~/.config/kiln/kiln.toml
 ```
 
 `shadow once` reads Linear (once per configured team, so issues in other projects or in none are seen), GitHub (through
@@ -191,7 +190,7 @@ them in sandboxes, checks each plan and posts the `**Factory · ...**` records, 
 - `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left between triage and plan are planned first and do not count).
 - `--dry-run` needs neither the owner nor `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
   no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `kiln.toml` (see `kiln.example.toml`): `enabled` (default off) and `tools_dir`, the absolute path of
+- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off) and `tools_dir`, the absolute path of
   the directory of intake tools that the plan's faults check uses; the command refuses to start until it is valid. The
   live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
@@ -214,7 +213,7 @@ First live pass: run `--dry-run`, then set the owner and `[intake] enabled = tru
 there is a bug to fix, not a reason to post. Roll back by setting `"intake": "skill"` again; change the owner between
 passes.
 
-Schedule it with launchd (`kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
+Schedule it with launchd (`deploy/kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
 
 ```
 */30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 .claude/factory/factory.py token) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln intake once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-intake.log 2>&1
@@ -254,7 +253,7 @@ and hand-backs to Linear. `kiln merge clear --config <kiln.toml> [--root <reposi
 - A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
-- `[merge]` in `kiln.toml` (see `kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
+- `[merge]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
   default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
 - A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `merge_passes` table and prints
@@ -279,7 +278,7 @@ First live pass: run `--dry-run` against the real PRs, then set the owner and `[
 with a single approved PR, watched. A failure there is a bug to fix, not a reason to merge by hand around it. Roll back by
 setting `"merge": "skill"` again; set the owner to `skill` between passes, with no stop open (read its State left, put it right, run `kiln merge clear` first) and no batch mid-run: an open Kiln stop lives only in Kiln's database, and the skill cannot see it.
 
-Schedule it with launchd (`kiln.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
+Schedule it with launchd (`deploy/kiln.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
 `docker` must be on that `PATH`, and `gh` logged in as the person; no `GH_TOKEN` is set, since the merge is the
 person's):
 
@@ -303,16 +302,16 @@ health. It reads Kiln's database and writes nothing, not to the database, Linear
 `kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
 
-Build the front end (once: `cargo install trunk --locked`), from `coordinator/`:
+Build the front end (once: `cargo install trunk --locked`), from the repository root:
 
 ```
-./build-gui.sh
+./scripts/build-gui.sh
 ```
 
 The bundle is written to `kiln-gui/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
+Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
 `db_path` (Kiln's database; a missing file reads as empty and is never created), `repo` (`owner/name`), `port`,
 `static_dir` (the built `dist`; nothing outside it is served), `[[projects]]` (`name`, `linear_project_id`, `paused`),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
@@ -324,7 +323,7 @@ Run:
 cargo run -p kiln-gui-bin --release -- --config ~/.config/kiln/kiln-gui.toml
 ```
 
-or keep it running with launchd (`kiln.gui.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
+or keep it running with launchd (`deploy/kiln.gui.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
 placeholders):
 
 ```
@@ -406,7 +405,7 @@ deploy loops read them unchanged.
   `"implement": "kiln"` (the skill's merge loop merges on a product owner's `accepted` record in a person's place, so
   Kiln's accept would deploy with no person; give the merge loop to Kiln first, then the implement loop),
   `[implement] enabled = true`, `[implement.sonar]` and `[implement.gate_sandbox]` (every key required;
-  `kiln.example.toml`), and `[runner]`. A dry run needs none. The product owner's step
+  `deploy/kiln.example.toml`), and `[runner]`. A dry run needs none. The product owner's step
   reads `linear.intake`, `rounds.accept` and `allowed_authors` (a comment from anyone else is a machine's) from the
   configuration, and it sees comments only from `allowed_authors`.
 - **`accepted` is advice.** Kiln's merge pass (required above) merges only on a person's approval at the head; an
@@ -428,7 +427,7 @@ deploy loops read them unchanged.
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
-- `[implement]` (see `kiln.example.toml`): `enabled` (default off), `scratch_dir` (default
+- `[implement]` (see `deploy/kiln.example.toml`): `enabled` (default off), `scratch_dir` (default
   `<main checkout>/../worktrees/implement-scratch`), `logs_dir` (default `<main checkout>/../worktrees/implement-logs`),
   `tools_dir` (the `.tools` directory whose `bin/` holds `cargo-mutants`; default `<main checkout>/.tools`), `heavy_limit`
   (default 5), `gate_docs_timeout_min` (30), `gate_tests_timeout_min` (120) and `max_import_bytes` (5 MiB).
@@ -462,7 +461,7 @@ First live pass: run `--dry-run` against the real issues, then (with the merge l
 by hand around it. Roll back by setting `"implement": "skill"` again, between passes, before `"merge"` (the merge loop stays Kiln's while any
 Kiln-judged PR is open).
 
-Schedule it with launchd (`kiln.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
+Schedule it with launchd (`deploy/kiln.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
 `npx`, `docker`, `python3` and `lsof` must be on that `PATH`, `cargo-mutants` must be the file
 `<tools_dir>/bin/cargo-mutants` (`tools_dir` defaults to `<main checkout>/.tools`), and `gh` logged in as the person):
 
@@ -514,7 +513,7 @@ leaving no sandbox or database behind. And these known gaps:
 ## Running the daemon and the webhooks
 
 `kiln daemon --config <kiln.toml> --root <main checkout>` is one long-running process, run by one launchd job
-(`kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
+(`deploy/kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
 sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
 into wake-ups for the loops. It runs the same passes `kiln <loop> once` runs, and only the loops `.claude/factory/owners.json`
 gives to Kiln (`--dry-run` runs all four, each dry, whoever owns them). Without `[hooks]`, or while the tunnel is down, the
@@ -526,13 +525,13 @@ from the daemon, never both. Only `/hooks/github` and `/hooks/linear` answer, ea
 You run every step; `kiln daemon check` sends nothing.
 
 1. **Tunnel.** Create a Cloudflare named tunnel and a DNS hostname for it (`cloudflared tunnel create <name>`,
-   `cloudflared tunnel route dns <name> <public hostname>`). Copy `cloudflared.example.yml` to the tunnel's config, fill in
+   `cloudflared tunnel route dns <name> <public hostname>`). Copy `deploy/cloudflared.example.yml` to the tunnel's config, fill in
    the tunnel id, credentials file and hostname, and run `cloudflared tunnel run <name>`. Its own launchd job is yours to set up.
 2. **Two secrets.** Make one random secret per source, each in its own file with mode 0600, never pasted into a chat, an
    issue, a log or a command line:
    `openssl rand -hex 32 > /path/to/github-webhook-secret && chmod 600 /path/to/github-webhook-secret` (the same for the
    Linear file; `umask 077` first avoids a window with a wider mode). In `kiln.toml` add `[hooks]` with `public_host` (the
-   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `kiln.example.toml` lists every key
+   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `deploy/kiln.example.toml` lists every key
    and its default.
 3. **Register the webhooks.**
    - GitHub: the factory GitHub App's webhook. URL `https://<public hostname>/hooks/github`, the GitHub secret, events:
@@ -594,7 +593,7 @@ journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, 
 (a read-only open of a WAL database needs them, and cannot create them).
 
 **Config.** `[daemon]` (sweep, merge window and cap, grace, lock retry, per-loop deadlines) and `[hooks]` (port, public host,
-two secret files, Linear organisation, default branch, silent window, capture) are in `kiln.example.toml`, every key with
+two secret files, Linear organisation, default branch, silent window, capture) are in `deploy/kiln.example.toml`, every key with
 its default. A bad key stops the daemon from starting. A missing, empty or group- or world-readable secret file stops the
 receiver only; the loops keep running on the sweep.
 

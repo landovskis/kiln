@@ -12,7 +12,7 @@ port = 8788
 
 # The built front end: the folder build-gui.sh writes (kiln-gui/dist), with index.html and its files. Nothing outside
 # this folder is ever served.
-static_dir = "/path/to/kiln/coordinator/kiln-gui/dist"
+static_dir = "/path/to/kiln/crates/kiln-gui/dist"
 
 # Optional. A file (mode 0600, chmod 600) holding the token that unlocks hidden-test details. When this key is set the
 # file must load or the server refuses to start; leave the key out to turn the details off.

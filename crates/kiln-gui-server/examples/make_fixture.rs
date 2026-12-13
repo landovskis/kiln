@@ -569,10 +569,10 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
     db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
     drop(db);
 
-    let coordinator = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .ok_or("no parent of the crate")?;
-    let static_dir = coordinator.join("kiln-gui").join("dist");
+    let static_dir = crates.join("kiln-gui").join("dist");
     let db_abs = std::path::absolute(&db_path).map_err(|e| e.to_string())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)

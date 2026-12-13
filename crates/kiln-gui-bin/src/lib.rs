@@ -146,16 +146,16 @@ mod tests {
             let err = Config::parse(&format!("{minimal}{line}\n")).unwrap_err();
             assert!(err.contains("unknown field"), "{line}: {err}");
         }
-        let example = Config::parse(include_str!("../../kiln-gui.example.toml")).unwrap();
+        let example = Config::parse(include_str!("../../../deploy/kiln-gui.example.toml")).unwrap();
         assert_eq!(example.port, 8788);
         // The folder build-gui.sh writes, which the README names too.
         assert!(
-            example.static_dir.ends_with("coordinator/kiln-gui/dist"),
+            example.static_dir.ends_with("crates/kiln-gui/dist"),
             "{:?}",
             example.static_dir
         );
-        assert!(include_str!("../../build-gui.sh").contains("kiln-gui/dist"));
-        let readme = include_str!("../../README.md");
+        assert!(include_str!("../../../scripts/build-gui.sh").contains("kiln-gui/dist"));
+        let readme = include_str!("../../../docs/coordinator.md");
         assert!(
             readme.contains("other than the webhook listener's"),
             "the README no longer says the API port differs from the webhook listener's"

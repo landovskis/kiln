@@ -2366,7 +2366,7 @@ mod tests {
     #[test]
     fn the_launchd_example_waits_longer_than_the_grace_period_before_it_kills() {
         let plist = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../kiln.daemon.plist.example"),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kiln.daemon.plist.example"),
         )
         .unwrap();
         let after = plist

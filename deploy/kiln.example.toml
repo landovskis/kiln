@@ -147,7 +147,7 @@ paused = false
 # green_timeout_min = 90
 # app_timeout_min = 45
 # The trusted script that provisions the sandbox once its network is closed.
-# provision_script = "/srv/kiln/coordinator/kiln/sandbox/provision.sh"
+# provision_script = "/srv/kiln/crates/kiln/sandbox/provision.sh"
 # The network tiles the app's tests read.
 # tiles_dir = "/srv/cityloom/web/data/metro"
 # The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches

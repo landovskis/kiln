@@ -1297,7 +1297,7 @@ mod tests {
 
     #[test]
     fn owners_json_gives_every_loop_to_kiln() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../owners.json");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory/owners.json");
         let owners: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         for loop_name in ["merge", "deploy", "intake", "implement"] {

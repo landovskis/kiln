@@ -1,2 +1,2 @@
 target/
-coordinator/kiln-gui/dist/
+crates/kiln-gui/dist/

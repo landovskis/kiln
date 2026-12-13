@@ -2875,9 +2875,10 @@ mod tests {
     ///
     /// The example's hand-listed `[[projects]]` block is dropped: a `[workspace]` refuses it.
     fn example_uncommented() -> String {
-        let text =
-            fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../kiln.example.toml"))
-                .unwrap();
+        let text = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kiln.example.toml"),
+        )
+        .unwrap();
         let mut on = false;
         let mut in_projects = false;
         text.lines()

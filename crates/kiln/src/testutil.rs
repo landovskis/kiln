@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use kiln_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
@@ -249,18 +250,23 @@ pub fn plan_body(plan: &str) -> String {
     kiln_core::intake_text::plan(plan)
 }
 
-/// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to the repository's top
-/// folder, so `config.json`, `owners.json` and the gates are found where the code looks for them in a cityloom checkout.
+/// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,
+/// so `config.json`, `owners.json` and the gates are found where the code looks for them in a cityloom checkout. The
+/// root's name holds a hash of the link's target, so two checkouts testing at once do not share a link.
 pub fn committed_root() -> PathBuf {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let factory_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory");
+    let target = std::fs::canonicalize(factory_dir).unwrap();
+    let mut hasher = DefaultHasher::new();
+    target.hash(&mut hasher);
     let root = std::env::temp_dir().join(format!(
-        "kiln-committed-root-{}",
-        std::process::id() / 100_000
+        "kiln-committed-root-{}-{:x}",
+        std::process::id() / 100_000,
+        hasher.finish()
     ));
     let factory = root.join(".claude/factory");
     std::fs::create_dir_all(factory.parent().unwrap()).unwrap();
     // Another test thread may make it first; the link is the same.
-    let _ = std::os::unix::fs::symlink(std::fs::canonicalize(top).unwrap(), &factory);
+    let _ = std::os::unix::fs::symlink(target, &factory);
     root
 }
 
@@ -272,4 +278,29 @@ pub fn cityloom_root() -> Option<PathBuf> {
         eprintln!("skipped: set CITYLOOM_ROOT to a cityloom checkout to run this test");
     }
     root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_root_links_this_checkout() {
+        let factory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/factory")
+            .canonicalize()
+            .unwrap();
+        let root = committed_root();
+        assert_eq!(
+            root.join(".claude/factory").canonicalize().unwrap(),
+            factory
+        );
+        let mut hasher = DefaultHasher::new();
+        factory.hash(&mut hasher);
+        assert!(
+            root.to_str()
+                .unwrap()
+                .ends_with(&format!("-{:x}", hasher.finish()))
+        );
+    }
 }

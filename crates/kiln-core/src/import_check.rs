@@ -1021,7 +1021,7 @@ mod tests {
     }
 
     // ---- drift against gate.py
-    const GATE_PY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../gate.py");
+    const GATE_PY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/factory/gate.py");
 
     /// The strings of the tuple literal `NAME = ( ... )` of a Python file; `OTHER +` stands for that tuple's strings.
     fn python_tuple(text: &str, name: &str) -> Result<Vec<String>, String> {
