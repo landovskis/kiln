@@ -68,7 +68,14 @@ mod tests {
     fn every_type_round_trips_through_json() {
         round_trips(Overview {
             fresh: fresh_sample(),
-            projects: vec![ProjectSummary { name: "cityloom".into(), paused: false, in_flight: 1, prs_awaiting: 2, waiting: 3, now: vec!["CLM-1".into()] }],
+            projects: vec![ProjectSummary {
+                name: "cityloom".into(),
+                paused: false,
+                in_flight: 1,
+                prs_awaiting: 2,
+                waiting: 3,
+                now: vec![NowItem { key: "CLM-1".into(), title: Some("T".into()), what: "to build".into() }],
+            }],
             limits: limits(),
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
             unlisted_issues: 2,

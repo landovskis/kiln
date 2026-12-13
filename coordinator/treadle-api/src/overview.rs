@@ -22,7 +22,17 @@ pub struct ProjectSummary {
     pub in_flight: u32,
     pub prs_awaiting: u32,
     pub waiting: u32,
-    pub now: Vec<String>,
+    pub now: Vec<NowItem>,
+}
+
+/// One issue a loop is working on now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NowItem {
+    pub key: String,
+    /// The issue's title, when the store has one.
+    pub title: Option<String>,
+    /// Where the issue is, as a phrase ("to build").
+    pub what: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

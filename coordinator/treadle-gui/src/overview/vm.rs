@@ -41,7 +41,16 @@ pub struct ProjectCard {
     pub loops_in_flight: String,
     pub prs_awaiting: String,
     pub waiting: String,
-    pub now: Vec<String>,
+    pub now: Vec<NowRow>,
+}
+
+/// One issue a loop is working on: its key and title (the key again when there is no title), where it links, and where it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowRow {
+    pub key: String,
+    pub title: String,
+    pub href: String,
+    pub what: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +104,16 @@ impl OverviewVm {
                     loops_in_flight: ratio(Counted { used: p.in_flight, of }),
                     prs_awaiting: p.prs_awaiting.to_string(),
                     waiting: p.waiting.to_string(),
-                    now: p.now.clone(),
+                    now: p
+                        .now
+                        .iter()
+                        .map(|n| NowRow {
+                            key: n.key.clone(),
+                            title: n.title.clone().unwrap_or_else(|| n.key.clone()),
+                            href: Route::Issue(n.key.clone()).href(),
+                            what: n.what.clone(),
+                        })
+                        .collect(),
                 })
                 .collect(),
             limits: limits_vm(&overview.limits),
@@ -139,7 +157,12 @@ mod tests {
         assert_eq!(names, ["cityloom", "forge", "tools"]);
         let city = &vm.projects[0];
         assert_eq!((city.state, city.loops_in_flight.as_str(), city.prs_awaiting.as_str()), ("Active", "2/5", "1"));
-        assert_eq!(city.now, ["building CLM-904", "reviewing CLM-901"]);
+        let now: Vec<(&str, &str, &str, &str)> = city.now.iter().map(|n| (n.key.as_str(), n.title.as_str(), n.href.as_str(), n.what.as_str())).collect();
+        assert_eq!(
+            now,
+            [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],
+            "the title, or the key when there is none"
+        );
         assert_eq!(city.href, "#/line/cityloom");
         assert_eq!(vm.projects[1].state, "Paused");
         assert_eq!(vm.projects[1].loops_in_flight, "0/5");

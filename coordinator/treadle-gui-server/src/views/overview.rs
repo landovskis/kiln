@@ -1,6 +1,6 @@
 //! `GET /api/overview`.
 
-use treadle_api::{Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use treadle_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
 
 use super::{in_flight, limits, waiting_detail};
 use crate::reader::ReadError;
@@ -24,7 +24,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         let summary = &mut projects[i];
         if in_flight(row) {
             summary.in_flight += 1;
-            summary.now.push(row.place.phrase());
+            summary.now.push(NowItem { key: row.identifier.clone(), title: row.title.clone(), what: row.place.phrase() });
         }
         if row.place == PlaceName::InReview {
             summary.prs_awaiting += 1;
@@ -78,7 +78,9 @@ mod tests {
         let by = |n: &str| o.projects.iter().find(|p| p.name == n).unwrap().clone();
         let a = by("cityloom");
         assert_eq!((a.in_flight, a.prs_awaiting, a.waiting, a.paused), (2, 1, 2, false));
-        assert_eq!(a.now, vec!["to build".to_string(), "PR in review".to_string()]);
+        let whats: Vec<&str> = a.now.iter().map(|n| n.what.as_str()).collect();
+        assert_eq!(whats, ["to build", "PR in review"]);
+        assert!(a.now.iter().all(|n| n.key.starts_with("CLM-")), "{:?}", a.now);
         let b = by("my site");
         assert_eq!((b.in_flight, b.prs_awaiting, b.waiting, b.paused), (2, 1, 1, true));
         assert_eq!(by("third").in_flight, 1);
@@ -214,7 +216,7 @@ mod tests {
         put(&db, "p1", "CLM-2", "Banana", "—", 100, None);
         let o = body(&app(&dir));
         assert_eq!(o.projects[0].in_flight, 1);
-        assert_eq!(o.projects[0].now, vec!["unknown place".to_string()]);
+        assert_eq!(o.projects[0].now.iter().map(|n| n.what.as_str()).collect::<Vec<_>>(), ["unknown place"]);
     }
 
     #[test]
