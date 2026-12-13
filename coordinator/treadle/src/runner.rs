@@ -535,6 +535,7 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         memory: cfg.memory.clone(),
         network: Default::default(),
         read_only_mounts: vec![],
+        template: None,
     };
     if let Err(e) = sandbox.create(&spec) {
         if e == SandboxError::Interrupted {

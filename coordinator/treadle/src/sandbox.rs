@@ -25,6 +25,8 @@ pub struct SandboxSpec {
     pub network: Network,
     /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
     pub read_only_mounts: Vec<(PathBuf, String)>,
+    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
+    pub template: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -576,6 +578,7 @@ mod tests {
             memory: "8g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
+            template: None,
         };
         Sbx::new(&fake).create(&spec).unwrap();
         let calls = fake.calls.borrow();
@@ -606,8 +609,15 @@ mod tests {
     #[test]
     fn a_failing_create_is_failed_with_the_error_text() {
         let fake = Fake::new(vec![out(1, "", "no space\n")]);
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         assert_eq!(Sbx::new(&fake).create(&spec), Err(SandboxError::Failed("sbx create exited 1: no space".into())));
     }
 
@@ -638,8 +648,15 @@ mod tests {
         let ok = || out(0, "[]", "");
         let fake = Fake::new(vec![ok(), ok(), ok(), ok(), ok()]);
         let sbx = Sbx::new(&fake);
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         sbx.create(&spec).unwrap();
         sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(1)).unwrap();
         sbx.exec_shielded("n", ExecUser::Root, &[], None, &strings(&["pkill"]), Duration::from_secs(1)).unwrap();
@@ -705,8 +722,15 @@ mod tests {
 
     #[test]
     fn a_failure_names_the_verb_and_status_even_without_stderr() {
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: "/r".into(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: "/r".into(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2".into())));
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2: bad".into())));
     }

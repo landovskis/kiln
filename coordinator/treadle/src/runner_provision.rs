@@ -98,6 +98,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         memory: cfg.memory.clone(),
         network: Network::Registries(provisioning.gate.registries.clone()),
         read_only_mounts: vec![(provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()), (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string())],
+        template: provisioning.gate.template.clone(),
     };
     let stopped = |e: &SandboxError| (*e == SandboxError::Interrupted).then(interrupted_run);
     if let Err(e) = sandbox.create(&spec) {
@@ -192,6 +193,7 @@ mod tests {
             provision_script: dir.join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: REGISTRIES.iter().map(|h| h.to_string()).collect(),
+            template: None,
         }
     }
 

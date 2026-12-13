@@ -224,6 +224,9 @@ pub struct GateSandboxConfig {
     pub tiles_dir: PathBuf,
     /// The registry hosts (`index.crates.io`, no scheme or path) the sandbox may reach over https while it fetches, and only then.
     pub registries: Vec<String>,
+    /// A local sbx template image (`sbx template load`) holding the toolchain, such as `treadle-toolchain:1`. Without it the
+    /// provisioned sandbox is made from sbx's own image, which has none of it.
+    pub template: Option<String>,
 }
 
 /// Where the implement loop reads SonarCloud (`[implement.sonar]`).
@@ -789,6 +792,14 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
     };
+    let template = match t.get("template") {
+        None => None,
+        Some(toml::Value::String(s)) if valid_template(s) => Some(s.clone()),
+        Some(_) => {
+            problems.push("implement.gate_sandbox.template must be an image name such as treadle-toolchain:1".to_string());
+            None
+        }
+    };
     if problems.len() > before {
         return None;
     }
@@ -801,7 +812,16 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
         provision_script: provision_script?,
         tiles_dir: tiles_dir?,
         registries: registries?,
+        template,
     })
+}
+
+/// An image name for `sbx create --template`: letters, digits and `. _ - : /`, not starting with `-`.
+fn valid_template(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':' | b'/'))
 }
 
 /// Reads `[implement]`: every key is optional, one problem per bad key, whatever the others hold.
@@ -1303,6 +1323,16 @@ mod tests {
              [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
             token.display()
         )
+    }
+
+    #[test]
+    fn a_template_name_is_an_image_name() {
+        for good in ["treadle-toolchain:1", "treadle/toolchain:2026.12", "a"] {
+            assert!(valid_template(good), "{good}");
+        }
+        for bad in ["", "-x", "a b", "a;b", "a$b", "a\nb"] {
+            assert!(!valid_template(bad), "{bad:?}");
+        }
     }
 
     #[test]

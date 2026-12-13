@@ -90,6 +90,12 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
     if common.is_none() {
         args.push("--clone".into());
     }
+    if let Some(template) = &spec.template {
+        if template.starts_with('-') || template.contains(char::is_whitespace) {
+            return Err(SandboxError::Failed(format!("not an image name: {template}")));
+        }
+        args.extend(["--template".to_string(), template.clone(), "--pull".into(), "never".into()]);
+    }
     let tail = ["--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
     args.extend(tail.iter().map(|s| s.to_string()));
     if spec.network == Network::None {
@@ -313,7 +319,7 @@ mod tests {
         Ok(ExecOutput { status, stdout: stdout.into(), stderr: String::new() })
     }
     fn spec(network: Network) -> SandboxSpec {
-        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![] }
+        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![], template: None }
     }
     const DENIED: &str = r#"{"allowed": false, "target": "x:443"}"#;
     const ALLOWED: &str = r#"{"allowed": true, "target": "x:443"}"#;
@@ -322,6 +328,19 @@ mod tests {
       {"id": "kit1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": false, "resources": ["api.anthropic.com:443"]},
       {"id": "mine1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": true, "resources": ["registry.npmjs.org"]},
       {"id": "global", "scope": "global", "resource_type": "network", "decision": "deny", "editable": false, "resources": ["**"]}]}"#;
+
+    #[test]
+    fn a_template_is_created_from_without_pulling() {
+        let mut spec = spec(Network::default());
+        spec.template = Some("treadle-toolchain:1".into());
+        let args = create_args(&spec).unwrap();
+        let at = args.iter().position(|a| a == "--template").unwrap();
+        assert_eq!(&args[at..at + 4], ["--template", "treadle-toolchain:1", "--pull", "never"]);
+        spec.template = Some("--evil".into());
+        assert!(create_args(&spec).is_err());
+        spec.template = None;
+        assert!(!create_args(&spec).unwrap().iter().any(|a| a == "--template"));
+    }
 
     #[test]
     fn a_denied_check_exits_1_with_its_answer_and_that_is_not_an_error() {
@@ -341,8 +360,15 @@ mod tests {
         let work = dir.path().join("worktrees").join("clm-1");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join(".git"), format!("gitdir: {}/.git/worktrees/clm-1\n", repo.display())).unwrap();
-        let spec =
-            SandboxSpec { name: "n".into(), source_repo: work.clone(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let spec = SandboxSpec {
+            name: "n".into(),
+            source_repo: work.clone(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
         let args = create_args(&spec).unwrap();
         assert!(!args.iter().any(|a| a == "--clone"), "{args:?}");
         assert_eq!(args[2], work.to_string_lossy());

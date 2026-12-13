@@ -157,6 +157,7 @@ mod tests {
             provision_script: tmp.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
+            template: None,
         };
         let (_db, store) = new_store();
         let issue = key();

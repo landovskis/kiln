@@ -368,6 +368,7 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         memory: cfg.memory.clone(),
         network: Network::Registries(cfg.registries.clone()),
         read_only_mounts: vec![(job.main.clone(), MAIN_MOUNT.to_string()), (cfg.tiles_dir.clone(), TILES_MOUNT.to_string())],
+        template: cfg.template.clone(),
     };
     if let Err(e) = sandbox.create(&spec) {
         // A failed create may still have left something behind.
@@ -733,6 +734,7 @@ mod tests {
             provision_script: dir.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into(), "static.crates.io".into()],
+            template: None,
         };
         Env { dir, cfg }
     }
