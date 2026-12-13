@@ -5,7 +5,7 @@
   It acts only while .claude/factory/owners.json says "implement": "kiln" and "merge": "kiln" and [implement] enabled
   is true in kiln.toml (with [implement.sonar] and [implement.gate_sandbox] set); otherwise a live pass is refused and the job exits non-zero.
   The root given to Kiln must be the MAIN checkout (a linked worktree is refused). Run the first pass by hand with
-  a limit of one issue (see the README) and watch it before scheduling this. Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
+  a limit of one issue (see docs/coordinator.md) and watch it before scheduling this. Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
   `launchctl bootstrap gui/$(id -u) <file>` to start it.
   An implement loop must not run from both this job and the daemon job (kiln.daemon.plist.example): unload this one before the daemon takes the implement loop.
 -->

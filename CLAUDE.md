@@ -23,7 +23,7 @@ just build-gui     # trunk, into crates/kiln-gui/dist
 just check         # everything
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`.
+CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build-gui`: the trunk build is checked only by `just check`.
 
 ## Conventions
 

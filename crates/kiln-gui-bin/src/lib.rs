@@ -111,7 +111,7 @@ mod tests {
 
     /// The webhook listener is a separate program of phase 3 that does not exist here yet, so there is no
     /// port to compare with. What is checked: this program has no key that could make it listen for webhooks or
-    /// share a port, the shipped example uses one fixed port for the API only, and the README says the API
+    /// share a port, the shipped example uses one fixed port for the API only, and `docs/coordinator.md` says the API
     /// stays on a port other than the webhook listener's.
     #[test]
     fn the_api_has_its_own_port_and_no_key_offers_a_webhook_port() {
@@ -122,12 +122,12 @@ mod tests {
         }
         let example = Config::parse(include_str!("../../../deploy/kiln-gui.example.toml")).unwrap();
         assert_eq!(example.port, 8788);
-        // The folder build-gui.sh writes, which the README names too.
+        // The folder build-gui.sh writes, which `docs/coordinator.md` names too.
         assert!(example.static_dir.ends_with("crates/kiln-gui/dist"), "{:?}", example.static_dir);
         assert!(include_str!("../../../scripts/build-gui.sh").contains("kiln-gui/dist"));
         let readme = include_str!("../../../docs/coordinator.md");
-        assert!(readme.contains("other than the webhook listener's"), "the README no longer says the API port differs from the webhook listener's");
-        assert!(readme.contains("There is no bind option"), "the README no longer says there is no bind option");
+        assert!(readme.contains("other than the webhook listener's"), "docs/coordinator.md no longer says the API port differs from the webhook listener's");
+        assert!(readme.contains("There is no bind option"), "docs/coordinator.md no longer says there is no bind option");
     }
 
     #[test]

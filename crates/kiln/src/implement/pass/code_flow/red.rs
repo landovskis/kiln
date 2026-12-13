@@ -1,7 +1,7 @@
 //! The code flow's red step (`factory-build` steps 1 and 2): the red test-writer writes the failing tests and their stubs as
 //! the red commit, the red gate runs them in the gate sandbox, and a pass is recorded.
 //!
-//! The red commit stays LOCAL: the branch is pushed only once it is green (README, spec table), so a red pass writes one thing,
+//! The red commit stays LOCAL: the branch is pushed only once it is green (`scripts/factory/README.md`, spec table), so a red pass writes one thing,
 //! the `red` record, preceded by a read of what it would write, so a pass killed around it repeats nothing. The writer's notes
 //! are kept (capped) under the scratch folder between the actions, because the record is posted by a later one, and removed
 //! once it is.

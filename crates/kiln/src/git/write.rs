@@ -1,4 +1,4 @@
-//! Pushes, the evidence branch and the pull request, all as the GitHub App (`factory-evidence` steps 3 and 4, README
+//! Pushes, the evidence branch and the pull request, all as the GitHub App (`factory-evidence` steps 3 and 4, `scripts/factory/README.md`
 //! **Acting on GitHub as the App**).
 //!
 //! The token comes fresh from `factory.py token` for each push and each `gh` call and lives only in the `env_only` of

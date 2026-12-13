@@ -26,7 +26,7 @@ const EVIDENCE_EMAIL: &str = "user.email=kiln@users.noreply.github.com";
 pub const SCRATCH_PREFIX: &str = "kiln-evidence-";
 
 /// Pushes go over https with the App's token whatever form `origin` has: the scp form (`git@github.com:o/r.git`) and the
-/// `ssh://git@github.com/` form are both rewritten for pushes (README, **Acting on GitHub as the App**). Exact values only.
+/// `ssh://git@github.com/` form are both rewritten for pushes (`scripts/factory/README.md`, **Acting on GitHub as the App**). Exact values only.
 const PUSH_INSTEAD_SCP: &str = "url.https://github.com/.pushInsteadOf=git@github.com:";
 const PUSH_INSTEAD_SSH: &str = "url.https://github.com/.pushInsteadOf=ssh://git@github.com/";
 /// No repository hook runs where the token is in the environment, or in the scratch worktree.

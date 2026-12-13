@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     fn the_path_lists_match_gate_py() {
-        let text = std::fs::read_to_string(GATE_PY).expect("gate.py is two folders above the coordinator");
+        let text = std::fs::read_to_string(GATE_PY).expect("the gate is at scripts/factory/gate.py");
         assert_eq!(drift(&text), Vec::<String>::new());
     }
     #[test]

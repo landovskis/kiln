@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kiln's capture of the running app, run by `gate_sandbox::run_job` for the `app` step as the restricted user in the clone
+# Kiln's capture of the running app, run by `gates::sandbox::run_job` for the `app` step as the restricted user in the clone
 # (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the read-only main checkout (/opt/kiln/main), never from the
 # branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
 # given, writing `<file>` into /tmp/gate-out (the only folder Kiln reads from). Its exit status is 0 only when every screenshot

@@ -1,4 +1,4 @@
-//! The shadow status, in the shape of the factory README's **Status**, and its
+//! The shadow status, in the shape of **Status** in `scripts/factory/README.md`, and its
 //! comparison with the factory's own table.
 
 use kiln_core::place::{Loop, Place};
@@ -89,7 +89,7 @@ pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
     )
 }
 
-/// The report as the README's **Status**, headed so it cannot be mistaken for
+/// The report as **Status** in `scripts/factory/README.md`, headed so it cannot be mistaken for
 /// the factory's own. It has no `This run` column: a shadow run does nothing.
 pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
     let in_flight = r.decisions.iter().filter(|d| d.state == cfg.place.working).count();
@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(last_merge_pass_line(None, Some(&stop)), "merge: stopped at step 7.1, main's last deploy: the deploy is still running");
     }
 
-    /// The README's Status example (its "This run" column and Running line included).
+    /// The Status example of `scripts/factory/README.md` (its "This run" column and Running line included).
     const FACTORY_STATUS: &str = "Factory status · all · 2026-12-02 09:00:00 UTC · moved
 In flight: 2/5 · PRs open: 2/3 · Waiting for a person: 1
 

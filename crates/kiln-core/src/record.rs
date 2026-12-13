@@ -92,7 +92,7 @@ pub struct Record {
 const HEADER_START: &str = "**Factory \u{b7} ";
 
 /// Reads a comment as a record, from its first line only. Anything that is
-/// not exactly a header of the README's table gives `None`.
+/// not exactly a header of the table in `scripts/factory/README.md` gives `None`.
 pub fn parse_record(c: &Comment) -> Option<Record> {
     let mut lines = c.body.lines();
     let first = lines.next()?.trim_end();
@@ -144,7 +144,7 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
     Some(Record { comment_id: c.id.clone(), author: c.author.clone(), created_at: c.created_at, kind })
 }
 
-/// A record without a `Flow:` line is `code`, as the README says.
+/// A record without a `Flow:` line is `code`, as `scripts/factory/README.md` says.
 fn flow_of(line: Option<&str>) -> Flow {
     match line.map(str::trim) {
         Some("Flow: docs") => Flow::Docs,

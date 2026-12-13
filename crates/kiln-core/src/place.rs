@@ -1,4 +1,4 @@
-//! Where an issue is: the README's "Where an issue is", steps 1 to 10.
+//! Where an issue is: "Where an issue is" in `scripts/factory/README.md`, steps 1 to 10.
 
 use crate::facts::IssueFacts;
 use crate::record::{Flow, Record, RecordKind, Verdict};
@@ -52,7 +52,7 @@ pub struct Placement {
     pub owner: Loop,
 }
 
-/// Where the issue is: the first of the README's steps that holds.
+/// Where the issue is: the first of the steps in `scripts/factory/README.md` that holds.
 pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
     let counted: Vec<&Record> = f.records.iter().filter(|r| trust.counts(r)).collect();
     let waiting = f.labels.iter().any(|l| cfg.wait_labels.contains(l));
