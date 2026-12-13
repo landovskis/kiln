@@ -100,12 +100,21 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
 }
 
 /// What the check of one host in one sandbox says.
+///
+/// `sbx` exits 0 for an allowed host and 1 for a denied one, with the same JSON either way. Exit 1 counts only as the
+/// answer "denied" (JSON `allowed: false`); any other status, or an exit 1 whose JSON says allowed, is an error, so a
+/// failing `sbx` is never read as a denial.
 fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
-    if output.status != 0 {
+    if !matches!(output.status, 0 | 1) {
         return Err(SandboxError::Failed(failure("policy check", output)));
     }
-    let answer: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|e| SandboxError::Failed(format!("sbx policy check gave no answer: {e}")))?;
-    answer["allowed"].as_bool().ok_or_else(|| SandboxError::Failed("sbx policy check did not say allowed or not".into()))
+    let answer: serde_json::Value = serde_json::from_str(&output.stdout)
+        .map_err(|e| SandboxError::Failed(format!("{}: sbx policy check gave no answer: {e}", failure("policy check", output))))?;
+    let allowed = answer["allowed"].as_bool().ok_or_else(|| SandboxError::Failed("sbx policy check did not say allowed or not".into()))?;
+    if allowed && output.status == 1 {
+        return Err(SandboxError::Failed(failure("policy check", output)));
+    }
+    Ok(allowed)
 }
 
 /// The hosts to prove denied: those of the non-editable allow rules (a wildcard's label replaced by a canary name; an
@@ -313,6 +322,17 @@ mod tests {
       {"id": "kit1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": false, "resources": ["api.anthropic.com:443"]},
       {"id": "mine1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": true, "resources": ["registry.npmjs.org"]},
       {"id": "global", "scope": "global", "resource_type": "network", "decision": "deny", "editable": false, "resources": ["**"]}]}"#;
+
+    #[test]
+    fn a_denied_check_exits_1_with_its_answer_and_that_is_not_an_error() {
+        let out = |status: i32, allowed: bool| ExecOutput { status, stdout: format!("{{\"allowed\": {allowed}}}"), stderr: String::new() };
+        assert_eq!(allowed(&out(0, true)), Ok(true));
+        assert_eq!(allowed(&out(1, false)), Ok(false));
+        assert!(allowed(&out(1, true)).is_err(), "an exit 1 that says allowed contradicts itself");
+        assert_eq!(allowed(&out(0, false)), Ok(false));
+        assert!(allowed(&out(2, false)).is_err());
+        assert!(allowed(&ExecOutput { status: 1, stdout: String::new(), stderr: "boom".into() }).is_err(), "no JSON is no answer");
+    }
 
     #[test]
     fn a_linked_worktree_is_mounted_with_its_git_directory_not_cloned() {
