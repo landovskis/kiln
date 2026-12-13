@@ -1937,7 +1937,7 @@ mod tests {
             body();
             return;
         }
-        let path = format!("daemon_cmd::tests::{name}");
+        let path = format!("daemon::cmd::tests::{name}");
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([path.as_str(), "--exact", "--test-threads=1", "--nocapture"])
             .env(CHILD, "1")

@@ -36,9 +36,9 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use sha2::Sha256;
 
 use crate::config::daemon::{DaemonConfig, HooksConfig};
+use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble, status_text};
 use crate::daemon::scheduler::{self, SystemClock};
 use crate::daemon::worker::Runner;
-use crate::daemon_cmd::{AssembleOpts, Daemon, HooksSetup, assemble, status_text};
 use crate::loops::LoopOutcome;
 use crate::store::Store;
 
@@ -49,9 +49,9 @@ const ALL: [LoopKind; 4] = [
     LoopKind::Intake,
 ];
 
-const GH_PR: &str = include_str!("../tests/fixtures/hooks/github_pull_request.json");
-const GH_CHECK: &str = include_str!("../tests/fixtures/hooks/github_check_suite.json");
-const LIN_ISSUE: &str = include_str!("../tests/fixtures/hooks/linear_issue_update.json");
+const GH_PR: &str = include_str!("../../tests/fixtures/hooks/github_pull_request.json");
+const GH_CHECK: &str = include_str!("../../tests/fixtures/hooks/github_check_suite.json");
+const LIN_ISSUE: &str = include_str!("../../tests/fixtures/hooks/linear_issue_update.json");
 
 const PROJECT: &str = "proj-1";
 const ISSUE: &str = "CLM-12";
@@ -970,7 +970,7 @@ fn kill_at(rig: &Rig, point: Point) {
         Point::MidRun | Point::AfterRunner | Point::AfterFinish => {
             let mut child = Guarded(
                 std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["daemon_equivalence_tests::a_daemon_killed_at_every_point_of_a_run_repeats_no_write", "--exact", "--test-threads=1", "--nocapture"])
+                    .args(["daemon::equivalence_tests::a_daemon_killed_at_every_point_of_a_run_repeats_no_write", "--exact", "--test-threads=1", "--nocapture"])
                     .env(CHILD, format!("{point:?}|{}", rig.dir.path().display()))
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())

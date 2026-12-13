@@ -1,8 +1,5 @@
 mod config;
 mod daemon;
-mod daemon_cmd;
-#[cfg(test)]
-mod daemon_equivalence_tests;
 mod deploy;
 mod gates;
 mod git;
@@ -791,7 +788,7 @@ fn answer(outcome: loops::LoopOutcome) -> Result<bool, String> {
 
 fn run(args: &[String]) -> Result<bool, String> {
     if args.first().map(String::as_str) == Some("daemon") {
-        return daemon_cmd::run(args);
+        return daemon::cmd::run(args);
     }
     if args.first().map(String::as_str) == Some("implement") {
         return run_implement(args);
