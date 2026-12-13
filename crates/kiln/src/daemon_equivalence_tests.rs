@@ -957,7 +957,7 @@ fn kill_at(rig: &Rig, point: Point) {
                 };
                 PassRunner::new(&rig.world, None).run(LoopKind::Implement, &wake);
                 store
-                    .record_run_end(LoopKind::Implement, now, crate::store_loops::Recorded::Ok)
+                    .record_run_end(LoopKind::Implement, now, crate::store::loops::Recorded::Ok)
                     .unwrap();
             }
             assert_eq!(

@@ -12,8 +12,8 @@ use kiln_core::wake::{LoopKind, Wake};
 
 use crate::config::daemon::DaemonConfig;
 use crate::loops::LoopOutcome;
+use crate::store::loops::Recorded;
 use crate::store::{Store, StoreError};
-use crate::store_loops::Recorded;
 
 /// Runs one wake-up of a loop. The real one maps to the `run_*_loop` functions; tests script it.
 pub trait Runner: Send + Sync {

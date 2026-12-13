@@ -1,6 +1,10 @@
 //! The only thing Kiln writes: its own decisions, in SQLite. Where an issue
 //! stands is never read back from here; losing the file changes no placement.
 
+pub(crate) mod daemon;
+pub(crate) mod loops;
+pub(crate) mod status;
+
 use std::fmt;
 use std::path::Path;
 
@@ -371,7 +375,7 @@ impl Store {
                 ))?;
             }
         }
-        crate::store_daemon::create_tables(&db)?;
+        crate::store::daemon::create_tables(&db)?;
         Ok(Store {
             db,
             repo: String::new(),

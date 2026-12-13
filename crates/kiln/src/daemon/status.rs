@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     use kiln_core::wake::{Reason, Wake, Window};
 
-    use crate::store_loops::Recorded;
+    use crate::store::loops::Recorded;
 
     fn open() -> (tempfile::TempDir, std::path::PathBuf, Store) {
         let dir = tempfile::tempdir().unwrap();
