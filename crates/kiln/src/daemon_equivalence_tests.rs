@@ -35,7 +35,7 @@ use kiln_core::wake::{LoopKind, Reason, Wake, Window};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use sha2::Sha256;
 
-use crate::config_daemon::{DaemonConfig, HooksConfig};
+use crate::config::daemon::{DaemonConfig, HooksConfig};
 use crate::daemon::scheduler::{self, SystemClock};
 use crate::daemon::worker::Runner;
 use crate::daemon_cmd::{AssembleOpts, Daemon, HooksSetup, assemble, status_text};

@@ -5,7 +5,7 @@ use std::io::Write;
 use kiln_core::hooks::Source;
 use kiln_core::wake::{should_warn, silent};
 
-use crate::config_daemon::HooksConfig;
+use crate::config::daemon::HooksConfig;
 use crate::loops::LoopOutcome;
 use crate::store::{Store, StoreError};
 

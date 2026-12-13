@@ -2,7 +2,6 @@ mod batch_cmd;
 mod claude_cmd;
 mod cleanup;
 mod config;
-mod config_daemon;
 mod daemon;
 mod daemon_cmd;
 #[cfg(test)]

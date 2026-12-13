@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kiln_core::wake::LoopKind;
 
-use crate::config_daemon::Deadlines;
+use crate::config::daemon::Deadlines;
 use crate::daemon::worker::{Running, Slots};
 use crate::store::Store;
 

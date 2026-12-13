@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use kiln_core::wake::{LoopKind, Wake};
 
-use crate::config_daemon::DaemonConfig;
+use crate::config::daemon::DaemonConfig;
 use crate::loops::LoopOutcome;
 use crate::store::{Store, StoreError};
 use crate::store_loops::Recorded;

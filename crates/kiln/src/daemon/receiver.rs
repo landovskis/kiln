@@ -15,7 +15,7 @@ use kiln_core::hooks::{
 };
 use kiln_core::wake::{LoopKind, Reason, Window};
 
-use crate::config_daemon::HooksConfig;
+use crate::config::daemon::HooksConfig;
 use crate::daemon::scheduler::Clock;
 use crate::daemon::worker::Notify;
 use crate::store::Store;

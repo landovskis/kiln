@@ -1,9 +1,11 @@
 //! Kiln's configuration: the factory's `config.json` and Kiln's own TOML.
 
+pub(crate) mod daemon;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::config_daemon::{DaemonConfig, HooksConfig, parse_daemon, parse_hooks};
+use crate::config::daemon::{DaemonConfig, HooksConfig, parse_daemon, parse_hooks};
 use kiln_core::place::PlaceConfig;
 use kiln_core::provider::Station;
 

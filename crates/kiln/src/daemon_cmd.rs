@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kiln_core::wake::{LoopKind, Reason, Wake, Window};
 
 use crate::config::Config;
-use crate::config_daemon::{DaemonConfig, HooksConfig, read_secret_0600};
+use crate::config::daemon::{DaemonConfig, HooksConfig, read_secret_0600};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
 use crate::daemon::status::{DaemonStatus, read_status};

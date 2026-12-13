@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kiln_core::wake::{LoopKind, Reason, Wake, Window, sweep_due, woke_from_sleep};
 
-use crate::config_daemon::DaemonConfig;
+use crate::config::daemon::DaemonConfig;
 use crate::daemon::worker::Notify;
 use crate::store::{Store, StoreError};
 
