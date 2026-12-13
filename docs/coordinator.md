@@ -18,6 +18,7 @@ Run these at the repository root (CI, `.github/workflows/ci.yml`, runs the same)
 just test
 just format-check
 just lint
+just build-wasm
 ```
 
 Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin`.

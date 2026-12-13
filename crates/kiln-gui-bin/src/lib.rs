@@ -288,7 +288,7 @@ mod tests {
         let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kiln-gui/dist");
         let index_path = dist.join("index.html");
         if !index_path.exists() {
-            eprintln!("skipped: {} is absent; run ./build-gui.sh first", index_path.display());
+            eprintln!("skipped: {} is absent; run ./scripts/build-gui.sh first", index_path.display());
             return;
         }
         let dir = TempDir::new();
