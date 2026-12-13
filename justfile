@@ -4,6 +4,10 @@
 default:
     @just --list
 
+# Build every crate of the workspace.
+build:
+    cargo build --workspace
+
 # Every test of the workspace.
 test:
     cargo test --workspace

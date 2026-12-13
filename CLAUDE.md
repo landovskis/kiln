@@ -15,6 +15,7 @@ factory's settings; they expect to sit in the served repository's `.claude/facto
 `just` lists the recipes.
 
 ```sh
+just build         # cargo build --workspace
 just test          # cargo test --workspace
 just lint          # clippy, warnings fail
 just format        # rustfmt; `just format-check` only checks, as CI does
@@ -23,7 +24,7 @@ just build-gui     # trunk, into crates/kiln-gui/dist
 just check         # everything
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build-gui`: the trunk build is checked only by `just check`.
+CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build` (clippy and the tests compile the crates already) and `build-gui`: the trunk build is checked only by `just check`.
 
 ## Conventions
 
