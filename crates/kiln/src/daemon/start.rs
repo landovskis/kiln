@@ -88,7 +88,7 @@ fn refusal(kind: LoopKind, root: &Path, cfg: &Config) -> Result<(), String> {
         LoopKind::Deploy => crate::deploy_dry_run(root, true).map(|_| ()),
         LoopKind::Merge => crate::loops::merge_refusal(cfg, root, false),
         LoopKind::Intake => crate::intake_refusal(root, cfg, false),
-        LoopKind::Implement => crate::implement_cmd::implement_refusal(root, cfg, false),
+        LoopKind::Implement => crate::implement::cmd::implement_refusal(root, cfg, false),
     }
 }
 
@@ -378,7 +378,7 @@ mod tests {
                     ),
                     (
                         LoopKind::Implement,
-                        crate::implement_cmd::implement_refusal(root.path(), &cfg, false),
+                        crate::implement::cmd::implement_refusal(root.path(), &cfg, false),
                     ),
                     (
                         LoopKind::Intake,

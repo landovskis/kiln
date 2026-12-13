@@ -90,7 +90,7 @@ pub(super) fn notes_path(env: &ImplementEnv, id: &str, file: &str) -> Result<Pat
         .cfg
         .implement()
         .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::workspace::issue_number(id)
+    let number = crate::implement::workspace::issue_number(id)
         .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
     Ok(implement
         .scratch_dir
@@ -116,7 +116,7 @@ fn save_notes(env: &ImplementEnv, id: &str, file: &str, notes: &str) -> Result<(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| fail(&e))?;
     }
-    crate::implement_real::write_private(&path, notes).map_err(|e| fail(&e))
+    crate::implement::real::write_private(&path, notes).map_err(|e| fail(&e))
 }
 
 /// Text of a gate's output that cannot forge a factory record line or ping anyone: a line that opens a record is quoted and an `@`

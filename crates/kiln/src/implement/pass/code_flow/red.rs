@@ -20,11 +20,11 @@ use kiln_core::record::RecordKind;
 
 use super::rejection::Round;
 use super::{Judged, capped, defused, judged, load_notes, notes_path, save_notes};
-use crate::implement_pass::{
+use crate::implement::import::{ImportCtx, ImportRefusal};
+use crate::implement::pass::{
     Ctx, End, GateReq, ImplementEnv, NO_VERDICT, Next, RED, ask, bump, handed, interrupted, reset,
     round_of,
 };
-use crate::import::{ImportCtx, ImportRefusal};
 use crate::shared::source::IssueText;
 
 /// The step name of the red gate's lease.

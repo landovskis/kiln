@@ -21,11 +21,11 @@ use kiln_core::import_check::Mode;
 use kiln_core::record::RecordKind;
 
 use super::{Judged, capped, defused, judged, load_notes, notes_path, push, save_notes};
-use crate::implement_pass::{
+use crate::implement::import::{ImportCtx, ImportRefusal};
+use crate::implement::pass::{
     Ctx, End, GREEN, GREEN_GUARDED, GateReq, GreenReq, ImplementEnv, NO_VERDICT, Next, RedCtx, ask,
     bump, handed, interrupted, reset, round_of,
 };
-use crate::import::{ImportCtx, ImportRefusal};
 use crate::shared::source::IssueText;
 
 /// The step name of the green gate's lease.
@@ -49,7 +49,7 @@ const CHANGED_WORDINGS: [&str; 2] = [
 /// Whether the gate's output has a problem that says a test or a guarded file changed since the red commit: a line of the report's
 /// own form, `  problem: <path>: <wording>` (the path has no space), so that text only influenced by the branch (a failing test's name,
 /// a tool's error) cannot pass for it.
-pub(in crate::implement_pass) fn changed_since_red(output: &str) -> bool {
+pub(in crate::implement::pass) fn changed_since_red(output: &str) -> bool {
     output
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("problem: "))
@@ -131,7 +131,7 @@ fn red_note(env: &ImplementEnv, cx: &Ctx, red: &str) -> Option<String> {
 fn red_commit(env: &ImplementEnv, cx: &Ctx) -> Result<String, End> {
     env.git.last_red_commit(&cx.ws.dir, cx.id).ok_or_else(|| {
         let why = "Red commit not found: the branch's history has no commit with the `Factory-Red:` trailer of this issue, so the history was rewritten or lost it; nothing was built or gated.";
-        crate::implement_pass::code_flow::ends(env, cx.id, &env.cfg.needs_review_label, why)
+        crate::implement::pass::code_flow::ends(env, cx.id, &env.cfg.needs_review_label, why)
     })
 }
 
@@ -342,7 +342,7 @@ fn recorded(env: &ImplementEnv, cx: &Ctx, now: &IssueText) -> bool {
 /// The gate passed: push the branch (the first push) and post the `green` record, each once. `red` is the red commit as the history
 /// has it; when it is not the commit the red record names (a rebase gave it a new sha) the record says so. `fixes` are the
 /// rejections the round answered: one `Fixes rejection:` line each (Task 22 passes them: it knows the round).
-pub(in crate::implement_pass) fn pass(
+pub(in crate::implement::pass) fn pass(
     env: &ImplementEnv,
     cx: &Ctx,
     report: &str,

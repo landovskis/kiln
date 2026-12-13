@@ -11,7 +11,7 @@ use kiln_core::implement::latest_review;
 use kiln_core::record::{RecordKind, Verdict};
 
 use super::{capped, defused, ends, green};
-use crate::implement_pass::{Ctx, End, ImplementEnv, Next, findings_text};
+use crate::implement::pass::{Ctx, End, ImplementEnv, Next, findings_text};
 
 /// Whether a character is dropped before the finding is compared: whitespace, control and format characters (zero-width, soft
 /// hyphen, joiners, bidi marks, variation selectors, byte order mark) and combining marks.
@@ -66,7 +66,7 @@ fn fenced(env: &ImplementEnv, cx: &Ctx, pick: impl Fn(&RecordKind) -> bool) -> O
 }
 
 /// What both gates said: the red gate's report (the tests fail) and the green gate's at the head (they pass).
-pub(in crate::implement_pass) fn gate_report(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
+pub(in crate::implement::pass) fn gate_report(env: &ImplementEnv, cx: &Ctx) -> Option<String> {
     let red = fenced(env, cx, |k| matches!(k, RecordKind::Red { .. }))?;
     let green = fenced(
         env,
@@ -92,7 +92,7 @@ pub(super) fn findings_back(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
 }
 
 /// The review step: findings already made at this head go back (never to a reviewer again), otherwise the reviewer is asked.
-pub(in crate::implement_pass) fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
+pub(in crate::implement::pass) fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
     if let Some((_, Verdict::Findings, sha)) = latest_review(cx.facts, env.trust)
         && sha == cx.head
     {
@@ -103,5 +103,5 @@ pub(in crate::implement_pass) fn review(env: &ImplementEnv, cx: &Ctx) -> Result<
             "The red or green record has no gate report to show the reviewer, so it was not asked.";
         return Err(ends(env, cx.id, &env.cfg.needs_review_label, why));
     }
-    crate::implement_pass::review(env, cx)
+    crate::implement::pass::review(env, cx)
 }

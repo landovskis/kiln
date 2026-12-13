@@ -226,7 +226,7 @@ mod tests {
 
     use super::*;
     use crate::config::{ImplementConfig, SonarConfig};
-    use crate::implement_pass::ImplementStations;
+    use crate::implement::pass::ImplementStations;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
     use crate::sandbox::{ExecUser, Network};
     use crate::shared::source::IssueText;

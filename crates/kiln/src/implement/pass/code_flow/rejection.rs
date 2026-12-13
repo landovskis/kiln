@@ -22,7 +22,7 @@ use kiln_core::accept_verdict::{OwnerFinding, OwnerKind, parse_owner_verdict};
 use kiln_core::record::RecordKind;
 
 use super::{capped, defused, ends, green, red};
-use crate::implement_pass::{
+use crate::implement::pass::{
     ACCEPT, Ctx, End, ImplementEnv, Next, accept, bump, interrupted, pr_end,
 };
 

@@ -7,16 +7,9 @@ mod daemon_cmd;
 mod daemon_equivalence_tests;
 mod deploy_github;
 mod deploy_pass;
-mod evidence;
-mod evidence_app;
 mod gates;
 mod git;
-mod implement_cmd;
-mod implement_gh;
-mod implement_pass;
-mod implement_real;
-mod import;
-mod import_modes;
+mod implement;
 mod intake;
 mod integrate;
 mod linear;
@@ -33,7 +26,6 @@ mod site;
 mod sonar;
 mod status;
 mod store;
-mod workspace;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -773,7 +765,7 @@ fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, Stri
 
 /// `kiln implement once`: the same answers as `run_intake`.
 fn run_implement(args: &[String]) -> Result<bool, String> {
-    let parsed = implement_cmd::parse(args)?;
+    let parsed = implement::cmd::parse(args)?;
     let largs = loops::LoopArgs {
         config: parsed.config,
         root: parsed.root,
@@ -933,7 +925,7 @@ mod tests {
             );
         }
         assert!(
-            implement_cmd::parse(&v(&[
+            implement::cmd::parse(&v(&[
                 "implement",
                 "once",
                 "--config",
@@ -1367,7 +1359,7 @@ mod tests {
                 .contains("--project needs")
         );
 
-        let p = implement_cmd::parse(&v(&[
+        let p = implement::cmd::parse(&v(&[
             "implement",
             "once",
             "--issue",
@@ -1387,10 +1379,10 @@ mod tests {
             ),
             (Some("p-2"), Some("CLM-4"), None, false)
         );
-        let none = implement_cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
+        let none = implement::cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
         assert_eq!((none.opts.project, none.opts.issue), (None, None));
         assert!(
-            implement_cmd::parse(&v(&["implement", "once", "--issue"]))
+            implement::cmd::parse(&v(&["implement", "once", "--issue"]))
                 .unwrap_err()
                 .contains("--issue needs")
         );

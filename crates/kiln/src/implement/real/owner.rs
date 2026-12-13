@@ -17,7 +17,7 @@ use kiln_core::provider::{Outcome, Station};
 
 use super::{ClaudeImplementStations, STOP_LIMIT, STOP_LOGIN, Stop, agent_name, is_bad_answer};
 use crate::gates::sandbox::CLONE;
-use crate::implement_pass::{OwnerRun, Ran};
+use crate::implement::pass::{OwnerRun, Ran};
 use crate::sandbox::runner::{StationJob, StationMode, StationRun, run_station};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 

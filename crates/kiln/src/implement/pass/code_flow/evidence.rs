@@ -13,14 +13,14 @@ use kiln_core::pr_text::Release;
 use kiln_core::record::RecordKind;
 
 use super::ends;
-use crate::implement_pass::{Ctx, End, ImplementEnv, Next, Shot, report_of, section};
+use crate::implement::pass::{Ctx, End, ImplementEnv, Next, Shot, report_of, section};
 
 /// The most of the review's notes the PR shows, in characters.
 const NOTES_CAP: usize = 1000;
 
 /// The level the plan asks for: the first word of its `## Release` section (a plan posted before that heading names it under
 /// `## Version`), `patch` or `minor`. `None` for anything else, `major` and `none` included.
-pub(in crate::implement_pass) fn release_of(plan: &str) -> Option<Release> {
+pub(in crate::implement::pass) fn release_of(plan: &str) -> Option<Release> {
     let lines = [section(plan, "Release"), section(plan, "Version")]
         .into_iter()
         .find(|s| !s.is_empty())?;
@@ -37,7 +37,7 @@ pub(in crate::implement_pass) fn release_of(plan: &str) -> Option<Release> {
 }
 
 /// What the PR's body takes from the code flow: the level, what the diff touches, and the review's words.
-pub(in crate::implement_pass) struct Parts {
+pub(in crate::implement::pass) struct Parts {
     pub release: Release,
     pub surface: &'static str,
     pub unknowns: Vec<String>,
@@ -70,7 +70,7 @@ fn review_words(env: &ImplementEnv, cx: &Ctx) -> (String, bool) {
     (notes, parse_changes_stored_data(body) == Some(true))
 }
 
-pub(in crate::implement_pass) fn pr_parts(
+pub(in crate::implement::pass) fn pr_parts(
     env: &ImplementEnv,
     cx: &Ctx,
     shots: &[Shot],
@@ -111,5 +111,5 @@ pub(super) fn run(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
         let why = "The red or green record at the head holds no gate report to show, so the evidence was not captured.";
         return Err(ends(env, cx.id, label, why));
     }
-    crate::implement_pass::evidence(env, cx)
+    crate::implement::pass::evidence(env, cx)
 }

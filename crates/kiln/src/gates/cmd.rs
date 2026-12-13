@@ -14,9 +14,9 @@ use std::time::Duration;
 use crate::config::{Config, GateSandboxConfig};
 use crate::gates::faults;
 use crate::gates::sandbox::{GateSandboxJob, valid_job};
+use crate::implement::workspace::{host_env, issue_number, lies_inside};
 use crate::shared::bgstep::StepFiles;
 use crate::shared::shell::Cmd;
-use crate::workspace::{host_env, issue_number, lies_inside};
 
 /// How many characters of a head name a log file.
 const SHORT_HEAD: usize = 8;

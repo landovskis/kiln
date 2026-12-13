@@ -11,8 +11,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::gates::cmd::{GateVerdict, plain_ref, verdict};
+use crate::implement::workspace::{host_env, issue_number};
 use crate::shared::shell::{Cmd, Shell};
-use crate::workspace::{host_env, issue_number};
 
 /// How long either command may run before it is a `NoVerdict`: both read a diff and a few files.
 pub const ACCEPT_TIMEOUT: Duration = Duration::from_secs(60);

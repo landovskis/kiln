@@ -13,14 +13,14 @@ use std::path::{Path, PathBuf};
 use crate::config::{Config, GateSandboxConfig};
 use crate::gates::cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
 use crate::gates::sandbox::lease_for;
-use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
-use crate::implement_real::{
+use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
+use crate::implement::real::{
     DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private,
 };
+use crate::implement::workspace::{host_env, issue_number};
 use crate::shared::bgstep::{self, Spawner, StepError, StepState};
 use crate::shared::shell::Cmd;
 use crate::store::Store;
-use crate::workspace::{host_env, issue_number};
 
 /// The step names of the sandboxed gates' leases (the pass names them the same).
 pub const RED_STEP: &str = "red";

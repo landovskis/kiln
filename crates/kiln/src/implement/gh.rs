@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::batch_cmd::Secret;
 use crate::git::host::GitHost;
 use crate::git::write::{app_gh_cmd, scrub};
-use crate::implement_pass::to_review::{PrReading, ReviewReads, RollupCheck};
+use crate::implement::pass::to_review::{PrReading, ReviewReads, RollupCheck};
 use crate::merge_github::PrState;
 use crate::merge_station::PrHost;
 use crate::shared::shell::{CmdOut, Shell};

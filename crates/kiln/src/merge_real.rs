@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::gates::cmd::GateVerdict;
 use crate::git::host::GitHost;
 use crate::git::write::Pub;
-use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
+use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
 use crate::merge_station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome,
     ProjectChecks, SonarSource, StationResult, prepare_pr,
@@ -200,7 +200,7 @@ mod tests {
 
     use super::*;
     use crate::batch_cmd::Secret;
-    use crate::implement_pass::GreenReq;
+    use crate::implement::pass::GreenReq;
     use crate::merge_github::PrState;
     use crate::shared::shell::RealShell;
     use crate::sonar::{SonarIssue, SonarReport};

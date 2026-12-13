@@ -24,10 +24,10 @@ use std::time::Duration;
 use kiln_core::record::Flow;
 
 use crate::gates::cmd::GateCmd;
+use crate::implement::workspace::{host_env, issue_number, lies_inside};
 use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::Step as Lease;
-use crate::workspace::{host_env, issue_number, lies_inside};
 
 /// How many `evidence-<k>` folders one issue may have before the numbering gives up.
 const MAX_FOLDERS: u32 = 999;
@@ -360,7 +360,7 @@ pub fn plan_capture(
         .collect();
     let (what, mut plan) = match flow {
         // The running app, in the app sandbox (`evidence_app`).
-        Flow::Code => return crate::evidence_app::plan_code(changed, port, scratch_dir),
+        Flow::Code => return crate::implement::evidence_app::plan_code(changed, port, scratch_dir),
         Flow::Docs => (
             "the pages changed, nothing else, the site built",
             plan_docs(changed, facts, port, scratch_dir),

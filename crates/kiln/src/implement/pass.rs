@@ -44,7 +44,8 @@ use crate::gates::cmd::{GateVerdict, needs_setup};
 use crate::gates::cmd_accept::AcceptGates;
 use crate::gates::faults::FaultsCheck;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
-use crate::import::{ImportCtx, ImportRefusal, Imported};
+use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
+use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::intake::pass::Stop;
 use crate::intake::queue::OpenPrs;
 use crate::integrate::pr_number_of;
@@ -55,7 +56,6 @@ use crate::shared::source::{
     BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts,
 };
 use crate::store::Store;
-use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use to_review::ReviewReads;
 
 /// Actions one issue gets in one pass; each is a station, a gate poll or a write, followed by a fresh read.
@@ -486,7 +486,9 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
             return report;
         }
     };
-    issues.sort_by_key(|i| crate::workspace::issue_number(&i.key.identifier).unwrap_or(u32::MAX));
+    issues.sort_by_key(|i| {
+        crate::implement::workspace::issue_number(&i.key.identifier).unwrap_or(u32::MAX)
+    });
     let cap = env.cfg.caps_in_flight.max(1);
     let mut taken = 0;
     for raw in issues {
@@ -1450,7 +1452,7 @@ fn saved_path(env: &ImplementEnv, id: &str, head: &str) -> Result<PathBuf, End> 
         .cfg
         .implement()
         .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::workspace::issue_number(id)
+    let number = crate::implement::workspace::issue_number(id)
         .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
     if head.is_empty() || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
         return failed(format!("{head:?} is not a commit id"));

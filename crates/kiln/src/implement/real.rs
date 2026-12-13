@@ -24,18 +24,19 @@ use kiln_core::record::Flow;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
-use crate::evidence::{
-    self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts,
-};
 use crate::gates::cmd::{GateCmd, verdict};
 use crate::gates::cmd_sandbox::Steps;
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
-use crate::implement_pass::{
+use crate::implement::evidence::{
+    self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts,
+};
+use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
+use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq,
     ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot, TestsReq, WorkGit, Written,
 };
-use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
+use crate::implement::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
 use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
 use crate::intake::triage_cmd::{issue_block_all, run_result};
 use crate::merge_real::MergeRunner;
@@ -46,7 +47,6 @@ use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::Shell;
 use crate::shared::source::IssueText;
 use crate::store::{Step, Store};
-use crate::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
 
 /// The step name of the docs gate's lease (the pass names it the same).
 pub const DOCS_STEP: &str = "docs";
@@ -185,9 +185,7 @@ fn evidence_block(brief: &Brief, base: &str, captured: &Captured) -> String {
 
 // ------------------------------------------------------------------------------------------------------ stations
 
-#[path = "implement_real_code.rs"]
 mod code;
-#[path = "implement_real_owner.rs"]
 mod owner;
 
 /// The production stations: each runs in a disposable sandbox through `run_station`.

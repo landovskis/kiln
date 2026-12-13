@@ -650,7 +650,7 @@ fn owner_inputs(
 
 /// The sandbox's folder for dispatch `n`: new for every dispatch, below `/tmp`.
 fn sandbox_folder(cx: &Ctx, n: usize) -> PathBuf {
-    let number = crate::workspace::issue_number(cx.id).unwrap_or(0);
+    let number = crate::implement::workspace::issue_number(cx.id).unwrap_or(0);
     PathBuf::from(format!("/tmp/owner-{number}-{}-{n}", &cx.head[..8]))
 }
 
@@ -693,18 +693,18 @@ fn save(
             .map_err(|e| fail(&path, &e))?;
         std::io::Write::write_all(&mut out, bytes).map_err(|e| fail(&path, &e))?;
     }
-    crate::implement_real::write_private(&file, &owner.raw)
+    crate::implement::real::write_private(&file, &owner.raw)
         .map_err(|e| End::Failed(format!("the verdict file cannot be written: {e}")))?;
     Ok((folder, file))
 }
 
 /// The pattern of a secret in the reply or in a file, if any (a name, never the value).
 fn secret_in(env: &ImplementEnv, owner: &OwnerRun) -> Option<&'static str> {
-    crate::evidence::scan(owner.raw.as_bytes(), env.secrets).or_else(|| {
+    crate::implement::evidence::scan(owner.raw.as_bytes(), env.secrets).or_else(|| {
         owner
             .files
             .iter()
-            .find_map(|(_, bytes)| crate::evidence::scan(bytes, env.secrets))
+            .find_map(|(_, bytes)| crate::implement::evidence::scan(bytes, env.secrets))
     })
 }
 

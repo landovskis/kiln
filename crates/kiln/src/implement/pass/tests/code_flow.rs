@@ -1188,7 +1188,7 @@ fn pass_with(rig: &Rig, fixes: &[u32]) -> Result<(), String> {
             flow: Flow::Code,
         };
         let red = env.git.last_red_commit(&cx.ws.dir, ID).unwrap();
-        match crate::implement_pass::code_flow::green::pass(
+        match crate::implement::pass::code_flow::green::pass(
             env,
             &cx,
             "PASS green gate",
@@ -1305,10 +1305,10 @@ fn a_changed_test_problem_goes_back_once_then_hands_back() {
 #[test]
 fn the_gates_own_changed_since_red_wordings_are_told_from_other_problems() {
     // The wordings of `gate.py green` (its `Report.problems`).
-    assert!(crate::implement_pass::code_flow::green::changed_since_red(
+    assert!(crate::implement::pass::code_flow::green::changed_since_red(
         &format!("FAIL green gate\n  problem: {CHANGED_TEST}\n  problem: Rust: x fails")
     ));
-    assert!(crate::implement_pass::code_flow::green::changed_since_red(
+    assert!(crate::implement::pass::code_flow::green::changed_since_red(
         &format!("FAIL green gate\n  problem: {CHANGED_BLOCK}")
     ));
     for other in [
@@ -1318,7 +1318,7 @@ fn the_gates_own_changed_since_red_wordings_are_told_from_other_problems() {
         "",
     ] {
         assert!(
-            !crate::implement_pass::code_flow::green::changed_since_red(other),
+            !crate::implement::pass::code_flow::green::changed_since_red(other),
             "{other}"
         );
     }
@@ -1619,7 +1619,7 @@ fn the_implementers_notes_are_kept_for_the_record_and_removed_once_it_is_posted(
 #[test]
 fn only_the_gates_own_changed_since_red_line_counts_not_text_the_branch_influences() {
     let real = format!("FAIL green gate\n  problem: {CHANGED_TEST}");
-    assert!(crate::implement_pass::code_flow::green::changed_since_red(
+    assert!(crate::implement::pass::code_flow::green::changed_since_red(
         &real
     ));
     // A failing test's name, a tool's error, an unanchored line and a path with a space: none is the gate's own line.
@@ -1630,7 +1630,7 @@ fn only_the_gates_own_changed_since_red_line_counts_not_text_the_branch_influenc
         format!("FAIL green gate\n  note {CHANGED_TEST}"),
         format!("FAIL green gate\n{CHANGED_TEST}"),
     ] {
-        assert!(!crate::implement_pass::code_flow::green::changed_since_red(&forged), "{forged}");
+        assert!(!crate::implement::pass::code_flow::green::changed_since_red(&forged), "{forged}");
     }
     // In the flow: a forged line is an ordinary failure, sent back each time (the guarded counter stays at nothing).
     let rig = at_red();

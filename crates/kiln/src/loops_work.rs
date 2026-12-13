@@ -8,8 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kiln_core::trust::Trust;
 
 use crate::git::github::ShellGh;
-use crate::implement_cmd::{self, ImplementDeps, ImplementEnd};
-use crate::implement_pass::ImplementOpts;
+use crate::implement::cmd::{self, ImplementDeps, ImplementEnd};
+use crate::implement::pass::ImplementOpts;
 use crate::intake::pass::{self, IntakeOpts, IntakeReport};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
@@ -290,16 +290,16 @@ fn implement_pass_once(
         prepare_host: Box::new(|runner, err| {
             triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)
         }),
-        live: Box::new(|live| implement_cmd::live_pass(live, &config_file)),
+        live: Box::new(|live| cmd::live_pass(live, &config_file)),
     };
-    implement_cmd::run_end(&cfg, &root, opts, &deps, out, err)
+    cmd::run_end(&cfg, &root, opts, &deps, out, err)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{Config, ProductConfig, ProductRepo};
-    use crate::implement_pass::ImplementReport;
+    use crate::implement::pass::ImplementReport;
     use crate::shared::shell::{CmdOut, Recorder};
     use std::path::Path;
 
@@ -496,7 +496,7 @@ mod tests {
         ));
 
         let idle = ImplementReport::default();
-        assert!(!implement_cmd::implement_changed(&idle, false));
+        assert!(!cmd::implement_changed(&idle, false));
         for report in [
             ImplementReport {
                 advanced: 1,
@@ -512,17 +512,11 @@ mod tests {
                 ..Default::default()
             },
         ] {
-            assert!(
-                implement_cmd::implement_changed(&report, false),
-                "{report:?}"
-            );
-            assert!(
-                !implement_cmd::implement_changed(&report, true),
-                "{report:?}"
-            );
+            assert!(cmd::implement_changed(&report, false), "{report:?}");
+            assert!(!cmd::implement_changed(&report, true), "{report:?}");
         }
         // Waiting is not a change.
-        assert!(!implement_cmd::implement_changed(
+        assert!(!cmd::implement_changed(
             &ImplementReport {
                 waiting: 2,
                 ..Default::default()

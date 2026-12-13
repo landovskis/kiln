@@ -59,7 +59,7 @@ fn meta_path(env: &ImplementEnv, id: &str) -> Result<PathBuf, End> {
         .cfg
         .implement()
         .map_err(|p| End::Failed(format!("[implement] does not load: {}", p.join("; "))))?;
-    let number = crate::workspace::issue_number(id)
+    let number = crate::implement::workspace::issue_number(id)
         .ok_or_else(|| End::Failed(format!("{id} has no issue number")))?;
     Ok(implement
         .scratch_dir

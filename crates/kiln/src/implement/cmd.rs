@@ -25,8 +25,6 @@ use kiln_core::trust::Trust;
 
 use crate::batch_cmd::BatchPy;
 use crate::config::{Config, GateSandboxConfig, RunnerConfig};
-use crate::evidence::{self, Timing};
-use crate::evidence_app::{AppCapturer, RoutedCapturer, SandboxRunner};
 use crate::gates::cmd::{GateCmd, GateVerdict};
 use crate::gates::cmd_accept::{AcceptGates, HostAccept};
 use crate::gates::cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
@@ -36,15 +34,18 @@ use crate::git::facts::GitFacts;
 use crate::git::github::{GhRunner, GitHub, ShellGh};
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
-use crate::implement_gh::AppGh;
-use crate::implement_pass::to_review::{PrReading, ReviewReads};
-use crate::implement_pass::{
+use crate::implement::evidence::{self, Timing};
+use crate::implement::evidence_app::{AppCapturer, RoutedCapturer, SandboxRunner};
+use crate::implement::gh::AppGh;
+use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
+use crate::implement::pass::to_review::{PrReading, ReviewReads};
+use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq,
     ImplementEnv, ImplementOpts, ImplementReport, ImplementStations, OwnerRun, PrepareReq,
     Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
 };
-use crate::implement_real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
-use crate::import::{ImportCtx, ImportRefusal, Imported};
+use crate::implement::real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
+use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::linear::LinearClient;
 use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge_real::RealPreparer;
@@ -55,7 +56,6 @@ use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::sonar::SonarReads;
 use crate::store::{ImplementPass, Store};
-use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::{config, shared::lock, status};
 
 /// What the command line asked for.
@@ -1480,7 +1480,7 @@ mod tests {
 
     #[test]
     fn the_assembly_wires_sandbox_gates_not_host_gates_for_the_code_flow() {
-        use crate::implement_pass::{GateReq, GateState, Gates, GreenReq};
+        use crate::implement::pass::{GateReq, GateState, Gates, GreenReq};
         let f = Fixture::new(Some("kiln"));
         let base = f.base();
         let wt = base.join("worktrees/clm-7");
