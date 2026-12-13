@@ -15,6 +15,8 @@
 //!   `Registries`, remove exactly the registry allow rules and prove that every registry is denied and the provider
 //!   is still allowed. Used by the model sandboxes that are provisioned (they must reach their provider, not the registries).
 
+use std::path::{Path, PathBuf};
+
 use super::{CommandRunner, ExecOutput, QUICK_TIMEOUT, SandboxError, SandboxSpec, Sbx, failure};
 
 /// What a sandbox may reach.
@@ -55,11 +57,29 @@ fn valid_mount_path(path: &str) -> bool {
     path.starts_with('/') && !path.contains([':', '\n', '\0']) && !path.split('/').any(|part| part == "..")
 }
 
+/// The repository's own git directory when `source` is a linked worktree (its `.git` is a file reading
+/// `gitdir: <repo>/.git/worktrees/<name>`), else `None`. `sbx create --clone` refuses a worktree.
+fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(source.join(".git")).ok()?;
+    let gitdir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    let parent = gitdir.parent()?;
+    (parent.file_name()? == "worktrees").then(|| parent.parent().map(Path::to_path_buf)).flatten()
+}
+
 /// The `sbx create` argument vector. A spec with the default network and no mounts gives exactly the vector the
-/// station sandboxes always had.
+/// station sandboxes always had. A linked worktree cannot be cloned by `sbx`, so it is mounted as it is (the station then
+/// writes to it, and to the repository's git directory, which is mounted too: a worktree's `.git` file points there).
 pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
     let mut args: Vec<String> = ["create", "claude"].iter().map(|s| s.to_string()).collect();
     args.push(spec.source_repo.to_string_lossy().into_owned());
+    let common = worktree_common_dir(&spec.source_repo);
+    if let Some(common) = &common {
+        let common = common.to_string_lossy();
+        if !valid_mount_path(&common) {
+            return Err(SandboxError::Failed(format!("the repository's git directory needs an absolute path without ':' or '..': {common}")));
+        }
+        args.push(common.into_owned());
+    }
     for (host, inside) in &spec.read_only_mounts {
         let host = host.to_string_lossy();
         if !valid_mount_path(&host) || !valid_mount_path(inside) {
@@ -67,7 +87,10 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
         }
         args.push(format!("{host}:{inside}:ro"));
     }
-    let tail = ["--clone", "--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
+    if common.is_none() {
+        args.push("--clone".into());
+    }
+    let tail = ["--name", &spec.name, "--skills", "off", "--static-mcp", "none", "--cpus", &spec.cpus.to_string(), "--memory", &spec.memory];
     args.extend(tail.iter().map(|s| s.to_string()));
     if spec.network == Network::None {
         args.extend(["--deny-network".to_string(), ALL_HOSTS.to_string()]);
@@ -290,6 +313,26 @@ mod tests {
       {"id": "kit1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": false, "resources": ["api.anthropic.com:443"]},
       {"id": "mine1", "scope": "sandbox:g1", "resource_type": "network", "decision": "allow", "editable": true, "resources": ["registry.npmjs.org"]},
       {"id": "global", "scope": "global", "resource_type": "network", "decision": "deny", "editable": false, "resources": ["**"]}]}"#;
+
+    #[test]
+    fn a_linked_worktree_is_mounted_with_its_git_directory_not_cloned() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("main");
+        let work = dir.path().join("worktrees").join("clm-1");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".git"), format!("gitdir: {}/.git/worktrees/clm-1\n", repo.display())).unwrap();
+        let spec =
+            SandboxSpec { name: "n".into(), source_repo: work.clone(), cpus: 1, memory: "1g".into(), network: Network::default(), read_only_mounts: vec![] };
+        let args = create_args(&spec).unwrap();
+        assert!(!args.iter().any(|a| a == "--clone"), "{args:?}");
+        assert_eq!(args[2], work.to_string_lossy());
+        assert_eq!(args[3], format!("{}/.git", repo.display()));
+        // A plain repository (a `.git` directory) is still cloned.
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(plain.join(".git")).unwrap();
+        let spec = SandboxSpec { source_repo: plain, ..spec };
+        assert!(create_args(&spec).unwrap().iter().any(|a| a == "--clone"));
+    }
 
     #[test]
     fn create_with_no_network_builds_the_deny_all_arguments() {
