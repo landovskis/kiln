@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::gate_cmd::{GateVerdict, plain_ref, verdict};
-use crate::shell::{Cmd, Shell};
+use crate::shared::shell::{Cmd, Shell};
 use crate::workspace::{host_env, issue_number};
 
 /// How long either command may run before it is a `NoVerdict`: both read a diff and a few files.
@@ -173,7 +173,7 @@ impl AcceptGates for HostAccept<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::CmdOut;
+    use crate::shared::shell::CmdOut;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::path::PathBuf;

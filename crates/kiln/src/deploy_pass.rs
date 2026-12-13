@@ -17,8 +17,8 @@ use crate::config::Config;
 use crate::deploy_github::{DeployReads, GitDiff, MergedPr};
 use crate::github::GhRunner;
 use crate::projects::Projects;
+use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
 use crate::site::{self, SiteFailure, SiteProbe};
-use crate::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
 use crate::store::{DeployAction, Store};
 use crate::write::IssueWriter;
 
@@ -623,7 +623,7 @@ pub fn deploy_once(r: &Reads, w: &Writes, dry_run: bool, now: i64) -> PassReport
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{FakeIssues, FakeOthers, config, issue, project};
+    use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project};
     use kiln_core::deploy::{JobFacts, RunFacts, RunStatus};
     use kiln_core::facts::{PrFacts, RawIssue};
     use kiln_core::record::Comment;
@@ -903,17 +903,24 @@ mod tests {
     /// The identifiers the loop of `repo` (in the product `o/r` + `o/site`) acts on, for CLM-11 planned as `plan_11` and
     /// CLM-12 planned as `plan_12` (`None`: an old plan with no `Repo:` line).
     fn routed(repo: &str, products: &[&str], plan_11: &str, plan_12: Option<&str>) -> Vec<String> {
-        let plan =
-            |text: &str| with_comment(merged_issue(11, SHA), &crate::testutil::plan_body(text));
+        let plan = |text: &str| {
+            with_comment(
+                merged_issue(11, SHA),
+                &crate::shared::testutil::plan_body(text),
+            )
+        };
         let second = match plan_12 {
-            Some(text) => with_comment(merged_issue(12, SHA), &crate::testutil::plan_body(text)),
+            Some(text) => with_comment(
+                merged_issue(12, SHA),
+                &crate::shared::testutil::plan_body(text),
+            ),
             None => merged_issue(12, SHA),
         };
         let mut w = World::new(
             vec![plan(plan_11), second],
             FakeDeploys::batch(facts(deployed_run())),
         );
-        w.cfg.products = vec![crate::testutil::product_of(products)];
+        w.cfg.products = vec![crate::shared::testutil::product_of(products)];
         w.cfg.repo = repo.to_string();
         let mut ids: Vec<String> = w
             .plan()

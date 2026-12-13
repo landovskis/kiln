@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::config::{self, Config, ProjectConfig};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::lexically_normal;
-use crate::source::{SecretString, SourceError};
+use crate::shared::source::{SecretString, SourceError};
 
 /// Where a team's projects come from: Linear, or a stand-in in a test.
 pub trait ProjectLister {
@@ -123,7 +123,7 @@ pub fn load_resolved(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
 mod tests {
     use super::*;
     use crate::config::{ProductConfig, ProductRepo};
-    use crate::testutil::config;
+    use crate::shared::testutil::config;
 
     struct Fake(Result<Vec<(String, String)>, String>);
 
@@ -186,7 +186,7 @@ mod tests {
     #[test]
     fn a_project_listed_by_hand_keeps_its_own_entry() {
         let mut cfg = with_product(&[]);
-        cfg.projects = vec![crate::testutil::project("p1", true)];
+        cfg.projects = vec![crate::shared::testutil::project("p1", true)];
         let cfg = resolve(cfg, &found(&[("p1", "CityLoom"), ("p2", "Other")])).unwrap();
         assert_eq!(cfg.projects.len(), 2);
         assert!(

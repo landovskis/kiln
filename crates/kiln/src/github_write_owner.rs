@@ -76,7 +76,7 @@ mod tests {
     use super::*;
     use crate::batch_cmd::Secret;
     use crate::git_host::GitHost;
-    use crate::shell::{CmdOut, Recorder, Shell};
+    use crate::shared::shell::{CmdOut, Recorder, Shell};
 
     const TOKEN: &str = "ghs_TOPSECRETTOKEN0123";
     const OLD: &str =

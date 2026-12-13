@@ -7,8 +7,8 @@ use std::process::Command;
 use kiln_core::facts::WorktreeFacts;
 
 use crate::git_host::GitHost;
-use crate::shell::RealShell;
-use crate::source::{GitSource, SourceError};
+use crate::shared::shell::RealShell;
+use crate::shared::source::{GitSource, SourceError};
 
 pub struct GitFacts {
     worktrees: PathBuf,

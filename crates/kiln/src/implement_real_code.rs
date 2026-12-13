@@ -229,8 +229,8 @@ mod tests {
     use crate::implement_pass::ImplementStations;
     use crate::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
     use crate::sandbox::{ExecUser, Network};
-    use crate::source::IssueText;
-    use crate::testutil::{config, project};
+    use crate::shared::source::IssueText;
+    use crate::shared::testutil::{config, project};
 
     const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
     const RED: &str = "89abcdef0123456789abcdef0123456789abcdef";

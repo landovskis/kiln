@@ -23,7 +23,6 @@ use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::Flow;
 use serde_json::Value;
 
-use crate::bgstep::{self, Spawner};
 use crate::config::{Config, RunnerConfig};
 use crate::evidence::{
     self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts,
@@ -42,8 +41,9 @@ use crate::merge_real::MergeRunner;
 use crate::merge_station::{Halt, StationResult};
 use crate::runner::{StationJob, run_station, test_writer_job};
 use crate::sandbox::Sandbox;
-use crate::shell::Shell;
-use crate::source::IssueText;
+use crate::shared::bgstep::{self, Spawner};
+use crate::shared::shell::Shell;
+use crate::shared::source::IssueText;
 use crate::store::{Step, Store};
 use crate::triage_cmd::{issue_block_all, run_result};
 use crate::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
@@ -994,10 +994,10 @@ mod tests {
     use kiln_core::record::Comment;
 
     use super::*;
-    use crate::bgstep::{RealSpawner, StepFiles};
     use crate::gate_cmd::GateVerdict;
-    use crate::shell::Cmd;
-    use crate::testutil::config;
+    use crate::shared::bgstep::{RealSpawner, StepFiles};
+    use crate::shared::shell::Cmd;
+    use crate::shared::testutil::config;
 
     fn raw(entries: &[(&str, char, &str)]) -> Vec<u8> {
         let mut out = Vec::new();

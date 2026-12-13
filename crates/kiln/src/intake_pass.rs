@@ -26,7 +26,7 @@ use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIs
 use crate::projects::Scope;
 use crate::runner::{StationJob, run_station};
 use crate::sandbox::Sandbox;
-use crate::source::{IssueReader, IssueText, PrSource, SourceError};
+use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
 use crate::triage_cmd::{issue_block_all, read_texts, run_result};
 use crate::write::IssueWriter;
@@ -1052,8 +1052,8 @@ mod tests {
 
     use super::*;
     use crate::faults_gate::FaultsOutcome;
-    use crate::source::SourceError;
-    use crate::testutil::config;
+    use crate::shared::source::SourceError;
+    use crate::shared::testutil::config;
 
     const TRUSTED: &str = "u-1";
 
@@ -1875,7 +1875,7 @@ mod tests {
     use kiln_core::queue::Candidate;
 
     use crate::intake_queue::WorkingIssue;
-    use crate::source::{BranchPrs, PrSource};
+    use crate::shared::source::{BranchPrs, PrSource};
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
     const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
@@ -2774,7 +2774,7 @@ mod tests {
         dry_run: bool,
     ) -> Pass {
         pass_in(
-            vec![crate::testutil::project("p", false)],
+            vec![crate::shared::testutil::project("p", false)],
             queue,
             issues,
             triage,
@@ -2875,8 +2875,8 @@ mod tests {
 
     fn two_projects() -> Vec<crate::config::ProjectConfig> {
         vec![
-            crate::testutil::project("p1", false),
-            crate::testutil::project("p2", false),
+            crate::shared::testutil::project("p1", false),
+            crate::shared::testutil::project("p2", false),
         ]
     }
 
@@ -3087,7 +3087,7 @@ mod tests {
 
     #[test]
     fn no_project_or_two_teams_is_an_error_and_nothing_is_asked_or_written() {
-        use crate::testutil::project_in;
+        use crate::shared::testutil::project_in;
         for (projects, wanted) in [
             (vec![], "the projects name 0 (teams: none)"),
             (
@@ -3328,7 +3328,7 @@ mod tests {
 
     #[test]
     fn an_interrupt_stops_the_pass_between_issues_and_not_inside_one() {
-        let mut cfg = config(vec![crate::testutil::project("p", false)]);
+        let mut cfg = config(vec![crate::shared::testutil::project("p", false)]);
         cfg.caps_in_flight = 5;
         let trust = Trust::new([TRUSTED.to_string()]);
         let queue = FakeQueue::new(vec![vec![cand(1, "Todo", &[]), cand(2, "Todo", &[])]]);

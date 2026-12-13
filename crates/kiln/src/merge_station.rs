@@ -855,7 +855,7 @@ fn finish_fix(env: &PrepEnv, issue: &str, pr: u64, local: &str) -> Step<PrepOutc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::RealShell;
+    use crate::shared::shell::RealShell;
     use kiln_core::ci::CI_PATIENCE_MINUTES;
     use std::cell::RefCell;
     use std::collections::HashMap;

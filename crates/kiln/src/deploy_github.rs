@@ -10,7 +10,7 @@ use kiln_core::deploy::{BUILD, JobFacts, MergeFacts, RunFacts, RunStatus, is_hea
 use serde_json::Value;
 
 use crate::github::GhRunner;
-use crate::source::{SourceError, with_retries};
+use crate::shared::source::{SourceError, with_retries};
 
 /// Reads a merge commit's parents and, for a two-parent merge, its files. A
 /// trait so tests need no repository.

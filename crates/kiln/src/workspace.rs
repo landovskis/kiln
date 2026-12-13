@@ -10,7 +10,7 @@ use kiln_core::record::Flow;
 
 use crate::config::Config;
 use crate::git_host::GitHost;
-use crate::shell::{Cmd, Shell};
+use crate::shared::shell::{Cmd, Shell};
 use crate::store::{Step, Store};
 
 /// The folder under `[implement] scratch_dir` that holds one file per issue whose workspace Kiln has begun and not
@@ -440,7 +440,7 @@ fn run_setup(
 mod tests {
     use super::*;
     use crate::config::ImplementConfig;
-    use crate::shell::{CmdOut, RealShell, Recorder};
+    use crate::shared::shell::{CmdOut, RealShell, Recorder};
     use crate::store::Store;
     use kiln_core::record::Flow;
     use std::path::Path;
@@ -507,7 +507,7 @@ mod tests {
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
         git(&main, &["push", "-q", "origin", "main"]);
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.worktrees = worktrees;
         cfg.main_checkout = main;
         cfg.github_base = "main".to_string();
@@ -1012,7 +1012,7 @@ mod tests {
     }
 
     impl Shell for Probe {
-        fn run(&self, cmd: &crate::shell::Cmd) -> CmdOut {
+        fn run(&self, cmd: &crate::shared::shell::Cmd) -> CmdOut {
             let other = Store::open(&self.db).unwrap();
             self.seen.borrow_mut().push((
                 other.running_heavy(1000).unwrap(),
@@ -1279,7 +1279,7 @@ mod tests {
     struct Missing(RealShell);
 
     impl Shell for Missing {
-        fn run(&self, cmd: &crate::shell::Cmd) -> CmdOut {
+        fn run(&self, cmd: &crate::shared::shell::Cmd) -> CmdOut {
             let mut cmd = cmd.clone();
             cmd.program = "/nonexistent/kiln-test-program".to_string();
             self.0.run(&cmd)

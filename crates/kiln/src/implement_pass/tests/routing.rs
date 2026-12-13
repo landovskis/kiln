@@ -1,7 +1,7 @@
 //! The implement loop takes only the issues whose plan names its own repository (Kiln products, Task 5).
 
 use super::*;
-use crate::testutil::{plan_body, product_of};
+use crate::shared::testutil::{plan_body, product_of};
 
 const PLAN: &str = "## Change\nDraw the street.\n";
 

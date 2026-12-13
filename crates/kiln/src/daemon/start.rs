@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use kiln_core::wake::LoopKind;
 
 use crate::config::{self, Config};
-use crate::lock::{self, PassLock};
+use crate::shared::lock::{self, PassLock};
 
 /// The loops the daemon runs, and the ones it leaves alone with the reason.
 #[derive(Debug, PartialEq, Eq)]
@@ -121,7 +121,7 @@ pub fn take_daemon_lock(db_path: &Path) -> Result<Option<PassLock>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil;
+    use crate::shared::testutil;
     use std::fs;
 
     const ALL: [LoopKind; 4] = [

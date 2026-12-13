@@ -3,7 +3,7 @@
 
 use kiln_core::queue::{Candidate, QueueConfig, Room, Skip, rank, room, skip_reason};
 
-use crate::source::{PrSource, SourceError};
+use crate::shared::source::{PrSource, SourceError};
 
 /// An issue in the working state, with what the in-flight count needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,7 +178,7 @@ mod tests {
     use kiln_core::facts::PrFacts;
 
     use super::*;
-    use crate::source::BranchPrs;
+    use crate::shared::source::BranchPrs;
 
     fn cfg() -> QueueConfig {
         QueueConfig {

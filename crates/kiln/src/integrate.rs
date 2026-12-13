@@ -22,7 +22,7 @@ use crate::batch_cmd::{
     BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout,
 };
 use crate::merge_github::{PrState, RunSummary};
-use crate::shell::{Cmd, CmdOut, Shell};
+use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::{Lineage, MergeStop, Store};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -3143,7 +3143,7 @@ pub fn run_dispatch(env: &Env, store: &mut Store, d: Dispatch) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Cmd, CmdOut, Recorder};
+    use crate::shared::shell::{Cmd, CmdOut, Recorder};
     use kiln_core::approval::ReviewState;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -5627,7 +5627,7 @@ mod tests {
                 flag.set(true);
                 CmdOut {
                     stdout: String::new(),
-                    stderr: crate::shell::INTERRUPTED_MARK.to_string(),
+                    stderr: crate::shared::shell::INTERRUPTED_MARK.to_string(),
                     status: None,
                 }
             })

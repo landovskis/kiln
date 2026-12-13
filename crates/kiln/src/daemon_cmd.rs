@@ -24,7 +24,7 @@ use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_wo
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::loops_work::Restrict;
-use crate::shell::RealShell;
+use crate::shared::shell::RealShell;
 use crate::store::Store;
 use crate::{USAGE, loops, loops_work};
 
@@ -636,7 +636,7 @@ pub struct Daemon {
     watchdog: JoinHandle<()>,
     // The supervisor is never joined: it ends by calling `exit`, and a test's fake exit leaves it polling.
     _supervisor: JoinHandle<()>,
-    _lock: crate::lock::PassLock,
+    _lock: crate::shared::lock::PassLock,
 }
 
 impl Daemon {
@@ -1100,8 +1100,8 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::lock;
-    use crate::testutil;
+    use crate::shared::lock;
+    use crate::shared::testutil;
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

@@ -20,8 +20,8 @@ use crate::faults_gate::FaultsOutcome;
 use crate::gate_cmd::GateVerdict;
 use crate::gate_cmd_accept::AcceptGates;
 use crate::intake_queue::OpenPrs;
-use crate::source::SourceError;
-use crate::testutil::{config, project};
+use crate::shared::source::SourceError;
+use crate::shared::testutil::{config, project};
 
 const BRANCH: &str = "clm-7-docs-page";
 const ID: &str = "CLM-7";
@@ -2647,7 +2647,7 @@ fn other_issue(n: u32, project: &str) -> RawIssue {
         },
         title: format!("Other {n}"),
         project_id: Some(project.into()),
-        ..crate::testutil::issue(n, "In Progress", None)
+        ..crate::shared::testutil::issue(n, "In Progress", None)
     }
 }
 

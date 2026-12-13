@@ -4,7 +4,7 @@ use kiln_core::claude::redact;
 use serde_json::{Value, json};
 
 use crate::linear::LinearClient;
-use crate::source::SourceError;
+use crate::shared::source::SourceError;
 
 /// Writes to an issue, found by its full identifier (`CLM-95`).
 pub trait IssueWriter {
@@ -572,8 +572,8 @@ impl IssueCreator for LinearClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::SecretString;
-    use crate::testutil::serve;
+    use crate::shared::source::SecretString;
+    use crate::shared::testutil::serve;
     use std::sync::{Arc, Mutex};
 
     fn client(url: String) -> LinearClient {
@@ -940,8 +940,8 @@ mod tests {
 #[cfg(test)]
 mod filing_tests {
     use super::*;
-    use crate::source::SecretString;
-    use crate::testutil::serve;
+    use crate::shared::source::SecretString;
+    use crate::shared::testutil::serve;
     use std::sync::{Arc, Mutex};
 
     const KEY: &str = "lin_api_SECRET";

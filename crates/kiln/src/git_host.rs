@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use kiln_core::import_rules::CommitInfo;
 
-use crate::shell::{Cmd, Shell};
-use crate::source::SecretString;
+use crate::shared::shell::{Cmd, Shell};
+use crate::shared::source::SecretString;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
@@ -895,14 +895,14 @@ impl GitHost<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Cmd, RealShell, Recorder, Shell};
-    use crate::source::SecretString;
+    use crate::shared::shell::{Cmd, RealShell, Recorder, Shell};
+    use crate::shared::source::SecretString;
     use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
 
-    fn failed(stderr: &str) -> crate::shell::CmdOut {
-        crate::shell::CmdOut {
+    fn failed(stderr: &str) -> crate::shared::shell::CmdOut {
+        crate::shared::shell::CmdOut {
             stdout: String::new(),
             stderr: stderr.to_string(),
             status: Some(1),

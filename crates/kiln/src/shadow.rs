@@ -9,7 +9,7 @@ use kiln_core::trust::Trust;
 
 use crate::config::Config;
 use crate::projects::Projects;
-use crate::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError, to_facts};
+use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError, to_facts};
 use crate::store::{Decision, Store, StoreError};
 
 /// A project whose issues could not be read, or one issue (named first in the
@@ -153,7 +153,7 @@ fn read_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{FakeIssues, FakeOthers, config, issue, project, project_in};
+    use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project, project_in};
     use kiln_core::facts::PrFacts;
     use kiln_core::place::{Loop, Place};
     use kiln_core::record::Comment;

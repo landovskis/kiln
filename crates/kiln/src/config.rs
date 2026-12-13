@@ -1639,7 +1639,7 @@ mod tests {
     #[test]
     fn loads_the_committed_factory_config() {
         // The real file, not a copy.
-        let root = crate::testutil::committed_root();
+        let root = crate::shared::testutil::committed_root();
         assert!(root.join(".claude/factory/config.json").is_file());
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &good_toml(&token));
@@ -1864,7 +1864,7 @@ mod tests {
             paused_projects: vec![],
             repos: vec![repo("o/app", None), repo("o/site", None)],
         };
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.products = vec![product];
         cfg.repo = "O/App".into();
         assert!(cfg.is_primary(), "case-insensitive");
@@ -1888,7 +1888,7 @@ mod tests {
             paused_projects: vec![],
             repos: vec![repo("o/other", None)],
         };
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.products = vec![a, b];
         cfg.repo = "o/site".into();
         assert_eq!(cfg.product_repos(), ["o/app", "o/site"]);
@@ -2789,7 +2789,7 @@ mod tests {
 
     #[test]
     fn the_committed_config_has_what_the_implement_loop_needs() {
-        let root = crate::testutil::committed_root();
+        let root = crate::shared::testutil::committed_root();
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(&root, &toml).expect("loads");

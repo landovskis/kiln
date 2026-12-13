@@ -33,8 +33,8 @@ use crate::integrate::{
 };
 use crate::merge_github::{MergeReads, PrState, ReviewsError, RunSummary};
 use crate::projects::Projects;
-use crate::shell::Shell;
-use crate::source::{IssueSource, PrSource};
+use crate::shared::shell::Shell;
+use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
 use crate::write::IssueWriter;
 
@@ -1551,8 +1551,8 @@ impl IntegrateRunner for RealIntegrate<'_> {
 mod tests {
     use super::*;
     use crate::integrate::{Included, LeftOut, LeftReason, Merged, Red, Stop};
-    use crate::source::SourceError;
-    use crate::testutil::{config, project};
+    use crate::shared::source::SourceError;
+    use crate::shared::testutil::{config, project};
     use kiln_core::approval::ReviewState;
     use kiln_core::gates::Level;
     use kiln_core::merge_plan::BatchLine;
@@ -2891,17 +2891,17 @@ mod tests {
 
     // ---- the real sources and the real run ----
 
-    struct Prs(Option<crate::source::BranchPrs>);
+    struct Prs(Option<crate::shared::source::BranchPrs>);
 
     impl PrSource for Prs {
-        fn prs_for_branch(&self, _: &str) -> Result<crate::source::BranchPrs, SourceError> {
+        fn prs_for_branch(&self, _: &str) -> Result<crate::shared::source::BranchPrs, SourceError> {
             self.0.clone().ok_or(SourceError::Transport("down".into()))
         }
     }
 
     fn live<'a>(
         batch: &'a BatchPy<'a>,
-        issues: &'a crate::testutil::FakeIssues,
+        issues: &'a crate::shared::testutil::FakeIssues,
         prs: &'a Prs,
         cfg: &'a Config,
     ) -> LiveSources<'a, impl GhRunner> {
@@ -2925,7 +2925,7 @@ mod tests {
     }
 
     fn raw(n: u32, project: Option<&str>) -> kiln_core::facts::RawIssue {
-        let mut r = crate::testutil::issue(n, "In Review", project);
+        let mut r = crate::shared::testutil::issue(n, "In Review", project);
         r.comments = vec![Comment {
             id: "c".into(),
             author: "bot".into(),
@@ -2939,7 +2939,7 @@ mod tests {
     fn live_issues_are_those_of_configured_projects_with_paused_marked_and_read_again_each_time() {
         let mut cfg = cfg();
         cfg.projects = vec![project("p", false), project("q", true)];
-        let mut issues = crate::testutil::FakeIssues::default();
+        let mut issues = crate::shared::testutil::FakeIssues::default();
         issues.by_team.insert(
             "Cityloom".into(),
             Ok(vec![
@@ -2949,7 +2949,7 @@ mod tests {
                 raw(4, None),
             ]),
         );
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
@@ -2985,15 +2985,15 @@ mod tests {
     /// (planned for `o/r`), as read by the loop of `repo` in the product `o/r` + `o/site`.
     fn routed(repo: &str, products: &[&str]) -> Vec<String> {
         let mut cfg = cfg();
-        cfg.products = vec![crate::testutil::product_of(products)];
+        cfg.products = vec![crate::shared::testutil::product_of(products)];
         cfg.repo = repo.to_string();
         let plan = |text: &str| Comment {
             id: "pl".into(),
             author: "bot".into(),
             created_at: 2,
-            body: crate::testutil::plan_body(text),
+            body: crate::shared::testutil::plan_body(text),
         };
-        let mut issues = crate::testutil::FakeIssues::default();
+        let mut issues = crate::shared::testutil::FakeIssues::default();
         let with_plan = |n: u32, plan_text: Option<&str>| {
             let mut r = raw(n, Some("p"));
             r.comments.extend(plan_text.map(plan));
@@ -3006,7 +3006,7 @@ mod tests {
             with_plan(4, Some("Repo: O/R\n## Change\n")),
         ];
         issues.by_team.insert("Cityloom".into(), Ok(all));
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
@@ -3041,18 +3041,18 @@ mod tests {
     #[test]
     fn the_issue_read_again_is_routed_the_same_way() {
         let mut cfg = cfg();
-        cfg.products = vec![crate::testutil::product_of(&["o/r", "o/site"])];
+        cfg.products = vec![crate::shared::testutil::product_of(&["o/r", "o/site"])];
         cfg.repo = "o/site".to_string();
         let mut r = raw(1, Some("p"));
         r.comments.push(Comment {
             id: "pl".into(),
             author: "bot".into(),
             created_at: 2,
-            body: crate::testutil::plan_body("## Change\n"),
+            body: crate::shared::testutil::plan_body("## Change\n"),
         });
-        let mut issues = crate::testutil::FakeIssues::default();
+        let mut issues = crate::shared::testutil::FakeIssues::default();
         issues.by_team.insert("Cityloom".into(), Ok(vec![r]));
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
@@ -3068,13 +3068,13 @@ mod tests {
     #[test]
     fn a_live_open_pr_is_the_open_one_and_a_failed_read_is_an_error() {
         let cfg = cfg();
-        let issues = crate::testutil::FakeIssues::default();
-        let shell = crate::shell::Recorder::new(vec![]);
+        let issues = crate::shared::testutil::FakeIssues::default();
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
         };
-        let facts = |open| crate::source::BranchPrs {
+        let facts = |open| crate::shared::source::BranchPrs {
             pr: Some(kiln_core::facts::PrFacts {
                 number: 7,
                 open,
@@ -3103,7 +3103,7 @@ mod tests {
     }
 
     fn real<'a>(
-        shell: &'a crate::shell::Recorder,
+        shell: &'a crate::shared::shell::Recorder,
         gh: &'a MergeReads<impl GhRunner>,
         batch: &'a BatchPy<'a>,
         db: PathBuf,
@@ -3128,7 +3128,7 @@ mod tests {
     #[test]
     fn the_real_run_of_no_dispatch_runs_nothing_and_opens_no_database() {
         let dir = tempfile::tempdir().unwrap();
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
@@ -3153,7 +3153,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
@@ -3184,8 +3184,8 @@ mod tests {
         // A batch whose first command fails to find the main checkout stops at step 1: the equality of
         // `Env::approved` and the dispatch's list holds, so it does not stop at "Dispatch".
         let dir = tempfile::tempdir().unwrap();
-        let shell = crate::shell::Recorder::new(vec![
-            crate::shell::CmdOut {
+        let shell = crate::shared::shell::Recorder::new(vec![
+            crate::shared::shell::CmdOut {
                 stdout: String::new(),
                 stderr: "boom".into(),
                 status: Some(1)
@@ -3223,7 +3223,7 @@ mod tests {
         // The pass's own list is the one the run's `Env::approved` holds; the dispatch comes from the plan. Where
         // they differ (a PR, or a head) the run stops at "Dispatch" before it runs a command.
         let dir = tempfile::tempdir().unwrap();
-        let shell = crate::shell::Recorder::new(vec![]);
+        let shell = crate::shared::shell::Recorder::new(vec![]);
         let batch = BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),

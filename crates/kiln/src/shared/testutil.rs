@@ -10,7 +10,7 @@ use kiln_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
 use kiln_core::place::PlaceConfig;
 
 use crate::config::{Config, ProjectConfig, StateNames};
-use crate::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
+use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
 
 pub fn project(id: &str, paused: bool) -> ProjectConfig {
     ProjectConfig {

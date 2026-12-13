@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::source::SecretString;
+use crate::shared::source::SecretString;
 
 const USER_AGENT: &str = "cityloom-merge";
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -297,7 +297,7 @@ impl SonarReads {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{Request, serve_http};
+    use crate::shared::testutil::{Request, serve_http};
     use std::sync::{Arc, Mutex};
 
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";

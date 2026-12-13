@@ -26,7 +26,7 @@ use crate::implement_pass::{
     bump, handed, interrupted, reset, round_of,
 };
 use crate::import::{ImportCtx, ImportRefusal};
-use crate::source::IssueText;
+use crate::shared::source::IssueText;
 
 /// The step name of the green gate's lease.
 const GATE: &str = "green";

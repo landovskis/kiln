@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use kiln_core::record::Flow;
 
-use crate::bgstep::{self, Spawner};
 use crate::gate_cmd::GateCmd;
-use crate::shell::{Cmd, CmdOut, Shell};
+use crate::shared::bgstep::{self, Spawner};
+use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::Step as Lease;
 use crate::workspace::{host_env, issue_number, lies_inside};
 
@@ -1337,7 +1337,7 @@ mod tests {
     // ---- the URL mapping
 
     fn real_root() -> Option<PathBuf> {
-        crate::testutil::cityloom_root().map(|r| std::fs::canonicalize(r).unwrap())
+        crate::shared::testutil::cityloom_root().map(|r| std::fs::canonicalize(r).unwrap())
     }
 
     const FR: &str = "website/i18n/fr-CA/docusaurus-plugin-content-docs/current";

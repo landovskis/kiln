@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::config::{pairings, valid_repo};
 use crate::loops::{LoopArgs, LoopOutcome};
-use crate::shell::{Cmd, CmdOut, Shell};
+use crate::shared::shell::{Cmd, CmdOut, Shell};
 
 const CLONE_TIMEOUT: Duration = Duration::from_secs(600);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -394,7 +394,7 @@ pub fn each_applicable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::Recorder;
+    use crate::shared::shell::Recorder;
 
     fn fail(stderr: &str) -> CmdOut {
         CmdOut {
@@ -616,8 +616,8 @@ mod tests {
         (dir, origin, main)
     }
 
-    fn real() -> crate::shell::RealShell {
-        crate::shell::RealShell {
+    fn real() -> crate::shared::shell::RealShell {
+        crate::shared::shell::RealShell {
             interrupted: || false,
         }
     }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use kiln_core::claude::redact;
 use kiln_core::gates::{ConflictOutcome, Level, LevelOutcome, parse_conflicts, parse_level};
 
-use crate::shell::{Cmd, CmdOut, Shell};
+use crate::shared::shell::{Cmd, CmdOut, Shell};
 
 const BATCH_TIMEOUT: Duration = Duration::from_secs(300);
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -276,7 +276,7 @@ impl BatchPy<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::Recorder;
+    use crate::shared::shell::Recorder;
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 

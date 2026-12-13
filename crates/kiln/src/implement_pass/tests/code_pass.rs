@@ -11,12 +11,12 @@ use std::fs::File;
 use super::accept::{FLOW, LABEL, accept_json, comments_of, run_of};
 use super::code_flow::{Scene, rig_for};
 use super::*;
-use crate::bgstep::Spawner;
 use crate::config::GateSandboxConfig;
 use crate::gate_cmd::GateCmd;
 use crate::gate_cmd_accept::HostAccept;
 use crate::gate_cmd_sandbox::{Invocation, Steps, real_gates};
-use crate::shell::{Cmd, CmdOut, Shell};
+use crate::shared::bgstep::Spawner;
+use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::{Step as Lease, Store};
 
 // ------------------------------------------------------------------------------------------------------------------ worlds

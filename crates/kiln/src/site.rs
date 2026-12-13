@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::source::SourceError;
+use crate::shared::source::SourceError;
 
 /// What the live site answers. A status of any kind is an answer; only a
 /// connection or protocol failure is an error.
@@ -90,7 +90,7 @@ pub fn check(p: &dyn SiteProbe) -> Result<(), SiteFailure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::serve_http;
+    use crate::shared::testutil::serve_http;
     use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 

@@ -361,7 +361,7 @@ pub fn import_bundle(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Cmd, CmdOut, RealShell, Shell};
+    use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
     use kiln_core::import_check::ImportLimits;
     use std::io::Write;
     use std::path::{Path, PathBuf};

@@ -7,7 +7,7 @@ use kiln_core::plan_repo::plan_repo_for;
 use kiln_core::trust::Trust;
 
 use crate::config::Config;
-use crate::source::to_facts;
+use crate::shared::source::to_facts;
 
 /// The repository the issue's newest counting plan names (its listed spelling); the primary when there is no plan or the
 /// plan has no `Repo:` line. `Err` when the plan names a repository the product does not list.
@@ -47,7 +47,7 @@ pub fn takes(cfg: &Config, raw: &RawIssue) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{issue, plan_body};
+    use crate::shared::testutil::{issue, plan_body};
     use kiln_core::record::Comment;
 
     fn repos() -> Vec<String> {

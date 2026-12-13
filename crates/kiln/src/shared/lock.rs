@@ -137,7 +137,7 @@ mod tests {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "lock::tests::lock_holder_child",
+                "shared::lock::tests::lock_holder_child",
                 "--nocapture",
                 "--test-threads=1",
             ])

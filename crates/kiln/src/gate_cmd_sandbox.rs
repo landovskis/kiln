@@ -10,7 +10,6 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::bgstep::{self, Spawner, StepError, StepState};
 use crate::config::{Config, GateSandboxConfig};
 use crate::gate_cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
 use crate::gate_sandbox::lease_for;
@@ -18,7 +17,8 @@ use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
 use crate::implement_real::{
     DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private,
 };
-use crate::shell::Cmd;
+use crate::shared::bgstep::{self, Spawner, StepError, StepState};
+use crate::shared::shell::Cmd;
 use crate::store::Store;
 use crate::workspace::{host_env, issue_number};
 
@@ -508,7 +508,7 @@ mod tests {
         let wt = root.join("wts/clm-7");
         std::fs::create_dir_all(&wt).unwrap();
         std::fs::create_dir_all(root.join("main")).unwrap();
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.worktrees = root.join("wts");
         let parent_env = [
             ("PATH", "/usr/bin"),

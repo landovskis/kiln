@@ -18,7 +18,7 @@ use crate::config::{Config, RunnerConfig};
 use crate::runner::{StationJob, StationRun, remove_stale, run_station, sweep_age_secs};
 use crate::sandbox::{CommandRunner, Sandbox};
 use crate::selfcheck::{selfcheck, stations_enabled};
-use crate::source::{IssueReader, IssueText};
+use crate::shared::source::{IssueReader, IssueText};
 use crate::source_repo;
 use crate::status::utc_time;
 use crate::store::Store;
@@ -463,7 +463,7 @@ pub fn compare(env: &Env, limit: usize, out: &mut dyn Write, err: &mut dyn Write
 mod tests {
     use super::*;
     use crate::sandbox::{ExecOutput, ExecUser, SandboxError, SandboxSpec};
-    use crate::source::SourceError;
+    use crate::shared::source::SourceError;
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -671,7 +671,7 @@ mod tests {
     fn fixture() -> Fixture {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let committed = crate::testutil::committed_root();
+        let committed = crate::shared::testutil::committed_root();
         let factory = dir.path().join(".claude/factory");
         std::fs::create_dir_all(&factory).unwrap();
         std::fs::copy(
@@ -791,7 +791,7 @@ mod tests {
         let f = fixture();
         let queries = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let seen = queries.clone();
-        let url = crate::testutil::serve(move |_, req| {
+        let url = crate::shared::testutil::serve(move |_, req| {
             seen.lock()
                 .unwrap()
                 .push(req["query"].as_str().unwrap().to_string());
@@ -804,7 +804,7 @@ mod tests {
         });
         let linear = crate::linear::LinearClient::new(
             url,
-            crate::source::SecretString::new("lin_api_SECRET".into()),
+            crate::shared::source::SecretString::new("lin_api_SECRET".into()),
         );
         let sandbox = FakeSandbox::always("feasible");
         let ran = run_triage(&f, &linear, &sandbox, "CLM-12");

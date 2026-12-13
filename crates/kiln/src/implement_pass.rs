@@ -50,7 +50,7 @@ use crate::intake_queue::OpenPrs;
 use crate::integrate::pr_number_of;
 use crate::merge_station::PrepOutcome;
 use crate::projects::{Projects, Scope};
-use crate::source::{
+use crate::shared::source::{
     BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts,
 };
 use crate::store::Store;

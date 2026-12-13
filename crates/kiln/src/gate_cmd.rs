@@ -11,11 +11,11 @@
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use crate::bgstep::StepFiles;
 use crate::config::{Config, GateSandboxConfig};
 use crate::faults_gate;
 use crate::gate_sandbox::{GateSandboxJob, valid_job};
-use crate::shell::Cmd;
+use crate::shared::bgstep::StepFiles;
+use crate::shared::shell::Cmd;
 use crate::workspace::{host_env, issue_number, lies_inside};
 
 /// How many characters of a head name a log file.

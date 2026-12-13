@@ -1,5 +1,4 @@
 mod batch_cmd;
-mod bgstep;
 mod claude_cmd;
 mod cleanup;
 mod config;
@@ -31,7 +30,6 @@ mod intake_pass;
 mod intake_queue;
 mod integrate;
 mod linear;
-mod lock;
 mod loops;
 mod loops_work;
 mod merge_github;
@@ -50,10 +48,9 @@ mod runner_testkit;
 mod sandbox;
 mod selfcheck;
 mod shadow;
-mod shell;
+mod shared;
 mod site;
 mod sonar;
-mod source;
 mod source_repo;
 mod status;
 mod store;
@@ -61,8 +58,6 @@ mod store_daemon;
 mod store_loops;
 mod store_status;
 mod team_projects;
-#[cfg(test)]
-mod testutil;
 mod triage_cmd;
 mod workspace;
 mod write;
@@ -76,7 +71,7 @@ use config::Config;
 use deploy_pass::{Action, PassReport};
 use kiln_core::trust::Trust;
 use shadow::ShadowReport;
-use source::SecretString;
+use shared::source::SecretString;
 
 // The merge helpers moved to `loops`; the tests below reach them through here.
 #[cfg(test)]
@@ -365,7 +360,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
 
 /// The root of the one repository a single-repository command works in (`--repo`, see `repos::root_for`).
 fn single_root(config: &Path, root: &Path, repo: Option<&str>) -> Result<PathBuf, String> {
-    let shell = shell::RealShell {
+    let shell = shared::shell::RealShell {
         interrupted: sandbox::interrupted,
     };
     repos::root_for(config, root, repo, &shell, &mut std::io::stderr().lock())
@@ -650,8 +645,8 @@ pub(crate) fn lock_path(db_path: &Path) -> PathBuf {
 }
 
 /// Takes the pass lock. `None` (after saying so on `out`) means another pass holds it, which is no failure.
-fn pass_lock(path: &Path, out: &mut dyn Write) -> Result<Option<lock::PassLock>, String> {
-    let lock = lock::try_lock(path)?;
+fn pass_lock(path: &Path, out: &mut dyn Write) -> Result<Option<shared::lock::PassLock>, String> {
+    let lock = shared::lock::try_lock(path)?;
     if lock.is_none() {
         let _ = writeln!(out, "another pass is running");
     }
@@ -730,7 +725,7 @@ fn finish_pass(
 fn begin_live_pass(
     db_path: &Path,
     out: &mut dyn Write,
-) -> Result<Option<(lock::PassLock, store::Store)>, String> {
+) -> Result<Option<(shared::lock::PassLock, store::Store)>, String> {
     begin_live_pass_with(&lock_path(db_path), db_path, out)
 }
 
@@ -739,7 +734,7 @@ fn begin_live_pass_with(
     lock: &Path,
     db_path: &Path,
     out: &mut dyn Write,
-) -> Result<Option<(lock::PassLock, store::Store)>, String> {
+) -> Result<Option<(shared::lock::PassLock, store::Store)>, String> {
     if let Some(parent) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("{} cannot be created: {e}", parent.display()))?;
@@ -757,13 +752,13 @@ struct NoStation;
 impl intake_pass::Stations for NoStation {
     fn triage(
         &self,
-        _: &source::IssueText,
+        _: &shared::source::IssueText,
     ) -> intake_pass::Ran<Option<kiln_core::triage::TriageResult>> {
         intake_pass::Ran::Failed("a dry run calls no station".to_string())
     }
     fn plan(
         &self,
-        _: &source::IssueText,
+        _: &shared::source::IssueText,
         _: &intake_pass::TriageTexts,
         _: kiln_core::triage::Flow,
         _: Option<&str>,
@@ -908,7 +903,7 @@ mod tests {
 
     #[test]
     fn once_fails_when_anything_could_not_be_read_and_still_prints_the_table() {
-        let cfg = testutil::config(vec![testutil::project("p1", false)]);
+        let cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
         let mut report = ShadowReport {
             decisions: vec![],
             unplaced: vec![],
@@ -1021,7 +1016,7 @@ mod tests {
 
     #[test]
     fn a_key_whose_user_is_not_an_allowed_author_may_not_write() {
-        let url = testutil::serve(|_, req| {
+        let url = shared::testutil::serve(|_, req| {
             assert!(req["query"].as_str().unwrap().contains("viewer"));
             (
                 200,
@@ -1159,7 +1154,7 @@ mod tests {
     }
 
     fn cfg_with_intake(enabled: bool) -> Config {
-        let mut cfg = testutil::config(vec![testutil::project("p1", false)]);
+        let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
         cfg.intake = Ok(config::IntakeConfig {
             enabled,
             tools_dir: PathBuf::from("/srv/tools"),
@@ -1179,7 +1174,7 @@ mod tests {
     }
 
     fn cfg_with_merge(enabled: bool) -> Config {
-        let mut cfg = testutil::config(vec![testutil::project("p1", false)]);
+        let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
         cfg.merge = Ok(config::MergeConfig {
             enabled,
             integration_dir: PathBuf::from("/srv/w"),
@@ -1250,7 +1245,7 @@ mod tests {
         let e = merge_refusal(&cfg_with_merge(false), kiln.path(), false).unwrap_err();
         assert!(e.contains("[merge] enabled"), "{e}");
         // A missing or bad [merge] section is refused with its problems, not read as "off".
-        let e = merge_refusal(&testutil::config(vec![]), kiln.path(), false).unwrap_err();
+        let e = merge_refusal(&shared::testutil::config(vec![]), kiln.path(), false).unwrap_err();
         assert!(e.contains("[merge] section has problems"), "{e}");
     }
 
@@ -1263,7 +1258,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            merge_refusal(&testutil::config(vec![]), none.path(), true),
+            merge_refusal(&shared::testutil::config(vec![]), none.path(), true),
             Ok(())
         );
         let skill = root_with_merge_owner("skill");
@@ -1489,7 +1484,7 @@ mod tests {
         let e = intake_refusal(kiln.path(), &cfg_with_intake(false), false).unwrap_err();
         assert!(e.contains("[intake] enabled"), "{e}");
         // A missing or bad [intake] section is refused with its problems, not read as "off".
-        let missing = testutil::config(vec![]);
+        let missing = shared::testutil::config(vec![]);
         let e = intake_refusal(kiln.path(), &missing, false).unwrap_err();
         assert!(e.contains("[intake]"), "{e}");
     }
@@ -1503,7 +1498,7 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            intake_refusal(none.path(), &testutil::config(vec![]), true),
+            intake_refusal(none.path(), &shared::testutil::config(vec![]), true),
             Ok(())
         );
         let dir = tempfile::tempdir().unwrap();
@@ -1736,7 +1731,7 @@ mod tests {
             "a pass that finds the lock held must not open the database"
         );
         drop(first_lock);
-        // A dropped lock may stay held for a moment by a child another test is spawning (see `lock::is_free_soon`).
+        // A dropped lock may stay held for a moment by a child another test is spawning (see `shared::lock::is_free_soon`).
         let (_lock, _store) = (0..400)
             .find_map(|_| {
                 begin_live_pass(&db, &mut Vec::new()).unwrap().or_else(|| {
@@ -1754,7 +1749,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use shell::{Cmd, CmdOut, Recorder};
+    use shared::shell::{Cmd, CmdOut, Recorder};
 
     const NOW: i64 = 1_796_205_600;
 
@@ -1785,7 +1780,7 @@ mod tests {
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
             std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let mut cfg = testutil::config(vec![]);
+            let mut cfg = shared::testutil::config(vec![]);
             cfg.allowed_authors = vec!["u-1".into()];
             cfg.main_checkout = root.clone();
             cfg.worktrees = base.join("w");
@@ -1830,7 +1825,7 @@ mod tests {
     fn linear_server() -> (String, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
-        let url = testutil::serve(move |_, req| {
+        let url = shared::testutil::serve(move |_, req| {
             let query = req["query"].as_str().unwrap_or_default().to_string();
             if query.contains("viewer") {
                 return (
@@ -1850,9 +1845,9 @@ mod tests {
         let (url, linear_seen) = linear_server();
         let gh_calls = RefCell::new(Vec::new());
         let gh = || {
-            |args: &[String]| -> Result<String, source::SourceError> {
+            |args: &[String]| -> Result<String, shared::source::SourceError> {
                 gh_calls.borrow_mut().push(args.join(" "));
-                Err(source::SourceError::Transport("down".into()))
+                Err(shared::source::SourceError::Transport("down".into()))
             }
         };
         let recorder = Recorder::new(script);
@@ -1921,7 +1916,7 @@ mod tests {
     fn a_held_lock_opens_no_database_and_exits_0() {
         let w = MergeWorld::new(Some("kiln"), true);
         std::fs::create_dir_all(w.state()).unwrap();
-        let held = lock::try_lock(&merge_lock_path(&w.cfg.db_path))
+        let held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path))
             .unwrap()
             .unwrap();
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]);
@@ -2002,7 +1997,7 @@ mod tests {
         }
         // A live pass would hold the lock: it is free now.
         std::fs::create_dir_all(w.state()).unwrap();
-        assert!(lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)));
+        assert!(shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)));
     }
 
     #[test]
@@ -2054,7 +2049,7 @@ mod tests {
             "the scratch directory is removed"
         );
         assert!(
-            lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)),
+            shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)),
             "the lock is released"
         );
         assert!(
@@ -2157,7 +2152,7 @@ mod tests {
         assert_eq!(store.open_stop().unwrap(), None);
         assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
         assert!(
-            lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)),
+            shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)),
             "the lock is released"
         );
     }
@@ -2199,7 +2194,7 @@ mod tests {
     fn merge_clear_while_a_pass_runs_clears_nothing_and_says_so() {
         let w = MergeWorld::new(Some("kiln"), true);
         std::fs::create_dir_all(w.state()).unwrap();
-        let _held = lock::try_lock(&merge_lock_path(&w.cfg.db_path))
+        let _held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path))
             .unwrap()
             .unwrap();
         let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
@@ -2588,7 +2583,7 @@ mod tests {
     #[test]
     fn a_test_that_the_intake_skill_carries_the_owner_guard_line() {
         // The real file, not a copy.
-        let Some(root) = crate::testutil::cityloom_root() else {
+        let Some(root) = crate::shared::testutil::cityloom_root() else {
             return;
         };
         let skill = std::fs::read_to_string(root.join(".claude/skills/factory-intake/SKILL.md"))
@@ -2602,7 +2597,7 @@ mod tests {
 
     #[test]
     fn a_test_that_the_merge_skill_carries_the_owner_guard_line() {
-        let Some(root) = crate::testutil::cityloom_root() else {
+        let Some(root) = crate::shared::testutil::cityloom_root() else {
             return;
         };
         let skill = std::fs::read_to_string(root.join(".claude/skills/factory-merge/SKILL.md"))
@@ -2616,7 +2611,7 @@ mod tests {
 
     #[test]
     fn a_test_that_the_implement_skill_carries_the_owner_guard_line() {
-        let Some(root) = crate::testutil::cityloom_root() else {
+        let Some(root) = crate::shared::testutil::cityloom_root() else {
             return;
         };
         let skill = std::fs::read_to_string(root.join(".claude/skills/factory-implement/SKILL.md"))

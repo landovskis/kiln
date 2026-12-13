@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use kiln_core::queue::Candidate;
 
 use crate::intake_queue::{QueueSource, WorkingIssue};
-use crate::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError};
+use crate::shared::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError};
 
 pub const LINEAR_URL: &str = "https://api.linear.app/graphql";
 const PAGE: u32 = 50;
@@ -624,7 +624,7 @@ fn parse_time(s: &str) -> Result<i64, SourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::serve;
+    use crate::shared::testutil::serve;
 
     /// 2026-12-02 10:00:00 UTC.
     const SINCE: i64 = 1_796_205_600 - 7 * 86_400;

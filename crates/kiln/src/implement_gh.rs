@@ -15,7 +15,7 @@ use crate::github_write::{app_gh_cmd, scrub};
 use crate::implement_pass::to_review::{PrReading, ReviewReads, RollupCheck};
 use crate::merge_github::PrState;
 use crate::merge_station::PrHost;
-use crate::shell::{CmdOut, Shell};
+use crate::shared::shell::{CmdOut, Shell};
 
 /// A `gh api --paginate` read that returns this many items may have been cut off (GitHub lists at most 3000 files of a PR).
 const MAX_ITEMS: usize = 3000;
@@ -370,7 +370,7 @@ impl ReviewReads for AppGh<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Cmd, Recorder};
+    use crate::shared::shell::{Cmd, Recorder};
     use std::path::PathBuf;
 
     const TOKEN: &str = "ghs_APPTOKEN_0123456789";

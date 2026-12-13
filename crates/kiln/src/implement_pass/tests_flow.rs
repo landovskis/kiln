@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::faults_gate::FaultsOutcome;
 use crate::runner::plan_without_faults;
-use crate::source::IssueText;
+use crate::shared::source::IssueText;
 
 /// The first words of a revised plan, after its header.
 const REVISED: &str = "The faults were revised.";
@@ -486,7 +486,7 @@ fn file_bugs(
             &format!("Bug found by the tests of {id}: {}", bug.test),
             env.secrets,
         );
-        let at = |e: crate::source::SourceError| {
+        let at = |e: crate::shared::source::SourceError| {
             End::Failed(format!(
                 "{id}: the bug found by {} could not be filed: {e}",
                 bug.test

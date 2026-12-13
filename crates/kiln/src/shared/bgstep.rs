@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 
-use crate::shell::{Cmd, apply_env};
+use crate::shared::shell::{Cmd, apply_env};
 use crate::store::{Step, Store};
 
 /// Where a step's output goes. All three are made by the step's own start, never overwritten: the two logs are
@@ -428,7 +428,7 @@ fn group_cwds(pgid: libc::pid_t) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{RealShell, Shell};
+    use crate::shared::shell::{RealShell, Shell};
     use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::process::Command;

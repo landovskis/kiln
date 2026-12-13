@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::source::{SourceError, with_retries};
+use crate::shared::source::{SourceError, with_retries};
 
 /// Removes the issue's worktree (`<worktrees>/<lowercase identifier>`) and its
 /// local branch, never forcing either: a dirty or locked worktree is an error

@@ -8,11 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{self, Config};
 use crate::deploy_github::{DeployReads, LocalGit};
 use crate::deploy_pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
+use crate::shared::source::SecretString;
 use crate::site::Site;
-use crate::source::SecretString;
 use crate::{
-    MergeCmd, batch_cmd, github, integrate, linear, lock, merge_github, merge_pass, open_store,
-    render_pass, sandbox, shell, status, store,
+    MergeCmd, batch_cmd, github, integrate, linear, merge_github, merge_pass, open_store,
+    render_pass, sandbox, shared::lock, shared::shell, status, store,
 };
 
 /// Whether a run acts or only looks.
@@ -539,7 +539,7 @@ pub fn run_merge_loop(
 ) -> LoopOutcome {
     crate::repos::each(
         args,
-        &crate::shell::RealShell {
+        &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,
         },
         err,
@@ -640,7 +640,7 @@ pub fn run_deploy_loop(
 ) -> LoopOutcome {
     crate::repos::each(
         args,
-        &crate::shell::RealShell {
+        &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,
         },
         err,
@@ -790,7 +790,8 @@ mod tests {
             let root = base.join("repo");
             let factory = root.join(".claude/factory");
             std::fs::create_dir_all(&factory).unwrap();
-            let committed = crate::testutil::committed_root().join(".claude/factory/config.json");
+            let committed =
+                crate::shared::testutil::committed_root().join(".claude/factory/config.json");
             std::fs::copy(committed, factory.join("config.json")).unwrap();
             std::fs::write(
                 factory.join("owners.json"),
@@ -844,13 +845,13 @@ mod tests {
 
     #[test]
     fn the_deploy_site_is_the_constant_without_a_workspace() {
-        let cfg = crate::testutil::config(vec![]);
+        let cfg = crate::shared::testutil::config(vec![]);
         assert_eq!(deploy_site(&cfg), Ok("https://cityloom.app".to_string()));
     }
 
     #[test]
     fn deploy_site_is_per_repo_of_the_product() {
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.workspace = Some(crate::config::WorkspaceConfig {
             dir: PathBuf::from("/w"),
         });
@@ -886,7 +887,7 @@ mod tests {
 
     #[test]
     fn in_a_workspace_the_deploy_site_is_the_one_of_the_clones_repo() {
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.workspace = Some(crate::config::WorkspaceConfig {
             dir: PathBuf::from("/w"),
         });
@@ -901,7 +902,7 @@ mod tests {
 
     #[test]
     fn a_workspace_repository_without_a_site_is_refused_with_one_line() {
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.repo = "o/a".into();
         cfg.workspace = Some(crate::config::WorkspaceConfig {
             dir: PathBuf::from("/w"),
@@ -952,7 +953,7 @@ mod tests {
     fn merge_loop_reports_lock_busy_when_the_lock_is_held() {
         let w = World::new("kiln");
         std::fs::create_dir_all(w.state()).unwrap();
-        let held = crate::lock::try_lock(&merge_lock_path(&w.state().join("kiln.db")))
+        let held = crate::shared::lock::try_lock(&merge_lock_path(&w.state().join("kiln.db")))
             .unwrap()
             .unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());

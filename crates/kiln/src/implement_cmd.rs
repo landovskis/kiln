@@ -24,7 +24,6 @@ use kiln_core::pr_text::PrInput;
 use kiln_core::trust::Trust;
 
 use crate::batch_cmd::BatchPy;
-use crate::bgstep::RealSpawner;
 use crate::config::{Config, GateSandboxConfig, RunnerConfig};
 use crate::evidence::{self, Timing};
 use crate::evidence_app::{AppCapturer, RoutedCapturer, SandboxRunner};
@@ -50,13 +49,14 @@ use crate::linear::LinearClient;
 use crate::merge_real::RealPreparer;
 use crate::merge_station::PrepOutcome;
 use crate::sandbox::{Process, Sandbox, Sbx};
-use crate::shell::{Cmd, Shell};
+use crate::shared::bgstep::RealSpawner;
+use crate::shared::shell::{Cmd, Shell};
+use crate::shared::source::{SecretString, SourceError};
 use crate::sonar::SonarReads;
-use crate::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
 use crate::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::write::{IssueCreator, IssueWriter};
-use crate::{config, lock, status};
+use crate::{config, shared::lock, status};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -1043,8 +1043,8 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    use crate::shell::{CmdOut, Recorder};
-    use crate::testutil::{config as test_config, project, serve};
+    use crate::shared::shell::{CmdOut, Recorder};
+    use crate::shared::testutil::{config as test_config, project, serve};
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -1466,7 +1466,7 @@ mod tests {
     #[derive(Default)]
     struct Spawns(RefCell<Vec<Vec<String>>>);
 
-    impl crate::bgstep::Spawner for Spawns {
+    impl crate::shared::bgstep::Spawner for Spawns {
         fn spawn(
             &self,
             wrapper: &Cmd,

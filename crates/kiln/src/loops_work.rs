@@ -13,8 +13,8 @@ use crate::implement_pass::ImplementOpts;
 use crate::intake_pass::{self, IntakeOpts, IntakeReport};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
-use crate::shell::RealShell;
-use crate::source::SecretString;
+use crate::shared::shell::RealShell;
+use crate::shared::source::SecretString;
 use crate::{faults_gate, github, sandbox, triage_cmd};
 
 /// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
@@ -58,7 +58,7 @@ pub fn run_intake_loop(
     };
     intake_in_primary(
         args,
-        &crate::shell::RealShell {
+        &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,
         },
         err,
@@ -73,7 +73,7 @@ pub fn run_intake_loop(
 /// clone that cannot be prepared never reaches `pass`, so a secondary never takes the primary's place.
 fn intake_in_primary(
     args: &LoopArgs,
-    shell: &dyn crate::shell::Shell,
+    shell: &dyn crate::shared::shell::Shell,
     err: &mut dyn Write,
     load: &dyn Fn(&LoopArgs) -> Result<crate::config::Config, String>,
     pass: &mut dyn FnMut(&LoopArgs, crate::config::Config, &mut dyn Write) -> LoopOutcome,
@@ -217,7 +217,7 @@ pub fn run_implement_loop(
 ) -> LoopOutcome {
     crate::repos::each(
         args,
-        &crate::shell::RealShell {
+        &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,
         },
         err,
@@ -300,7 +300,7 @@ mod tests {
     use super::*;
     use crate::config::{Config, ProductConfig, ProductRepo};
     use crate::implement_pass::ImplementReport;
-    use crate::shell::{CmdOut, Recorder};
+    use crate::shared::shell::{CmdOut, Recorder};
     use std::path::Path;
 
     /// A workspace of one product with the repositories `o/a` (primary) and `o/b`, and `o/c` of no product.
@@ -333,7 +333,7 @@ mod tests {
                 .unwrap(),
             name.file_name().unwrap().to_str().unwrap()
         );
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.repo = repo;
         cfg.products = vec![ProductConfig {
             name: "A".into(),
@@ -450,7 +450,7 @@ mod tests {
         let args = workspace(dir.path(), &["o/a"]);
         let shell = Recorder::new(vec![Recorder::ok("")]);
         let (_, passes) = run(&args, &shell, &mut Vec::new(), &|_| {
-            Ok(crate::testutil::config(vec![]))
+            Ok(crate::shared::testutil::config(vec![]))
         });
         assert_eq!(passes, ["o/r"]);
     }

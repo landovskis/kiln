@@ -883,7 +883,7 @@ mod tests {
 
     #[test]
     fn the_real_web_folder_maps_each_script_to_its_pages() {
-        let Some(root) = crate::testutil::cityloom_root() else {
+        let Some(root) = crate::shared::testutil::cityloom_root() else {
             return;
         };
         let site = read_site(&root);
@@ -1152,7 +1152,7 @@ mod tests {
     #[test]
     fn every_script_and_style_sheet_of_the_real_web_folder_has_a_page() {
         // The mapping is read from the pages' own references, so it cannot rot; this fails when a file of web/ is loaded by nothing.
-        let Some(root) = crate::testutil::cityloom_root() else {
+        let Some(root) = crate::shared::testutil::cityloom_root() else {
             return;
         };
         let web = root.join("web");

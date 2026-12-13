@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use crate::github::GhRunner;
 use crate::integrate::{IGh, IntegrationPr, MergeRead, PrBranch};
-use crate::shell::{Cmd, CmdOut, RealShell, Shell};
-use crate::source::{SourceError, with_retries};
+use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
+use crate::shared::source::{SourceError, with_retries};
 
 /// The limit of a git read, and of a fetch.
 const GIT_READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -2212,22 +2212,22 @@ mod tests {
     }
 
     /// A shell the test keeps a hand on after `with_shell` took the box.
-    struct Shared(std::rc::Rc<crate::shell::Recorder>);
+    struct Shared(std::rc::Rc<crate::shared::shell::Recorder>);
 
-    impl crate::shell::Shell for Shared {
-        fn run(&self, cmd: &crate::shell::Cmd) -> crate::shell::CmdOut {
+    impl crate::shared::shell::Shell for Shared {
+        fn run(&self, cmd: &crate::shared::shell::Cmd) -> crate::shared::shell::CmdOut {
             self.0.run(cmd)
         }
     }
 
     #[test]
     fn a_git_read_has_a_limit_and_one_that_times_out_is_a_failed_read() {
-        let timed_out = || crate::shell::CmdOut {
+        let timed_out = || crate::shared::shell::CmdOut {
             stdout: String::new(),
             stderr: String::new(),
             status: None,
         };
-        let recorder = std::rc::Rc::new(crate::shell::Recorder::new(vec![
+        let recorder = std::rc::Rc::new(crate::shared::shell::Recorder::new(vec![
             timed_out(),
             timed_out(),
             timed_out(),

@@ -10,8 +10,8 @@ use kiln_core::facts::PrFacts;
 use serde_json::Value;
 
 use crate::intake_queue::{OpenPrs, TakenElsewhere};
-use crate::shell::{Cmd, CmdOut, Shell};
-use crate::source::{BranchPrs, PrSource, SourceError};
+use crate::shared::shell::{Cmd, CmdOut, Shell};
+use crate::shared::source::{BranchPrs, PrSource, SourceError};
 
 /// Runs `gh` with the arguments and gives its standard output. A trait so
 /// tests can feed recorded JSON without running `gh`.
@@ -444,8 +444,8 @@ mod tests {
         }
     }
 
-    fn timed_out() -> crate::shell::CmdOut {
-        crate::shell::CmdOut {
+    fn timed_out() -> crate::shared::shell::CmdOut {
+        crate::shared::shell::CmdOut {
             stdout: String::new(),
             stderr: String::new(),
             status: None,
@@ -454,7 +454,8 @@ mod tests {
 
     #[test]
     fn a_gh_read_that_times_out_is_a_failed_read_with_the_limit_set() {
-        let shell = crate::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]);
+        let shell =
+            crate::shared::shell::Recorder::new(vec![timed_out(), timed_out(), timed_out()]);
         let gh = ShellGh { shell: &shell };
         let args = vec!["pr".to_string(), "view".to_string(), "7".to_string()];
         assert!(gh.run(&args).unwrap_err().to_string().contains("timed out"));
@@ -482,12 +483,12 @@ mod tests {
 
     #[test]
     fn a_shell_gh_gives_its_output_and_quotes_a_failure_redacted() {
-        let ok = |out: &str, err: &str, code: i32| crate::shell::CmdOut {
+        let ok = |out: &str, err: &str, code: i32| crate::shared::shell::CmdOut {
             stdout: out.into(),
             stderr: err.into(),
             status: Some(code),
         };
-        let shell = crate::shell::Recorder::new(vec![
+        let shell = crate::shared::shell::Recorder::new(vec![
             ok("[1]", "", 0),
             ok("", "HTTP 401 Bearer abcdef0123456789abcdef", 1),
             ok("[{}]", "", 1),

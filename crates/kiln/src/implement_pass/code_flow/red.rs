@@ -25,7 +25,7 @@ use crate::implement_pass::{
     round_of,
 };
 use crate::import::{ImportCtx, ImportRefusal};
-use crate::source::IssueText;
+use crate::shared::source::IssueText;
 
 /// The step name of the red gate's lease.
 const GATE: &str = "red";

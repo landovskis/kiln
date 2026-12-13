@@ -309,8 +309,8 @@ pub fn last_merge_pass_line(last: Option<&MergePass>, stop: Option<&MergeStop>) 
 mod tests {
     use super::*;
     use crate::shadow::ProjectError;
+    use crate::shared::testutil::{config, project};
     use crate::store::Decision;
-    use crate::testutil::{config, project};
     use kiln_core::facts::IssueKey;
 
     #[test]

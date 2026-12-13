@@ -17,7 +17,7 @@ use crate::merge_station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome,
     ProjectChecks, SonarSource, StationResult, prepare_pr,
 };
-use crate::shell::Shell;
+use crate::shared::shell::Shell;
 use crate::store::Store;
 
 /// Runs the `merge` station for an issue in the sandbox: its worktree `dir` at `head`, `given` as its `## Given` section.
@@ -202,7 +202,7 @@ mod tests {
     use crate::batch_cmd::Secret;
     use crate::implement_pass::GreenReq;
     use crate::merge_github::PrState;
-    use crate::shell::RealShell;
+    use crate::shared::shell::RealShell;
     use crate::sonar::{SonarIssue, SonarReport};
     use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
 
@@ -792,7 +792,7 @@ mod tests {
         let shell = RealShell {
             interrupted: || false,
         };
-        let mut cfg = crate::testutil::config(vec![]);
+        let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.github_base = "main".into();
         cfg.repo = "o/r".into();
         let publisher = Pub {
