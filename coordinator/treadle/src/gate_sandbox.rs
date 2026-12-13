@@ -27,6 +27,13 @@ use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxS
 pub const GATE_PREFIX: &str = "treadle-gate-";
 /// Where the clone is inside the sandbox: the path `provision.sh` expects.
 pub(crate) const CLONE: &str = "/work/repo";
+
+/// The step that puts the workspace at `CLONE`: a clone is moved, but a linked worktree is bind-mounted (`sbx` cannot clone
+/// it), and a mount cannot be moved, so it is copied: the station and the gate then work on the sandbox's own copy.
+pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<String> {
+    let verb: &[&str] = if crate::sandbox::worktree_common_dir(workspace).is_some() { &["cp", "-a"] } else { &["mv"] };
+    verb.iter().map(|s| s.to_string()).chain([workspace.to_string_lossy().into_owned(), CLONE.to_string()]).collect()
+}
 pub(crate) const MAIN_MOUNT: &str = "/opt/treadle/main";
 pub(crate) const TILES_MOUNT: &str = "/opt/treadle/tiles";
 /// The trusted `gate.py`, run in place from the read-only main checkout: it imports `scripts/ci/ci_changes.py` and its own
@@ -372,7 +379,6 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
     let uid = job.restricted_uid;
     let restricted = ExecUser::Uid(uid);
     let owner = format!("{uid}:{uid}");
-    let workspace = job.workspace.to_string_lossy();
     let root = |command: &[String], timeout| must(sandbox, name, ExecUser::Root, &[], None, command, timeout);
 
     // Only the registries, while the tools and the locked dependencies are fetched.
@@ -382,7 +388,7 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
     // The clone lands at the workspace's own path; provision.sh knows it at CLONE. No model credential is copied.
     let setup: Vec<Vec<String>> = vec![
         argv(&["mkdir", "-p", "/work"]),
-        vec!["mv".into(), workspace.to_string(), CLONE.into()],
+        place_workspace(&job.workspace),
         vec!["useradd".into(), "-u".into(), uid.to_string(), "-m".into(), "-d".into(), HOME.into(), "-s".into(), "/bin/sh".into(), "station".into()],
         vec!["git".into(), "config".into(), "--file".into(), format!("{HOME}/.gitconfig"), "safe.directory".into(), CLONE.into()],
         vec!["chown".into(), "-h".into(), owner.clone(), format!("{HOME}/.gitconfig")],
@@ -767,6 +773,18 @@ mod tests {
 
     fn is_exec(call: &Call, first: &str) -> bool {
         matches!(call, Call::Exec { argv, .. } if argv.first().is_some_and(|a| a == first))
+    }
+
+    #[test]
+    fn a_worktree_is_copied_into_place_and_a_clone_is_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        std::fs::create_dir_all(plain.join(".git")).unwrap();
+        assert_eq!(place_workspace(&plain), vec!["mv".to_string(), plain.to_string_lossy().into_owned(), CLONE.to_string()]);
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".git"), "gitdir: /r/main/.git/worktrees/w\n").unwrap();
+        assert_eq!(place_workspace(&work), vec!["cp".to_string(), "-a".into(), work.to_string_lossy().into_owned(), CLONE.to_string()]);
     }
 
     #[test]

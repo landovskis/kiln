@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gate_sandbox::Stop;
 use crate::gate_sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must,
+    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, place_workspace,
 };
 use crate::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
 use crate::runner_scan::{Refusal, build_list};
@@ -109,7 +109,6 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     }
     let uid = cfg.restricted_uid;
     let owner = format!("{uid}:{uid}");
-    let workspace_text = workspace.to_string_lossy();
     let root = |step: &str, command: &[String], timeout: Duration| {
         if interrupted() {
             return Err(interrupted_run());
@@ -118,7 +117,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     };
     // The clone lands at the workspace's own path; provision.sh knows it at CLONE.
     let (early, late): (Vec<_>, Vec<_>) = setup_commands(uid, CLONE).into_iter().partition(|step| before_the_fetch(step));
-    let place = [argv(&["mkdir", "-p", "/work"]), vec!["mv".to_string(), workspace_text.into_owned(), CLONE.to_string()]];
+    let place = [argv(&["mkdir", "-p", "/work"]), place_workspace(workspace)];
     for (index, step) in place.iter().chain(&early).enumerate() {
         root(&format!("setup step {index}"), step, SETUP_TIMEOUT)?;
     }

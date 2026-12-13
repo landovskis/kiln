@@ -59,7 +59,7 @@ fn valid_mount_path(path: &str) -> bool {
 
 /// The repository's own git directory when `source` is a linked worktree (its `.git` is a file reading
 /// `gitdir: <repo>/.git/worktrees/<name>`), else `None`. `sbx create --clone` refuses a worktree.
-fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(source.join(".git")).ok()?;
     let gitdir = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     let parent = gitdir.parent()?;

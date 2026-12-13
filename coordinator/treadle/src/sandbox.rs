@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 mod net;
 pub use net::Network;
+pub(crate) use net::worktree_common_dir;
 
 /// What a sandbox is created from and with.
 #[derive(Debug, Clone, PartialEq, Eq)]
