@@ -1,0 +1,235 @@
+//! Fixtures and fake sources for tests. The fakes record every call, so a test
+//! can show that only reads happened.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+use kiln_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
+use kiln_core::place::PlaceConfig;
+
+use crate::config::{Config, ProjectConfig, StateNames};
+use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
+
+pub fn project(id: &str, paused: bool) -> ProjectConfig {
+    ProjectConfig { name: format!("name-{id}"), linear_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
+}
+
+pub fn project_in(id: &str, team: &str) -> ProjectConfig {
+    ProjectConfig { team: team.to_string(), ..project(id, false) }
+}
+
+pub fn config(projects: Vec<ProjectConfig>) -> Config {
+    Config {
+        repo: "o/r".to_string(),
+        allowed_authors: vec![],
+        place: PlaceConfig {
+            intake: "Todo".to_string(),
+            fallback: vec!["Triage".to_string(), "Backlog".to_string()],
+            working: "In Progress".to_string(),
+            review: "In Review".to_string(),
+            closed: vec!["Done".to_string(), "Canceled".to_string(), "Duplicate".to_string()],
+            wait_labels: vec!["S-needs-review".to_string()],
+        },
+        caps_in_flight: 5,
+        caps_awaiting_approval: 3,
+        rounds_accept: 3,
+        worktrees: PathBuf::from("w"),
+        main_checkout: PathBuf::from("."),
+        done_state: "Done".to_string(),
+        feasible_label: "S-feasible".to_string(),
+        needs_review_label: "S-needs-review".to_string(),
+        needs_setup_label: "S-needs-setup".to_string(),
+        deploy_failed_label: "S-deploy-failed".to_string(),
+        projects,
+        products: vec![],
+        workspace: None,
+        db_path: PathBuf::from("db"),
+        linear_token_file: PathBuf::from("t"),
+        runner: Err(Vec::new()),
+        intake: Err(Vec::new()),
+        merge: Err(Vec::new()),
+        rounds_red: 3,
+        rounds_green: 3,
+        rounds_review: 3,
+        rounds_evidence: 3,
+        github_base: "main".to_string(),
+        evidence_branch: "factory-evidence".to_string(),
+        linear_team: "Cityloom".to_string(),
+        states: StateNames { working: "In Progress".to_string(), review: "In Review".to_string(), triage: "Triage".to_string(), done: "Done".to_string() },
+        implement: Err(Vec::new()),
+        daemon: Ok(Default::default()),
+        hooks: Ok(None),
+    }
+}
+
+pub fn issue(n: u32, state: &str, project_id: Option<&str>) -> RawIssue {
+    RawIssue {
+        key: IssueKey { repo: "o/r".to_string(), identifier: format!("CLM-{n}") },
+        title: format!("Title {n}"),
+        state: state.to_string(),
+        labels: vec![],
+        project_id: project_id.map(str::to_string),
+        branch: format!("factory/clm-{n}"),
+        comments: vec![],
+    }
+}
+
+#[derive(Default)]
+pub struct FakeIssues {
+    /// What the team's read answers: every issue of the team, whatever its project.
+    pub by_team: HashMap<String, Result<Vec<RawIssue>, SourceError>>,
+    pub calls: RefCell<Vec<String>>,
+}
+
+impl IssueSource for FakeIssues {
+    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
+        self.calls.borrow_mut().push(format!("issues_for_team {team} {} done {done_state} since {done_since}", states.join(",")));
+        self.by_team.get(team).cloned().unwrap_or(Ok(vec![]))
+    }
+}
+
+#[derive(Default)]
+pub struct FakeOthers {
+    pub calls: RefCell<Vec<String>>,
+    /// Branches that have a merged factory PR.
+    pub merged: HashSet<String>,
+    /// Issue identifiers whose worktree cannot be read.
+    pub failing_worktrees: HashSet<String>,
+    /// The factory PR of a branch, open or not.
+    pub prs: HashMap<String, PrFacts>,
+}
+
+impl PrSource for FakeOthers {
+    fn prs_for_branch(&self, branch: &str) -> Result<BranchPrs, SourceError> {
+        self.calls.borrow_mut().push(format!("prs_for_branch {branch}"));
+        Ok(BranchPrs { pr: self.prs.get(branch).cloned(), merged: self.merged.contains(branch) })
+    }
+}
+
+impl GitSource for FakeOthers {
+    fn worktree(&self, identifier: &str) -> Result<Option<WorktreeFacts>, SourceError> {
+        self.calls.borrow_mut().push(format!("worktree {identifier}"));
+        if self.failing_worktrees.contains(identifier) {
+            return Err(SourceError::Command(format!("{identifier} is not a repository")));
+        }
+        Ok(None)
+    }
+}
+
+/// One request a local test server received.
+pub struct Request {
+    pub path: String,
+    /// Header (name lower-cased, value) pairs.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> &str {
+        self.headers.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v.as_str())
+    }
+}
+
+/// A local HTTP server: `handler(request)` gives (status, body). Returns its base URL.
+pub fn serve_http(handler: impl Fn(&Request) -> (u16, String) + Send + 'static) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap_or(0);
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut headers = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
+                }
+            }
+            let length = headers.iter().find(|(n, _)| n == "content-length").and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let (status, answer) = handler(&Request { path, headers, body });
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    url
+}
+
+/// A local GraphQL server: `handler(authorization, request json)` gives (status, body).
+/// Returns the endpoint URL.
+pub fn serve(handler: impl Fn(&str, &serde_json::Value) -> (u16, String) + Send + 'static) -> String {
+    let base = serve_http(move |r| {
+        let request = serde_json::from_slice(&r.body).unwrap_or(serde_json::Value::Null);
+        handler(r.header("authorization"), &request)
+    });
+    format!("{base}/graphql")
+}
+
+/// A product of these repositories (the first is the primary), for a test that routes by repository.
+pub fn product_of(repos: &[&str]) -> crate::config::ProductConfig {
+    crate::config::ProductConfig {
+        name: "Prod".to_string(),
+        team: "Cityloom".to_string(),
+        paused_projects: vec![],
+        repos: repos.iter().map(|r| crate::config::ProductRepo { repo: (*r).to_string(), site: None }).collect(),
+    }
+}
+
+/// A plan record's comment body: the header, then the plan.
+pub fn plan_body(plan: &str) -> String {
+    kiln_core::intake_text::plan(plan)
+}
+
+/// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,
+/// so `config.json`, `owners.json` and the gates are found where the code looks for them in a cityloom checkout. The
+/// root's name holds a hash of the link's target, so two checkouts testing at once do not share a link.
+pub fn committed_root() -> PathBuf {
+    let factory_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory");
+    let target = std::fs::canonicalize(factory_dir).unwrap();
+    let mut hasher = DefaultHasher::new();
+    target.hash(&mut hasher);
+    let root = std::env::temp_dir().join(format!("kiln-committed-root-{}-{:x}", std::process::id() / 100_000, hasher.finish()));
+    let factory = root.join(".claude/factory");
+    std::fs::create_dir_all(factory.parent().unwrap()).unwrap();
+    // Another test thread may make it first; the link is the same.
+    let _ = std::os::unix::fs::symlink(target, &factory);
+    root
+}
+
+/// A cityloom checkout (its `web/`, `website/` and `.claude/skills`), named by `CITYLOOM_ROOT`; `None` skips the tests that read
+/// the product's own files, which are not in this repository.
+pub fn cityloom_root() -> Option<PathBuf> {
+    let root = std::env::var_os("CITYLOOM_ROOT").map(PathBuf::from);
+    if root.is_none() {
+        eprintln!("skipped: set CITYLOOM_ROOT to a cityloom checkout to run this test");
+    }
+    root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn committed_root_links_this_checkout() {
+        let factory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory").canonicalize().unwrap();
+        let root = committed_root();
+        assert_eq!(root.join(".claude/factory").canonicalize().unwrap(), factory);
+        let mut hasher = DefaultHasher::new();
+        factory.hash(&mut hasher);
+        assert!(root.to_str().unwrap().ends_with(&format!("-{:x}", hasher.finish())));
+    }
+}

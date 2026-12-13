@@ -1,0 +1,34 @@
+# CLAUDE.md
+
+Kiln is the software factory's coordinator, a Rust workspace with the factory's Python gates beside it. It serves another
+repository (CityLoom): paths such as `.claude/factory/...`, `.claude/skills/...` and `/opt/kiln/main/...` name files there,
+not here.
+
+Layout: every crate is in `crates/` (`kiln`, the command and daemon; `kiln-core`, the pure decisions; `kiln-api`, the types
+the GUI and its server share; `kiln-gui`, the Leptos front end; `kiln-gui-server`, its read-only API; `kiln-gui-bin`, the
+`kiln-gui` command). The root `Cargo.toml` is only the workspace. `scripts/factory/` holds the Python gates and the
+factory's settings; they expect to sit in the served repository's `.claude/factory/` and do not run on their own here.
+`deploy/` holds example configuration, `docs/coordinator.md` the guide.
+
+## Commands
+
+`just` lists the recipes.
+
+```sh
+just test          # cargo test --workspace
+just lint          # clippy, warnings fail
+just format        # rustfmt; `just format-check` only checks, as CI does
+just build-wasm    # type-check of the GUI's wasm-only code
+just build-gui     # trunk, into crates/kiln-gui/dist
+just check         # everything
+```
+
+CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build-gui`: the trunk build is checked only by `just check`.
+
+## Conventions
+
+- `crates/kiln/src` is grouped by feature: see `crates/kiln/CLAUDE.md`.
+- Tests that read the served repository's own files run when `CITYLOOM_ROOT` names a checkout of it, and are skipped
+  otherwise.
+- After renaming or moving a checkout run `cargo clean`: built tests remember the old path.
+- Test-driven: write the failing test first.
