@@ -51,6 +51,8 @@ pub struct NowRow {
     pub title: String,
     pub href: String,
     pub what: String,
+    /// The task within the phase, when one is known ("green gate running", "testwriter failed").
+    pub task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +114,7 @@ impl OverviewVm {
                             title: n.title.clone().unwrap_or_else(|| n.key.clone()),
                             href: Route::Issue(n.key.clone()).href(),
                             what: n.what.clone(),
+                            task: n.task.clone(),
                         })
                         .collect(),
                 })
@@ -158,6 +161,8 @@ mod tests {
         let city = &vm.projects[0];
         assert_eq!((city.state, city.loops_in_flight.as_str(), city.prs_awaiting.as_str()), ("Active", "2/5", "1"));
         let now: Vec<(&str, &str, &str, &str)> = city.now.iter().map(|n| (n.key.as_str(), n.title.as_str(), n.href.as_str(), n.what.as_str())).collect();
+        assert_eq!(city.now[0].task.as_deref(), Some("testwriter failed"));
+        assert_eq!(city.now[1].task, None);
         assert_eq!(
             now,
             [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],

@@ -74,7 +74,7 @@ mod tests {
                 in_flight: 1,
                 prs_awaiting: 2,
                 waiting: 3,
-                now: vec![NowItem { key: "CLM-1".into(), title: Some("T".into()), what: "to build".into() }],
+                now: vec![NowItem { key: "CLM-1".into(), title: Some("T".into()), what: "to build".into(), task: None }],
             }],
             limits: limits(),
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],

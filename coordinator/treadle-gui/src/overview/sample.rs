@@ -16,8 +16,13 @@ pub fn overview() -> Overview {
                 prs_awaiting: 1,
                 waiting: 2,
                 now: vec![
-                    NowItem { key: "CLM-904".into(), title: Some("Widen the street editor".into()), what: "building".into() },
-                    NowItem { key: "CLM-901".into(), title: None, what: "reviewing".into() },
+                    NowItem {
+                        key: "CLM-904".into(),
+                        title: Some("Widen the street editor".into()),
+                        what: "building".into(),
+                        task: Some("testwriter failed".into()),
+                    },
+                    NowItem { key: "CLM-901".into(), title: None, what: "reviewing".into(), task: None },
                 ],
             },
             ProjectSummary { name: "forge".into(), paused: true, in_flight: 0, prs_awaiting: 0, waiting: 0, now: vec![] },
@@ -27,7 +32,7 @@ pub fn overview() -> Overview {
                 in_flight: 1,
                 prs_awaiting: 3,
                 waiting: 1,
-                now: vec![NowItem { key: "TOOLS-6".into(), title: Some("Plan the thing".into()), what: "planning".into() }],
+                now: vec![NowItem { key: "TOOLS-6".into(), title: Some("Plan the thing".into()), what: "planning".into(), task: None }],
             },
         ],
         limits: Limits {

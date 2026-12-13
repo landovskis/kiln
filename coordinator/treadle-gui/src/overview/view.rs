@@ -87,6 +87,7 @@ fn NowRowView(row: NowRow) -> impl IntoView {
                 <span class="title">{show(&row.title)}</span>
             </a>
             <span class="detail">{show(&row.what)}</span>
+            {row.task.clone().map(|task| view! { <span class="detail task">{show(&task)}</span> })}
         </li>
     }
 }
@@ -156,7 +157,12 @@ mod tests {
     fn hostile_text_in_every_stored_field_stays_text() {
         let mut o = sample::overview();
         o.projects[0].name = "<script>alert(1)</script>".into();
-        o.projects[0].now = vec![treadle_api::NowItem { key: "<i>k</i>".into(), title: Some("<b onclick=x>now</b>".into()), what: "<u>w</u>".into() }];
+        o.projects[0].now = vec![treadle_api::NowItem {
+            key: "<i>k</i>".into(),
+            title: Some("<b onclick=x>now</b>".into()),
+            what: "<u>w</u>".into(),
+            task: Some("<s>t</s>".into()),
+        }];
         o.waiting[0].detail = "&lt;i&gt;<svg onload=x>".into();
         o.limits.merging = Some(treadle_api::MergingNote { held: true, reason: "<iframe src=x>".into() });
         let h = render(&o);

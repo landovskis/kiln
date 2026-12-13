@@ -85,6 +85,17 @@ CREATE TABLE station_attempts (
     started_at INTEGER NOT NULL,
     ended_at INTEGER NOT NULL
 );
+CREATE TABLE steps (
+    issue TEXT NOT NULL,
+    step TEXT NOT NULL,
+    head TEXT NOT NULL,
+    pid INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    heavy INTEGER NOT NULL,
+    verdict_path TEXT,
+    PRIMARY KEY (issue, step)
+);
 CREATE TABLE intake_passes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     started_at INTEGER NOT NULL,

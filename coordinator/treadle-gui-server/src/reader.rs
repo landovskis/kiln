@@ -239,6 +239,16 @@ impl Reader {
         })
     }
 
+    /// The gates running now: `(issue, step)` of each lease not yet expired at `now`, oldest first. A database without
+    /// the table reads as none.
+    pub fn running_steps(&self, now: i64) -> Result<Vec<(String, String)>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db.prepare("SELECT issue, step FROM steps WHERE expires_at > ?1 ORDER BY started_at")?;
+            let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
+        })
+    }
+
     /// The newest `limit` deploy actions of any issue of `repo`, newest first.
     pub fn recent_deploy_actions(&self, repo: &str, limit: usize) -> Result<Vec<DeployRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);

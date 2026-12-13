@@ -33,6 +33,9 @@ pub struct NowItem {
     pub title: Option<String>,
     /// Where the issue is, as a phrase ("to build").
     pub what: String,
+    /// The task within that phase: a gate or station running now ("green gate running"), else the last station's
+    /// outcome ("testwriter failed"); none when nothing has run for the issue.
+    pub task: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
