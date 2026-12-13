@@ -4,6 +4,10 @@
 default:
     @just --list
 
+# Build every crate of the workspace.
+build:
+    cargo build --workspace
+
 # Every test of the workspace.
 test:
     cargo test --workspace
@@ -28,5 +32,5 @@ format:
 format-check:
     cargo fmt --all --check
 
-# Everything.
+# Every check: format, lint, tests and both GUI builds.
 check: format-check lint test build-wasm build-gui
