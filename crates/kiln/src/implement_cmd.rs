@@ -1564,7 +1564,7 @@ mod tests {
 
     #[test]
     fn start_up_removes_stale_gate_sandboxes() {
-        use crate::runner_testkit::Fake;
+        use crate::sandbox::runner_testkit::Fake;
         use crate::sandbox::{ExecOutput, SandboxError};
         let now = 1_800_000_000;
         let ok = || {

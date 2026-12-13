@@ -25,8 +25,8 @@ use crate::faults_gate::{FaultsCheck, FaultsOutcome};
 use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
 use crate::linear::projects::Scope;
 use crate::linear::write::IssueWriter;
-use crate::runner::{StationJob, run_station};
 use crate::sandbox::Sandbox;
+use crate::sandbox::runner::{StationJob, run_station};
 use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
 use crate::triage_cmd::{issue_block_all, read_texts, run_result};
@@ -972,7 +972,7 @@ impl ClaudeStations<'_> {
             secrets: self.secrets,
             workspace: None,
             export_from: None,
-            mode: crate::runner::StationMode::Default,
+            mode: crate::sandbox::runner::StationMode::Default,
             provision: None,
             provisioning: None,
             max_bundle_bytes: 0,

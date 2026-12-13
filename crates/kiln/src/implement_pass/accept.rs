@@ -679,7 +679,7 @@ fn save(
         .create(&folder)
         .map_err(|e| fail(&folder, &e))?;
     for (file_name, bytes) in &owner.files {
-        if !crate::runner_owner::plain_output(file_name) {
+        if !crate::sandbox::runner_owner::plain_output(file_name) {
             return Err(End::Failed(format!(
                 "the product owner left a file named {file_name:?}, which is not a plain name"
             )));

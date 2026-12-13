@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::*;
 use crate::faults_gate::FaultsOutcome;
-use crate::runner::plan_without_faults;
+use crate::sandbox::runner::plan_without_faults;
 use crate::shared::source::IssueText;
 
 /// The first words of a revised plan, after its header.

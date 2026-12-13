@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use crate::gate_sandbox::{MAX_FILE, MAX_TOTAL};
-use crate::runner_scan::{LIST_AFTER_PATH, LIST_PATH};
+use crate::sandbox::runner_scan::{LIST_AFTER_PATH, LIST_PATH};
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
 
 /// The most pictures one judgment may return.
@@ -183,9 +183,9 @@ mod tests {
     use kiln_core::provider::{Outcome, Station};
 
     use crate::config::GateSandboxConfig;
-    use crate::runner::{StationJob, StationRun, run_station};
-    use crate::runner_provision::{Provisioning, Role};
-    use crate::runner_testkit::{
+    use crate::sandbox::runner::{StationJob, StationRun, run_station};
+    use crate::sandbox::runner_provision::{Provisioning, Role};
+    use crate::sandbox::runner_testkit::{
         Call, Fake, NONE, WORKSPACE, cfg, done, job as base_job, key, new_store, reason, stream,
     };
 
@@ -332,7 +332,7 @@ mod tests {
         let (_db, store) = new_store();
         let issue = key();
         let plain = Fake::answering(done(stream(
-            crate::runner_testkit::VALID,
+            crate::sandbox::runner_testkit::VALID,
             "[]",
             false,
             "ok",

@@ -15,11 +15,11 @@ use kiln_core::triage::TRIAGE_SCHEMA;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
-use crate::runner::{StationJob, StationRun, remove_stale, run_station, sweep_age_secs};
+use crate::sandbox::runner::{StationJob, StationRun, remove_stale, run_station, sweep_age_secs};
+use crate::sandbox::selfcheck::{selfcheck, stations_enabled};
+use crate::sandbox::source_repo;
 use crate::sandbox::{CommandRunner, Sandbox};
-use crate::selfcheck::{selfcheck, stations_enabled};
 use crate::shared::source::{IssueReader, IssueText};
-use crate::source_repo;
 use crate::status::utc_time;
 use crate::store::Store;
 
@@ -258,7 +258,7 @@ fn run_one(env: &Env, texts: &Texts, issue: &IssueText) -> (Result<Value, String
         issue_block: &block,
         agent_file_text: &texts.agent_file,
         schema: Some(TRIAGE_SCHEMA),
-        mode: crate::runner::StationMode::Default,
+        mode: crate::sandbox::runner::StationMode::Default,
         provision: None,
         provisioning: None,
         secrets: env.secrets,

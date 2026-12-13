@@ -9,7 +9,7 @@ use kiln_core::provider::{Outcome, Station};
 use kiln_core::triage;
 
 use crate::config::RunnerConfig;
-use crate::runner::{StationJob, StationMode, StationRun};
+use crate::sandbox::runner::{StationJob, StationMode, StationRun};
 use crate::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 use crate::store::Store;
 
@@ -417,7 +417,9 @@ fn git_command(argv: &[String]) -> &str {
 
 /// Which of the scan's root scripts an `sh -c` argument is.
 pub(crate) fn script_name(script: &str) -> &'static str {
-    use crate::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT};
+    use crate::sandbox::runner_scan::{
+        BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT,
+    };
     [
         ("object", OBJECT_SCRIPT),
         ("bundle", BUNDLE_SCRIPT),

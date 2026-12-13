@@ -2,6 +2,16 @@
 //! `sbx` argument vectors and reads the answers; a `CommandRunner` runs them,
 //! so tests use a recording fake and never touch a real sandbox.
 
+pub(crate) mod claude_cmd;
+pub(crate) mod runner;
+pub(crate) mod runner_owner;
+pub(crate) mod runner_provision;
+pub(crate) mod runner_scan;
+#[cfg(test)]
+pub(crate) mod runner_testkit;
+pub(crate) mod selfcheck;
+pub(crate) mod source_repo;
+
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};

@@ -1,5 +1,4 @@
 mod batch_cmd;
-mod claude_cmd;
 mod cleanup;
 mod config;
 mod daemon;
@@ -32,19 +31,11 @@ mod merge_github;
 mod merge_pass;
 mod merge_real;
 mod merge_station;
-mod runner;
-mod runner_owner;
-mod runner_provision;
-mod runner_scan;
-#[cfg(test)]
-mod runner_testkit;
 mod sandbox;
-mod selfcheck;
 mod shadow;
 mod shared;
 mod site;
 mod sonar;
-mod source_repo;
 mod status;
 mod store;
 mod triage_cmd;

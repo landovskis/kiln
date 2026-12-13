@@ -14,8 +14,8 @@ use kiln_core::record::Flow;
 
 use super::{Brief, ClaudeImplementStations, Ran, RedCtx, Written, agent_name, brief_block, ran};
 use crate::config::GateSandboxConfig;
-use crate::runner::{StationJob, StationMode};
-use crate::runner_provision::{Provisioning, Role};
+use crate::sandbox::runner::{StationJob, StationMode};
+use crate::sandbox::runner_provision::{Provisioning, Role};
 
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
 fn red_block(brief: &Brief, base: &str, problems: Option<&str>) -> String {
@@ -227,7 +227,7 @@ mod tests {
     use super::*;
     use crate::config::{ImplementConfig, SonarConfig};
     use crate::implement_pass::ImplementStations;
-    use crate::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
+    use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
     use crate::sandbox::{ExecUser, Network};
     use crate::shared::source::IssueText;
     use crate::shared::testutil::{config, project};

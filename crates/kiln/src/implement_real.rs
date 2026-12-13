@@ -39,8 +39,8 @@ use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::intake_pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
 use crate::merge_real::MergeRunner;
 use crate::merge_station::{Halt, StationResult};
-use crate::runner::{StationJob, run_station, test_writer_job};
 use crate::sandbox::Sandbox;
+use crate::sandbox::runner::{StationJob, run_station, test_writer_job};
 use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::Shell;
 use crate::shared::source::IssueText;
@@ -256,7 +256,7 @@ impl ClaudeImplementStations<'_> {
             issue_block: block,
             agent_file_text: &agent_file,
             schema,
-            mode: crate::runner::StationMode::Default,
+            mode: crate::sandbox::runner::StationMode::Default,
             provision: None,
             provisioning: None,
             secrets: self.secrets,
@@ -303,7 +303,7 @@ fn merge_job<'a>(
         issue_block: given,
         agent_file_text: agent_file,
         schema: Some(answers::MERGE_STATION_SCHEMA),
-        mode: crate::runner::StationMode::Default,
+        mode: crate::sandbox::runner::StationMode::Default,
         provision: None,
         provisioning: None,
         secrets,
@@ -319,7 +319,7 @@ fn merge_job<'a>(
 fn merge_result(reply: Reply) -> StationResult {
     let (answer, halt) = match reply.value {
         Ok(value) => (answers::parse_merge_station(&value.to_string()), None),
-        Err(Failure::Failed(reason)) if reason == crate::runner::INTERRUPTED_REASON => {
+        Err(Failure::Failed(reason)) if reason == crate::sandbox::runner::INTERRUPTED_REASON => {
             (Err(reason), Some(Halt::Interrupted))
         }
         Err(Failure::Failed(reason)) => (Err(reason), None),
@@ -534,7 +534,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             issue_block: &block,
             agent_file_text: &instructions,
             schema: None,
-            mode: crate::runner::StationMode::Default,
+            mode: crate::sandbox::runner::StationMode::Default,
             provision: None,
             provisioning: None,
             secrets: self.secrets,
@@ -1565,7 +1565,7 @@ mod tests {
         assert_eq!((r.halt, r.answer.is_err()), (Some(Halt::Stop(stop)), true));
         let r = merge_result(Reply {
             value: Err(Failure::Failed(
-                crate::runner::INTERRUPTED_REASON.to_string(),
+                crate::sandbox::runner::INTERRUPTED_REASON.to_string(),
             )),
             bundle: None,
         });

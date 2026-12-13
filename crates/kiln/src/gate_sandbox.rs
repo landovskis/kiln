@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::claude_cmd::new_nonce;
 use crate::config::{GateSandboxConfig, load};
 use crate::gate_cmd::{GateVerdict, verdict};
-use crate::runner::{HOME, describe, named};
+use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::runner::{HOME, describe, named};
 use crate::sandbox::{
     ExecUser, Network, Process, Sandbox, SandboxError, SandboxSpec, Sbx, install_signal_handlers,
     interrupted,

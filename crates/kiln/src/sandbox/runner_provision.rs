@@ -19,8 +19,8 @@ use crate::gate_sandbox::{
     argv, database_url, fetch_dependencies, must, place_workspace,
 };
 use crate::gate_sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
-use crate::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
-use crate::runner_scan::{Refusal, build_list};
+use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
+use crate::sandbox::runner_scan::{Refusal, build_list};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
 
 /// The role `provision.sh` is given: which throwaway database role and which tools the sandbox gets.
@@ -235,13 +235,15 @@ pub(crate) fn provision_model_sandbox(
     ];
     // The scratch folder of a station that returns pictures: new, owned by the model's user, before the model runs.
     if let Some(dir) = provisioning.out_dir {
-        crate::runner_owner::make_dir(sandbox, name, uid, dir).map_err(|r| match r {
-            crate::runner_owner::Refused::Interrupted => interrupted_run(),
-            crate::runner_owner::Refused::At(place) => refuse("the scratch folder", place, secrets),
+        crate::sandbox::runner_owner::make_dir(sandbox, name, uid, dir).map_err(|r| match r {
+            crate::sandbox::runner_owner::Refused::Interrupted => interrupted_run(),
+            crate::sandbox::runner_owner::Refused::At(place) => {
+                refuse("the scratch folder", place, secrets)
+            }
         })?;
     }
     // The list of the credential's values the scan looks for, made now: from here the model's own user can change the files.
-    build_list(sandbox, name, crate::runner_scan::LIST_PATH).map_err(|r| match r {
+    build_list(sandbox, name, crate::sandbox::runner_scan::LIST_PATH).map_err(|r| match r {
         Refusal::Interrupted => interrupted_run(),
         Refusal::At(place) => (
             format!("REFUSED credential scan: {place}"),
@@ -257,8 +259,8 @@ pub(crate) fn provision_model_sandbox(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runner::{StationRun, run_station};
-    use crate::runner_testkit::{
+    use crate::sandbox::runner::{StationRun, run_station};
+    use crate::sandbox::runner_testkit::{
         Call, Fake, NONE, WORKSPACE, cfg, done, job as base_job, key, new_store, reason, stream,
     };
     use crate::store::Store;
@@ -316,9 +318,9 @@ mod tests {
             _ => RED_TEST_WRITER_SCHEMA,
         };
         let mode = if station == Station::TestWriter {
-            crate::runner::StationMode::Red
+            crate::sandbox::runner::StationMode::Red
         } else {
-            crate::runner::StationMode::Default
+            crate::sandbox::runner::StationMode::Default
         };
         let job = StationJob {
             station,
@@ -359,7 +361,10 @@ mod tests {
                     "bash" => format!("{who} provision {}", argv[2]),
                     "git" | "cp" => format!("{who} {} {}", argv[0], argv[1]),
                     "timeout" => format!("{who} claude"),
-                    "sh" => format!("{who} sh {}", crate::runner_testkit::script_name(&argv[2])),
+                    "sh" => format!(
+                        "{who} sh {}",
+                        crate::sandbox::runner_testkit::script_name(&argv[2])
+                    ),
                     other => format!("{who} {other}"),
                 }
             }
@@ -865,7 +870,7 @@ mod tests {
             port: 20007,
             out_dir: None,
         };
-        use crate::runner::StationMode::{Default, Red};
+        use crate::sandbox::runner::StationMode::{Default, Red};
         let ok = |station, mode, role: Option<Role>, with_settings: bool| -> Result<(), String> {
             let schema = match (station, mode) {
                 (Station::Implement, _) => IMPLEMENT_SCHEMA,
@@ -929,7 +934,11 @@ mod tests {
             let mut fake = implementer_fake();
             fake.exec_error = Some((command.into(), SandboxError::Interrupted));
             let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
-            assert_eq!(reason(&run), crate::runner::INTERRUPTED_REASON, "{command}");
+            assert_eq!(
+                reason(&run),
+                crate::sandbox::runner::INTERRUPTED_REASON,
+                "{command}"
+            );
             assert!(
                 !labels(&fake).contains(&"user claude".to_string()),
                 "{command}"
@@ -1020,7 +1029,10 @@ mod tests {
             args("python3")[..3],
             ["python3".to_string(), "-I".to_string(), "-c".to_string()]
         );
-        assert_eq!(args("python3")[3], crate::runner_scan::LIST_SNIPPET);
+        assert_eq!(
+            args("python3")[3],
+            crate::sandbox::runner_scan::LIST_SNIPPET
+        );
         assert_eq!(
             args("python3")[4..],
             [
@@ -1041,7 +1053,9 @@ mod tests {
                 }
             })
             .collect();
-        use crate::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT};
+        use crate::sandbox::runner_scan::{
+            BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT,
+        };
         let common = [
             BASE,
             CLONE,
@@ -1213,7 +1227,7 @@ mod tests {
         let mut fake = implementer_fake();
         fake.exec_error = Some(("grep".into(), SandboxError::Interrupted));
         let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
-        assert_eq!(reason(&run), crate::runner::INTERRUPTED_REASON);
+        assert_eq!(reason(&run), crate::sandbox::runner::INTERRUPTED_REASON);
     }
 
     #[test]
@@ -1248,7 +1262,8 @@ mod tests {
             .into_iter()
             .find_map(|c| {
                 if let Call::Exec { argv, .. } = c {
-                    (argv[0] == "sh" && crate::runner_testkit::script_name(&argv[2]) == "bundle")
+                    (argv[0] == "sh"
+                        && crate::sandbox::runner_testkit::script_name(&argv[2]) == "bundle")
                         .then_some(argv)
                 } else {
                     None

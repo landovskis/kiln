@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::claude_cmd::new_nonce;
 use crate::config::RunnerConfig;
-use crate::runner::{Guard, HOME, describe, named, provision};
+use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::runner::{Guard, HOME, describe, named, provision};
 use crate::sandbox::{ExecOutput, ExecUser, Sandbox, SandboxError};
 
-const SCRIPT: &str = include_str!("../scripts/selfcheck.sh");
+const SCRIPT: &str = include_str!("../../scripts/selfcheck.sh");
 
 /// The checks the script must report, once each.
 const EXPECTED: [&str; 7] = [

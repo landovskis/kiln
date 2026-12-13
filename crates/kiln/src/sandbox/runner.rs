@@ -22,12 +22,12 @@ use kiln_core::provider::{Outcome, Station};
 use kiln_core::triage;
 use serde_json::Value;
 
-use crate::claude_cmd::{
+use crate::config::RunnerConfig;
+use crate::sandbox::claude_cmd::{
     StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes,
 };
-use crate::config::RunnerConfig;
-use crate::runner_provision::{Provisioning, Role, provision_model_sandbox};
-use crate::runner_scan::{Refusal, ScanResult, scan_run};
+use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
+use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
 use crate::sandbox::{
     CREATE_TIMEOUT, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
 };
@@ -953,13 +953,13 @@ fn take_outputs(sandbox: &dyn Sandbox, job: &StationJob, name: &str, mut body: B
     if body.outcome != Outcome::Succeeded || body.result.is_none() {
         return body;
     }
-    match crate::runner_owner::take(sandbox, name, dir) {
+    match crate::sandbox::runner_owner::take(sandbox, name, dir) {
         Ok(files) => body.files = files,
-        Err(crate::runner_owner::Refused::Interrupted) => {
+        Err(crate::sandbox::runner_owner::Refused::Interrupted) => {
             let (reason, detail) = interrupted_run();
             body.fail(reason, detail);
         }
-        Err(crate::runner_owner::Refused::At(place)) => body.fail(
+        Err(crate::sandbox::runner_owner::Refused::At(place)) => body.fail(
             format!("REFUSED credential scan: the outputs ({place})"),
             format!("the outputs were refused ({place})"),
         ),
@@ -1250,7 +1250,7 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
 
-    use crate::runner_testkit::*;
+    use crate::sandbox::runner_testkit::*;
 
     const SECRET: &str = "sk-ant-oat01-ABCDEFGHIJKLMNOP";
 
@@ -2756,10 +2756,10 @@ mod tests {
             for secret in ["## Faults", "## faults", FAULT_MARKER] {
                 assert!(!issue_block.contains(secret), "{secret} in {issue_block}");
             }
-            let prompt = crate::claude_cmd::station_prompt(
+            let prompt = crate::sandbox::claude_cmd::station_prompt(
                 "AGENT",
                 issue_block,
-                &crate::claude_cmd::allowed_tools(station, &cfg()),
+                &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()),
             );
             let argv = build(
                 station,
@@ -2873,10 +2873,10 @@ mod tests {
                 issue_block,
                 ..
             } = job.job();
-            let prompt = crate::claude_cmd::station_prompt(
+            let prompt = crate::sandbox::claude_cmd::station_prompt(
                 "AGENT",
                 issue_block,
-                &crate::claude_cmd::allowed_tools(station, &cfg()),
+                &crate::sandbox::claude_cmd::allowed_tools(station, &cfg()),
             );
             let argv = build(
                 station,

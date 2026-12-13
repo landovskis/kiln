@@ -18,8 +18,8 @@ use kiln_core::provider::{Outcome, Station};
 use super::{ClaudeImplementStations, STOP_LIMIT, STOP_LOGIN, Stop, agent_name, is_bad_answer};
 use crate::gate_sandbox::CLONE;
 use crate::implement_pass::{OwnerRun, Ran};
-use crate::runner::{StationJob, StationMode, StationRun, run_station};
-use crate::runner_provision::{Provisioning, Role};
+use crate::sandbox::runner::{StationJob, StationMode, StationRun, run_station};
+use crate::sandbox::runner_provision::{Provisioning, Role};
 
 /// Where the sandbox keeps `node` (the one the image's package manager installs).
 const NODE_DIR: &str = "/usr/bin";
@@ -94,7 +94,7 @@ impl ClaudeImplementStations<'_> {
         };
         let Some(scratch) = scratch
             .to_str()
-            .filter(|s| crate::runner_owner::valid_dir(s))
+            .filter(|s| crate::sandbox::runner_owner::valid_dir(s))
         else {
             return Ran::Failed(
                 "the product owner's scratch folder is not a plain folder below /tmp".to_string(),

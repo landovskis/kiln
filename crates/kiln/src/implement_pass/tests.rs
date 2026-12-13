@@ -626,7 +626,7 @@ impl ImplementStations for World {
             repo: "o/r".into(),
             identifier: ID.into(),
         };
-        let job = crate::runner::test_writer_job(
+        let job = crate::sandbox::runner::test_writer_job(
             &key,
             brief.plan,
             brief_report,
@@ -654,12 +654,12 @@ impl ImplementStations for World {
                 .collect(),
             per_station: Default::default(),
         };
-        let prompt = crate::claude_cmd::station_prompt(
+        let prompt = crate::sandbox::claude_cmd::station_prompt(
             "AGENT",
             sj.issue_block,
-            &crate::claude_cmd::allowed_tools(sj.station, &runner),
+            &crate::sandbox::claude_cmd::allowed_tools(sj.station, &runner),
         );
-        let argv = crate::claude_cmd::build(
+        let argv = crate::sandbox::claude_cmd::build(
             sj.station,
             &prompt,
             sj.schema,
