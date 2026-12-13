@@ -10,7 +10,6 @@ mod implement;
 mod intake;
 mod linear;
 mod loops;
-mod loops_work;
 mod merge;
 mod sandbox;
 mod shadow;
@@ -744,12 +743,12 @@ fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, Stri
     } else {
         loops::Mode::Live
     };
-    let restrict = loops_work::Restrict {
+    let restrict = loops::work::Restrict {
         project: opts.project.clone(),
         issue: opts.issue.clone(),
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    answer(loops_work::run_intake_loop(
+    answer(loops::work::run_intake_loop(
         &largs, mode, &restrict, opts.max, &mut out, &mut err,
     ))
 }
@@ -766,12 +765,12 @@ fn run_implement(args: &[String]) -> Result<bool, String> {
     } else {
         loops::Mode::Live
     };
-    let restrict = loops_work::Restrict {
+    let restrict = loops::work::Restrict {
         project: parsed.opts.project,
         issue: parsed.opts.issue,
     };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    answer(loops_work::run_implement_loop(
+    answer(loops::work::run_implement_loop(
         &largs,
         mode,
         &restrict,

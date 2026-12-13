@@ -3003,7 +3003,7 @@ mod tests {
             (0, 0, 0)
         );
         assert!(got.writes.is_empty() && got.calls.is_empty() && got.reads.is_empty());
-        assert!(!crate::loops_work::intake_changed(&got.report, false));
+        assert!(!crate::loops::work::intake_changed(&got.report, false));
         let (text, ok) = render_report(&got.report, false);
         assert!(ok && text.contains("idle"), "{text}");
         // The same for a project that is not configured.

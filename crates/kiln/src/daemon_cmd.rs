@@ -22,11 +22,11 @@ use crate::daemon::scheduler::{self, Clock, SystemClock};
 use crate::daemon::status::{DaemonStatus, read_status};
 use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_workers};
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
+use crate::loops::work::Restrict;
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
-use crate::loops_work::Restrict;
 use crate::shared::shell::RealShell;
 use crate::store::Store;
-use crate::{USAGE, loops, loops_work};
+use crate::{USAGE, loops, loops::work};
 
 const ALL: [LoopKind; 4] = [
     LoopKind::Deploy,
@@ -410,8 +410,8 @@ impl Loops {
     const REAL: Loops = Loops {
         deploy: loops::run_deploy_loop,
         merge: loops::run_merge_loop,
-        intake: loops_work::run_intake_loop,
-        implement: loops_work::run_implement_loop,
+        intake: work::run_intake_loop,
+        implement: work::run_implement_loop,
     };
 }
 

@@ -1,6 +1,8 @@
 //! The deploy and merge loops as plain functions: the commands (`kiln deploy once`, `kiln merge once`) and the
 //! daemon call the same ones, so they cannot diverge. Output goes to the writers given.
 
+pub(crate) mod work;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
