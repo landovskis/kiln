@@ -18,11 +18,12 @@ factory's settings; they expect to sit in the served repository's `.claude/facto
 just test          # cargo test --workspace
 just lint          # clippy, warnings fail
 just format        # rustfmt; `just format-check` only checks, as CI does
+just build-wasm    # type-check of the GUI's wasm-only code
 just build-gui     # trunk, into crates/kiln-gui/dist
 just check         # everything
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, then builds `kiln-gui` for wasm.
+CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`.
 
 ## Conventions
 

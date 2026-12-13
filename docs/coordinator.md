@@ -308,7 +308,7 @@ Build the front end (once: `cargo install trunk --locked`), from the repository 
 ./scripts/build-gui.sh
 ```
 
-The bundle is written to `kiln-gui/dist` and is not committed. Prefix the script with
+The bundle is written to `crates/kiln-gui/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
 Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
@@ -382,7 +382,7 @@ test-writer first when a finding needs a new test, then the implementer, green g
 deploy loops read them unchanged.
 
 - **Sandboxes.** Each gate job and each evidence capture gets its own `sbx` sandbox, `kiln-gate-<epoch>-<id>`, with its own
-  throwaway Postgres (a non-superuser role on a socket), provisioned by `kiln/sandbox/provision.sh` (a fixed script a
+  throwaway Postgres (a non-superuser role on a socket), provisioned by `crates/kiln/sandbox/provision.sh` (a fixed script a
   station cannot change) while the network allows only `[implement.gate_sandbox] registries`; the branch's dependencies
   are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
   holds no GitHub or Linear credential and, for the gates, no provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
@@ -547,7 +547,7 @@ You run every step; `kiln daemon check` sends nothing.
    events (comment on an issue, push a branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
 6. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of
    each source and event type in `hook-capture/`, beside the database file (`<source>-<event>.json`, mode 0600). Compare
-   them with `kiln/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
+   them with `crates/kiln/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
    first: do not flip any owner until then. Then set `capture` back to `false`.
 7. **The switch.** One loop at a time, in this order for each: (a) unload that loop's old launchd job
    (`launchctl bootout gui/$(id -u)/app.cityloom.kiln.<loop>`) and confirm its process has exited (for example

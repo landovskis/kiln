@@ -10,7 +10,7 @@ repo = "alandovskis/cityloom"
 # The port on 127.0.0.1 (1-65535).
 port = 8788
 
-# The built front end: the folder build-gui.sh writes (kiln-gui/dist), with index.html and its files. Nothing outside
+# The built front end: the folder scripts/build-gui.sh writes (crates/kiln-gui/dist), with index.html and its files. Nothing outside
 # this folder is ever served.
 static_dir = "/path/to/kiln/crates/kiln-gui/dist"
 

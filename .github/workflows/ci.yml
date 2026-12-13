@@ -39,5 +39,4 @@ jobs:
       - run: just format-check
       - run: just lint
       - run: just test
-      # The host tests do not compile the GUI's wasm-only code.
-      - run: cargo build --target wasm32-unknown-unknown -p kiln-gui
+      - run: just build-wasm

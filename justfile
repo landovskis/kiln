@@ -16,6 +16,10 @@ lint:
 build-gui:
     ./scripts/build-gui.sh
 
+# A type-check of the GUI's wasm-only code, which the host tests do not compile.
+build-wasm:
+    cargo build --target wasm32-unknown-unknown -p kiln-gui
+
 # Format the Rust code.
 format:
     cargo fmt --all
@@ -25,4 +29,4 @@ format-check:
     cargo fmt --all --check
 
 # Everything.
-check: format-check lint test build-gui
+check: format-check lint test build-wasm build-gui
