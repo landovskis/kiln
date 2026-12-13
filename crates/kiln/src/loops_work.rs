@@ -15,7 +15,7 @@ use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
-use crate::{faults_gate, git::github, sandbox, triage_cmd};
+use crate::{gates::faults, git::github, sandbox, triage_cmd};
 
 /// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -147,7 +147,7 @@ fn intake_pass_once(
             now: &now,
             secrets: &secrets,
         });
-        gate = Some(faults_gate::GateFaults {
+        gate = Some(faults::GateFaults {
             runner: &sandbox::Process,
             clone: runner.source_repo.clone(),
             tools_dir: intake.tools_dir.clone(),
@@ -156,7 +156,7 @@ fn intake_pass_once(
     }
     let idle = crate::NoStation;
     let stations: &dyn intake_pass::Stations = claude.as_ref().map_or(&idle, |c| c);
-    let faults: &dyn faults_gate::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
+    let faults: &dyn faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let env = intake_pass::IntakeEnv {

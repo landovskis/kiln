@@ -21,7 +21,7 @@ use kiln_core::trust::Trust;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
-use crate::faults_gate::{FaultsCheck, FaultsOutcome};
+use crate::gates::faults::{FaultsCheck, FaultsOutcome};
 use crate::intake_queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
 use crate::linear::projects::Scope;
 use crate::linear::write::IssueWriter;
@@ -1051,7 +1051,7 @@ mod tests {
     use kiln_core::record::Comment;
 
     use super::*;
-    use crate::faults_gate::FaultsOutcome;
+    use crate::gates::faults::FaultsOutcome;
     use crate::shared::source::SourceError;
     use crate::shared::testutil::config;
 

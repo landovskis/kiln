@@ -16,9 +16,9 @@ use kiln_core::record::Comment;
 use super::to_review::{PrReading, RollupCheck};
 use super::*;
 use crate::config::{ImplementConfig, SonarConfig};
-use crate::faults_gate::FaultsOutcome;
-use crate::gate_cmd::GateVerdict;
-use crate::gate_cmd_accept::AcceptGates;
+use crate::gates::cmd::GateVerdict;
+use crate::gates::cmd_accept::AcceptGates;
+use crate::gates::faults::FaultsOutcome;
 use crate::intake_queue::OpenPrs;
 use crate::shared::source::SourceError;
 use crate::shared::testutil::{config, project};
@@ -848,7 +848,7 @@ impl AcceptGates for World {
     }
 }
 
-impl crate::faults_gate::FaultsCheck for World {
+impl crate::gates::faults::FaultsCheck for World {
     fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
         self.call("faults_check");
         self.plan_checked.borrow_mut().push(plan.to_string());

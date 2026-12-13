@@ -18,7 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{GateSandboxConfig, load};
-use crate::gate_cmd::{GateVerdict, verdict};
+use crate::gates::cmd::{GateVerdict, verdict};
 use crate::sandbox::claude_cmd::new_nonce;
 use crate::sandbox::runner::{HOME, describe, named};
 use crate::sandbox::{
@@ -1673,8 +1673,8 @@ mod tests {
 
     #[test]
     fn the_image_installs_and_provisioning_checks_the_tools_the_gates_run() {
-        let script = include_str!("../sandbox/provision.sh");
-        let image = include_str!("../sandbox/Dockerfile");
+        let script = include_str!("../../sandbox/provision.sh");
+        let image = include_str!("../../sandbox/Dockerfile");
         // Only the registries are reachable while provisioning runs, so nothing is installed then: the image holds it all.
         for install in [
             "apt-get",

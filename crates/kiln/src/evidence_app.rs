@@ -27,8 +27,8 @@ use crate::evidence::{
     self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment,
     plan_capture, spec, sweep, write_new,
 };
-use crate::gate_cmd::GateCmd;
-use crate::gate_sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
+use crate::gates::cmd::GateCmd;
+use crate::gates::sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
 use crate::implement_pass::{CaptureError, CaptureReq, Captured, Capturer, Shot};
 use crate::sandbox::Sandbox;
 use crate::store::{Step as Lease, Store};
@@ -1311,7 +1311,7 @@ mod tests {
         );
         assert_eq!(job.outputs, ["02-map-en.png", "03-map-fr-CA.png"]);
         assert!(job.red.is_none() && job.faults_file.is_none() && job.report.is_none());
-        crate::gate_sandbox::valid_job(job).unwrap();
+        crate::gates::sandbox::valid_job(job).unwrap();
         // The capture held a heavy lease while it ran, and let it go.
         assert_eq!(
             (

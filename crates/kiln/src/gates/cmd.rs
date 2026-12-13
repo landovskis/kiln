@@ -12,8 +12,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::{Config, GateSandboxConfig};
-use crate::faults_gate;
-use crate::gate_sandbox::{GateSandboxJob, valid_job};
+use crate::gates::faults;
+use crate::gates::sandbox::{GateSandboxJob, valid_job};
 use crate::shared::bgstep::StepFiles;
 use crate::shared::shell::Cmd;
 use crate::workspace::{host_env, issue_number, lies_inside};
@@ -472,7 +472,7 @@ pub fn verdict(out: &str, exit: i32) -> GateVerdict {
 
 /// For a refusal that means "install cargo-mutants first": the command to run. Any other refusal is `None`.
 pub fn needs_setup(refused: &str) -> Option<String> {
-    faults_gate::setup_command(refused)
+    faults::setup_command(refused)
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use kiln_core::import_check::ImportLimits;
 use kiln_core::record::Flow;
 
 use crate::config::Config;
-use crate::gate_cmd::GateVerdict;
+use crate::gates::cmd::GateVerdict;
 use crate::git::host::GitHost;
 use crate::git::write::Pub;
 use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};

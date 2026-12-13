@@ -14,11 +14,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::config::{GateSandboxConfig, RunnerConfig};
-use crate::gate_sandbox::{
+use crate::gates::sandbox::{
     BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT,
     argv, database_url, fetch_dependencies, must, place_workspace,
 };
-use crate::gate_sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
+use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
 use crate::sandbox::runner_scan::{Refusal, build_list};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};

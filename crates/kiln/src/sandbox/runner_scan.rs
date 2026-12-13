@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use crate::gate_sandbox::CLONE;
+use crate::gates::sandbox::CLONE;
 use crate::sandbox::runner::BUNDLE_PATH;
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
 

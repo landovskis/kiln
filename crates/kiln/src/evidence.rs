@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use kiln_core::record::Flow;
 
-use crate::gate_cmd::GateCmd;
+use crate::gates::cmd::GateCmd;
 use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::Step as Lease;

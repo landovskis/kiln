@@ -20,7 +20,7 @@ use super::{
     Ctx, End, GateState, ImplementEnv, NO_VERDICT, Next, PushOutcome, bump, failed, hand_back,
     shown,
 };
-use crate::gate_cmd::GateVerdict;
+use crate::gates::cmd::GateVerdict;
 
 pub(super) mod evidence;
 pub(super) mod green;

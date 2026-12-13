@@ -27,8 +27,8 @@ use crate::config::{Config, RunnerConfig};
 use crate::evidence::{
     self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts,
 };
-use crate::gate_cmd::{GateCmd, verdict};
-use crate::gate_cmd_sandbox::Steps;
+use crate::gates::cmd::{GateCmd, verdict};
+use crate::gates::cmd_sandbox::Steps;
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement_pass::{
@@ -995,7 +995,7 @@ mod tests {
     use kiln_core::record::Comment;
 
     use super::*;
-    use crate::gate_cmd::GateVerdict;
+    use crate::gates::cmd::GateVerdict;
     use crate::shared::bgstep::{RealSpawner, StepFiles};
     use crate::shared::shell::Cmd;
     use crate::shared::testutil::config;

@@ -9,11 +9,7 @@ mod deploy_github;
 mod deploy_pass;
 mod evidence;
 mod evidence_app;
-mod faults_gate;
-mod gate_cmd;
-mod gate_cmd_accept;
-mod gate_cmd_sandbox;
-mod gate_sandbox;
+mod gates;
 mod git;
 mod implement_cmd;
 mod implement_gh;
@@ -746,9 +742,9 @@ impl intake_pass::Stations for NoStation {
     }
 }
 
-impl faults_gate::FaultsCheck for NoStation {
-    fn check(&self, _: &str, _: bool) -> faults_gate::FaultsOutcome {
-        faults_gate::FaultsOutcome::Unavailable("a dry run checks no plan".to_string())
+impl gates::faults::FaultsCheck for NoStation {
+    fn check(&self, _: &str, _: bool) -> gates::faults::FaultsOutcome {
+        gates::faults::FaultsOutcome::Unavailable("a dry run checks no plan".to_string())
     }
 }
 
@@ -819,7 +815,7 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("gate-sandbox") {
         // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
-        return gate_sandbox::run_cli(args);
+        return gates::sandbox::run_cli(args);
     }
     let args = parse(args)?;
     if let Some(opts) = &args.intake {

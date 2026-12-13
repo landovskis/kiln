@@ -21,7 +21,7 @@ use kiln_core::record::Record;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::faults_gate::FaultsOutcome;
+use crate::gates::faults::FaultsOutcome;
 use crate::sandbox::runner::plan_without_faults;
 use crate::shared::source::IssueText;
 

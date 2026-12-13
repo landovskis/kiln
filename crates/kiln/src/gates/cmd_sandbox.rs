@@ -11,8 +11,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{Config, GateSandboxConfig};
-use crate::gate_cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
-use crate::gate_sandbox::lease_for;
+use crate::gates::cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
+use crate::gates::sandbox::lease_for;
 use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
 use crate::implement_real::{
     DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private,
@@ -438,7 +438,7 @@ impl Gates for RealGates<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate_sandbox::GateSandboxJob;
+    use crate::gates::sandbox::GateSandboxJob;
     use crate::store::Step;
     use std::cell::RefCell;
     use std::fs::File;

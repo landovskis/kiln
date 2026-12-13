@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use crate::gate_sandbox::{MAX_FILE, MAX_TOTAL};
+use crate::gates::sandbox::{MAX_FILE, MAX_TOTAL};
 use crate::sandbox::runner_scan::{LIST_AFTER_PATH, LIST_PATH};
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
 

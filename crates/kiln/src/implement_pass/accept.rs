@@ -33,7 +33,7 @@ use kiln_core::pr_text::owner_block;
 use super::code_flow::{capped, defused, ends, notes_path};
 use super::to_review::fresh_state;
 use super::*;
-use crate::gate_cmd_accept::unreadable_json;
+use crate::gates::cmd_accept::unreadable_json;
 
 /// Why the step stops before an outcome.
 enum Exit {

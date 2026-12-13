@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::gate_cmd::{GateVerdict, plain_ref, verdict};
+use crate::gates::cmd::{GateVerdict, plain_ref, verdict};
 use crate::shared::shell::{Cmd, Shell};
 use crate::workspace::{host_env, issue_number};
 
