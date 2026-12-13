@@ -12,12 +12,12 @@ owner; it is not in the repository.
 
 ## Build and test
 
-Run these at the repository root:
+Run these at the repository root (CI, `.github/workflows/ci.yml`, runs the same):
 
 ```
-cargo test
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+just test
+just format-check
+just lint
 ```
 
 Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin`.
