@@ -192,7 +192,7 @@ impl<R: CommandRunner> Sbx<R> {
         };
         for rule in rules.iter().filter(ours) {
             let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-            self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id])?;
+            self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
         }
         for host in &hosts {
             for protocol in ["tcp", "udp"] {
@@ -271,7 +271,7 @@ impl<R: CommandRunner> Sbx<R> {
                 // Then the allow rules Treadle added (editable); the kit's own provider rules are not editable.
                 for rule in rules.iter().filter(|r| r["decision"] == "allow" && r["editable"] == true) {
                     let id = rule["id"].as_str().ok_or_else(|| SandboxError::Failed("a policy rule has no id".into()))?;
-                    self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id])?;
+                    self.ok(&["policy", "rm", "network", "--sandbox", name, "--id", id, "--force"])?;
                 }
                 // The proof is what the deny had to override: every host a rule that stays (the kit's provider
                 // allows) lets through, the provider itself, and a registry. All must be denied, on tcp and udp.
@@ -446,7 +446,7 @@ mod tests {
             [
                 "policy ls g1 --json --type network",
                 "policy deny network --sandbox g1 ** --protocol tcp,udp",
-                "policy rm network --sandbox g1 --id mine1",
+                "policy rm network --sandbox g1 --id mine1 --force",
                 &format!("{CHECK} tcp api.anthropic.com:443"),
                 &format!("{CHECK} udp api.anthropic.com:443"),
                 &format!("{CHECK} tcp registry.npmjs.org"),
@@ -654,7 +654,7 @@ mod tests {
             argv[before..],
             [
                 "policy ls g1 --json --type network".to_string(),
-                "policy rm network --sandbox g1 --id reg1".to_string(),
+                "policy rm network --sandbox g1 --id reg1 --force".to_string(),
                 format!("{CHECK} tcp registry.npmjs.org"),
                 format!("{CHECK} udp registry.npmjs.org"),
                 format!("{CHECK} tcp crates.io:443"),
