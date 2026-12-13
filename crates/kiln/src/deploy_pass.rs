@@ -15,7 +15,7 @@ use kiln_core::trust::Trust;
 
 use crate::config::Config;
 use crate::deploy_github::{DeployReads, GitDiff, MergedPr};
-use crate::github::GhRunner;
+use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
 use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};

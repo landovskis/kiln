@@ -15,10 +15,7 @@ mod gate_cmd;
 mod gate_cmd_accept;
 mod gate_cmd_sandbox;
 mod gate_sandbox;
-mod git_host;
-mod gitfacts;
-mod github;
-mod github_write;
+mod git;
 mod implement_cmd;
 mod implement_gh;
 mod implement_pass;
@@ -35,7 +32,6 @@ mod merge_github;
 mod merge_pass;
 mod merge_real;
 mod merge_station;
-mod repos;
 mod runner;
 mod runner_owner;
 mod runner_provision;
@@ -350,12 +346,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-/// The root of the one repository a single-repository command works in (`--repo`, see `repos::root_for`).
+/// The root of the one repository a single-repository command works in (`--repo`, see `git::repos::root_for`).
 fn single_root(config: &Path, root: &Path, repo: Option<&str>) -> Result<PathBuf, String> {
     let shell = shared::shell::RealShell {
         interrupted: sandbox::interrupted,
     };
-    repos::root_for(config, root, repo, &shell, &mut std::io::stderr().lock())
+    git::repos::root_for(config, root, repo, &shell, &mut std::io::stderr().lock())
 }
 
 /// Runs one pass against the real sources. The token is read only once the
@@ -375,8 +371,8 @@ pub(crate) fn shadow_pass(
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let issues = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token)
         .with_repo(cfg.repo.clone());
-    let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
-    let git = gitfacts::GitFacts::new(cfg.worktrees.clone());
+    let prs = git::github::GitHub::new(cfg.repo.clone(), git::github::Gh);
+    let git = git::facts::GitFacts::new(cfg.worktrees.clone());
     let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

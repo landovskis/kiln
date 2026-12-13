@@ -27,7 +27,7 @@ use kiln_core::trust::Trust;
 
 use crate::batch_cmd::BatchPy;
 use crate::config::Config;
-use crate::github::GhRunner;
+use crate::git::github::GhRunner;
 use crate::integrate::{
     Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private,
 };

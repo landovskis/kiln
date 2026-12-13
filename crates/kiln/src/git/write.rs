@@ -17,7 +17,7 @@ use kiln_core::pr_text::{PrInput, edit_body, evidence_url, pr_body, pr_title};
 use serde_json::Value;
 
 use crate::batch_cmd::{BatchPy, Secret};
-use crate::git_host::{GitHost, RebaseOutcome, SCRATCH_PREFIX};
+use crate::git::host::{GitHost, RebaseOutcome, SCRATCH_PREFIX};
 use crate::integrate::{pr_number_of, scrub_urls, write_private};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::shared::source::SecretString;
@@ -556,7 +556,7 @@ impl Pub<'_> {
         names: &[String],
     ) -> Result<(), String> {
         let ev = self.evidence_branch;
-        let failed = |e: crate::git_host::GitError| scrub(&e.to_string(), &[]);
+        let failed = |e: crate::git::host::GitError| scrub(&e.to_string(), &[]);
         // A branch that is not there yet is made as an orphan; any other failure of the fetch stops (no orphan over a
         // branch we merely could not read).
         let orphan = match self.git.fetch_branch(ev) {
@@ -983,14 +983,13 @@ fn parse_prs(text: &str, repo: &str) -> Result<(Vec<PrRef>, Vec<PrRef>), String>
     Ok((found, forks))
 }
 
-#[path = "github_write_owner.rs"]
 mod owner;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::batch_cmd::{BatchPy, Secret};
-    use crate::git_host::GitHost;
+    use crate::git::host::GitHost;
     use crate::shared::shell::{Cmd, CmdOut, RealShell, Recorder, Shell};
     use kiln_core::gates::{Level, LevelOutcome};
     use kiln_core::pr_text::{PrInput, ProofItem, Release, RiskLevel};

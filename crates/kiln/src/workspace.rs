@@ -9,7 +9,7 @@ use std::time::Duration;
 use kiln_core::record::Flow;
 
 use crate::config::Config;
-use crate::git_host::GitHost;
+use crate::git::host::GitHost;
 use crate::shared::shell::{Cmd, Shell};
 use crate::store::{Step, Store};
 

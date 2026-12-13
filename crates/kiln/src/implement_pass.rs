@@ -43,7 +43,7 @@ use crate::config::Config;
 use crate::faults_gate::FaultsCheck;
 use crate::gate_cmd::{GateVerdict, needs_setup};
 use crate::gate_cmd_accept::AcceptGates;
-use crate::github_write::{Found, PrError, PrRef, PrWrite, PushOutcome};
+use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::import::{ImportCtx, ImportRefusal, Imported};
 use crate::intake_pass::Stop;
 use crate::intake_queue::OpenPrs;

@@ -29,8 +29,8 @@ use crate::evidence::{
 };
 use crate::gate_cmd::{GateCmd, verdict};
 use crate::gate_cmd_sandbox::Steps;
-use crate::git_host::GitHost;
-use crate::github_write::{Found, PrError, PrWrite, Pub, PushOutcome};
+use crate::git::host::GitHost;
+use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement_pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq,
     ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot, TestsReq, WorkGit, Written,
@@ -770,7 +770,8 @@ impl WorkGit for HostWork<'_> {
 
     fn last_red_commit(&self, dir: &Path, key: &str) -> Option<String> {
         let base = format!("origin/{}", self.cfg.github_base);
-        crate::gitfacts::GitFacts::new(self.cfg.worktrees.clone()).last_red_commit(dir, key, &base)
+        crate::git::facts::GitFacts::new(self.cfg.worktrees.clone())
+            .last_red_commit(dir, key, &base)
     }
 
     fn merge_base(&self, dir: &Path) -> Result<String, String> {

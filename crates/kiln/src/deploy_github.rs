@@ -9,7 +9,7 @@ use std::time::Duration;
 use kiln_core::deploy::{BUILD, JobFacts, MergeFacts, RunFacts, RunStatus, is_healthy};
 use serde_json::Value;
 
-use crate::github::GhRunner;
+use crate::git::github::GhRunner;
 use crate::shared::source::{SourceError, with_retries};
 
 /// Reads a merge commit's parents and, for a two-parent merge, its files. A

@@ -17,7 +17,7 @@ use kiln_core::gates::CheckLine;
 use kiln_core::merge_plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_batch_body};
 use serde_json::Value;
 
-use crate::github::GhRunner;
+use crate::git::github::GhRunner;
 use crate::integrate::{IGh, IntegrationPr, MergeRead, PrBranch};
 use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
 use crate::shared::source::{SourceError, with_retries};
@@ -1716,18 +1716,18 @@ mod tests {
         };
         // Exit 1 with failing checks, exit 8 with pending ones: stdout is the answer.
         assert_eq!(
-            crate::github::read_lenient(out(1, "[{}]", "")).unwrap(),
+            crate::git::github::read_lenient(out(1, "[{}]", "")).unwrap(),
             ("[{}]".to_string(), String::new())
         );
         assert_eq!(
-            crate::github::read_lenient(out(1, "", "no checks reported on the 'x' branch"))
+            crate::git::github::read_lenient(out(1, "", "no checks reported on the 'x' branch"))
                 .unwrap()
                 .1,
             "no checks reported on the 'x' branch"
         );
         // Nothing at all from a failed run says nothing about the checks.
-        assert!(crate::github::read_lenient(out(1, "", "")).is_err());
-        assert!(crate::github::read_lenient(out(0, "[]", "")).is_ok());
+        assert!(crate::git::github::read_lenient(out(1, "", "")).is_err());
+        assert!(crate::git::github::read_lenient(out(0, "[]", "")).is_ok());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::path::Path;
 use kiln_core::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
 use kiln_core::import_rules::{check_green_extras, check_red_commits, is_red_change};
 
-use crate::git_host::GitHost;
+use crate::git::host::GitHost;
 use crate::import_modes::{
     dependencies_section, is_manifest_or_lock, read_change, version_line_changed,
 };

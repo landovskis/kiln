@@ -10,8 +10,8 @@ use kiln_core::record::Flow;
 
 use crate::config::Config;
 use crate::gate_cmd::GateVerdict;
-use crate::git_host::GitHost;
-use crate::github_write::Pub;
+use crate::git::host::GitHost;
+use crate::git::write::Pub;
 use crate::implement_pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
 use crate::merge_station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome,

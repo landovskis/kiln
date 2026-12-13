@@ -263,16 +263,16 @@ fn load_report(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Loaded
     let shell = RealShell {
         interrupted: crate::sandbox::interrupted,
     };
-    let (roots, mut failed) = crate::repos::roots_and_skips(&args, &shell, err)?;
+    let (roots, mut failed) = crate::git::repos::roots_and_skips(&args, &shell, err)?;
     let (ok, unloaded) = load_each_failed(&roots, &load, err)?;
-    let dir = crate::repos::paired(config, root)
+    let dir = crate::git::repos::paired(config, root)
         .ok()
         .flatten()
         .map(|p| p.dir);
     for (path, why) in unloaded {
         let name = dir
             .as_deref()
-            .and_then(|d| crate::repos::repo_of_root(d, &path))
+            .and_then(|d| crate::git::repos::repo_of_root(d, &path))
             .unwrap_or_else(|| path.display().to_string());
         failed.push((name, why));
     }
@@ -292,7 +292,7 @@ fn load_all(
     let shell = RealShell {
         interrupted: crate::sandbox::interrupted,
     };
-    let roots = crate::repos::roots(&args, &shell, err)?;
+    let roots = crate::git::repos::roots(&args, &shell, err)?;
     load_each(&roots, &load, err)
 }
 

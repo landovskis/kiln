@@ -6,7 +6,7 @@ use std::process::Command;
 
 use kiln_core::facts::WorktreeFacts;
 
-use crate::git_host::GitHost;
+use crate::git::host::GitHost;
 use crate::shared::shell::RealShell;
 use crate::shared::source::{GitSource, SourceError};
 

@@ -67,7 +67,7 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
     let mut cfg = config::load(root, kiln_toml).map_err(|problems| problems.join("\n"))?;
     if let Some(workspace) = &cfg.workspace {
         let repo = cfg.repo.clone();
-        let expected = crate::repos::repo_of_root(&workspace.dir, root).ok_or_else(|| {
+        let expected = crate::git::repos::repo_of_root(&workspace.dir, root).ok_or_else(|| {
             format!(
                 "{} is not a clone under the workspace {} (<dir>/<owner>/<name>/main)",
                 root.display(),

@@ -5,7 +5,7 @@
 use kiln_core::import_check::RawEntry;
 use kiln_core::import_rules::VERSION_MANIFEST;
 
-use crate::git_host::GitHost;
+use crate::git::host::GitHost;
 
 /// The most of one file's old or new content the host reads to judge a red change. A source file over it cannot be
 /// proved to be stubs only, so the red import refuses it (it is far above any source file of the project).

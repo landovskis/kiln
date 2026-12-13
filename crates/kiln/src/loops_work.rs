@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_core::trust::Trust;
 
-use crate::github::ShellGh;
+use crate::git::github::ShellGh;
 use crate::implement_cmd::{self, ImplementDeps, ImplementEnd};
 use crate::implement_pass::ImplementOpts;
 use crate::intake_pass::{self, IntakeOpts, IntakeReport};
@@ -15,7 +15,7 @@ use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
-use crate::{faults_gate, github, sandbox, triage_cmd};
+use crate::{faults_gate, git::github, sandbox, triage_cmd};
 
 /// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -78,7 +78,7 @@ fn intake_in_primary(
     load: &dyn Fn(&LoopArgs) -> Result<crate::config::Config, String>,
     pass: &mut dyn FnMut(&LoopArgs, crate::config::Config, &mut dyn Write) -> LoopOutcome,
 ) -> LoopOutcome {
-    crate::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
+    crate::git::repos::each_applicable(args, shell, err, &mut |a, err| match load(a) {
         Err(message) => Some(LoopOutcome::Refused(message)),
         Ok(cfg) if !cfg.product_repos().is_empty() && !cfg.is_primary() => None,
         Ok(cfg) => Some(pass(a, cfg, err)),
@@ -215,7 +215,7 @@ pub fn run_implement_loop(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> LoopOutcome {
-    crate::repos::each(
+    crate::git::repos::each(
         args,
         &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,

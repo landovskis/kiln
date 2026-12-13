@@ -11,7 +11,7 @@ use crate::deploy_pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
 use crate::shared::source::SecretString;
 use crate::site::Site;
 use crate::{
-    MergeCmd, batch_cmd, github, integrate, linear, merge_github, merge_pass, open_store,
+    MergeCmd, batch_cmd, git::github, integrate, linear, merge_github, merge_pass, open_store,
     render_pass, sandbox, shared::lock, shared::shell, status, store,
 };
 
@@ -537,7 +537,7 @@ pub fn run_merge_loop(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> LoopOutcome {
-    crate::repos::each(
+    crate::git::repos::each(
         args,
         &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,
@@ -638,7 +638,7 @@ pub fn run_deploy_loop(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> LoopOutcome {
-    crate::repos::each(
+    crate::git::repos::each(
         args,
         &crate::shared::shell::RealShell {
             interrupted: sandbox::interrupted,

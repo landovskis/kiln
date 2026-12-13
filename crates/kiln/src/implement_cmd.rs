@@ -32,10 +32,10 @@ use crate::gate_cmd::{GateCmd, GateVerdict};
 use crate::gate_cmd_accept::{AcceptGates, HostAccept};
 use crate::gate_cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
 use crate::gate_sandbox::sweep_stale;
-use crate::git_host::GitHost;
-use crate::gitfacts::GitFacts;
-use crate::github::{GhRunner, GitHub, ShellGh};
-use crate::github_write::{Found, PrError, PrWrite, Pub, PushOutcome};
+use crate::git::facts::GitFacts;
+use crate::git::github::{GhRunner, GitHub, ShellGh};
+use crate::git::host::GitHost;
+use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement_gh::AppGh;
 use crate::implement_pass::to_review::{PrReading, ReviewReads};
 use crate::implement_pass::{

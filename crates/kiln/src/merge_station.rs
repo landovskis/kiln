@@ -20,8 +20,8 @@ use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
 use kiln_core::import_check::{ImportLimits, Mode, parse_raw_diff};
 use kiln_core::record::Flow;
 
-use crate::git_host::{GitHost, RebaseOutcome};
-use crate::github_write::{Pub, PushOutcome};
+use crate::git::host::{GitHost, RebaseOutcome};
+use crate::git::write::{Pub, PushOutcome};
 use crate::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::intake_pass::Stop;
 use crate::merge_github::PrState;
