@@ -1,0 +1,27 @@
+$ docker run rust:1.99-slim (copy of the checkout without target/; git, procps, lsof, python3, just 1.59.0 and the wasm target added; run as a normal user, RUSTFLAGS set as ci.yml does)
+$ just format-check && just lint && just test && just build-wasm
+RUSTFLAGS=-D warnings
+just 1.59.0
+cargo fmt --all --check
+RECIPE-OK format-check
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 30.75s
+RECIPE-OK lint
+cargo test --workspace
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 41.12s
+test result: ok. 1713 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 26.25s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 579 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.52s
+test result: ok. 191 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.45s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+RECIPE-OK test
+cargo build --target wasm32-unknown-unknown -p kiln-gui
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 27.83s
+RECIPE-OK build-wasm

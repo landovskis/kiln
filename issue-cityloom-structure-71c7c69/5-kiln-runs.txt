@@ -1,0 +1,15 @@
+$ cargo run -q -p kiln -- --help
+usage:
+  kiln shadow once --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln shadow compare <status.md> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln deploy once [--apply] --config <kiln.toml> [--root <repository>]
+  kiln station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln merge once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln daemon [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln daemon status --config <kiln.toml> [--root <repository>]
+  kiln daemon check --config <kiln.toml> [--root <repository>]
+exit 2

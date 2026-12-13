@@ -1,0 +1,33 @@
+$ just check
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.21s
+cargo test --workspace
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.54s
+test daemon::worker::tests::backoff_doubles_to_ten_minutes_and_resets_on_success ... ok
+test implement::evidence::tests::the_work_folder_is_removed_on_success_and_on_failure ... ok
+test implement::import::tests::commits_that_change_nothing_are_a_noop_success ... ok
+test implement::workspace::tests::setup_holds_a_heavy_lease_and_releases_it_on_success_and_on_failure ... ok
+test sandbox::runner::tests::a_removal_error_is_recorded_and_never_turns_a_failure_into_success ... ok
+test sandbox::runner::tests::a_successful_run_removes_the_sandbox_once ... ok
+test result: ok. 1713 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 35.50s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test deploy::tests::all_jobs_success_is_deployed ... ok
+test deploy::tests::nothing_to_deploy_with_a_successful_docs_job_is_deployed_at_the_docs_run_url ... ok
+test result: ok. 579 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.34s
+test result: ok. 191 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test router::tests::every_success_carries_the_newest_decision_time ... ok
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.34s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo build --target wasm32-unknown-unknown -p kiln-gui
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.15s
+./scripts/build-gui.sh
+    Finished `release` profile [optimized] target(s) in 0.09s
+2026-12-13T22:58:49.818593Z  INFO ✅ success
+exit 0

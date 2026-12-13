@@ -1,0 +1,5 @@
+$ sorted test names (last path part): base commit f5040ea (left) vs HEAD 71c7c69 (right)
+base: 2587   head: 2588
+1313a1314
+> committed_root_links_this_checkout
+diff exit 1

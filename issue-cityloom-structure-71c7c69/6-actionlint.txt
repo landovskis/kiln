@@ -1,0 +1,2 @@
+$ actionlint .github/workflows/ci.yml   (ubuntu-26.04 declared as a custom runner label)
+exit 0
