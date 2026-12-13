@@ -11,8 +11,9 @@ use crate::deploy_pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
 use crate::shared::source::SecretString;
 use crate::site::Site;
 use crate::{
-    MergeCmd, batch_cmd, git::github, integrate, linear, merge_github, merge_pass, open_store,
-    render_pass, sandbox, shared::lock, shared::shell, status, store,
+    MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github,
+    merge::integrate, merge::pass, open_store, render_pass, sandbox, shared::lock, shared::shell,
+    status, store,
 };
 
 /// Whether a run acts or only looks.
@@ -99,10 +100,7 @@ impl MergeLog for store::Store {
 }
 
 /// Why a merge pass ended other than cleanly, as a fixed phrase for the `merge_passes` row (never a PR's or issue's text).
-pub(crate) fn merge_stopped_on(
-    report: &merge_pass::MergeReport,
-    interrupted: bool,
-) -> Option<String> {
+pub(crate) fn merge_stopped_on(report: &pass::MergeReport, interrupted: bool) -> Option<String> {
     match (interrupted, report.errors.len()) {
         (true, _) => Some("interrupted".to_string()),
         (false, _) if report.stopped.is_some() => report.stopped.clone(),
@@ -119,7 +117,7 @@ pub(crate) const OUTCOME_LIMIT: usize = 200;
 
 /// The row of a finished pass: counts, times and fixed phrases only.
 pub(crate) fn merge_row(
-    report: &merge_pass::MergeReport,
+    report: &pass::MergeReport,
     (started_at, ended_at): (i64, i64),
     interrupted: bool,
 ) -> store::MergePass {
@@ -147,7 +145,7 @@ pub(crate) fn merge_row(
 /// status line. Answers whether the pass succeeded: not when it had errors or stopped, nor when its row could not be
 /// written.
 pub(crate) fn finish_merge_pass(
-    report: &merge_pass::MergeReport,
+    report: &pass::MergeReport,
     dry_run: bool,
     times: (i64, i64),
     interrupted: bool,
@@ -155,7 +153,7 @@ pub(crate) fn finish_merge_pass(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
-    let (text, mut ok) = merge_pass::render_report(report, dry_run);
+    let (text, mut ok) = pass::render_report(report, dry_run);
     let _ = write!(out, "{text}");
     // A dry run leaves no row.
     let Some(log) = log.filter(|_| !dry_run) else {
@@ -255,7 +253,7 @@ impl Drop for Scratch {
 /// Stands in for the integration run of a dry run, which never dispatches.
 pub(crate) struct NoIntegrate;
 
-impl merge_pass::IntegrateRunner for NoIntegrate {
+impl pass::IntegrateRunner for NoIntegrate {
     fn run(
         &self,
         _: kiln_core::merge_plan::Dispatch,
@@ -383,7 +381,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         factory_dir,
     };
     let prs = github::GitHub::new(cfg.repo.clone(), (deps.gh)());
-    let sources = merge_pass::LiveSources {
+    let sources = pass::LiveSources {
         reads,
         batch: &batch,
         issues: &linear,
@@ -393,7 +391,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         scratch: scratch.0.clone(),
         now,
     };
-    let real = merge_pass::RealIntegrate {
+    let real = pass::RealIntegrate {
         shell: deps.shell,
         gh: &sources.reads,
         batch: &batch,
@@ -407,8 +405,8 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         test_timeout: std::time::Duration::from_secs(u64::from(merge.test_timeout_minutes) * 60),
         db_path: cfg.db_path.clone(),
     };
-    let runner: &dyn merge_pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
-    let env = merge_pass::MergeEnv {
+    let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
+    let env = pass::MergeEnv {
         cfg,
         reads: &sources,
         writer: &linear,
@@ -419,7 +417,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         dry_run,
         preflight: &|| preflight(&batch, deps.shell),
     };
-    let report = merge_pass::merge_once(&env);
+    let report = pass::merge_once(&env);
     let ended_at = (deps.now)();
     let log = store.as_ref().map(|st| st as &dyn MergeLog);
     let ok = finish_merge_pass(
@@ -619,7 +617,7 @@ pub(crate) fn preflight(
 }
 
 /// The command's answer once the report is printed: a refused dispatch is a refusal (exit 2).
-pub(crate) fn refused_or(report: &merge_pass::MergeReport, ok: bool) -> Result<bool, String> {
+pub(crate) fn refused_or(report: &pass::MergeReport, ok: bool) -> Result<bool, String> {
     match &report.refused {
         Some(why) => Err(format!("refused: {why}")),
         None => Ok(ok),
@@ -762,7 +760,7 @@ fn deploy_changed(report: &crate::deploy_pass::PassReport, dry_run: bool) -> boo
 }
 
 /// Whether a merge pass did something: a live pass that dispatched, merged, recorded, handed back or sent back.
-fn merge_changed(report: &merge_pass::MergeReport, dry_run: bool) -> bool {
+fn merge_changed(report: &pass::MergeReport, dry_run: bool) -> bool {
     !dry_run
         && (report.dispatched
             || report.merged > 0
@@ -1027,7 +1025,7 @@ mod tests {
     #[test]
     fn a_pass_that_acted_and_erred_reports_changed_on_errors() {
         // The pure derivation: the live pass's `changed` does not depend on its errors, which the outcome keeps.
-        let merged = merge_pass::MergeReport {
+        let merged = pass::MergeReport {
             merged: 2,
             errors: vec!["boom".into()],
             ..Default::default()
@@ -1055,7 +1053,7 @@ mod tests {
 
     #[test]
     fn changed_is_false_for_a_dry_run() {
-        let merged = merge_pass::MergeReport {
+        let merged = pass::MergeReport {
             dispatched: true,
             merged: 2,
             records: vec!["r".into()],

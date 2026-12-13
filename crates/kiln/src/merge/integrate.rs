@@ -18,10 +18,10 @@ use kiln_core::claude::redact;
 use kiln_core::gates::{CheckLine, Level, LevelOutcome};
 use kiln_core::merge_plan::{ApprovedPr, Dispatch, parse_batch_body};
 
-use crate::batch_cmd::{
+use crate::merge::batch_cmd::{
     BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout,
 };
-use crate::merge_github::{PrState, RunSummary};
+use crate::merge::github::{PrState, RunSummary};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::{Lineage, MergeStop, Store};
 

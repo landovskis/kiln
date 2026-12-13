@@ -13,7 +13,7 @@ use crate::gates::cmd::GateVerdict;
 use crate::git::host::GitHost;
 use crate::git::write::Pub;
 use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
-use crate::merge_station::{
+use crate::merge::station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome,
     ProjectChecks, SonarSource, StationResult, prepare_pr,
 };
@@ -199,11 +199,11 @@ mod tests {
     use kiln_core::gates::CheckLine;
 
     use super::*;
-    use crate::batch_cmd::Secret;
     use crate::implement::pass::GreenReq;
-    use crate::merge_github::PrState;
+    use crate::merge::batch_cmd::Secret;
+    use crate::merge::github::PrState;
+    use crate::merge::sonar::{SonarIssue, SonarReport};
     use crate::shared::shell::RealShell;
-    use crate::sonar::{SonarIssue, SonarReport};
     use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
 
     // ---------------------------------------------------------------------------------------------------- the checks

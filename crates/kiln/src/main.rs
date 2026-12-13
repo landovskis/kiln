@@ -1,4 +1,3 @@
-mod batch_cmd;
 mod cleanup;
 mod config;
 mod daemon;
@@ -11,19 +10,14 @@ mod gates;
 mod git;
 mod implement;
 mod intake;
-mod integrate;
 mod linear;
 mod loops;
 mod loops_work;
-mod merge_github;
-mod merge_pass;
-mod merge_real;
-mod merge_station;
+mod merge;
 mod sandbox;
 mod shadow;
 mod shared;
 mod site;
-mod sonar;
 mod status;
 mod store;
 
@@ -2181,7 +2175,7 @@ mod tests {
 
     fn preflight_run(script: Vec<CmdOut>) -> (Result<(), String>, Vec<Cmd>) {
         let shell = Recorder::new(script);
-        let batch = batch_cmd::BatchPy {
+        let batch = merge::batch_cmd::BatchPy {
             shell: &shell,
             factory_dir: PathBuf::from("/m/.claude/factory"),
         };
@@ -2260,7 +2254,7 @@ mod tests {
 
     #[test]
     fn a_refused_dispatch_is_exit_2_and_anything_else_keeps_its_answer() {
-        let refused = merge_pass::MergeReport {
+        let refused = merge::pass::MergeReport {
             refused: Some("`docker` is not on PATH".into()),
             ..Default::default()
         };
@@ -2269,11 +2263,11 @@ mod tests {
             Err("refused: `docker` is not on PATH".to_string())
         );
         assert_eq!(
-            refused_or(&merge_pass::MergeReport::default(), true),
+            refused_or(&merge::pass::MergeReport::default(), true),
             Ok(true)
         );
         assert_eq!(
-            refused_or(&merge_pass::MergeReport::default(), false),
+            refused_or(&merge::pass::MergeReport::default(), false),
             Ok(false)
         );
     }
@@ -2304,7 +2298,7 @@ mod tests {
     #[test]
     fn the_rows_outcome_is_cut_to_200_characters_whole() {
         let long = "é".repeat(500);
-        let report = merge_pass::MergeReport {
+        let report = merge::pass::MergeReport {
             outcome: Some(long),
             ..Default::default()
         };
@@ -2353,7 +2347,7 @@ mod tests {
     }
 
     fn finish_merge(
-        report: &merge_pass::MergeReport,
+        report: &merge::pass::MergeReport,
         dry_run: bool,
         interrupted: bool,
         log: Option<&FakeMergeLog>,
@@ -2377,7 +2371,7 @@ mod tests {
 
     #[test]
     fn finish_pass_records_a_row_for_a_live_pass_only() {
-        let report = merge_pass::MergeReport {
+        let report = merge::pass::MergeReport {
             records: vec!["post the merged record of #11 on CLM-1".into()],
             hand_backs: vec!["hand back CLM-2: x".into(), "hand back CLM-3: y".into()],
             dispatched: true,
@@ -2431,7 +2425,7 @@ mod tests {
 
     #[test]
     fn a_stopped_outcome_is_exit_1() {
-        let report = merge_pass::MergeReport {
+        let report = merge::pass::MergeReport {
             dispatched: true,
             stopped: Some("Stopped at: step 7.1, main's last deploy".into()),
             outcome: Some("Stopped at: step 7.1, main's last deploy".into()),
@@ -2465,7 +2459,7 @@ mod tests {
 
     #[test]
     fn waiting_is_exit_0() {
-        let waiting = merge_pass::MergeReport {
+        let waiting = merge::pass::MergeReport {
             dispatched: true,
             waiting: Some("waiting for CI on #50".into()),
             outcome: Some("waiting for CI on #50".into()),
@@ -2484,12 +2478,12 @@ mod tests {
             "{out}"
         );
         // Idle and thrown-away batches are no failure either; a pass that did nothing says so in its row.
-        let idle = merge_pass::MergeReport {
+        let idle = merge::pass::MergeReport {
             outcome: Some("nothing was run: no approved PR".into()),
             ..Default::default()
         };
         assert!(finish_merge(&idle, false, false, Some(&FakeMergeLog::default())).0);
-        let thrown = merge_pass::MergeReport {
+        let thrown = merge::pass::MergeReport {
             dispatched: true,
             outcome: Some("thrown away: step 1: nothing is approved now".into()),
             ..Default::default()
@@ -2498,7 +2492,7 @@ mod tests {
         let log = FakeMergeLog::default();
         assert!(
             finish_merge(
-                &merge_pass::MergeReport::default(),
+                &merge::pass::MergeReport::default(),
                 false,
                 false,
                 Some(&log)
@@ -2510,7 +2504,7 @@ mod tests {
 
     #[test]
     fn errors_make_the_merge_pass_exit_1_and_an_interrupt_is_recorded() {
-        let failed = merge_pass::MergeReport {
+        let failed = merge::pass::MergeReport {
             errors: vec!["CLM-1: boom".into(), "x".into()],
             ..Default::default()
         };
@@ -2525,7 +2519,12 @@ mod tests {
             (2, Some("finished with 2 errors".into()))
         );
         let log = FakeMergeLog::default();
-        finish_merge(&merge_pass::MergeReport::default(), false, true, Some(&log));
+        finish_merge(
+            &merge::pass::MergeReport::default(),
+            false,
+            true,
+            Some(&log),
+        );
         assert_eq!(
             log.rows.borrow()[0].stopped_on.as_deref(),
             Some("interrupted")

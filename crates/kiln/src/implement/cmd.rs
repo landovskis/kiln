@@ -23,7 +23,6 @@ use kiln_core::import_check::{ImportLimits, Mode};
 use kiln_core::pr_text::PrInput;
 use kiln_core::trust::Trust;
 
-use crate::batch_cmd::BatchPy;
 use crate::config::{Config, GateSandboxConfig, RunnerConfig};
 use crate::gates::cmd::{GateCmd, GateVerdict};
 use crate::gates::cmd_accept::{AcceptGates, HostAccept};
@@ -48,13 +47,14 @@ use crate::implement::real::{ClaudeImplementStations, HostCapturer, HostPub, Hos
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::linear::LinearClient;
 use crate::linear::write::{IssueCreator, IssueWriter};
-use crate::merge_real::RealPreparer;
-use crate::merge_station::PrepOutcome;
+use crate::merge::batch_cmd::BatchPy;
+use crate::merge::real::RealPreparer;
+use crate::merge::sonar::SonarReads;
+use crate::merge::station::PrepOutcome;
 use crate::sandbox::{Process, Sandbox, Sbx};
 use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
-use crate::sonar::SonarReads;
 use crate::store::{ImplementPass, Store};
 use crate::{config, shared::lock, status};
 

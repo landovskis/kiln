@@ -18,7 +18,7 @@ use kiln_core::merge_plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_bat
 use serde_json::Value;
 
 use crate::git::github::GhRunner;
-use crate::integrate::{IGh, IntegrationPr, MergeRead, PrBranch};
+use crate::merge::integrate::{IGh, IntegrationPr, MergeRead, PrBranch};
 use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
 use crate::shared::source::{SourceError, with_retries};
 
@@ -1197,8 +1197,9 @@ mod tests {
 
     #[test]
     fn merged_batches_marks_only_bot_authors() {
-        let r =
-            rest_reads(include_str!("../tests/fixtures/merge/merged-integration.json").to_string());
+        let r = rest_reads(
+            include_str!("../../tests/fixtures/merge/merged-integration.json").to_string(),
+        );
         let batches = r.merged_batches().unwrap();
         // A fork's integration PR (#303), a feature PR (#304), a closed unmerged one (#305) and one
         // whose fork is gone (#306) are not batches.
@@ -1220,8 +1221,9 @@ mod tests {
 
     #[test]
     fn the_real_closed_listing_of_this_repository_is_read() {
-        let r =
-            rest_reads(include_str!("../tests/fixtures/merge/merged-rest-real.json").to_string());
+        let r = rest_reads(
+            include_str!("../../tests/fixtures/merge/merged-rest-real.json").to_string(),
+        );
         // None of the five is an integration PR.
         assert_eq!(r.merged_batches().unwrap(), []);
     }
@@ -1606,9 +1608,9 @@ mod tests {
 
     #[test]
     fn reviews_follows_pagination_arguments() {
-        let page = include_str!("../../kiln-core/tests/fixtures/reviews-approved-twice.json");
+        let page = include_str!("../../../kiln-core/tests/fixtures/reviews-approved-twice.json");
         let two = include_str!(
-            "../../kiln-core/tests/fixtures/reviews-changes-requested-then-approved.json"
+            "../../../kiln-core/tests/fixtures/reviews-changes-requested-then-approved.json"
         );
         let both = format!("{page}\n{two}");
         let r = reads(Rec::new({
@@ -1638,7 +1640,7 @@ mod tests {
 
     #[test]
     fn check_lines_reads_buckets_and_keeps_the_stderr() {
-        let fixture = include_str!("../tests/fixtures/merge/checks-mixed.json");
+        let fixture = include_str!("../../tests/fixtures/merge/checks-mixed.json");
         let (lines, err) = reads(Lenient(fixture.into(), "a warning".into()))
             .check_lines(5)
             .unwrap();
@@ -1981,7 +1983,7 @@ mod tests {
 
     #[test]
     fn every_public_method_is_exercised() {
-        let source = include_str!("merge_github.rs");
+        let source = include_str!("github.rs");
         let production = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
         let mut found = pub_fn_names(production);
         found.sort_unstable();
@@ -2015,9 +2017,9 @@ mod tests {
             ],
             100,
         );
-        let reviews =
-            include_str!("../../kiln-core/tests/fixtures/reviews-approved-twice.json").to_string();
-        let checks = include_str!("../tests/fixtures/merge/checks-mixed.json").to_string();
+        let reviews = include_str!("../../../kiln-core/tests/fixtures/reviews-approved-twice.json")
+            .to_string();
+        let checks = include_str!("../../tests/fixtures/merge/checks-mixed.json").to_string();
         let view = format!(
             r#"{{"state":"OPEN","isDraft":false,"baseRefName":"main","headRefOid":"{head}","mergeStateStatus":"CLEAN","author":{{"login":"app"}},"url":"https://github.com/o/r/pull/7"}}"#
         );

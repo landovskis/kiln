@@ -74,8 +74,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::batch_cmd::Secret;
     use crate::git::host::GitHost;
+    use crate::merge::batch_cmd::Secret;
     use crate::shared::shell::{CmdOut, Recorder, Shell};
 
     const TOKEN: &str = "ghs_TOPSECRETTOKEN0123";

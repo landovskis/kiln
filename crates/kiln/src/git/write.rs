@@ -16,9 +16,9 @@ use kiln_core::gates::LevelOutcome;
 use kiln_core::pr_text::{PrInput, edit_body, evidence_url, pr_body, pr_title};
 use serde_json::Value;
 
-use crate::batch_cmd::{BatchPy, Secret};
 use crate::git::host::{GitHost, RebaseOutcome, SCRATCH_PREFIX};
-use crate::integrate::{pr_number_of, scrub_urls, write_private};
+use crate::merge::batch_cmd::{BatchPy, Secret};
+use crate::merge::integrate::{pr_number_of, scrub_urls, write_private};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::shared::source::SecretString;
 
@@ -988,8 +988,8 @@ mod owner;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::batch_cmd::{BatchPy, Secret};
     use crate::git::host::GitHost;
+    use crate::merge::batch_cmd::{BatchPy, Secret};
     use crate::shared::shell::{Cmd, CmdOut, RealShell, Recorder, Shell};
     use kiln_core::gates::{Level, LevelOutcome};
     use kiln_core::pr_text::{PrInput, ProofItem, Release, RiskLevel};

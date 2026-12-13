@@ -24,8 +24,8 @@ use crate::git::host::{GitHost, RebaseOutcome};
 use crate::git::write::{Pub, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::intake::pass::Stop;
-use crate::merge_github::PrState;
-use crate::sonar::{SonarReads, SonarReport};
+use crate::merge::github::PrState;
+use crate::merge::sonar::{SonarReads, SonarReport};
 use crate::store::Store;
 
 /// Rounds of fixes the station gets per PR.
@@ -1053,7 +1053,7 @@ mod tests {
 
     fn issue_report() -> SonarReport {
         SonarReport {
-            issues: vec![crate::sonar::SonarIssue {
+            issues: vec![crate::merge::sonar::SonarIssue {
                 rule: "rust:S3776".into(),
                 severity: "CRITICAL".into(),
                 file: "src/a.rs".into(),

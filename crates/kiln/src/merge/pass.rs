@@ -25,15 +25,15 @@ use kiln_core::merge_plan::{
 use kiln_core::record::{RecordKind, parse_record};
 use kiln_core::trust::Trust;
 
-use crate::batch_cmd::BatchPy;
 use crate::config::Config;
 use crate::git::github::GhRunner;
-use crate::integrate::{
-    Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private,
-};
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
-use crate::merge_github::{MergeReads, PrState, ReviewsError, RunSummary};
+use crate::merge::batch_cmd::BatchPy;
+use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
+use crate::merge::integrate::{
+    Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private,
+};
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
@@ -1084,7 +1084,7 @@ impl Pass<'_, '_> {
                         }
                     },
                 };
-                let list_of = |l: &[crate::integrate::Included]| {
+                let list_of = |l: &[crate::merge::integrate::Included]| {
                     l.iter()
                         .map(|i| {
                             format!(
@@ -1550,7 +1550,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrate::{Included, LeftOut, LeftReason, Merged, Red, Stop};
+    use crate::merge::integrate::{Included, LeftOut, LeftReason, Merged, Red, Stop};
     use crate::shared::source::SourceError;
     use crate::shared::testutil::{config, project};
     use kiln_core::approval::ReviewState;

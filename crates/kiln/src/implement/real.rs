@@ -39,8 +39,8 @@ use crate::implement::pass::{
 use crate::implement::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
 use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
 use crate::intake::triage_cmd::{issue_block_all, run_result};
-use crate::merge_real::MergeRunner;
-use crate::merge_station::{Halt, StationResult};
+use crate::merge::real::MergeRunner;
+use crate::merge::station::{Halt, StationResult};
 use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station, test_writer_job};
 use crate::shared::bgstep::{self, Spawner};

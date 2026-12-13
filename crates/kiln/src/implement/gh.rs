@@ -9,12 +9,12 @@ use kiln_core::approval::{Review, parse_reviews};
 use kiln_core::gates::CheckLine;
 use serde_json::Value;
 
-use crate::batch_cmd::Secret;
 use crate::git::host::GitHost;
 use crate::git::write::{app_gh_cmd, scrub};
 use crate::implement::pass::to_review::{PrReading, ReviewReads, RollupCheck};
-use crate::merge_github::PrState;
-use crate::merge_station::PrHost;
+use crate::merge::batch_cmd::Secret;
+use crate::merge::github::PrState;
+use crate::merge::station::PrHost;
 use crate::shared::shell::{CmdOut, Shell};
 
 /// A `gh api --paginate` read that returns this many items may have been cut off (GitHub lists at most 3000 files of a PR).
