@@ -119,7 +119,7 @@ pub fn new_nonce() -> Result<String, String> {
 /// The Claude command for one station run. `run_id` must be `[A-Za-z0-9-]+` and `nonce` 16 or more lowercase hex
 /// characters (from [`new_nonce`]); anything else is an error, so neither can add regex metacharacters to the `pkill`
 /// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed
-/// because Claude rejects it. A station the runner does not run (`Capture`) is an error.
+/// because Claude rejects it, and so are a top-level `oneOf`, `allOf` and `anyOf` (the API refuses them). A station the runner does not run (`Capture`) is an error.
 pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
     if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(format!("run_id must be [A-Za-z0-9-]+, not {run_id:?}"));
@@ -139,6 +139,10 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
             let mut schema: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("the station's schema is not JSON: {e}"))?;
             if let Some(object) = schema.as_object_mut() {
                 object.remove("$schema");
+                // The API refuses these at the top of a tool's input schema; the code's own check of the answer is the authority.
+                for key in ["oneOf", "allOf", "anyOf"] {
+                    object.remove(key);
+                }
             }
             Ok::<_, String>(schema)
         })
@@ -318,6 +322,27 @@ mod tests {
         assert!(schema.get("$schema").is_none());
         assert_eq!(schema["type"], "object");
         assert!(!cmd.argv[at + 1].contains(' '), "compact JSON: {}", cmd.argv[at + 1]);
+    }
+
+    #[test]
+    fn the_schema_has_no_top_level_combinator() {
+        // The API refuses `oneOf`, `allOf` and `anyOf` at the top of a tool's input schema; the code's own validation of the
+        // answer stays the authority on what those rules said.
+        for station in [Station::Triage] {
+            let cmd = build(station, "p", Some(treadle_core::triage::TRIAGE_SCHEMA), &cfg(), "r1", NONCE).unwrap();
+            let at = cmd.argv.iter().position(|a| a == "--json-schema").unwrap();
+            let schema: serde_json::Value = serde_json::from_str(&cmd.argv[at + 1]).unwrap();
+            for key in ["oneOf", "allOf", "anyOf"] {
+                assert!(schema.get(key).is_none(), "{key} is at the top of the schema sent for {station:?}");
+            }
+            assert!(schema["properties"]["verdict"].is_object(), "the rest of the schema is kept");
+        }
+        let nested = r#"{"type":"object","properties":{"a":{"oneOf":[{"type":"string"},{"type":"null"}]}},"oneOf":[{"required":["a"]}]}"#;
+        let cmd = build(Station::Triage, "p", Some(nested), &cfg(), "r1", NONCE).unwrap();
+        let at = cmd.argv.iter().position(|a| a == "--json-schema").unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&cmd.argv[at + 1]).unwrap();
+        assert!(schema.get("oneOf").is_none());
+        assert!(schema["properties"]["a"]["oneOf"].is_array(), "only the top level is touched");
     }
 
     #[test]
