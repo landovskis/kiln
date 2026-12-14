@@ -53,12 +53,12 @@ pub fn RowView(row: RowVm) -> impl IntoView {
         RowLink::Text(label) => view! { <span class="muted">{show(label)}</span> }.into_any(),
     };
     view! {
-        <li class="row">
+        <kiln_ui::Row>
             {key}
             <span class="title">{show(&row.title)}</span>
             <span class="detail">{show(&row.detail)}</span>
             {link}
-        </li>
+        </kiln_ui::Row>
     }
 }
 

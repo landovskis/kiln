@@ -50,7 +50,7 @@ mod tests {
     use crate::shared::nav::nav_items;
     use crate::shared::router::Route;
     use crate::shared::testing::{attr, html, said, tags};
-    use crate::shared::theme::{rule_for, tokens};
+    use crate::shared::theme::{CSS, rule_for, tokens, without_tokens};
 
     fn render(route: &Route) -> String {
         let items = nav_items(route);
@@ -61,14 +61,14 @@ mod tests {
     fn there_is_no_language_switch_and_no_french() {
         let h = render(&Route::Overview);
         let index = include_str!("../../index.html");
-        let css = include_str!("theme.css");
+        let css = CSS;
         for page in [h.as_str(), index, css] {
             assert!(!page.contains("lang-switch"), "{page}");
             for word in ["Aper\u{e7}u", "Cha\u{ee}ne", "Fran\u{e7}ais", "hreflang", "lang=\"fr", "lang=\"FR"] {
                 assert!(!page.contains(word), "{word}");
             }
         }
-        assert!(index.contains("<html lang=\"en\">"));
+        assert!(index.contains("<html lang=\"en\" data-brand=\"kiln\">"));
         assert!(tags(&h, "button").is_empty());
     }
 
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn the_token_table_has_the_dark_and_light_sets() {
-        let css = include_str!("theme.css");
+        let css = CSS;
         let dark = tokens();
         let get = |k: &str| dark.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
         assert_eq!((get("--accent"), get("--accent-ink")), (Some("#8ccf4d"), Some("#0b0e13")));
@@ -168,10 +168,8 @@ mod tests {
 
     #[test]
     fn no_rule_outside_the_token_table_writes_a_raw_colour() {
-        let css = include_str!("theme.css");
-        let (before, rest) = css.split_once("/* tokens:start */").unwrap();
-        let after = rest.split_once("/* tokens:end */").unwrap().1;
-        for part in [before, after] {
+        let rules = without_tokens();
+        for part in [rules.as_str()] {
             for (at, _) in part.match_indices('#') {
                 let hex = part[at + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).count();
                 assert!(
@@ -188,7 +186,7 @@ mod tests {
 
     #[test]
     fn motion_is_off_under_reduced_motion_and_focus_is_visible() {
-        let css: String = include_str!("theme.css").split_whitespace().collect();
+        let css: String = CSS.split_whitespace().collect();
         let reduced = css.split("@media(prefers-reduced-motion:reduce)").nth(1).expect("a reduced-motion block");
         assert!(reduced.contains("transition:none!important") && reduced.contains("animation:none!important"));
         assert!(css.contains(":focus-visible{outline:2pxsolidvar(--focus);"));
@@ -199,7 +197,7 @@ mod tests {
         // Chips are neutral: their rule names no accent, and no pass/fail class exists.
         let chip = rule_for("chip").expect(".chip rule");
         assert!(!chip.contains("--accent"), "{chip}");
-        let css = include_str!("theme.css");
+        let css = CSS;
         for word in [".pass", ".fail", ".ok", ".error", ".success", ".danger"] {
             assert!(!css.contains(word), "{word}");
         }

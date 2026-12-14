@@ -18,7 +18,7 @@ pub fn FreshnessLine(freshness: Freshness) -> impl IntoView {
 /// The notice shown when the newest poll failed (the last data stays on screen).
 #[component]
 pub fn Notice(text: Option<String>) -> impl IntoView {
-    text.map(|n| view! { <p class="notice" role="status">{show(&n)}</p> })
+    text.map(|n| view! { <kiln_ui::Notice>{show(&n)}</kiln_ui::Notice> })
 }
 
 #[cfg(test)]
