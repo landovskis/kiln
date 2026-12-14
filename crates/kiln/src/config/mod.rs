@@ -89,6 +89,8 @@ pub struct Config {
     /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
     /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
+    /// The optional `[deploy]` section, held the same way as `runner`: only the deploy loop asks for it.
+    pub deploy: Result<DeployConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
     pub intake: Result<IntakeConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
@@ -161,6 +163,11 @@ impl Config {
     /// The `[runner]` settings, or one problem per missing or bad key.
     pub fn runner(&self) -> Result<&RunnerConfig, &[String]> {
         self.runner.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[deploy]` settings, or one problem per bad key.
+    pub fn deploy(&self) -> Result<&DeployConfig, &[String]> {
+        self.deploy.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[intake]` settings, or one problem per missing or bad key.
@@ -251,6 +258,13 @@ pub struct MergeConfig {
     pub integration_dir: PathBuf,
     /// How long the batch's test run may take, in minutes. Default 180.
     pub test_timeout_minutes: u32,
+}
+
+/// The deploy loop's settings (`[deploy]` in Kiln's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeployConfig {
+    /// Whether the deploy loop may act. Absent means off, so the off switch needs no key.
+    pub enabled: bool,
 }
 
 /// The intake loop's settings (`[intake]` in Kiln's TOML).
@@ -418,6 +432,7 @@ struct RawToml {
     db_path: Option<PathBuf>,
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
+    deploy: Option<toml::Value>,
     intake: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
@@ -624,6 +639,20 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             per_station,
         }),
         _ => Err(problems),
+    }
+}
+
+/// Reads `[deploy]`: every key is optional, one problem per bad key.
+fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<String>> {
+    let enabled = match section {
+        None => None,
+        Some(toml::Value::Table(t)) => t.get("enabled"),
+        Some(_) => return Err(vec!["deploy must be a table".to_string()]),
+    };
+    match enabled {
+        None => Ok(DeployConfig { enabled: false }),
+        Some(toml::Value::Boolean(enabled)) => Ok(DeployConfig { enabled: *enabled }),
+        Some(_) => Err(vec!["deploy.enabled must be true or false".to_string()]),
     }
 }
 
@@ -1141,6 +1170,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut products = Vec::new();
     let mut workspace = None;
     let mut runner = Err(Vec::new());
+    let mut deploy_section = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
@@ -1148,6 +1178,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut hooks = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
+        deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
@@ -1226,6 +1257,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         db_path,
         linear_token_file,
         runner,
+        deploy: deploy_section,
         intake: intake_section,
         merge: merge_section,
         rounds_red,
@@ -1240,20 +1272,6 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         daemon,
         hooks,
     })
-}
-
-/// Who runs a loop, from `.claude/factory/owners.json` under `root`: `"skill"`
-/// (the session's skill) or `"kiln"`. A file that cannot be read, that is not
-/// JSON, or that gives the loop no such value is an error, never a default.
-pub fn owner(root: &Path, loop_name: &str) -> Result<String, String> {
-    let path = root.join(".claude").join("factory").join("owners.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let owners: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
-    match owners.get(loop_name) {
-        None => Err(format!("{} has no owner for the {loop_name} loop", path.display())),
-        Some(Value::String(s)) if s == "skill" || s == "kiln" => Ok(s.clone()),
-        Some(other) => Err(format!("{}: the owner of the {loop_name} loop must be \"skill\" or \"kiln\", not {other}", path.display())),
-    }
 }
 
 /// Checks that the token file exists and that only its owner can use it. The
@@ -1335,27 +1353,6 @@ mod tests {
         for bad in ["", "-x", "a b", "a;b", "a$b", "a\nb"] {
             assert!(!valid_template(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn an_unreadable_or_unknown_owners_value_is_an_error() {
-        let (dir, _) = setup();
-        let root = dir.path();
-        // Missing file.
-        assert!(owner(root, "deploy").unwrap_err().contains("cannot be read"));
-        let write = |body: &str| fs::write(root.join(".claude/factory/owners.json"), body).unwrap();
-        write("not json");
-        assert!(owner(root, "deploy").unwrap_err().contains("not valid JSON"));
-        write(r#"{"deploy": "robot"}"#);
-        assert!(owner(root, "deploy").unwrap_err().contains("must be \"skill\" or \"kiln\""));
-        write(r#"{"deploy": 3}"#);
-        assert!(owner(root, "deploy").is_err());
-        write(r#"{"merge": "kiln"}"#);
-        assert!(owner(root, "deploy").unwrap_err().contains("no owner for the deploy loop"));
-        write(r#"{"deploy": "skill"}"#);
-        assert_eq!(owner(root, "deploy").unwrap(), "skill");
-        write(r#"{"deploy": "kiln"}"#);
-        assert_eq!(owner(root, "deploy").unwrap(), "kiln");
     }
 
     #[test]
@@ -1638,6 +1635,18 @@ mod tests {
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
+    }
+
+    #[test]
+    fn deploy_config_is_off_by_default_and_bad_values_are_named() {
+        let (dir, token) = setup();
+        let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n{deploy}", good_toml(&token)));
+        let cfg = load(dir.path(), &toml_with("")).expect("loads without [deploy]");
+        assert!(!cfg.deploy().expect("deploy").enabled);
+        assert!(!load(dir.path(), &toml_with("[deploy]\n")).unwrap().deploy().unwrap().enabled);
+        assert!(load(dir.path(), &toml_with("[deploy]\nenabled = true\n")).unwrap().deploy().unwrap().enabled);
+        let cfg = load(dir.path(), &toml_with("[deploy]\nenabled = \"yes\"\n")).expect("a bad [deploy] stops no other command");
+        assert_eq!(cfg.deploy().unwrap_err(), ["deploy.enabled must be true or false"]);
     }
 
     #[test]

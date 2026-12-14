@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::config::{self, Config};
+use crate::config::Config;
 use crate::deploy::github::{DeployReads, LocalGit};
 use crate::deploy::pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
 use crate::deploy::site::Site;
@@ -46,20 +46,11 @@ pub struct LoopArgs {
     pub root: PathBuf,
 }
 
-/// Why a merge command may not run, or `Ok`. A live pass needs `owners.json` to give the merge loop to Kiln and
-/// `[merge] enabled = true`, so the skill and Kiln never both act; a dry run needs neither (it takes no lock, opens
-/// no database and runs no command with an effect).
-pub(crate) fn merge_refusal(cfg: &Config, root: &Path, dry_run: bool) -> Result<(), String> {
+/// Why a merge command may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
+/// no lock, opens no database and runs no command with an effect).
+pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
         return Ok(());
-    }
-    match config::owner(root, "merge")?.as_str() {
-        "kiln" => {}
-        owner => {
-            return Err(format!(
-                "the pass is refused: .claude/factory/owners.json gives the merge loop to \"{owner}\", not \"kiln\"; run with --dry-run, or change the owner at takeover"
-            ));
-        }
     }
     match cfg.merge() {
         Ok(merge) if merge.enabled => Ok(()),
@@ -352,7 +343,7 @@ pub(crate) fn merge_once_with<R: github::GhRunner>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<MergeEnd, String> {
-    merge_refusal(cfg, root, dry_run)?;
+    merge_refusal(cfg, dry_run)?;
     merge_pass_once(cfg, root, dry_run, deps, out, err)
 }
 
@@ -372,7 +363,7 @@ pub(crate) fn run_merge_with<R: github::GhRunner>(
             MergeEnd::Done { ok, .. } => ok,
         }),
         MergeCmd::Clear => {
-            merge_refusal(cfg, root, false)?;
+            merge_refusal(cfg, false)?;
             merge_clear(cfg, deps, out, err)
         }
     }
@@ -408,8 +399,7 @@ pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
 }
 
 /// One merge pass against the real Linear, GitHub, git and clock, written to `out` and `err`. `Mode::DryRun` takes no
-/// lock, opens no database and runs no command with an effect, and needs neither the owner nor `enabled`; `Mode::Live`
-/// needs both. The same function runs `kiln merge once` and the daemon.
+/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does. The same function runs `kiln merge once` and the daemon.
 ///
 /// `changed` is true when a live pass dispatched an integration, merged, recorded, handed back or sent back.
 pub fn run_merge_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -462,8 +452,8 @@ pub(crate) fn refused_or(report: &pass::MergeReport, ok: bool) -> Result<bool, S
 }
 
 /// One deploy pass against the real Linear, GitHub, git and site, written to `out`. `Mode::DryRun` forces a dry run and
-/// does not read `owners.json`; `Mode::Live` acts only with `apply` and when `owners.json` gives the deploy loop to
-/// Kiln, and is refused otherwise.
+/// does not need `[deploy] enabled`; `Mode::Live` acts only with `apply` and `[deploy] enabled = true`, and with `apply`
+/// but without that it is refused.
 ///
 /// `changed` is true when a live pass took an action other than waiting.
 pub fn run_deploy_loop(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -497,11 +487,11 @@ fn deploy_site(cfg: &Config) -> Result<String, String> {
 }
 
 fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Write) -> Result<DeployEnd, String> {
+    let cfg = crate::linear::team_projects::load_resolved(&args.root, &args.config)?;
     let dry_run = match mode {
         Mode::DryRun => true,
-        Mode::Live => crate::deploy_dry_run(&args.root, apply)?,
+        Mode::Live => crate::deploy_dry_run(&cfg, apply)?,
     };
-    let cfg = crate::linear::team_projects::load_resolved(&args.root, &args.config)?;
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
@@ -553,15 +543,15 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A repository root with the committed factory config and an `owners.json`, a token file and a `kiln.toml`
-    /// whose database sits in `state/` (which is not created).
+    /// A repository root with the committed factory config, a token file and a `kiln.toml` (merge enabled, deploy as
+    /// asked) whose database sits in `state/` (which is not created).
     struct World {
         dir: tempfile::TempDir,
         args: LoopArgs,
     }
 
     impl World {
-        fn new(owner: &str) -> World {
+        fn new(deploy: bool) -> World {
             let dir = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(dir.path()).unwrap();
             let root = base.join("repo");
@@ -569,7 +559,6 @@ mod tests {
             std::fs::create_dir_all(&factory).unwrap();
             let committed = crate::shared::testutil::committed_root().join(".claude/factory/config.json");
             std::fs::copy(committed, factory.join("config.json")).unwrap();
-            std::fs::write(factory.join("owners.json"), format!(r#"{{"deploy": "{owner}", "merge": "{owner}"}}"#)).unwrap();
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
             std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -577,7 +566,7 @@ mod tests {
             std::fs::write(
                 &config,
                 format!(
-                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\nlinear_token_file = \"{}\"\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
+                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\nlinear_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
                      [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
                     base.join("state/kiln.db").display(),
                     token.display(),
@@ -657,28 +646,18 @@ mod tests {
     }
 
     #[test]
-    fn deploy_loop_refuses_live_when_the_owner_is_skill() {
-        let w = World::new("skill");
+    fn deploy_loop_refuses_live_when_deploy_is_not_enabled() {
+        let w = World::new(false);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let message = refused(run_deploy_loop(&w.args, Mode::Live, true, &mut out, &mut err));
-        assert!(message.contains("--apply is refused") && message.contains("\"skill\""), "{message}");
+        assert!(message.contains("--apply is refused") && message.contains("[deploy] enabled"), "{message}");
         assert!(out.is_empty() && err.is_empty());
         assert!(!w.state().exists(), "no database or folder");
     }
 
     #[test]
-    fn merge_loop_refuses_live_when_the_owner_is_skill() {
-        let w = World::new("skill");
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let message = refused(run_merge_loop(&w.args, Mode::Live, &mut out, &mut err));
-        assert!(message.contains("owners.json") && message.contains("\"skill\"") && message.contains("merge loop"), "{message}");
-        assert!(out.is_empty() && err.is_empty());
-        assert!(!w.state().exists(), "no lock, database or folder");
-    }
-
-    #[test]
     fn merge_loop_reports_lock_busy_when_the_lock_is_held() {
-        let w = World::new("kiln");
+        let w = World::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
         let held = crate::shared::lock::try_lock(&merge_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -691,19 +670,18 @@ mod tests {
 
     #[test]
     fn dry_run_mode_takes_no_lock_and_opens_no_database() {
-        // The owner is the skill: a dry run needs neither the owner nor `enabled`, so it is not refused for them. Where
-        // it stops after that depends on the machine's git, so only what it leaves behind is asserted.
-        let w = World::new("skill");
+        // Where a dry run stops depends on the machine's git, so only what it leaves behind is asserted.
+        let w = World::new(false);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         if let LoopOutcome::Refused(message) = run_merge_loop(&w.args, Mode::DryRun, &mut out, &mut err) {
-            assert!(!message.contains("owners.json") && !message.contains("enabled"), "{message}");
+            assert!(!message.contains("enabled"), "{message}");
         }
         assert!(!w.state().exists(), "no lock file, database or folder");
     }
 
     #[test]
     fn deploy_loop_reports_lock_busy_when_the_lock_is_held() {
-        let w = World::new("kiln");
+        let w = World::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
         let held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -718,7 +696,7 @@ mod tests {
     fn deploy_dry_run_ignores_a_held_lock() {
         // The pass stops at the missing configuration, which a dry run reaches whatever holds the lock; it never
         // answers LockBusy and never creates the database.
-        let w = World::new("kiln");
+        let w = World::new(true);
         std::fs::remove_file(w.args.root.join(".claude/factory/config.json")).unwrap();
         std::fs::create_dir_all(w.state()).unwrap();
         let _held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
@@ -759,15 +737,15 @@ mod tests {
     }
 
     #[test]
-    fn deploy_loop_in_dry_run_mode_ignores_the_owner() {
-        // No config.json: the pass stops at reading the configuration, after the owner check a live run makes first.
-        let w = World::new("skill");
-        std::fs::remove_file(w.args.root.join(".claude/factory/config.json")).unwrap();
+    fn deploy_loop_in_dry_run_mode_does_not_need_deploy_enabled() {
+        // The live run is refused for the switch; the dry run is not, and reaches the pass itself.
+        let w = World::new(false);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let live = refused(run_deploy_loop(&w.args, Mode::Live, true, &mut out, &mut err));
-        assert!(live.contains("owners.json"), "{live}");
-        let dry = refused(run_deploy_loop(&w.args, Mode::DryRun, true, &mut out, &mut err));
-        assert!(dry.contains("config.json") && !dry.contains("owners.json"), "{dry}");
+        assert!(live.contains("[deploy] enabled"), "{live}");
+        if let LoopOutcome::Refused(dry) = run_deploy_loop(&w.args, Mode::DryRun, true, &mut out, &mut err) {
+            assert!(!dry.contains("enabled"), "{dry}");
+        }
         assert!(!w.state().exists());
     }
 }

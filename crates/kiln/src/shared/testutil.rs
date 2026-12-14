@@ -48,6 +48,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         db_path: PathBuf::from("db"),
         linear_token_file: PathBuf::from("t"),
         runner: Err(Vec::new()),
+        deploy: Err(Vec::new()),
         intake: Err(Vec::new()),
         merge: Err(Vec::new()),
         rounds_red: 3,
@@ -194,7 +195,7 @@ pub fn plan_body(plan: &str) -> String {
 }
 
 /// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,
-/// so `config.json`, `owners.json` and the gates are found where the code looks for them in a cityloom checkout. The
+/// so `config.json` and the gates are found where the code looks for them in a cityloom checkout. The
 /// root's name holds a hash of the link's target, so two checkouts testing at once do not share a link.
 pub fn committed_root() -> PathBuf {
     let factory_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory");

@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   An example, not loaded by anything: runs one pass of the implement loop (docs, tests and code flows) every 600 seconds.
-  It acts only while .claude/factory/owners.json says "implement": "kiln" and "merge": "kiln" and [implement] enabled
+  It acts only while [implement] enabled
   is true in kiln.toml (with [implement.sonar] and [implement.gate_sandbox] set); otherwise a live pass is refused and the job exits non-zero.
   The root given to Kiln must be the MAIN checkout (a linked worktree is refused). Run the first pass by hand with
   a limit of one issue (see docs/coordinator.md) and watch it before scheduling this. Copy it to ~/Library/LaunchAgents/, replace the placeholders, then

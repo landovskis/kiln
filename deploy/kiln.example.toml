@@ -82,6 +82,11 @@ paused = false
 # model = "claude-opus-5"
 # timeout_seconds = 3600
 
+# The deploy loop. Optional: `kiln deploy once --apply` and the daemon act only when enabled is true here.
+# [deploy]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+
 # The intake loop. Optional: the commands that never run it ignore the section; the intake command refuses to start until
 # tools_dir is valid.
 # [intake]
@@ -91,7 +96,7 @@ paused = false
 # tools_dir = "/srv/kiln/intake-tools"
 
 # The merge loop. Optional, and every key has a default: `kiln merge once` is live by default and refuses unless
-# owners.json says "merge": "kiln" and enabled is true here.
+# enabled is true here.
 # [merge]
 # Leave out, or false, to keep the loop off.
 # enabled = true
@@ -101,7 +106,7 @@ paused = false
 # test_timeout_minutes = 180
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln implement once` is live by
-# default and refuses unless owners.json says "implement": "kiln" and "merge": "kiln", enabled is true here, and the
+# default and refuses unless enabled is true here, and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
 # .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
@@ -154,7 +159,7 @@ paused = false
 # dependencies, and only then; it has no network afterwards.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
-# The daemon (`kiln daemon`) that runs the loops whose owner is "kiln". Optional, and every key has a default; a bad key
+# The daemon (`kiln daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.
 # [daemon]
 # How often every loop runs even when no webhook arrived. Default 600.

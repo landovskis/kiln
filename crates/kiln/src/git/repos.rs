@@ -92,7 +92,7 @@ fn shown_origin(origin: &str) -> String {
 }
 
 /// Fetches an existing clone and fast-forwards it to its branch on `origin`, so that what the factory reads from the
-/// working tree (`owners.json`, `config.json`, the gate scripts) is the repository's current state. Refuses, changing
+/// working tree (`config.json`, the gate scripts) is the repository's current state. Refuses, changing
 /// nothing, a checkout that is not the top of its own repository, is detached or dirty, or cannot fast-forward. Never
 /// resets or forces.
 pub fn refresh_clone(shell: &dyn Shell, main: &Path, repo: &str) -> Result<(), String> {
@@ -415,21 +415,23 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn commit_owners(origin: &Path, owner: &str) {
-        let f = origin.join(".claude/factory");
-        std::fs::create_dir_all(&f).unwrap();
-        std::fs::write(f.join("owners.json"), format!("{{\"intake\": \"{owner}\"}}")).unwrap();
+    fn commit_state(origin: &Path, state: &str) {
+        std::fs::write(origin.join("state.txt"), state).unwrap();
         run_git(origin, &["add", "-A"]);
-        run_git(origin, &["commit", "-q", "-m", owner]);
+        run_git(origin, &["commit", "-q", "-m", state]);
     }
 
-    /// A local origin with owners.json saying "skill", and a clone of it at `<tmp>/o/r/main`.
+    fn state_of(clone: &Path) -> String {
+        std::fs::read_to_string(clone.join("state.txt")).unwrap()
+    }
+
+    /// A local origin whose state.txt says "old", and a clone of it at `<tmp>/o/r/main`.
     fn real_clone() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let origin = dir.path().join("origin");
         std::fs::create_dir_all(&origin).unwrap();
         run_git(&origin, &["init", "-q", "-b", "main"]);
-        commit_owners(&origin, "skill");
+        commit_state(&origin, "old");
         let (main, _) = repo_dirs(dir.path(), "o/r");
         std::fs::create_dir_all(main.parent().unwrap()).unwrap();
         run_git(dir.path(), &["clone", "-q", origin.to_str().unwrap(), main.to_str().unwrap()]);
@@ -441,33 +443,33 @@ mod tests {
     }
 
     #[test]
-    fn a_clone_moves_forward_so_a_new_owner_is_read() {
+    fn a_clone_moves_forward_so_new_files_are_read() {
         let (_dir, origin, main) = real_clone();
-        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
-        commit_owners(&origin, "kiln");
+        assert_eq!(state_of(&main), "old");
+        commit_state(&origin, "new");
         refresh_clone(&real(), &main, "o/r").unwrap();
-        assert_eq!(crate::config::owner(&main, "intake"), Ok("kiln".to_string()));
+        assert_eq!(state_of(&main), "new");
     }
 
     #[test]
     fn a_dirty_clone_is_refused_and_left_as_it_is() {
         let (_dir, origin, main) = real_clone();
-        commit_owners(&origin, "kiln");
+        commit_state(&origin, "new");
         std::fs::write(main.join("local.txt"), "mine").unwrap();
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
         assert!(err.contains("uncommitted") || err.contains("dirty"), "{err}");
-        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
+        assert_eq!(state_of(&main), "old");
         assert!(main.join("local.txt").exists());
     }
 
     #[test]
     fn a_detached_clone_is_refused() {
         let (_dir, origin, main) = real_clone();
-        commit_owners(&origin, "kiln");
+        commit_state(&origin, "new");
         run_git(&main, &["checkout", "-q", "--detach"]);
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
         assert!(err.contains("detached"), "{err}");
-        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
+        assert_eq!(state_of(&main), "old");
     }
 
     #[test]
@@ -476,11 +478,11 @@ mod tests {
         std::fs::write(main.join("a.txt"), "local").unwrap();
         run_git(&main, &["add", "-A"]);
         run_git(&main, &["commit", "-q", "-m", "local"]);
-        commit_owners(&origin, "kiln");
+        commit_state(&origin, "new");
         let err = refresh_clone(&real(), &main, "o/r").unwrap_err();
         assert!(err.contains("fast-forward"), "{err}");
         assert!(main.join("a.txt").exists());
-        assert_eq!(crate::config::owner(&main, "intake"), Ok("skill".to_string()));
+        assert_eq!(state_of(&main), "old");
     }
 
     #[test]
