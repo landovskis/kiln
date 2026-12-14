@@ -1,0 +1,5 @@
+# real record_decisions on this branch, real git, two paired repositories served from local bare repos;
+# Linear is made unreachable with a dead proxy, so nothing leaves this machine
+$ cargo test -p kiln repro_end_to_end -- --nocapture
+record_decisions returned: Err("<tmp>/ws/o/one/main: the projects of team A cannot be read: request failed: io: Connection refused (os error 61); <tmp>/ws/o/two/main: the projects of team A cannot be read: request failed: io: Connection refused (os error 61)")
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1722 filtered out; finished in 0.29s

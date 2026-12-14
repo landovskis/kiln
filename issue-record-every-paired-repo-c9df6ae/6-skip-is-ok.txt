@@ -1,0 +1,6 @@
+# o/two's remote gone; real record_each with real git, the per-repository pass replaced by one that succeeds
+$ cargo test -p kiln repro_skipped_checkout -- --nocapture
+repository o/two skipped: fetch of o/two failed: fatal: '<tmp>/bare/o/two.git' does not appear to be a git repository
+recording <tmp>/ws/o/one/main
+record_each returned: Ok(())
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1722 filtered out; finished in 0.23s

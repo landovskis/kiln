@@ -1,0 +1,6 @@
+$ cargo test -p kiln repro_two_repositories   # main, plus a temporary test of record_decisions
+thread 'daemon::cmd::tests::repro_two_repositories' (129554880) panicked at crates/kiln/src/daemon/cmd.rs:1596:9:
+assertion `left == right` failed
+  left: Err("name the repository with --repo (one of: o/one, o/two)")
+ right: Ok(())
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1714 filtered out; finished in 0.01s

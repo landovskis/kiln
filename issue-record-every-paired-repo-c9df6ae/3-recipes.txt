@@ -1,0 +1,15 @@
+$ RUSTFLAGS='-D warnings' just <recipe>   # at the final commit
+format-check exit=0
+lint exit=0
+build-wasm exit=0
+test: 1720 passed, 1 failed, 1 ignored
+  failed: implement::evidence::tests::the_server_is_stopped_when_the_run_succeeds_and_when_it_never_answers
+# earlier on this branch, two full test runs each had one failure, in timing tests of implement/evidence.rs, which this branch does not change:
+#   the_server_is_stopped_when_a_screenshot_fails, the_server_is_stopped_when_the_run_succeeds_and_when_it_never_answers
+# three and five immediate reruns respectively passed
+$ git diff origin/main...HEAD --stat
+ crates/kiln/src/daemon/cmd.rs | 202 ++++++++++++++++++++++++++++++++++++++----
+ crates/kiln/src/main.rs       |  12 ++-
+ docs/coordinator.md           |   2 +-
+ 3 files changed, 196 insertions(+), 20 deletions(-)
+test, rerun at the final commit: 2595 passed, 0 failed, 1 ignored

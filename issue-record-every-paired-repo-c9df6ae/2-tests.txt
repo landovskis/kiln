@@ -1,0 +1,10 @@
+$ cargo test -p kiln -- <the new tests>
+test daemon::cmd::tests::the_spacing_never_exceeds_fifteen_minutes ... ok
+test daemon::cmd::tests::recordings_are_spaced_by_the_number_of_repositories ... ok
+test daemon::cmd::tests::read_errors_in_a_report_fail_the_recording_on_one_line ... ok
+test daemon::cmd::tests::without_a_workspace_the_root_given_is_recorded ... ok
+test daemon::cmd::tests::the_repository_count_is_that_of_the_pairings_in_the_configuration ... ok
+test daemon::cmd::tests::every_paired_repository_is_recorded ... ok
+test daemon::cmd::tests::a_repository_that_cannot_be_recorded_does_not_stop_the_others ... ok
+test daemon::cmd::tests::every_repository_that_cannot_be_recorded_is_named ... ok
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 1714 filtered out; finished in 0.01s
