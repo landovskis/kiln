@@ -213,10 +213,14 @@ fn run_pass(args: &Args) -> Result<(Config, ShadowReport), String> {
     shadow_pass(&args.config, &args.root, args.repo.as_deref())
 }
 
-/// `run_pass` for a configuration and root: the daemon records the decisions with it after its loops.
-pub(crate) fn shadow_pass(config: &Path, root: &Path, repo: Option<&str>) -> Result<(Config, ShadowReport), String> {
-    let root = single_root(config, root, repo)?;
-    let cfg = linear::team_projects::load_resolved(&root, config)?;
+/// `run_pass` for a configuration and root, in the one repository `--repo` picks.
+fn shadow_pass(config: &Path, root: &Path, repo: Option<&str>) -> Result<(Config, ShadowReport), String> {
+    shadow_pass_in(config, &single_root(config, root, repo)?)
+}
+
+/// `shadow_pass` in a repository already picked: `root` is its checkout. The daemon records the decisions with it.
+pub(crate) fn shadow_pass_in(config: &Path, root: &Path) -> Result<(Config, ShadowReport), String> {
+    let cfg = linear::team_projects::load_resolved(root, config)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let issues = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let prs = git::github::GitHub::new(cfg.repo.clone(), git::github::Gh);

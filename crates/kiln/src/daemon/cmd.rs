@@ -24,7 +24,8 @@ use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_wo
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
 use crate::loops::work::Restrict;
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
-use crate::shared::shell::RealShell;
+use crate::shadow::ShadowReport;
+use crate::shared::shell::{RealShell, Shell};
 use crate::store::Store;
 use crate::{USAGE, loops, loops::work};
 
@@ -243,13 +244,16 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         daemon,
         hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
         // The loops expand the original arguments per repository themselves.
-        runner: Arc::new(RecordingRunner::new(
-            Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
-            LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
-            mode,
-            record_decisions,
-            real_now,
-        )),
+        runner: Arc::new(
+            RecordingRunner::new(
+                Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
+                LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
+                mode,
+                record_decisions,
+                real_now,
+            )
+            .for_repositories(paired_count(config, root)),
+        ),
         clock: Arc::new(SystemClock::new()),
         now: real_now,
         mono: crate::daemon::worker::real_mono_ms,
@@ -330,16 +334,46 @@ impl Runner for RealRunner {
 // ---------------------------------------------------------------------------------------------------------------
 // Recording the decisions
 
-/// The least time between two recordings of where every issue is (what the GUI reads).
+/// The least time between two recordings of where every issue is (what the GUI reads), for each paired repository.
 const RECORD_EVERY_SECS: i64 = 300;
 
-/// The shadow pass, for the daemon: places every issue and records the decisions. It reads Linear and GitHub and writes
-/// only Kiln's own store.
+/// The most the spacing grows to, so the newest record stays well inside the GUI's default `stale_after_secs` (1800).
+const RECORD_EVERY_MAX_SECS: i64 = 900;
+
+/// The shadow pass, for the daemon: places every issue and records the decisions, in every paired repository. Each
+/// checkout of a `[workspace]` is first cloned or fast-forwarded; the pass itself reads Linear and GitHub and writes only
+/// Kiln's own store.
 fn record_decisions(args: &LoopArgs) -> Result<(), String> {
-    crate::shadow_pass(&args.config, &args.root, None).map(|_| ())
+    let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    record_each(args, &shell, &mut std::io::stderr(), &mut |a| crate::shadow_pass_in(&a.config, &a.root).and_then(|(_, report)| recorded(&report)))
 }
 
-/// Wraps a runner: after a live run of any loop it records where every issue is, at most every [`RECORD_EVERY_SECS`],
+/// Whether a shadow pass read everything it needed: the pass itself answers `Ok` when a read fails and lists it.
+fn recorded(report: &ShadowReport) -> Result<(), String> {
+    let Some(first) = report.errors.first() else {
+        return Ok(());
+    };
+    let message = first.message.lines().next().unwrap_or_default();
+    Err(format!("{} read errors, the first: {}: {message}", report.errors.len(), first.project))
+}
+
+/// Runs `record` in each repository of `args` (one without a `[workspace]`). One that fails does not stop the others;
+/// the error names every one whose `record` failed, on one line. A repository whose checkout cannot be prepared is left
+/// out, and said on `err`.
+fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: &mut dyn FnMut(&LoopArgs) -> Result<(), String>) -> Result<(), String> {
+    let failed: Vec<String> = crate::git::repos::roots(args, shell, err)?
+        .iter()
+        .filter_map(|a| record(a).err().map(|e| format!("{}: {}", a.root.display(), e.lines().next().unwrap_or_default())))
+        .collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// How many repositories a recording reads: the paired ones, whether or not each can be prepared just now.
+fn paired_count(config: &Path, root: &Path) -> usize {
+    crate::git::repos::paired(config, root).ok().flatten().map_or(1, |p| p.repos.len())
+}
+
+/// Wraps a runner: after a live run of any loop it records where every issue is, at most every `every` seconds,
 /// so the stored line (and the GUI over it) follows what the loops do. A failed recording is logged and never fails the
 /// run; a dry-run daemon records nothing.
 pub struct RecordingRunner {
@@ -349,11 +383,20 @@ pub struct RecordingRunner {
     record: fn(&LoopArgs) -> Result<(), String>,
     now: fn() -> i64,
     last: std::sync::Mutex<Option<i64>>,
+    /// The least time between two recordings.
+    every: i64,
 }
 
 impl RecordingRunner {
     pub fn new(inner: Arc<dyn Runner>, args: LoopArgs, mode: Mode, record: fn(&LoopArgs) -> Result<(), String>, now: fn() -> i64) -> RecordingRunner {
-        RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::new(None) }
+        RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::new(None), every: RECORD_EVERY_SECS }
+    }
+
+    /// Spaces recordings by `count` times [`RECORD_EVERY_SECS`], up to [`RECORD_EVERY_MAX_SECS`]. Each one reads every
+    /// issue once per repository: below the cap the hourly calls to Linear and GitHub stay those of one repository.
+    pub fn for_repositories(mut self, count: usize) -> RecordingRunner {
+        self.every = RECORD_EVERY_SECS.saturating_mul(i64::try_from(count.max(1)).unwrap_or(i64::MAX)).min(RECORD_EVERY_MAX_SECS);
+        self
     }
 }
 
@@ -366,7 +409,7 @@ impl Runner for RecordingRunner {
             // The slot is taken before the recording, so two loops finishing together record once.
             let due = {
                 let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-                let due = last.is_none_or(|at| now - at >= RECORD_EVERY_SECS);
+                let due = last.is_none_or(|at| now - at >= self.every);
                 if due {
                     *last = Some(now);
                 }
@@ -777,6 +820,7 @@ pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use crate::shared::shell::Recorder as FakeShell;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::OnceLock;
@@ -1586,5 +1630,133 @@ mod tests {
         assert_eq!(when(Some(0), 3 * 86_400), "3d ago");
         assert_eq!(when(Some(190), 100), "in 2m");
         assert_eq!(when(Some(160), 100), "in 60s");
+    }
+
+    /// A `[workspace]` of two repositories under `dir`; neither is cloned yet, so each asks `git` to clone it.
+    fn two_repositories(dir: &Path) -> LoopArgs {
+        let toml = dir.join("kiln.toml");
+        let text = format!(
+            "[workspace]\ndir = {:?}\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/one\"\n[[products.repos]]\nrepo = \"o/two\"\n",
+            dir.join("ws")
+        );
+        std::fs::write(&toml, text).unwrap();
+        LoopArgs { config: toml, root: dir.into() }
+    }
+
+    #[test]
+    fn every_paired_repository_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let mut recorded = Vec::new();
+        let result = record_each(&two_repositories(dir.path()), &shell, &mut Vec::new(), &mut |a| {
+            recorded.push(a.root.clone());
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(recorded, [dir.path().join("ws/o/one/main"), dir.path().join("ws/o/two/main")]);
+    }
+
+    #[test]
+    fn a_repository_that_cannot_be_recorded_does_not_stop_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let mut tried = 0;
+        let result = record_each(&two_repositories(dir.path()), &shell, &mut Vec::new(), &mut |_| {
+            tried += 1;
+            if tried == 1 { Err("Linear is down\nand more".to_string()) } else { Ok(()) }
+        });
+        assert_eq!(tried, 2);
+        let message = result.unwrap_err();
+        assert_eq!(message, format!("{}: Linear is down", dir.path().join("ws/o/one/main").display()));
+    }
+
+    #[test]
+    fn without_a_workspace_the_root_given_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("kiln.toml");
+        std::fs::write(&toml, "").unwrap();
+        let args = LoopArgs { config: toml, root: dir.path().into() };
+        let mut recorded = Vec::new();
+        let result = record_each(&args, &FakeShell::new(vec![]), &mut Vec::new(), &mut |a| {
+            recorded.push(a.root.clone());
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(recorded, [dir.path().to_path_buf()]);
+    }
+
+    #[test]
+    fn read_errors_in_a_report_fail_the_recording_on_one_line() {
+        use crate::shadow::{ProjectError, ShadowReport};
+        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], errors: vec![], at: 0 };
+        assert_eq!(recorded(&report), Ok(()));
+        report.errors.push(ProjectError { project: "City".into(), message: "Linear is down\nand more".into() });
+        report.errors.push(ProjectError { project: "Docs".into(), message: "x".into() });
+        assert_eq!(recorded(&report), Err("2 read errors, the first: City: Linear is down".to_string()));
+    }
+
+    #[test]
+    fn every_repository_that_cannot_be_recorded_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let result = record_each(&two_repositories(dir.path()), &shell, &mut Vec::new(), &mut |_| Err("no".to_string()));
+        let ws = dir.path().join("ws/o");
+        assert_eq!(result, Err(format!("{}: no; {}: no", ws.join("one/main").display(), ws.join("two/main").display())));
+    }
+
+    #[test]
+    fn recordings_are_spaced_by_the_number_of_repositories() {
+        static RECORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_000);
+        struct Looked;
+        impl Runner for Looked {
+            fn run(&self, _: LoopKind, _: &Wake) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
+        }
+        fn record(_: &LoopArgs) -> Result<(), String> {
+            RECORDS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn now() -> i64 {
+            NOW.load(Ordering::SeqCst)
+        }
+        let args = LoopArgs { config: "c".into(), root: ".".into() };
+        let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
+        let runner = RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, now).for_repositories(3);
+        runner.run(LoopKind::Merge, &wake);
+        NOW.store(1_000 + 3 * RECORD_EVERY_SECS - 1, Ordering::SeqCst);
+        runner.run(LoopKind::Merge, &wake);
+        assert_eq!(RECORDS.load(Ordering::SeqCst), 1);
+        NOW.store(1_000 + 3 * RECORD_EVERY_SECS, Ordering::SeqCst);
+        runner.run(LoopKind::Merge, &wake);
+        assert_eq!(RECORDS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_spacing_never_exceeds_fifteen_minutes() {
+        struct Looked;
+        impl Runner for Looked {
+            fn run(&self, _: LoopKind, _: &Wake) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
+        }
+        fn record(_: &LoopArgs) -> Result<(), String> {
+            Ok(())
+        }
+        let every = |count| {
+            let args = LoopArgs { config: "c".into(), root: ".".into() };
+            RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, || 0).for_repositories(count).every
+        };
+        assert_eq!([every(0), every(1), every(2), every(3), every(8)], [300, 300, 600, 900, 900]);
+    }
+
+    #[test]
+    fn the_repository_count_is_that_of_the_pairings_in_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        assert_eq!(paired_count(&args.config, &args.root), 2);
+        std::fs::write(&args.config, "").unwrap();
+        assert_eq!(paired_count(&args.config, &args.root), 1);
     }
 }
