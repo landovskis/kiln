@@ -1752,7 +1752,7 @@ mod tests {
     }
 
     #[test]
-    fn repositories_are_counted_from_the_configuration_not_from_what_loaded() {
+    fn the_repository_count_is_that_of_the_pairings_in_the_configuration() {
         let dir = tempfile::tempdir().unwrap();
         let args = two_repositories(dir.path());
         assert_eq!(paired_count(&args.config, &args.root), 2);
