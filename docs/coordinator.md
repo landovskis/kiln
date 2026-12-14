@@ -296,7 +296,7 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 ## The GUI
 
-The daemon records where every issue is (the shadow pass, `shadow once`) after a live run of any loop, at most every five minutes, so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
+The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes, so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
 `kiln-gui` is a read-only view of the stored line: overview, morning report, attention list, a line, an issue and
 health. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are

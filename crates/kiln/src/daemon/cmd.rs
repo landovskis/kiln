@@ -24,7 +24,7 @@ use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_wo
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
 use crate::loops::work::Restrict;
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
-use crate::shared::shell::RealShell;
+use crate::shared::shell::{RealShell, Shell};
 use crate::store::Store;
 use crate::{USAGE, loops, loops::work};
 
@@ -333,10 +333,21 @@ impl Runner for RealRunner {
 /// The least time between two recordings of where every issue is (what the GUI reads).
 const RECORD_EVERY_SECS: i64 = 300;
 
-/// The shadow pass, for the daemon: places every issue and records the decisions. It reads Linear and GitHub and writes
-/// only Kiln's own store.
+/// The shadow pass, for the daemon: places every issue and records the decisions, in every paired repository. It reads
+/// Linear and GitHub and writes only Kiln's own store.
 fn record_decisions(args: &LoopArgs) -> Result<(), String> {
-    crate::shadow_pass(&args.config, &args.root, None).map(|_| ())
+    let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    record_each(args, &shell, &mut std::io::stderr(), &mut |a| crate::shadow_pass_in(&a.config, &a.root).map(|_| ()))
+}
+
+/// Runs `record` in each repository of `args` (one without a `[workspace]`). One that fails does not stop the others;
+/// the error names every one that failed, on one line.
+fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: &mut dyn FnMut(&LoopArgs) -> Result<(), String>) -> Result<(), String> {
+    let failed: Vec<String> = crate::git::repos::roots(args, shell, err)?
+        .iter()
+        .filter_map(|a| record(a).err().map(|e| format!("{}: {}", a.root.display(), e.lines().next().unwrap_or_default())))
+        .collect();
+    if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
 /// Wraps a runner: after a live run of any loop it records where every issue is, at most every [`RECORD_EVERY_SECS`],
@@ -777,6 +788,7 @@ pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use crate::shared::shell::Recorder as FakeShell;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::OnceLock;
@@ -1586,5 +1598,58 @@ mod tests {
         assert_eq!(when(Some(0), 3 * 86_400), "3d ago");
         assert_eq!(when(Some(190), 100), "in 2m");
         assert_eq!(when(Some(160), 100), "in 60s");
+    }
+
+    /// A `[workspace]` of two repositories under `dir`; neither is cloned yet, so each asks `git` to clone it.
+    fn two_repositories(dir: &Path) -> LoopArgs {
+        let toml = dir.join("kiln.toml");
+        let text = format!(
+            "[workspace]\ndir = {:?}\n[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/one\"\n[[products.repos]]\nrepo = \"o/two\"\n",
+            dir.join("ws")
+        );
+        std::fs::write(&toml, text).unwrap();
+        LoopArgs { config: toml, root: dir.into() }
+    }
+
+    #[test]
+    fn every_paired_repository_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let mut recorded = Vec::new();
+        let result = record_each(&two_repositories(dir.path()), &shell, &mut Vec::new(), &mut |a| {
+            recorded.push(a.root.clone());
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(recorded, [dir.path().join("ws/o/one/main"), dir.path().join("ws/o/two/main")]);
+    }
+
+    #[test]
+    fn a_repository_that_cannot_be_recorded_does_not_stop_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let mut tried = 0;
+        let result = record_each(&two_repositories(dir.path()), &shell, &mut Vec::new(), &mut |_| {
+            tried += 1;
+            if tried == 1 { Err("Linear is down\nand more".to_string()) } else { Ok(()) }
+        });
+        assert_eq!(tried, 2);
+        let message = result.unwrap_err();
+        assert_eq!(message, format!("{}: Linear is down", dir.path().join("ws/o/one/main").display()));
+    }
+
+    #[test]
+    fn without_a_workspace_the_root_given_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let toml = dir.path().join("kiln.toml");
+        std::fs::write(&toml, "").unwrap();
+        let args = LoopArgs { config: toml, root: dir.path().into() };
+        let mut recorded = Vec::new();
+        let result = record_each(&args, &FakeShell::new(vec![]), &mut Vec::new(), &mut |a| {
+            recorded.push(a.root.clone());
+            Ok(())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(recorded, [dir.path().to_path_buf()]);
     }
 }
