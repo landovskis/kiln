@@ -252,7 +252,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
                 record_decisions,
                 real_now,
             )
-            .for_repositories(loaded.len()),
+            .for_repositories(paired_count(config, root)),
         ),
         clock: Arc::new(SystemClock::new()),
         now: real_now,
@@ -334,8 +334,11 @@ impl Runner for RealRunner {
 // ---------------------------------------------------------------------------------------------------------------
 // Recording the decisions
 
-/// The least time between two recordings of where every issue is (what the GUI reads).
+/// The least time between two recordings of where every issue is (what the GUI reads), for each paired repository.
 const RECORD_EVERY_SECS: i64 = 300;
+
+/// The most the spacing grows to, so the newest record stays well inside the GUI's default `stale_after_secs` (1800).
+const RECORD_EVERY_MAX_SECS: i64 = 900;
 
 /// The shadow pass, for the daemon: places every issue and records the decisions, in every paired repository. Each
 /// checkout of a `[workspace]` is first cloned or fast-forwarded; the pass itself reads Linear and GitHub and writes only
@@ -365,7 +368,12 @@ fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: 
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
-/// Wraps a runner: after a live run of any loop it records where every issue is, at most every [`RECORD_EVERY_SECS`],
+/// How many repositories a recording reads: the paired ones, whether or not each can be prepared just now.
+fn paired_count(config: &Path, root: &Path) -> usize {
+    crate::git::repos::paired(config, root).ok().flatten().map_or(1, |p| p.repos.len())
+}
+
+/// Wraps a runner: after a live run of any loop it records where every issue is, at most every `every` seconds,
 /// so the stored line (and the GUI over it) follows what the loops do. A failed recording is logged and never fails the
 /// run; a dry-run daemon records nothing.
 pub struct RecordingRunner {
@@ -384,10 +392,10 @@ impl RecordingRunner {
         RecordingRunner { inner, args, mode, record, now, last: std::sync::Mutex::new(None), every: RECORD_EVERY_SECS }
     }
 
-    /// Spaces recordings by `count` times [`RECORD_EVERY_SECS`]: each one reads every issue once per repository, so the
-    /// hourly calls to Linear and GitHub stay those of one repository.
+    /// Spaces recordings by `count` times [`RECORD_EVERY_SECS`], up to [`RECORD_EVERY_MAX_SECS`]. Each one reads every
+    /// issue once per repository: below the cap the hourly calls to Linear and GitHub stay those of one repository.
     pub fn for_repositories(mut self, count: usize) -> RecordingRunner {
-        self.every = RECORD_EVERY_SECS.saturating_mul(i64::try_from(count.max(1)).unwrap_or(i64::MAX));
+        self.every = RECORD_EVERY_SECS.saturating_mul(i64::try_from(count.max(1)).unwrap_or(i64::MAX)).min(RECORD_EVERY_MAX_SECS);
         self
     }
 }
@@ -1723,5 +1731,32 @@ mod tests {
         NOW.store(1_000 + 3 * RECORD_EVERY_SECS, Ordering::SeqCst);
         runner.run(LoopKind::Merge, &wake);
         assert_eq!(RECORDS.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_spacing_never_exceeds_fifteen_minutes() {
+        struct Looked;
+        impl Runner for Looked {
+            fn run(&self, _: LoopKind, _: &Wake) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
+        }
+        fn record(_: &LoopArgs) -> Result<(), String> {
+            Ok(())
+        }
+        let every = |count| {
+            let args = LoopArgs { config: "c".into(), root: ".".into() };
+            RecordingRunner::new(Arc::new(Looked), args, Mode::Live, record, || 0).for_repositories(count).every
+        };
+        assert_eq!([every(0), every(1), every(2), every(3), every(8)], [300, 300, 600, 900, 900]);
+    }
+
+    #[test]
+    fn repositories_are_counted_from_the_configuration_not_from_what_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        assert_eq!(paired_count(&args.config, &args.root), 2);
+        std::fs::write(&args.config, "").unwrap();
+        assert_eq!(paired_count(&args.config, &args.root), 1);
     }
 }
