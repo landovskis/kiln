@@ -53,7 +53,7 @@ use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
-use crate::{config, shadow::status, shared::lock};
+use crate::{shadow::status, shared::lock};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -88,35 +88,12 @@ pub fn parse(args: &[String]) -> Result<Parsed, String> {
     Ok(Parsed { config, root, opts })
 }
 
-/// Why a command may not run, or `Ok`. A live pass needs `owners.json` to give the implement loop and the merge loop to Kiln (the skill's
-/// merge loop merges on an `accepted` record), `[implement]
-/// enabled = true`, `[implement.sonar]` (the merge station reads Sonar for the head: without it a PR could be ready on CI
-/// alone), `[implement.gate_sandbox]` and `[runner]`, so the skill and Kiln never both act; a dry run needs none of them (it writes nothing).
-pub fn implement_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String> {
+/// Why a command may not run, or `Ok`. A live pass needs `[implement] enabled = true`, `[implement.sonar]` (the merge
+/// station reads Sonar for the head: without it a PR could be ready on CI alone), `[implement.gate_sandbox]` and
+/// `[runner]`; a dry run needs none of them (it writes nothing).
+pub fn implement_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
         return Ok(());
-    }
-    match config::owner(root, "implement")?.as_str() {
-        "kiln" => {}
-        owner => {
-            return Err(format!(
-                "the pass is refused: .claude/factory/owners.json gives the implement loop to \"{owner}\", not \"kiln\"; run with --dry-run, or change the owner at takeover"
-            ));
-        }
-    }
-    // The skill's merge loop merges on an `accepted` record in a person's place; only Kiln's needs a person's approval.
-    match config::owner(root, "merge") {
-        Ok(owner) if owner == "kiln" => {}
-        Ok(owner) => {
-            return Err(format!(
-                "the pass is refused: .claude/factory/owners.json gives the merge loop to \"{owner}\", not \"kiln\", and the skill's merge loop would merge on the product owner's `accepted` with no person's approval; give the merge loop to Kiln first"
-            ));
-        }
-        Err(e) => {
-            return Err(format!(
-                "the pass is refused: the merge loop's owner is not \"kiln\" (the skill's merge loop would merge on `accepted` with no person's approval): {e}"
-            ));
-        }
     }
     let implement = cfg.implement().map_err(|problems| format!("the pass is refused: the [implement] section has problems: {}", problems.join("; ")))?;
     if !implement.enabled {
@@ -368,7 +345,7 @@ pub fn run_end<R: GhRunner>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ImplementEnd, String> {
-    implement_refusal(root, cfg, opts.dry_run)?;
+    implement_refusal(cfg, opts.dry_run)?;
     let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone()).with_triage_state(cfg.states.triage.clone());
@@ -782,6 +759,7 @@ impl IssueCreator for Idle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config;
     use std::cell::Cell;
 
     use crate::shared::shell::{CmdOut, Recorder};
@@ -811,7 +789,7 @@ mod tests {
 
     // ---------------------------------------------------------------------------------------------------- the world
 
-    /// A root with an owners file, a configuration, a key file and a database path that does not exist yet.
+    /// A root, a configuration, a key file and a database path that does not exist yet.
     struct Fixture {
         tmp: tempfile::TempDir,
         root: PathBuf,
@@ -858,13 +836,10 @@ mod tests {
     }
 
     impl Fixture {
-        fn new(owner: Option<&str>) -> Fixture {
+        fn new() -> Fixture {
             let tmp = tempfile::tempdir().unwrap();
             let root = std::fs::canonicalize(tmp.path()).unwrap().join("main");
             std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
-            if let Some(owner) = owner {
-                std::fs::write(root.join(".claude/factory/owners.json"), format!(r#"{{"implement": "{owner}", "merge": "kiln"}}"#)).unwrap();
-            }
             let base = std::fs::canonicalize(tmp.path()).unwrap();
             let mut cfg = test_config(vec![project("p1", false)]);
             cfg.allowed_authors = vec!["u-1".into()];
@@ -978,27 +953,23 @@ mod tests {
 
     #[test]
     fn a_refused_command_is_exit_2_and_creates_nothing_and_reads_no_key() {
-        let skill = Fixture::new(Some("skill"));
-        let mut disabled = Fixture::new(Some("kiln"));
+        let mut disabled = Fixture::new();
         disabled.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&disabled.base(), true) });
-        let mut bad = Fixture::new(Some("kiln"));
+        let mut bad = Fixture::new();
         bad.cfg.implement = Err(vec!["rounds.green is missing".to_string()]);
-        let mut no_sonar = Fixture::new(Some("kiln"));
+        let mut no_sonar = Fixture::new();
         no_sonar.cfg.implement = Ok(implement_config(&no_sonar.base(), false));
-        let mut no_sandbox = Fixture::new(Some("kiln"));
+        let mut no_sandbox = Fixture::new();
         no_sandbox.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&no_sandbox.base(), true) });
-        let mut no_runner = Fixture::new(Some("kiln"));
+        let mut no_runner = Fixture::new();
         no_runner.cfg.runner = Err(vec!["[runner] model is missing".to_string()]);
-        let no_owner = Fixture::new(None);
 
         let cases = [
-            (&skill, "gives the implement loop to \"skill\""),
             (&disabled, "[implement] enabled is not true"),
             (&bad, "rounds.green is missing"),
             (&no_sonar, "[implement.sonar] is required"),
             (&no_sandbox, "[implement.gate_sandbox] is required"),
             (&no_runner, "[runner] model is missing"),
-            (&no_owner, "owners.json"),
         ];
         for (f, expected) in cases {
             let before = f.listing();
@@ -1007,7 +978,7 @@ mod tests {
             let why = result.clone().unwrap_err();
             assert!(why.contains(expected), "{expected:?} not in {why:?}");
             // The key file does not exist: had it been read, the refusal would have said so.
-            assert!(!why.contains("cannot be read: No such file") || expected == "owners.json", "{why}");
+            assert!(!why.contains("cannot be read: No such file"), "{why}");
             assert_eq!((crate::exit_code(&result, false), out.as_str()), (2, ""), "{expected}");
             assert_eq!(f.listing(), before, "{expected}: something was created");
             assert!(probe.shell.calls.borrow().is_empty());
@@ -1017,57 +988,30 @@ mod tests {
 
     #[test]
     fn a_live_implement_refuses_without_gate_sandbox_settings() {
-        let mut f = Fixture::new(Some("kiln"));
+        let mut f = Fixture::new();
         f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), true) });
-        let why = implement_refusal(&f.root, &f.cfg, false).unwrap_err();
+        let why = implement_refusal(&f.cfg, false).unwrap_err();
         assert!(why.contains("[implement.gate_sandbox] is required"), "{why}");
     }
 
     #[test]
-    fn a_live_pass_refuses_without_owner_enabled_and_gate_sandbox() {
-        // Each of the three alone is enough to refuse; the rest are as a live pass needs them.
-        let owner = Fixture::new(Some("skill"));
-        assert!(implement_refusal(&owner.root, &owner.cfg, false).unwrap_err().contains("gives the implement loop to \"skill\""));
-        let mut disabled = Fixture::new(Some("kiln"));
+    fn a_live_pass_refuses_without_enabled_and_gate_sandbox() {
+        // Each alone is enough to refuse; the rest are as a live pass needs them.
+        let mut disabled = Fixture::new();
         disabled.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&disabled.base(), true) });
-        assert!(implement_refusal(&disabled.root, &disabled.cfg, false).unwrap_err().contains("enabled is not true"));
-        let mut boxless = Fixture::new(Some("kiln"));
+        assert!(implement_refusal(&disabled.cfg, false).unwrap_err().contains("enabled is not true"));
+        let mut boxless = Fixture::new();
         boxless.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&boxless.base(), true) });
-        assert!(implement_refusal(&boxless.root, &boxless.cfg, false).unwrap_err().contains("[implement.gate_sandbox] is required"));
-        let ready = Fixture::new(Some("kiln"));
-        assert_eq!(implement_refusal(&ready.root, &ready.cfg, false), Ok(()));
-    }
-
-    #[test]
-    fn a_live_pass_refuses_unless_the_merge_loop_is_kilns_too() {
-        let write = |f: &Fixture, text: &str| std::fs::write(f.root.join(".claude/factory/owners.json"), text).unwrap();
-        // merge = skill: the skill would merge on an `accepted` record in a person's place.
-        let skill = Fixture::new(Some("kiln"));
-        write(&skill, r#"{"implement": "kiln", "merge": "skill"}"#);
-        let why = implement_refusal(&skill.root, &skill.cfg, false).unwrap_err();
-        assert!(why.contains("merge") && why.contains("\"skill\""), "{why}");
-        // The key missing, or not a value: fail closed.
-        for text in [r#"{"implement": "kiln"}"#, r#"{"implement": "kiln", "merge": 3}"#, r#"{"implement": "kiln", "merge": "other"}"#] {
-            let f = Fixture::new(Some("kiln"));
-            write(&f, text);
-            assert!(implement_refusal(&f.root, &f.cfg, false).unwrap_err().contains("merge"), "{text}");
-        }
-        let both = Fixture::new(Some("kiln"));
-        write(&both, r#"{"implement": "kiln", "merge": "kiln"}"#);
-        assert_eq!(implement_refusal(&both.root, &both.cfg, false), Ok(()));
-        // A dry run needs neither.
-        write(&skill, r#"{"implement": "skill", "merge": "skill"}"#);
-        assert_eq!(implement_refusal(&skill.root, &skill.cfg, true), Ok(()));
+        assert!(implement_refusal(&boxless.cfg, false).unwrap_err().contains("[implement.gate_sandbox] is required"));
+        let ready = Fixture::new();
+        assert_eq!(implement_refusal(&ready.cfg, false), Ok(()));
     }
 
     #[test]
     fn dry_run_needs_none_of_them() {
-        let mut f = Fixture::new(Some("skill"));
+        let mut f = Fixture::new();
         f.cfg.implement = Ok(config::ImplementConfig { enabled: false, gate_sandbox: None, ..implement_config(&f.base(), false) });
-        assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
-        // No owners.json at all is no obstacle either.
-        let none = Fixture::new(None);
-        assert_eq!(implement_refusal(&none.root, &none.cfg, true), Ok(()));
+        assert_eq!(implement_refusal(&f.cfg, true), Ok(()));
     }
 
     /// Records what a gate starts; every start is a live process (the test runner's parent).
@@ -1084,7 +1028,7 @@ mod tests {
     #[test]
     fn the_assembly_wires_sandbox_gates_not_host_gates_for_the_code_flow() {
         use crate::implement::pass::{GateReq, GateState, Gates, GreenReq};
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         let base = f.base();
         let wt = base.join("worktrees/clm-7");
         std::fs::create_dir_all(&wt).unwrap();
@@ -1154,9 +1098,9 @@ mod tests {
 
     #[test]
     fn dry_run_needs_no_gate_sandbox_settings() {
-        let mut f = Fixture::new(Some("skill"));
+        let mut f = Fixture::new();
         f.cfg.implement = Ok(config::ImplementConfig { gate_sandbox: None, ..implement_config(&f.base(), false) });
-        assert_eq!(implement_refusal(&f.root, &f.cfg, true), Ok(()));
+        assert_eq!(implement_refusal(&f.cfg, true), Ok(()));
     }
 
     // ---------------------------------------------------------------------------------------------------- dry run
@@ -1178,8 +1122,8 @@ mod tests {
 
     #[test]
     fn dry_run_writes_nothing_takes_no_lock_opens_no_database() {
-        // Not the owner, and the loop is off: a dry run needs neither.
-        let mut f = Fixture::new(Some("skill"));
+        // The loop is off: a dry run does not need it on.
+        let mut f = Fixture::new();
         f.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&f.base(), false) });
         f.with_key();
         let url = serve(|_, request| {
@@ -1215,7 +1159,7 @@ mod tests {
 
     #[test]
     fn a_held_lock_exits_0_and_creates_no_database() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         std::fs::create_dir_all(f.cfg.db_path.parent().unwrap()).unwrap();
         let held = lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().unwrap();
@@ -1253,7 +1197,7 @@ mod tests {
 
     #[test]
     fn a_key_that_may_not_write_is_refused_before_a_handler_or_a_command() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         let probe = Probe::new(vec![]);
         let (result, _, _) = run(&f, &probe, &linear("someone-else"), &opts(false));
@@ -1267,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_root_that_is_not_the_main_checkout_is_refused_before_a_handler() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         let probe = Probe::new(vec![Recorder::ok("worktree /somewhere/else/main\n")]);
         let (result, _, _) = run(&f, &probe, &linear("u-1"), &opts(false));
@@ -1280,7 +1224,7 @@ mod tests {
 
     #[test]
     fn a_host_that_fails_the_preflight_is_refused_and_leaves_no_row() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         with_tools(&f);
         // The App key cannot be had.
@@ -1300,7 +1244,7 @@ mod tests {
     #[test]
     fn each_tool_the_gates_need_is_checked_and_a_missing_one_is_named() {
         for (index, tool) in [(2, "gh auth"), (3, "`just`"), (4, "`npm`"), (5, "`npx`"), (6, "`python3`"), (7, "`docker`"), (8, "`lsof`")] {
-            let f = Fixture::new(Some("kiln"));
+            let f = Fixture::new();
             f.with_key();
             with_tools(&f);
             let mut script = live_script(&f);
@@ -1310,7 +1254,7 @@ mod tests {
             let why = run(&f, &probe, &linear("u-1"), &opts(false)).0.unwrap_err();
             assert!(why.contains(tool), "{tool}: {why}");
         }
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         let probe = Probe::new(live_script(&f));
         let why = run(&f, &probe, &linear("u-1"), &opts(false)).0.unwrap_err();
@@ -1320,7 +1264,7 @@ mod tests {
 
     #[test]
     fn a_failed_host_check_is_exit_2_with_no_pass_and_no_row() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         with_tools(&f);
         let probe = Probe::new(live_script(&f));
@@ -1333,7 +1277,7 @@ mod tests {
 
     #[test]
     fn a_pass_records_its_row_and_prints_the_status_line() {
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         with_tools(&f);
         let probe = Probe::new(live_script(&f));
@@ -1415,7 +1359,7 @@ mod tests {
     #[test]
     fn exit_codes() {
         // Finished, or another pass holds the lock: 0. Errors or a stop: 1. A refusal or a failed preflight: 2. An interrupt: 130.
-        let f = Fixture::new(Some("kiln"));
+        let f = Fixture::new();
         f.with_key();
         with_tools(&f);
 
@@ -1437,7 +1381,8 @@ mod tests {
             ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: limit".into()], ..Default::default() };
         assert_eq!(crate::exit_code(&run(&f, &probe, &linear("u-1"), &opts(false)).0, false), 1);
 
-        let refused = Fixture::new(Some("skill"));
+        let mut refused = Fixture::new();
+        refused.cfg.implement = Ok(config::ImplementConfig { enabled: false, ..implement_config(&refused.base(), true) });
         let probe = Probe::new(vec![]);
         assert_eq!(crate::exit_code(&run(&refused, &probe, &linear("u-1"), &opts(false)).0, false), 2);
 

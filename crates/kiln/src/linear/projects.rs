@@ -88,6 +88,7 @@ mod tests {
             db_path: PathBuf::from("db"),
             linear_token_file: PathBuf::from("t"),
             runner: Err(Vec::new()),
+            deploy: Err(Vec::new()),
             intake: Err(Vec::new()),
             merge: Err(Vec::new()),
             rounds_red: 3,

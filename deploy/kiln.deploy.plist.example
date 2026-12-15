@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   An example, not loaded by anything: runs one pass of the deploy loop every 300 seconds.
-  It acts only while .claude/factory/owners.json says "deploy": "kiln"; otherwise
+  It acts only while [deploy] enabled is true in kiln.toml; otherwise
   --apply is refused and the job exits non-zero. Copy it to ~/Library/LaunchAgents/,
   replace the placeholders, then `launchctl bootstrap gui/$(id -u) <file>` to start it.
   A deploy loop must not run from both this job and the daemon job (kiln.daemon.plist.example): unload this one before the daemon takes the deploy loop.

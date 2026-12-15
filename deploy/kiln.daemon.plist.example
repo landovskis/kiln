@@ -3,9 +3,9 @@
 <!--
   An example, not loaded by anything: runs the Kiln daemon, which stays running. One job runs all four loops (deploy,
   merge, implement, intake) in-process, woken by webhooks and by its own sweep, so there is no StartInterval. It runs only
-  the loops .claude/factory/owners.json gives to Kiln (with --dry-run it runs all four, each dry, whoever owns them).
+  the loops kiln.toml enables (with --dry-run it runs all four, each dry, enabled or not).
   A loop must not run from both this job and its own per-loop job (kiln.deploy.plist.example, kiln.merge.plist.example,
-  kiln.intake.plist.example, kiln.implement.plist.example): unload that job first, then flip the owner, then load this one.
+  kiln.intake.plist.example, kiln.implement.plist.example): unload that job first, then enable the loop, then load this one.
   The root given to Kiln must be the MAIN checkout (a linked worktree is refused). The webhook secrets are read from the
   0600 files named in kiln.toml [hooks]; never put a secret in this file. KeepAlive restarts the daemon whenever it exits,
   including exit 70, which is how it gives up on a run past its deadline. Copy it to ~/Library/LaunchAgents/, replace the

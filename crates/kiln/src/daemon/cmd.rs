@@ -93,7 +93,7 @@ pub fn run(args: &[String]) -> Result<bool, String> {
             Ok(ok)
         }
         Cmd::Check { config, root } => {
-            let (text, ok) = per_repo(&config, &root, check_report)?;
+            let (text, ok) = per_repo(&config, &root, |cfg, _| check_report(cfg))?;
             print!("{text}");
             Ok(ok)
         }
@@ -223,9 +223,9 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let loaded = load_all(config, root, &mut std::io::stderr())?;
     let cfg = &loaded[0].1;
     let (daemon, hooks) = sections(cfg)?;
-    let eligibility = start::eligible_loops_all(&loaded, dry_run)?;
+    let eligibility = start::eligible_loops_all(&loaded, dry_run);
     if dry_run {
-        eprintln!("kiln daemon: dry run: every loop runs in its own dry-run mode, whoever owns it");
+        eprintln!("kiln daemon: dry run: every loop runs in its own dry-run mode, enabled or not");
     }
     for (kind, reason) in &eligibility.skipped {
         eprintln!("kiln daemon: the {} loop is not run: {reason}", kind.name());
@@ -723,7 +723,7 @@ pub fn status_text(db_path: &Path, now: i64) -> (String, bool) {
 
 /// The local checks and what is left for the person. Sends nothing anywhere: it reads files, tries to bind a loopback
 /// port and drops it at once, and tries each existing loop lock once.
-pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
+pub fn check_report(cfg: &Config) -> (String, bool) {
     let mut out = String::new();
     let mut failures = 0u32;
     let mut line = |out: &mut String, ok: bool, text: String| {
@@ -764,16 +764,11 @@ pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
         }
     }
 
-    match start::eligible_loops(root, cfg, false) {
-        Err(why) => line(&mut out, false, why),
-        Ok(e) => {
-            line(&mut out, true, "owners.json is readable and names an owner for every loop".to_string());
-            for kind in ALL {
-                match e.skipped.iter().find(|(k, _)| *k == kind) {
-                    Some((_, reason)) => out.push_str(&format!("note the {} loop would not run: {reason}\n", kind.name())),
-                    None => out.push_str(&format!("note the {} loop would run\n", kind.name())),
-                }
-            }
+    let eligibility = start::eligible_loops(cfg, false);
+    for kind in ALL {
+        match eligibility.skipped.iter().find(|(k, _)| *k == kind) {
+            Some((_, reason)) => out.push_str(&format!("note the {} loop would not run: {reason}\n", kind.name())),
+            None => out.push_str(&format!("note the {} loop would run\n", kind.name())),
         }
     }
 
@@ -807,7 +802,7 @@ pub fn check_report(cfg: &Config, root: &Path) -> (String, bool) {
         "  4. Register the Linear webhook (issues and comments, the configured team): URL https://{host}/hooks/linear, with the Linear secret.\n"
     ));
     out.push_str(
-        "  5. Install the launchd job (kiln.daemon.plist.example): unload each loop's old job, flip its owner in owners.json, then load the daemon.\n",
+        "  5. Install the launchd job (kiln.daemon.plist.example): unload each loop's old job, set enabled = true in its kiln.toml section, then load the daemon.\n",
     );
 
     if failures == 0 {
@@ -1084,16 +1079,15 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_owned_loop_is_never_run_or_woken_outside_dry_run() {
+    fn a_disabled_loop_is_never_run_or_woken_outside_dry_run() {
         let rig = Rig::new();
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join(".claude/factory")).unwrap();
-        std::fs::write(root.path().join(".claude/factory/owners.json"), r#"{"deploy":"kiln","merge":"skill","intake":"skill","implement":"skill"}"#).unwrap();
-        let eligibility = start::eligible_loops(root.path(), &testutil::config(vec![]), false).unwrap();
+        let mut cfg = testutil::config(vec![]);
+        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true });
+        let eligibility = start::eligible_loops(&cfg, false);
         assert_eq!(eligibility.run, vec![LoopKind::Deploy]);
         assert_eq!(eligibility.skipped.len(), 3);
 
-        // A row left from when the skill did not yet own the merge loop: retired at start, never run.
+        // A row left from when the merge loop was enabled: retired at start, never run.
         let store = Store::open(&rig.db()).unwrap();
         let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Github };
         store.enqueue(wake(LoopKind::Merge), real_now(), Window { delay: 0, cap: 0 }).unwrap();
@@ -1104,7 +1098,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(runner.kinds(), vec![LoopKind::Deploy]);
         assert_eq!(store.unfinished_wakeups(LoopKind::Merge).unwrap(), 0, "no row is queued for a loop the daemon does not run");
-        assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0, "the sweep never queued the skill's loops");
+        assert_eq!(store.unfinished_wakeups(LoopKind::Intake).unwrap(), 0, "the sweep never queued the disabled loops");
         daemon.stop_and_join();
     }
 
@@ -1133,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_runs_every_loop_dry_whoever_owns_it() {
+    fn dry_run_runs_every_loop_dry_enabled_or_not() {
         use std::cell::RefCell;
         thread_local! {
             static CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -1161,11 +1155,8 @@ mod tests {
         let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
         let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), reason: Reason::Linear };
 
-        // Whoever owns the loops, a dry run makes all four eligible.
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join(".claude/factory")).unwrap();
-        std::fs::write(root.path().join(".claude/factory/owners.json"), r#"{"deploy":"skill","merge":"skill","intake":"skill","implement":"skill"}"#).unwrap();
-        let run = start::eligible_loops(root.path(), &testutil::config(vec![]), true).unwrap().run;
+        // With no loop enabled, a dry run still makes all four eligible.
+        let run = start::eligible_loops(&testutil::config(vec![]), true).run;
         assert_eq!(run, ALL.to_vec());
 
         let dry = RealRunner { args: args.clone(), mode: Mode::DryRun, loops: fakes };
@@ -1541,8 +1532,7 @@ mod tests {
         let mut cfg = testutil::config(vec![]);
         cfg.db_path = dir.join("state").join("kiln.db");
         cfg.hooks = Ok(hooks);
-        std::fs::create_dir_all(dir.join(".claude/factory")).unwrap();
-        std::fs::write(dir.join(".claude/factory/owners.json"), r#"{"deploy":"kiln","merge":"skill","intake":"skill","implement":"skill"}"#).unwrap();
+        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true });
         cfg
     }
 
@@ -1552,7 +1542,7 @@ mod tests {
         secret(dir.path(), "github", 0o600);
         secret(dir.path(), "linear", 0o600);
         let cfg = check_cfg(dir.path(), Some(hooks_cfg(dir.path(), "github", "linear")));
-        let (text, ok) = check_report(&cfg, dir.path());
+        let (text, ok) = check_report(&cfg);
         assert!(ok, "{text}");
         for want in [
             "Cloudflare Tunnel",
@@ -1569,22 +1559,22 @@ mod tests {
         ] {
             assert!(text.contains(want), "{want:?} missing from:\n{text}");
         }
+        assert!(!text.contains("owners.json"), "Kiln reads no owner file:\n{text}");
         assert!(!text.contains("s3cret"));
         assert!(!cfg.db_path.parent().unwrap().exists(), "check created the database folder or a lock");
     }
 
     #[test]
-    fn check_fails_on_a_bad_secret_a_taken_port_and_a_bad_owners_file() {
+    fn check_fails_on_a_bad_secret_and_a_taken_port() {
         let dir = tempfile::tempdir().unwrap();
         secret(dir.path(), "github", 0o640);
         let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let mut hooks = hooks_cfg(dir.path(), "github", "missing-linear");
         hooks.listen_port = taken.local_addr().unwrap().port();
         let cfg = check_cfg(dir.path(), Some(hooks));
-        std::fs::write(dir.path().join(".claude/factory/owners.json"), "not json").unwrap();
-        let (text, ok) = check_report(&cfg, dir.path());
+        let (text, ok) = check_report(&cfg);
         assert!(!ok);
-        for want in ["must have mode 0600", "is missing", "cannot be bound", "not valid JSON", "4 local check(s) failed", "Cloudflare Tunnel"] {
+        for want in ["must have mode 0600", "is missing", "cannot be bound", "3 local check(s) failed", "Cloudflare Tunnel"] {
             assert!(text.contains(want), "{want:?} missing from:\n{text}");
         }
     }
@@ -1595,7 +1585,7 @@ mod tests {
         let cfg = check_cfg(dir.path(), None);
         std::fs::create_dir_all(cfg.db_path.parent().unwrap()).unwrap();
         let _held = lock::try_lock(&start::loop_lock_path(LoopKind::Deploy, &cfg.db_path)).unwrap().unwrap();
-        let (text, ok) = check_report(&cfg, dir.path());
+        let (text, ok) = check_report(&cfg);
         assert!(ok, "{text}");
         assert!(text.contains("the lock of the deploy loop is held"), "{text}");
         assert!(text.contains("[hooks] is not configured"), "{text}");
@@ -1607,7 +1597,7 @@ mod tests {
         let mut cfg = check_cfg(dir.path(), None);
         cfg.daemon = Err(vec!["daemon.colour is not a setting".into()]);
         cfg.hooks = Err(vec!["hooks.public_host is missing".into()]);
-        let (text, ok) = check_report(&cfg, dir.path());
+        let (text, ok) = check_report(&cfg);
         assert!(!ok && text.contains("daemon.colour is not a setting") && text.contains("hooks.public_host is missing"), "{text}");
         assert!(sections(&cfg).unwrap_err().contains("[daemon] has problems"));
     }

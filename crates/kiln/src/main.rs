@@ -58,7 +58,7 @@ struct Args {
     root: PathBuf,
     /// `deploy once` rather than `shadow`.
     deploy: bool,
-    /// `--apply`: act, when `owners.json` gives the loop to Kiln. Without it, a dry run.
+    /// `--apply`: act, when `[deploy] enabled` is true. Without it, a dry run.
     apply: bool,
     /// `station run triage` or `triage compare`.
     triage: Option<intake::triage_cmd::TriageCmd>,
@@ -238,17 +238,15 @@ fn once_result(report: &ShadowReport, cfg: &Config) -> (String, bool) {
 }
 
 /// Whether this run is a dry run: always, unless `--apply` was given and
-/// `owners.json` gives the deploy loop to Kiln. `--apply` without that is
-/// refused, so the skill and Kiln never both act.
-pub(crate) fn deploy_dry_run(root: &Path, apply: bool) -> Result<bool, String> {
+/// `[deploy] enabled = true`. `--apply` without that is refused.
+pub(crate) fn deploy_dry_run(cfg: &Config, apply: bool) -> Result<bool, String> {
     if !apply {
         return Ok(true);
     }
-    match config::owner(root, "deploy")?.as_str() {
-        "kiln" => Ok(false),
-        owner => Err(format!(
-            "--apply is refused: .claude/factory/owners.json gives the deploy loop to \"{owner}\", not \"kiln\"; run without --apply for a dry run"
-        )),
+    match cfg.deploy() {
+        Ok(deploy) if deploy.enabled => Ok(false),
+        Ok(_) => Err("--apply is refused: [deploy] enabled is not true in the configuration; run without --apply for a dry run".to_string()),
+        Err(problems) => Err(format!("--apply is refused: the [deploy] section has problems: {}", problems.join("; "))),
     }
 }
 
@@ -358,19 +356,11 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
     })
 }
 
-/// Why a pass may not run, or `Ok`. A live pass needs `owners.json` to give the intake loop to Kiln and
-/// `[intake] enabled = true`, so the skill and Kiln never both act; a dry run needs neither (it writes nothing).
-pub(crate) fn intake_refusal(root: &Path, cfg: &Config, dry_run: bool) -> Result<(), String> {
+/// Why a pass may not run, or `Ok`. A live pass needs `[intake] enabled = true`; a dry run does not (it writes
+/// nothing).
+pub(crate) fn intake_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
         return Ok(());
-    }
-    match config::owner(root, "intake")?.as_str() {
-        "kiln" => {}
-        owner => {
-            return Err(format!(
-                "the pass is refused: .claude/factory/owners.json gives the intake loop to \"{owner}\", not \"kiln\"; run with --dry-run, or change the owner at takeover"
-            ));
-        }
     }
     match cfg.intake() {
         Ok(intake) if intake.enabled => Ok(()),
@@ -675,13 +665,10 @@ mod tests {
         assert_eq!(a.status_file, Some(PathBuf::from("s.md")));
     }
 
-    fn root_with_owner(owner: Option<&str>) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        if let Some(owner) = owner {
-            std::fs::create_dir_all(dir.path().join(".claude/factory")).unwrap();
-            std::fs::write(dir.path().join(".claude/factory/owners.json"), format!(r#"{{"deploy": "{owner}"}}"#)).unwrap();
-        }
-        dir
+    fn cfg_with_deploy(enabled: bool) -> Config {
+        let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
+        cfg.deploy = Ok(config::DeployConfig { enabled });
+        cfg
     }
 
     #[test]
@@ -700,9 +687,8 @@ mod tests {
     fn deploy_once_is_a_dry_run_unless_apply_is_given() {
         let a = parse(&v(&["deploy", "once", "--config", "t.toml"])).unwrap();
         assert!(a.deploy && !a.apply);
-        // A dry run needs no owners.json at all, and never acts.
-        let none = root_with_owner(None);
-        assert_eq!(deploy_dry_run(none.path(), a.apply), Ok(true));
+        // A dry run needs no switch, and never acts.
+        assert_eq!(deploy_dry_run(&cfg_with_deploy(false), a.apply), Ok(true));
         let a = parse(&v(&["deploy", "once", "--apply", "--config", "t.toml"])).unwrap();
         assert!(a.apply);
         // --apply belongs to deploy only.
@@ -711,13 +697,14 @@ mod tests {
     }
 
     #[test]
-    fn apply_is_refused_when_owners_json_does_not_give_the_deploy_loop_to_kiln() {
-        let skill = root_with_owner(Some("skill"));
-        let e = deploy_dry_run(skill.path(), true).unwrap_err();
-        assert!(e.contains("--apply is refused") && e.contains("\"skill\""), "{e}");
-        // A missing file is an error too, not a default.
-        let none = root_with_owner(None);
-        assert!(deploy_dry_run(none.path(), true).unwrap_err().contains("cannot be read"));
+    fn apply_is_refused_when_deploy_is_not_enabled() {
+        let e = deploy_dry_run(&cfg_with_deploy(false), true).unwrap_err();
+        assert!(e.contains("--apply is refused") && e.contains("[deploy] enabled"), "{e}");
+        // A bad [deploy] section is refused with its problems, not read as "off".
+        let mut bad = cfg_with_deploy(true);
+        bad.deploy = Err(vec!["deploy.enabled must be true or false".to_string()]);
+        let e = deploy_dry_run(&bad, true).unwrap_err();
+        assert!(e.contains("[deploy] section has problems: deploy.enabled"), "{e}");
     }
 
     #[test]
@@ -731,11 +718,10 @@ mod tests {
     }
 
     #[test]
-    fn apply_runs_when_owners_json_says_kiln() {
-        let kiln = root_with_owner(Some("kiln"));
-        assert_eq!(deploy_dry_run(kiln.path(), true), Ok(false));
-        // Without --apply the file is not even consulted: still a dry run.
-        assert_eq!(deploy_dry_run(kiln.path(), false), Ok(true));
+    fn apply_runs_when_deploy_is_enabled() {
+        assert_eq!(deploy_dry_run(&cfg_with_deploy(true), true), Ok(false));
+        // Without --apply it is still a dry run.
+        assert_eq!(deploy_dry_run(&cfg_with_deploy(true), false), Ok(true));
     }
 
     fn pass(actions: Vec<Action>, errors: &[&str], failures: &[&str]) -> PassReport {
@@ -777,24 +763,10 @@ mod tests {
         cfg
     }
 
-    fn root_with_intake_owner(owner: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude/factory")).unwrap();
-        std::fs::write(dir.path().join(".claude/factory/owners.json"), format!(r#"{{"intake": "{owner}"}}"#)).unwrap();
-        dir
-    }
-
     fn cfg_with_merge(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
         cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180 });
         cfg
-    }
-
-    fn root_with_merge_owner(owner: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude/factory")).unwrap();
-        std::fs::write(dir.path().join(".claude/factory/owners.json"), format!(r#"{{"merge": "{owner}"}}"#)).unwrap();
-        dir
     }
 
     #[test]
@@ -815,50 +787,19 @@ mod tests {
     }
 
     #[test]
-    fn merge_refusal_needs_owner_kiln_and_enabled() {
-        let skill = root_with_merge_owner("skill");
-        let e = merge_refusal(&cfg_with_merge(true), skill.path(), false).unwrap_err();
-        assert!(e.contains("owners.json") && e.contains("\"skill\"") && e.contains("merge loop"), "{e}");
-        let kiln = root_with_merge_owner("kiln");
-        assert_eq!(merge_refusal(&cfg_with_merge(true), kiln.path(), false), Ok(()));
-        let e = merge_refusal(&cfg_with_merge(false), kiln.path(), false).unwrap_err();
+    fn merge_refusal_needs_enabled() {
+        assert_eq!(merge_refusal(&cfg_with_merge(true), false), Ok(()));
+        let e = merge_refusal(&cfg_with_merge(false), false).unwrap_err();
         assert!(e.contains("[merge] enabled"), "{e}");
         // A missing or bad [merge] section is refused with its problems, not read as "off".
-        let e = merge_refusal(&shared::testutil::config(vec![]), kiln.path(), false).unwrap_err();
+        let e = merge_refusal(&shared::testutil::config(vec![]), false).unwrap_err();
         assert!(e.contains("[merge] section has problems"), "{e}");
     }
 
     #[test]
-    fn merge_refusal_dry_run_needs_neither() {
-        // No owners.json at all, and merge not enabled.
-        let none = tempfile::tempdir().unwrap();
-        assert_eq!(merge_refusal(&cfg_with_merge(false), none.path(), true), Ok(()));
-        assert_eq!(merge_refusal(&shared::testutil::config(vec![]), none.path(), true), Ok(()));
-        let skill = root_with_merge_owner("skill");
-        assert_eq!(merge_refusal(&cfg_with_merge(true), skill.path(), true), Ok(()));
-    }
-
-    #[test]
-    fn a_missing_or_malformed_owners_file_refuses_a_live_merge_pass() {
-        let none = tempfile::tempdir().unwrap();
-        let e = merge_refusal(&cfg_with_merge(true), none.path(), false).unwrap_err();
-        assert!(e.contains("cannot be read"), "{e}");
-        let bad = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(bad.path().join(".claude/factory")).unwrap();
-        std::fs::write(bad.path().join(".claude/factory/owners.json"), "{not json").unwrap();
-        assert!(merge_refusal(&cfg_with_merge(true), bad.path(), false).unwrap_err().contains("not valid JSON"));
-        // An owners file without the merge key is an error, never a default.
-        let intake_only = root_with_owner(Some("kiln"));
-        assert!(merge_refusal(&cfg_with_merge(true), intake_only.path(), false).unwrap_err().contains("no owner for the merge loop"));
-    }
-
-    #[test]
-    fn owners_json_gives_every_loop_to_kiln() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory/owners.json");
-        let owners: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        for loop_name in ["merge", "deploy", "intake", "implement"] {
-            assert_eq!(owners[loop_name], "kiln", "{loop_name}");
-        }
+    fn merge_refusal_dry_run_needs_nothing() {
+        assert_eq!(merge_refusal(&cfg_with_merge(false), true), Ok(()));
+        assert_eq!(merge_refusal(&shared::testutil::config(vec![]), true), Ok(()));
     }
 
     #[test]
@@ -915,47 +856,24 @@ mod tests {
     }
 
     #[test]
-    fn a_live_pass_is_refused_when_owners_json_does_not_give_intake_to_kiln() {
-        let skill = root_with_intake_owner("skill");
-        let e = intake_refusal(skill.path(), &cfg_with_intake(true), false).unwrap_err();
-        assert!(e.contains("owners.json") && e.contains("\"skill\"") && e.contains("intake"), "{e}");
-        assert_eq!(intake_refusal(root_with_intake_owner("kiln").path(), &cfg_with_intake(true), false), Ok(()));
-    }
-
-    #[test]
     fn a_live_pass_is_refused_when_intake_is_not_enabled() {
-        let kiln = root_with_intake_owner("kiln");
-        let e = intake_refusal(kiln.path(), &cfg_with_intake(false), false).unwrap_err();
+        assert_eq!(intake_refusal(&cfg_with_intake(true), false), Ok(()));
+        let e = intake_refusal(&cfg_with_intake(false), false).unwrap_err();
         assert!(e.contains("[intake] enabled"), "{e}");
         // A missing or bad [intake] section is refused with its problems, not read as "off".
-        let missing = shared::testutil::config(vec![]);
-        let e = intake_refusal(kiln.path(), &missing, false).unwrap_err();
+        let e = intake_refusal(&shared::testutil::config(vec![]), false).unwrap_err();
         assert!(e.contains("[intake]"), "{e}");
     }
 
     #[test]
-    fn a_dry_run_needs_neither_and_leaves_no_database_or_lock_behind() {
-        // No owners.json at all, and intake not enabled.
-        let none = root_with_owner(None);
-        assert_eq!(intake_refusal(none.path(), &cfg_with_intake(false), true), Ok(()));
-        assert_eq!(intake_refusal(none.path(), &shared::testutil::config(vec![]), true), Ok(()));
+    fn a_dry_run_needs_no_switch_and_leaves_no_database_or_lock_behind() {
+        assert_eq!(intake_refusal(&cfg_with_intake(false), true), Ok(()));
+        assert_eq!(intake_refusal(&shared::testutil::config(vec![]), true), Ok(()));
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("state").join("kiln.db");
         assert!(open_store(&db, true).unwrap().is_none());
         assert!(!dir.path().join("state").exists());
         assert_eq!(lock_path(&db), dir.path().join("state").join("intake.lock"));
-    }
-
-    #[test]
-    fn an_unreadable_owners_file_is_exit_2() {
-        let none = root_with_owner(None);
-        let e = intake_refusal(none.path(), &cfg_with_intake(true), false).unwrap_err();
-        assert!(e.contains("cannot be read"), "{e}");
-        // `main` turns every Err of `run` into exit 2.
-        let bad = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(bad.path().join(".claude/factory")).unwrap();
-        std::fs::write(bad.path().join(".claude/factory/owners.json"), "{not json").unwrap();
-        assert!(intake_refusal(bad.path(), &cfg_with_intake(true), false).unwrap_err().contains("not valid JSON"));
     }
 
     #[test]
@@ -1102,16 +1020,13 @@ mod tests {
     }
 
     impl MergeWorld {
-        fn new(owner: Option<&str>, enabled: bool) -> MergeWorld {
+        fn new(enabled: bool) -> MergeWorld {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(dir.path()).unwrap();
             let root = base.join("repo");
             std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
             std::fs::write(root.join(".claude/factory/batch.py"), "# batch\n").unwrap();
-            if let Some(owner) = owner {
-                std::fs::write(root.join(".claude/factory/owners.json"), format!(r#"{{"merge": "{owner}"}}"#)).unwrap();
-            }
             std::fs::create_dir(base.join("tmp")).unwrap();
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
@@ -1207,27 +1122,22 @@ mod tests {
 
     #[test]
     fn a_refused_merge_pass_creates_no_database() {
-        // The owner is the skill: refused before the token is even read (the token file is missing), before any lock
-        // or database, and with no handler installed.
-        let mut w = MergeWorld::new(Some("skill"), true);
+        // Not enabled: refused before the token is even read (the token file is missing), before any lock or
+        // database, and with no handler installed.
+        let mut w = MergeWorld::new(false);
         w.cfg.linear_token_file = w.root.join("no-such-token");
         for command in [MergeCmd::Once { dry_run: false }, MergeCmd::Clear] {
             let ran = run_merge_in(&w, command, vec![]);
             let e = ran.result.unwrap_err();
-            assert!(e.contains("owners.json") && e.contains("\"skill\"") && e.contains("merge loop"), "{e}");
+            assert!(e.contains("[merge] enabled"), "{e}");
             assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
             assert!(!w.state().exists(), "no state folder, database or lock");
         }
-        // Not enabled: the same.
-        let w = MergeWorld::new(Some("kiln"), false);
-        let e = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]).result.unwrap_err();
-        assert!(e.contains("[merge] enabled"), "{e}");
-        assert!(!w.state().exists());
     }
 
     #[test]
     fn a_held_lock_opens_no_database_and_exits_0() {
-        let w = MergeWorld::new(Some("kiln"), true);
+        let w = MergeWorld::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
         let held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().unwrap();
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]);
@@ -1240,12 +1150,12 @@ mod tests {
 
     #[test]
     fn a_dry_run_takes_no_lock_and_installs_no_handlers() {
-        // No owners.json and merge not enabled: a dry run needs neither. The real wiring runs: the worktree list, the
+        // Merge not enabled: a dry run does not need it. The real wiring runs: the worktree list, the
         // pass's reads (every `gh` read fails here), the report. The one effect-looking command is `git fetch`, which
         // `MergeReads` runs through std `Command` and nothing here can record; its observable effects are asserted
         // instead (no state folder, so no database and no lock; no scratch directory left). Every recorded command is
         // a read.
-        let w = MergeWorld::new(None, false);
+        let w = MergeWorld::new(false);
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]);
         assert_eq!(ran.result, Ok(false), "every read failed: the pass has errors, so exit 1; err: {}", ran.err);
         assert!(ran.out.starts_with("kiln merge once (dry run:"), "{}", ran.out);
@@ -1268,7 +1178,7 @@ mod tests {
 
     #[test]
     fn a_live_pass_records_its_row_and_prints_the_status_line_after_the_writer_check() {
-        let w = MergeWorld::new(Some("kiln"), true);
+        let w = MergeWorld::new(true);
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![worktree_list(&w)]);
         // Every read failed: errors, so exit 1, but the pass ran to its end and left its row.
         assert_eq!(ran.result, Ok(false), "err: {}", ran.err);
@@ -1286,7 +1196,7 @@ mod tests {
 
     #[test]
     fn a_key_that_may_not_write_is_refused_before_the_handlers_and_the_pass() {
-        let mut w = MergeWorld::new(Some("kiln"), true);
+        let mut w = MergeWorld::new(true);
         w.cfg.allowed_authors = vec!["someone-else".into()];
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![]);
         assert!(ran.result.unwrap_err().contains("allowed_authors"));
@@ -1295,7 +1205,7 @@ mod tests {
 
     #[test]
     fn a_repository_without_batch_py_is_refused_by_the_self_check() {
-        let w = MergeWorld::new(None, false);
+        let w = MergeWorld::new(false);
         std::fs::remove_file(w.root.join(".claude/factory/batch.py")).unwrap();
         let e = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]).result.unwrap_err();
         assert!(e.contains("batch.py"), "{e}");
@@ -1310,7 +1220,7 @@ mod tests {
         // A relative path from git is not a main checkout.
         assert!(main_dir_from("worktree main\n").is_err());
         // Run from a linked worktree, the pass still uses the main checkout git names.
-        let w = MergeWorld::new(None, false);
+        let w = MergeWorld::new(false);
         let elsewhere = w.dir.path().join("elsewhere");
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
         assert!(ran.result.unwrap_err().contains("batch.py"), "the self-check looks in git's main checkout");
@@ -1327,7 +1237,7 @@ mod tests {
     #[test]
     fn merge_clear_closes_the_open_stop() {
         // Clear needs no Linear key: the token file is missing.
-        let mut w = MergeWorld::new(Some("kiln"), true);
+        let mut w = MergeWorld::new(true);
         w.cfg.linear_token_file = w.root.join("no-such-token");
         std::fs::create_dir_all(w.state()).unwrap();
         let store = store::Store::open(&w.cfg.db_path).unwrap();
@@ -1356,7 +1266,7 @@ mod tests {
 
     #[test]
     fn merge_clear_leaves_the_stop_of_another_repository_open() {
-        let mut w = MergeWorld::new(Some("kiln"), true);
+        let mut w = MergeWorld::new(true);
         w.cfg.linear_token_file = w.root.join("no-such-token");
         std::fs::create_dir_all(w.state()).unwrap();
         let other = store::Store::open(&w.cfg.db_path).unwrap().scoped("o/other-repository").unwrap();
@@ -1369,7 +1279,7 @@ mod tests {
 
     #[test]
     fn merge_clear_with_no_stop_says_so() {
-        let mut w = MergeWorld::new(Some("kiln"), true);
+        let mut w = MergeWorld::new(true);
         w.cfg.linear_token_file = w.root.join("no-such-token");
         let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
         assert_eq!(ran.result, Ok(true), "{}", ran.err);
@@ -1378,7 +1288,7 @@ mod tests {
 
     #[test]
     fn merge_clear_while_a_pass_runs_clears_nothing_and_says_so() {
-        let w = MergeWorld::new(Some("kiln"), true);
+        let w = MergeWorld::new(true);
         std::fs::create_dir_all(w.state()).unwrap();
         let _held = shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().unwrap();
         let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
@@ -1448,7 +1358,7 @@ mod tests {
 
     #[test]
     fn a_live_pass_run_from_a_linked_worktree_is_refused() {
-        let w = MergeWorld::new(Some("kiln"), true);
+        let w = MergeWorld::new(true);
         let elsewhere = w.dir.path().join("elsewhere");
         std::fs::create_dir_all(elsewhere.join(".claude/factory")).unwrap();
         std::fs::write(elsewhere.join(".claude/factory/batch.py"), "#\n").unwrap();
@@ -1470,7 +1380,7 @@ mod tests {
 
     #[test]
     fn the_scratch_directory_is_made_under_an_absolute_parent() {
-        let w = MergeWorld::new(None, false);
+        let w = MergeWorld::new(false);
         let link = w.dir.path().join("link");
         std::os::unix::fs::symlink(w.tmp(), &link).unwrap();
         let scratch = Scratch::new(&link).unwrap();
@@ -1626,37 +1536,5 @@ mod tests {
     fn anything_else_prints_the_usage() {
         assert!(parse(&v(&["run"])).is_err());
         assert!(parse(&v(&["shadow", "once", "--config", "t", "--bogus"])).is_err());
-    }
-
-    #[test]
-    fn a_test_that_the_intake_skill_carries_the_owner_guard_line() {
-        // The real file, not a copy.
-        let Some(root) = crate::shared::testutil::cityloom_root() else {
-            return;
-        };
-        let skill = std::fs::read_to_string(root.join(".claude/skills/factory-intake/SKILL.md")).expect("the intake skill is committed");
-        assert!(skill.contains(r#"`.claude/factory/owners.json` says `"intake": "kiln"`"#), "the guard line names the owners.json key");
-        assert!(skill.contains("stop this pass"));
-    }
-
-    #[test]
-    fn a_test_that_the_merge_skill_carries_the_owner_guard_line() {
-        let Some(root) = crate::shared::testutil::cityloom_root() else {
-            return;
-        };
-        let skill = std::fs::read_to_string(root.join(".claude/skills/factory-merge/SKILL.md")).expect("the merge skill is committed");
-        assert!(skill.contains(r#"`.claude/factory/owners.json` says `"merge": "kiln"`"#), "the guard line names the owners.json key");
-        assert!(skill.contains("stop this pass"));
-    }
-
-    #[test]
-    fn a_test_that_the_implement_skill_carries_the_owner_guard_line() {
-        let Some(root) = crate::shared::testutil::cityloom_root() else {
-            return;
-        };
-        let skill = std::fs::read_to_string(root.join(".claude/skills/factory-implement/SKILL.md")).expect("the implement skill is committed");
-        assert!(skill.contains(r#"`.claude/factory/owners.json` says `"implement": "kiln"`"#), "the guard line names the owners.json key");
-        assert!(skill.contains("all three flows") && skill.contains("docs, tests and code"), "the guard line names the flows Kiln owns");
-        assert!(skill.contains("leave every issue alone, and stop this pass"));
     }
 }

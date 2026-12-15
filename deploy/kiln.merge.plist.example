@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   An example, not loaded by anything: runs one pass of the merge loop every 600 seconds.
-  It acts only while .claude/factory/owners.json says "merge": "kiln" and [merge] enabled
+  It acts only while [merge] enabled
   is true in kiln.toml; otherwise a live pass is refused and the job exits non-zero.
   The root given to Kiln must be the MAIN checkout (a linked worktree is refused). Copy it to
   ~/Library/LaunchAgents/, replace the placeholders, then
