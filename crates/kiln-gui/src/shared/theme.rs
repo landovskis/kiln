@@ -1,6 +1,7 @@
-//! Test-only reading of `theme.css`, so tests can say what the stylesheet says.
+//! Test-only reading of the brand stylesheet (`kiln_ui::BRAND_CSS`, from the design system), so tests can say what
+//! the stylesheet says.
 
-const CSS: &str = include_str!("theme.css");
+pub const CSS: &str = kiln_ui::BRAND_CSS;
 
 /// The body of the first rule that lists exactly `.class` among its selectors.
 pub fn rule_for(class: &str) -> Option<String> {
@@ -21,9 +22,21 @@ pub fn rule_for(class: &str) -> Option<String> {
     None
 }
 
-/// The custom properties of the dark (default) token table.
+/// The stylesheet without its token tables (the regions between `tokens:start` and `tokens:end`).
+pub fn without_tokens() -> String {
+    let mut out = String::new();
+    let mut rest = CSS;
+    while let Some((before, after)) = rest.split_once("/* tokens:start */") {
+        out.push_str(before);
+        rest = after.split_once("/* tokens:end */").map_or("", |(_, tail)| tail);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The custom properties of the dark (default) token table, the first one.
 pub fn tokens() -> Vec<(String, String)> {
-    let table = CSS.split("/* tokens:start */").nth(1).unwrap().split("@media").next().unwrap();
+    let table = CSS.split("/* tokens:start */").nth(1).unwrap().split("/* tokens:end */").next().unwrap();
     table
         .lines()
         .filter_map(|line| line.trim().strip_suffix(';')?.split_once(':'))

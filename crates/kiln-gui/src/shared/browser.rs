@@ -22,7 +22,22 @@ use crate::shared::router::Route;
 
 /// Starts the page.
 pub fn mount() {
+    install_brand_style();
     leptos::mount::mount_to_body(crate::shared::app::App);
+}
+
+/// The Kiln brand of the design system: its stylesheet in a `<style>` of the page and `data-brand` on `<html>`,
+/// which scope the tokens and rules (`kiln_ui::BRAND_CSS`).
+fn install_brand_style() {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let (Some(root), Ok(style)) = (document.document_element(), document.create_element("style")) else {
+        return;
+    };
+    style.set_text_content(Some(kiln_ui::BRAND_CSS));
+    let _ = root.set_attribute("data-brand", "kiln");
+    let _ = root.append_child(&style);
 }
 
 /// `fetch` against the page's own origin; never caches.

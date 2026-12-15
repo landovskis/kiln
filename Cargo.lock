@@ -620,6 +620,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "forge_ui"
+version = "0.1.0"
+source = "git+https://github.com/landovskis/design-system?rev=5cb485dfceda3fd8b5763f33d53417ab277bfcea#5cb485dfceda3fd8b5763f33d53417ab277bfcea"
+dependencies = [
+ "leptos",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1145,6 +1153,7 @@ dependencies = [
  "any_spawner",
  "js-sys",
  "kiln-api",
+ "kiln_ui",
  "leptos",
  "send_wrapper",
  "serde",
@@ -1173,6 +1182,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny_http",
+]
+
+[[package]]
+name = "kiln_ui"
+version = "0.1.0"
+source = "git+https://github.com/landovskis/design-system?rev=5cb485dfceda3fd8b5763f33d53417ab277bfcea#5cb485dfceda3fd8b5763f33d53417ab277bfcea"
+dependencies = [
+ "forge_ui",
+ "leptos",
 ]
 
 [[package]]
