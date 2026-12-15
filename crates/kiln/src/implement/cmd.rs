@@ -221,7 +221,7 @@ impl JustDb<'_> {
 
 /// The tools the gates and the captures need, and the App's key, checked before a pass starts: a missing one would cost a station
 /// run and leave a pushed branch and a hand-back. The token is never kept or printed.
-fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(), String> {
+fn preflight(batch: &BatchPy, shell: &dyn Shell) -> Result<(), String> {
     let limit = Duration::from_secs(30);
     batch.app_token().map(|_| ()).map_err(|e| format!("the GitHub App key is unusable, so no branch can be pushed and no PR opened: {e}"))?;
     // As the person: the factory's own tokens are not in the environment.
@@ -243,10 +243,6 @@ fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(),
     // `lsof` has no version flag that every system answers to: ask the shell whether it is on PATH (the program is `$0`).
     if shell.run(&Cmd::new("sh", &["-c", "command -v \"$0\" >/dev/null", "lsof"], limit)).status != Some(0) {
         return Err("`lsof` is not on PATH, and a dead gate cannot be shown to be Kiln's own without it".to_string());
-    }
-    let mutants = tools_dir.join("bin").join("cargo-mutants");
-    if !mutants.is_file() {
-        return Err(format!("{} is missing: the tests gate needs the pinned cargo-mutants", mutants.display()));
     }
     Ok(())
 }
@@ -361,9 +357,8 @@ pub fn run_end<R: GhRunner>(
     require_main_checkout(deps.shell, root)?;
     // A station, a gate or a push is running when an interrupt comes: the handlers let the pass end between two steps.
     (deps.install_handlers)();
-    let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
     let batch = BatchPy { shell: deps.shell, factory_dir: root.join(".claude").join("factory") };
-    preflight(&batch, deps.shell, &implement.tools_dir)?;
+    preflight(&batch, deps.shell)?;
     let runner = cfg.runner().map_err(|problems| problems.join("; "))?;
     (deps.prepare_host)(runner, err)?;
 
@@ -543,7 +538,7 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         secrets: live.secrets,
         now: live.now,
     };
-    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), tools_dir: implement.tools_dir.clone(), scratch: faults_scratch };
+    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), scratch: faults_scratch };
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
@@ -801,7 +796,6 @@ mod tests {
             enabled: true,
             scratch_dir: tmp.join("scratch"),
             logs_dir: tmp.join("logs"),
-            tools_dir: tmp.join("tools"),
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
@@ -1189,12 +1183,6 @@ mod tests {
         script
     }
 
-    fn with_tools(f: &Fixture) {
-        let bin = f.base().join("tools/bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("cargo-mutants"), "").unwrap();
-    }
-
     #[test]
     fn a_key_that_may_not_write_is_refused_before_a_handler_or_a_command() {
         let f = Fixture::new();
@@ -1226,7 +1214,6 @@ mod tests {
     fn a_host_that_fails_the_preflight_is_refused_and_leaves_no_row() {
         let f = Fixture::new();
         f.with_key();
-        with_tools(&f);
         // The App key cannot be had.
         let mut script = live_script(&f);
         script[1] = CmdOut { stdout: String::new(), stderr: "no key".into(), status: Some(1) };
@@ -1246,7 +1233,6 @@ mod tests {
         for (index, tool) in [(2, "gh auth"), (3, "`just`"), (4, "`npm`"), (5, "`npx`"), (6, "`python3`"), (7, "`docker`"), (8, "`lsof`")] {
             let f = Fixture::new();
             f.with_key();
-            with_tools(&f);
             let mut script = live_script(&f);
             script[index] = CmdOut { stdout: String::new(), stderr: "not found".into(), status: Some(1) };
             script.truncate(index + 1);
@@ -1254,19 +1240,18 @@ mod tests {
             let why = run(&f, &probe, &linear("u-1"), &opts(false)).0.unwrap_err();
             assert!(why.contains(tool), "{tool}: {why}");
         }
+        // The pinned cargo-mutants is the gate's to find, not the preflight's: a host without it is not refused here.
         let f = Fixture::new();
         f.with_key();
         let probe = Probe::new(live_script(&f));
-        let why = run(&f, &probe, &linear("u-1"), &opts(false)).0.unwrap_err();
-        assert!(why.contains("cargo-mutants"), "{why}");
-        assert_eq!(probe.hosts.get(), 0);
+        assert_eq!(run(&f, &probe, &linear("u-1"), &opts(false)).0, Ok(true));
+        assert_eq!(probe.hosts.get(), 1);
     }
 
     #[test]
     fn a_failed_host_check_is_exit_2_with_no_pass_and_no_row() {
         let f = Fixture::new();
         f.with_key();
-        with_tools(&f);
         let probe = Probe::new(live_script(&f));
         *probe.host_answer.borrow_mut() = Err("the sandbox self-check failed".to_string());
         let (result, _, _) = run(&f, &probe, &linear("u-1"), &opts(false));
@@ -1279,7 +1264,6 @@ mod tests {
     fn a_pass_records_its_row_and_prints_the_status_line() {
         let f = Fixture::new();
         f.with_key();
-        with_tools(&f);
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() = ImplementReport { advanced: 2, handed_back: 1, lines: vec!["CLM-7: pushed".into()], ..Default::default() };
         let (result, out, err) = run(&f, &probe, &linear("u-1"), &opts(false));
@@ -1361,7 +1345,6 @@ mod tests {
         // Finished, or another pass holds the lock: 0. Errors or a stop: 1. A refusal or a failed preflight: 2. An interrupt: 130.
         let f = Fixture::new();
         f.with_key();
-        with_tools(&f);
 
         let probe = Probe::new(live_script(&f));
         let finished = run(&f, &probe, &linear("u-1"), &opts(false)).0;

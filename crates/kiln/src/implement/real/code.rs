@@ -247,7 +247,6 @@ mod tests {
             enabled: true,
             scratch_dir: tmp.join("scratch"),
             logs_dir: tmp.join("logs"),
-            tools_dir: tmp.join("tools"),
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,

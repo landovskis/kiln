@@ -108,13 +108,12 @@ mod tests {
     fn cfg_with(s: &Sections) -> Config {
         let mut cfg = testutil::config(vec![]);
         cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy });
-        cfg.intake = Ok(config::IntakeConfig { enabled: s.intake, tools_dir: "t".into() });
+        cfg.intake = Ok(config::IntakeConfig { enabled: s.intake });
         cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
             scratch_dir: "s".into(),
             logs_dir: "l".into(),
-            tools_dir: "t".into(),
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
