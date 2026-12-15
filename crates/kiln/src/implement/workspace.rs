@@ -356,6 +356,7 @@ mod tests {
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
+            pre_implement_timeout_min: 30,
             max_import_bytes: 5 << 20,
             sonar: None,
             gate_sandbox: None,

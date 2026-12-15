@@ -625,6 +625,9 @@ impl WorkGit for Idle {
     fn ensure_workspace(&self, _: &WorkIssue, _: i64) -> Result<Workspace, WorkspaceProblem> {
         Err(WorkspaceProblem::Error(IDLE.to_string()))
     }
+    fn pre_implement(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
+        idle()
+    }
     fn owe_setup(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
         idle()
     }
@@ -799,6 +802,7 @@ mod tests {
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
+            pre_implement_timeout_min: 30,
             max_import_bytes: 1 << 20,
             sonar: sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: Some(config::GateSandboxConfig {

@@ -50,7 +50,8 @@ fn a_tests_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
     let report = rig.run();
     assert_eq!(rig.w.written(), golden_tests());
     assert!(report.errors.is_empty(), "{report:?}");
-    let order: Vec<String> = rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace").cloned().collect();
+    let order: Vec<String> =
+        rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace" && *c != "pre_implement").cloned().collect();
     assert_eq!(order, ["sweep", "test_writer", "import", "gate", "reviewer", "capture", "evidence_check", "prepare"]);
     // The gate got the plan's faults and the issue's database; the record holds the FULL report.
     let seen = rig.w.tests_reqs.borrow().clone();

@@ -58,6 +58,8 @@ fn evidence_gaps() -> EvidenceAnswer {
 
 #[derive(Default)]
 struct State {
+    /// Why the pre-implement hooks fail, when they do.
+    hook_fails: Option<String>,
     /// Other working issues the team read answers besides the world's own (CLM-7): the restriction tests' candidates.
     extra: Vec<RawIssue>,
     labels: Vec<String>,
@@ -638,6 +640,11 @@ impl WorkGit for World {
         Ok(Workspace { dir: self.dir.clone(), port: 20007 })
     }
 
+    fn pre_implement(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
+        self.call("pre_implement");
+        self.s.borrow().hook_fails.clone().map_or(Ok(()), Err)
+    }
+
     fn owe_setup(&self, _: &WorkIssue, _: &Path) -> Result<(), String> {
         self.call("owe_setup");
         Ok(())
@@ -953,6 +960,7 @@ impl Rig {
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
+            pre_implement_timeout_min: 30,
             max_import_bytes: 1 << 20,
             sonar: Some(SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: None,
@@ -1066,12 +1074,36 @@ fn a_docs_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
     assert_eq!(rig.w.written(), golden());
     assert!(report.errors.is_empty(), "{report:?}");
     assert_eq!((report.advanced, report.handed_back, report.waiting), (1, 0, 1), "{report:?}");
-    let order: Vec<String> = rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace").cloned().collect();
+    let order: Vec<String> =
+        rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace" && *c != "pre_implement").cloned().collect();
     assert_eq!(order, ["sweep", "writer", "import", "gate", "reviewer", "capture", "evidence_check", "prepare"]);
     // The gate and the capture always got the issue's own database.
     assert!(rig.w.gate_reqs.borrow().iter().all(|(_, db, _)| db == "postgres://issue7"));
     let (text, ok) = render_report(&report, false);
     assert!(!ok || text.contains("Implement"));
+}
+
+#[test]
+fn the_pre_implement_hooks_run_once_for_an_issue_before_its_first_station_in_a_pass() {
+    let rig = Rig::new();
+    rig.run();
+    assert_eq!(rig.w.called("pre_implement"), 1);
+    let calls = rig.w.calls.borrow();
+    let at = |what: &str| calls.iter().position(|c| c == what).unwrap();
+    assert!(at("ensure_workspace") < at("pre_implement") && at("pre_implement") < at("writer"), "{calls:?}");
+}
+
+#[test]
+fn a_failing_pre_implement_hook_refuses_the_issue_and_says_why_and_nothing_is_written() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().hook_fails = Some("the pre-implement hook 10-tiles failed (exit 127): osmium: command not found".into());
+    let report = rig.run();
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert!(report.errors[0].contains("CLM-7") && report.errors[0].contains("10-tiles") && report.errors[0].contains("osmium"), "{}", report.errors[0]);
+    for call in ["writer", "gate", "capture", "reviewer", "import"] {
+        assert_eq!(rig.w.called(call), 0, "{call}");
+    }
+    assert!(rig.w.written().is_empty(), "{:?}", rig.w.written());
 }
 
 #[test]

@@ -395,7 +395,7 @@ fn an_approved_product_owner_block_is_untouched() {
     // Only the state moves: the PR is not edited, no product owner is run, no station is asked at all.
     assert_eq!(rig.w.written()[before.len()..], [review_state()]);
     let asked: Vec<String> = rig.w.calls.borrow()[calls..].iter().filter(|c| !c.starts_with("release") && !c.starts_with("review_reads")).cloned().collect();
-    assert_eq!(asked, ["sweep", "ensure_workspace", "prepare"], "{asked:?}");
+    assert_eq!(asked, ["sweep", "ensure_workspace", "pre_implement", "prepare"], "{asked:?}");
     let body = ReviewReads::pr(&rig.w, 9).unwrap().body;
     assert!(body.contains(block), "{body}");
 }
