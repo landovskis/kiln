@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use kiln_core::queue::Candidate;
 
 use crate::intake::queue::{QueueSource, WorkingIssue};
-use crate::shared::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError};
+use crate::shared::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError, TeamIssue, TeamLister};
 
 pub const LINEAR_URL: &str = "https://api.linear.app/graphql";
 const PAGE: u32 = 50;
@@ -151,6 +151,37 @@ impl IssueSource for LinearClient {
             let page = data.get("issues").ok_or_else(|| missing("issues"))?;
             for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
                 issues.push(self.raw_issue(node)?);
+            }
+            match next_cursor(page, after.as_deref(), pages)? {
+                Some(c) => after = Some(c),
+                None => break,
+            }
+        }
+        Ok(issues)
+    }
+}
+
+impl TeamLister for LinearClient {
+    fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError> {
+        let query = format!(
+            "query($team: String!, $after: String) {{ \
+             issues(first: {PAGE}, after: $after, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
+             nodes {{ identifier title state {{ name }} project {{ name }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
+        );
+        let mut issues = Vec::new();
+        let mut after: Option<String> = None;
+        for pages in 1.. {
+            let data = self.query(&query, json!({ "team": team, "after": after }))?;
+            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
+            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
+                let text =
+                    |pointer: &str| node.pointer(pointer).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(&format!("issue {pointer}")));
+                issues.push(TeamIssue {
+                    identifier: text("/identifier")?,
+                    title: text("/title")?,
+                    state: text("/state/name")?,
+                    project: node.pointer("/project/name").and_then(Value::as_str).map(str::to_string),
+                });
             }
             match next_cursor(page, after.as_deref(), pages)? {
                 Some(c) => after = Some(c),
@@ -522,6 +553,61 @@ mod tests {
         assert_eq!(issues[0].comments[1].created_at, 1_796_120_700_500, "milliseconds are kept");
         assert_eq!(issues[0].comments[0].author, "user-1", "the author is the Linear user id");
         assert_eq!(issues[0].comments[1].author, "", "no user: no author");
+    }
+
+    #[test]
+    fn list_team_issues_follows_every_page() {
+        let url = serve(|auth, req| {
+            assert_eq!(auth, "lin_api_SECRET");
+            let query = req["query"].as_str().unwrap();
+            assert!(query.contains("team: { name: { eq: $team } }"), "{query}");
+            assert!(!query.contains("state: { name"), "no state filter: every state is read: {query}");
+            assert_eq!(req["variables"]["team"], "Cityloom");
+            let node = |id: &str| json!({"identifier": id, "title": format!("t {id}"), "state": {"name": "Todo"}, "project": null});
+            let (nodes, next) = match req["variables"]["after"].as_str() {
+                None => (vec![node("CLM-1"), node("CLM-2")], Some("c1")),
+                Some("c1") => (vec![node("CLM-3")], Some("c2")),
+                Some("c2") => (vec![node("CLM-4")], None),
+                other => panic!("unexpected cursor {other:?}"),
+            };
+            let info = match next {
+                Some(c) => json!({"hasNextPage": true, "endCursor": c}),
+                None => json!({"hasNextPage": false, "endCursor": null}),
+            };
+            (200, json!({"data": {"issues": {"nodes": nodes, "pageInfo": info}}}).to_string())
+        });
+        let issues = client(url).list_team_issues("Cityloom").unwrap();
+        let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
+        assert_eq!(ids, ["CLM-1", "CLM-2", "CLM-3", "CLM-4"]);
+    }
+
+    #[test]
+    fn list_team_issues_returns_issues_of_every_state_and_their_project() {
+        let url = serve(|_, _| {
+            let body = json!({"data": {"issues": {"nodes": [
+                {"identifier": "CLM-1", "title": "A", "state": {"name": "Canceled"}, "project": {"name": "Maps"}},
+                {"identifier": "CLM-2", "title": "B", "state": {"name": "Proposed"}, "project": null}
+            ], "pageInfo": {"hasNextPage": false, "endCursor": null}}}});
+            (200, body.to_string())
+        });
+        let issues = client(url).list_team_issues("Cityloom").unwrap();
+        assert_eq!(
+            issues,
+            [
+                TeamIssue { identifier: "CLM-1".into(), title: "A".into(), state: "Canceled".into(), project: Some("Maps".into()) },
+                TeamIssue { identifier: "CLM-2".into(), title: "B".into(), state: "Proposed".into(), project: None },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_team_issue_without_a_title_or_state_is_an_error_not_skipped() {
+        let url = serve(|_, _| {
+            let body = json!({"data": {"issues": {"nodes": [{"identifier": "CLM-1", "state": {"name": "Todo"}, "project": null}],
+                "pageInfo": {"hasNextPage": false, "endCursor": null}}}});
+            (200, body.to_string())
+        });
+        assert!(matches!(client(url).list_team_issues("Cityloom"), Err(SourceError::Malformed(_))));
     }
 
     fn queue_node(id: &str, status: &str, relations: Value, children: Value) -> Value {
