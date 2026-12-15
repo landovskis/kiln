@@ -195,9 +195,6 @@ pub struct ImplementConfig {
     pub scratch_dir: PathBuf,
     /// Where gate and capture logs are kept. Default: `<main checkout>/../worktrees/implement-logs`.
     pub logs_dir: PathBuf,
-    /// The `.tools` directory whose `bin/` holds `cargo-mutants` (what the intake loop's `tools_dir` also names; `gate.py`
-    /// finds it as `<main checkout>/.tools`). Default: `<main checkout>/.tools`. `gate.py` itself is found from the worktree.
-    pub tools_dir: PathBuf,
     /// How many heavy steps (site build, tests gate, evidence capture builds) run at once.
     pub heavy_limit: u32,
     /// How long the docs gate may run, in minutes.
@@ -272,8 +269,6 @@ pub struct DeployConfig {
 pub struct IntakeConfig {
     /// Whether the intake loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
-    /// The directory of the intake tools, an absolute path. No default.
-    pub tools_dir: PathBuf,
 }
 
 /// How a station's Claude run is built and bounded (`[runner]` in Kiln's TOML).
@@ -656,44 +651,17 @@ fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<Strin
     }
 }
 
-/// Reads `[intake]`: one problem per missing or bad key, whatever the others hold.
+/// Reads `[intake]`: every key is optional, one problem per bad key.
 fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<String>> {
-    let mut problems = Vec::new();
-    let empty = toml::Table::new();
-    let table = match section {
-        None => &empty,
-        Some(toml::Value::Table(t)) => t,
+    let enabled = match section {
+        None => None,
+        Some(toml::Value::Table(t)) => t.get("enabled"),
         Some(_) => return Err(vec!["intake must be a table".to_string()]),
     };
-    let enabled = match table.get("enabled") {
-        None => false,
-        Some(toml::Value::Boolean(b)) => *b,
-        Some(_) => {
-            problems.push("intake.enabled must be true or false".to_string());
-            false
-        }
-    };
-    let tools_dir = match table.get("tools_dir") {
-        None => {
-            problems.push("intake.tools_dir is missing".to_string());
-            None
-        }
-        Some(toml::Value::String(s)) if !s.trim().is_empty() => {
-            if Path::new(s).is_absolute() {
-                Some(PathBuf::from(s))
-            } else {
-                problems.push("intake.tools_dir must be an absolute path".to_string());
-                None
-            }
-        }
-        Some(_) => {
-            problems.push("intake.tools_dir must be a text that is not blank".to_string());
-            None
-        }
-    };
-    match tools_dir {
-        Some(tools_dir) if problems.is_empty() => Ok(IntakeConfig { enabled, tools_dir }),
-        _ => Err(problems),
+    match enabled {
+        None => Ok(IntakeConfig { enabled: false }),
+        Some(toml::Value::Boolean(enabled)) => Ok(IntakeConfig { enabled: *enabled }),
+        Some(_) => Err(vec!["intake.enabled must be true or false".to_string()]),
     }
 }
 
@@ -889,7 +857,6 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
     };
     let scratch_dir = path(table, "implement", "scratch_dir", main_checkout.join("..").join("worktrees").join("implement-scratch"), &mut problems);
     let logs_dir = path(table, "implement", "logs_dir", main_checkout.join("..").join("worktrees").join("implement-logs"), &mut problems);
-    let tools_dir = path(table, "implement", "tools_dir", main_checkout.join(".tools"), &mut problems);
     // A whole number above 0 (and within `max`), or the default when the key is absent.
     let number = |key: &str, default: u64, max: u64, problems: &mut Vec<String>| match table.get(key) {
         None => default,
@@ -947,7 +914,6 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             enabled,
             scratch_dir,
             logs_dir,
-            tools_dir,
             heavy_limit,
             gate_docs_timeout_min,
             gate_tests_timeout_min,
@@ -1688,46 +1654,27 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_intake_section_is_one_problem_per_key() {
+    fn a_missing_intake_section_is_off_and_needs_no_keys() {
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("loads without [intake]");
-        // `enabled` is optional, so `tools_dir` is the only key that can be missing.
-        assert_eq!(cfg.intake().unwrap_err(), ["intake.tools_dir is missing"]);
+        assert_eq!(cfg.intake(), Ok(&IntakeConfig { enabled: false }));
     }
 
     #[test]
     fn a_good_intake_section_is_read() {
         let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"/srv/intake-tools\"\n"));
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
-        let i = cfg.intake().expect("intake");
-        assert!(i.enabled);
-        assert_eq!(i.tools_dir, Path::new("/srv/intake-tools"));
-    }
-
-    #[test]
-    fn a_relative_tools_dir_is_one_named_problem() {
-        let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\ntools_dir = \"tools\"\n"));
-        let cfg = load(dir.path(), &toml).expect("loads");
-        assert_eq!(cfg.intake().unwrap_err(), ["intake.tools_dir must be an absolute path"]);
+        assert!(cfg.intake().expect("intake").enabled);
     }
 
     #[test]
     fn enabled_must_be_a_boolean() {
         let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = \"yes\"\ntools_dir = \"/srv/intake-tools\"\n"));
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = \"yes\"\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.intake().unwrap_err(), ["intake.enabled must be true or false"]);
-    }
-
-    #[test]
-    fn intake_defaults_to_not_enabled_when_only_tools_dir_is_given() {
-        let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &intake_toml(&token, "tools_dir = \"/srv/intake-tools\"\n"));
-        let cfg = load(dir.path(), &toml).expect("loads");
-        assert!(!cfg.intake().expect("intake").enabled);
     }
 
     #[test]
@@ -1736,7 +1683,7 @@ mod tests {
         let toml = toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER));
         let cfg = load(dir.path(), &toml).expect("loads without [intake]");
         assert!(cfg.runner().is_ok());
-        assert!(cfg.intake().is_err());
+        assert!(!cfg.intake().expect("intake").enabled);
     }
 
     #[test]
@@ -1864,20 +1811,19 @@ mod tests {
         assert_eq!((i.gate_docs_timeout_min, i.gate_tests_timeout_min), (30, 120));
         assert_eq!(i.scratch_dir, dir.path().join("../worktrees/implement-scratch"));
         assert_eq!(i.logs_dir, dir.path().join("../worktrees/implement-logs"));
-        assert_eq!(i.tools_dir, dir.path().join(".tools"));
         assert_eq!(i.sonar, None);
     }
 
     #[test]
     fn a_good_implement_section_is_read() {
         let i = implement_of(
-            "enabled = true\nscratch_dir = \"/s\"\nlogs_dir = \"/l\"\ntools_dir = \"/t\"\nheavy_limit = 2\n\
+            "enabled = true\nscratch_dir = \"/s\"\nlogs_dir = \"/l\"\nheavy_limit = 2\n\
              gate_docs_timeout_min = 7\ngate_tests_timeout_min = 9\nmax_import_bytes = 1000\n\
              [implement.sonar]\nbase_url = \"https://sonar.example\"\nproject_key = \"k\"\ntoken_file = \"/etc/sonar\"\n",
         )
         .expect("good");
         assert!(i.enabled);
-        assert_eq!((i.scratch_dir, i.logs_dir, i.tools_dir), (PathBuf::from("/s"), PathBuf::from("/l"), PathBuf::from("/t")));
+        assert_eq!((i.scratch_dir, i.logs_dir), (PathBuf::from("/s"), PathBuf::from("/l")));
         assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (2, 7, 9, 1000));
         let sonar = i.sonar.expect("sonar");
         assert_eq!((sonar.base_url.as_str(), sonar.project_key.as_str(), sonar.token_file), ("https://sonar.example", "k", Some(PathBuf::from("/etc/sonar"))));
@@ -1896,8 +1842,6 @@ mod tests {
         for (body, problem) in [
             ("scratch_dir = \"rel\"", "implement.scratch_dir must be an absolute path"),
             ("logs_dir = \"rel\"", "implement.logs_dir must be an absolute path"),
-            ("tools_dir = \"rel\"", "implement.tools_dir must be an absolute path"),
-            ("tools_dir = 3", "implement.tools_dir must be a text that is not blank"),
             ("enabled = \"yes\"", "implement.enabled must be true or false"),
             ("heavy_limit = 0", "implement.heavy_limit must be a whole number above 0"),
             ("heavy_limit = \"5\"", "implement.heavy_limit must be a whole number above 0"),
@@ -2108,7 +2052,6 @@ mod tests {
         let i = cfg.implement().expect("implement");
         assert!(i.enabled);
         assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (5, 30, 120, 5_242_880));
-        assert_eq!(i.tools_dir, Path::new("/srv/cityloom/.tools"));
         assert_eq!(i.sonar.as_ref().map(|s| s.project_key.as_str()), Some("alandovskis_cityloom"));
         let g = i.gate_sandbox.as_ref().expect("gate_sandbox");
         assert_eq!((g.cpus, g.memory.as_str(), g.red_timeout_min, g.green_timeout_min, g.app_timeout_min), (4, "8g", 30, 90, 45));

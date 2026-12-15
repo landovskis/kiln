@@ -87,13 +87,10 @@ paused = false
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The intake loop. Optional: the commands that never run it ignore the section; the intake command refuses to start until
-# tools_dir is valid.
+# The intake loop. Optional: `kiln intake once` is live by default and refuses unless enabled is true here.
 # [intake]
 # Leave out, or false, to keep the loop off.
 # enabled = true
-# The directory of the intake tools (an absolute path). No default.
-# tools_dir = "/srv/kiln/intake-tools"
 
 # The merge loop. Optional, and every key has a default: `kiln merge once` is live by default and refuses unless
 # enabled is true here.
@@ -120,9 +117,6 @@ paused = false
 # scratch_dir = "/srv/worktrees/implement-scratch"
 # Where gate and capture logs are kept (an absolute path). Default: <main checkout>/../worktrees/implement-logs.
 # logs_dir = "/srv/worktrees/implement-logs"
-# The .tools directory whose bin/ holds cargo-mutants (an absolute path; the same meaning as [intake] tools_dir).
-# Default: <main checkout>/.tools.
-# tools_dir = "/srv/cityloom/.tools"
 # Heavy steps (site build, tests gate, evidence capture builds) running at once. Default 5.
 # heavy_limit = 5
 # How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120.

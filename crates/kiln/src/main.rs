@@ -759,7 +759,7 @@ mod tests {
 
     fn cfg_with_intake(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.intake = Ok(config::IntakeConfig { enabled, tools_dir: PathBuf::from("/srv/tools") });
+        cfg.intake = Ok(config::IntakeConfig { enabled });
         cfg
     }
 

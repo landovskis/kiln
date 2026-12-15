@@ -221,7 +221,7 @@ impl JustDb<'_> {
 
 /// The tools the gates and the captures need, and the App's key, checked before a pass starts: a missing one would cost a station
 /// run and leave a pushed branch and a hand-back. The token is never kept or printed.
-fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(), String> {
+fn preflight(batch: &BatchPy, shell: &dyn Shell, main_checkout: &Path) -> Result<(), String> {
     let limit = Duration::from_secs(30);
     batch.app_token().map(|_| ()).map_err(|e| format!("the GitHub App key is unusable, so no branch can be pushed and no PR opened: {e}"))?;
     // As the person: the factory's own tokens are not in the environment.
@@ -244,7 +244,7 @@ fn preflight(batch: &BatchPy, shell: &dyn Shell, tools_dir: &Path) -> Result<(),
     if shell.run(&Cmd::new("sh", &["-c", "command -v \"$0\" >/dev/null", "lsof"], limit)).status != Some(0) {
         return Err("`lsof` is not on PATH, and a dead gate cannot be shown to be Kiln's own without it".to_string());
     }
-    let mutants = tools_dir.join("bin").join("cargo-mutants");
+    let mutants = main_checkout.join(".tools").join("bin").join("cargo-mutants");
     if !mutants.is_file() {
         return Err(format!("{} is missing: the tests gate needs the pinned cargo-mutants", mutants.display()));
     }
@@ -361,9 +361,8 @@ pub fn run_end<R: GhRunner>(
     require_main_checkout(deps.shell, root)?;
     // A station, a gate or a push is running when an interrupt comes: the handlers let the pass end between two steps.
     (deps.install_handlers)();
-    let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
     let batch = BatchPy { shell: deps.shell, factory_dir: root.join(".claude").join("factory") };
-    preflight(&batch, deps.shell, &implement.tools_dir)?;
+    preflight(&batch, deps.shell, root)?;
     let runner = cfg.runner().map_err(|problems| problems.join("; "))?;
     (deps.prepare_host)(runner, err)?;
 
@@ -543,7 +542,7 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
         secrets: live.secrets,
         now: live.now,
     };
-    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), tools_dir: implement.tools_dir.clone(), scratch: faults_scratch };
+    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), main_checkout: live.root.to_path_buf(), scratch: faults_scratch };
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
@@ -801,7 +800,6 @@ mod tests {
             enabled: true,
             scratch_dir: tmp.join("scratch"),
             logs_dir: tmp.join("logs"),
-            tools_dir: tmp.join("tools"),
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
@@ -1190,7 +1188,7 @@ mod tests {
     }
 
     fn with_tools(f: &Fixture) {
-        let bin = f.base().join("tools/bin");
+        let bin = f.root.join(".tools/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("cargo-mutants"), "").unwrap();
     }

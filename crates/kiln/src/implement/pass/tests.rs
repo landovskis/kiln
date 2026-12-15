@@ -950,7 +950,6 @@ impl Rig {
             enabled: true,
             scratch_dir: tmp.path().join("scratch"),
             logs_dir: tmp.path().join("logs"),
-            tools_dir: tmp.path().join("tools"),
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,

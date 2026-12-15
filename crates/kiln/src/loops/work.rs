@@ -101,7 +101,6 @@ fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOp
     let (mut claude, mut gate) = (None, None);
     if let Some(store) = &store {
         let runner = crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
-        let intake = cfg.intake().map_err(|problems| problems.join("; "))?;
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
@@ -110,7 +109,7 @@ fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOp
         gate = Some(faults::GateFaults {
             runner: &sandbox::Process,
             clone: runner.source_repo.clone(),
-            tools_dir: intake.tools_dir.clone(),
+            main_checkout: cfg.main_checkout.clone(),
             scratch: cfg.db_path.with_file_name("intake-plans"),
         });
     }
