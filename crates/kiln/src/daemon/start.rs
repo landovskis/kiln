@@ -14,13 +14,22 @@ pub struct Eligibility {
     pub skipped: Vec<(LoopKind, String)>,
 }
 
-/// Which loops the daemon runs. A dry run runs all four. A live daemon runs a loop only when `kiln <loop> once` would
+/// The loops that may run for `cfg`: the four of the factory, and ideate only when `[ideate] enabled` is true.
+fn candidates(cfg: &Config) -> Vec<LoopKind> {
+    let mut kinds = vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+    if cfg.ideate().is_ok_and(|i| i.enabled) {
+        kinds.push(LoopKind::Ideate);
+    }
+    kinds
+}
+
+/// Which loops the daemon runs. A dry run runs every loop that is configured. A live daemon runs a loop only when `kiln <loop> once` would
 /// not refuse it: each loop's own refusal function decides, so the two cannot drift apart, and its first message line
 /// is the reason a loop is skipped.
 pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
-    let kinds = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+    let kinds = candidates(cfg);
     if dry_run {
-        return Eligibility { run: kinds.to_vec(), skipped: Vec::new() };
+        return Eligibility { run: kinds, skipped: Vec::new() };
     }
     let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
     for kind in kinds {
@@ -37,7 +46,7 @@ pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
 pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibility {
     let all: Vec<Eligibility> = roots.iter().map(|(_, cfg)| eligible_loops(cfg, dry_run)).collect();
     let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
-    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake] {
+    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Ideate] {
         if all.iter().any(|e| e.run.contains(&kind)) {
             out.run.push(kind);
         } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
@@ -55,6 +64,7 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
         LoopKind::Merge => crate::loops::merge_refusal(cfg, false),
         LoopKind::Intake => crate::intake_refusal(cfg, false),
         LoopKind::Implement => crate::implement::cmd::implement_refusal(cfg, false),
+        LoopKind::Ideate => crate::loops::ideate::ideate_refusal(cfg, false),
     }
 }
 
@@ -65,6 +75,7 @@ pub fn loop_lock_path(kind: LoopKind, db_path: &Path) -> PathBuf {
         LoopKind::Merge => crate::loops::merge_lock_path(db_path),
         LoopKind::Intake => crate::lock_path(db_path),
         LoopKind::Implement => lock::implement_lock_path(db_path),
+        LoopKind::Ideate => crate::loops::ideate::ideate_lock_path(db_path),
     }
 }
 
@@ -161,10 +172,34 @@ mod tests {
         assert!(!got.skipped[0].1.contains('\n'));
     }
 
+    fn ideate_on(enabled: bool) -> Config {
+        let mut cfg = cfg_with(&ALL_ON);
+        cfg.ideate = Ok(config::IdeateConfig { enabled, max_open: 5, interval_hours: 24, proposed_state: "Proposed".into() });
+        cfg
+    }
+
+    #[test]
+    fn the_daemon_does_not_schedule_ideate_when_it_is_disabled() {
+        for dry_run in [false, true] {
+            let got = eligible_loops(&ideate_on(false), dry_run);
+            assert!(!got.run.contains(&LoopKind::Ideate), "{got:?}");
+            assert!(got.skipped.is_empty(), "a loop that is off is not announced as skipped: {got:?}");
+        }
+    }
+
+    #[test]
+    fn the_daemon_runs_ideate_when_enabled() {
+        let got = eligible_loops(&ideate_on(true), false);
+        assert_eq!(got.run.last(), Some(&LoopKind::Ideate));
+        let all = eligible_loops(&ideate_on(true), true);
+        assert_eq!(all.run.last(), Some(&LoopKind::Ideate));
+        assert_eq!(loop_lock_path(LoopKind::Ideate, Path::new("/v/db")), PathBuf::from("/v/ideate.lock"));
+    }
+
     #[test]
     fn dry_run_makes_every_loop_eligible() {
         let got = eligible_loops(&testutil::config(vec![]), true);
-        assert_eq!(got.run, ALL.to_vec());
+        assert_eq!(got.run, ALL[..4].to_vec(), "ideate is not scheduled while it is off");
         assert!(got.skipped.is_empty());
     }
 

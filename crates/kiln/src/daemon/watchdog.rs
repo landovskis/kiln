@@ -23,6 +23,7 @@ fn deadline(kind: LoopKind, d: &Deadlines) -> u64 {
         LoopKind::Merge => d.merge,
         LoopKind::Intake => d.intake,
         LoopKind::Implement => d.implement,
+        LoopKind::Ideate => d.ideate,
     }
 }
 
@@ -75,7 +76,7 @@ mod tests {
     use super::*;
     use crate::daemon::worker::new_slots;
 
-    const D: Deadlines = Deadlines { deploy: 10, merge: 20, intake: 30, implement: 40 };
+    const D: Deadlines = Deadlines { deploy: 10, merge: 20, intake: 30, implement: 40, ideate: 50 };
 
     fn running(kind: LoopKind, started: i64) -> Option<Running> {
         Some(Running { kind, started, started_mono: u64::try_from(started).unwrap_or(0) * 1000 })
