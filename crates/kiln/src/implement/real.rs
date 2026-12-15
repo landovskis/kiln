@@ -303,6 +303,7 @@ fn agent_name(station: Station) -> &'static str {
         Station::Triage => "triage",
         Station::Merge => "merge",
         Station::Capture => "capture",
+        Station::Ideate => "ideate",
     }
 }
 

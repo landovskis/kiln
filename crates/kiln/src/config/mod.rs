@@ -341,7 +341,7 @@ impl RunnerConfig {
     }
 }
 
-const STATIONS: [Station; 10] = [
+const STATIONS: [Station; 11] = [
     Station::Triage,
     Station::Planner,
     Station::TestWriter,
@@ -352,6 +352,7 @@ const STATIONS: [Station; 10] = [
     Station::EvidenceCheck,
     Station::Merge,
     Station::ProductOwner,
+    Station::Ideate,
 ];
 
 /// The name a station goes by in `[runner.stations.<name>]`.
@@ -367,6 +368,7 @@ pub fn station_key(station: Station) -> &'static str {
         Station::EvidenceCheck => "evidence_check",
         Station::Merge => "merge",
         Station::ProductOwner => "product_owner",
+        Station::Ideate => "ideate",
     }
 }
 

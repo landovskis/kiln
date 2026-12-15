@@ -3,6 +3,7 @@ mod daemon;
 mod deploy;
 mod gates;
 mod git;
+mod ideate;
 mod implement;
 mod intake;
 mod linear;

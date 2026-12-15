@@ -52,6 +52,7 @@ pub enum Station {
     EvidenceCheck,
     Merge,
     ProductOwner,
+    Ideate,
 }
 
 /// How a provider's run ended. A gate failure is the workflow's to judge, not
@@ -162,6 +163,7 @@ mod tests {
             Station::EvidenceCheck,
             Station::Merge,
             Station::ProductOwner,
+            Station::Ideate,
         ] {
             assert_eq!(qualifies(&p, s), Ok(()), "{s:?}");
         }
