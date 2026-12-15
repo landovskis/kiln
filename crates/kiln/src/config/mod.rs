@@ -93,6 +93,8 @@ pub struct Config {
     pub deploy: Result<DeployConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
     pub intake: Result<IntakeConfig, Vec<String>>,
+    /// The optional `[ideate]` section, held the same way as `intake`: only the ideate loop asks for it.
+    pub ideate: Result<IdeateConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
     pub merge: Result<MergeConfig, Vec<String>>,
     /// `rounds.red`: how many times the implement loop sends a failing red gate back (0 when the key is missing, as below).
@@ -173,6 +175,11 @@ impl Config {
     /// The `[intake]` settings, or one problem per missing or bad key.
     pub fn intake(&self) -> Result<&IntakeConfig, &[String]> {
         self.intake.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[ideate]` settings, or one problem per bad key.
+    pub fn ideate(&self) -> Result<&IdeateConfig, &[String]> {
+        self.ideate.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[merge]` settings, or one problem per bad key.
@@ -271,6 +278,17 @@ pub struct DeployConfig {
 pub struct IntakeConfig {
     /// Whether the intake loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
+}
+
+/// The ideate loop's settings (`[ideate]` in Kiln's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdeateConfig {
+    /// Whether the ideate loop runs. Absent means off.
+    pub enabled: bool,
+    /// How many proposals may wait in `Proposed` before the loop stops adding more. Default 5.
+    pub max_open: u32,
+    /// How many hours pass between the daemon's ideate passes. Default 24.
+    pub interval_hours: u32,
 }
 
 /// How a station's Claude run is built and bounded (`[runner]` in Kiln's TOML).
@@ -431,6 +449,7 @@ struct RawToml {
     runner: Option<toml::Value>,
     deploy: Option<toml::Value>,
     intake: Option<toml::Value>,
+    ideate: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
     daemon: Option<toml::Value>,
@@ -665,6 +684,49 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
         Some(toml::Value::Boolean(enabled)) => Ok(IntakeConfig { enabled: *enabled }),
         Some(_) => Err(vec!["intake.enabled must be true or false".to_string()]),
     }
+}
+
+const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
+const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
+
+/// Reads `[ideate]`: every key is optional, one problem per bad key, whatever the others hold.
+fn parse_ideate(section: Option<&toml::Value>) -> Result<IdeateConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["ideate must be a table".to_string()]),
+    };
+    let mut enabled = false;
+    let mut max_open = DEFAULT_IDEATE_MAX_OPEN;
+    let mut interval_hours = DEFAULT_IDEATE_INTERVAL_HOURS;
+    let whole = |value: &toml::Value| match value {
+        toml::Value::Integer(n) if *n > 0 && u32::try_from(*n).is_ok() => Some(*n as u32),
+        _ => None,
+    };
+    if let Some(value) = table.get("enabled") {
+        match value {
+            toml::Value::Boolean(b) => enabled = *b,
+            _ => problems.push("ideate.enabled must be true or false".to_string()),
+        }
+    }
+    if let Some(value) = table.get("max_open") {
+        match whole(value) {
+            Some(n) => max_open = n,
+            None => problems.push("ideate.max_open must be a whole number above 0".to_string()),
+        }
+    }
+    if let Some(value) = table.get("interval_hours") {
+        match whole(value) {
+            Some(n) => interval_hours = n,
+            None => problems.push("ideate.interval_hours must be a whole number above 0".to_string()),
+        }
+    }
+    let mut unknown: Vec<&String> = table.keys().filter(|k| !["enabled", "max_open", "interval_hours"].contains(&k.as_str())).collect();
+    unknown.sort();
+    problems.extend(unknown.into_iter().map(|k| format!("ideate.{k} is not a setting")));
+    if problems.is_empty() { Ok(IdeateConfig { enabled, max_open, interval_hours }) } else { Err(problems) }
 }
 
 /// The merge test run's default patience, in minutes.
@@ -1143,6 +1205,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut runner = Err(Vec::new());
     let mut deploy_section = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
+    let mut ideate_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
     let mut daemon = Err(Vec::new());
@@ -1151,6 +1214,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner = parse_runner(raw.runner.as_ref());
         deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
+        ideate_section = parse_ideate(raw.ideate.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
             (Ok(section), true) => Ok(section),
@@ -1230,6 +1294,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner,
         deploy: deploy_section,
         intake: intake_section,
+        ideate: ideate_section,
         merge: merge_section,
         rounds_red,
         rounds_green,
@@ -1652,6 +1717,50 @@ mod tests {
         );
         let cfg = load(dir.path(), &toml_for(dir.path(), &format!("merge = 3\n{}", good_toml(&token)))).unwrap();
         assert_eq!(cfg.merge().unwrap_err(), ["merge must be a table"]);
+    }
+
+    fn ideate_cfg(ideate: Option<&str>) -> Config {
+        let (dir, token) = setup();
+        let body = match ideate {
+            Some(keys) => format!("{}\n[ideate]\n{keys}", good_toml(&token)),
+            None => good_toml(&token),
+        };
+        load(dir.path(), &toml_for(dir.path(), &body)).expect("loads")
+    }
+
+    #[test]
+    fn ideate_is_off_and_defaulted_when_absent() {
+        let cfg = ideate_cfg(None);
+        let i = cfg.ideate().expect("ideate");
+        assert!(!i.enabled);
+        assert_eq!((i.max_open, i.interval_hours), (5, 24));
+        assert_eq!(cfg.ideate().unwrap(), ideate_cfg(Some("")).ideate().unwrap());
+    }
+
+    #[test]
+    fn ideate_reads_its_keys() {
+        let cfg = ideate_cfg(Some("enabled = true\nmax_open = 3\ninterval_hours = 6\n"));
+        let i = cfg.ideate().expect("ideate");
+        assert!(i.enabled);
+        assert_eq!((i.max_open, i.interval_hours), (3, 6));
+    }
+
+    #[test]
+    fn ideate_refuses_zero_max_open_and_zero_interval() {
+        let cfg = ideate_cfg(Some("max_open = 0\ninterval_hours = 0\n"));
+        assert_eq!(cfg.ideate().unwrap_err(), ["ideate.max_open must be a whole number above 0", "ideate.interval_hours must be a whole number above 0"]);
+    }
+
+    #[test]
+    fn ideate_refuses_bad_types_unknown_keys_and_a_non_table() {
+        let cfg = ideate_cfg(Some("enabled = \"yes\"\nmax_open = \"5\"\nmax_opened = 5\n"));
+        assert_eq!(
+            cfg.ideate().unwrap_err(),
+            ["ideate.enabled must be true or false", "ideate.max_open must be a whole number above 0", "ideate.max_opened is not a setting"]
+        );
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("ideate = 3\n{}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml).unwrap().ideate().unwrap_err(), ["ideate must be a table"]);
     }
 
     fn intake_toml(token: &Path, intake: &str) -> String {
