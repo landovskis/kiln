@@ -11,6 +11,7 @@ pub mod deploy;
 pub mod facts;
 pub mod gates;
 pub mod hooks;
+pub mod ideate;
 pub mod implement;
 pub mod implement_answers;
 pub mod implement_text;
