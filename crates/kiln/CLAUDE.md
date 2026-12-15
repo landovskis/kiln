@@ -7,6 +7,7 @@ New code goes in the folder of the feature that owns it.
 | --- | --- |
 | `intake/` | the intake loop: queue, triage station, pass |
 | `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace |
+| `ideate/` | the ideate loop: the station that proposes new issues, and the pass that files them in `Proposed` |
 | `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud |
 | `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup |
 | `loops/` | the loops as plain functions, called by the commands and the daemon |
