@@ -78,6 +78,21 @@ pub struct IntakePass {
     pub stopped_on: Option<String>,
 }
 
+/// One product's ideate pass, written once when it ends. Counts, times and a short fixed-phrase reason; never an
+/// issue's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdeatePass {
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub product: String,
+    /// Issues created in `Proposed`.
+    pub proposed: u32,
+    /// Proposals Kiln did not write.
+    pub dropped: u32,
+    /// Why the pass stopped early, when it did; cut to 200 characters on storing.
+    pub stopped_on: Option<String>,
+}
+
 /// One batch lineage: the first integration PR's number and what has been spent
 /// on it since. Every PR a rebuild opens joins the lineage of the one it replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +269,15 @@ impl Store {
                 taken INTEGER NOT NULL,
                 planned INTEGER NOT NULL,
                 handed_back INTEGER NOT NULL,
+                stopped_on TEXT
+            );
+            CREATE TABLE IF NOT EXISTS ideate_passes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER NOT NULL,
+                product TEXT NOT NULL,
+                proposed INTEGER NOT NULL,
+                dropped INTEGER NOT NULL,
                 stopped_on TEXT
             );
             CREATE TABLE IF NOT EXISTS merge_stops (
@@ -437,6 +461,21 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
+    /// Records one product's ideate pass; every pass is a row of its own.
+    pub fn record_ideate_pass(&self, p: &IdeatePass) -> Result<(), StoreError> {
+        let stopped_on = p.stopped_on.as_ref().map(|s| s.chars().take(STOPPED_ON_LIMIT).collect::<String>());
+        self.db.execute(
+            "INSERT INTO ideate_passes (started_at, ended_at, product, proposed, dropped, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![p.started_at, p.ended_at, p.product, p.proposed, p.dropped, stopped_on],
+        )?;
+        Ok(())
+    }
+
+    /// When the latest ideate pass ended, if any ran.
+    pub fn last_ideate_pass_end(&self) -> Result<Option<i64>, StoreError> {
+        Ok(self.db.query_row("SELECT MAX(ended_at) FROM ideate_passes", [], |r| r.get(0))?)
+    }
+
     /// The most recent intake pass, if any.
     pub fn last_intake_pass(&self) -> Result<Option<IntakePass>, StoreError> {
         let mut stmt = self.db.prepare("SELECT started_at, ended_at, taken, planned, handed_back, stopped_on FROM intake_passes ORDER BY id DESC LIMIT 1")?;
@@ -566,6 +605,18 @@ impl Store {
             })
         })?;
         Ok(rows.next().transpose()?)
+    }
+
+    /// The stored ideate passes, oldest first.
+    #[cfg(test)]
+    pub fn ideate_passes(&self) -> Vec<IdeatePass> {
+        let mut stmt = self.db.prepare("SELECT started_at, ended_at, product, proposed, dropped, stopped_on FROM ideate_passes ORDER BY id").unwrap();
+        stmt.query_map([], |r| {
+            Ok(IdeatePass { started_at: r.get(0)?, ended_at: r.get(1)?, product: r.get(2)?, proposed: r.get(3)?, dropped: r.get(4)?, stopped_on: r.get(5)? })
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
     }
 
     /// The stored intake passes, oldest first.
@@ -972,6 +1023,57 @@ mod tests {
         let store = Store::open(&path).unwrap();
         store.record_intake_pass(&pass()).unwrap();
         assert_eq!(store.intake_passes(), vec![pass()]);
+        assert_eq!(store.deploy_actions().len(), 1);
+    }
+
+    fn ideate_pass() -> IdeatePass {
+        IdeatePass { started_at: 10, ended_at: 20, product: "Cityloom".into(), proposed: 3, dropped: 1, stopped_on: Some("limit reached".into()) }
+    }
+
+    #[test]
+    fn an_ideate_pass_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.last_ideate_pass_end().unwrap(), None);
+        let none = IdeatePass { stopped_on: None, ended_at: 30, ..ideate_pass() };
+        store.record_ideate_pass(&ideate_pass()).unwrap();
+        store.record_ideate_pass(&none).unwrap();
+        assert_eq!(store.ideate_passes(), vec![ideate_pass(), none]);
+        assert_eq!(store.last_ideate_pass_end().unwrap(), Some(30));
+    }
+
+    #[test]
+    fn the_last_ideate_pass_end_is_the_latest_end_not_the_last_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.record_ideate_pass(&IdeatePass { ended_at: 50, ..ideate_pass() }).unwrap();
+        store.record_ideate_pass(&IdeatePass { ended_at: 40, ..ideate_pass() }).unwrap();
+        assert_eq!(store.last_ideate_pass_end().unwrap(), Some(50));
+    }
+
+    #[test]
+    fn an_ideate_stopped_on_is_cut_to_200_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        store.record_ideate_pass(&IdeatePass { stopped_on: Some("é".repeat(500)), ..ideate_pass() }).unwrap();
+        assert_eq!(store.ideate_passes()[0].stopped_on, Some("é".repeat(200)));
+    }
+
+    #[test]
+    fn an_existing_database_gains_the_ideate_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.db");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE deploy_actions (repo TEXT NOT NULL, identifier TEXT NOT NULL, merge_sha TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL);
+                 INSERT INTO deploy_actions VALUES ('o/r', 'CLM-7', 'abc', 'deployed', 'ok', 5)",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        store.record_ideate_pass(&ideate_pass()).unwrap();
+        assert_eq!(store.ideate_passes(), vec![ideate_pass()]);
         assert_eq!(store.deploy_actions().len(), 1);
     }
 
