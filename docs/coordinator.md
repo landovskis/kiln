@@ -209,8 +209,7 @@ them in sandboxes, checks each plan and posts the `**Factory · ...**` records, 
 - `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left between triage and plan are planned first and do not count).
 - `--dry-run` does not need `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
   no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). The plan's faults check uses the
-  `cargo-mutants` in `<main checkout>/.tools`. The live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
+- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). The live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `intake_passes` table.
 - Exit codes: 0 the pass finished (or another pass holds the lock), 1 an error stopped part of the pass (the report is
@@ -434,8 +433,8 @@ deploy loops read them unchanged.
 - A live pass must be run with `--root` set to the **main checkout** (the worktrees, the gates and the factory scripts are
   found from it); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
   key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
-  answer `--version`, `docker info` succeeds (a running daemon), `lsof` is on `PATH`, and the file
-  `<main checkout>/.tools/bin/cargo-mutants` exists (`PATH` does not satisfy this one); the first failure refuses with exit 2.
+  answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
+  failure refuses with exit 2. The tests gate finds its pinned `cargo-mutants` itself and refuses when it is missing.
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
@@ -473,8 +472,7 @@ by hand around it. Roll back by setting `[implement] enabled = false`, between p
 Kiln-judged PR is open).
 
 Schedule it with launchd (`deploy/kiln.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
-`npx`, `docker`, `python3` and `lsof` must be on that `PATH`, `cargo-mutants` must be the file
-`<main checkout>/.tools/bin/cargo-mutants`, and `gh` logged in as the person):
+`npx`, `docker`, `python3` and `lsof` must be on that `PATH`, and `gh` logged in as the person):
 
 ```
 */10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln implement once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-implement.log 2>&1

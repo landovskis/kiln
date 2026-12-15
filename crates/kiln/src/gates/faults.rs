@@ -29,17 +29,12 @@ pub trait FaultsCheck {
 pub struct GateFaults<'a> {
     pub runner: &'a dyn CommandRunner,
     pub clone: PathBuf,
-    /// The served repository's main checkout: its `.tools` holds the pinned cargo-mutants, where `gate.py` looks too.
-    pub main_checkout: PathBuf,
     /// Where the plan file is written: outside the clone, so the gate never sees it as a change.
     pub scratch: PathBuf,
 }
 
 impl FaultsCheck for GateFaults<'_> {
     fn check(&self, plan: &str, browser: bool) -> FaultsOutcome {
-        if let Err(why) = self.link_tools() {
-            return FaultsOutcome::Unavailable(why);
-        }
         let file = match write_plan(&self.scratch, plan) {
             Ok(file) => file,
             Err(why) => return FaultsOutcome::Unavailable(why),
@@ -51,21 +46,6 @@ impl FaultsCheck for GateFaults<'_> {
 }
 
 impl GateFaults<'_> {
-    /// Makes `<clone>/.tools` a link to the main checkout's, so the gate finds the pinned cargo-mutants. A link is replaced;
-    /// anything else that is there is left alone.
-    fn link_tools(&self) -> Result<(), String> {
-        let link = self.clone.join(".tools");
-        match std::fs::symlink_metadata(&link) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                std::fs::remove_file(&link).map_err(|_| "the clone's .tools link cannot be replaced".to_string())?;
-            }
-            Ok(_) => return Err("the clone's .tools is not a link".to_string()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("the clone's .tools cannot be read".to_string()),
-        }
-        std::os::unix::fs::symlink(self.main_checkout.join(".tools"), &link).map_err(|_| "the clone's .tools link cannot be made".to_string())
-    }
-
     fn run_gate(&self, file: &Path, browser: bool) -> FaultsOutcome {
         let clone = self.clone.to_string_lossy().to_string();
         let mut args = vec![
@@ -169,7 +149,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         std::fs::create_dir(&clone).unwrap();
-        let gate = GateFaults { runner: fake, clone, main_checkout: dir.path().join("main"), scratch: dir.path().join("scratch") };
+        let gate = GateFaults { runner: fake, clone, scratch: dir.path().join("scratch") };
         gate.check("## Faults\n", browser)
     }
 
@@ -236,7 +216,7 @@ mod tests {
         let scratch = dir.path().join("scratch");
         std::fs::create_dir(&clone).unwrap();
         let fake = Fake::exit(0, "");
-        let gate = GateFaults { runner: &fake, clone: clone.clone(), main_checkout: dir.path().join("main"), scratch: scratch.clone() };
+        let gate = GateFaults { runner: &fake, clone: clone.clone(), scratch: scratch.clone() };
         gate.check("the plan text", false);
         gate.check("the plan text", true);
         let calls = fake.calls.borrow();
@@ -260,38 +240,19 @@ mod tests {
     }
 
     #[test]
-    fn a_real_tools_directory_is_unavailable_and_a_symlink_is_replaced() {
+    fn the_check_leaves_the_clones_tools_alone() {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
-        let main = dir.path().join("main");
-        let tools = main.join(".tools");
-        let other = dir.path().join("other");
-        for d in [&clone, &main, &tools, &other] {
-            std::fs::create_dir(d).unwrap();
-        }
+        std::fs::create_dir(&clone).unwrap();
         let fake = Fake::exit(0, "");
-        let gate = GateFaults { runner: &fake, clone: clone.clone(), main_checkout: main.clone(), scratch: dir.path().join("scratch") };
+        let gate = GateFaults { runner: &fake, clone: clone.clone(), scratch: dir.path().join("scratch") };
 
-        // A missing link is made; a link to somewhere else is replaced.
+        // Nothing is linked in, and what is there is neither replaced nor a reason to refuse.
         assert_eq!(gate.check("p", false), FaultsOutcome::Passed);
-        assert_eq!(std::fs::read_link(clone.join(".tools")).unwrap(), tools);
-        std::fs::remove_file(clone.join(".tools")).unwrap();
-        std::os::unix::fs::symlink(&other, clone.join(".tools")).unwrap();
-        assert_eq!(gate.check("p", false), FaultsOutcome::Passed);
-        assert_eq!(std::fs::read_link(clone.join(".tools")).unwrap(), tools);
-
-        // A real directory (with something in it) is never removed.
-        std::fs::remove_file(clone.join(".tools")).unwrap();
+        assert!(std::fs::symlink_metadata(clone.join(".tools")).is_err());
         std::fs::create_dir(clone.join(".tools")).unwrap();
         std::fs::write(clone.join(".tools/keep"), "x").unwrap();
-        let before = fake.calls.borrow().len();
-        assert!(matches!(gate.check("p", false), FaultsOutcome::Unavailable(_)));
+        assert_eq!(gate.check("p", false), FaultsOutcome::Passed);
         assert!(clone.join(".tools/keep").exists());
-        // A file is not replaced either.
-        std::fs::remove_dir_all(clone.join(".tools")).unwrap();
-        std::fs::write(clone.join(".tools"), "x").unwrap();
-        assert!(matches!(gate.check("p", false), FaultsOutcome::Unavailable(_)));
-        assert!(clone.join(".tools").is_file());
-        assert_eq!(fake.calls.borrow().len(), before);
     }
 }

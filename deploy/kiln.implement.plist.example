@@ -23,7 +23,7 @@
     <string>--root</string>
     <string>/path/to/cityloom</string>
   </array>
-  <!-- launchd's default PATH lacks Homebrew; Kiln and the gates run `gh`, `git`, `just`, `npm`, `npx`, `docker`, `python3` and `lsof` by name. Adjust to where they are (`command -v gh just npm npx docker python3 lsof`). cargo-mutants is not found by PATH: it must be the file bin/cargo-mutants under .tools in the main checkout. -->
+  <!-- launchd's default PATH lacks Homebrew; Kiln and the gates run `gh`, `git`, `just`, `npm`, `npx`, `docker`, `python3` and `lsof` by name. Adjust to where they are (`command -v gh just npm npx docker python3 lsof`). -->
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
