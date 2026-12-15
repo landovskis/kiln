@@ -271,10 +271,12 @@ a cancelled proposal stays in the duplicate check, so the loop does not propose 
 - Exit codes: 0 finished (or the lock is held), 1 an error or a Claude stop (signed out, limit reached; the remaining
   products are skipped), 2 refused, 130 interrupted.
 - In the daemon the loop runs on the sweep when `[ideate] enabled` and `interval_hours` have passed since a pass last
-  ended; `kiln daemon`'s manual wake runs it at once. Webhooks never wake it. `[daemon] deadline_ideate_secs` (default
+  ended. Webhooks never wake it, and the daemon has no manual wake: run `kiln ideate once` to propose now (the lock
+  keeps it apart from the daemon's pass). `[daemon] deadline_ideate_secs` (default
   3600) is its watchdog deadline. `kiln status` does not list it.
 
-Unproven until the first live pass: `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
+Unproven until the first live pass: `issues(includeArchived: true)` returning archived issues, which keeps old
+cancelled proposals in the duplicate check; `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
 issue creation; the `Proposed` state lookup against a real team. Run `--dry-run`, then `--max 1`, watched.
 
 ## Running the merge loop

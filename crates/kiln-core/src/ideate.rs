@@ -108,16 +108,10 @@ pub fn parse_proposals(text: &str) -> Result<Vec<Proposal>, String> {
 }
 
 /// A title with case, punctuation and whitespace folded away: the key the
-/// duplicate check compares.
+/// duplicate check compares. Only letters and digits stay, so "e-mail" and
+/// "email" are one title.
 pub fn normalise_title(title: &str) -> String {
-    let mut out = String::new();
-    for word in title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.extend(word.chars().flat_map(char::to_lowercase));
-    }
-    out
+    title.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// Decides which proposals Kiln writes. `existing_titles` are the team's
@@ -249,6 +243,16 @@ mod tests {
         let sel = pick(vec![p("  "), no_why], &[], 5);
         assert!(sel.create.is_empty());
         assert_eq!(sel.dropped.len(), 2);
+    }
+
+    #[test]
+    fn punctuation_inside_a_word_folds_away_too() {
+        for (a, b) in
+            [("Add e-mail check", "Add email check"), ("Don't crash", "Dont crash"), ("Fix CI/CD", "fix cicd"), ("Add  a MAP test!", "add a map test")]
+        {
+            assert_eq!(normalise_title(a), normalise_title(b), "{a:?} vs {b:?}");
+        }
+        assert_ne!(normalise_title("a b"), normalise_title("ab c"));
     }
 
     #[test]

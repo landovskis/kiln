@@ -176,6 +176,7 @@ paused = false
 # deadline_merge_secs = 3600
 # deadline_intake_secs = 3600
 # deadline_implement_secs = 7200
+# deadline_ideate_secs = 3600
 
 # The webhook receiver. Optional: leave it out and the daemon runs on its sweep alone. It always listens on 127.0.0.1 (there is
 # no listen setting); a tunnel carries public_host to it. The two secret files hold the webhook secrets, each in a file with

@@ -165,7 +165,7 @@ impl TeamLister for LinearClient {
     fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError> {
         let query = format!(
             "query($team: String!, $after: String) {{ \
-             issues(first: {PAGE}, after: $after, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
+             issues(first: {PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
              nodes {{ identifier title state {{ name }} project {{ name }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
         );
         let mut issues = Vec::new();
@@ -562,6 +562,7 @@ mod tests {
             let query = req["query"].as_str().unwrap();
             assert!(query.contains("team: { name: { eq: $team } }"), "{query}");
             assert!(!query.contains("state: { name"), "no state filter: every state is read: {query}");
+            assert!(query.contains("includeArchived: true"), "archived issues keep their titles in the duplicate check: {query}");
             assert_eq!(req["variables"]["team"], "Cityloom");
             let node = |id: &str| json!({"identifier": id, "title": format!("t {id}"), "state": {"name": "Todo"}, "project": null});
             let (nodes, next) = match req["variables"]["after"].as_str() {
