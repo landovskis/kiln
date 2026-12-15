@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use kiln_core::accept::OwnerInputs;
 use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
@@ -27,6 +28,7 @@ use crate::gates::cmd_sandbox::Steps;
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement::evidence::{self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts};
+use crate::implement::hooks;
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
 use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot,
@@ -525,6 +527,11 @@ pub struct HostWork<'a> {
 impl WorkGit for HostWork<'_> {
     fn ensure_workspace(&self, issue: &WorkIssue, now: i64) -> Result<Workspace, WorkspaceProblem> {
         workspace::ensure_workspace(&self.main_git, self.shell, &mut self.store.borrow_mut(), self.cfg, issue, now)
+    }
+
+    fn pre_implement(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String> {
+        let minutes = self.cfg.implement().map_or(30, |i| i.pre_implement_timeout_min);
+        hooks::run_pre_implement(self.shell, &self.main_git.repo, &issue.key, dir, Duration::from_secs(u64::from(minutes) * 60), std::env::vars())
     }
 
     fn owe_setup(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String> {

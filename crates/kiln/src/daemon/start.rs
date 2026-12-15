@@ -117,6 +117,7 @@ mod tests {
             heavy_limit: 5,
             gate_docs_timeout_min: 30,
             gate_tests_timeout_min: 60,
+            pre_implement_timeout_min: 30,
             max_import_bytes: 1 << 20,
             sonar: s.sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
             gate_sandbox: s.sandbox.then(|| config::GateSandboxConfig {

@@ -201,6 +201,8 @@ pub struct ImplementConfig {
     pub gate_docs_timeout_min: u32,
     /// How long the tests gate may run, in minutes.
     pub gate_tests_timeout_min: u32,
+    /// How long each pre-implement hook (`.kiln/hooks/pre-implement.d/*` of the main checkout) may run, in minutes.
+    pub pre_implement_timeout_min: u32,
     /// The most a station's commit bundle may add, in bytes.
     pub max_import_bytes: u64,
     /// Where to read SonarCloud's findings. Required while the loop is enabled (a live pass refuses without it: the merge station reads
@@ -712,6 +714,7 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
 const DEFAULT_GATE_DOCS_TIMEOUT_MIN: u32 = 30;
 /// The tests gate's default patience, in minutes (the whole suite).
 const DEFAULT_GATE_TESTS_TIMEOUT_MIN: u32 = 120;
+const DEFAULT_PRE_IMPLEMENT_TIMEOUT_MIN: u32 = 30;
 /// The largest commit bundle a station may hand back, by default.
 const DEFAULT_MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
 
@@ -870,6 +873,7 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
     let heavy_limit = number("heavy_limit", 5, limit, &mut problems) as u32;
     let gate_docs_timeout_min = number("gate_docs_timeout_min", DEFAULT_GATE_DOCS_TIMEOUT_MIN.into(), limit, &mut problems) as u32;
     let gate_tests_timeout_min = number("gate_tests_timeout_min", DEFAULT_GATE_TESTS_TIMEOUT_MIN.into(), limit, &mut problems) as u32;
+    let pre_implement_timeout_min = number("pre_implement_timeout_min", DEFAULT_PRE_IMPLEMENT_TIMEOUT_MIN.into(), limit, &mut problems) as u32;
     let max_import_bytes = number("max_import_bytes", DEFAULT_MAX_IMPORT_BYTES, i64::MAX as u64, &mut problems);
     let sonar = match table.get("sonar") {
         None => None,
@@ -917,6 +921,7 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             heavy_limit,
             gate_docs_timeout_min,
             gate_tests_timeout_min,
+            pre_implement_timeout_min,
             max_import_bytes,
             sonar,
             gate_sandbox,
@@ -1809,6 +1814,7 @@ mod tests {
         assert_eq!(i.heavy_limit, 5);
         assert_eq!(i.max_import_bytes, 5 * 1024 * 1024);
         assert_eq!((i.gate_docs_timeout_min, i.gate_tests_timeout_min), (30, 120));
+        assert_eq!(i.pre_implement_timeout_min, 30);
         assert_eq!(i.scratch_dir, dir.path().join("../worktrees/implement-scratch"));
         assert_eq!(i.logs_dir, dir.path().join("../worktrees/implement-logs"));
         assert_eq!(i.sonar, None);
@@ -1818,13 +1824,14 @@ mod tests {
     fn a_good_implement_section_is_read() {
         let i = implement_of(
             "enabled = true\nscratch_dir = \"/s\"\nlogs_dir = \"/l\"\nheavy_limit = 2\n\
-             gate_docs_timeout_min = 7\ngate_tests_timeout_min = 9\nmax_import_bytes = 1000\n\
+             gate_docs_timeout_min = 7\ngate_tests_timeout_min = 9\npre_implement_timeout_min = 4\nmax_import_bytes = 1000\n\
              [implement.sonar]\nbase_url = \"https://sonar.example\"\nproject_key = \"k\"\ntoken_file = \"/etc/sonar\"\n",
         )
         .expect("good");
         assert!(i.enabled);
         assert_eq!((i.scratch_dir, i.logs_dir), (PathBuf::from("/s"), PathBuf::from("/l")));
         assert_eq!((i.heavy_limit, i.gate_docs_timeout_min, i.gate_tests_timeout_min, i.max_import_bytes), (2, 7, 9, 1000));
+        assert_eq!(i.pre_implement_timeout_min, 4);
         let sonar = i.sonar.expect("sonar");
         assert_eq!((sonar.base_url.as_str(), sonar.project_key.as_str(), sonar.token_file), ("https://sonar.example", "k", Some(PathBuf::from("/etc/sonar"))));
     }
@@ -1847,6 +1854,7 @@ mod tests {
             ("heavy_limit = \"5\"", "implement.heavy_limit must be a whole number above 0"),
             ("gate_docs_timeout_min = 0", "implement.gate_docs_timeout_min must be a whole number above 0"),
             ("gate_tests_timeout_min = -1", "implement.gate_tests_timeout_min must be a whole number above 0"),
+            ("pre_implement_timeout_min = 0", "implement.pre_implement_timeout_min must be a whole number above 0"),
             ("max_import_bytes = 0", "implement.max_import_bytes must be a whole number above 0"),
             ("[implement.sonar]\nproject_key = \"k\"\ntoken_file = \"rel\"", "implement.sonar.token_file must be an absolute path"),
             ("[implement.sonar]\nproject_key = \"k\"\nbase_url = \"  \"", "implement.sonar.base_url must be a text that is not blank"),

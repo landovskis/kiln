@@ -122,6 +122,10 @@ paused = false
 # How long the docs gate and the tests gate may run, in minutes. Defaults 30 and 120.
 # gate_docs_timeout_min = 30
 # gate_tests_timeout_min = 120
+# How long each pre-implement hook may run, in minutes. Default 30. The hooks are not set here: they are the executables of
+# `.kiln/hooks/pre-implement.d/` in the main checkout (--root), such as one that runs `just prepare montreal` to build
+# the map tiles `tiles_dir` below names. See docs/coordinator.md.
+# pre_implement_timeout_min = 30
 # The most a station's commits may add, in bytes. Default 5242880 (5 MiB).
 # max_import_bytes = 5242880
 

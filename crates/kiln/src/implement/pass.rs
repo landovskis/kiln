@@ -20,6 +20,7 @@
 //! comment's time in `implement_marks`. Without that reset, an issue handed back for exhausted rounds would be handed back
 //! again by the first pass after the person lifted the label.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use kiln_core::accept::OwnerInputs;
@@ -171,6 +172,9 @@ pub struct RedCtx<'a> {
 /// The issue's worktree and what comes out of a station's bundle.
 pub trait WorkGit {
     fn ensure_workspace(&self, issue: &WorkIssue, now: i64) -> Result<Workspace, WorkspaceProblem>;
+    /// Runs the pre-implement hooks (`.kiln/hooks/pre-implement.d` of the main checkout) in the issue's workspace. An error is the
+    /// reason the issue is not worked this pass.
+    fn pre_implement(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String>;
     /// Owes the workspace's setup again (a gate found the site not set up).
     fn owe_setup(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String>;
     fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
@@ -540,6 +544,8 @@ fn read_facts(env: &ImplementEnv, raw: &RawIssue) -> Result<(IssueFacts, IssueTe
 
 fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
     let mut actions = Vec::new();
+    // Whether the pre-implement hooks have run for this issue in this pass: they run once, before its first step that has a workspace.
+    let hooked = Cell::new(false);
     for round in 0..MAX_ACTIONS {
         if (env.interrupted)() {
             return (End::Waiting("the pass was interrupted".to_string()), actions);
@@ -564,7 +570,7 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             } else {
                 step
             };
-        match act(env, raw, &facts, &text, step, flow) {
+        match act(env, raw, &facts, &text, step, flow, &hooked) {
             Next::Again(what) => actions.push(what),
             Next::Moved(what) => {
                 actions.push(what);
@@ -604,8 +610,8 @@ fn continue_check(env: &ImplementEnv, facts: &IssueFacts, text: &IssueText) -> R
     Ok(())
 }
 
-fn act(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow) -> Next {
-    match act_inner(env, raw, facts, text, step, flow) {
+fn act(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow, hooked: &Cell<bool>) -> Next {
+    match act_inner(env, raw, facts, text, step, flow, hooked) {
         Ok(next) => next,
         Err(end) => Next::End(end),
     }
@@ -635,7 +641,7 @@ impl Ctx<'_> {
     }
 }
 
-fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow) -> Result<Next, End> {
+fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &IssueText, step: Step, flow: Flow, hooked: &Cell<bool>) -> Result<Next, End> {
     let id = raw.key.identifier.as_str();
     match step {
         Step::Skip(why) => return Err(End::Skipped(why.to_string())),
@@ -657,6 +663,10 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
     };
     if step == Step::CreateWorkspace {
         return Ok(Next::Again(format!("workspace ready at {}", ws.dir.display())));
+    }
+    if !hooked.get() {
+        env.git.pre_implement(&work, &ws.dir).or_else(failed)?;
+        hooked.set(true);
     }
     let Some(head) = facts.worktree.as_ref().map(|w| w.head.clone()) else {
         return failed("the worktree has no head");

@@ -440,7 +440,18 @@ deploy loops read them unchanged.
   after a hand-back is ignored and the issue stays handed back.
 - `[implement]` (see `deploy/kiln.example.toml`): `enabled` (default off), `scratch_dir` (default
   `<main checkout>/../worktrees/implement-scratch`), `logs_dir` (default `<main checkout>/../worktrees/implement-logs`),
-  `heavy_limit` (default 5), `gate_docs_timeout_min` (30), `gate_tests_timeout_min` (120) and `max_import_bytes` (5 MiB).
+  `heavy_limit` (default 5), `gate_docs_timeout_min` (30), `gate_tests_timeout_min` (120), `pre_implement_timeout_min` (30) and `max_import_bytes` (5 MiB).
+  **Pre-implement hooks.** The executables of `.kiln/hooks/pre-implement.d/` in the main checkout run, in the order of their
+  names, in an issue's workspace before that issue's first step of a pass (once per issue per pass, not per step), so they
+  can prepare what the gates need and the branch does not hold, such as the map tiles of `[implement.gate_sandbox] tiles_dir`
+  (`just prepare montreal`). They are read from the main checkout, never from the workspace: the branch is written by
+  stations and a hook runs on the host outside the sandbox, so only merged code may be one. A hook gets the host's
+  allow-listed environment (`PATH`, `HOME`, `LANG`, `TMPDIR`, `CARGO_*`, `RUSTUP_*`, `NODE_*`; no token of any service) plus
+  `KILN_ISSUE` and `KILN_MAIN_CHECKOUT`, and each may run `pre_implement_timeout_min` minutes. A file that is not
+  executable, and a name that starts with a dot, is skipped. The first hook that exits non-zero, times out or cannot start
+  stops the run: the issue is not worked this pass, and the pass reports the hook, its exit status and the end of its
+  output as an error (exit 1). Nothing is written to the issue, and the next pass runs the hooks again, so a hook must be
+  quick when there is nothing to do. A dry run runs none.
   **`[implement.sonar]` is required while the loop is enabled** (`base_url`, `project_key`, optional `token_file`): the
   merge station reads SonarCloud for the PR's head, and without it a PR could be ready on CI alone, so the pass refuses.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from

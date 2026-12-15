@@ -228,7 +228,7 @@ fn refused(why: &str) -> GateState {
 
 /// The calls of a pass but the housekeeping ones.
 fn calls(rig: &Rig) -> Vec<String> {
-    rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace" && *c != "sweep").cloned().collect()
+    rig.w.calls.borrow().iter().filter(|c| !c.starts_with("release") && *c != "ensure_workspace" && *c != "pre_implement" && *c != "sweep").cloned().collect()
 }
 
 #[test]
