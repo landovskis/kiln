@@ -1,6 +1,8 @@
 //! The ideate loop: a station that reads the checkout and the team's issues and proposes new issues, and the pass that
 //! writes the ones Kiln accepts into Linear's `Proposed` state.
 
+pub(crate) mod pass;
+
 use kiln_core::facts::IssueKey;
 use kiln_core::ideate::{IDEATE_SCHEMA, Proposal, parse_proposals};
 use kiln_core::provider::{Outcome, Station};
