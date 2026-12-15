@@ -39,6 +39,7 @@ const USAGE: &str = "usage:
   kiln station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln merge once [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
@@ -522,6 +523,47 @@ fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, Stri
     answer(loops::work::run_intake_loop(&largs, mode, &restrict, opts.max, &mut out, &mut err))
 }
 
+/// What `kiln ideate once` was asked.
+#[derive(Debug)]
+struct IdeateArgs {
+    config: PathBuf,
+    root: PathBuf,
+    max: Option<u32>,
+    dry_run: bool,
+}
+
+/// `ideate once [--max N] [--dry-run]`.
+fn parse_ideate(args: &[String]) -> Result<IdeateArgs, String> {
+    if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("ideate"), Some("once"))) {
+        return Err(USAGE.to_string());
+    }
+    let mut rest = args.iter().skip(2);
+    let (mut config, mut root, mut max, mut dry_run) = (None, PathBuf::from("."), None, false);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
+            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
+            "--dry-run" => dry_run = true,
+            "--max" => {
+                let n = rest.next().ok_or("--max needs a number")?;
+                max = Some(n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?);
+            }
+            other => return Err(format!("unexpected argument {other}\n{USAGE}")),
+        }
+    }
+    let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
+    Ok(IdeateArgs { config, root, max, dry_run })
+}
+
+/// `kiln ideate once`: the same answers as `run_intake`.
+fn run_ideate(args: &[String]) -> Result<bool, String> {
+    let parsed = parse_ideate(args)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(loops::ideate::run_ideate_loop(&largs, mode, parsed.max, &mut out, &mut err))
+}
+
 /// `kiln implement once`: the same answers as `run_intake`.
 fn run_implement(args: &[String]) -> Result<bool, String> {
     let parsed = implement::cmd::parse(args)?;
@@ -547,6 +589,9 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("implement") {
         return run_implement(args);
+    }
+    if args.first().map(String::as_str) == Some("ideate") {
+        return run_ideate(args);
     }
     if args.first().map(String::as_str) == Some("gate-sandbox") {
         // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
@@ -814,6 +859,30 @@ mod tests {
         assert!(parse(&v(&["intake", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["intake", "once", "--bogus", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["intake", "once"])).unwrap_err().contains("--config is required"));
+    }
+
+    #[test]
+    fn ideate_once_parses_max_dry_run_config_and_root() {
+        let o = parse_ideate(&v(&["ideate", "once", "--config", "c"])).unwrap();
+        assert_eq!((o.max, o.dry_run, o.config, o.root), (None, false, PathBuf::from("c"), PathBuf::from(".")));
+        let o = parse_ideate(&v(&["ideate", "once", "--max", "2", "--dry-run", "--config", "c", "--root", "r"])).unwrap();
+        assert_eq!((o.max, o.dry_run, o.root), (Some(2), true, PathBuf::from("r")));
+    }
+
+    #[test]
+    fn ideate_once_refuses_what_it_does_not_know() {
+        assert!(parse_ideate(&v(&["ideate", "--config", "c"])).is_err());
+        assert!(parse_ideate(&v(&["ideate", "once", "--bogus", "--config", "c"])).unwrap_err().contains("unexpected argument --bogus"));
+        assert!(parse_ideate(&v(&["ideate", "once", "--project", "p", "--config", "c"])).is_err());
+        assert!(parse_ideate(&v(&["ideate", "once"])).unwrap_err().contains("--config is required"));
+        for bad in ["0", "x", "-1"] {
+            assert!(
+                parse_ideate(&v(&["ideate", "once", "--max", bad, "--config", "c"])).unwrap_err().contains("--max must be a whole number above 0"),
+                "{bad}"
+            );
+        }
+        assert!(parse_ideate(&v(&["ideate", "once", "--max"])).is_err());
+        assert!(USAGE.contains("kiln ideate once [--max <N>] [--dry-run]"));
     }
 
     #[test]

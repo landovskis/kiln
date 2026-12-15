@@ -6,7 +6,7 @@ use kiln_core::ideate::{Proposal, description, select};
 use crate::ideate::{IdeateInput, IdeateRunner, run_ideate};
 use crate::intake::pass::{Ran, Stop};
 use crate::linear::write::ProposalWriter;
-use crate::shared::source::{SourceError, TeamIssue, TeamLister};
+use crate::shared::source::{TeamIssue, TeamLister};
 
 /// The most characters of the issue list given to the station; the oldest closed issues are cut first.
 const MAX_ISSUES_BLOCK: usize = 40_000;
@@ -180,7 +180,11 @@ pub(crate) fn ideate_once(env: &IdeateEnv, opts: &IdeateOpts) -> IdeateReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::source::SourceError;
     use std::cell::RefCell;
+
+    /// (title, description, state, project id) of an issue created.
+    type Made = (String, String, String, Option<String>);
 
     fn issue(id: &str, title: &str, state: &str, project: Option<&str>) -> TeamIssue {
         TeamIssue { identifier: id.into(), title: title.into(), state: state.into(), project: project.map(str::to_string) }
@@ -195,8 +199,7 @@ mod tests {
 
     #[derive(Default)]
     struct Creator {
-        /// (title, description, state, project id)
-        made: RefCell<Vec<(String, String, String, Option<String>)>>,
+        made: RefCell<Vec<Made>>,
         fail_on: Vec<String>,
     }
     impl ProposalWriter for Creator {

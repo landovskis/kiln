@@ -147,6 +147,16 @@ impl Config {
         self.product_of_repo().is_some_and(|p| p.primary().eq_ignore_ascii_case(&self.repo))
     }
 
+    /// The Linear team the ideate loop works in for this clone: its product's, else the factory's `linear.team`.
+    pub fn ideate_team(&self) -> &str {
+        self.product_of_repo().map_or(self.linear_team.as_str(), |p| p.team.as_str())
+    }
+
+    /// The name of the product that lists this clone's repository, else the repository.
+    pub fn product_name(&self) -> &str {
+        self.product_of_repo().map_or(self.repo.as_str(), |p| p.name.as_str())
+    }
+
     /// The repositories of the product that lists this clone's repository, in listed order; empty when none does.
     pub fn product_repos(&self) -> Vec<String> {
         self.product_of_repo().map(|p| p.repos.iter().map(|r| r.repo.clone()).collect()).unwrap_or_default()
@@ -289,6 +299,8 @@ pub struct IdeateConfig {
     pub max_open: u32,
     /// How many hours pass between the daemon's ideate passes. Default 24.
     pub interval_hours: u32,
+    /// `linear.proposed` of the factory's configuration: the state proposals are created in.
+    pub proposed_state: String,
 }
 
 /// How a station's Claude run is built and bounded (`[runner]` in Kiln's TOML).
@@ -692,7 +704,7 @@ const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
 const DEFAULT_IDEATE_INTERVAL_HOURS: u32 = 24;
 
 /// Reads `[ideate]`: every key is optional, one problem per bad key, whatever the others hold.
-fn parse_ideate(section: Option<&toml::Value>) -> Result<IdeateConfig, Vec<String>> {
+fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<IdeateConfig, Vec<String>> {
     let mut problems = Vec::new();
     let empty = toml::Table::new();
     let table = match section {
@@ -728,7 +740,8 @@ fn parse_ideate(section: Option<&toml::Value>) -> Result<IdeateConfig, Vec<Strin
     let mut unknown: Vec<&String> = table.keys().filter(|k| !["enabled", "max_open", "interval_hours"].contains(&k.as_str())).collect();
     unknown.sort();
     problems.extend(unknown.into_iter().map(|k| format!("ideate.{k} is not a setting")));
-    if problems.is_empty() { Ok(IdeateConfig { enabled, max_open, interval_hours }) } else { Err(problems) }
+    let proposed_state = text(factory, "linear.proposed", &mut problems);
+    if problems.is_empty() { Ok(IdeateConfig { enabled, max_open, interval_hours, proposed_state }) } else { Err(problems) }
 }
 
 /// The merge test run's default patience, in minutes.
@@ -1216,7 +1229,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner = parse_runner(raw.runner.as_ref());
         deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
-        ideate_section = parse_ideate(raw.ideate.as_ref());
+        ideate_section = parse_ideate(raw.ideate.as_ref(), f);
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
             (Ok(section), true) => Ok(section),
@@ -1737,6 +1750,21 @@ mod tests {
         assert!(!i.enabled);
         assert_eq!((i.max_open, i.interval_hours), (5, 24));
         assert_eq!(cfg.ideate().unwrap(), ideate_cfg(Some("")).ideate().unwrap());
+    }
+
+    #[test]
+    fn ideate_names_the_proposed_state_from_the_factory_config() {
+        assert_eq!(ideate_cfg(None).ideate().unwrap().proposed_state, "Proposed");
+    }
+
+    #[test]
+    fn the_ideate_team_and_product_name_follow_the_product_else_the_factory() {
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        cfg.repo = "o/site".into();
+        assert_eq!((cfg.ideate_team(), cfg.product_name()), ("Cityloom", "o/site"));
+        cfg.products =
+            vec![ProductConfig { name: "Web".into(), team: "WebTeam".into(), paused_projects: vec![], repos: vec![repo("o/app", None), repo("o/site", None)] }];
+        assert_eq!((cfg.ideate_team(), cfg.product_name()), ("WebTeam", "Web"));
     }
 
     #[test]
