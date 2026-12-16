@@ -300,9 +300,17 @@ pub(crate) const QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 /// `sbx` exits 125 when it could not run the command, for example no such sandbox.
 const SBX_COULD_NOT_RUN: i32 = 125;
 
-/// What a failed `sbx` verb says: the verb, its status and (trimmed) stderr.
+/// What a failed `sbx` verb says: the verb, its status and (trimmed) stderr. Logs show only the first line, so `sbx`'s
+/// `info:` notices are dropped and an `error:` line comes first.
 fn failure(verb: &str, output: &ExecOutput) -> String {
-    let stderr = output.stderr.trim();
+    let mut lines: Vec<&str> = output.stderr.trim().lines().filter(|l| !l.starts_with("info:")).collect();
+    if let Some(at) = lines.iter().position(|l| l.starts_with("error:")) {
+        let error = lines.remove(at);
+        lines.insert(0, error);
+    }
+    let kept = lines.join("\n");
+    // Only notices: they are better than nothing.
+    let stderr = if kept.is_empty() { output.stderr.trim() } else { kept.as_str() };
     if stderr.is_empty() { format!("sbx {verb} exited {}", output.status) } else { format!("sbx {verb} exited {}: {stderr}", output.status) }
 }
 
@@ -614,6 +622,17 @@ mod tests {
             ])
         );
         assert!(!calls[0].1.iter().any(|a| a == "-p" || a == "--publish"));
+    }
+
+    #[test]
+    fn a_failure_leads_with_the_error_line_and_drops_info_lines() {
+        let create = |stderr: &str| failure("create", &ExecOutput { status: 1, stdout: String::new(), stderr: stderr.into() });
+        assert_eq!(
+            create("info: \"claude\" now ships as a kit\n  workspace ok\nerror: image is not cached\n  try: sbx ls\n"),
+            "sbx create exited 1: error: image is not cached\n  workspace ok\n  try: sbx ls"
+        );
+        assert_eq!(create("info: a kit\nno space\n  try: sbx ls"), "sbx create exited 1: no space\n  try: sbx ls");
+        assert_eq!(create("info: a kit\n"), "sbx create exited 1: info: a kit", "nothing else to show");
     }
 
     #[test]

@@ -314,6 +314,22 @@ pub(crate) fn must(
     }
 }
 
+/// `must` for `provision.sh`, as root. The script is Kiln's own and runs before any branch code or model, so a failure repeats
+/// the last line of its stderr: that line says why. The caller redacts and clips it.
+pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<String, Stop> {
+    let command = ["bash".to_string(), PROVISION_PATH.to_string(), role.to_string()];
+    match sandbox.exec(name, ExecUser::Root, &[], None, &command, PROVISION_TIMEOUT) {
+        Ok(output) if output.status == 0 => Ok(output.stdout),
+        Ok(output) => {
+            let last = output.stderr.lines().rev().map(str::trim).find(|l| !l.is_empty());
+            let why = last.map(|l| format!(": {l}")).unwrap_or_default();
+            Err(Stop::Failed(format!("bash exited {}{why}", output.status)))
+        }
+        Err(SandboxError::Interrupted) => Err(Stop::Interrupted),
+        Err(e) => Err(Stop::Failed(format!("bash: {}", describe(&e)))),
+    }
+}
+
 /// The fetch step, shared with the provisioned model sandboxes: no package code runs, and no configuration of the branch is
 /// read. The branch's own `.npmrc` files are deliberately ignored (removed here as root: a `git=` setting would run a program for
 /// a git dependency); cargo and rustup are cut off by the working directory (`/`, so nothing is found above it), the environment
@@ -420,7 +436,7 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         return refused("interrupted");
     }
     let role = if job.step == "app" { "app" } else { "gate" };
-    let url = match root(&["bash".into(), PROVISION_PATH.into(), role.into()], PROVISION_TIMEOUT) {
+    let url = match must_provision(sandbox, name, role) {
         Ok(stdout) => match database_url(&stdout) {
             Some(url) => url,
             None => return refused("provisioning gave no DATABASE_URL line"),
@@ -658,6 +674,8 @@ mod tests {
         head: String,
         gate: Result<ExecOutput, SandboxError>,
         files: HashMap<String, Vec<u8>>,
+        /// The status and stderr of a failing `provision.sh`.
+        provision_fails: Option<(i32, String)>,
     }
 
     impl Fake {
@@ -670,6 +688,7 @@ mod tests {
                 head: HEAD.to_string(),
                 gate: Ok(ExecOutput { status: 0, stdout: "PASS\n".into(), stderr: String::new() }),
                 files: HashMap::new(),
+                provision_fails: None,
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -698,7 +717,10 @@ mod tests {
             self.calls.borrow_mut().push(Call::Exec { user, env: env.to_vec(), workdir: workdir.map(String::from), argv: argv.to_vec() });
             let ok = |stdout: &str| Ok(ExecOutput { status: 0, stdout: stdout.into(), stderr: String::new() });
             match argv.first().map(String::as_str).unwrap_or("") {
-                "bash" => ok(&self.provision_stdout),
+                "bash" => match &self.provision_fails {
+                    Some((status, stderr)) => Ok(ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() }),
+                    None => ok(&self.provision_stdout),
+                },
                 "git" if argv.get(1).map(String::as_str) == Some("rev-parse") && argv.get(2).map(String::as_str) == Some("HEAD") => {
                     ok(&format!("{}\n", self.head))
                 }
@@ -820,6 +842,14 @@ mod tests {
         assert!(spec.name.starts_with(GATE_PREFIX), "{}", spec.name);
         assert!(calls.contains(&Call::SetNetwork(Network::Registries(env.cfg.registries.clone()))));
         // Nothing of the branch runs before the registries are closed: every command before the deny is a setup or fetch.
+    }
+
+    #[test]
+    fn a_failed_provision_script_is_refused_with_its_last_stderr_line() {
+        let (mut fake, env) = (Fake::new(), env());
+        fake.provision_fails = Some((66, "provision: installing\nprovision.sh: missing /opt/kiln/tiles\n\n".into()));
+        let result = run(&fake, &env, &job("green"));
+        assert_eq!(result.out, "REFUSED gate sandbox: provisioning failed: bash exited 66: provision.sh: missing /opt/kiln/tiles\n");
     }
 
     #[test]

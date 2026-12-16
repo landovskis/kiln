@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, PROVISION_TIMEOUT, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, place_workspace,
+    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, must_provision, place_workspace,
 };
 use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
@@ -126,7 +126,10 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     if let Err(e) = sandbox.put_file(name, PROVISION_PATH, &script) {
         return Err(stopped(&e).unwrap_or_else(|| refuse("the script", &format!("the provision script could not be placed: {}", describe(&e)), secrets)));
     }
-    let output = root("provision.sh", &["bash".to_string(), PROVISION_PATH.into(), role.arg().into()], PROVISION_TIMEOUT)?;
+    if interrupted() {
+        return Err(interrupted_run());
+    }
+    let output = must_provision(sandbox, name, role.arg()).map_err(|why| stopped_or_refused("provision.sh", why, secrets))?;
     let url = database_url(&output).ok_or_else(|| refuse("provision.sh", "provisioning gave no DATABASE_URL line", secrets))?;
     // The clone belongs to the restricted user from here (links are not followed).
     root("the clone's owner", &["chown".to_string(), "-R".into(), "-h".into(), owner, CLONE.to_string()], SETUP_TIMEOUT)?;
@@ -388,6 +391,15 @@ mod tests {
                 assert!(copied.is_none_or(|c| provider.is_some_and(|p| c > p)), "{what}");
             }
         }
+    }
+
+    #[test]
+    fn a_failed_provision_script_says_why_on_its_last_stderr_line() {
+        let (_dir, store) = new_store();
+        let mut fake = implementer_fake();
+        fake.provision_fails = Some((66, "provision: installing\nprovision.sh: missing /opt/kiln/main/Cargo.lock\n".into()));
+        let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        assert_eq!(reason(&run), "REFUSED provisioning: bash exited 66: provision.sh: missing /opt/kiln/main/Cargo.lock");
     }
 
     #[test]
