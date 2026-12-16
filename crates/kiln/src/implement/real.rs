@@ -532,7 +532,8 @@ impl WorkGit for HostWork<'_> {
 
     fn pre_implement(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String> {
         let minutes = self.cfg.implement().map_or(30, |i| i.pre_implement_timeout_min);
-        hooks::run_pre_implement(self.shell, &self.main_git.repo, &issue.key, dir, Duration::from_secs(u64::from(minutes) * 60), std::env::vars())
+        let limit = Duration::from_secs(u64::from(minutes) * 60);
+        hooks::run_pre_implement(self.shell, &self.main_git.repo, &issue.key, dir, limit, std::env::vars(), &mut |line| eprintln!("kiln: {line}"))
     }
 
     fn owe_setup(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String> {

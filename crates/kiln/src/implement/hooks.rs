@@ -56,7 +56,7 @@ fn tail(out: &crate::shared::shell::CmdOut) -> String {
 }
 
 /// Runs the hooks of `main` for `issue` in `dir`, each within `timeout`. `parent_env` is Kiln's own environment, of which only
-/// the allow-listed part reaches a hook.
+/// the allow-listed part reaches a hook. `say` is told of each hook before it runs: one can take many minutes with no output.
 pub fn run_pre_implement(
     shell: &dyn Shell,
     main: &Path,
@@ -64,6 +64,7 @@ pub fn run_pre_implement(
     dir: &Path,
     timeout: Duration,
     parent_env: impl Iterator<Item = (String, String)>,
+    say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     let hooks = hooks_of(main)?;
     if hooks.is_empty() {
@@ -75,6 +76,7 @@ pub fn run_pre_implement(
         let mut cmd = Cmd::new(&hook.to_string_lossy(), &[], timeout);
         cmd.cwd = Some(dir.to_path_buf());
         cmd.env_only = Some(env.clone());
+        say(&format!("{issue}: running the pre-implement hook {name} (limit {} minutes)", timeout.as_secs() / 60));
         let out = shell.run(&cmd);
         match out.status {
             Some(0) => {}
@@ -110,7 +112,25 @@ mod tests {
     }
 
     fn run(shell: &Recorder, main: &Path) -> Result<(), String> {
-        run_pre_implement(shell, main, "CLM-7", Path::new("/work/CLM-7"), T, parent())
+        run_pre_implement(shell, main, "CLM-7", Path::new("/work/CLM-7"), T, parent(), &mut |_| {})
+    }
+
+    #[test]
+    fn each_hook_is_announced_before_it_runs() {
+        let main = tempfile::tempdir().unwrap();
+        script(main.path(), "10-first", 0o755);
+        script(main.path(), "20-second", 0o755);
+        let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("")]);
+        let mut said = Vec::new();
+        let mut say = |line: &str| said.push((shell.calls.borrow().len(), line.to_string()));
+        assert_eq!(run_pre_implement(&shell, main.path(), "CLM-7", Path::new("/work/CLM-7"), T, parent(), &mut say), Ok(()));
+        assert_eq!(
+            said,
+            [
+                (0, "CLM-7: running the pre-implement hook 10-first (limit 10 minutes)".to_string()),
+                (1, "CLM-7: running the pre-implement hook 20-second (limit 10 minutes)".to_string()),
+            ]
+        );
     }
 
     #[test]
