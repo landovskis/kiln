@@ -63,6 +63,8 @@ pub(crate) struct Fake {
     pub(crate) put: Result<(), SandboxError>,
     /// What `provision.sh` prints.
     pub(crate) provision_stdout: String,
+    /// The status and stderr of a failing `provision.sh`.
+    pub(crate) provision_fails: Option<(i32, String)>,
     /// The networks `set_network` refuses.
     pub(crate) network_fails: Vec<Network>,
     /// A command (by its first word) that exits with this status, whoever runs it.
@@ -98,6 +100,7 @@ impl Fake {
             provision_stdout: "installing\nDATABASE_URL=postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg\n".to_string(),
             network_fails: Vec::new(),
             put_fails_at: None,
+            provision_fails: None,
             exec_fails: None,
             exec_error: None,
         }
@@ -154,7 +157,10 @@ impl Sandbox for Fake {
             return Ok(ExecOutput { status: *status, stdout: String::new(), stderr: "boom".into() });
         }
         match (user, argv[0].as_str()) {
-            (ExecUser::Root, "bash") => Ok(ExecOutput { status: 0, stdout: self.provision_stdout.clone(), stderr: String::new() }),
+            (ExecUser::Root, "bash") => Ok(match &self.provision_fails {
+                Some((status, stderr)) => ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() },
+                None => ExecOutput { status: 0, stdout: self.provision_stdout.clone(), stderr: String::new() },
+            }),
             (ExecUser::Uid(_), "cargo" | "npm") => ok,
             (ExecUser::Uid(_), "timeout") => self.claude.clone(),
             (ExecUser::Uid(_), "git") if git_command(argv) == "rev-list" => {
