@@ -315,14 +315,14 @@ pub(crate) fn must(
 }
 
 /// `must` for `provision.sh`, as root. The script is Kiln's own and runs before any branch code or model, so a failure repeats
-/// the last line of its stderr: that line says why. The caller redacts and clips it.
+/// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it.
 pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<String, Stop> {
     let command = ["bash".to_string(), PROVISION_PATH.to_string(), role.to_string()];
     match sandbox.exec(name, ExecUser::Root, &[], None, &command, PROVISION_TIMEOUT) {
         Ok(output) if output.status == 0 => Ok(output.stdout),
         Ok(output) => {
-            let last = output.stderr.lines().rev().map(str::trim).find(|l| !l.is_empty());
-            let why = last.map(|l| format!(": {l}")).unwrap_or_default();
+            let last = output.stderr.lines().rev().map(|l| l.replace(char::is_control, "")).find(|l| !l.trim().is_empty());
+            let why = last.map(|l| format!(": {}", l.trim())).unwrap_or_default();
             Err(Stop::Failed(format!("bash exited {}{why}", output.status)))
         }
         Err(SandboxError::Interrupted) => Err(Stop::Interrupted),
@@ -850,6 +850,16 @@ mod tests {
         fake.provision_fails = Some((66, "provision: installing\nprovision.sh: missing /opt/kiln/tiles\n\n".into()));
         let result = run(&fake, &env, &job("green"));
         assert_eq!(result.out, "REFUSED gate sandbox: provisioning failed: bash exited 66: provision.sh: missing /opt/kiln/tiles\n");
+    }
+
+    #[test]
+    fn a_provision_refusal_carries_no_control_characters_and_no_bare_colon() {
+        for (stderr, said) in [("\u{1b}[31mboom\u{7}\n", "bash exited 66: [31mboom"), (" \n\n", "bash exited 66")] {
+            let (mut fake, env) = (Fake::new(), env());
+            fake.provision_fails = Some((66, stderr.into()));
+            let result = run(&fake, &env, &job("green"));
+            assert_eq!(result.out, format!("REFUSED gate sandbox: provisioning failed: {said}\n"));
+        }
     }
 
     #[test]
