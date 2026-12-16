@@ -29,7 +29,7 @@ use crate::shared::shell::{RealShell, Shell};
 use crate::store::Store;
 use crate::{USAGE, loops, loops::work};
 
-const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+const ALL: [LoopKind; 5] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Ideate];
 
 /// How long finished wake-ups and delivery keys are kept.
 const KEEP_SECS: i64 = 7 * 24 * 3600;
@@ -244,16 +244,21 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         daemon,
         hooks: hooks.map(|cfg_hooks| HooksSetup { cfg: cfg_hooks, repos, linear_projects: union_projects(&cfgs) }),
         // The loops expand the original arguments per repository themselves.
-        runner: Arc::new(
-            RecordingRunner::new(
-                Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
-                LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
-                mode,
-                record_decisions,
-                real_now,
-            )
-            .for_repositories(paired_count(config, root)),
-        ),
+        runner: Arc::new(IdeateInterval {
+            inner: Arc::new(
+                RecordingRunner::new(
+                    Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
+                    LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
+                    mode,
+                    record_decisions,
+                    real_now,
+                )
+                .for_repositories(paired_count(config, root)),
+            ),
+            db_path: cfg.db_path.clone(),
+            interval_hours: cfgs.iter().find_map(|c| c.ideate().ok().filter(|i| i.enabled).map(|i| i.interval_hours)).unwrap_or(24),
+            now: real_now,
+        }),
         clock: Arc::new(SystemClock::new()),
         now: real_now,
         mono: crate::daemon::worker::real_mono_ms,
@@ -288,20 +293,28 @@ fn stop_signals() -> u32 {
 // ---------------------------------------------------------------------------------------------------------------
 // The real runner
 
+type IdeateLoopFn = fn(&LoopArgs, Mode, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
+
 type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
-/// The four loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
+/// The five loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
 #[derive(Clone, Copy)]
 pub struct Loops {
     deploy: fn(&LoopArgs, Mode, bool, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
     merge: fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
     intake: WorkLoopFn,
     implement: WorkLoopFn,
+    ideate: IdeateLoopFn,
 }
 
 impl Loops {
-    const REAL: Loops =
-        Loops { deploy: loops::run_deploy_loop, merge: loops::run_merge_loop, intake: work::run_intake_loop, implement: work::run_implement_loop };
+    const REAL: Loops = Loops {
+        deploy: loops::run_deploy_loop,
+        merge: loops::run_merge_loop,
+        intake: work::run_intake_loop,
+        implement: work::run_implement_loop,
+        ideate: loops::ideate::run_ideate_loop,
+    };
 }
 
 /// Maps a wake-up to the loop's own entry point: the code `kiln <loop> once` runs.
@@ -323,11 +336,38 @@ impl Runner for RealRunner {
             LoopKind::Merge => (self.loops.merge)(&self.args, self.mode, &mut out, &mut err),
             LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
             LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
+            // Ideate is whole-loop too: it proposes for every product, whatever project or issue woke it.
+            LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, None, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
             eprintln!("kiln daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
         }
         outcome
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The ideate interval
+
+/// Wraps a runner: a sweep or start-up wake of the ideate loop runs only when `interval_hours` have passed since a
+/// pass last ended; a manual wake always runs. Every other loop passes straight through. A store error lets the run
+/// go ahead: a pass that is too early does less harm than one that never comes.
+struct IdeateInterval {
+    inner: Arc<dyn Runner>,
+    db_path: PathBuf,
+    interval_hours: u32,
+    now: fn() -> i64,
+}
+
+impl Runner for IdeateInterval {
+    fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+        if kind == LoopKind::Ideate && matches!(wake.reason, Reason::Sweep | Reason::Start) {
+            let last = Store::open(&self.db_path).and_then(|s| s.last_ideate_pass_end()).unwrap_or(None);
+            if !loops::ideate::ideate_due(last, (self.now)(), self.interval_hours) {
+                return LoopOutcome::Ok { changed: false };
+            }
+        }
+        self.inner.run(kind, wake)
     }
 }
 
@@ -442,7 +482,8 @@ impl Runner for NotingRunner {
     fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
         let outcome = self.inner.run(kind, wake);
         let looked = matches!(outcome, LoopOutcome::Ok { .. } | LoopOutcome::Errors { .. });
-        if looked && matches!(wake.reason, Reason::Sweep | Reason::Start) {
+        // Ideate's proposals are not caused by a webhook, so its sweeps say nothing about whether deliveries stopped.
+        if looked && kind != LoopKind::Ideate && matches!(wake.reason, Reason::Sweep | Reason::Start) {
             let noted = Store::open(&self.db_path).and_then(|store| {
                 silent::note_sweep_result(&store, silent::outcome_found_changes(&outcome), (self.now)(), self.started_at, &self.cfg, &mut std::io::stderr())
             });
@@ -1126,6 +1167,86 @@ mod tests {
         daemon.stop_and_join();
     }
 
+    /// Counts the runs it is given, answering `Ok`.
+    struct Count(std::sync::atomic::AtomicU32);
+    impl Runner for Count {
+        fn run(&self, _: LoopKind, _: &Wake) -> LoopOutcome {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            LoopOutcome::Ok { changed: true }
+        }
+    }
+
+    fn gated(db: &Path, now: fn() -> i64) -> (Arc<Count>, IdeateInterval) {
+        let count = Arc::new(Count(std::sync::atomic::AtomicU32::new(0)));
+        (count.clone(), IdeateInterval { inner: count, db_path: db.to_path_buf(), interval_hours: 24, now })
+    }
+
+    fn wake_of(kind: LoopKind, reason: Reason) -> Wake {
+        Wake { kind, project: None, issue: None, reason }
+    }
+
+    #[test]
+    fn the_daemon_runs_ideate_on_a_sweep_when_due_and_not_before_the_interval() {
+        fn at_start() -> i64 {
+            1_000_000
+        }
+        fn within() -> i64 {
+            1_000_000 + 24 * 3600 - 1
+        }
+        fn after() -> i64 {
+            1_000_000 + 24 * 3600
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kiln.db");
+        let store = Store::open(&db).unwrap();
+        for reason in [Reason::Sweep, Reason::Start] {
+            let (count, gate) = gated(&db, at_start);
+            gate.run(LoopKind::Ideate, &wake_of(LoopKind::Ideate, reason));
+            assert_eq!(count.0.load(Ordering::SeqCst), 1, "no pass has ever run: due ({reason:?})");
+        }
+        store
+            .record_ideate_pass(&crate::store::IdeatePass {
+                started_at: 999_000,
+                ended_at: 1_000_000,
+                product: "A".into(),
+                proposed: 1,
+                dropped: 0,
+                stopped_on: None,
+            })
+            .unwrap();
+        let (count, gate) = gated(&db, within);
+        assert_eq!(gate.run(LoopKind::Ideate, &wake_of(LoopKind::Ideate, Reason::Sweep)), LoopOutcome::Ok { changed: false });
+        assert_eq!(count.0.load(Ordering::SeqCst), 0, "a sweep inside the interval does not run it");
+        let (count, gate) = gated(&db, after);
+        gate.run(LoopKind::Ideate, &wake_of(LoopKind::Ideate, Reason::Sweep));
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        gate.run(LoopKind::Merge, &wake_of(LoopKind::Merge, Reason::Sweep));
+        assert_eq!(count.0.load(Ordering::SeqCst), 2, "other loops are never gated");
+    }
+
+    #[test]
+    fn a_manual_wake_runs_it_regardless_of_the_interval() {
+        fn now() -> i64 {
+            1_000_001
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("kiln.db");
+        Store::open(&db)
+            .unwrap()
+            .record_ideate_pass(&crate::store::IdeatePass {
+                started_at: 1,
+                ended_at: 1_000_000,
+                product: "A".into(),
+                proposed: 0,
+                dropped: 0,
+                stopped_on: None,
+            })
+            .unwrap();
+        let (count, gate) = gated(&db, now);
+        gate.run(LoopKind::Ideate, &wake_of(LoopKind::Ideate, Reason::Manual));
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn dry_run_runs_every_loop_dry_enabled_or_not() {
         use std::cell::RefCell;
@@ -1151,13 +1272,17 @@ mod tests {
             note(format!("implement {m:?} {:?} {:?} {max:?}", r.project, r.issue));
             LoopOutcome::Refused("owner says no\nsecond line".to_string())
         }
-        let fakes = Loops { deploy, merge, intake, implement };
+        fn ideate(_: &LoopArgs, m: Mode, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("ideate {m:?} {max:?}"));
+            LoopOutcome::Ok { changed: false }
+        }
+        let fakes = Loops { deploy, merge, intake, implement, ideate };
         let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
         let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), reason: Reason::Linear };
 
         // With no loop enabled, a dry run still makes all four eligible.
         let run = start::eligible_loops(&testutil::config(vec![]), true).run;
-        assert_eq!(run, ALL.to_vec());
+        assert_eq!(run, ALL[..4].to_vec(), "ideate is not scheduled while it is off");
 
         let dry = RealRunner { args: args.clone(), mode: Mode::DryRun, loops: fakes };
         for kind in &run {
@@ -1183,7 +1308,7 @@ mod tests {
         let rig = Rig::new();
         let runner = Recorder::ok();
         let daemon = start(&rig, &run, runner.clone());
-        wait_until("every loop to run", || ALL.iter().all(|k| runner.count(*k) == 1));
+        wait_until("every loop to run", || ALL[..4].iter().all(|k| runner.count(*k) == 1));
         daemon.stop_and_join();
     }
 
@@ -1374,11 +1499,14 @@ mod tests {
             fn deploy(_: &LoopArgs, _: Mode, _: bool, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
                 LoopOutcome::Ok { changed: false }
             }
+            fn ideate(_: &LoopArgs, _: Mode, _: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+                LoopOutcome::Ok { changed: false }
+            }
             install_process_handlers();
             let runner = RealRunner {
                 args: LoopArgs { config: "c".into(), root: ".".into() },
                 mode: Mode::Live,
-                loops: Loops { deploy, merge, intake: other, implement: other },
+                loops: Loops { deploy, merge, intake: other, implement: other, ideate },
             };
             let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
             runner.run(LoopKind::Merge, &wake);

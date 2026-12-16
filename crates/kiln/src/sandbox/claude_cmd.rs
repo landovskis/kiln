@@ -103,7 +103,7 @@ const PRODUCT_OWNER_DENIED: [&str; 11] = [
 
 /// Whether a station only reads.
 fn read_only(station: Station) -> bool {
-    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck)
+    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::Ideate)
 }
 
 /// Whether a station judges with its own tool list ([`PRODUCT_OWNER_ALLOWED`]): it runs the app and exports nothing.

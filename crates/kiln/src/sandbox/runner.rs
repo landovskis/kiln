@@ -17,6 +17,7 @@ use kiln_core::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
 use kiln_core::claude::{StreamResult, classify_redacting, parse_stream, sanitise};
 use kiln_core::code_answers;
 use kiln_core::facts::IssueKey;
+use kiln_core::ideate;
 use kiln_core::implement_answers as answers;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::triage;
@@ -293,6 +294,7 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::Reviewer => Some(|v, raw| reply(v, raw, answers::parse_reviewer)),
         Station::EvidenceCheck => Some(|v, raw| reply(v, raw, answers::parse_evidence_check)),
         Station::Merge => Some(|v, raw| reply(v, raw, answers::parse_merge_station)),
+        Station::Ideate => Some(|v, raw| reply(v, raw, ideate::parse_proposals)),
         Station::Capture => None,
     }
 }
@@ -307,7 +309,14 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
         (Station::TestWriter, StationMode::Red) => Some(code_answers::RED_TEST_WRITER_SCHEMA),
         (Station::TestWriter, StationMode::Default) => None,
         (
-            Station::Triage | Station::Planner | Station::Writer | Station::Reviewer | Station::Capture | Station::EvidenceCheck | Station::Merge,
+            Station::Triage
+            | Station::Planner
+            | Station::Writer
+            | Station::Reviewer
+            | Station::Capture
+            | Station::EvidenceCheck
+            | Station::Merge
+            | Station::Ideate,
             StationMode::Default | StationMode::Red,
         ) => None,
     }

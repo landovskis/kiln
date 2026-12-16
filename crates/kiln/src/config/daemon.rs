@@ -9,6 +9,7 @@ pub struct Deadlines {
     pub merge: u64,
     pub intake: u64,
     pub implement: u64,
+    pub ideate: u64,
 }
 
 /// The daemon's settings (`[daemon]`); every key has a default.
@@ -32,7 +33,7 @@ impl Default for DaemonConfig {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200, ideate: 3600 },
         }
     }
 }
@@ -50,7 +51,7 @@ pub struct HooksConfig {
     pub capture: bool,
 }
 
-const DAEMON_KEYS: [&str; 10] = [
+const DAEMON_KEYS: [&str; 11] = [
     "sweep_secs",
     "merge_window_secs",
     "merge_window_cap_secs",
@@ -61,6 +62,7 @@ const DAEMON_KEYS: [&str; 10] = [
     "deadline_merge_secs",
     "deadline_intake_secs",
     "deadline_implement_secs",
+    "deadline_ideate_secs",
 ];
 
 const HOOKS_KEYS: [&str; 8] =
@@ -131,6 +133,7 @@ pub fn parse_daemon(section: Option<&toml::Value>) -> Result<DaemonConfig, Vec<S
         merge: w("deadline_merge_secs", d.deadlines.merge),
         intake: w("deadline_intake_secs", d.deadlines.intake),
         implement: w("deadline_implement_secs", d.deadlines.implement),
+        ideate: w("deadline_ideate_secs", d.deadlines.ideate),
     };
     let lock_retry_max = u32::try_from(lock_retry_max).unwrap_or_else(|_| {
         problems.push("daemon.lock_retry_max must be a whole number above 0".to_string());
@@ -254,7 +257,7 @@ mod tests {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200, ideate: 3600 },
         };
         assert_eq!(parse_daemon(None).unwrap(), want);
         assert_eq!(parse_daemon(Some(&table(""))).unwrap(), want);

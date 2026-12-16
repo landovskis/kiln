@@ -7,6 +7,7 @@ pub enum LoopKind {
     Merge,
     Intake,
     Implement,
+    Ideate,
 }
 
 impl LoopKind {
@@ -16,6 +17,7 @@ impl LoopKind {
             LoopKind::Merge => "merge",
             LoopKind::Intake => "intake",
             LoopKind::Implement => "implement",
+            LoopKind::Ideate => "ideate",
         }
     }
 
@@ -25,13 +27,14 @@ impl LoopKind {
             "merge" => Some(LoopKind::Merge),
             "intake" => Some(LoopKind::Intake),
             "implement" => Some(LoopKind::Implement),
+            "ideate" => Some(LoopKind::Ideate),
             _ => None,
         }
     }
 
-    /// Deploy and merge run once for every project.
+    /// Deploy, merge and ideate run once for every project.
     pub fn is_global(self) -> bool {
-        matches!(self, LoopKind::Deploy | LoopKind::Merge)
+        matches!(self, LoopKind::Deploy | LoopKind::Merge | LoopKind::Ideate)
     }
 }
 
@@ -182,6 +185,13 @@ pub fn should_warn(last_warned: Option<i64>, now: i64, silent_secs: u64) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ideate_parses_and_names_itself() {
+        assert_eq!(LoopKind::parse("ideate"), Some(LoopKind::Ideate));
+        assert_eq!(LoopKind::Ideate.name(), "ideate");
+        assert!(LoopKind::Ideate.is_global());
+    }
 
     #[test]
     fn silent_table() {

@@ -142,6 +142,12 @@ pub trait IssueCreator {
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
 }
 
+/// Creates an issue the ideate loop proposes: in the named state of the team, in a project if one is given.
+pub trait ProposalWriter {
+    /// Returns the new issue's identifier. A state the team lacks creates nothing.
+    fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError>;
+}
+
 /// The longest title and description filed, in characters.
 const MAX_TITLE: usize = 200;
 const MAX_DESCRIPTION: usize = 20_000;
@@ -149,6 +155,8 @@ const CUT: &str = "\n\n[cut: too long]";
 const RELATED: &str = "related";
 
 const TEAM_FOR_BUG: &str = "query TeamForBug($id: String!, $team: String!) { issue(id: $id) { id } \
+     teams(first: 2, filter: { name: { eq: $team } }) { nodes { id name states(first: 250) { nodes { id name } pageInfo { hasNextPage } } } pageInfo { hasNextPage } } }";
+const TEAM_STATES: &str = "query TeamStates($team: String!) { \
      teams(first: 2, filter: { name: { eq: $team } }) { nodes { id name states(first: 250) { nodes { id name } pageInfo { hasNextPage } } } pageInfo { hasNextPage } } }";
 const CREATE_BUG: &str = "mutation CreateBug($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { id identifier } } }";
 const RELATE_BUG: &str = "mutation RelateBug($input: IssueRelationCreateInput!) { issueRelationCreate(input: $input) { success } }";
@@ -362,6 +370,52 @@ impl LinearClient {
             }
             None => self.create_in(&target, project_id, &title, &description, related_to),
         }
+    }
+}
+
+impl LinearClient {
+    /// The id of the team of that name and its states.
+    fn team_and_states(&self, team: &str) -> Result<(String, Vec<(String, String)>), SourceError> {
+        let data = self.query(TEAM_STATES, json!({ "team": team }))?;
+        let teams = data.pointer("/teams").ok_or_else(|| SourceError::Malformed("teams: missing".to_string()))?;
+        if teams.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
+            return Err(SourceError::Malformed("teams: has more entries than were read".to_string()));
+        }
+        let [team_node] = teams.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default() else {
+            return Err(SourceError::NotFound(format!("there is no team named {team} (names are compared exactly)")));
+        };
+        let states = named(team_node, "/states")?.into_iter().map(|(id, name)| (id.to_string(), name.to_string())).collect();
+        Ok((text_at(team_node, "/id")?.to_string(), states))
+    }
+
+    /// Whether the team has a state of that name.
+    pub fn state_exists(&self, team: &str, state: &str) -> Result<bool, SourceError> {
+        Ok(self.team_and_states(team)?.1.iter().any(|(_, name)| name == state))
+    }
+}
+
+impl ProposalWriter for LinearClient {
+    fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError> {
+        let title = bug_title(title, self.secret())?;
+        let description = bug_description(description, self.secret());
+        let (team_id, states) = self.team_and_states(team)?;
+        let matching: Vec<&str> = states.iter().filter(|(_, name)| name == state).map(|(id, _)| id.as_str()).collect();
+        let [state_id] = matching.as_slice() else {
+            return Err(SourceError::Malformed(format!("not exactly one state named {state:?}")));
+        };
+        let mut input = json!({ "teamId": team_id, "stateId": state_id, "title": title, "description": description });
+        if let Some(project) = project_id {
+            input["projectId"] = json!(project);
+        }
+        let data = self.query(CREATE_BUG, json!({ "input": input }))?;
+        match data.pointer("/issueCreate/success").and_then(Value::as_bool) {
+            Some(true) => {}
+            Some(false) => return Err(SourceError::Malformed("issueCreate was refused".to_string())),
+            None => return Err(SourceError::Malformed("no issueCreate in the answer".to_string())),
+        }
+        let issue =
+            data.pointer("/issueCreate/issue").filter(|i| !i.is_null()).ok_or_else(|| SourceError::Malformed("issueCreate answered no issue".to_string()))?;
+        Ok(text_at(issue, "/identifier")?.to_string())
     }
 }
 
@@ -1100,5 +1154,99 @@ mod filing_tests {
         let url = serve(|_, _| (200, json!({"errors": [{"message": "Forbidden"}]}).to_string()));
         let c = LinearClient::new(url, SecretString::new(String::new()));
         assert!(matches!(c.viewer_id(), Err(SourceError::Malformed(m)) if m == "GraphQL errors: Forbidden"));
+    }
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use crate::shared::source::SecretString;
+    use crate::shared::testutil::serve;
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    /// A server with one team that has the states Todo and Proposed; it records every request.
+    fn fake(teams: Value, created: Value) -> (LinearClient, Seen) {
+        let seen: Seen = Arc::default();
+        let s = seen.clone();
+        let url = serve(move |auth, req| {
+            assert_eq!(auth, "lin_api_SECRET");
+            let query = req["query"].as_str().unwrap().to_string();
+            s.lock().unwrap().push((query.clone(), req["variables"].clone()));
+            if query.starts_with("mutation") {
+                return (200, created.to_string());
+            }
+            (200, json!({"data": {"teams": teams}}).to_string())
+        });
+        (LinearClient::new(url, SecretString::new("lin_api_SECRET".into())), seen)
+    }
+
+    fn one_team() -> Value {
+        json!({"nodes": [{"id": "team-1", "name": "Cityloom", "states": {"nodes": [
+            {"id": "st-todo", "name": "Todo"}, {"id": "st-prop", "name": "Proposed"}], "pageInfo": {"hasNextPage": false}}}],
+            "pageInfo": {"hasNextPage": false}})
+    }
+
+    fn made() -> Value {
+        json!({"data": {"issueCreate": {"success": true, "issue": {"id": "uuid-9", "identifier": "CLM-9"}}}})
+    }
+
+    #[test]
+    fn create_proposal_sends_team_title_description_state_and_project() {
+        let (c, seen) = fake(one_team(), made());
+        let id = c.create_proposal("Cityloom", "Add a map test", "why\n\nDone when:\n* x\n", "Proposed", Some("proj-1")).unwrap();
+        assert_eq!(id, "CLM-9");
+        let seen = seen.lock().unwrap();
+        let input = &seen.last().unwrap().1["input"];
+        assert_eq!(input["teamId"], "team-1");
+        assert_eq!(input["stateId"], "st-prop");
+        assert_eq!(input["title"], "Add a map test");
+        assert_eq!(input["description"], "why\n\nDone when:\n* x\n");
+        assert_eq!(input["projectId"], "proj-1");
+    }
+
+    #[test]
+    fn create_proposal_without_a_project_sends_none() {
+        let (c, seen) = fake(one_team(), made());
+        c.create_proposal("Cityloom", "t", "d", "Proposed", None).unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(seen.last().unwrap().1["input"].get("projectId").is_none());
+    }
+
+    #[test]
+    fn create_proposal_to_a_missing_state_creates_nothing() {
+        let (c, seen) = fake(one_team(), made());
+        let err = c.create_proposal("Cityloom", "t", "d", "Nope", None).unwrap_err().to_string();
+        assert!(err.contains("Nope"), "{err}");
+        assert!(seen.lock().unwrap().iter().all(|(q, _)| !q.starts_with("mutation")));
+    }
+
+    #[test]
+    fn a_refused_creation_is_an_error() {
+        let (c, _) = fake(one_team(), json!({"data": {"issueCreate": {"success": false, "issue": null}}}));
+        assert!(c.create_proposal("Cityloom", "t", "d", "Proposed", None).is_err());
+    }
+
+    #[test]
+    fn the_title_is_one_line_and_cut() {
+        let (c, seen) = fake(one_team(), made());
+        c.create_proposal("Cityloom", "a\nb  lin_api_SECRET", "d", "Proposed", None).unwrap();
+        let seen = seen.lock().unwrap();
+        let title = seen.last().unwrap().1["input"]["title"].as_str().unwrap().to_string();
+        assert!(!title.contains('\n') && !title.contains("lin_api_SECRET"), "{title}");
+    }
+
+    #[test]
+    fn a_missing_state_is_reported_by_state_exists() {
+        let (c, _) = fake(one_team(), made());
+        assert!(c.state_exists("Cityloom", "Proposed").unwrap());
+        assert!(!c.state_exists("Cityloom", "Nope").unwrap());
+    }
+
+    #[test]
+    fn an_unknown_team_is_an_error_for_state_exists() {
+        let (c, _) = fake(json!({"nodes": [], "pageInfo": {"hasNextPage": false}}), made());
+        assert!(c.state_exists("Nobody", "Proposed").is_err());
     }
 }

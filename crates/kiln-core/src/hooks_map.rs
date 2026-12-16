@@ -283,4 +283,19 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn ideate_is_not_woken_by_linear_or_github_events() {
+        let bodies = [r#"{"action":"closed"}"#, "{}", r#"{"action":"update","type":"Issue"}"#];
+        let mut all = Vec::new();
+        for event in ["pull_request", "push", "check_suite", "status", "issues", "ping"] {
+            for body in bodies {
+                all.push(gh(event, body));
+            }
+        }
+        all.extend(bodies.iter().map(|b| lin(b)));
+        for wakes in all {
+            assert!(wakes.iter().all(|w| w.kind != LoopKind::Ideate), "{wakes:?}");
+        }
+    }
 }

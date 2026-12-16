@@ -76,6 +76,21 @@ pub trait IssueSource {
     fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError>;
 }
 
+/// One issue of a team as the ideate loop reads it: enough to count proposals and to compare titles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamIssue {
+    pub identifier: String,
+    pub title: String,
+    pub state: String,
+    /// The name of the Linear project the issue is in, if any.
+    pub project: Option<String>,
+}
+
+/// Lists every issue of a team, in every state. Read only.
+pub trait TeamLister {
+    fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError>;
+}
+
 /// An issue as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssueText {
