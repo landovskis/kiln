@@ -56,7 +56,8 @@ fn tail(out: &crate::shared::shell::CmdOut) -> String {
 }
 
 /// Runs the hooks of `main` for `issue` in `dir`, each within `timeout`. `parent_env` is Kiln's own environment, of which only
-/// the allow-listed part reaches a hook. `say` is told of each hook before it runs: one can take many minutes with no output.
+/// the allow-listed part reaches a hook. `say` is told of each hook before it runs and
+/// of each line it prints, as it prints it: a slow hook must report its percent done there.
 pub fn run_pre_implement(
     shell: &dyn Shell,
     main: &Path,
@@ -77,7 +78,7 @@ pub fn run_pre_implement(
         cmd.cwd = Some(dir.to_path_buf());
         cmd.env_only = Some(env.clone());
         say(&format!("{issue}: running the pre-implement hook {name} (limit {} minutes)", timeout.as_secs() / 60));
-        let out = shell.run(&cmd);
+        let out = shell.run_streaming(&cmd, &mut |line| say(&format!("{issue}: {name}: {}", line.replace(char::is_control, ""))));
         match out.status {
             Some(0) => {}
             Some(code) => return Err(format!("the pre-implement hook {name} failed (exit {code}): {}", tail(&out))),
@@ -113,6 +114,16 @@ mod tests {
 
     fn run(shell: &Recorder, main: &Path) -> Result<(), String> {
         run_pre_implement(shell, main, "CLM-7", Path::new("/work/CLM-7"), T, parent(), &mut |_| {})
+    }
+
+    #[test]
+    fn a_hooks_output_is_logged_under_its_name_without_control_characters() {
+        let main = tempfile::tempdir().unwrap();
+        script(main.path(), "10-tiles", 0o755);
+        let shell = Recorder::new(vec![Recorder::ok("\u{1b}[32mdownload 10%\n\ndownload 20%\n")]);
+        let mut said = Vec::new();
+        assert_eq!(run_pre_implement(&shell, main.path(), "CLM-7", Path::new("/work/CLM-7"), T, parent(), &mut |l| said.push(l.to_string())), Ok(()));
+        assert_eq!(said[1..], ["CLM-7: 10-tiles: [32mdownload 10%", "CLM-7: 10-tiles: download 20%"]);
     }
 
     #[test]

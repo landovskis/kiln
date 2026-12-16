@@ -487,6 +487,9 @@ deploy loops read them unchanged.
   stops the run: the issue is not worked this pass, and the pass reports the hook, its exit status and the end of its
   output as an error (exit 1). Nothing is written to the issue, and the next pass runs the hooks again, so a hook must be
   quick when there is nothing to do. A dry run runs none.
+  **A hook must report its percent done.** Each line it prints (stdout or stderr) is written to Kiln's log as it comes,
+  as `kiln: <issue>: <hook>: <line>`, so a hook that may take more than a moment prints how far it is, at least every 30
+  seconds. Kiln does not check this. A program that buffers its output when it is not writing to a terminal must flush it.
   **`[implement.sonar]` is required while the loop is enabled** (`base_url`, `project_key`, optional `token_file`): the
   merge station reads SonarCloud for the PR's head, and without it a PR could be ready on CI alone, so the pass refuses.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from

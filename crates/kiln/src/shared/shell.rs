@@ -71,6 +71,37 @@ pub struct CmdOut {
 
 pub trait Shell {
     fn run(&self, cmd: &Cmd) -> CmdOut;
+
+    /// `run`, handing `line` each line of stdout and stderr (a `\r` ends one too; blank lines are dropped). This default, for
+    /// shells that only answer whole, hands them over once the command is done; `RealShell` does so while it runs.
+    fn run_streaming(&self, cmd: &Cmd, line: &mut dyn FnMut(&str)) -> CmdOut {
+        let out = self.run(cmd);
+        for text in [&out.stdout, &out.stderr] {
+            Lines::default().take(text.as_bytes(), true, line);
+        }
+        out
+    }
+}
+
+/// Cuts a growing output into lines, remembering how much of it has been handed over.
+#[derive(Default)]
+struct Lines {
+    taken: usize,
+}
+
+impl Lines {
+    /// Hands `line` what is new in `all`. The unfinished last line waits, unless `ended`.
+    fn take(&mut self, all: &[u8], ended: bool, line: &mut dyn FnMut(&str)) {
+        let new = &all[self.taken..];
+        let end = if ended { new.len() } else { new.iter().rposition(|b| matches!(b, b'\n' | b'\r')).map_or(0, |at| at + 1) };
+        for text in new[..end].split(|b| matches!(b, b'\n' | b'\r')) {
+            let text = String::from_utf8_lossy(text);
+            if !text.trim().is_empty() {
+                line(&text);
+            }
+        }
+        self.taken += end;
+    }
 }
 
 /// What the standard error of a command that Kiln's interrupt ended says.
@@ -139,6 +170,10 @@ fn kill_group(pid: libc::pid_t) {
 
 impl Shell for RealShell {
     fn run(&self, cmd: &Cmd) -> CmdOut {
+        self.run_streaming(cmd, &mut |_| {})
+    }
+
+    fn run_streaming(&self, cmd: &Cmd, line: &mut dyn FnMut(&str)) -> CmdOut {
         // An interrupt that is already there starts nothing.
         if !cmd.shielded && (self.interrupted)() {
             return CmdOut { stdout: String::new(), stderr: INTERRUPTED_MARK.to_string(), status: None };
@@ -162,7 +197,14 @@ impl Shell for RealShell {
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + cmd.timeout;
         let mut stopped = false;
+        let mut pipes = [(&stdout, Lines::default()), (&stderr, Lines::default())];
+        let mut hand_over = |ended: bool| {
+            for (pipe, lines) in &mut pipes {
+                lines.take(&pipe.bytes.lock().unwrap_or_else(|e| e.into_inner()), ended, line);
+            }
+        };
         let status = loop {
+            hand_over(false);
             match child.try_wait() {
                 Ok(Some(status)) => break status.code().or(Some(-1)),
                 Ok(None) if Instant::now() >= deadline => break None,
@@ -185,6 +227,7 @@ impl Shell for RealShell {
         if !finished {
             kill_group(pid);
         }
+        hand_over(true);
         let mut stderr = text(&stderr.bytes);
         if stopped {
             stderr.push_str(INTERRUPTED_MARK);
@@ -223,6 +266,23 @@ impl Shell for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_streamed_command_hands_over_each_line_while_it_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        // It ends only once the first line has been taken: a shell that reads after the exit times out here.
+        let script = format!("echo 'ten percent'; while [ ! -e {} ]; do sleep 0.05; done; printf '20%%\\r30%%\\n\\nlast' >&2", seen.display());
+        let cmd = Cmd::new("sh", &["-c", &script], Duration::from_secs(10));
+        let mut lines = Vec::new();
+        let out = RealShell { interrupted: || false }.run_streaming(&cmd, &mut |line| {
+            lines.push(line.to_string());
+            std::fs::write(&seen, "").unwrap();
+        });
+        assert_eq!(out.status, Some(0), "{out:?}");
+        assert_eq!(lines, ["ten percent", "20%", "30%", "last"]);
+        assert_eq!(out.stdout, "ten percent\n", "the output is still collected");
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The real shell with an interrupt that never comes.
