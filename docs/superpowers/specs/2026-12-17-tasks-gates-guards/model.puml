@@ -1,0 +1,80 @@
+@startuml kiln-task-gates
+!pragma layout smetana
+hide empty members
+skinparam shadowing false
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #444444
+  ArrowColor #555555
+}
+title Proposed: tasks in order behind gates; agent tasks also have guards
+
+class "Loop<C>" as Loop <<struct>> {
+  kind : LoopKind
+  tasks : Box<dyn Task<C>>[*]  <i>in order</i>
+  --
+  run(cx : &mut C) : Run
+}
+interface "Task<C>" as Task <<trait>> {
+  name() : &'static str
+  gates() : &[&dyn Gate<C>]
+  done(cx : &C) : bool  <i>resumable</i>
+  run(cx : &mut C) : Outcome
+}
+interface "AgentTask<C>" as AgentTask <<trait: Task<C>>> {
+  station() : Station  <i>test_writer, implement, reviewer…</i>
+  prompt(cx : &C) : Prompt
+  guards() : &[&dyn Guard]
+  accept(cx : &mut C, out : AgentOutput) : Outcome
+  --
+  <i>blanket impl Task::run:</i>
+  <i>  sandbox ← Before guards; run station;</i>
+  <i>  every After guard must Allow; then accept</i>
+}
+interface "Gate<C>" as Gate <<trait>> {
+  name() : &'static str
+  check(cx : &C) : Check  <i>pure, before the task</i>
+}
+interface Guard <<trait>> {
+  name() : &'static str
+  phase() : Phase
+  limit(sb : &mut SandboxPolicy)  <i>Before: what the agent may do</i>
+  judge(out : &AgentOutput) : Verdict  <i>After: what may leave</i>
+}
+enum Phase {
+  Before
+  After
+}
+class AgentOutput <<struct>> {
+  answer : Value  <i>JSON</i>
+  bundle : GitBundle[0..1]
+  commits : CommitInfo[*]
+  changed : Path[*]
+}
+enum Verdict {
+  Allow
+  {field} Refuse(why)  <i>nothing imported; hand back</i>
+  {field} Retry(why)  <i>ask the station once more</i>
+}
+enum Check {
+  Open
+  {field} Blocked(why)
+  {field} HandBack(why)
+  {field} Stop(Stop)
+}
+enum Outcome {
+  {field} Done(what)
+  {field} Blocked(gate, Check)
+  {field} Failed(why)
+}
+
+Loop *-- "1..*" Task : in order
+Task o-- "0..*" Gate
+Task <|-- AgentTask
+AgentTask o-- "1..*" Guard
+Guard --> Phase
+Guard ..> Verdict
+Guard ..> AgentOutput
+Gate ..> Check
+Task ..> Outcome
+@enduml

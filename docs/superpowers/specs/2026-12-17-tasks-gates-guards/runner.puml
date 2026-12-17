@@ -1,0 +1,45 @@
+@startuml kiln-loop-runner
+skinparam shadowing false
+title Loop::run: tasks in order, blocked by gates; an agent task's run checks its guards
+start
+:read the context C (facts, ports);
+while (next task?) is (yes)
+  if (task.done(C)?) then (yes)
+    :skip it (already done:\na later pass resuming);
+  else (no)
+    while (next gate?) is (yes)
+      :gate.check(C);
+      if (Open?) then (no)
+        :Ended::BlockedAt { task, gate, check };
+        note right: Blocked: wait for the next pass\nHandBack: a person decides\nStop: the whole pass ends
+        stop
+      endif
+    endwhile (all open)
+    if (agent task?) then (yes)
+      :Before guards limit the sandbox policy;
+      :run the station;
+      while (next After guard?) is (yes)
+        :guard.judge(output);
+        if (verdict) then (Refuse)
+          :nothing imported;\nOutcome::Failed (hand back);
+          stop
+        elseif (Retry, first time) then
+          :run the station again;
+        else (Allow)
+        endif
+      endwhile (all allow)
+      :accept(C, output);
+    else (no)
+      :task.run(C);
+    endif
+    if (outcome) then (Done)
+      :record (task, what);\nread C again;
+    else (Blocked / Failed)
+      :Ended::BlockedAt / FailedAt;
+      stop
+    endif
+  endif
+endwhile (no more)
+:Ended::Finished;
+stop
+@enduml
