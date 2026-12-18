@@ -76,6 +76,39 @@ impl<'a, 'r> GuardLog<'a, 'r> {
 pub trait AnyLoopRun {
     fn item(&self) -> &Item;
     fn ended(&self) -> &Ended;
+    /// The run by names, for the store and the GUI: it borrows the run, so how it ended still lives on the run alone.
+    fn view(&self) -> RunView<'_>;
+}
+
+/// A loop's run by names, borrowed from it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunView<'r> {
+    pub item: &'r str,
+    pub ended: &'r Ended,
+    pub tasks: Vec<TaskView<'r>>,
+}
+
+/// A task's run by names.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TaskView<'r> {
+    pub task: &'static str,
+    pub checks: Vec<GateView<'r>>,
+    pub ran: &'r [Ran],
+    pub guards: Vec<GuardView<'r>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GateView<'r> {
+    pub gate: &'static str,
+    pub round: u32,
+    pub check: &'r Check,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct GuardView<'r> {
+    pub guard: &'static str,
+    pub round: u32,
+    pub verdict: &'r crate::agent::Verdict,
 }
 
 impl<C> AnyLoopRun for LoopRun<'_, C> {
@@ -84,5 +117,81 @@ impl<C> AnyLoopRun for LoopRun<'_, C> {
     }
     fn ended(&self) -> &Ended {
         &self.ended
+    }
+    fn view(&self) -> RunView<'_> {
+        let tasks = self
+            .tasks
+            .iter()
+            .map(|t| TaskView {
+                task: t.task.name(),
+                checks: t.checks.iter().map(|c| GateView { gate: c.gate.name(), round: c.round, check: &c.check }).collect(),
+                ran: &t.ran,
+                guards: t.guards.iter().map(|g| GuardView { guard: g.guard.name(), round: g.round, verdict: &g.verdict }).collect(),
+            })
+            .collect();
+        RunView { item: &self.item.0, ended: &self.ended, tasks }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Verdict;
+    use crate::task::{Context, Gate, Task};
+
+    struct Cx;
+    impl Context for Cx {}
+    struct G;
+    impl Gate<Cx> for G {
+        fn name(&self) -> &'static str {
+            "pushed"
+        }
+        fn check(&self, _: &Cx) -> Check {
+            Check::Passed
+        }
+    }
+    struct T;
+    impl Task<Cx> for T {
+        fn name(&self) -> &'static str {
+            "push"
+        }
+        fn gates(&self) -> Vec<&dyn Gate<Cx>> {
+            vec![&G]
+        }
+        fn run<'a>(&'a self, _: &mut Cx, _: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
+            Ran::Ran("pushed".into())
+        }
+    }
+    struct Gd;
+    impl crate::agent::Guard for Gd {
+        fn name(&self) -> &'static str {
+            "paths"
+        }
+        fn when(&self) -> crate::agent::When {
+            crate::agent::When::After
+        }
+    }
+
+    #[test]
+    fn the_view_names_every_task_check_run_and_verdict_and_borrows_the_end() {
+        let lp = Loop { tasks: vec![Box::new(T) as Box<dyn Task<Cx>>] };
+        let mut tr = TaskRun::new(lp.tasks[0].as_ref());
+        tr.checks.push(GateRun { gate: &G, round: 0, check: Check::NotPassed("behind".into()) });
+        tr.checks.push(GateRun { gate: &G, round: 1, check: Check::Passed });
+        tr.ran.push(Ran::Ran("pushed".into()));
+        tr.guards.push(GuardRun { guard: &Gd, round: 1, verdict: Verdict::Retry("again".into()) });
+        let run = LoopRun { r#loop: &lp, item: Item("CLM-4".into()), tasks: vec![tr], ended: Ended::Finished };
+        let view = AnyLoopRun::view(&run);
+        assert_eq!(view.item, "CLM-4");
+        assert!(std::ptr::eq(view.ended, &run.ended));
+        assert_eq!(view.tasks.len(), 1);
+        let t = &view.tasks[0];
+        assert_eq!(t.task, "push");
+        assert_eq!(
+            t.checks,
+            [GateView { gate: "pushed", round: 0, check: &Check::NotPassed("behind".into()) }, GateView { gate: "pushed", round: 1, check: &Check::Passed }]
+        );
+        assert_eq!(t.ran, [Ran::Ran("pushed".into())]);
+        assert_eq!(t.guards, [GuardView { guard: "paths", round: 1, verdict: &Verdict::Retry("again".into()) }]);
     }
 }
