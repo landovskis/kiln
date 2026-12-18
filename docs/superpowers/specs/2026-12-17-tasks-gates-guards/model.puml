@@ -14,6 +14,7 @@ class Product <<struct>> {
   team : String  <i>Linear</i>
   repos : String[*]
   flows : FlowPipeline[*]
+  ideate : Phase[0..1]  <i>a phase of no flow</i>
   --
   <i>products and their repos worked in parallel</i>
 }
@@ -22,11 +23,27 @@ class FlowPipeline <<struct>> {
   phases : Phase[*]  <i>in order</i>
 }
 class Phase <<struct>> {
-  name : PhaseName  <i>Intake | Build | Merge | Deploy</i>
-  owner : LoopKind
+  name : PhaseName
+  loop : Box<dyn RunLoop>
+  --
+  <i>the only holder of a loop</i>
+}
+enum PhaseName {
+  Intake
+  Build
+  Merge
+  Deploy
+  Ideate
+  --
+  <i>the daemon's key: wake-ups,</i>
+  <i>workers, watchdog, rows</i>
+}
+interface RunLoop <<trait>> {
+  run(item : &Item, ports : &mut Ports) : Ended
+  --
+  <i>hides C: impl for Loop<C></i>
 }
 class "Loop<C>" as Loop <<struct>> {
-  kind : LoopKind
   tasks : Box<dyn Task<C>>[*]  <i>in order</i>
   --
   run(cx : &mut C) : Ended
@@ -103,7 +120,10 @@ enum Ended {
 
 Product *-- "1..*" FlowPipeline
 FlowPipeline *-- "1..*" Phase : in order
-Phase --> "1" Loop : its own loop
+Product *-- "0..1" Phase : ideate
+Phase --> PhaseName
+Phase *-- "1" RunLoop : holds its loop
+RunLoop <|.. Loop
 Loop *-- "1..*" Task : in order
 Loop ..> Ended
 Task o-- "1..*" Gate

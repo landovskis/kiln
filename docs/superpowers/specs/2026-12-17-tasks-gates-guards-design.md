@@ -65,7 +65,8 @@ says "Kiln guard" where it could be read either way.
   form (a label and a comment). The CI flow's `Flow: ci` is the one addition, outside Kiln first (step 10).
 - No change to the sandbox, the stations' prompts or `gate.py`.
 - No new store table in the first step (see **Recording**).
-- No change to the daemon's queue of wake-ups, its sweep or its webhooks; its workers change only for step 9.
+- No change to what the daemon's queue of wake-ups, its sweep and its webhooks do: their key becomes the phase instead of
+  `LoopKind` (step 6), and its workers change only for step 9.
 
 ## What exists today
 
@@ -190,8 +191,8 @@ it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
-ordered steps, and what the Linear states (intake, working, review, done) stand for. The phase's loop is the issue's owner,
-today's `Placement.owner`.
+ordered steps, and what the Linear states (intake, working, review, done) stand for. The issue's owner, today's
+`Placement.owner`, is the phase it is in.
 
 **Moving on.** An issue leaves a phase when the last task's gates pass. Each phase's last task moves it on as the factory does
 today (the move to working after triage, to review after acceptance, to done after the deploy), so the states other loops and
@@ -200,7 +201,18 @@ people read stay the same.
 **Before the flow is known.** Triage chooses the flow, so an issue in intake has none yet. Intake's first task is the same in
 every flow; triage's record names the flow, and from then on the issue is in that flow's pipeline.
 
-**Ideate** works on no issue's path: it creates issues in `Proposed`. It is a loop with no flow (see **Open questions**).
+**Ideate** works on no issue's path: it creates issues in `Proposed`. It is a phase of no flow: the product holds it beside
+its flows (`Product::ideate`), and it is worked like any other phase, by the loop it holds.
+
+**The phase holds its loop.** A phase holds the loop that works it, and nothing else names a loop. Today two enums name the
+loops, linked only by their text: `wake::LoopKind` (`Deploy`, `Merge`, `Intake`, `Implement`, `Ideate`), the daemon's key for
+wake-ups, workers, the watchdog, the `wakeups` and `daemon_loops` rows, the webhooks' routes (`hooks_map.rs`) and the command
+line; and `place::Loop` (`Intake`, `Implement`, `Merge`, `Deploy`, `None`), an issue's owner. Both go. The daemon's key is the
+phase's name, `PhaseName` (`Intake`, `Build`, `Merge`, `Deploy`, `Ideate`), which takes over `LoopKind`'s `name()`,
+`parse()` and `is_global()` (intake and ideate run once per product); a worker runs the loop its phase holds. An issue's owner
+is `Option<PhaseName>`, `None` where today it is `Loop::None`. The text stored and typed stays readable: `parse()` takes
+`implement` for `Build`, so the `wakeups` and `daemon_loops` rows, `[implement]` in `kiln.toml` and `kiln implement once`
+keep working (see **Open questions**).
 
 ## Products and repositories in parallel
 
@@ -229,8 +241,8 @@ in one repository; two repositories never work on the same issue.
 
 What is a repository's own:
 
-- its loops, one worker each: the worker, the lock and the `daemon_loops` row are keyed by repository and loop (product and loop
-  for intake and ideate), not by loop alone;
+- its phases, one worker each: the worker, the lock and the `daemon_loops` row are keyed by repository and phase (product and
+  phase for intake and ideate), not by phase alone;
 - its worktrees and integration worktree: each repository already has its own under `<workspace>/<owner>/<repo>/worktrees`,
   and the default `[merge] integration_dir` is made from the repository's main checkout. An `integration_dir` set in
   `kiln.toml` names one directory for every repository, so it becomes a parent, under which each repository gets its own;
@@ -350,13 +362,23 @@ pub enum Verdict { Allow, Refuse(String), Retry(String) }
 
 pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub commits: Vec<CommitInfo>, pub changed: Vec<PathBuf> }
 
-pub struct Loop<C> { pub kind: LoopKind, pub tasks: Vec<Box<dyn Task<C>>> }
+pub struct Loop<C> { pub tasks: Vec<Box<dyn Task<C>>> }
+
+/// A loop with its context hidden, so one flow's phases can hold loops of different contexts.
+/// `Loop<C>` implements it for every `C: Context`, opening `C` from the item and the ports.
+pub trait RunLoop { fn run(&self, item: &Item, ports: &mut Ports) -> Ended; }
 
 /// A product: its Linear team and repositories, worked in parallel with the others.
-pub struct Product { pub name: String, pub team: String, pub repos: Vec<String>, pub flows: Vec<FlowPipeline> }
+pub struct Product {
+    pub name: String, pub team: String, pub repos: Vec<String>,
+    pub flows: Vec<FlowPipeline>,
+    pub ideate: Option<Phase>,    // a phase of no flow
+}
 
-/// One stage of a flow, worked by its own loop.
-pub struct Phase { pub name: PhaseName, pub owner: LoopKind }   // Intake | Build | Merge | Deploy
+/// One stage of a flow, worked by the loop it holds. No other type names a loop.
+pub struct Phase { pub name: PhaseName, pub r#loop: Box<dyn RunLoop> }
+
+pub enum PhaseName { Intake, Build, Merge, Deploy, Ideate }   // the daemon's key: wake-ups, workers, watchdog, rows
 
 /// The pipeline an issue's triage chose.
 pub struct FlowPipeline { pub flow: Flow, pub phases: Vec<Phase> }  // in order
@@ -474,16 +496,19 @@ Each step is test-driven and passes `just check` on its own:
 4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
    `gate.py` behind program gates, and the guards moved out of the import and the runner into `Guard`s.
 5. Merge, then intake and ideate.
-6. The flows' pipelines (`FlowPipeline`, `Phase`) and the placement worked out from them; `place()`'s tests stay as they are
-   and pass, so the shadow pass and the GUI see the same places.
+6. The flows' pipelines (`FlowPipeline`, `Phase` holding its loop) and the placement worked out from them; `place()`'s
+   tests stay as they are and pass, so the shadow pass and the GUI see the same places. `LoopKind` and `place::Loop` go:
+   the daemon's wake-ups, workers, watchdog, rows, webhook routes and command line key by `PhaseName`, and an issue's owner is
+   `Option<PhaseName>`. The daemon's equivalence tests stay as they are and pass, and `parse()` reads every name stored
+   today.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
 8. Blockers: the merge loop leaves out a PR whose issue has a blocker not done, and the deploy loop does not post `deployed` or
    close an issue before its blockers are done; a cancelled blocker hands the issue back in all three phases; the queue's
    blocker read (which tells cancelled from open) is shared by the three. Its tests show a blocked PR left out of a batch and
    taken by the first batch after its blocker's deploy, and a cancelled blocker handed back once in each phase.
-9. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and loop (product and loop for
-   intake and ideate); the pass tables gain the repository; a configured `integration_dir` made a parent; the heavy-step limit
+9. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and phase (product and phase
+   for intake and ideate); the pass tables gain the repository; a configured `integration_dir` made a parent; the heavy-step limit
    and a Claude stop shared across all. Its tests run two products, one of them with two repositories, at once over fakes, and
    show one repository's stop or slow build leaving the others to go on.
 10. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
@@ -514,9 +539,10 @@ Each loop moves in a pull request of its own.
   level.
 - **Who reviews the CI/CD agent.** The reviewer reads a diff of the checks themselves; whether it needs its own prompt for
   that, and what evidence a CI change has (the PR's own CI run, `just test-scripts`'s output), is part of the CI flow's note.
-- **Renaming in code.** `LoopKind::Implement`, `[implement]` in `kiln.toml` and `kiln implement once` name the build phase's
-  loop. Renaming them breaks configuration and schedules; it waits until the build phase is on the runner.
-- **Ideate.** A loop with no flow, or the one phase of a flow of its own (proposing), whose output is issues for the others.
+- **Renaming what is typed and stored.** `LoopKind` goes in step 6, but `implement` stays readable as `Build` in the
+  `wakeups` and `daemon_loops` rows, `[implement]` in `kiln.toml`, `kiln implement once` and the lock file `implement.lock`.
+  Whether the daemon writes `build` from then on (and the GUI and the status table show it), and when the old name stops
+  being read, is to be decided; changing it breaks configuration and schedules.
 - **Hand-backs.** An issue handed back waits for a person in its phase; when a person answers, it carries on in the same phase.
   Whether a person may move an issue back to an earlier phase (today: a failed deploy moves it to working) is a move between
   phases the pipeline must allow.
