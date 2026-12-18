@@ -13,6 +13,7 @@ use kiln_core::trust::Trust;
 use crate::config::Config;
 use crate::deploy::github::{DeployReads, GitDiff, MergedPr};
 use crate::deploy::site::{self, SiteFailure, SiteProbe};
+use crate::deploy::tasks;
 use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
@@ -359,22 +360,6 @@ fn deployed_body(d: &Deployed) -> String {
     }
 }
 
-type Step<'a> = (String, Box<dyn Fn() -> Result<(), SourceError> + 'a>);
-
-/// Runs the steps in order, stopping at the first that fails: what was done,
-/// and the failing step with its error.
-fn run_steps(steps: Vec<Step>) -> (String, Option<String>) {
-    let mut done: Vec<String> = Vec::new();
-    for (name, step) in steps {
-        if let Err(e) = step() {
-            let before = if done.is_empty() { String::new() } else { format!("{}; ", done.join(", ")) };
-            return (format!("{before}failed at {name}: {e}"), Some(format!("{name}: {e}")));
-        }
-        done.push(name);
-    }
-    (done.join(", "), None)
-}
-
 /// Applies the actions, each issue's steps in order; a step that fails stops
 /// that issue only. Every action is also stored. `Err` lists the failures, each
 /// naming its issue.
@@ -385,39 +370,17 @@ pub fn apply(actions: &[Action], cfg: &Config, w: &Writes, now: i64) -> Result<(
     };
     let mut failures = Vec::new();
     for action in actions {
-        let close = |identifier: &str, branch: &str| -> Vec<Step> {
-            let (id, id2, branch) = (identifier.to_string(), identifier.to_string(), branch.to_string());
-            vec![
-                (
-                    format!("moved to {}", cfg.done_state),
-                    Box::new({
-                        let id = id.clone();
-                        move || w.issues.set_state(&id, &cfg.done_state)
-                    }),
-                ),
-                (format!("removed the label {}", cfg.feasible_label), Box::new(move || w.issues.remove_label(&id, &cfg.feasible_label))),
-                ("removed the worktree and branch".to_string(), Box::new(move || w.worktrees.remove(&id2, &branch))),
-            ]
-        };
-        let (identifier, merge_sha, kind, steps) = match action {
+        let (identifier, merge_sha, kind, writes, branch, body) = match action {
             Action::Wait { .. } => continue,
             Action::PostDeployed { identifier, branch, merge_sha, body, nothing_to_deploy } => {
                 let kind = if *nothing_to_deploy { "nothing_to_deploy" } else { "deployed" };
-                let mut steps: Vec<Step> = vec![("posted the record".to_string(), Box::new(|| w.issues.post_comment(identifier, body)))];
-                steps.extend(close(identifier, branch));
-                (identifier, merge_sha, kind, steps)
+                (identifier, merge_sha, kind, tasks::DEPLOYED, branch.as_str(), body.as_str())
             }
-            Action::Finish { identifier, branch, merge_sha } => (identifier, merge_sha, "finished", close(identifier, branch)),
-            Action::HandBack { identifier, merge_sha, body } => {
-                let steps: Vec<Step> = vec![
-                    (format!("labelled {}", cfg.deploy_failed_label), Box::new(|| w.issues.add_label(identifier, &cfg.deploy_failed_label))),
-                    ("posted the handed-back record".to_string(), Box::new(|| w.issues.post_comment(identifier, body))),
-                    (format!("moved to {}", cfg.place.working), Box::new(|| w.issues.set_state(identifier, &cfg.place.working))),
-                ];
-                (identifier, merge_sha, "handed_back", steps)
-            }
+            Action::Finish { identifier, branch, merge_sha } => (identifier, merge_sha, "finished", tasks::FINISHED, branch.as_str(), ""),
+            Action::HandBack { identifier, merge_sha, body } => (identifier, merge_sha, "handed_back", tasks::HANDED_BACK, "", body.as_str()),
         };
-        let (detail, failure) = run_steps(steps);
+        let mut cx = tasks::Cx { cfg, w, identifier, branch, body, written: Vec::new() };
+        let (detail, failure) = tasks::make_writes(writes, &mut cx);
         if let Some(failure) = failure {
             failures.push(format!("{identifier}: {failure}"));
         }

@@ -1,0 +1,217 @@
+//! The deploy loop's writes for one action, as tasks on the runner (`kiln_core::task`).
+//!
+//! Each write is a task whose gate is the write being done. The gates read the pass's own facts, as the plan read them and
+//! as each task leaves them, so running the tasks reads nothing more than the plan did: a write that fails ends the run,
+//! and the writes after it are not tried.
+
+use kiln_core::run::{Ended, GuardLog, Item, LoopRun};
+use kiln_core::task::{Check, Context, Gate, Loop, Ran, Task};
+
+use crate::config::Config;
+use crate::deploy::pass::Writes;
+use crate::shared::source::SourceError;
+
+/// One write of an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Write {
+    PostRecord,
+    MoveToDone,
+    RemoveLabel,
+    RemoveWorktree,
+    LabelFailed,
+    PostHandedBack,
+    MoveToWorking,
+}
+
+impl Write {
+    fn name(self) -> &'static str {
+        match self {
+            Write::PostRecord => "post the record",
+            Write::MoveToDone => "move to done",
+            Write::RemoveLabel => "remove the label",
+            Write::RemoveWorktree => "remove the worktree",
+            Write::LabelFailed => "label deploy failed",
+            Write::PostHandedBack => "post the handed-back record",
+            Write::MoveToWorking => "move to working",
+        }
+    }
+
+    /// What the stored action's detail calls it.
+    fn done_text(self, cfg: &Config) -> String {
+        match self {
+            Write::PostRecord => "posted the record".to_string(),
+            Write::MoveToDone => format!("moved to {}", cfg.done_state),
+            Write::RemoveLabel => format!("removed the label {}", cfg.feasible_label),
+            Write::RemoveWorktree => "removed the worktree and branch".to_string(),
+            Write::LabelFailed => format!("labelled {}", cfg.deploy_failed_label),
+            Write::PostHandedBack => "posted the handed-back record".to_string(),
+            Write::MoveToWorking => format!("moved to {}", cfg.place.working),
+        }
+    }
+}
+
+/// The writes of a deployed issue, a finished one and one handed back, in order.
+pub(crate) const DEPLOYED: &[Write] = &[Write::PostRecord, Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
+pub(crate) const FINISHED: &[Write] = &[Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
+pub(crate) const HANDED_BACK: &[Write] = &[Write::LabelFailed, Write::PostHandedBack, Write::MoveToWorking];
+
+/// One issue's action: the ports to write through and what the pass knows is written.
+pub(crate) struct Cx<'w> {
+    pub cfg: &'w Config,
+    pub w: &'w Writes<'w>,
+    pub identifier: &'w str,
+    pub branch: &'w str,
+    pub body: &'w str,
+    pub written: Vec<Write>,
+}
+
+impl Context for Cx<'_> {}
+
+/// Passes once the pass has made the write.
+struct Written(Write);
+
+impl<'w> Gate<Cx<'w>> for Written {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn check(&self, cx: &Cx<'w>) -> Check {
+        if cx.written.contains(&self.0) { Check::Passed } else { Check::NotPassed(format!("{} is not done", self.0.name())) }
+    }
+}
+
+struct WriteTask {
+    write: Write,
+    gate: Written,
+}
+
+impl<'w> Task<Cx<'w>> for WriteTask {
+    fn name(&self) -> &'static str {
+        self.write.name()
+    }
+    fn gates(&self) -> Vec<&dyn Gate<Cx<'w>>> {
+        vec![&self.gate]
+    }
+    fn max_runs(&self) -> u32 {
+        1
+    }
+    fn run<'a>(&'a self, cx: &mut Cx<'w>, _: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
+        let (w, cfg, id) = (cx.w, cx.cfg, cx.identifier);
+        let done: Result<(), SourceError> = match self.write {
+            Write::PostRecord | Write::PostHandedBack => w.issues.post_comment(id, cx.body),
+            Write::MoveToDone => w.issues.set_state(id, &cfg.done_state),
+            Write::RemoveLabel => w.issues.remove_label(id, &cfg.feasible_label),
+            Write::RemoveWorktree => w.worktrees.remove(id, cx.branch),
+            Write::LabelFailed => w.issues.add_label(id, &cfg.deploy_failed_label),
+            Write::MoveToWorking => w.issues.set_state(id, &cfg.place.working),
+        };
+        let text = self.write.done_text(cfg);
+        match done {
+            Ok(()) => {
+                cx.written.push(self.write);
+                Ran::Ran(text)
+            }
+            Err(e) => Ran::Failed(format!("{text}: {e}")),
+        }
+    }
+}
+
+/// The loop of an action's writes, in order.
+pub(crate) fn writes_loop<'w>(writes: &[Write]) -> Loop<Cx<'w>> {
+    Loop { tasks: writes.iter().map(|&write| Box::new(WriteTask { write, gate: Written(write) }) as Box<dyn Task<Cx<'w>>>).collect() }
+}
+
+/// What the stored action's detail says of a run, and the failing write with its error: the writes done, joined, then
+/// `failed at <write>: <error>` when one failed.
+pub(crate) fn detail(run: &LoopRun<'_, Cx<'_>>) -> (String, Option<String>) {
+    let done: Vec<&str> = run.tasks.iter().flat_map(|t| &t.ran).filter_map(|r| if let Ran::Ran(text) = r { Some(text.as_str()) } else { None }).collect();
+    match &run.ended {
+        Ended::FailedAt { why, .. } => {
+            let before = if done.is_empty() { String::new() } else { format!("{}; ", done.join(", ")) };
+            (format!("{before}failed at {why}"), Some(why.clone()))
+        }
+        _ => (done.join(", "), None),
+    }
+}
+
+/// Makes one issue's writes in order, stopping at the first that fails.
+pub(crate) fn make_writes(writes: &[Write], cx: &mut Cx<'_>) -> (String, Option<String>) {
+    let lp = writes_loop(writes);
+    let run = lp.run(Item(cx.identifier.to_string()), cx);
+    detail(&run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deploy::pass::Worktrees;
+    use crate::linear::write::IssueWriter;
+    use crate::shared::testutil::{config, project};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Rec {
+        calls: RefCell<Vec<String>>,
+        fail: Option<&'static str>,
+    }
+    impl Rec {
+        fn note(&self, call: String) -> Result<(), SourceError> {
+            let refused = self.fail.is_some_and(|f| call.starts_with(f));
+            self.calls.borrow_mut().push(call);
+            if refused { Err(SourceError::Command("refused".into())) } else { Ok(()) }
+        }
+    }
+    impl IssueWriter for Rec {
+        fn post_comment(&self, id: &str, body: &str) -> Result<(), SourceError> {
+            self.note(format!("post {id} {body}"))
+        }
+        fn set_state(&self, id: &str, state: &str) -> Result<(), SourceError> {
+            self.note(format!("state {id} {state}"))
+        }
+        fn add_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
+            self.note(format!("label {id} {label}"))
+        }
+        fn remove_label(&self, id: &str, label: &str) -> Result<(), SourceError> {
+            self.note(format!("unlabel {id} {label}"))
+        }
+    }
+    impl Worktrees for Rec {
+        fn remove(&self, id: &str, branch: &str) -> Result<(), SourceError> {
+            self.note(format!("worktree {id} {branch}"))
+        }
+    }
+
+    fn make(writes: &[Write], rec: &Rec) -> (String, Option<String>, Vec<String>) {
+        let cfg = config(vec![project("p1", false)]);
+        let w = Writes { issues: rec, worktrees: rec, store: None };
+        let mut cx = Cx { cfg: &cfg, w: &w, identifier: "CLM-7", branch: "factory/clm-7", body: "**Factory \u{b7} deployed** x", written: vec![] };
+        let (detail, failure) = make_writes(writes, &mut cx);
+        (detail, failure, rec.calls.borrow().clone())
+    }
+
+    #[test]
+    fn every_write_is_made_in_order_and_named_in_the_detail() {
+        let rec = Rec::default();
+        let (detail, failure, calls) = make(DEPLOYED, &rec);
+        assert_eq!(failure, None);
+        assert_eq!(detail, "posted the record, moved to Done, removed the label S-feasible, removed the worktree and branch");
+        assert_eq!(calls, ["post CLM-7 **Factory \u{b7} deployed** x", "state CLM-7 Done", "unlabel CLM-7 S-feasible", "worktree CLM-7 factory/clm-7"]);
+    }
+
+    #[test]
+    fn a_failing_write_stops_the_writes_after_it() {
+        let rec = Rec { fail: Some("unlabel"), ..Rec::default() };
+        let (detail, failure, calls) = make(FINISHED, &rec);
+        assert_eq!(calls, ["state CLM-7 Done", "unlabel CLM-7 S-feasible"]);
+        assert_eq!(failure.as_deref(), Some("removed the label S-feasible: command failed: refused"));
+        assert!(detail.starts_with("moved to Done; failed at removed the label S-feasible: "), "{detail}");
+    }
+
+    #[test]
+    fn a_first_write_that_fails_has_nothing_before_it() {
+        let rec = Rec { fail: Some("label"), ..Rec::default() };
+        let (detail, failure, calls) = make(HANDED_BACK, &rec);
+        assert_eq!(calls.len(), 1);
+        assert!(detail.starts_with("failed at labelled "), "{detail}");
+        assert!(failure.is_some());
+    }
+}
