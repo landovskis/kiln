@@ -111,7 +111,7 @@ The workspace has six crates:
 
 | Crate | Role |
 | --- | --- |
-| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types. No I/O. |
+| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types; and the `Sandbox` interface. No I/O. |
 | `kiln` | The command and the daemon: configuration, the tracker, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
@@ -251,7 +251,7 @@ These are the things that are hard to change:
 | **The tracker** | Issues, their states, labels, relations and comments: the factory's source of truth. Reached through the traits under Shape. |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
 | **GitHub**, through `gh` and `git` | Reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
-| **`sbx`** | The sandboxes stations and gates run in. Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
+| **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station, with the person's Claude sign-in. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
