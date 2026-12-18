@@ -114,7 +114,7 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
         return TriageEnd::DryRun;
     }
     let id = &taken.identifier;
-    let issue = match env.issues.issue(id) {
+    let issue = match env.issues.work_item(id) {
         Ok(issue) => issue,
         Err(e) => return TriageEnd::Failed(format!("{id} could not be read from Linear: {e}")),
     };
@@ -146,7 +146,7 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
 }
 
 fn read_again(env: &IntakeEnv, id: &str) -> Result<IssueText, String> {
-    env.issues.issue(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))
+    env.issues.work_item(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))
 }
 
 /// Adds the feasible label unless the issue has it.
@@ -451,7 +451,7 @@ fn owned_candidates(env: &IntakeEnv, src: &IntakeSources, scope: &Scope, team: &
     let working = &env.cfg.place.working;
     let mut listed: Vec<Taken> = src
         .queue
-        .working_issues(team, working)
+        .working_items(team, working)
         .map_err(|e| format!("the issues in {working} could not be listed: {e}"))?
         .into_iter()
         .filter(|w| !w.labels.iter().any(|l| waits.contains(l)) && scope.admits(&w.identifier, w.project_id.as_deref()))
@@ -566,8 +566,8 @@ impl QueueSource for ScopedQueue<'_> {
         let all = self.inner.candidates(team, state)?;
         Ok(all.into_iter().filter(|c| self.scope.admits(&c.identifier, c.project_id.as_deref())).collect())
     }
-    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        self.inner.working_issues(team, working_state)
+    fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        self.inner.working_items(team, working_state)
     }
 }
 
@@ -905,7 +905,7 @@ mod tests {
     }
 
     impl IssueReader for FakeReader {
-        fn issue(&self, _: &str) -> Result<IssueText, SourceError> {
+        fn work_item(&self, _: &str) -> Result<IssueText, SourceError> {
             Ok(self.issue.clone())
         }
         fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
@@ -1324,7 +1324,7 @@ mod tests {
     }
 
     impl IssueReader for SeqReader {
-        fn issue(&self, id: &str) -> Result<IssueText, SourceError> {
+        fn work_item(&self, id: &str) -> Result<IssueText, SourceError> {
             self.reads.borrow_mut().push(id.to_string());
             let mut all = self.issues.borrow_mut();
             let seq = all.get_mut(id).unwrap_or_else(|| panic!("an unscripted read of {id}"));
@@ -1788,7 +1788,7 @@ mod tests {
             }
             Ok(self.by_state.get(state).cloned().unwrap_or_default())
         }
-        fn working_issues(&self, _: &str, _: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        fn working_items(&self, _: &str, _: &str) -> Result<Vec<WorkingIssue>, SourceError> {
             Ok(self.working.clone())
         }
     }

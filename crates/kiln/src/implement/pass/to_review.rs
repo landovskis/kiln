@@ -218,7 +218,7 @@ pub(super) fn fresh_state(env: &ImplementEnv, cx: &Ctx) -> Result<Option<String>
     let states = [env.cfg.place.working.clone(), env.cfg.place.review.clone()];
     let raws = env
         .issues
-        .issues_for_team(&project.team, &states, &env.cfg.done_state, (env.now)())
+        .work_items_for_team(&project.team, &states, &env.cfg.done_state, (env.now)())
         .map_err(|e| read_failed(&format!("the state of {}", cx.id), e.to_string()))?;
     Ok(raws.into_iter().find(|r| r.key.identifier == cx.id).map(|r| r.state))
 }

@@ -1,6 +1,6 @@
-//! The issue tracker, as Kiln asks things of it.
+//! The tracker of work items, as Kiln asks things of it.
 //!
-//! Each loop asks only for the parts it uses: reading a team's issues, the queue, one issue's text, writing comments,
+//! Each loop asks only for the parts it uses: reading a team's work items, the queue, one work item's text, writing comments,
 //! states and labels, filing a bug, filing a proposal. [`Tracker`] is all of them at once, for a type that implements a
 //! whole tracker. The `kiln` crate implements it for Linear, and its tests use fakes of each part.
 
@@ -10,10 +10,16 @@ use crate::facts::RawIssue;
 use crate::queue::Candidate;
 use crate::record::Comment;
 
-/// Everything Kiln asks of an issue tracker. Implemented for every type that has each part.
-pub trait Tracker: IssueSource + TeamLister + IssueReader + QueueSource + ProjectLister + TeamStates + IssueWriter + IssueCreator + ProposalWriter {}
+/// Everything Kiln asks of a tracker of work items. Implemented for every type that has each part.
+pub trait Tracker:
+    WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+{
+}
 
-impl<T> Tracker for T where T: IssueSource + TeamLister + IssueReader + QueueSource + ProjectLister + TeamStates + IssueWriter + IssueCreator + ProposalWriter {}
+impl<T> Tracker for T where
+    T: WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+{
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceError {
@@ -43,63 +49,63 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
-pub trait IssueSource {
-    /// Every issue of the team (by name) that is in one of `states`, or
+pub trait WorkItemSource {
+    /// Every work item of the team (by name) that is in one of `states`, or
     /// in the `done_state` and was updated at or after `done_since` (seconds
-    /// since the Unix epoch), each with its project, if any. Issues of
+    /// since the Unix epoch), each with its project, if any. Work items of
     /// other projects, or of none, are returned too: the caller routes them.
-    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError>;
+    fn work_items_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError>;
 }
 
-/// One issue of a team as the ideate loop reads it: enough to count proposals and to compare titles.
+/// One work item of a team as the ideate loop reads it: enough to count proposals and to compare titles.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TeamIssue {
+pub struct TeamWorkItem {
     pub identifier: String,
     pub title: String,
     pub state: String,
-    /// The name of the project the issue is in, if any.
+    /// The name of the project the work item is in, if any.
     pub project: Option<String>,
 }
 
-/// Lists every issue of a team, in every state. Read only.
+/// Lists every work item of a team, in every state. Read only.
 pub trait TeamLister {
-    fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError>;
+    fn list_team_work_items(&self, team: &str) -> Result<Vec<TeamWorkItem>, SourceError>;
 }
 
-/// An issue as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
+/// A work item as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueText {
+pub struct WorkItemText {
     pub identifier: String,
     pub title: String,
-    /// Empty when the issue has no description.
+    /// Empty when the work item has no description.
     pub description: String,
     pub labels: Vec<String>,
     pub comments: Vec<Comment>,
 }
 
-/// Reads issues for a station. Read methods only: the triage commands write nothing to the tracker.
-pub trait IssueReader {
-    /// One issue by its identifier (for example `ABC-12`), with every comment.
-    fn issue(&self, identifier: &str) -> Result<IssueText, SourceError>;
-    /// The most recently created `limit` issues of the team (by name) that carry at least one of `labels`, newest first.
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError>;
+/// Reads work items for a station. Read methods only: the triage commands write nothing to the tracker.
+pub trait WorkItemReader {
+    /// One work item by its identifier (for example `ABC-12`), with every comment.
+    fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError>;
+    /// The most recently created `limit` work items of the team (by name) that carry at least one of `labels`, newest first.
+    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<WorkItemText>, SourceError>;
 }
 
-/// An issue in the working state, with what the in-flight count needs.
+/// A work item in the working state, with what the in-flight count needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkingIssue {
+pub struct WorkingItem {
     pub identifier: String,
     pub branch: String,
     pub labels: Vec<String>,
-    /// The project of the issue, if it has one.
+    /// The project of the work item, if it has one.
     pub project_id: Option<String>,
 }
 
 pub trait QueueSource {
-    /// Every page of the team's issues in the state; `status` as the tracker names it.
+    /// Every page of the team's work items in the state; `status` as the tracker names it.
     fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError>;
-    /// Every page of the team's issues in the working state.
-    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError>;
+    /// Every page of the team's work items in the working state.
+    fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingItem>, SourceError>;
 }
 
 /// Where a team's projects come from: the tracker, or a stand-in in a test.
@@ -113,30 +119,30 @@ pub trait TeamStates {
     fn state_exists(&self, team: &str, state: &str) -> Result<bool, SourceError>;
 }
 
-/// Writes to an issue, found by its full identifier (`ABC-95`).
-pub trait IssueWriter {
+/// Writes to a work item, found by its full identifier (`ABC-95`).
+pub trait WorkItemWriter {
     fn post_comment(&self, identifier: &str, body: &str) -> Result<(), SourceError>;
-    /// Moves the issue to the state of that name in its team.
+    /// Moves the work item to the state of that name in its team.
     fn set_state(&self, identifier: &str, state: &str) -> Result<(), SourceError>;
-    /// Adds the label of that name, keeping the issue's other labels.
+    /// Adds the label of that name, keeping the work item's other labels.
     fn add_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
     /// Removes the label of that name; an absent label is not an error.
     fn remove_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
 }
 
-/// Files a bug found while building an issue, in the team's Triage, related to that issue.
-pub trait IssueCreator {
+/// Files a bug found while building a work item, in the team's Triage, related to that work item.
+pub trait WorkItemCreator {
     /// Files the bug in the team's Triage state, in the project, and relates it to
-    /// `related_to` (a full identifier). Returns the new issue's identifier.
-    /// A failure to relate, after the issue was created, is an error naming the new issue.
+    /// `related_to` (a full identifier). Returns the new work item's identifier.
+    /// A failure to relate, after the work item was created, is an error naming the new work item.
     fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
 }
 
-/// Creates an issue the ideate loop proposes: in the named state of the team, in a project if one is given.
+/// Creates a work item the ideate loop proposes: in the named state of the team, in a project if one is given.
 pub trait ProposalWriter {
-    /// Returns the new issue's identifier. A state the team lacks creates nothing.
+    /// Returns the new work item's identifier. A state the team lacks creates nothing.
     fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError>;
 }
 
@@ -145,7 +151,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
-    /// A tracker held in memory: one team, its issues, and every write recorded.
+    /// A tracker held in memory: one team, its work items, and every write recorded.
     #[derive(Default)]
     struct Memory {
         writes: RefCell<Vec<String>>,
@@ -155,21 +161,21 @@ mod tests {
         SourceError::NotFound(format!("no {what}"))
     }
 
-    impl IssueSource for Memory {
-        fn issues_for_team(&self, _team: &str, _states: &[String], _done_state: &str, _done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
+    impl WorkItemSource for Memory {
+        fn work_items_for_team(&self, _team: &str, _states: &[String], _done_state: &str, _done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
             Ok(Vec::new())
         }
     }
     impl TeamLister for Memory {
-        fn list_team_issues(&self, _team: &str) -> Result<Vec<TeamIssue>, SourceError> {
-            Ok(vec![TeamIssue { identifier: "T-1".into(), title: "One".into(), state: "Todo".into(), project: None }])
+        fn list_team_work_items(&self, _team: &str) -> Result<Vec<TeamWorkItem>, SourceError> {
+            Ok(vec![TeamWorkItem { identifier: "T-1".into(), title: "One".into(), state: "Todo".into(), project: None }])
         }
     }
-    impl IssueReader for Memory {
-        fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
+    impl WorkItemReader for Memory {
+        fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError> {
             Err(not_found(identifier))
         }
-        fn recent_with_labels(&self, _team: &str, _labels: &[String], _limit: usize) -> Result<Vec<IssueText>, SourceError> {
+        fn recent_with_labels(&self, _team: &str, _labels: &[String], _limit: usize) -> Result<Vec<WorkItemText>, SourceError> {
             Ok(Vec::new())
         }
     }
@@ -177,7 +183,7 @@ mod tests {
         fn candidates(&self, _team: &str, _state: &str) -> Result<Vec<Candidate>, SourceError> {
             Ok(Vec::new())
         }
-        fn working_issues(&self, _team: &str, _working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        fn working_items(&self, _team: &str, _working_state: &str) -> Result<Vec<WorkingItem>, SourceError> {
             Ok(Vec::new())
         }
     }
@@ -191,7 +197,7 @@ mod tests {
             Ok(state == "Proposed")
         }
     }
-    impl IssueWriter for Memory {
+    impl WorkItemWriter for Memory {
         fn post_comment(&self, identifier: &str, body: &str) -> Result<(), SourceError> {
             self.writes.borrow_mut().push(format!("{identifier}: comment {body}"));
             Ok(())
@@ -209,7 +215,7 @@ mod tests {
             Ok(())
         }
     }
-    impl IssueCreator for Memory {
+    impl WorkItemCreator for Memory {
         fn create_in_triage(&self, _team: &str, _project_id: &str, _title: &str, _description: &str, _related_to: &str) -> Result<String, SourceError> {
             Ok("T-2".into())
         }
@@ -226,7 +232,7 @@ mod tests {
     #[test]
     fn whatever_has_every_part_of_a_tracker_is_a_tracker() {
         let tracker: &dyn Tracker = &Memory::default();
-        assert_eq!(tracker.list_team_issues("T").unwrap()[0].identifier, "T-1");
+        assert_eq!(tracker.list_team_work_items("T").unwrap()[0].identifier, "T-1");
         assert_eq!(tracker.team_projects("T").unwrap(), [("p1".to_string(), "Docs".to_string())]);
         assert!(tracker.state_exists("T", "Proposed").unwrap());
         assert_eq!(tracker.create_proposal("T", "x", "y", "Proposed", None).unwrap(), "T-3");
@@ -234,7 +240,7 @@ mod tests {
 
     #[test]
     fn a_loop_asks_only_for_the_part_it_uses() {
-        fn hand_back(writer: &dyn IssueWriter, identifier: &str) -> Result<(), SourceError> {
+        fn hand_back(writer: &dyn WorkItemWriter, identifier: &str) -> Result<(), SourceError> {
             writer.add_label(identifier, "needs-review")?;
             writer.post_comment(identifier, "**Factory · handed back**")
         }
@@ -248,6 +254,6 @@ mod tests {
     fn an_error_says_what_went_wrong_without_naming_a_tracker() {
         assert_eq!(SourceError::Status(401).to_string(), "the service answered with status 401");
         assert_eq!(SourceError::Transport("reset".into()).to_string(), "request failed: reset");
-        assert_eq!(Memory::default().issue("T-9").unwrap_err().to_string(), "no T-9");
+        assert_eq!(Memory::default().work_item("T-9").unwrap_err().to_string(), "no T-9");
     }
 }

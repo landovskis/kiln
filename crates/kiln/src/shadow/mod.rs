@@ -87,7 +87,7 @@ pub fn shadow_once(
     for team in teams {
         // One read per team: it returns every issue of the team, so an issue in
         // another project or in none is seen, and listed rather than placed.
-        let raws = match issues.issues_for_team(team, &states, done_state, now - DONE_WINDOW_SECS) {
+        let raws = match issues.work_items_for_team(team, &states, done_state, now - DONE_WINDOW_SECS) {
             Ok(raws) => raws,
             Err(e) => {
                 for project in cfg.projects.iter().filter(|p| p.team == team) {
@@ -170,7 +170,7 @@ mod tests {
         // Every call to a source was a read method; the traits have no others.
         let calls = issues.calls.borrow();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0], "issues_for_team Cityloom Todo,Triage,Backlog,In Progress,In Review done Done since 1795600800");
+        assert_eq!(calls[0], "work_items_for_team Cityloom Todo,Triage,Backlog,In Progress,In Review done Done since 1795600800");
         let other_calls = others.calls.borrow();
         assert_eq!(other_calls.len(), 4, "one PR read and one worktree read per issue");
         assert!(other_calls.iter().all(|c| c.starts_with("prs_for_branch ") || c.starts_with("worktree ")));

@@ -412,7 +412,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     }
     interrupted(env)?;
     let body = implement_text::plan_revised(&bare(&plan));
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let newest = now
         .comments
         .iter()

@@ -202,7 +202,7 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
         }
     }
     for team in teams {
-        let raws = match r.issues.issues_for_team(team, &states, &cfg.done_state, now - DONE_WINDOW_SECS) {
+        let raws = match r.issues.work_items_for_team(team, &states, &cfg.done_state, now - DONE_WINDOW_SECS) {
             Ok(raws) => raws,
             Err(e) => {
                 plan.errors.push(format!("{team}: {e}"));

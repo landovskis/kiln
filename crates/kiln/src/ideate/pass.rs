@@ -124,7 +124,7 @@ fn projects_block(projects: &[(String, String, bool)], issues: &[TeamIssue]) -> 
 /// One pass. Nothing is created unless the station answered and the issue list was read whole.
 pub(crate) fn ideate_once(env: &IdeateEnv, opts: &IdeateOpts) -> IdeateReport {
     let mut report = IdeateReport::default();
-    let issues = match env.lister.list_team_issues(env.team) {
+    let issues = match env.lister.list_team_work_items(env.team) {
         Ok(issues) => issues,
         Err(e) => {
             report.errors.push(format!("the issues of {} could not be read: {e}", env.team));
@@ -192,7 +192,7 @@ mod tests {
 
     struct Lister(Result<Vec<TeamIssue>, SourceError>);
     impl TeamLister for Lister {
-        fn list_team_issues(&self, _: &str) -> Result<Vec<TeamIssue>, SourceError> {
+        fn list_team_work_items(&self, _: &str) -> Result<Vec<TeamIssue>, SourceError> {
             self.0.clone()
         }
     }

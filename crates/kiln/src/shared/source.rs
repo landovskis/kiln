@@ -8,7 +8,9 @@ use std::time::Duration;
 pub use kiln_core::code_host::{BranchPrs, PrSource};
 use kiln_core::facts::{IssueFacts, PrFacts, RawIssue, WorktreeFacts};
 use kiln_core::record::parse_record;
-pub use kiln_core::tracker::{IssueReader, IssueSource, IssueText, SourceError, TeamIssue, TeamLister};
+pub use kiln_core::tracker::{
+    SourceError, TeamLister, TeamWorkItem as TeamIssue, WorkItemReader as IssueReader, WorkItemSource as IssueSource, WorkItemText as IssueText,
+};
 
 /// A credential. It has no `Display`, and its `Debug` never shows the value.
 #[derive(Clone)]
@@ -89,7 +91,7 @@ mod tests {
     // new required method fails to compile.
     struct Reads;
     impl IssueSource for Reads {
-        fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
+        fn work_items_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
             Ok(vec![])
         }
     }
@@ -106,7 +108,7 @@ mod tests {
 
     #[test]
     fn the_traits_have_no_write_method() {
-        assert!(Reads.issues_for_team("t", &[], "Done", 0).unwrap().is_empty());
+        assert!(Reads.work_items_for_team("t", &[], "Done", 0).unwrap().is_empty());
         assert_eq!(Reads.prs_for_branch("b").unwrap(), BranchPrs { pr: None, merged: false });
         assert_eq!(Reads.worktree("CLM-1").unwrap(), None);
     }

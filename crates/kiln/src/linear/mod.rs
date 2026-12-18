@@ -131,7 +131,7 @@ impl LinearClient {
 }
 
 impl IssueSource for LinearClient {
-    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
+    fn work_items_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
         // The open states, or the done state if updated since `done_since`:
         // Linear may close an issue when its PR merges, and it then waits for its deploy.
         let query = format!(
@@ -162,7 +162,7 @@ impl IssueSource for LinearClient {
 }
 
 impl TeamLister for LinearClient {
-    fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError> {
+    fn list_team_work_items(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError> {
         let query = format!(
             "query($team: String!, $after: String) {{ \
              issues(first: {PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
@@ -221,7 +221,7 @@ impl LinearClient {
 }
 
 impl IssueReader for LinearClient {
-    fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
+    fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
         // Linear takes an identifier such as `CLM-12` where an id is asked for.
         let query = format!("query($id: String!) {{ issue(id: $id) {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} }}");
         let data = self.query(&query, json!({ "id": identifier }))?;
@@ -376,7 +376,7 @@ impl QueueSource for LinearClient {
         self.issues_in_state(team, state, &fields)?.iter().map(candidate_of).collect()
     }
 
-    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+    fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
         let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
         nodes
             .iter()
@@ -546,7 +546,7 @@ mod tests {
                 other => panic!("unexpected cursor {other:?}"),
             }
         });
-        let issues = client(url).issues_for_team("Cityloom", &["Todo".into(), "In Progress".into()], "Done", SINCE).unwrap();
+        let issues = client(url).work_items_for_team("Cityloom", &["Todo".into(), "In Progress".into()], "Done", SINCE).unwrap();
         let ids: Vec<&str> = issues.iter().map(|i| i.key.identifier.as_str()).collect();
         assert_eq!(ids, ["CLM-12", "CLM-13"]);
         assert_eq!(issues[0].key.repo, "o/r");
@@ -583,7 +583,7 @@ mod tests {
             };
             (200, json!({"data": {"issues": {"nodes": nodes, "pageInfo": info}}}).to_string())
         });
-        let issues = client(url).list_team_issues("Cityloom").unwrap();
+        let issues = client(url).list_team_work_items("Cityloom").unwrap();
         let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
         assert_eq!(ids, ["CLM-1", "CLM-2", "CLM-3", "CLM-4"]);
     }
@@ -597,7 +597,7 @@ mod tests {
             ], "pageInfo": {"hasNextPage": false, "endCursor": null}}}});
             (200, body.to_string())
         });
-        let issues = client(url).list_team_issues("Cityloom").unwrap();
+        let issues = client(url).list_team_work_items("Cityloom").unwrap();
         assert_eq!(
             issues,
             [
@@ -614,7 +614,7 @@ mod tests {
                 "pageInfo": {"hasNextPage": false, "endCursor": null}}}});
             (200, body.to_string())
         });
-        assert!(matches!(client(url).list_team_issues("Cityloom"), Err(SourceError::Malformed(_))));
+        assert!(matches!(client(url).list_team_work_items("Cityloom"), Err(SourceError::Malformed(_))));
     }
 
     fn queue_node(id: &str, status: &str, relations: Value, children: Value) -> Value {
@@ -671,7 +671,7 @@ mod tests {
         });
         let got = client(url.clone()).candidates("Cityloom", "Todo").unwrap();
         assert_eq!([got[0].project_id.as_deref(), got[1].project_id.as_deref(), got[2].project_id.as_deref()], [Some("proj-1"), None, None]);
-        let working = client(url).working_issues("Cityloom", "In Progress").unwrap();
+        let working = client(url).working_items("Cityloom", "In Progress").unwrap();
         assert_eq!(working[0].project_id.as_deref(), Some("proj-1"));
     }
 
@@ -713,7 +713,7 @@ mod tests {
             let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
             (200, page(vec![node], None))
         });
-        let got = client(url).working_issues("Cityloom", "In Progress").unwrap();
+        let got = client(url).working_items("Cityloom", "In Progress").unwrap();
         assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
     }
 
@@ -772,7 +772,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        let issues = client(url).issues_for_team("Cityloom", &["Todo".into()], "Done", SINCE).unwrap();
+        let issues = client(url).work_items_for_team("Cityloom", &["Todo".into()], "Done", SINCE).unwrap();
         let bodies: Vec<String> = issues[0].comments.iter().map(|c| c.body.clone()).collect();
         assert_eq!(bodies.len(), 120);
         assert_eq!(bodies[0], "comment 0");
@@ -783,7 +783,7 @@ mod tests {
     fn the_token_never_appears_in_an_error_or_debug_output() {
         let url = serve(|_, _| (401, r#"{"errors":[{"message":"Authentication required"}]}"#.to_string()));
         let c = client(url);
-        let error = c.issues_for_team("Cityloom", &[], "Done", SINCE).unwrap_err();
+        let error = c.work_items_for_team("Cityloom", &[], "Done", SINCE).unwrap_err();
         assert_eq!(error, SourceError::Status(401));
         assert!(!error.to_string().contains("lin_api_SECRET"));
         assert!(!format!("{error:?}").contains("lin_api_SECRET"));
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn a_repeated_cursor_on_issues_is_an_error_not_a_loop() {
         let url = serve(|_, _| (200, stuck_issues_page()));
-        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
+        assert!(matches!(client(url).work_items_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
     }
 
     #[test]
@@ -813,7 +813,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
+        assert!(matches!(client(url).work_items_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("cursor")));
     }
 
     #[test]
@@ -823,7 +823,7 @@ mod tests {
             let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (200, json!({"data": {"issues": {"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": format!("c{n}")}}}}).to_string())
         });
-        assert!(matches!(client(url).issues_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("pages")));
+        assert!(matches!(client(url).work_items_for_team("Cityloom", &[], "Done", SINCE), Err(SourceError::Malformed(m)) if m.contains("pages")));
     }
 
     #[test]
@@ -884,7 +884,7 @@ mod tests {
             };
             (200, answer.to_string())
         });
-        let issue = client(url).issue("CLM-7").unwrap();
+        let issue = client(url).work_item("CLM-7").unwrap();
         assert_eq!((issue.identifier.as_str(), issue.title.as_str(), issue.description.as_str()), ("CLM-7", "Title 7", "Description 7"));
         assert_eq!(issue.labels, ["bug", "S-feasible"]);
         assert_eq!(issue.comments.len(), 60);
@@ -898,9 +898,9 @@ mod tests {
             node["description"] = Value::Null;
             (200, json!({"data": {"issue": node}}).to_string())
         });
-        assert_eq!(client(url).issue("CLM-7").unwrap().description, "");
+        assert_eq!(client(url).work_item("CLM-7").unwrap().description, "");
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
-        assert!(matches!(client(url).issue("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
+        assert!(matches!(client(url).work_item("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::linear::LinearClient;
 use crate::shared::source::SourceError;
-pub use kiln_core::tracker::{IssueCreator, IssueWriter, ProposalWriter};
+pub use kiln_core::tracker::{ProposalWriter, WorkItemCreator as IssueCreator, WorkItemWriter as IssueWriter};
 
 /// A list of `{ id name }` nodes; `hasNextPage` is asked so a cut list is seen.
 const LIST: &str = "{ nodes { id name } pageInfo { hasNextPage } }";

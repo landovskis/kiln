@@ -364,7 +364,7 @@ impl World {
 }
 
 impl IssueSource for World {
-    fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
+    fn work_items_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
         let mut all = vec![self.raw()];
         all.extend(self.s.borrow().extra.clone());
         Ok(all)
@@ -372,7 +372,7 @@ impl IssueSource for World {
 }
 
 impl IssueReader for World {
-    fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
+    fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
         let s = self.s.borrow();
         if s.read_fail {
             return Err(SourceError::Transport("linear is down".into()));
@@ -1584,15 +1584,15 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
     // done exactly as when it is alone, and the second is not so much as read: nothing is pushed, opened or written for it.
     struct Two<'a>(&'a Rig);
     impl IssueSource for Two<'_> {
-        fn issues_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
+        fn work_items_for_team(&self, _: &str, _: &[String], _: &str, _: i64) -> Result<Vec<RawIssue>, SourceError> {
             let second = RawIssue { key: IssueKey { repo: "o/r".into(), identifier: "CLM-8".into() }, branch: "clm-8-other-page".into(), ..self.0.w.raw() };
             Ok(vec![self.0.w.raw(), second])
         }
     }
     impl IssueReader for Two<'_> {
-        fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
+        fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
-            self.0.w.issue(identifier)
+            self.0.w.work_item(identifier)
         }
         fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
             self.0.w.recent_with_labels(team, labels, limit)

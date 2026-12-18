@@ -207,7 +207,7 @@ fn run_one(env: &Env, texts: &Texts, issue: &IssueText) -> (Result<Value, String
 /// `kiln station run triage <IDENTIFIER>`: prints the verdict JSON and the attempt id on stdout, and progress on
 /// stderr. Returns the exit code.
 pub fn station_run(env: &Env, identifier: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let issue = match env.issues.issue(identifier) {
+    let issue = match env.issues.work_item(identifier) {
         Ok(issue) => issue,
         Err(e) => {
             let _ = writeln!(err, "{identifier} could not be read from Linear: {e}");
@@ -441,7 +441,7 @@ mod tests {
     }
 
     impl IssueReader for FakeIssues {
-        fn issue(&self, identifier: &str) -> Result<IssueText, SourceError> {
+        fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             self.calls.borrow_mut().push(format!("issue {identifier}"));
             self.issues.iter().find(|i| i.identifier == identifier).cloned().ok_or(SourceError::Status(404))
         }

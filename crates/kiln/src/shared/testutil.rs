@@ -86,8 +86,8 @@ pub struct FakeIssues {
 }
 
 impl IssueSource for FakeIssues {
-    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
-        self.calls.borrow_mut().push(format!("issues_for_team {team} {} done {done_state} since {done_since}", states.join(",")));
+    fn work_items_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError> {
+        self.calls.borrow_mut().push(format!("work_items_for_team {team} {} done {done_state} since {done_since}", states.join(",")));
         self.by_team.get(team).cloned().unwrap_or(Ok(vec![]))
     }
 }

@@ -969,7 +969,7 @@ impl<R: GhRunner> LiveSources<'_, R> {
         teams.dedup();
         let mut out = Vec::new();
         for team in teams {
-            for raw in self.issues.issues_for_team(team, &states, &cfg.done_state, self.now - DONE_WINDOW_SECS).map_err(text)? {
+            for raw in self.issues.work_items_for_team(team, &states, &cfg.done_state, self.now - DONE_WINDOW_SECS).map_err(text)? {
                 let Some(project) = routes.route(raw.project_id.as_deref()) else {
                     continue;
                 };

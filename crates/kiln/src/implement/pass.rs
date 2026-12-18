@@ -415,7 +415,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
         // A lease that ran out is stopped before it is deleted; a process that cannot be shown to be ours is reported.
         report.errors.extend(env.gates.sweep((env.now)()).into_iter().map(|why| format!("a step that ran out could not be stopped: {why}")));
     }
-    let mut issues = match working_issues(env, opts) {
+    let mut issues = match working_items(env, opts) {
         Ok(issues) => issues,
         Err(e) => {
             report.errors.push(e);
@@ -479,7 +479,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
 /// The working issues of every configured project's team that a configured project holds, and that the pass's restriction
 /// (`opts.project`, `opts.issue`) admits. This is the pass's only candidate list: the start-up sweep of the gates and each
 /// issue's own steps do not depend on it.
-fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIssue>, String> {
+fn working_items(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIssue>, String> {
     let routes = Projects::new(env.cfg);
     let scope = Scope::new(env.cfg, opts.project.as_deref(), opts.issue.as_deref());
     let mut teams: Vec<&str> = Vec::new();
@@ -492,7 +492,8 @@ fn working_issues(env: &ImplementEnv, opts: &ImplementOpts) -> Result<Vec<RawIss
     let mut found = Vec::new();
     for team in teams {
         let states = [env.cfg.place.working.clone()];
-        let raws = env.issues.issues_for_team(team, &states, &env.cfg.done_state, now).map_err(|e| format!("the issues of {team} could not be read: {e}"))?;
+        let raws =
+            env.issues.work_items_for_team(team, &states, &env.cfg.done_state, now).map_err(|e| format!("the issues of {team} could not be read: {e}"))?;
         found.extend(raws.into_iter().filter(|raw| {
             raw.state == env.cfg.place.working
                 && routes.route(raw.project_id.as_deref()).is_some()
@@ -535,7 +536,7 @@ fn describe(step: Step, flow: Flow) -> String {
 /// Reads the issue, its PR and its worktree afresh; any failure is the issue's alone (nothing is written for it).
 fn read_facts(env: &ImplementEnv, raw: &RawIssue) -> Result<(IssueFacts, IssueText), String> {
     let id = &raw.key.identifier;
-    let text = env.reader.issue(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))?;
+    let text = env.reader.work_item(id).map_err(|e| format!("{id} could not be read from Linear: {e}"))?;
     let BranchPrs { pr, merged } = env.prs.prs_for_branch(&raw.branch).map_err(|e| format!("the PR of {id} could not be read: {e}"))?;
     let wt = env.worktrees.worktree(id).map_err(|e| format!("the worktree of {id} could not be read: {e}"))?;
     let fresh = RawIssue { labels: text.labels.clone(), comments: text.comments.clone(), ..raw.clone() };
@@ -715,7 +716,7 @@ fn plan_body(facts: &IssueFacts, text: &IssueText, trust: &Trust) -> Option<Stri
 fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<(), End> {
     let text = redact(&shown(text), env.secrets);
     let body = implement_text::handed_back_implement(STATION, round, &text);
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let asked = now
         .comments
         .iter()
@@ -940,7 +941,7 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
     let id = cx.id;
     interrupted(env)?;
     // Read again: the record may be there (a pass killed after it), and then nothing is written.
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = tests_flow::recorded(env, cx, &now);
     if !recorded {
         match env.pubr.remote_head(&cx.ws.dir, &cx.raw.branch) {
@@ -1023,7 +1024,7 @@ fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
         .map_err(|e| End::Failed(format!("the review cannot be recorded: {e}")))?;
     let body = redact(&body, env.secrets);
     interrupted(env)?;
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = now
         .comments
         .iter()
@@ -1320,7 +1321,7 @@ fn post_pr_record(env: &ImplementEnv, cx: &Ctx, number: u64, url: &str) -> Resul
     if pr_number_of(url, &env.cfg.repo) != Some(number) {
         return failed(format!("{url:?} is not the address of PR #{number} in {}, so no record names it", env.cfg.repo));
     }
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = now.comments.iter().filter_map(parse_record).any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Pr { url: u } if u == url));
     if !recorded {
         env.writer.post_comment(id, &implement_text::pr_record(url)).map_err(|e| End::Failed(format!("{id}: the PR record could not be posted: {e}")))?;

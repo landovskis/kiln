@@ -246,7 +246,7 @@ pub(in crate::implement::pass) fn pass(env: &ImplementEnv, cx: &Ctx, report: &st
     interrupted(env)?;
     // Read again: the record may be there (a pass killed after it), and then nothing is written; the push before it is skipped when
     // origin already has the head.
-    let now = env.reader.issue(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     if !recorded(env, cx, &now) {
         push(env, cx)?;
         interrupted(env)?;

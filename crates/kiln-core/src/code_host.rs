@@ -30,7 +30,7 @@ pub trait PrSource {
 }
 
 pub trait OpenPrs {
-    /// The open PRs of the repository whose head is an issue's branch and whose author is a Bot.
+    /// The open PRs of the repository whose head is a work item's branch and whose author is a Bot.
     fn open_factory_prs(&self) -> Result<u32, SourceError>;
 }
 

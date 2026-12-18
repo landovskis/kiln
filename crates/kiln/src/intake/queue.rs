@@ -5,7 +5,7 @@ use kiln_core::queue::{Candidate, QueueConfig, Room, Skip, rank, room, skip_reas
 
 use crate::shared::source::{PrSource, SourceError};
 pub use kiln_core::code_host::OpenPrs;
-pub use kiln_core::tracker::{QueueSource, WorkingIssue};
+pub use kiln_core::tracker::{QueueSource, WorkingItem as WorkingIssue};
 
 pub trait TakenElsewhere {
     /// A worktree `<worktrees>/clm-<n>` exists, or an origin branch `<branch>*` has a PR of any author.
@@ -42,7 +42,7 @@ pub fn pick(
     elsewhere: &dyn TakenElsewhere,
 ) -> Result<Pick, SourceError> {
     let mut in_flight = 0;
-    for issue in src.working_issues(team, working)? {
+    for issue in src.working_items(team, working)? {
         if issue.labels.iter().any(|l| cfg.wait_labels.contains(l)) {
             continue;
         }
@@ -175,7 +175,7 @@ mod tests {
             }
             Ok(self.by_state.get(state).cloned().unwrap_or_default())
         }
-        fn working_issues(&self, _: &str, _: &str) -> Result<Vec<WorkingIssue>, SourceError> {
+        fn working_items(&self, _: &str, _: &str) -> Result<Vec<WorkingIssue>, SourceError> {
             Ok(self.working.clone())
         }
     }
