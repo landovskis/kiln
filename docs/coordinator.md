@@ -72,6 +72,11 @@ or GitHub, and nothing to git in the repository it is pointed at. With a `[works
 [Products and repositories](#products-and-repositories)) shadow mode and the other single-repository commands first clone the
 paired repository if it is missing and fast-forward the managed clone. The Linear key is read-only.
 
+Kiln's own HTTPS clients (Linear, the deploy loop's site probe, SonarCloud) trust the built-in Mozilla list of roots.
+Behind a proxy that re-signs HTTPS, set `SSL_CERT_FILE` to a PEM bundle that holds the proxy's root (and the public roots
+you still need): its certificates then replace the built-in list, as OpenSSL reads that variable. A variable that names
+no readable file, or a file with no certificate, leaves the built-in list. `git` and `gh` read their own settings.
+
 ## Products and repositories
 
 By default Kiln works on the one repository named by `--root`. A `[workspace]` section lets a `[[products]]` entry list the
