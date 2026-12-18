@@ -51,7 +51,7 @@ pub trait Gate<C> {
 pub trait Task<C> {
     fn name(&self) -> &'static str;
     /// Checked in order; the task is done when every one passes.
-    fn gates(&self) -> &[Box<dyn Gate<C>>];
+    fn gates(&self) -> Vec<&dyn Gate<C>>;
     /// How many times one pass may run the task while its gates say `NotPassed`.
     fn max_runs(&self) -> u32 {
         2
@@ -78,7 +78,7 @@ pub struct Loop<C> {
 fn first_not_passed<'a, C>(task: &'a dyn Task<C>, cx: &C, round: u32, checks: &mut Vec<GateRun<'a, C>>) -> Option<(&'static str, Check)> {
     for gate in task.gates() {
         let check = gate.check(cx);
-        checks.push(GateRun { gate: gate.as_ref(), round, check: check.clone() });
+        checks.push(GateRun { gate, round, check: check.clone() });
         if check != Check::Passed {
             return Some((gate.name(), check));
         }
@@ -202,8 +202,8 @@ mod tests {
         fn name(&self) -> &'static str {
             self.name
         }
-        fn gates(&self) -> &[Box<dyn Gate<Cx>>] {
-            &self.gates
+        fn gates(&self) -> Vec<&dyn Gate<Cx>> {
+            self.gates.iter().map(|g| g.as_ref()).collect()
         }
         fn max_runs(&self) -> u32 {
             self.max_runs
@@ -364,8 +364,8 @@ mod tests {
             fn name(&self) -> &'static str {
                 "merge"
             }
-            fn gates(&self) -> &[Box<dyn Gate<Cx>>] {
-                &self.0
+            fn gates(&self) -> Vec<&dyn Gate<Cx>> {
+                self.0.iter().map(|g| g.as_ref()).collect()
             }
             fn run<'a>(&'a self, cx: &mut Cx, _: Option<&str>, _: &mut GuardLog<'a, '_>) -> Ran {
                 match G("main unchanged").check(cx) {

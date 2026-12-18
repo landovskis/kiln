@@ -56,13 +56,13 @@ pub trait Guard {
 /// A task done by a model station. Its [`Task`] implementation is the one below.
 pub trait AgentTask<C> {
     fn name(&self) -> &'static str;
-    fn gates(&self) -> &[Box<dyn Gate<C>>];
+    fn gates(&self) -> Vec<&dyn Gate<C>>;
     fn max_runs(&self) -> u32 {
         2
     }
     fn station(&self) -> &'static str;
     fn prompt(&self, cx: &C, problems: Option<&str>) -> String;
-    fn guards(&self) -> &[Box<dyn Guard>];
+    fn guards(&self) -> Vec<&dyn Guard>;
     /// Runs the station under `policy` through the context's sandbox port. An error is the task's run (failed, stop).
     fn call(&self, cx: &mut C, prompt: &str, policy: &SandboxPolicy) -> Result<AgentOutput, Ran>;
     /// Takes output every after guard allowed: imports it, posts what it says.
@@ -73,7 +73,7 @@ impl<C, T: AgentTask<C>> Task<C> for T {
     fn name(&self) -> &'static str {
         AgentTask::name(self)
     }
-    fn gates(&self) -> &[Box<dyn Gate<C>>] {
+    fn gates(&self) -> Vec<&dyn Gate<C>> {
         AgentTask::gates(self)
     }
     fn max_runs(&self) -> u32 {
@@ -84,7 +84,7 @@ impl<C, T: AgentTask<C>> Task<C> for T {
         let mut policy = SandboxPolicy::default();
         for guard in guards.iter().filter(|g| g.when() == When::Before) {
             guard.limit(&mut policy);
-            log.record(guard.as_ref(), Verdict::Allow);
+            log.record(*guard, Verdict::Allow);
         }
         let mut prompt = self.prompt(cx, problems);
         let mut retried = false;
@@ -101,7 +101,7 @@ impl<C, T: AgentTask<C>> Task<C> for T {
                     Verdict::Refuse(why) => refused = refused.or_else(|| Some((guard.name(), why.clone()))),
                     Verdict::Retry(why) => retry = retry.or_else(|| Some((guard.name(), why.clone()))),
                 }
-                log.record(guard.as_ref(), verdict);
+                log.record(*guard, verdict);
             }
             if let Some((guard, why)) = refused {
                 return Ran::Refused { guard, why };
@@ -183,8 +183,8 @@ mod tests {
         fn name(&self) -> &'static str {
             "review"
         }
-        fn gates(&self) -> &[Box<dyn Gate<Cx>>] {
-            &self.gates
+        fn gates(&self) -> Vec<&dyn Gate<Cx>> {
+            self.gates.iter().map(|g| g.as_ref()).collect()
         }
         fn station(&self) -> &'static str {
             "reviewer"
@@ -192,8 +192,8 @@ mod tests {
         fn prompt(&self, _: &Cx, problems: Option<&str>) -> String {
             format!("review; problems: {}", problems.unwrap_or("none"))
         }
-        fn guards(&self) -> &[Box<dyn Guard>] {
-            &self.guards
+        fn guards(&self) -> Vec<&dyn Guard> {
+            self.guards.iter().map(|g| g.as_ref()).collect()
         }
         fn call(&self, cx: &mut Cx, prompt: &str, policy: &SandboxPolicy) -> Result<AgentOutput, Ran> {
             cx.calls.push((prompt.into(), policy.clone()));
