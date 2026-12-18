@@ -30,7 +30,7 @@ rectangle "Tests flow" as tests #F4F4F4 {
 }
 rectangle "CI flow (new)" as ci #F4F4F4 {
   rectangle "Intake\n<i>plan</i>" as XI
-  rectangle "Build\n<i>CI config only (reversed guard),</i>\n<i>test-scripts, push, review, PR,</i>\n<i>prepare; a person always approves</i>" as XM
+  rectangle "Build\n<i>CI/CD agent: CI config only,</i>\n<i>test-scripts, push, review, PR,</i>\n<i>prepare; a person always approves</i>" as XM
   rectangle "Merge" as XG
   rectangle "Deploy\n<i>nothing to deploy</i>" as XD
 }
