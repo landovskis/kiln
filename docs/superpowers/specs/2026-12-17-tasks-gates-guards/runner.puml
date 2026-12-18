@@ -1,6 +1,6 @@
 @startuml kiln-loop-runner
 skinparam shadowing false
-title Loop::run: tasks in order; a task is done when its gates pass
+title Loop::run builds a LoopRun: tasks in order; a task is done when its gates pass; its ended is set once
 start
 :read the context C (facts, ports);
 while (next task?) is (yes)
@@ -8,7 +8,7 @@ while (next task?) is (yes)
   if (all Passed?) then (yes)
     :done already;\n(a later pass resuming);
   elseif (Running or HandBack?) then (yes)
-    :Ended::BlockedAt { task, gate, check };
+    :ended = BlockedAt { task, gate, check };
     note right: Running: the next pass reads it\nHandBack: a person decides
     stop
   else (NotPassed)
@@ -18,7 +18,7 @@ while (next task?) is (yes)
         :run the station (with the gates' problems);
         :every After guard judges the output;
         if (a guard refuses?) then (yes)
-          :nothing imported;\nEnded::RefusedAt { task, guard };
+          :nothing imported;\nended = RefusedAt { task, guard };
           stop
         endif
         :accept(C, output);
@@ -26,7 +26,7 @@ while (next task?) is (yes)
         :task.run(C, problems);
       endif
       if (Failed or Stop?) then (yes)
-        :Ended::FailedAt / Stopped;
+        :ended = FailedAt / Stopped;
         stop
       endif
       :check the gates again;
@@ -34,11 +34,11 @@ while (next task?) is (yes)
     if (all Passed?) then (yes)
       :read C again;
     else (no)
-      :Ended::BlockedAt\n(NotPassed with no rounds left → hand back;\nRunning → next pass);
+      :ended = BlockedAt\n(NotPassed with no rounds left → hand back;\nRunning → next pass);
       stop
     endif
   endif
 endwhile (no more)
-:Ended::Finished;
+:ended = Finished;
 stop
 @enduml

@@ -46,7 +46,7 @@ interface AnyLoop <<trait>> {
 class "Loop<C>" as Loop <<struct>> {
   tasks : Box<dyn Task<C>>[*]  <i>in order</i>
   --
-  run(item : Item, cx : &mut C) : LoopRun<C>
+  run(item : Item, cx : &mut C) : LoopRun<C>  <i>holds the Ended</i>
 }
 interface "Task<C>" as Task <<trait>> {
   name() : &'static str
@@ -109,13 +109,6 @@ enum Verdict {
   Allow
   {field} Refuse(why)
   {field} Retry(why)
-}
-enum Ended {
-  Finished
-  BlockedAt { task, gate, check }
-  FailedAt { task, why }
-  RefusedAt { task, guard, why }
-  {field} Stopped(Stop)
 }
 
 Product *-- "1..*" FlowPipeline

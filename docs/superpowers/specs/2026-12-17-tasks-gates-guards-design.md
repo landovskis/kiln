@@ -393,14 +393,6 @@ pub enum PhaseName { Intake, Build, Merge, Deploy, Ideate }   // the daemon's ke
 
 /// The pipeline an issue's triage chose.
 pub struct FlowPipeline { pub flow: Flow, pub phases: Vec<Phase> }  // in order
-
-pub enum Ended {
-    Finished,
-    BlockedAt { task: &'static str, gate: &'static str, check: Check },
-    FailedAt { task: &'static str, why: String },
-    RefusedAt { task: &'static str, guard: &'static str, why: String },
-    Stopped(Stop),
-}
 ```
 
 Each loop has its own context type `C`: its facts and its ports (Linear, GitHub, git, the sandbox runner, the store). No loop
@@ -431,13 +423,19 @@ pub struct ProductRun<'a> { pub product: &'a Product, pub flows: Vec<FlowRun<'a>
 pub struct FlowRun<'a> { pub flow: &'a FlowPipeline, pub issue: IssueId, pub at: Option<&'a Phase> }
 
 /// One pass of a phase's loop, in one repository (in one product for intake and ideate): today's `*_passes` row.
-pub struct PhaseRun<'a> {
-    pub phase: &'a Phase, pub repo: Option<&'a str>,
-    pub items: Vec<Box<dyn AnyLoopRun + 'a>>, pub stopped: Option<Stop>,
-}
+pub struct PhaseRun<'a> { pub phase: &'a Phase, pub repo: Option<&'a str>, pub items: Vec<Box<dyn AnyLoopRun + 'a>> }
 
 /// One item's run of a loop: the tasks it reached, in order, and how it ended.
 pub struct LoopRun<'a, C> { pub r#loop: &'a Loop<C>, pub item: Item, pub tasks: Vec<TaskRun<'a, C>>, pub ended: Ended }
+
+/// How a loop's run on one item ended. Only `LoopRun` holds one.
+pub enum Ended {
+    Finished,
+    BlockedAt { task: &'static str, gate: &'static str, check: Check },
+    FailedAt { task: &'static str, why: String },
+    RefusedAt { task: &'static str, guard: &'static str, why: String },
+    Stopped(Stop),
+}
 
 /// One task's run: every check of its gates, every run of the task, every guard's verdict.
 pub struct TaskRun<'a, C> {
@@ -464,6 +462,9 @@ What this gives:
   run's `'a` is no longer than the daemon's life; the definitions are `Send + Sync` (no `RefCell`, no counters inside a task).
 - **State has one place.** Rounds used, a guard's retries, the checks a task went through: today they are locals of each
   pass and counters of the merge station. In a run they are fields, and the runner's tests read them.
+- **How a run ended lives on `LoopRun` only.** No other run, definition or return value holds an `Ended`: `Loop::run`
+  returns the `LoopRun`, and everything else reads `ended` from it. A pass that stops (`Ran::Stop`) has no field of its own:
+  its `PhaseRun` stopped when its last `LoopRun` ended `Stopped`, and a pass row's `stopped_on` is read from there.
 - **A run says what it ran by reference, not by name.** `Ended` keeps names (`&'static str`) because it is stored; a run
   reaches the task, gate or guard itself, so the GUI and the tests need no lookup by name.
 - **A run is not kept across passes.** What carries from one pass to the next is still the records, the labels, Linear's
@@ -547,7 +548,7 @@ Ideate: *propose* (agent: ideate station; gate: `select()` leaves proposals to f
 
 ## Recording
 
-`Ended::BlockedAt { task, gate, check }` and `RefusedAt { task, guard, … }` are what the GUI and the status table lack. The
+A `LoopRun`'s `ended`, `BlockedAt { task, gate, check }` or `RefusedAt { task, guard, … }`, is what the GUI and the status table lack. The
 first step keeps today's rows (`*_passes.stopped_on`, `station_attempts.detail`) and writes the task and gate or guard names
 into them in a fixed form: a `PhaseRun` is a `*_passes` row, and each of its `LoopRun`s gives its item's `Ended`. A table of
 its own (one row per blocked run, with its `TaskRun`s and `GateRun`s) is a later change, with its own note.
@@ -556,8 +557,8 @@ its own (one row per blocked run, with its `TaskRun`s and `GateRun`s) is a later
 
 Each step is test-driven and passes `just check` on its own:
 
-1. `kiln-core/src/task.rs` and `run.rs`: the traits, `Check`, `Ran`, `Ended`, `Loop::run` and the run classes (`LoopRun`,
-   `TaskRun`, `GateRun`), with tests of the runner over fake tasks and gates that read the returned run (order; a task whose
+1. `kiln-core/src/task.rs` and `run.rs`: the traits, `Check`, `Ran`, `Loop::run` and the run classes (`LoopRun` with its
+   `Ended`, `TaskRun`, `GateRun`), with tests of the runner over fake tasks and gates that read the returned run (order; a task whose
    gates pass is not run and has one `GateRun`; a task is run, then its gates checked again; a second `NotPassed` hands back
    with two `Ran`s; `Running` waits; a gate checked again inside a task). `PhaseRun` comes with step 3,
    `ProductRun` and `FlowRun` with step 6.

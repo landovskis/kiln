@@ -41,15 +41,24 @@ package "runs (one pass, kiln-core/src/run.rs, plain data)" as runs {
     phase : &'a Phase
     repo : &'a str [0..1]
     items : Box<dyn AnyLoopRun>[*]
-    stopped : Stop[0..1]
     --
-    <i>one pass of a phase's loop: a *_passes row</i>
+    <i>one pass of a phase's loop: a *_passes row;</i>
+    <i>stopped when its last LoopRun ended Stopped</i>
   }
   class "LoopRun<'a, C>" as LoopRun <<struct>> {
     loop : &'a Loop<C>
     item : Item
     tasks : TaskRun[*]  <i>in order</i>
     ended : Ended  <i>from the last TaskRun</i>
+  }
+  enum Ended {
+    Finished
+    BlockedAt { task, gate, check }
+    FailedAt { task, why }
+    RefusedAt { task, guard, why }
+    {field} Stopped(Stop)
+    --
+    <i>held by LoopRun only</i>
   }
   interface AnyLoopRun <<trait>> {
     item() : &Item
@@ -76,6 +85,7 @@ package "runs (one pass, kiln-core/src/run.rs, plain data)" as runs {
 ProductRun *-- "*" FlowRun
 PhaseRun *-- "*" AnyLoopRun
 AnyLoopRun <|.. LoopRun
+LoopRun *-- "1" Ended
 LoopRun *-- "*" TaskRun
 TaskRun *-- "*" GateRun
 TaskRun *-- "*" GuardRun
