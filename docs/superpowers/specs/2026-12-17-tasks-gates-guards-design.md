@@ -4,13 +4,16 @@ Date: 2026-12-17. Status: waiting for approval.
 
 ## Intent
 
-Give the factory one shape at every level: a flow is a pipeline of phases, each phase has its own loop, a loop is a list of
+Give the factory one shape at every level: each product is worked on its own, in parallel with the others; a product's issues
+go through flows; a flow is a pipeline of phases, each phase has its own loop, a loop is a list of
 tasks run in order, each blocked by gates, and a task run by an agent also has guards. Today the loops are shared by every
 flow and branch on the flow inside; each loop has its own shape; and what says a task is done, or what an agent may do, is
 spread through its pass's code.
 
 ## Terms
 
+- **Product**: a `[[products]]` entry of `kiln.toml`: a Linear team and its GitHub repositories. Products are worked in
+  parallel, each with its own flows, phases and loops.
 - **Flow**: the path an issue takes, chosen by its triage: the **implement** flow (a change to the product's code; today's
   `Flow::Code`), the **docs** flow, the **tests** flow, and a new **CI** flow (a change to CI configuration only). A flow is a
   pipeline of phases.
@@ -41,6 +44,7 @@ says "Kiln guard" where it could be read either way.
 
 ## Goals
 
+- Products are worked in parallel: one product's slow pass, stop or failure does not hold up another's.
 - Every flow is a declared pipeline of phases, and every phase's loop a declared, ordered list of tasks; neither needs its
   pass read to be understood.
 - Where an issue is follows from the pipeline: its phase is the first one whose tasks are not all done.
@@ -131,7 +135,7 @@ What today's merge loop assumes and must change:
   while batches go one at a time; it would gain a flow only if they ran at once.
 - One integration worktree (`[merge] integration_dir`) is enough while batches go one at a time.
 - Each batch raises the version once, by the highest level of its PRs. A CI batch's PRs ask for `Release: none`: whether
-  CityLoom's version check passes an integration branch with no raise is to be checked before the CI flow (step 8).
+  CityLoom's version check passes an integration branch with no raise is to be checked before the CI flow (step 9).
 
 The deploy phase is unchanged in shape: it already judges each merge commit on its own, so a batch per flow is a deploy per
 flow.
@@ -175,7 +179,7 @@ sets its model, memory and time. Its guards:
 Its work is reviewed by the reviewer, and its PR always waits for a person's approval.
 
 Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, CityLoom's factory must know
-it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of work (step 8), with a note of its own.
+it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of work (step 9), with a note of its own.
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
@@ -190,6 +194,48 @@ people read stay the same.
 every flow; triage's record names the flow, and from then on the issue is in that flow's pipeline.
 
 **Ideate** works on no issue's path: it creates issues in `Proposed`. It is a loop with no flow (see **Open questions**).
+
+## Products in parallel
+
+Today Kiln runs one worker per loop kind (`daemon/worker.rs`: "a loop never overlaps itself"), and each pass works through
+the paired repositories one after another (`git::repos::each`). Each loop has one lock beside the one database
+(`implement.lock`, `deploy.lock`, `merge.lock`, `intake.lock`, `ideate.lock`). So different loops run at once, but a loop works
+one product after another, and a long build in one product holds up every other product's build phase.
+
+In this design each product has its own flows, phases and loops, and the loops of different products run at once:
+
+```
+Kiln
+└── Product (Linear team, repositories)        ← in parallel
+    └── Flow (implement, docs, tests, CI)
+        └── Phase (intake, build, merge, deploy) ← its own loop
+            └── Task, in order → Gates; agent task → Guards
+```
+
+What is a product's own:
+
+- its loops, one worker each: the worker, the lock and the `daemon_loops` row are keyed by product and loop, not by loop alone;
+- its batches and deploys: each repository has its own `main`, so the one-batch-at-a-time rule of **A batch per flow** holds per
+  repository, and two products' batches go out at once;
+- its stops: an open merge stop already belongs to one repository (`merge_stops_one_open_per_repo`) and stops only that
+  repository's dispatch;
+- its rows: the pass tables (`intake_passes`, `implement_passes`, `merge_passes`, `ideate_passes`) have no product or
+  repository column today and gain one, so the GUI and the status line can say which product a pass was for;
+- its caps: the in-flight and awaiting-approval caps (`caps.*`) are read from each repository's `.claude/factory/config.json`
+  already.
+
+What all products share, and so must be limited across them:
+
+- **the machine**: the heavy-step limit (`[implement] heavy_limit`, the gate and app sandboxes) counts every product's steps,
+  and is shared fairly, so one product's queue does not take every slot;
+- **the Claude account**: one sign-in and one usage limit. A Claude stop (signed out, limit reached) in any product stops every
+  product's agent tasks, not only the pass that met it;
+- **the services**: the Linear key, `gh` and the GitHub App, and their rate limits;
+- **the store**: one SQLite file, written by every worker (the busy timeout of `store::BUSY_TIMEOUT` already makes writers
+  wait their turn).
+
+A product that cannot be worked (its clone fails, its configuration does not load, its team cannot be read) is skipped with
+its reason, as a repository is today, and the others go on.
 
 ## Approaches
 
@@ -251,6 +297,9 @@ pub enum Verdict { Allow, Refuse(String), Retry(String) }
 pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub commits: Vec<CommitInfo>, pub changed: Vec<PathBuf> }
 
 pub struct Loop<C> { pub kind: LoopKind, pub tasks: Vec<Box<dyn Task<C>>> }
+
+/// A product: its Linear team and repositories, worked in parallel with the others.
+pub struct Product { pub name: String, pub team: String, pub repos: Vec<String>, pub flows: Vec<FlowPipeline> }
 
 /// One stage of a flow, worked by its own loop.
 pub struct Phase { pub name: PhaseName, pub owner: LoopKind }   // Intake | Build | Merge | Deploy
@@ -375,7 +424,10 @@ Each step is test-driven and passes `just check` on its own:
    and pass, so the shadow pass and the GUI see the same places.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
-8. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
+8. Products in parallel: workers, locks and `daemon_loops` keyed by product and loop; the pass tables gain the product; the
+   heavy-step limit and a Claude stop shared across products. Its tests run two products' passes at once over fakes, and show
+   one product's stop or slow build leaving the other to go on.
+9. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
 
 Each loop moves in a pull request of its own.
 
@@ -383,6 +435,10 @@ Each loop moves in a pull request of its own.
 
 - **The checks that are not gates** (see **Not gates**) are placed in the phase's loop above. Whether some of them belong to a
   task (rounds left, the heavy-step limit, which concern one task's run) is to be decided.
+- **Fair shares.** How the heavy-step slots are shared between products (equal shares, a weight per product, or first come
+  while each gets at least one) is to be decided.
+- **A product of several repositories.** Its repositories' build and merge phases could also run in parallel with each other,
+  or one after another within the product as today. Products in parallel is assumed; repositories in parallel is not.
 - **Batches at once.** Batches are per flow and dispatched one at a time (see **A batch per flow**). Running two flows'
   batches at once would need `deploy_clear()` per flow, an open stop and an integration worktree per flow, and a way to tell
   which deploy covers which merge when two merges reach `main` close together. Not proposed.

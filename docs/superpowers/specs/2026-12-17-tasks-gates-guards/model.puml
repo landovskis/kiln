@@ -7,8 +7,16 @@ skinparam class {
   BorderColor #444444
   ArrowColor #555555
 }
-title Proposed: a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
+title Proposed: products in parallel; a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
 
+class Product <<struct>> {
+  name : String
+  team : String  <i>Linear</i>
+  repos : String[*]
+  flows : FlowPipeline[*]
+  --
+  <i>worked in parallel with the others</i>
+}
 class FlowPipeline <<struct>> {
   flow : Flow  <i>Implement | Docs | Tests | Ci</i>
   phases : Phase[*]  <i>in order</i>
@@ -93,6 +101,7 @@ enum Ended {
   {field} Stopped(Stop)
 }
 
+Product *-- "1..*" FlowPipeline
 FlowPipeline *-- "1..*" Phase : in order
 Phase --> "1" Loop : its own loop
 Loop *-- "1..*" Task : in order
