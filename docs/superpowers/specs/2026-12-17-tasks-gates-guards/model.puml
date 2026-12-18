@@ -7,8 +7,16 @@ skinparam class {
   BorderColor #444444
   ArrowColor #555555
 }
-title Proposed: tasks in order, done when their gates pass; agent tasks also have guards
+title Proposed: a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
 
+class FlowPipeline <<struct>> {
+  flow : Flow  <i>Code | Docs | Tests</i>
+  phases : Phase[*]  <i>in order</i>
+}
+class Phase <<struct>> {
+  name : PhaseName  <i>Intake | Implement | Merge | Deploy</i>
+  owner : LoopKind
+}
 class "Loop<C>" as Loop <<struct>> {
   kind : LoopKind
   tasks : Box<dyn Task<C>>[*]  <i>in order</i>
@@ -47,11 +55,11 @@ class "program gate" as ProgGate <<kind>> {
 }
 interface Guard <<trait>> {
   name() : &'static str
-  phase() : Phase
+  when() : When
   limit(policy : &mut SandboxPolicy)  <i>Before</i>
   judge(out : &AgentOutput) : Verdict  <i>After</i>
 }
-enum Phase {
+enum When {
   Before
   After
 }
@@ -85,6 +93,8 @@ enum Ended {
   {field} Stopped(Stop)
 }
 
+FlowPipeline *-- "1..*" Phase : in order
+Phase --> "1" Loop : its own loop
 Loop *-- "1..*" Task : in order
 Loop ..> Ended
 Task o-- "1..*" Gate
@@ -94,7 +104,7 @@ Gate ..> Check
 Task ..> Ran
 Task <|-- AgentTask
 AgentTask o-- "1..*" Guard
-Guard --> Phase
+Guard --> When
 Guard ..> Verdict
 Guard ..> AgentOutput
 @enduml

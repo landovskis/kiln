@@ -1,16 +1,22 @@
-# Loops as tasks, gates and guards
+# Flows, phases and loops: tasks, gates and guards
 
 Date: 2026-12-17. Status: waiting for approval.
 
 ## Intent
 
-Give every loop one shape: a loop is a list of tasks run in order, each blocked by gates; a task run by an agent also has
-guards. Today each loop has its own shape, and what says a task is done, or what an agent may do, is spread through its
-pass's code.
+Give the factory one shape at every level: a flow is a pipeline of phases, each phase has its own loop, a loop is a list of
+tasks run in order, each blocked by gates, and a task run by an agent also has guards. Today the loops are shared by every
+flow and branch on the flow inside; each loop has its own shape; and what says a task is done, or what an agent may do, is
+spread through its pass's code.
 
 ## Terms
 
-- **Loop**: intake, implement, merge, deploy or ideate. One pass runs its tasks once.
+- **Flow**: the path an issue takes, chosen by its triage: code, docs or tests (`record::Flow`). A flow is a pipeline of
+  phases.
+- **Phase**: one stage of a flow's pipeline: intake, implement, merge, deploy. An issue is in one phase at a time, and moves
+  to the next when its phase is done. Each phase has its own loop.
+- **Loop**: what works a phase. One pass of it takes the issues in its phase and runs its tasks on each; it also decides which
+  issues it takes, how many and when it stops (see **Not gates**).
 - **Task**: one unit of a loop's work, such as *write the failing tests*, *push the branch* or *post the deployed record*.
   A loop's tasks run in order.
 - **Gate**: a check that a task's work is done. It is never run by a model: it reads facts (a record, a PR's state, a
@@ -33,7 +39,9 @@ says "Kiln guard" where it could be read either way.
 
 ## Goals
 
-- Every loop is a declared, ordered list of tasks; its shape can be read without reading its pass.
+- Every flow is a declared pipeline of phases, and every phase's loop a declared, ordered list of tasks; neither needs its
+  pass read to be understood.
+- Where an issue is follows from the pipeline: its phase is the first one whose tasks are not all done.
 - A pass that stops says which task stopped and which gate or guard stopped it, as data, not only as text.
 - A task is done exactly when its gates pass: the same check says a pass may skip it and that a run of it succeeded.
 - An agent task cannot skip a guard: the run that checks them is written once, for every agent task.
@@ -60,7 +68,7 @@ says "Kiln guard" where it could be read either way.
 
 The agent tasks' guards exist too, in the sandbox runner, the import and the passes:
 
-| Guard | Phase | Today |
+| Guard | When | Today |
 | --- | --- | --- |
 | Tools and commands the station may not use | before | `sandbox/claude_cmd.rs` (`--disallowedTools` for read-only, writing and product-owner stations) |
 | Model, memory, time limit | before | `[runner.stations.<station>]` |
@@ -74,14 +82,44 @@ The agent tasks' guards exist too, in the sandbox runner, the import and the pas
 
 ### Not gates
 
-The passes also check things that say whether a task may run *now*, not whether work is done. They stay outside gates
-(see **Open questions**):
+The passes also check things that say whether a task may run *now*, not whether work is done. They are not gates. With a
+loop per phase they belong to the phase's loop, which decides which issues it takes, how many, and when it stops:
 
 - the heavy-step limit (`heavy_limit`) and a gate or capture still running;
 - the queue's room (`caps_in_flight`, `caps_awaiting_approval`, `max_open`) and `--max`;
 - a label that waits for a person, an open merge stop, a paused project;
 - rounds left (`rounds.*`, `implement_rounds`);
 - Claude signed out or its limit reached.
+
+## Flows and phases
+
+![The pipelines](2026-12-17-tasks-gates-guards/pipelines.svg)
+
+Today four loops (intake, implement, merge, deploy) are shared by every flow. The flow is read inside them: `place()` and
+`next_step()` branch on `Flow::Code`, `Docs` and `Tests`, and the implement pass runs three sets of steps. In this design each
+flow is a pipeline of its own, and each phase of it has its own loop:
+
+| Flow | Intake | Implement | Merge | Deploy |
+| --- | --- | --- | --- | --- |
+| Code | triage, plan | workspace, failing tests (`gate.py red`), implement (`gate.py green`), push, review, evidence, PR, prepare, accept, move to review | batch, test, integration PR, CI, merge, post merged | wait for the deploy, post deployed, close, remove the worktree |
+| Docs | triage, plan | workspace, write the pages (`gate.py docs`), push, review, evidence, PR, prepare, move to review | as code | as code |
+| Tests | triage, plan (`gate.py faults`) | workspace, write the tests (`gate.py tests`), push, review, evidence, PR, prepare, move to review | as code | as code |
+
+Phases with the same tasks in several flows (merge, deploy) can share one loop definition; each flow still has its own phase.
+
+**Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
+pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
+ordered steps, and what the Linear states (intake, working, review, done) stand for. The phase's loop is the issue's owner,
+today's `Placement.owner`.
+
+**Moving on.** An issue leaves a phase when the last task's gates pass. Each phase's last task moves it on as the factory does
+today (the move to working after triage, to review after acceptance, to done after the deploy), so the states other loops and
+people read stay the same.
+
+**Before the flow is known.** Triage chooses the flow, so an issue in intake has none yet. Intake's first task is the same in
+every flow; triage's record names the flow, and from then on the issue is in that flow's pipeline.
+
+**Ideate** works on no issue's path: it creates issues in `Proposed`. It is a loop with no flow (see **Open questions**).
 
 ## Approaches
 
@@ -133,7 +171,7 @@ pub trait AgentTask<C>: Task<C> {
 
 pub trait Guard {
     fn name(&self) -> &'static str;
-    fn phase(&self) -> Phase;                                         // Before | After
+    fn when(&self) -> When;                                           // Before | After
     fn limit(&self, _policy: &mut SandboxPolicy) {}                   // Before
     fn judge(&self, _out: &AgentOutput) -> Verdict { Verdict::Allow } // After
 }
@@ -143,6 +181,12 @@ pub enum Verdict { Allow, Refuse(String), Retry(String) }
 pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub commits: Vec<CommitInfo>, pub changed: Vec<PathBuf> }
 
 pub struct Loop<C> { pub kind: LoopKind, pub tasks: Vec<Box<dyn Task<C>>> }
+
+/// One stage of a flow, worked by its own loop.
+pub struct Phase { pub name: PhaseName, pub owner: LoopKind }   // Intake | Implement | Merge | Deploy
+
+/// The pipeline an issue's triage chose.
+pub struct FlowPipeline { pub flow: Flow, pub phases: Vec<Phase> }  // in order
 
 pub enum Ended {
     Finished,
@@ -256,14 +300,22 @@ Each step is test-driven and passes `just check` on its own:
 4. The implement loop, one flow at a time (docs, tests, code), its `Step` turned into tasks, `gate.py` behind program gates,
    and the guards moved out of the import and the runner into `Guard`s.
 5. Merge, then intake and ideate.
+6. The flows' pipelines (`FlowPipeline`, `Phase`) and the placement worked out from them; `place()`'s tests stay as they are
+   and pass, so the shadow pass and the GUI see the same places.
 
 Each loop moves in a pull request of its own.
 
 ## Open questions
 
-- **The checks that are not gates** (see **Not gates**): the heavy-step limit, the queue's room, wait labels, an open stop,
-  rounds left, a Claude stop. They say *may this run now*, not *is it done*. One home is the loop: it decides which items to
-  work and when to stop, before and between tasks. Another is a second list on a task beside its gates. To be decided.
+- **The checks that are not gates** (see **Not gates**) are placed in the phase's loop above. Whether some of them belong to a
+  task (rounds left, the heavy-step limit, which concern one task's run) is to be decided.
+- **One loop per phase, or per phase and flow.** Today the merge and deploy loops serve every flow in one pass, as one batch
+  and one deploy. Each flow's merge phase could keep one shared loop (one batch across flows) or a loop of its own (a batch
+  per flow). The first keeps today's behaviour and is assumed.
+- **Ideate.** A loop with no flow, or the one phase of a flow of its own (proposing), whose output is issues for the others.
+- **Hand-backs.** An issue handed back waits for a person in its phase; when a person answers, it carries on in the same phase.
+  Whether a person may move an issue back to an earlier phase (today: a failed deploy moves it to working) is a move between
+  phases the pipeline must allow.
 - **Gates per item or per pass.** Implement and deploy work per issue or per group, merge per pass. Either `Loop<C>` runs once
   per item (the loop's context holds one item) or a loop has pass tasks and item tasks. The first is simpler and is assumed
   above.
