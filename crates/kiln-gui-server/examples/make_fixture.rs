@@ -271,7 +271,7 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             let blocked = end.0 == "blocked";
             let (check0, why0) = if blocked {
                 ("running", end.6)
-            } else if ran.is_some() {
+            } else if ran.is_some() || (end.0 == "failed" && seq == 1) {
                 ("not_passed", Some("not written yet"))
             } else {
                 ("passed", None)
