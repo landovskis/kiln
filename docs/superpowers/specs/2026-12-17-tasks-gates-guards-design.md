@@ -157,8 +157,25 @@ It differs from the others in three ways:
   the site is built from changed, so there is no evidence of a running app, no acceptance, and the deploy phase finds nothing
   to deploy. CityLoom's own CI does not run `just test-scripts`, so the build phase's gate runs it.
 
-Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, and CityLoom's factory must
-know it. It comes last in the order of work (step 8), with a note of its own.
+**The CI/CD agent.** The CI flow's build phase is done by a station of its own, the CI/CD agent, not by the implement station
+under another guard: its work (workflows, the CI selector, images, delivery scripts) is not the product's code, and its prompt
+and guards are its own. Like every station it runs in the sandbox, and its prompt is the served repository's
+`.claude/agents/ci-cd.md` (Kiln refuses to run the flow without it, as it does for `ideate.md`); `[runner.stations.ci_cd]`
+sets its model, memory and time. Its guards:
+
+- *after*: every changed path is CI or delivery configuration (see **Open questions** for where delivery ends), and nothing of
+  the product, its tests or its documentation;
+- *after*: the production side is untouched: the `Deploy to Railway` job, the `production` environment and the lines that name
+  a secret (`secrets.*`, `RAILWAY_TOKEN`) are not changed. CityLoom keeps `RAILWAY_TOKEN` in the upload step's `env` alone,
+  because a step can reach the later steps of its job and compiled code can read its build's environment; a change there
+  could leak the token, so it is a person's to make;
+- *before*: no push, no `gh`, and no network beyond the sandbox's, as for every writing station;
+- *after*: the bundle's size, the credential scan and the answer's schema, as for every station.
+
+Its work is reviewed by the reviewer, and its PR always waits for a person's approval.
+
+Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, CityLoom's factory must know
+it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of work (step 8), with a note of its own.
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
@@ -371,8 +388,13 @@ Each loop moves in a pull request of its own.
   which deploy covers which merge when two merges reach `main` close together. Not proposed.
 - **Which flow goes first.** With several flows' batches ready, the order they are dispatched in (oldest approval first,
   a fixed order of flows, or round robin) is to be decided; oldest approval first is the nearest to today.
-- **The CI flow's agent.** A station of its own, or the implement station under the CI flow's guard. Which agent reviews a
-  change to the checks, and whether the reviewer may read the workflows it changes, is part of its note.
+- **Where delivery ends.** The CI/CD agent's paths are at least CityLoom's `CI_CONFIGURATION`, which already holds the
+  workflows, deploy job included. Whether they also hold `scripts/deploy-build.sh`, `deploy-upload.sh`, `deploy.sh` and
+  `dockerfiles/` is to be decided. Those are files the deploy is built from, so a change to them deploys: the CI flow's
+  deploy phase would then wait for a real deploy instead of finding nothing to deploy, and the flow would need a release
+  level.
+- **Who reviews the CI/CD agent.** The reviewer reads a diff of the checks themselves; whether it needs its own prompt for
+  that, and what evidence a CI change has (the PR's own CI run, `just test-scripts`'s output), is part of the CI flow's note.
 - **Renaming in code.** `LoopKind::Implement`, `[implement]` in `kiln.toml` and `kiln implement once` name the build phase's
   loop. Renaming them breaks configuration and schedules; it waits until the build phase is on the runner.
 - **Ideate.** A loop with no flow, or the one phase of a flow of its own (proposing), whose output is issues for the others.
