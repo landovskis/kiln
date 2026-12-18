@@ -1,6 +1,6 @@
 # Flows, phases and loops: tasks, gates and guards
 
-Date: 2026-12-17. Status: approved; steps 1 to 3 built.
+Date: 2026-12-17. Status: approved; steps 1 and 2 built, step 3 in part, runs recorded.
 
 ## Intent
 
@@ -566,10 +566,22 @@ Ideate: *propose* (agent: ideate station; gate: `select()` leaves proposals to f
 
 ## Recording
 
-A `LoopRun`'s `ended`, `BlockedAt { task, gate, check }` or `RefusedAt { task, guard, … }`, is what the GUI and the status table lack. The
-first step keeps today's rows (`*_passes.stopped_on`, `station_attempts.detail`) and writes the task and gate or guard names
-into them in a fixed form: a `PhaseRun` is a `*_passes` row, and each of its `LoopRun`s gives its item's `Ended`. A table of
-its own (one row per blocked run, with its `TaskRun`s and `GateRun`s) is a later change, with its own note.
+Each loop run is stored when it is over, through `AnyLoopRun::view()`: a `RunView` that names the run's tasks, rounds,
+checks and verdicts and borrows its `Ended`, so how the run ended still lives on `LoopRun` alone. `store/runs.rs` writes it
+in one transaction into five additive tables, with no foreign keys (as elsewhere in the store):
+
+| Table | One row per | Columns |
+| --- | --- | --- |
+| `loop_runs` | loop run | `id`, `repo`, `phase`, `item`, `at`, `ended` (finished, blocked, failed, refused, stopped), and the end's `task`, `gate`, `guard`, `check_kind`, `phrase`, `why` |
+| `task_runs` | task reached | `run_id`, `seq`, `task` |
+| `task_rounds` | run of a task | `run_id`, `seq`, `round`, `outcome` (ran, failed, refused, stop), `detail` |
+| `gate_runs` | gate check | `run_id`, `seq`, `n`, `gate`, `round`, `check_kind` (passed, not_passed, running, hand_back), `why` |
+| `guard_runs` | guard verdict | `run_id`, `seq`, `n`, `guard`, `round`, `verdict` (allow, refuse, retry), `why` |
+
+Reasons are cut at 1000 characters; a station's prompt and output are never stored. Nothing reads the tables to decide
+anything: they are for the GUI and the status table. The deploy loop records each action's run beside its
+`deploy_actions` row; a dry run records nothing. Each loop records its runs as it moves onto the runner, and today's rows
+(`*_passes.stopped_on`, `station_attempts.detail`) stay as they are.
 
 ## Order and checks
 
