@@ -484,6 +484,12 @@ mod tests {
     use super::*;
     use crate::shared::testutil::serve;
 
+    #[test]
+    fn the_linear_client_is_a_whole_tracker() {
+        fn is_a_tracker<T: kiln_core::tracker::Tracker>() {}
+        is_a_tracker::<LinearClient>();
+    }
+
     /// 2026-12-02 10:00:00 UTC.
     const SINCE: i64 = 1_796_205_600 - 7 * 86_400;
 

@@ -111,7 +111,7 @@ The workspace has six crates:
 
 | Crate | Role |
 | --- | --- |
-| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types; and the `Sandbox` interface. No I/O. |
+| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker` and `Sandbox` interfaces. No I/O. |
 | `kiln` | The command and the daemon: configuration, the tracker, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
@@ -121,9 +121,17 @@ The workspace has six crates:
 `crates/kiln/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`).
 
-The loops reach the tracker only through traits: `IssueSource`, `IssueReader` and `TeamLister` to read, and
-`IssueWriter`, `IssueCreator` and `ProposalWriter` to write. A tracker is an implementation of those traits. Kiln needs
-the tracker to offer:
+The loops reach the tracker only through kiln-core's `Tracker` trait (`kiln_core::tracker`), which is made of narrow
+parts, so each loop asks for the part it uses and its tests fake only that:
+
+- to read: `IssueSource` (a team's issues for placement), `QueueSource` (the queue's candidates and working issues),
+  `IssueReader` (one issue's text for a station), `TeamLister` (every issue of a team, for ideate), `ProjectLister`
+  (a team's projects) and `TeamStates` (whether a team has a state);
+- to write: `IssueWriter` (comments, states, labels), `IssueCreator` (a bug filed while building) and `ProposalWriter`
+  (an ideate proposal).
+
+A type that implements every part is a `Tracker`. A test holds that the Linear client is one. Kiln needs the tracker
+to offer:
 
 - issues grouped into teams and projects;
 - named workflow states, and moving an issue between them;
@@ -248,7 +256,7 @@ These are the things that are hard to change:
 
 | Dependency | Used for |
 | --- | --- |
-| **The tracker** | Issues, their states, labels, relations and comments: the factory's source of truth. Reached through the traits under Shape. |
+| **The tracker** | Issues, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
 | **GitHub**, through `gh` and `git` | Reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
 | **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
@@ -267,7 +275,7 @@ What in Kiln is still tied to them:
 
 | Tied to | Where |
 | --- | --- |
-| Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. The `IssueSource` and `IssueWriter` traits live under `linear/`. |
+| Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. |
 | CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Postgres, Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
@@ -354,9 +362,9 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 
 ## Open issues
 
-- **A second tracker.** The loops already use traits and the configuration's keys name no tracker, but the webhook
-  route and the factory's `config.json` keys are named after Linear, the traits live in its module, and nothing says
-  which tracker a configuration is for. *Options:* a `tracker = "linear"` key choosing the implementation; or wait until
+- **A second tracker.** The loops use kiln-core's `Tracker` parts and the configuration's keys name no tracker, but the
+  webhook route and the factory's `config.json` keys are named after Linear, the commands build a `LinearClient` by
+  name, and nothing says which tracker a configuration is for. *Options:* a `tracker = "linear"` key choosing the implementation; or wait until
   a second tracker is needed. *Next step:* decide when a second tracker is wanted.
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory

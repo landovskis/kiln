@@ -6,35 +6,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use kiln_core::facts::{IssueFacts, PrFacts, RawIssue, WorktreeFacts};
-use kiln_core::record::{Comment, parse_record};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceError {
-    /// The request could not be made or answered.
-    Transport(String),
-    /// The service answered with an error status.
-    Status(u16),
-    /// The answer was not what the source expects.
-    Malformed(String),
-    /// A command (`gh`, `git`) failed.
-    Command(String),
-    /// What was asked for is not there (a Linear team no name matches); said as it is.
-    NotFound(String),
-}
-
-impl fmt::Display for SourceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SourceError::Transport(m) => write!(f, "request failed: {m}"),
-            SourceError::Status(s) => write!(f, "the service answered with status {s}"),
-            SourceError::Malformed(m) => write!(f, "unexpected answer: {m}"),
-            SourceError::Command(m) => write!(f, "command failed: {m}"),
-            SourceError::NotFound(m) => write!(f, "{m}"),
-        }
-    }
-}
-
-impl std::error::Error for SourceError {}
+use kiln_core::record::parse_record;
+pub use kiln_core::tracker::{IssueReader, IssueSource, IssueText, SourceError, TeamIssue, TeamLister};
 
 /// A credential. It has no `Display`, and its `Debug` never shows the value.
 #[derive(Clone)]
@@ -66,48 +39,6 @@ impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString(<redacted>)")
     }
-}
-
-pub trait IssueSource {
-    /// Every issue of the Linear team (by name) that is in one of `states`, or
-    /// in the `done_state` and was updated at or after `done_since` (seconds
-    /// since the Unix epoch), each with its Linear project, if any. Issues of
-    /// other projects, or of none, are returned too: the caller routes them.
-    fn issues_for_team(&self, team: &str, states: &[String], done_state: &str, done_since: i64) -> Result<Vec<RawIssue>, SourceError>;
-}
-
-/// One issue of a team as the ideate loop reads it: enough to count proposals and to compare titles.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TeamIssue {
-    pub identifier: String,
-    pub title: String,
-    pub state: String,
-    /// The name of the Linear project the issue is in, if any.
-    pub project: Option<String>,
-}
-
-/// Lists every issue of a team, in every state. Read only.
-pub trait TeamLister {
-    fn list_team_issues(&self, team: &str) -> Result<Vec<TeamIssue>, SourceError>;
-}
-
-/// An issue as a station is shown it: its text and labels, nothing about where it is in the factory's flow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueText {
-    pub identifier: String,
-    pub title: String,
-    /// Empty when the issue has no description.
-    pub description: String,
-    pub labels: Vec<String>,
-    pub comments: Vec<Comment>,
-}
-
-/// Reads issues for a station. Read methods only: the triage commands write nothing to Linear.
-pub trait IssueReader {
-    /// One issue by its identifier (for example `CLM-12`), with every comment.
-    fn issue(&self, identifier: &str) -> Result<IssueText, SourceError>;
-    /// The most recently created `limit` issues of the team (by name) that carry at least one of `labels`, newest first.
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError>;
 }
 
 /// What GitHub knows of a branch's factory PRs.

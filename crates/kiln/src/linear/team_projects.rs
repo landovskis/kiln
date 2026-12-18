@@ -6,12 +6,7 @@ use crate::config::{self, Config, ProjectConfig};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::lexically_normal;
 use crate::shared::source::{SecretString, SourceError};
-
-/// Where a team's projects come from: Linear, or a stand-in in a test.
-pub trait ProjectLister {
-    /// The id and name of every project of the team.
-    fn team_projects(&self, team: &str) -> Result<Vec<(String, String)>, SourceError>;
-}
+pub use kiln_core::tracker::ProjectLister;
 
 impl ProjectLister for LinearClient {
     fn team_projects(&self, team: &str) -> Result<Vec<(String, String)>, SourceError> {

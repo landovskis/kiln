@@ -5,17 +5,7 @@ use serde_json::{Value, json};
 
 use crate::linear::LinearClient;
 use crate::shared::source::SourceError;
-
-/// Writes to an issue, found by its full identifier (`CLM-95`).
-pub trait IssueWriter {
-    fn post_comment(&self, identifier: &str, body: &str) -> Result<(), SourceError>;
-    /// Moves the issue to the state of that name in its team.
-    fn set_state(&self, identifier: &str, state: &str) -> Result<(), SourceError>;
-    /// Adds the label of that name, keeping the issue's other labels.
-    fn add_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
-    /// Removes the label of that name; an absent label is not an error.
-    fn remove_label(&self, identifier: &str, label: &str) -> Result<(), SourceError>;
-}
+pub use kiln_core::tracker::{IssueCreator, IssueWriter, ProposalWriter};
 
 /// A list of `{ id name }` nodes; `hasNextPage` is asked so a cut list is seen.
 const LIST: &str = "{ nodes { id name } pageInfo { hasNextPage } }";
@@ -130,22 +120,6 @@ impl IssueWriter for LinearClient {
         };
         self.update(&data, json!({ "removedLabelIds": [id] }))
     }
-}
-
-/// Files a bug found while building an issue, in the team's Triage, related to that issue.
-pub trait IssueCreator {
-    /// Files the bug in the team's Triage state, in the project, and relates it to
-    /// `related_to` (a full identifier). Returns the new issue's identifier.
-    /// A failure to relate, after the issue was created, is an error naming the new issue.
-    fn create_in_triage(&self, team: &str, project_id: &str, title: &str, description: &str, related_to: &str) -> Result<String, SourceError>;
-    /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
-    fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
-}
-
-/// Creates an issue the ideate loop proposes: in the named state of the team, in a project if one is given.
-pub trait ProposalWriter {
-    /// Returns the new issue's identifier. A state the team lacks creates nothing.
-    fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError>;
 }
 
 /// The longest title and description filed, in characters.

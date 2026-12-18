@@ -36,10 +36,7 @@ pub(crate) fn ideate_due(last_end: Option<i64>, now: i64, interval_hours: u32) -
     last_end.is_none_or(|end| now >= end.saturating_add(i64::from(interval_hours) * 3600))
 }
 
-/// Asks whether a team has a state; the Linear client, or a fake in the tests.
-pub(crate) trait TeamStates {
-    fn state_exists(&self, team: &str, state: &str) -> Result<bool, SourceError>;
-}
+pub(crate) use kiln_core::tracker::TeamStates;
 
 impl TeamStates for LinearClient {
     fn state_exists(&self, team: &str, state: &str) -> Result<bool, SourceError> {

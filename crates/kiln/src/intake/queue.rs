@@ -4,23 +4,7 @@
 use kiln_core::queue::{Candidate, QueueConfig, Room, Skip, rank, room, skip_reason};
 
 use crate::shared::source::{PrSource, SourceError};
-
-/// An issue in the working state, with what the in-flight count needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkingIssue {
-    pub identifier: String,
-    pub branch: String,
-    pub labels: Vec<String>,
-    /// The Linear project of the issue, if it has one.
-    pub project_id: Option<String>,
-}
-
-pub trait QueueSource {
-    /// Every page of the team's issues in the state; `status` as Linear returns it.
-    fn candidates(&self, team: &str, state: &str) -> Result<Vec<Candidate>, SourceError>;
-    /// Every page of the team's issues in the working state.
-    fn working_issues(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError>;
-}
+pub use kiln_core::tracker::{QueueSource, WorkingIssue};
 
 pub trait OpenPrs {
     /// The open PRs of the repository whose head is an issue's branch and whose author is a Bot.
