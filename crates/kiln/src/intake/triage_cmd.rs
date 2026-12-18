@@ -488,8 +488,8 @@ mod tests {
         std::fs::write(&token, "lin_api_SECRET").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let toml = format!(
-            "allowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\nlinear_token_file = \"{1}\"\n\
-             [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\n\
+            "allowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\ntracker_token_file = \"{1}\"\n\
+             [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\n\
              [runner]\nmodel = \"claude-sonnet-5-5\"\ncpus = 2\nmemory = \"4g\"\ntimeout_seconds = 900\nsource_repo = \"/srv/repo\"\n\
              source_remote = \"https://example.com/o/r.git\"\nrestricted_uid = 2001\n",
             dir.path().display(),

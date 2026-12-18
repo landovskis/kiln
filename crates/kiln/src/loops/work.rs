@@ -82,7 +82,7 @@ fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, opts: &Intak
 
 fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<IntakeEnd, String> {
     crate::intake_refusal(&cfg, opts.dry_run)?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);

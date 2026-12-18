@@ -13,7 +13,7 @@ use crate::config::{Config, ProjectConfig, StateNames};
 use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
 
 pub fn project(id: &str, paused: bool) -> ProjectConfig {
-    ProjectConfig { name: format!("name-{id}"), linear_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
+    ProjectConfig { name: format!("name-{id}"), tracker_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
 }
 
 pub fn project_in(id: &str, team: &str) -> ProjectConfig {
@@ -46,7 +46,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         products: vec![],
         workspace: None,
         db_path: PathBuf::from("db"),
-        linear_token_file: PathBuf::from("t"),
+        tracker_token_file: PathBuf::from("t"),
         runner: Err(Vec::new()),
         deploy: Err(Vec::new()),
         intake: Err(Vec::new()),

@@ -26,12 +26,14 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
 ## Set up
 
 1. Copy `deploy/kiln.example.toml` to a private path outside the repository, for example `~/.config/kiln/kiln.toml`.
-2. Create a read-only Linear API key and save it in a file with mode 0600 (`chmod 600`); set `linear_token_file` to that
+2. Create a read-only Linear API key and save it in a file with mode 0600 (`chmod 600`); set `tracker_token_file` to that
    file. Never paste the key into a chat, an issue, a commit or a command line. Kiln refuses a token file whose mode is
-   not 0600.
+   not 0600. The tracker keys were renamed: `linear_token_file`, `linear_project_id`, `[hooks] linear_secret_file` and
+   `linear_org` are still read as the old names of `tracker_token_file`, `tracker_project_id`, `tracker_secret_file` and
+   `tracker_org`; setting both names of one key is refused.
 3. Set `allowed_authors` (the Linear user ids whose comments count as a person's; at least one. Find yours by sending
    `{ viewer { id } }` to the Linear API with your read-only key, never pasting the key anywhere), `db_path`, and the product's projects. Without a `[workspace]`, list each Linear project by hand under `[[projects]]`
-   (`name`, `linear_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
+   (`name`, `tracker_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
    must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Kiln reads too.
@@ -371,7 +373,7 @@ The bundle is written to `crates/kiln-gui/dist` and is not committed. Prefix the
 
 Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
 `db_path` (Kiln's database; a missing file reads as empty and is never created), `repo` (`owner/name`), `port`,
-`static_dir` (the built `dist`; nothing outside it is served), `[[projects]]` (`name`, `linear_project_id`, `paused`),
+`static_dir` (the built `dist`; nothing outside it is served), `[[projects]]` (`name`, `tracker_project_id`, `paused`),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
 other than the webhook listener's. There is no bind option, and a `bind` key is refused.
 
@@ -599,7 +601,7 @@ You run every step; `kiln daemon check` sends nothing.
    issue, a log or a command line:
    `openssl rand -hex 32 > /path/to/github-webhook-secret && chmod 600 /path/to/github-webhook-secret` (the same for the
    Linear file; `umask 077` first avoids a window with a wider mode). In `kiln.toml` add `[hooks]` with `public_host` (the
-   hostname from step 1), `github_secret_file`, `linear_secret_file` and `linear_org`; `deploy/kiln.example.toml` lists every key
+   hostname from step 1), `github_secret_file`, `tracker_secret_file` and `tracker_org`; `deploy/kiln.example.toml` lists every key
    and its default.
 3. **Register the webhooks.**
    - GitHub: the factory GitHub App's webhook. URL `https://<public hostname>/hooks/github`, the GitHub secret, events:

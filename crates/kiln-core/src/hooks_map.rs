@@ -8,7 +8,7 @@ use serde_json::Value;
 /// What the daemon is configured to accept.
 pub struct Expect<'a> {
     pub repo: &'a str,
-    pub linear_org: &'a str,
+    pub tracker_org: &'a str,
     pub linear_projects: &'a [String],
     pub default_branch: &'a str,
 }
@@ -91,7 +91,7 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
 /// project id is `data.projectId`, else `data.project.id`.
 pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
     let Some(v) = parse(body) else { return vec![] };
-    if str_at(&v, &["organizationId"]) != Some(e.linear_org) {
+    if str_at(&v, &["organizationId"]) != Some(e.tracker_org) {
         return vec![];
     }
     if !matches!(str_at(&v, &["type"]), Some("Issue" | "Comment")) || !matches!(str_at(&v, &["action"]), Some("create" | "update")) {
@@ -129,7 +129,7 @@ mod tests {
     }
 
     fn expect(projects: &[String]) -> Expect<'_> {
-        Expect { repo: "landovskis/cityloom", linear_org: "org-1", linear_projects: projects, default_branch: "main" }
+        Expect { repo: "landovskis/cityloom", tracker_org: "org-1", linear_projects: projects, default_branch: "main" }
     }
 
     fn w(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {

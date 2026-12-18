@@ -21,9 +21,9 @@ static_dir = "/path/to/kiln/crates/kiln-gui/dist"
 # Optional, default 1800. How old the newest decision may be, in seconds, before the GUI calls the store stale.
 # stale_after_secs = 1800
 
-# One entry per Linear project, as in kiln.toml.
+# One entry per tracker project, as in kiln.toml (old key name: linear_project_id).
 [[projects]]
 name = "cityloom"
-linear_project_id = "00000000-0000-0000-0000-000000000000"
+tracker_project_id = "00000000-0000-0000-0000-000000000000"
 # Optional, default false. true shows the project as paused.
 paused = false

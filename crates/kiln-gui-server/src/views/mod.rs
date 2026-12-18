@@ -43,7 +43,7 @@ pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Lim
 
 /// The name of the configured project a row belongs to; `None` for a project this GUI is not set up for.
 pub(crate) fn project_name<'a>(app: &'a App, row: &DecisionRow) -> Option<&'a str> {
-    app.config.projects.iter().find(|p| p.linear_project_id == row.project_id).map(|p| p.name.as_str())
+    app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id).map(|p| p.name.as_str())
 }
 
 /// How many issues (latest decision of each) belong to a project this GUI is not set up for.

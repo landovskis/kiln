@@ -21,11 +21,11 @@ fn outcome(text: &str) -> AttemptOutcome {
 pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     let repo = &app.config.repo;
     let history: Vec<_> =
-        app.reader.decision_history(repo, key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.linear_project_id == r.project_id)).collect();
+        app.reader.decision_history(repo, key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.tracker_project_id == r.project_id)).collect();
     let Some(latest) = history.last() else {
         return Ok(None);
     };
-    let entry = app.config.projects.iter().find(|p| p.linear_project_id == latest.project_id);
+    let entry = app.config.projects.iter().find(|p| p.tracker_project_id == latest.project_id);
     let project = entry.map(|p| p.name.clone()).unwrap_or_default();
     let place_history =
         history.iter().filter(|r| r.project_id == latest.project_id).map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();

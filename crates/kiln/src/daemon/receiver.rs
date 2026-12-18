@@ -118,7 +118,7 @@ pub fn start(
 
 struct Ctx {
     public_host: String,
-    linear_org: String,
+    tracker_org: String,
     default_branch: String,
     capture_dir: Option<PathBuf>,
     secrets: Secrets,
@@ -149,7 +149,7 @@ fn start_with(
     let capture_dir = cfg.capture.then(|| store_path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf).join("hook-capture"));
     let ctx = Arc::new(Ctx {
         public_host: cfg.public_host.clone(),
-        linear_org: cfg.linear_org.clone(),
+        tracker_org: cfg.tracker_org.clone(),
         default_branch: cfg.default_branch.clone(),
         capture_dir,
         secrets,
@@ -400,7 +400,7 @@ fn handle(ctx: &Ctx, store: &Store, mut req: tiny_http::Request) {
 
 /// What the daemon accepts for one paired repository.
 fn expect_for<'a>(ctx: &'a Ctx, repo: &'a str) -> Expect<'a> {
-    Expect { repo, linear_org: &ctx.linear_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
+    Expect { repo, tracker_org: &ctx.tracker_org, linear_projects: &ctx.accept.linear_projects, default_branch: &ctx.default_branch }
 }
 
 fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
@@ -578,8 +578,8 @@ mod tests {
                 listen_port: 0,
                 public_host: "hooks.example.com".to_string(),
                 github_secret_file: "unused".into(),
-                linear_secret_file: "unused".into(),
-                linear_org: "org-1".to_string(),
+                tracker_secret_file: "unused".into(),
+                tracker_org: "org-1".to_string(),
                 default_branch: "main".to_string(),
                 silent_secs: 1800,
                 capture,
@@ -1110,8 +1110,8 @@ mod tests {
             listen_port: 0,
             public_host: "hooks.example.com".to_string(),
             github_secret_file: "unused".into(),
-            linear_secret_file: "unused".into(),
-            linear_org: "org-1".to_string(),
+            tracker_secret_file: "unused".into(),
+            tracker_org: "org-1".to_string(),
             default_branch: "main".to_string(),
             silent_secs: 1800,
             capture: false,

@@ -105,7 +105,7 @@ pub fn shadow_once(
                 Ok(facts) => {
                     let placement = place(&facts, &cfg.place, &trust);
                     decisions.push(Decision {
-                        project: project.linear_project_id.clone(),
+                        project: project.tracker_project_id.clone(),
                         key: raw.key.clone(),
                         title: raw.title.clone(),
                         state: raw.state.clone(),

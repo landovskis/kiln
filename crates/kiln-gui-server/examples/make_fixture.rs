@@ -332,9 +332,9 @@ fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
         "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
          db_path = {}\nrepo = {}\nport = 8788\nstatic_dir = {}\n\n\
-         [[projects]]\nname = \"CityLoom\"\nlinear_project_id = \"{CITYLOOM}\"\n\n\
-         [[projects]]\nname = \"Kiln\"\nlinear_project_id = \"{KILN}\"\n\n\
-         [[projects]]\nname = \"Docs\"\nlinear_project_id = \"{DOCS}\"\npaused = true\n",
+         [[projects]]\nname = \"CityLoom\"\ntracker_project_id = \"{CITYLOOM}\"\n\n\
+         [[projects]]\nname = \"Kiln\"\ntracker_project_id = \"{KILN}\"\n\n\
+         [[projects]]\nname = \"Docs\"\ntracker_project_id = \"{DOCS}\"\npaused = true\n",
         toml_str(&db.display().to_string()),
         toml_str(REPO),
         toml_str(&static_dir.display().to_string()),

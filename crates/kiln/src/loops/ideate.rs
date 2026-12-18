@@ -223,14 +223,14 @@ impl IdeateStation for NoStation {
 fn ideate_pass_once(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<End, String> {
     ideate_refusal(&cfg, opts.dry_run)?;
     let ideate = cfg.ideate().map_err(|problems| problems.join("; "))?.clone();
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     let team = cfg.ideate_team().to_string();
     check_proposed(&linear, &team, &ideate.proposed_state)?;
     let projects: Vec<(String, String, bool)> =
-        cfg.projects.iter().filter(|p| p.team == team).map(|p| (p.linear_project_id.clone(), p.name.clone(), p.paused)).collect();
+        cfg.projects.iter().filter(|p| p.team == team).map(|p| (p.tracker_project_id.clone(), p.name.clone(), p.paused)).collect();
     let repos = match cfg.product_repos() {
         repos if repos.is_empty() => vec![cfg.repo.clone()],
         repos => repos,

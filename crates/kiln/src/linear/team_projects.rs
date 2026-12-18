@@ -32,11 +32,11 @@ pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister) -> Result<Config, St
             }
         }
         for (id, name) in found {
-            if cfg.projects.iter().any(|p| p.linear_project_id == id) {
+            if cfg.projects.iter().any(|p| p.tracker_project_id == id) {
                 continue;
             }
             let paused = product.paused_projects.iter().any(|p| p.eq_ignore_ascii_case(&name));
-            cfg.projects.push(ProjectConfig { name, linear_project_id: id, team: product.team.clone(), paused });
+            cfg.projects.push(ProjectConfig { name, tracker_project_id: id, team: product.team.clone(), paused });
         }
     }
     if problems.is_empty() { Ok(cfg) } else { Err(problems.join("\n")) }
@@ -81,7 +81,7 @@ pub fn load_with(root: &Path, kiln_toml: &Path, make: &MakeLister) -> Result<Con
 /// `config::load`, then the products' teams' projects from the real Linear.
 pub fn load_resolved(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
     load_with(root, kiln_toml, &|cfg| {
-        let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+        let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
         Ok(Box::new(LinearClient::new(LINEAR_URL.to_string(), token)))
     })
 }
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn every_project_of_the_team_runs_unless_named_paused() {
         let cfg = resolve(with_product(&["docs"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")])).unwrap();
-        let got: Vec<_> = cfg.projects.iter().map(|p| (p.linear_project_id.as_str(), p.name.as_str(), p.team.as_str(), p.paused)).collect();
+        let got: Vec<_> = cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.name.as_str(), p.team.as_str(), p.paused)).collect();
         assert_eq!(got, [("p1", "CityLoom", "Cityloom", false), ("p2", "Docs", "Cityloom", true)], "a paused name matches in any case");
     }
 
@@ -170,7 +170,7 @@ mod tests {
         std::fs::write(&token, "secret").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut body = format!(
-            "allowed_authors = [\"alex\"]\ndb_path = \"/var/t.db\"\nlinear_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n",
+            "allowed_authors = [\"alex\"]\ndb_path = \"/var/t.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n",
             token.display(),
             dir.path().join("ws").display()
         );
@@ -197,7 +197,7 @@ mod tests {
         let body = std::fs::read_to_string(&toml).unwrap();
         let productless =
             body.split("[[products]]").next().unwrap().replace("[workspace]", "").replace(&format!("dir = \"{}\"\n", dir.path().join("ws").display()), "");
-        std::fs::write(&toml, productless + "[[projects]]\nname = \"p\"\nlinear_project_id = \"p1\"\nteam = \"T\"\n").unwrap();
+        std::fs::write(&toml, productless + "[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\n").unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &|_| panic!("no product: no lister")).unwrap();
         assert_eq!(cfg.projects.len(), 1);
@@ -244,7 +244,7 @@ mod tests {
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &lister(found(&[("p1", "P")]))).unwrap();
         assert_eq!(cfg.products.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Mine"]);
-        assert_eq!(cfg.projects.iter().map(|p| (p.linear_project_id.as_str(), p.team.as_str())).collect::<Vec<_>>(), [("p1", "Mine")]);
+        assert_eq!(cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.team.as_str())).collect::<Vec<_>>(), [("p1", "Mine")]);
     }
 
     #[test]

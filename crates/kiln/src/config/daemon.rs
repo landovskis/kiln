@@ -44,8 +44,8 @@ pub struct HooksConfig {
     pub listen_port: u16,
     pub public_host: String,
     pub github_secret_file: PathBuf,
-    pub linear_secret_file: PathBuf,
-    pub linear_org: String,
+    pub tracker_secret_file: PathBuf,
+    pub tracker_org: String,
     pub default_branch: String,
     pub silent_secs: u64,
     pub capture: bool,
@@ -65,8 +65,18 @@ const DAEMON_KEYS: [&str; 11] = [
     "deadline_ideate_secs",
 ];
 
-const HOOKS_KEYS: [&str; 8] =
-    ["listen_port", "public_host", "github_secret_file", "linear_secret_file", "linear_org", "default_branch", "silent_secs", "capture"];
+const HOOKS_KEYS: [&str; 10] = [
+    "listen_port",
+    "public_host",
+    "github_secret_file",
+    "tracker_secret_file",
+    "tracker_org",
+    "linear_secret_file",
+    "linear_org",
+    "default_branch",
+    "silent_secs",
+    "capture",
+];
 
 /// Names every key of `table` that is not in `known` as a problem.
 fn refuse_unknown(table: &toml::Table, section: &str, known: &[&str], problems: &mut Vec<String>) {
@@ -108,6 +118,18 @@ fn required_text(table: &toml::Table, key: &str, problems: &mut Vec<String>) -> 
         Some(_) => problems.push(format!("hooks.{key} must be a text that is not blank")),
     }
     None
+}
+
+/// A required text read under its new name, or its old one when only that is set. Both at once is a problem.
+fn renamed_text(table: &toml::Table, key: &str, old: &str, problems: &mut Vec<String>) -> Option<String> {
+    match (table.contains_key(key), table.contains_key(old)) {
+        (true, true) => {
+            problems.push(format!("hooks.{key} and hooks.{old} are both set; keep {key}"));
+            required_text(table, key, problems)
+        }
+        (false, true) => required_text(table, old, problems),
+        _ => required_text(table, key, problems),
+    }
 }
 
 /// Reads `[daemon]`: every key optional, one problem per unknown or bad key.
@@ -178,8 +200,8 @@ pub fn parse_hooks(section: Option<&toml::Value>, root: &Path) -> Result<Option<
         if Path::new(&s).is_absolute() { PathBuf::from(s) } else { root.join(s) }
     };
     let github_secret_file = required_text(table, "github_secret_file", &mut problems).map(resolve);
-    let linear_secret_file = required_text(table, "linear_secret_file", &mut problems).map(resolve);
-    let linear_org = required_text(table, "linear_org", &mut problems);
+    let tracker_secret_file = renamed_text(table, "tracker_secret_file", "linear_secret_file", &mut problems).map(resolve);
+    let tracker_org = renamed_text(table, "tracker_org", "linear_org", &mut problems);
     let default_branch = match table.get("default_branch") {
         None => "main".to_string(),
         Some(toml::Value::String(s)) if !s.trim().is_empty() => s.clone(),
@@ -197,9 +219,9 @@ pub fn parse_hooks(section: Option<&toml::Value>, root: &Path) -> Result<Option<
             false
         }
     };
-    match (public_host, github_secret_file, linear_secret_file, linear_org) {
-        (Some(public_host), Some(github_secret_file), Some(linear_secret_file), Some(linear_org)) if problems.is_empty() => {
-            Ok(Some(HooksConfig { listen_port, public_host, github_secret_file, linear_secret_file, linear_org, default_branch, silent_secs, capture }))
+    match (public_host, github_secret_file, tracker_secret_file, tracker_org) {
+        (Some(public_host), Some(github_secret_file), Some(tracker_secret_file), Some(tracker_org)) if problems.is_empty() => {
+            Ok(Some(HooksConfig { listen_port, public_host, github_secret_file, tracker_secret_file, tracker_org, default_branch, silent_secs, capture }))
         }
         _ => Err(problems),
     }
@@ -246,7 +268,7 @@ mod tests {
     }
 
     const GOOD_HOOKS: &str =
-        "public_host = \"hooks.example.com\"\ngithub_secret_file = \"/etc/kiln/gh\"\nlinear_secret_file = \"/etc/kiln/lin\"\nlinear_org = \"org-1\"\n";
+        "public_host = \"hooks.example.com\"\ngithub_secret_file = \"/etc/kiln/gh\"\ntracker_secret_file = \"/etc/kiln/lin\"\ntracker_org = \"org-1\"\n";
 
     #[test]
     fn daemon_defaults_match_the_spec() {
@@ -307,7 +329,7 @@ mod tests {
     #[test]
     fn hooks_requires_both_secret_files_and_public_host() {
         let problems = parse_hooks(Some(&table("")), Path::new("/r")).unwrap_err();
-        for key in ["public_host", "github_secret_file", "linear_secret_file", "linear_org"] {
+        for key in ["public_host", "github_secret_file", "tracker_secret_file", "tracker_org"] {
             assert!(problems.contains(&format!("hooks.{key} is missing")), "{key}: {problems:?}");
         }
         let bad = GOOD_HOOKS.replace("hooks.example.com", "https://x.example.com/path");
@@ -315,8 +337,26 @@ mod tests {
         let rel = GOOD_HOOKS.replace("/etc/kiln/gh", "secrets/gh");
         let h = parse_hooks(Some(&table(&rel)), Path::new("/r")).unwrap().unwrap();
         assert_eq!(h.github_secret_file, Path::new("/r/secrets/gh"));
-        assert_eq!(h.linear_secret_file, Path::new("/etc/kiln/lin"));
+        assert_eq!(h.tracker_secret_file, Path::new("/etc/kiln/lin"));
         assert_eq!(parse_hooks(Some(&table("listen_port = 0\n")), Path::new("/r")).unwrap_err().iter().filter(|p| p.contains("listen_port")).count(), 1);
+    }
+
+    #[test]
+    fn the_old_linear_hooks_names_are_still_read() {
+        let body = GOOD_HOOKS.replace("tracker_secret_file", "linear_secret_file").replace("tracker_org", "linear_org");
+        let h = parse_hooks(Some(&table(&body)), Path::new("/r")).unwrap().unwrap();
+        assert_eq!((h.tracker_secret_file.as_path(), h.tracker_org.as_str()), (Path::new("/etc/kiln/lin"), "org-1"));
+    }
+
+    #[test]
+    fn a_hooks_key_given_under_both_names_is_a_problem() {
+        let body = format!("{GOOD_HOOKS}linear_secret_file = \"/etc/kiln/t\"\nlinear_org = \"org-2\"\n");
+        let problems = parse_hooks(Some(&table(&body)), Path::new("/r")).unwrap_err();
+        assert!(
+            problems.contains(&"hooks.tracker_secret_file and hooks.linear_secret_file are both set; keep tracker_secret_file".to_string()),
+            "{problems:?}"
+        );
+        assert!(problems.contains(&"hooks.tracker_org and hooks.linear_org are both set; keep tracker_org".to_string()), "{problems:?}");
     }
 
     fn secret(mode: u32, body: &[u8]) -> (tempfile::TempDir, PathBuf) {

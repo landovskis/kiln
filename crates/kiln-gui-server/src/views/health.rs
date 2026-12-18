@@ -55,7 +55,7 @@ fn reason_words(reason: &str) -> String {
 
 fn queue_row(app: &App, w: &WakeRow) -> QueueRow {
     let project = match &w.project {
-        Some(id) => app.config.projects.iter().find(|p| &p.linear_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
+        Some(id) => app.config.projects.iter().find(|p| &p.tracker_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
         None => "every project".to_string(),
     };
     let when = match w.taken_at {

@@ -30,7 +30,7 @@ pub struct GuiConfig {
 
 pub struct ProjectEntry {
     pub name: String,
-    pub linear_project_id: String,
+    pub tracker_project_id: String,
     pub paused: bool,
 }
 
@@ -165,9 +165,9 @@ pub(crate) mod support {
         GuiConfig {
             repo: REPO.into(),
             projects: vec![
-                ProjectEntry { name: "cityloom".into(), linear_project_id: "p1".into(), paused: false },
-                ProjectEntry { name: "my site".into(), linear_project_id: "p2".into(), paused: true },
-                ProjectEntry { name: "third".into(), linear_project_id: "p3".into(), paused: false },
+                ProjectEntry { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false },
+                ProjectEntry { name: "my site".into(), tracker_project_id: "p2".into(), paused: true },
+                ProjectEntry { name: "third".into(), tracker_project_id: "p3".into(), paused: false },
             ],
             stale_after_secs: 1800,
             heavy_builds: None,

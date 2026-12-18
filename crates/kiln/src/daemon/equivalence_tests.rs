@@ -272,8 +272,8 @@ impl Rig {
                         listen_port: 0,
                         public_host: "hooks.example.com".into(),
                         github_secret_file: self.secret_file("github", &self.github_secret, mode),
-                        linear_secret_file: self.secret_file("linear", &self.linear_secret, mode),
-                        linear_org: "org-1".into(),
+                        tracker_secret_file: self.secret_file("linear", &self.linear_secret, mode),
+                        tracker_org: "org-1".into(),
                         default_branch: "main".into(),
                         // Far longer than any test: the silent-source check never fires.
                         silent_secs: 86_400,

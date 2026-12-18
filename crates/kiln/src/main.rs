@@ -223,7 +223,7 @@ fn shadow_pass(config: &Path, root: &Path, repo: Option<&str>) -> Result<(Config
 /// `shadow_pass` in a repository already picked: `root` is its checkout. The daemon records the decisions with it.
 pub(crate) fn shadow_pass_in(config: &Path, root: &Path) -> Result<(Config, ShadowReport), String> {
     let cfg = linear::team_projects::load_resolved(root, config)?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let issues = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let prs = git::github::GitHub::new(cfg.repo.clone(), git::github::Gh);
     let git = git::facts::GitFacts::new(cfg.worktrees.clone());
@@ -331,7 +331,7 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
     let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
     let runner = station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
     // The read-only key: Linear is only read.
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
@@ -1106,7 +1106,7 @@ mod tests {
             cfg.main_checkout = root.clone();
             cfg.worktrees = base.join("w");
             cfg.db_path = base.join("state").join("kiln.db");
-            cfg.linear_token_file = token;
+            cfg.tracker_token_file = token;
             cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180 });
             MergeWorld { dir, root, cfg }
         }
@@ -1195,7 +1195,7 @@ mod tests {
         // Not enabled: refused before the token is even read (the token file is missing), before any lock or
         // database, and with no handler installed.
         let mut w = MergeWorld::new(false);
-        w.cfg.linear_token_file = w.root.join("no-such-token");
+        w.cfg.tracker_token_file = w.root.join("no-such-token");
         for command in [MergeCmd::Once { dry_run: false }, MergeCmd::Clear] {
             let ran = run_merge_in(&w, command, vec![]);
             let e = ran.result.unwrap_err();
@@ -1308,7 +1308,7 @@ mod tests {
     fn merge_clear_closes_the_open_stop() {
         // Clear needs no Linear key: the token file is missing.
         let mut w = MergeWorld::new(true);
-        w.cfg.linear_token_file = w.root.join("no-such-token");
+        w.cfg.tracker_token_file = w.root.join("no-such-token");
         std::fs::create_dir_all(w.state()).unwrap();
         let store = store::Store::open(&w.cfg.db_path).unwrap();
         store
@@ -1337,7 +1337,7 @@ mod tests {
     #[test]
     fn merge_clear_leaves_the_stop_of_another_repository_open() {
         let mut w = MergeWorld::new(true);
-        w.cfg.linear_token_file = w.root.join("no-such-token");
+        w.cfg.tracker_token_file = w.root.join("no-such-token");
         std::fs::create_dir_all(w.state()).unwrap();
         let other = store::Store::open(&w.cfg.db_path).unwrap().scoped("o/other-repository").unwrap();
         let row = store::MergeStop { id: 0, step: "step 7.1".into(), reason: "x".into(), integration_pr: Some(50), head: None, at: NOW - 60, cleared_at: None };
@@ -1350,7 +1350,7 @@ mod tests {
     #[test]
     fn merge_clear_with_no_stop_says_so() {
         let mut w = MergeWorld::new(true);
-        w.cfg.linear_token_file = w.root.join("no-such-token");
+        w.cfg.tracker_token_file = w.root.join("no-such-token");
         let ran = run_merge_in(&w, MergeCmd::Clear, vec![]);
         assert_eq!(ran.result, Ok(true), "{}", ran.err);
         assert_eq!(ran.out, "no open stop\n");

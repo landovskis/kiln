@@ -24,7 +24,7 @@ pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError>
         };
         columns.push(PipelineColumn { column, last_run, cards: Vec::new() });
     }
-    for row in rows.into_iter().filter(|r| r.project_id == entry.linear_project_id) {
+    for row in rows.into_iter().filter(|r| r.project_id == entry.tracker_project_id) {
         let column = row.place.column();
         let card = IssueCard {
             waits_for: waits_for_person(&row.place, row.owner).map(|w| waiting_detail(w).to_string()),

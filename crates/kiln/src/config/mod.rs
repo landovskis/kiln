@@ -12,7 +12,7 @@ use kiln_core::provider::Station;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectConfig {
     pub name: String,
-    pub linear_project_id: String,
+    pub tracker_project_id: String,
     pub team: String,
     pub paused: bool,
 }
@@ -85,7 +85,7 @@ pub struct Config {
     /// The optional `[workspace]`; when set every product lists its repos.
     pub workspace: Option<WorkspaceConfig>,
     pub db_path: PathBuf,
-    pub linear_token_file: PathBuf,
+    pub tracker_token_file: PathBuf,
     /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
     /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
@@ -459,6 +459,8 @@ use serde_json::Value;
 struct RawToml {
     allowed_authors: Option<Vec<String>>,
     db_path: Option<PathBuf>,
+    tracker_token_file: Option<PathBuf>,
+    /// The old name of `tracker_token_file`, still read.
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
     deploy: Option<toml::Value>,
@@ -501,10 +503,24 @@ struct RawProductRepo {
 #[derive(Deserialize)]
 struct RawProject {
     name: Option<String>,
+    tracker_project_id: Option<String>,
+    /// The old name of `tracker_project_id`, still read.
     linear_project_id: Option<String>,
     team: Option<String>,
     #[serde(default)]
     paused: bool,
+}
+
+/// A key read under its new name or its old one. Both at once is a problem, and the new name's value is kept.
+/// `prefix` places the key (`projects[1].`, `hooks.`) in the problem.
+pub(crate) fn renamed<T>(new: Option<T>, old: Option<T>, prefix: &str, new_name: &str, old_name: &str, problems: &mut Vec<String>) -> Option<T> {
+    match (new, old) {
+        (Some(new), Some(_)) => {
+            problems.push(format!("{prefix}{new_name} and {prefix}{old_name} are both set; keep {new_name}"));
+            Some(new)
+        }
+        (new, old) => new.or(old),
+    }
 }
 
 /// Whether an `http://` or `https://` address has a user name or password: an `@` before the first `/` after `://`.
@@ -1213,7 +1229,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
 
     let mut allowed_authors = Vec::new();
     let mut db_path = PathBuf::new();
-    let mut linear_token_file = PathBuf::new();
+    let mut tracker_token_file = PathBuf::new();
     let mut projects = Vec::new();
     let mut products = Vec::new();
     let mut workspace = None;
@@ -1242,7 +1258,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         daemon = parse_daemon(raw.daemon.as_ref());
         hooks = parse_hooks(raw.hooks.as_ref(), root);
         match raw.allowed_authors {
-            Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one Linear user id".to_string()),
+            Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one tracker user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
             Some(a) => allowed_authors = a,
             None => problems.push("allowed_authors is missing".to_string()),
@@ -1251,15 +1267,16 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
             Some(p) => db_path = p,
             None => problems.push("db_path is missing".to_string()),
         }
-        match raw.linear_token_file {
+        match renamed(raw.tracker_token_file, raw.linear_token_file, "", "tracker_token_file", "linear_token_file", &mut problems) {
             Some(p) => {
                 check_token_file(&p, &mut problems);
-                linear_token_file = p;
+                tracker_token_file = p;
             }
-            None => problems.push("linear_token_file is missing".to_string()),
+            None => problems.push("tracker_token_file is missing".to_string()),
         }
         for (i, p) in raw.projects.into_iter().enumerate() {
             let n = i + 1;
+            let both = &mut Vec::new();
             let mut field = |value: Option<String>, name: &str| match value {
                 Some(v) if !v.trim().is_empty() => v,
                 _ => {
@@ -1269,12 +1286,16 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
             };
             let project = ProjectConfig {
                 name: field(p.name, "name"),
-                linear_project_id: field(p.linear_project_id, "linear_project_id"),
+                tracker_project_id: field(
+                    renamed(p.tracker_project_id, p.linear_project_id, &format!("projects[{n}]."), "tracker_project_id", "linear_project_id", both),
+                    "tracker_project_id",
+                ),
                 team: field(p.team, "team"),
                 paused: p.paused,
             };
-            if projects.iter().any(|q: &ProjectConfig| q.linear_project_id == project.linear_project_id) && !project.linear_project_id.is_empty() {
-                problems.push(format!("Linear project {} is listed more than once; one loop runs per project", project.linear_project_id));
+            problems.append(both);
+            if projects.iter().any(|q: &ProjectConfig| q.tracker_project_id == project.tracker_project_id) && !project.tracker_project_id.is_empty() {
+                problems.push(format!("Project {} is listed more than once; one loop runs per project", project.tracker_project_id));
             }
             projects.push(project);
         }
@@ -1305,7 +1326,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         products,
         workspace,
         db_path,
-        linear_token_file,
+        tracker_token_file,
         runner,
         deploy: deploy_section,
         intake: intake_section,
@@ -1330,9 +1351,9 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
 fn check_token_file(path: &Path, problems: &mut Vec<String>) {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
-        Err(e) => problems.push(format!("linear_token_file {} cannot be read: {e}", path.display())),
+        Err(e) => problems.push(format!("tracker_token_file {} cannot be read: {e}", path.display())),
         Ok(m) if m.permissions().mode() & 0o777 != 0o600 => {
-            problems.push(format!("linear_token_file {} must have mode 0600, not {:04o}", path.display(), m.permissions().mode() & 0o777))
+            problems.push(format!("tracker_token_file {} must have mode 0600, not {:04o}", path.display(), m.permissions().mode() & 0o777))
         }
         Ok(_) => {}
     }
@@ -1390,8 +1411,8 @@ mod tests {
 
     fn good_toml(token: &Path) -> String {
         format!(
-            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\nlinear_token_file = \"{}\"\n\n\
-             [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
+            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n\n\
+             [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
             token.display()
         )
     }
@@ -1419,7 +1440,7 @@ mod tests {
     }
 
     fn ws_body(token: &Path, tail: &str) -> String {
-        format!("allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\nlinear_token_file = \"{}\"\n{tail}", token.display())
+        format!("allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n{tail}", token.display())
     }
 
     fn repo(repo: &str, site: Option<&str>) -> ProductRepo {
@@ -1604,7 +1625,7 @@ mod tests {
         assert_eq!(cfg.place.closed, ["Done", "Canceled", "Duplicate"]);
         assert_eq!(cfg.place.wait_labels.len(), 4);
         assert_eq!(cfg.allowed_authors, ["alex"]);
-        assert_eq!(cfg.projects[0].linear_project_id, "p1");
+        assert_eq!(cfg.projects[0].tracker_project_id, "p1");
     }
 
     #[test]
@@ -1642,10 +1663,59 @@ mod tests {
     #[test]
     fn a_project_listed_twice_is_an_error() {
         let (dir, token) = setup();
-        let body = format!("{}\n[[projects]]\nname = \"again\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = true\n", good_toml(&token));
+        let body = format!("{}\n[[projects]]\nname = \"again\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = true\n", good_toml(&token));
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("p1") && p.contains("more than once")), "{problems:?}");
+    }
+
+    #[test]
+    fn the_tracker_keys_name_no_tracker() {
+        let (dir, token) = setup();
+        let body = format!(
+            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n\n\
+             [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\n",
+            token.display()
+        );
+        let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
+        assert_eq!(cfg.tracker_token_file, token);
+        assert_eq!(cfg.projects[0].tracker_project_id, "p1");
+    }
+
+    #[test]
+    fn the_old_linear_key_names_are_still_read() {
+        let (dir, token) = setup();
+        let body = format!(
+            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\nlinear_token_file = \"{}\"\n\n\
+             [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\n",
+            token.display()
+        );
+        let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
+        assert_eq!(cfg.tracker_token_file, token);
+        assert_eq!(cfg.projects[0].tracker_project_id, "p1");
+    }
+
+    #[test]
+    fn a_key_given_under_both_names_is_a_problem() {
+        let (dir, token) = setup();
+        let body = format!(
+            "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{t}\"\nlinear_token_file = \"{t}\"\n\n\
+             [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\n",
+            t = token.display()
+        );
+        let problems = load(dir.path(), &toml_for(dir.path(), &body)).unwrap_err();
+        assert!(problems.contains(&"tracker_token_file and linear_token_file are both set; keep tracker_token_file".to_string()), "{problems:?}");
+        assert!(
+            problems.contains(&"projects[1].tracker_project_id and projects[1].linear_project_id are both set; keep tracker_project_id".to_string()),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_token_file_is_named_by_its_new_name() {
+        let (dir, _token) = setup();
+        let problems = load(dir.path(), &toml_for(dir.path(), "allowed_authors = [\"a\"]\ndb_path = \"/x\"\n")).unwrap_err();
+        assert!(problems.iter().any(|p| p == "tracker_token_file is missing"), "{problems:?}");
     }
 
     #[test]
@@ -1657,7 +1727,7 @@ mod tests {
         let toml = toml_for(dir.path(), "allowed_authors = []\ndb_path = \"/var/kiln.db\"\n");
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("github.repo")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("linear_token_file")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("tracker_token_file")), "{problems:?}");
     }
 
     #[test]
@@ -1685,7 +1755,7 @@ mod tests {
         let body = good_toml(&token).replace("[\"alex\"]", "[]");
         let toml = toml_for(dir.path(), &body);
         let problems = load(dir.path(), &toml).unwrap_err();
-        assert!(problems.iter().any(|p| p == "allowed_authors must list at least one Linear user id"), "{problems:?}");
+        assert!(problems.iter().any(|p| p == "allowed_authors must list at least one tracker user id"), "{problems:?}");
     }
 
     #[test]

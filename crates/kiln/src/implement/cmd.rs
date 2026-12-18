@@ -342,7 +342,7 @@ pub fn run_end<R: GhRunner>(
     err: &mut dyn Write,
 ) -> Result<ImplementEnd, String> {
     implement_refusal(cfg, opts.dry_run)?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone()).with_triage_state(cfg.states.triage.clone());
     if opts.dry_run {
@@ -843,7 +843,7 @@ mod tests {
             cfg.allowed_authors = vec!["u-1".into()];
             cfg.db_path = base.join("state").join("kiln.db");
             // The key file does not exist until a test writes it: a test that reads it by mistake fails on that.
-            cfg.linear_token_file = base.join("linear-token");
+            cfg.tracker_token_file = base.join("linear-token");
             cfg.worktrees = base.join("worktrees");
             cfg.implement = Ok(implement_config(&base, true));
             cfg.runner = Ok(runner_config(&base));
@@ -855,7 +855,7 @@ mod tests {
         }
 
         fn with_key(&self) {
-            std::fs::write(&self.cfg.linear_token_file, "lin_api_secret\n").unwrap();
+            std::fs::write(&self.cfg.tracker_token_file, "lin_api_secret\n").unwrap();
         }
 
         /// Every path under the temporary folder, so a test can say nothing was created.

@@ -16,9 +16,9 @@ impl Projects {
     /// The configured project of an issue; `None` for an issue in no project
     /// or in a project that is not configured. A paused project still routes:
     /// pausing stops new steps, it does not hide issues.
-    pub fn route(&self, linear_project_id: Option<&str>) -> Option<&ProjectConfig> {
-        let id = linear_project_id?;
-        self.projects.iter().find(|p| p.linear_project_id == id)
+    pub fn route(&self, tracker_project_id: Option<&str>) -> Option<&ProjectConfig> {
+        let id = tracker_project_id?;
+        self.projects.iter().find(|p| p.tracker_project_id == id)
     }
 
     /// The issues that no configured project holds, for the person to place.
@@ -43,9 +43,9 @@ impl<'a> Scope<'a> {
     /// Whether the issue may be worked: its identifier is the wanted one (case does not matter, as in Linear's
     /// identifiers) and it routes to the wanted project (compared by Linear project id; an issue in no configured project
     /// is in none).
-    pub fn admits(&self, identifier: &str, linear_project_id: Option<&str>) -> bool {
+    pub fn admits(&self, identifier: &str, tracker_project_id: Option<&str>) -> bool {
         self.issue.is_none_or(|wanted| wanted.eq_ignore_ascii_case(identifier))
-            && self.project.is_none_or(|wanted| self.routes.route(linear_project_id).is_some_and(|p| p.linear_project_id == wanted))
+            && self.project.is_none_or(|wanted| self.routes.route(tracker_project_id).is_some_and(|p| p.tracker_project_id == wanted))
     }
 }
 
@@ -57,7 +57,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn project(id: &str, paused: bool) -> ProjectConfig {
-        ProjectConfig { name: format!("name-{id}"), linear_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
+        ProjectConfig { name: format!("name-{id}"), tracker_project_id: id.to_string(), team: "Cityloom".to_string(), paused }
     }
 
     fn config(projects: Vec<ProjectConfig>) -> Config {
@@ -86,7 +86,7 @@ mod tests {
             products: vec![],
             workspace: None,
             db_path: PathBuf::from("db"),
-            linear_token_file: PathBuf::from("t"),
+            tracker_token_file: PathBuf::from("t"),
             runner: Err(Vec::new()),
             deploy: Err(Vec::new()),
             intake: Err(Vec::new()),

@@ -30,7 +30,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let mut waiting = Vec::new();
     let mut unlisted_issues = 0;
     for row in &rows {
-        let Some(i) = app.config.projects.iter().position(|p| p.linear_project_id == row.project_id) else {
+        let Some(i) = app.config.projects.iter().position(|p| p.tracker_project_id == row.project_id) else {
             unlisted_issues += 1;
             continue;
         };

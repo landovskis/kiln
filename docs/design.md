@@ -267,7 +267,7 @@ What in Kiln is still tied to them:
 
 | Tied to | Where |
 | --- | --- |
-| Linear | The configuration's names (`linear_token_file`, `linear_project_id`, `[hooks] linear_secret_file` and `linear_org`), the webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. The `IssueSource` and `IssueWriter` traits live under `linear/`. |
+| Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. The `IssueSource` and `IssueWriter` traits live under `linear/`. |
 | CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Postgres, Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
@@ -354,10 +354,10 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 
 ## Open issues
 
-- **A second tracker.** The loops already use traits, but the configuration, the webhook route and the factory's
-  `config.json` keys are named after Linear, and the traits live in its module. *Options:* a `[tracker]` section with a
-  `kind` and neutral keys, reading the old names as aliases; or leave the names until a second tracker is needed.
-  *Next step:* decide when a second tracker is wanted.
+- **A second tracker.** The loops already use traits and the configuration's keys name no tracker, but the webhook
+  route and the factory's `config.json` keys are named after Linear, the traits live in its module, and nothing says
+  which tracker a configuration is for. *Options:* a `tracker = "linear"` key choosing the implementation; or wait until
+  a second tracker is needed. *Next step:* decide when a second tracker is wanted.
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
@@ -381,6 +381,8 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 
 - **WAL or rollback journal.** Rollback, so that read-only readers work (see Storage).
 - **Who merges.** Only a person's approval of the PR's head. Acceptance-based merging was not ported.
+- **Tracker-neutral configuration keys.** `tracker_token_file`, `tracker_project_id`, `[hooks] tracker_secret_file` and
+  `tracker_org`. The old `linear_*` names are still read, and setting both names of one key is refused.
 - **The loop switches.** Each loop has its own `enabled` in `kiln.toml`. Kiln no longer reads
   `.claude/factory/owners.json`.
 

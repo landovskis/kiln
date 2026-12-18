@@ -245,7 +245,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     err: &mut dyn Write,
 ) -> Result<MergeEnd, String> {
     let merge = cfg.merge().map_err(|problems| format!("the [merge] section has problems: {}", problems.join("; ")))?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let linear = linear::LinearClient::new(deps.linear_url.to_string(), token).with_repo(cfg.repo.clone());
 
     // A dry run takes no lock, opens no database and installs no handler: it leaves nothing behind. A live pass takes
@@ -494,7 +494,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
         Mode::Live => crate::deploy_dry_run(&cfg, apply)?,
     };
     let site_url = deploy_site(&cfg)?;
-    let token = SecretString::from_file(&cfg.linear_token_file).map_err(|e| e.to_string())?;
+    let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
@@ -567,8 +567,8 @@ mod tests {
             std::fs::write(
                 &config,
                 format!(
-                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\nlinear_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
-                     [[projects]]\nname = \"cityloom\"\nlinear_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
+                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\ntracker_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
+                     [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
                     base.join("state/kiln.db").display(),
                     token.display(),
                     base.join("integration").display()

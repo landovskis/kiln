@@ -11,8 +11,9 @@ allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 # Where Kiln keeps its state.
 db_path = "/var/lib/kiln/kiln.db"
 
-# A read-only Linear API key, in a file with mode 0600 (chmod 600).
-linear_token_file = "/etc/kiln/linear-token"
+# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for shadow
+# mode and the station commands; the loops that post need write access. Its old name, linear_token_file, is still read.
+tracker_token_file = "/etc/kiln/tracker-token"
 
 # Paired repositories. Optional: leave it out and Kiln works on the one repository named by --root, as before. With it,
 # Kiln keeps its own clone of each repository a product lists and runs every loop once per repository, so several
@@ -49,7 +50,7 @@ linear_token_file = "/etc/kiln/linear-token"
 # One project listed by hand; list each project once.
 [[projects]]
 name = "cityloom"
-linear_project_id = "00000000-0000-0000-0000-000000000000"
+tracker_project_id = "00000000-0000-0000-0000-000000000000"
 # The name of the Linear team the project belongs to; issues are read by team.
 team = "Cityloom"
 # true stops new steps; the project's issues are still listed.
@@ -188,9 +189,10 @@ paused = false
 # The public host name the tunnel serves (a bare host name).
 # public_host = "hooks.example.com"
 # github_secret_file = "/etc/kiln/github-webhook-secret"
-# linear_secret_file = "/etc/kiln/linear-webhook-secret"
-# The Linear organisation whose events are accepted.
-# linear_org = "00000000-0000-0000-0000-000000000002"
+# The tracker's webhook secret (old name: linear_secret_file).
+# tracker_secret_file = "/etc/kiln/tracker-webhook-secret"
+# The tracker organisation whose events are accepted (today a Linear organisation id; old name: linear_org).
+# tracker_org = "00000000-0000-0000-0000-000000000002"
 # The branch pull requests target. Default "main".
 # default_branch = "main"
 # How long a source may be silent, while a sweep finds changes, before a warning is raised. Default 1800.
