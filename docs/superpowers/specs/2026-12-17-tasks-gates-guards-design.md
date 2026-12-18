@@ -96,6 +96,8 @@ loop per phase they belong to the phase's loop, which decides which issues it ta
 - the queue's room (`caps_in_flight`, `caps_awaiting_approval`, `max_open`) and `--max`;
 - a label that waits for a person, an open merge stop, a paused project;
 - rounds left (`rounds.*`, `implement_rounds`);
+- an open Linear blocker: the intake's queue skips the issue today, and the merge and deploy phases wait for it too (see
+  **Blockers**);
 - Claude signed out or its limit reached.
 
 ## Flows and phases
@@ -136,7 +138,7 @@ What today's merge loop assumes and must change:
   while batches go one at a time; it would gain a flow only if they ran at once.
 - One integration worktree (`[merge] integration_dir`) is enough while batches go one at a time.
 - Each batch raises the version once, by the highest level of its PRs. A CI batch's PRs ask for `Release: none`: whether
-  CityLoom's version check passes an integration branch with no raise is to be checked before the CI flow (step 9).
+  CityLoom's version check passes an integration branch with no raise is to be checked before the CI flow (step 10).
 
 The deploy phase is unchanged in shape: it already judges each merge commit on its own, so a batch per flow is a deploy per
 flow.
@@ -180,7 +182,7 @@ sets its model, memory and time. Its guards:
 Its work is reviewed by the reviewer, and its PR always waits for a person's approval.
 
 Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, CityLoom's factory must know
-it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of work (step 9), with a note of its own.
+it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of work (step 10), with a note of its own.
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
@@ -253,6 +255,29 @@ What every product and repository shares, and so must be limited across them:
 A repository that cannot be worked (its clone fails, its configuration does not load) is skipped with its reason, as today, and
 the others go on. A product whose team cannot be read, or whose primary's clone fails, has no intake that pass; its
 repositories' build, merge and deploy phases still run, as today.
+
+### Blockers
+
+An issue blocked in Linear (a `blocks` relation pointing at it) waits for its blockers in three phases, so that work that
+depends on other work reaches `main` and the live site after it, whichever repository or product each is in:
+
+- **Intake**, as today: the queue skips an issue with an open blocker (`Skip::Blocked`), or one whose blockers cannot all be
+  read (`Skip::BlockerUnreadable`).
+- **Merge**: an approved PR whose issue has a blocker not yet done is left out of its flow's batch, with the reason
+  (`waits for CLM-30`), and goes into a later batch once the blocker is done. A blocker that cannot be read holds the PR, as in
+  the queue.
+- **Deploy**: Kiln does not start a deploy: CityLoom's Postsubmit deploys when `main` is pushed. So the merge's wait is what
+  keeps the deploys in order. The deploy phase also waits in what it writes: it does not post `deployed` or close an issue
+  while one of its blockers is not done, so an issue is never shown deployed before the work it needs. This covers a blocker
+  added after the merge.
+
+A blocker is done as the queue counts it today: its Linear state is of the `completed` type. The deploy loop moves an issue to
+Done only after its `deployed` record, so a done blocker is a deployed one; a blocker that is merged and waiting for its
+deploy is still in review, and is not done. The check is the queue's, read from Linear's `inverseRelations`, so it sees
+blockers in any team, and so any product.
+
+The blocker check is not a gate: it says whether the merge or deploy may go on now, not whether the issue's work is done. It is
+the merge and deploy loops' (see **Not gates**), and a loop that waits says which blocker it waits for.
 
 ## Approaches
 
@@ -441,11 +466,14 @@ Each step is test-driven and passes `just check` on its own:
    and pass, so the shadow pass and the GUI see the same places.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
-8. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and loop (product and loop for
+8. Merge and deploy wait for blockers: the merge loop leaves out a PR whose issue has a blocker not done, and the deploy loop
+   does not post `deployed` or close an issue before its blockers are done; the queue's blocker read is shared by the three.
+   Its tests show a blocked PR left out of a batch and taken by the first batch after its blocker's deploy.
+9. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and loop (product and loop for
    intake and ideate); the pass tables gain the repository; a configured `integration_dir` made a parent; the heavy-step limit
    and a Claude stop shared across all. Its tests run two products, one of them with two repositories, at once over fakes, and
    show one repository's stop or slow build leaving the others to go on.
-9. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
+10. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
 
 Each loop moves in a pull request of its own.
 
@@ -455,10 +483,11 @@ Each loop moves in a pull request of its own.
   task (rounds left, the heavy-step limit, which concern one task's run) is to be decided.
 - **Fair shares.** How the heavy-step slots are shared (equal shares per repository, per product and then per repository, a
   weight per product, or first come while each gets at least one) is to be decided.
-- **Order across a product's repositories.** With repositories merged and deployed in parallel, a change in one repository
-  that needs a change in another (a site that needs the product's new API) could deploy first. Today the intake's queue skips
-  an issue with an open Linear blocker, which keeps the build in order; whether merge and deploy must also wait for a
-  blocking issue's deploy is to be decided.
+- **A blocker in the same batch.** Merge waits for a blocker to be *done*, that is deployed, so an issue and its blocker in the
+  same repository and flow go out in two batches, one deploy apart. Letting them share one batch (one merge commit deploys
+  both) would save a deploy; it is not proposed.
+- **A cancelled blocker.** Only the `completed` type counts as done, so a cancelled blocker blocks for good, in the queue today
+  and in merge and deploy here. Whether a cancelled blocker releases the issue, or hands it to a person, is to be decided.
 - **Batches at once.** Batches are per flow and dispatched one at a time (see **A batch per flow**). Running two flows'
   batches at once would need `deploy_clear()` per flow, an open stop and an integration worktree per flow, and a way to tell
   which deploy covers which merge when two merges reach `main` close together. Not proposed.
