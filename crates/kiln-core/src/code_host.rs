@@ -2,8 +2,8 @@
 //!
 //! Each loop asks only for the part it uses: a branch's factory PRs and the open ones (placement and the queue), the
 //! merge runbook's reads, and what the merge station reads and does about one PR. [`CodeHost`] is all of them at once,
-//! for a type that implements a whole host. The `kiln` crate implements the parts for GitHub, and its tests use
-//! fakes of each part. Pushing and other git work is not the host's: it goes through git.
+//! for a type that implements a whole host. The `kiln` crate implements the parts for today's host, and its tests
+//! use fakes of each part. Pushing and other git work is not the host's: it goes through git.
 
 use crate::approval::Review;
 use crate::facts::PrFacts;

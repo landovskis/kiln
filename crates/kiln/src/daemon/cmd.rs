@@ -586,7 +586,7 @@ impl Daemon {
 }
 
 fn read_secrets(h: &HooksConfig) -> Result<Secrets, String> {
-    match (read_secret_0600(&h.github_secret_file), read_secret_0600(&h.tracker_secret_file)) {
+    match (read_secret_0600(&h.code_host_secret_file), read_secret_0600(&h.tracker_secret_file)) {
         (Ok(github), Ok(linear)) => Ok(Secrets { github, linear }),
         (g, l) => Err([g.err(), l.err()].into_iter().flatten().collect::<Vec<_>>().join("; ")),
     }
@@ -783,7 +783,7 @@ pub fn check_report(cfg: &Config) -> (String, bool) {
         Ok(None) => out.push_str("note [hooks] is not configured: no receiver; the loops run on the sweep alone\n"),
         Ok(Some(h)) => {
             line(&mut out, true, format!("[hooks] settings are valid (public host {}, port {})", h.public_host, h.listen_port));
-            for (name, path) in [("GitHub", &h.github_secret_file), ("Linear", &h.tracker_secret_file)] {
+            for (name, path) in [("GitHub", &h.code_host_secret_file), ("Linear", &h.tracker_secret_file)] {
                 match read_secret_0600(path) {
                     Ok(_) => line(&mut out, true, format!("{name} secret file {} is there, mode 0600, not empty", path.display())),
                     Err(why) => line(&mut out, false, why),
@@ -968,7 +968,7 @@ mod tests {
         HooksConfig {
             listen_port: 0,
             public_host: "hooks.example.com".into(),
-            github_secret_file: dir.join(github),
+            code_host_secret_file: dir.join(github),
             tracker_secret_file: dir.join(linear),
             tracker_org: "org".into(),
             default_branch: "main".into(),

@@ -2,7 +2,8 @@
 //!
 //! Each loop asks only for the parts it uses: reading a team's work items, the queue, one work item's text, writing comments,
 //! states and labels, filing a bug, filing a proposal. [`Tracker`] is all of them at once, for a type that implements a
-//! whole tracker. The `kiln` crate implements it for Linear, and its tests use fakes of each part.
+//! whole tracker. The `kiln` crate implements it for today's tracker, and its tests use fakes of
+//! each part.
 
 use std::fmt;
 

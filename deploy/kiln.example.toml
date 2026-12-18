@@ -188,7 +188,8 @@ paused = false
 # listen_port = 8731
 # The public host name the tunnel serves (a bare host name).
 # public_host = "hooks.example.com"
-# github_secret_file = "/etc/kiln/github-webhook-secret"
+# The code host's webhook secret (today GitHub's; old name: github_secret_file).
+# code_host_secret_file = "/etc/kiln/code-host-webhook-secret"
 # The tracker's webhook secret (old name: linear_secret_file).
 # tracker_secret_file = "/etc/kiln/tracker-webhook-secret"
 # The tracker organisation whose events are accepted (today a Linear organisation id; old name: linear_org).

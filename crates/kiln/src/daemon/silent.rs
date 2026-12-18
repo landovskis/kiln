@@ -55,7 +55,7 @@ mod tests {
         HooksConfig {
             listen_port: 8731,
             public_host: "hooks.example".into(),
-            github_secret_file: PathBuf::from("g"),
+            code_host_secret_file: PathBuf::from("g"),
             tracker_secret_file: PathBuf::from("l"),
             tracker_org: "org".into(),
             default_branch: "main".into(),

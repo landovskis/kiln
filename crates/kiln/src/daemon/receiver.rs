@@ -577,7 +577,7 @@ mod tests {
             let cfg = HooksConfig {
                 listen_port: 0,
                 public_host: "hooks.example.com".to_string(),
-                github_secret_file: "unused".into(),
+                code_host_secret_file: "unused".into(),
                 tracker_secret_file: "unused".into(),
                 tracker_org: "org-1".to_string(),
                 default_branch: "main".to_string(),
@@ -1109,7 +1109,7 @@ mod tests {
         let cfg = HooksConfig {
             listen_port: 0,
             public_host: "hooks.example.com".to_string(),
-            github_secret_file: "unused".into(),
+            code_host_secret_file: "unused".into(),
             tracker_secret_file: "unused".into(),
             tracker_org: "org-1".to_string(),
             default_branch: "main".to_string(),

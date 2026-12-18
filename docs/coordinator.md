@@ -30,7 +30,8 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    file. Never paste the key into a chat, an issue, a commit or a command line. Kiln refuses a token file whose mode is
    not 0600. The tracker keys were renamed: `linear_token_file`, `linear_project_id`, `[hooks] linear_secret_file` and
    `linear_org` are still read as the old names of `tracker_token_file`, `tracker_project_id`, `tracker_secret_file` and
-   `tracker_org`; setting both names of one key is refused.
+   `tracker_org`, and `[hooks] github_secret_file` as that of `code_host_secret_file`; setting both names of one key is
+   refused.
 3. Set `allowed_authors` (the Linear user ids whose comments count as a person's; at least one. Find yours by sending
    `{ viewer { id } }` to the Linear API with your read-only key, never pasting the key anywhere), `db_path`, and the product's projects. Without a `[workspace]`, list each Linear project by hand under `[[projects]]`
    (`name`, `tracker_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
@@ -601,7 +602,7 @@ You run every step; `kiln daemon check` sends nothing.
    issue, a log or a command line:
    `openssl rand -hex 32 > /path/to/github-webhook-secret && chmod 600 /path/to/github-webhook-secret` (the same for the
    Linear file; `umask 077` first avoids a window with a wider mode). In `kiln.toml` add `[hooks]` with `public_host` (the
-   hostname from step 1), `github_secret_file`, `tracker_secret_file` and `tracker_org`; `deploy/kiln.example.toml` lists every key
+   hostname from step 1), `code_host_secret_file`, `tracker_secret_file` and `tracker_org`; `deploy/kiln.example.toml` lists every key
    and its default.
 3. **Register the webhooks.**
    - GitHub: the factory GitHub App's webhook. URL `https://<public hostname>/hooks/github`, the GitHub secret, events:

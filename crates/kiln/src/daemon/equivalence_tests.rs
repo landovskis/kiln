@@ -271,7 +271,7 @@ impl Rig {
                     cfg: HooksConfig {
                         listen_port: 0,
                         public_host: "hooks.example.com".into(),
-                        github_secret_file: self.secret_file("github", &self.github_secret, mode),
+                        code_host_secret_file: self.secret_file("github", &self.github_secret, mode),
                         tracker_secret_file: self.secret_file("linear", &self.linear_secret, mode),
                         tracker_org: "org-1".into(),
                         default_branch: "main".into(),

@@ -6,10 +6,11 @@
 - **Created:** 2026-12-18.
 - **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is `docs/coordinator.md`.
 
-This document describes Kiln without tying it to one tracker or one product. It says **the tracker** for the system
-that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), and **the served
-repository** for the repository of the product Kiln ships. Today's tracker and product, and what in Kiln is still tied
-to them, are under [Today's tracker and product](#todays-tracker-and-product). kiln-core uses these words; the `kiln`
+This document describes Kiln without tying it to one tracker, one code host or one product. It says **the tracker** for the system
+that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), **the code host** for
+the service that holds the repositories, their pull requests (PRs), reviews, checks and CI runs, and **the served
+repository** for the repository of the product Kiln ships. Today's tracker, code host and product, and what in Kiln is
+still tied to them, are under [Today's tracker, code host and product](#todays-tracker-code-host-and-product). kiln-core uses these words; the `kiln`
 crate, its database and its GUI still say "issue", and import kiln-core's tracker names under their old ones.
 
 ## Objective
@@ -84,13 +85,13 @@ Kiln was built in phases, each one switched on separately:
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
   no multi-user mode, no remote API and no authentication other than the GUI's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the GUI.** The GUI reads; it never writes to the database, the tracker, GitHub or git.
+- **Writing from the GUI.** The GUI reads; it never writes to the database, the tracker, the code host or git.
 
 ## Scenarios
 
 1. **An enhancement goes out with no one watching.** A person moves a work item to the tracker's ready state. On the next
    sweep, the intake triages it as feasible for the code flow, posts the plan and makes the worktree. The implement loop
-   runs the test-writer, the red gate, the implementer and the green gate, then pushes as the GitHub App. It then runs the
+   runs the test-writer, the red gate, the implementer and the green gate, then pushes as the factory's own identity on the code host. It then runs the
    reviewer, captures the evidence, opens the PR and runs the merge station until the PR is green and `CLEAN`. The
    person approves the PR's head. The merge loop merges it in a batch, and the deploy loop watches the deploy, probes the
    site and closes the work item.
@@ -114,7 +115,7 @@ The workspace has six crates:
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | The pure decisions: where a work item is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
-| `kiln` | The command and the daemon: configuration, the tracker, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
+| `kiln` | The command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
 | `kiln-gui-bin` | The `kiln-gui` command, which serves the API and the built front end. |
@@ -152,16 +153,18 @@ trait (`kiln_core::code_host`), made the same way:
   post-merge run, a run's failed log and attempt, the integration PR);
 - `PrHost` (what the merge station reads about one PR, and its one write: re-running a run's failed jobs).
 
-Pushing, fetching and merging branches are not the host's: they go through git. Today three GitHub types each
+Pushing, fetching and merging branches are not the host's: they go through git. Today three types each
 implement some of the parts (see Open issues).
 
 ### Products, flows, phases and loops
 
 The model is set out in full in the tasks, gates and guards note. In short:
 
-- A **product** is a team in the tracker and the GitHub repositories it ships from. The first repository listed is the
+- A **product** is a team in the tracker and the repositories on the code host it ships from. The first repository listed is the
   product's **primary**.
-- A **flow** is the path a work item takes, chosen by its triage: code, docs or tests.
+- A **flow** is the path a work item takes, chosen by its triage: code (a change to the product's code), docs, tests,
+  or CI (a change to CI configuration only). The CI flow is planned, not built: it waits on the served repository's
+  triage being able to say `Flow: ci` (see Timeline).
 - Each flow is a pipeline of four **phases**: intake, build, merge, deploy.
 - Each phase has a **loop**. One pass of a loop works every work item in its phase.
 - Intake and ideate run once per product, in the primary's clone. Build, merge and deploy run once per repository, and
@@ -207,7 +210,7 @@ Every loop has the same safety rails:
 
 - A **queue of wake-ups**.
 - A **sweep** that runs every enabled loop on a timer (every 600 s by default).
-- An optional **webhook receiver** on 127.0.0.1, which turns GitHub and tracker events into wake-ups. It is reached
+- An optional **webhook receiver** on 127.0.0.1, which turns code host and tracker events into wake-ups. It is reached
   from outside through a Cloudflare tunnel.
 
 The sweep alone is enough to keep work moving, so the webhooks only make the line faster. The daemon handles failure as
@@ -255,11 +258,11 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
   loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each served repository's
-  `.claude/factory/config.json` holds the factory's own settings (the tracker's team and states, rounds, GitHub branches),
+  `.claude/factory/config.json` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
   and Kiln reads it from that repository's clone.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
   contract between Kiln, the skills and the person.
-- **Webhooks.** One route for GitHub and one for the tracker answer, and each delivery's signature is checked against
+- **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
 - **GUI.** `kiln-gui` (config: `deploy/kiln-gui.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
   the morning report, the attention list, the pipeline, a work item, a run (`#/run/<id>`) and health.
@@ -272,17 +275,19 @@ These are the things that are hard to change:
 | --- | --- |
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
-| **GitHub**, through `gh` and `git` | The code host, behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
+| **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
 | **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station, with the person's Claude sign-in. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
 | **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and GUI server), `toml`, `serde_json`, Leptos 0.8 (the GUI). |
 
-### Today's tracker and product
+### Today's tracker, code host and product
 
 - **Tracker: Linear.** It is reached through its GraphQL API at api.linear.app (`crates/kiln/src/linear/`). Personal
   API keys are sent with no `Bearer` prefix. Its webhook route is `/hooks/linear`.
+- **Code host: GitHub.** It is reached through the `gh` command line and `git`. The factory acts as a GitHub App
+  (pushes, PRs, evidence) and the merge is made as the person. Its webhook route is `/hooks/github`.
 - **Product: CityLoom**, a Rust and WebAssembly street editor, from one repository.
 
 What in Kiln is still tied to them:
@@ -290,6 +295,7 @@ What in Kiln is still tied to them:
 | Tied to | Where |
 | --- | --- |
 | Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. |
+| GitHub | The three adapters (`GitHub<R>`, `MergeReads<R>`, `AppGh`) and the `gh` commands behind them; the App's token and the `pushInsteadOf` rewrite to `https://github.com/`; clones from `https://github.com/<repo>.git`; the webhook route and kiln-core's payload map (`hooks_map`); the PR body's layout (`pr_text`) and the shapes of checks and reviews kiln-core judges; the `github.*` keys Kiln reads from the factory's `config.json`. |
 | CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Postgres, Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
@@ -301,9 +307,9 @@ a station outputs, is untrusted.
   `kiln-gate-<epoch>-<id>`, with its own throwaway Postgres. The network allows only the package registries while the
   branch's dependencies are fetched. Then the network is closed for good, and the branch runs as a restricted user. A
   test proves the host's gate path is closed to the code flow.
-- **Credentials stay out of the sandboxes.** A sandbox holds no GitHub or tracker credential, and the gate sandboxes
+- **Credentials stay out of the sandboxes.** A sandbox holds no code host or tracker credential, and the gate sandboxes
   hold no model-provider credential either. Every child process gets an allow-listed environment, so no tracker key,
-  `GH_TOKEN` or GitHub App token reaches a gate or a hook.
+  code host token reaches a gate or a hook.
 - **What comes out of a sandbox is checked.** A station's commits come back as a git bundle and pass the import checks
   and the after guards. Before anything leaves the sandbox, Kiln scans the bundle and the station's answer for the
   provider credential's values, including their reversed, hex and base64 forms.
@@ -311,7 +317,7 @@ a station outputs, is untrusted.
 - **Writes have separate identities.**
   - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
     records, labels and state moves need a key with write access, in the same key file.
-  - Pushes are made as the GitHub App.
+  - Pushes are made as the factory's own identity on the code host.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
   - A comment counts as a person's only if its author is in `allowed_authors`.
 - **Secret files.** Token and secret files must have mode 0600 and are refused otherwise. No secret, address or payload
@@ -344,7 +350,7 @@ writes files with mode 0600) to compare real payloads with the fixtures. The dat
 - Each loop logs to stderr, and launchd sends that to a log file. Daemon lines start with `kiln daemon:`. They include
   one line for each webhook delivery and what became of it, and a line when a loop is refused or not run.
 - A webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while a sweep
-  found work. GitHub's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
+  found work. The code host's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
   a tracker may not send events for the factory's own changes.
 - `kiln daemon status` and the GUI's health page read the daemon's records: when it started, each loop's last run and
   sweep, the queue, back-offs, and when each webhook source was last heard.
@@ -380,17 +386,21 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
   webhook route and the factory's `config.json` keys are named after Linear, the commands build a `LinearClient` by
   name, and nothing says which tracker a configuration is for. *Options:* a `tracker = "linear"` key choosing the implementation; or wait until
   a second tracker is needed. *Next step:* decide when a second tracker is wanted.
-- **No whole code host.** The `CodeHost` parts are implemented by three GitHub types: `GitHub<R>` (`PrSource`,
-  `OpenPrs`, `BranchHasPr`), `MergeReads<R>` (`PrReads`) and `AppGh` (`PrHost`, acting as the GitHub App). None of
+- **A second code host.** The loops use kiln-core's `CodeHost` parts and the configuration's keys name no host, but
+  the adapters, the webhook payload map, the PR body and the check and review shapes are GitHub's (see Today's tracker,
+  code host and product). *Options:* move the GitHub-shaped parsing out of kiln-core behind the `CodeHost` parts; or
+  wait until a second host is needed. *Next step:* the same decision as for a second tracker.
+- **No whole code host.** The `CodeHost` parts are implemented by three of today's host's types: `GitHub<R>` (`PrSource`,
+  `OpenPrs`, `BranchHasPr`), `MergeReads<R>` (`PrReads`) and `AppGh` (`PrHost`, acting as the factory's own identity). None of
   them is a whole `CodeHost`. The parts also disagree on errors: the first three return `SourceError`, the merge
-  runbook's parts return text. *Options:* one GitHub type per identity (the App and the person) implementing every part,
+  runbook's parts return text. *Options:* one type per identity (the factory's and the person's) implementing every part,
   with one error type; or keep the split, which follows who acts. *Next step:* decide with the identity question,
   since the merge itself must stay the person's.
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
 - **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes, `sbx cp`,
-  the bundle import under a real sandbox, Postgres and Chromium in an offline sandbox, `gh` reaching the keychain under
+  the bundle import under a real sandbox, Postgres and Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
   launchd, the merge loop's Resume path, and `capture-app.sh`. `docs/coordinator.md` lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
 - **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host
@@ -409,8 +419,9 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 
 - **WAL or rollback journal.** Rollback, so that read-only readers work (see Storage).
 - **Who merges.** Only a person's approval of the PR's head. Acceptance-based merging was not ported.
-- **Tracker-neutral configuration keys.** `tracker_token_file`, `tracker_project_id`, `[hooks] tracker_secret_file` and
-  `tracker_org`. The old `linear_*` names are still read, and setting both names of one key is refused.
+- **Neutral configuration keys.** `tracker_token_file`, `tracker_project_id`, `[hooks] tracker_secret_file`,
+  `tracker_org` and `code_host_secret_file`. The old `linear_*` and `github_secret_file` names are still read, and
+  setting both names of one key is refused.
 - **The loop switches.** Each loop has its own `enabled` in `kiln.toml`. Kiln no longer reads
   `.claude/factory/owners.json`.
 

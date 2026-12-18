@@ -43,7 +43,7 @@ impl Default for DaemonConfig {
 pub struct HooksConfig {
     pub listen_port: u16,
     pub public_host: String,
-    pub github_secret_file: PathBuf,
+    pub code_host_secret_file: PathBuf,
     pub tracker_secret_file: PathBuf,
     pub tracker_org: String,
     pub default_branch: String,
@@ -65,9 +65,10 @@ const DAEMON_KEYS: [&str; 11] = [
     "deadline_ideate_secs",
 ];
 
-const HOOKS_KEYS: [&str; 10] = [
+const HOOKS_KEYS: [&str; 11] = [
     "listen_port",
     "public_host",
+    "code_host_secret_file",
     "github_secret_file",
     "tracker_secret_file",
     "tracker_org",
@@ -199,7 +200,7 @@ pub fn parse_hooks(section: Option<&toml::Value>, root: &Path) -> Result<Option<
     let resolve = |s: String| {
         if Path::new(&s).is_absolute() { PathBuf::from(s) } else { root.join(s) }
     };
-    let github_secret_file = required_text(table, "github_secret_file", &mut problems).map(resolve);
+    let code_host_secret_file = renamed_text(table, "code_host_secret_file", "github_secret_file", &mut problems).map(resolve);
     let tracker_secret_file = renamed_text(table, "tracker_secret_file", "linear_secret_file", &mut problems).map(resolve);
     let tracker_org = renamed_text(table, "tracker_org", "linear_org", &mut problems);
     let default_branch = match table.get("default_branch") {
@@ -219,9 +220,9 @@ pub fn parse_hooks(section: Option<&toml::Value>, root: &Path) -> Result<Option<
             false
         }
     };
-    match (public_host, github_secret_file, tracker_secret_file, tracker_org) {
-        (Some(public_host), Some(github_secret_file), Some(tracker_secret_file), Some(tracker_org)) if problems.is_empty() => {
-            Ok(Some(HooksConfig { listen_port, public_host, github_secret_file, tracker_secret_file, tracker_org, default_branch, silent_secs, capture }))
+    match (public_host, code_host_secret_file, tracker_secret_file, tracker_org) {
+        (Some(public_host), Some(code_host_secret_file), Some(tracker_secret_file), Some(tracker_org)) if problems.is_empty() => {
+            Ok(Some(HooksConfig { listen_port, public_host, code_host_secret_file, tracker_secret_file, tracker_org, default_branch, silent_secs, capture }))
         }
         _ => Err(problems),
     }
@@ -268,7 +269,7 @@ mod tests {
     }
 
     const GOOD_HOOKS: &str =
-        "public_host = \"hooks.example.com\"\ngithub_secret_file = \"/etc/kiln/gh\"\ntracker_secret_file = \"/etc/kiln/lin\"\ntracker_org = \"org-1\"\n";
+        "public_host = \"hooks.example.com\"\ncode_host_secret_file = \"/etc/kiln/gh\"\ntracker_secret_file = \"/etc/kiln/lin\"\ntracker_org = \"org-1\"\n";
 
     #[test]
     fn daemon_defaults_match_the_spec() {
@@ -329,14 +330,14 @@ mod tests {
     #[test]
     fn hooks_requires_both_secret_files_and_public_host() {
         let problems = parse_hooks(Some(&table("")), Path::new("/r")).unwrap_err();
-        for key in ["public_host", "github_secret_file", "tracker_secret_file", "tracker_org"] {
+        for key in ["public_host", "code_host_secret_file", "tracker_secret_file", "tracker_org"] {
             assert!(problems.contains(&format!("hooks.{key} is missing")), "{key}: {problems:?}");
         }
         let bad = GOOD_HOOKS.replace("hooks.example.com", "https://x.example.com/path");
         assert_eq!(parse_hooks(Some(&table(&bad)), Path::new("/r")).unwrap_err(), ["hooks.public_host must be a bare host name such as hooks.example.com"]);
         let rel = GOOD_HOOKS.replace("/etc/kiln/gh", "secrets/gh");
         let h = parse_hooks(Some(&table(&rel)), Path::new("/r")).unwrap().unwrap();
-        assert_eq!(h.github_secret_file, Path::new("/r/secrets/gh"));
+        assert_eq!(h.code_host_secret_file, Path::new("/r/secrets/gh"));
         assert_eq!(h.tracker_secret_file, Path::new("/etc/kiln/lin"));
         assert_eq!(parse_hooks(Some(&table("listen_port = 0\n")), Path::new("/r")).unwrap_err().iter().filter(|p| p.contains("listen_port")).count(), 1);
     }
@@ -357,6 +358,23 @@ mod tests {
             "{problems:?}"
         );
         assert!(problems.contains(&"hooks.tracker_org and hooks.linear_org are both set; keep tracker_org".to_string()), "{problems:?}");
+    }
+
+    #[test]
+    fn the_code_host_secret_names_no_host_and_its_old_name_is_still_read() {
+        let h = parse_hooks(Some(&table(GOOD_HOOKS)), Path::new("/r")).unwrap().unwrap();
+        assert_eq!(h.code_host_secret_file, Path::new("/etc/kiln/gh"));
+        let old_body = GOOD_HOOKS.replace("code_host_secret_file", "github_secret_file");
+        let old = parse_hooks(Some(&table(&old_body)), Path::new("/r")).unwrap().unwrap();
+        assert_eq!(old.code_host_secret_file, Path::new("/etc/kiln/gh"));
+        let both = format!("{GOOD_HOOKS}github_secret_file = \"/etc/kiln/x\"\n");
+        let problems = parse_hooks(Some(&table(&both)), Path::new("/r")).unwrap_err();
+        assert!(
+            problems.contains(&"hooks.code_host_secret_file and hooks.github_secret_file are both set; keep code_host_secret_file".to_string()),
+            "{problems:?}"
+        );
+        let none = parse_hooks(Some(&table("")), Path::new("/r")).unwrap_err();
+        assert!(none.contains(&"hooks.code_host_secret_file is missing".to_string()), "{none:?}");
     }
 
     fn secret(mode: u32, body: &[u8]) -> (tempfile::TempDir, PathBuf) {
