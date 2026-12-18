@@ -1,19 +1,21 @@
-//! One project's line: its issues by column.
+//! One project's pipeline: its issues in its phases' columns, each phase with its loop's latest run.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Column, Fresh, Owner, PlaceName};
+use crate::{Column, Fresh, Owner, PlaceName, RunSummary};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Line {
+pub struct Pipeline {
     pub fresh: Fresh,
     pub project: String,
-    pub columns: Vec<LineColumn>,
+    pub columns: Vec<PipelineColumn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LineColumn {
+pub struct PipelineColumn {
     pub column: Column,
+    /// The phase's loop's newest recorded run; always `None` for a column that is no phase.
+    pub last_run: Option<RunSummary>,
     pub cards: Vec<IssueCard>,
 }
 
@@ -26,6 +28,8 @@ pub struct IssueCard {
     pub pr: Option<PrRef>,
     pub at: i64,
     pub waits_for: Option<String>,
+    /// The issue's newest recorded loop run, of any phase.
+    pub last_run: Option<RunSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

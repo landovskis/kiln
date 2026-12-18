@@ -3,6 +3,7 @@
 
 pub(crate) mod daemon;
 pub(crate) mod loops;
+pub(crate) mod runs;
 pub(crate) mod status;
 
 use std::fmt;
@@ -380,6 +381,7 @@ impl Store {
             }
         }
         crate::store::daemon::create_tables(&db)?;
+        crate::store::runs::create_tables(&db)?;
         Ok(Store { db, repo: String::new() })
     }
 

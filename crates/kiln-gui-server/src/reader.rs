@@ -130,7 +130,7 @@ impl Reader {
     }
 
     /// Runs one read; a missing file or table gives `T::default()`.
-    fn read<T: Default>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, ReadError> {
+    pub(crate) fn read<T: Default>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, ReadError> {
         let Some(db) = self.connect()? else {
             return Ok(T::default());
         };

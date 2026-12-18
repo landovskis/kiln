@@ -34,15 +34,40 @@ pub enum Owner {
     None,
 }
 
+/// A column of a project's pipeline: its four phases, then the issues no phase holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Column {
-    Triage,
-    Implement,
-    Review,
+    Intake,
+    Build,
     Merge,
+    Deploy,
     HandedBack,
     Done,
     Other,
+}
+
+impl Column {
+    /// The column of a phase's loop, as `loop_runs.phase` names it; `None` for a name this build does not know.
+    pub fn of_phase(phase: &str) -> Option<Column> {
+        match phase {
+            "intake" => Some(Column::Intake),
+            "build" | "implement" => Some(Column::Build),
+            "merge" => Some(Column::Merge),
+            "deploy" => Some(Column::Deploy),
+            _ => None,
+        }
+    }
+
+    /// The name the store gives the phase's loop runs; `None` for a column that is no phase.
+    pub fn phase(self) -> Option<&'static str> {
+        match self {
+            Column::Intake => Some("intake"),
+            Column::Build => Some("build"),
+            Column::Merge => Some("merge"),
+            Column::Deploy => Some("deploy"),
+            Column::HandedBack | Column::Done | Column::Other => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,16 +134,20 @@ impl PlaceName {
 
     pub fn column(&self) -> Column {
         match self {
-            PlaceName::TriageQueue | PlaceName::Plan => Column::Triage,
+            PlaceName::TriageQueue | PlaceName::Plan => Column::Intake,
             PlaceName::MakeWorktree
             | PlaceName::BuildImplement
             | PlaceName::BuildFromPlan { .. }
             | PlaceName::RejectedNotBuilt { .. }
-            | PlaceName::FindingsAtHead => Column::Implement,
-            PlaceName::ReviewOwed | PlaceName::Review | PlaceName::Prepare | PlaceName::EvidenceAndPr => Column::Review,
+            | PlaceName::FindingsAtHead
+            | PlaceName::ReviewOwed
+            | PlaceName::Review
+            | PlaceName::Prepare
+            | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
+            PlaceName::WatchDeploy => Column::Deploy,
             PlaceName::WaitingForPerson => Column::HandedBack,
-            PlaceName::WatchDeploy | PlaceName::Closed => Column::Done,
+            PlaceName::Closed => Column::Done,
             PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
         }
     }
@@ -215,20 +244,20 @@ mod tests {
         use Column as C;
         use PlaceName::*;
         let cases = [
-            (TriageQueue, C::Triage),
-            (Plan, C::Triage),
-            (MakeWorktree, C::Implement),
-            (BuildImplement, C::Implement),
-            (BuildFromPlan { gate_first: true }, C::Implement),
-            (RejectedNotBuilt { k: 1 }, C::Implement),
-            (FindingsAtHead, C::Implement),
-            (ReviewOwed, C::Review),
-            (Review, C::Review),
-            (Prepare, C::Review),
-            (EvidenceAndPr, C::Review),
+            (TriageQueue, C::Intake),
+            (Plan, C::Intake),
+            (MakeWorktree, C::Build),
+            (BuildImplement, C::Build),
+            (BuildFromPlan { gate_first: true }, C::Build),
+            (RejectedNotBuilt { k: 1 }, C::Build),
+            (FindingsAtHead, C::Build),
+            (ReviewOwed, C::Build),
+            (Review, C::Build),
+            (Prepare, C::Build),
+            (EvidenceAndPr, C::Build),
             (InReview, C::Merge),
             (WaitingForPerson, C::HandedBack),
-            (WatchDeploy, C::Done),
+            (WatchDeploy, C::Deploy),
             (Closed, C::Done),
             (Unplaced, C::Other),
             (Unknown("x".into()), C::Other),
@@ -236,6 +265,16 @@ mod tests {
         for (p, c) in cases {
             assert_eq!(p.column(), c, "{p:?}");
         }
+    }
+
+    #[test]
+    fn a_phase_column_and_its_stored_name_read_back() {
+        for c in [Column::Intake, Column::Build, Column::Merge, Column::Deploy] {
+            assert_eq!(Column::of_phase(c.phase().unwrap()), Some(c));
+        }
+        assert_eq!(Column::of_phase("implement"), Some(Column::Build));
+        assert_eq!(Column::of_phase("ideate"), None);
+        assert_eq!(Column::HandedBack.phase(), None);
     }
 
     #[test]

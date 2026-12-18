@@ -809,7 +809,9 @@ pub fn check_report(cfg: &Config) -> (String, bool) {
     for kind in ALL {
         match eligibility.skipped.iter().find(|(k, _)| *k == kind) {
             Some((_, reason)) => out.push_str(&format!("note the {} loop would not run: {reason}\n", kind.name())),
-            None => out.push_str(&format!("note the {} loop would run\n", kind.name())),
+            None if eligibility.run.contains(&kind) => out.push_str(&format!("note the {} loop would run\n", kind.name())),
+            // A loop that is off is not a candidate at all (only ideate can be), so neither list names it.
+            None => out.push_str(&format!("note the {} loop would not run: [{}] enabled is not true\n", kind.name(), kind.name())),
         }
     }
 
@@ -1690,6 +1692,18 @@ mod tests {
         assert!(!text.contains("owners.json"), "Kiln reads no owner file:\n{text}");
         assert!(!text.contains("s3cret"));
         assert!(!cfg.db_path.parent().unwrap().exists(), "check created the database folder or a lock");
+    }
+
+    #[test]
+    fn check_says_a_loop_that_is_off_would_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = check_cfg(dir.path(), None);
+        cfg.ideate = Ok(crate::config::IdeateConfig { enabled: false, max_open: 5, interval_hours: 24, proposed_state: "Proposed".into() });
+        let (text, _) = check_report(&cfg);
+        assert!(text.contains("note the ideate loop would not run: [ideate] enabled is not true"), "{text}");
+        assert!(!text.contains("the ideate loop would run"), "{text}");
+        cfg.ideate = Ok(crate::config::IdeateConfig { enabled: true, max_open: 5, interval_hours: 24, proposed_state: "Proposed".into() });
+        assert!(check_report(&cfg).0.contains("note the ideate loop would run"));
     }
 
     #[test]

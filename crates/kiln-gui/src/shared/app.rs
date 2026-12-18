@@ -5,9 +5,10 @@ use leptos::prelude::*;
 use crate::attention::view::AttentionScreen;
 use crate::health::view::HealthScreen;
 use crate::issue::view::IssueScreen;
-use crate::line::view::LineScreen;
 use crate::morning::view::MorningScreen;
 use crate::overview::view::OverviewScreen;
+use crate::pipeline::view::PipelineScreen;
+use crate::run::view::RunScreen;
 use crate::shared::browser::use_route;
 use crate::shared::nav::nav_items;
 use crate::shared::router::Route;
@@ -28,7 +29,8 @@ pub fn screen(route: &Route) -> AnyView {
         Route::Overview => view! { <OverviewScreen /> }.into_any(),
         Route::Morning => view! { <MorningScreen /> }.into_any(),
         Route::Attention => view! { <AttentionScreen /> }.into_any(),
-        Route::Line(project) => view! { <LineScreen project=project.clone() /> }.into_any(),
+        Route::Pipeline(project) => view! { <PipelineScreen project=project.clone() /> }.into_any(),
+        Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
         Route::Health => view! { <HealthScreen /> }.into_any(),
     }

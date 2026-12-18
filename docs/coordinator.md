@@ -72,6 +72,11 @@ or GitHub, and nothing to git in the repository it is pointed at. With a `[works
 [Products and repositories](#products-and-repositories)) shadow mode and the other single-repository commands first clone the
 paired repository if it is missing and fast-forward the managed clone. The Linear key is read-only.
 
+Kiln's own HTTPS clients (Linear, the deploy loop's site probe, SonarCloud) trust the built-in Mozilla list of roots.
+Behind a proxy that re-signs HTTPS, set `SSL_CERT_FILE` to a PEM bundle that holds the proxy's root (and the public roots
+you still need): its certificates then replace the built-in list, as OpenSSL reads that variable. A variable that names
+no readable file, or a file with no certificate, leaves the built-in list. `git` and `gh` read their own settings.
+
 ## Products and repositories
 
 By default Kiln works on the one repository named by `--root`. A `[workspace]` section lets a `[[products]]` entry list the
@@ -347,8 +352,11 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-gui` is a read-only view of the stored line: overview, morning report, attention list, a line, an issue and
-health. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
+`kiln-gui` is a read-only view of the stored line: overview, morning report, attention list, a project's pipeline (its
+issues under the phases Intake, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
+newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
+deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order)
+and health. Old `#/line/...` links open the pipeline. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
 `kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
 
@@ -399,8 +407,10 @@ Security:
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.
 
-Not recorded yet: providers, the queue, webhooks and the sweep show as unavailable until phase 3 (the daemon). Judging
-runs and hidden-test reports show as unavailable until a source is wired.
+Health reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
+(the queue), and when each webhook source was last heard. Until a daemon has started on the database those three show
+as not recorded. Providers' limits are not stored yet and always show as not recorded. Judging runs and hidden-test
+reports show as unavailable until a source is wired.
 
 The titles, states and pull requests of issues come from the store's new nullable columns. Rows written before those
 columns existed show their keys only.

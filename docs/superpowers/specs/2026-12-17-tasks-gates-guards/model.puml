@@ -1,0 +1,131 @@
+@startuml kiln-task-gates
+!pragma layout smetana
+hide empty members
+skinparam shadowing false
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #444444
+  ArrowColor #555555
+}
+title Proposed (definitions; their runs: runs.svg): products in parallel; a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
+
+class Product <<struct>> {
+  name : String
+  team : String  <i>Linear</i>
+  repos : String[*]
+  flows : FlowPipeline[*]
+  ideate : Phase[0..1]  <i>a phase of no flow</i>
+  --
+  <i>products and their repos worked in parallel</i>
+}
+class FlowPipeline <<struct>> {
+  flow : Flow  <i>Implement | Docs | Tests | Ci</i>
+  phases : Phase[*]  <i>in order</i>
+}
+class Phase <<struct>> {
+  name : PhaseName
+  loop : Box<dyn AnyLoop>
+  --
+  <i>the only holder of a loop</i>
+}
+enum PhaseName {
+  Intake
+  Build
+  Merge
+  Deploy
+  Ideate
+  --
+  <i>the daemon's key: wake-ups,</i>
+  <i>workers, watchdog, rows</i>
+}
+interface AnyLoop <<trait>> {
+  run(item : Item, ports : &mut Ports) : Box<dyn AnyLoopRun>
+  --
+  <i>hides C: impl for Loop<C></i>
+}
+class "Loop<C>" as Loop <<struct>> {
+  tasks : Box<dyn Task<C>>[*]  <i>in order</i>
+  --
+  run(item : Item, cx : &mut C) : LoopRun<C>  <i>holds the Ended</i>
+}
+interface "Task<C>" as Task <<trait>> {
+  name() : &'static str
+  gates() : &[&dyn Gate<C>]  <i>done when all pass</i>
+  run(cx : &mut C, problems : Option<&str>) : Ran
+}
+interface "AgentTask<C>" as AgentTask <<trait: Task<C>>> {
+  station() : Station
+  prompt(cx : &C, problems) : Prompt
+  guards() : &[&dyn Guard]
+  accept(cx : &mut C, out : AgentOutput) : Ran
+  --
+  <i>blanket impl Task::run:</i>
+  <i>  Before guards → sandbox; run station;</i>
+  <i>  every After guard must Allow; then accept</i>
+}
+interface "Gate<C>" as Gate <<trait>> {
+  name() : &'static str
+  check(cx : &C) : Check
+  --
+  <i>never a model: reads facts</i>
+  <i>or runs a fixed program</i>
+}
+class "fact gate" as FactGate <<kind>> {
+  <i>record at head, PR state,</i>
+  {field} <i>approval(), judge() — pure, kiln-core</i>
+}
+class "program gate" as ProgGate <<kind>> {
+  <i>gate.py red | green | docs | tests | faults,</i>
+  <i>just test — through ports, kiln</i>
+}
+interface Guard <<trait>> {
+  name() : &'static str
+  when() : When
+  limit(policy : &mut SandboxPolicy)  <i>Before</i>
+  judge(out : &AgentOutput) : Verdict  <i>After</i>
+}
+enum When {
+  Before
+  After
+}
+class AgentOutput <<struct>> {
+  answer : Value
+  bundle : GitBundle[0..1]
+  commits : CommitInfo[*]
+  changed : Path[*]
+}
+enum Check {
+  Passed
+  {field} NotPassed(why)  <i>run the task (again)</i>
+  {field} Running(why)  <i>next pass reads it</i>
+  {field} HandBack(why)
+}
+enum Ran {
+  {field} Ran(what)
+  {field} Failed(why)
+  {field} Stop(Stop)
+}
+enum Verdict {
+  Allow
+  {field} Refuse(why)
+  {field} Retry(why)
+}
+
+Product *-- "1..*" FlowPipeline
+FlowPipeline *-- "1..*" Phase : in order
+Product *-- "0..1" Phase : ideate
+Phase --> PhaseName
+Phase *-- "1" AnyLoop : holds its loop
+AnyLoop <|.. Loop
+Loop *-- "1..*" Task : in order
+Task o-- "1..*" Gate
+Gate <|.. FactGate
+Gate <|.. ProgGate
+Gate ..> Check
+Task ..> Ran
+Task <|-- AgentTask
+AgentTask o-- "1..*" Guard
+Guard --> When
+Guard ..> Verdict
+Guard ..> AgentOutput
+@enduml

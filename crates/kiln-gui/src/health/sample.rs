@@ -3,9 +3,9 @@
 use kiln_api::{Fresh, Health, JudgingRun, PassNote, ProviderState, QueueRow, SweepState, WebhookState};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
-pub const REASON: &str = "Recorded by the phase 3 daemon, which has not run yet.";
+pub const REASON: &str = "No daemon has started on this database yet.";
 
-/// A fresh database before phase 3 ran: only passes and judging runs exist.
+/// A fresh database no daemon has opened: only passes and judging runs exist.
 pub fn unrecorded() -> Health {
     Health {
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },

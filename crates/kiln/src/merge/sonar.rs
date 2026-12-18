@@ -95,7 +95,7 @@ impl SonarReads {
         if !is_sha(head) {
             return Err("the head to read Sonar for is not a full lowercase sha".to_string());
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::shared::tls::trusted(ureq::Agent::config_builder())
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
             .max_redirects(0)

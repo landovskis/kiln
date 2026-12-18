@@ -23,7 +23,7 @@ impl Site {
     /// `base` is the site's URL without a trailing slash.
     pub fn new(base: String) -> Site {
         // A status is an answer, and a redirect is reported, not followed.
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::shared::tls::trusted(ureq::Agent::config_builder())
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)
             .max_redirects(0)

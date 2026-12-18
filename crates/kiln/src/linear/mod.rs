@@ -36,7 +36,7 @@ pub struct LinearClient {
 
 impl LinearClient {
     pub fn new(base_url: String, token: SecretString) -> LinearClient {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into();
+        let agent: ureq::Agent = crate::shared::tls::trusted(ureq::Agent::config_builder()).timeout_global(Some(Duration::from_secs(30))).build().into();
         LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), agent }
     }
 

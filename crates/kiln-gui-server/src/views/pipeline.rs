@@ -1,24 +1,34 @@
-//! `GET /api/line/{project}`.
+//! `GET /api/pipeline/{project}`.
 
-use kiln_api::{Column, IssueCard, Line, LineColumn, fresh, waits_for_person};
+use kiln_api::{Column, IssueCard, Pipeline, PipelineColumn, fresh, waits_for_person};
 
 use super::waiting_detail;
 use crate::reader::ReadError;
 use crate::router::App;
 
-const COLUMNS: [Column; 7] = [Column::Triage, Column::Implement, Column::Review, Column::Merge, Column::HandedBack, Column::Done, Column::Other];
+const COLUMNS: [Column; 7] = [Column::Intake, Column::Build, Column::Merge, Column::Deploy, Column::HandedBack, Column::Done, Column::Other];
 
 /// `Ok(None)` when no configured project has that name.
-pub fn line(app: &App, project: &str) -> Result<Option<Line>, ReadError> {
+pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError> {
     let Some(entry) = app.config.projects.iter().find(|p| p.name == project) else {
         return Ok(None);
     };
-    let rows = app.reader.latest_decisions(&app.config.repo)?;
-    let mut columns: Vec<LineColumn> = COLUMNS.iter().map(|&column| LineColumn { column, cards: Vec::new() }).collect();
+    let repo = &app.config.repo;
+    let rows = app.reader.latest_decisions(repo)?;
+    let mut last_runs = app.reader.latest_run_per_item(repo)?;
+    let mut columns = Vec::new();
+    for column in COLUMNS {
+        let last_run = match column.phase() {
+            Some(phase) => app.reader.latest_run_of_phase(repo, phase)?,
+            None => None,
+        };
+        columns.push(PipelineColumn { column, last_run, cards: Vec::new() });
+    }
     for row in rows.into_iter().filter(|r| r.project_id == entry.linear_project_id) {
         let column = row.place.column();
         let card = IssueCard {
             waits_for: waits_for_person(&row.place, row.owner).map(|w| waiting_detail(w).to_string()),
+            last_run: last_runs.remove(&row.identifier),
             key: row.identifier,
             title: row.title,
             place: row.place,
@@ -30,19 +40,19 @@ pub fn line(app: &App, project: &str) -> Result<Option<Line>, ReadError> {
             c.cards.push(card);
         }
     }
-    let newest = app.reader.newest_decision_at(&app.config.repo)?;
-    Ok(Some(Line { fresh: fresh(newest, app.now(), app.config.stale_after_secs), project: entry.name.clone(), columns }))
+    let newest = app.reader.newest_decision_at(repo)?;
+    Ok(Some(Pipeline { fresh: fresh(newest, app.now(), app.config.stale_after_secs), project: entry.name.clone(), columns }))
 }
 
 #[cfg(test)]
 mod tests {
-    use kiln_api::{Column, Line};
+    use kiln_api::{Column, Pipeline, RunEnd};
 
     use crate::router::support::*;
     use crate::testdb::TempDir;
 
-    fn line(app: &crate::router::App, project: &str) -> Line {
-        let (status, v) = get(app, &format!("/api/line/{project}"));
+    fn line(app: &crate::router::App, project: &str) -> Pipeline {
+        let (status, v) = get(app, &format!("/api/pipeline/{project}"));
         assert_eq!(status, 200);
         serde_json::from_value(v).unwrap()
     }
@@ -57,15 +67,16 @@ mod tests {
         put(&db, "p1", "CLM-4", "InReview", "merge", 103, None);
         put(&db, "p1", "CLM-5", "WaitingForPerson", "implement", 104, None);
         put(&db, "p1", "CLM-6", "Closed", "—", 105, None);
+        put(&db, "p1", "CLM-9", "WatchDeploy", "deploy", 105, None);
         put(&db, "p1", "CLM-7", "Banana", "—", 106, None);
         put(&db, "p2", "CLM-8", "Plan", "intake", 107, None);
         let l = line(&app(&dir), "cityloom");
         assert_eq!(l.project, "cityloom");
         let keys = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap().cards.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
-        assert_eq!(keys(Column::Triage), ["CLM-1"]);
-        assert_eq!(keys(Column::Implement), ["CLM-2"]);
-        assert_eq!(keys(Column::Review), ["CLM-3"]);
+        assert_eq!(keys(Column::Intake), ["CLM-1"]);
+        assert_eq!(keys(Column::Build), ["CLM-2", "CLM-3"]);
         assert_eq!(keys(Column::Merge), ["CLM-4"]);
+        assert_eq!(keys(Column::Deploy), ["CLM-9"]);
         assert_eq!(keys(Column::HandedBack), ["CLM-5"]);
         assert_eq!(keys(Column::Done), ["CLM-6"]);
         assert_eq!(keys(Column::Other), ["CLM-7"]);
@@ -76,9 +87,33 @@ mod tests {
     #[test]
     fn unknown_project_is_404() {
         let dir = TempDir::new();
-        let (status, v) = get(&app(&dir), "/api/line/nope");
+        let (status, v) = get(&app(&dir), "/api/pipeline/nope");
         assert_eq!(status, 404);
         assert_eq!(v["error"], "not found");
+    }
+
+    #[test]
+    fn each_phase_has_its_loop_s_latest_run_and_each_card_its_issue_s() {
+        use crate::testdb::{FINISHED, loop_run};
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "WatchDeploy", "deploy", 100, None);
+        put(&db, "p1", "CLM-2", "BuildImplement", "implement", 100, None);
+        loop_run(&db, REPO, "deploy", "CLM-1", 200, FINISHED);
+        let newest = loop_run(&db, REPO, "deploy", "CLM-1", 300, ("failed", Some("move to done"), None, None, None, None, Some("refused")));
+        let other = loop_run(&db, REPO, "deploy", "CLM-7", 250, FINISHED);
+        let l = line(&app(&dir), "cityloom");
+        let col = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap();
+        assert_eq!(col(Column::Deploy).last_run.as_ref().map(|r| r.id), Some(newest));
+        assert_eq!(col(Column::Build).last_run, None);
+        assert_eq!(col(Column::HandedBack).last_run, None);
+        let card = &col(Column::Deploy).cards[0];
+        assert_eq!(
+            card.last_run.as_ref().map(|r| (r.id, r.end.clone())),
+            Some((newest, RunEnd::Failed { task: "move to done".into(), why: "refused".into() }))
+        );
+        assert_eq!(col(Column::Build).cards[0].last_run, None);
+        assert_ne!(newest, other);
     }
 
     #[test]

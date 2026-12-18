@@ -1,0 +1,44 @@
+@startuml kiln-loop-runner
+skinparam shadowing false
+title Loop::run builds a LoopRun: tasks in order; a task is done when its gates pass; its ended is set once
+start
+:read the context C (facts, ports);
+while (next task?) is (yes)
+  :check the task's gates;
+  if (all Passed?) then (yes)
+    :done already;\n(a later pass resuming);
+  elseif (Running or HandBack?) then (yes)
+    :ended = BlockedAt { task, gate, check };
+    note right: Running: the next pass reads it\nHandBack: a person decides
+    stop
+  else (NotPassed)
+    repeat
+      if (agent task?) then (yes)
+        :Before guards limit the sandbox;
+        :run the station (with the gates' problems);
+        :every After guard judges the output;
+        if (a guard refuses?) then (yes)
+          :nothing imported;\nended = RefusedAt { task, guard };
+          stop
+        endif
+        :accept(C, output);
+      else (no)
+        :task.run(C, problems);
+      endif
+      if (Failed or Stop?) then (yes)
+        :ended = FailedAt / Stopped;
+        stop
+      endif
+      :check the gates again;
+    repeat while (NotPassed and rounds left?) is (yes)
+    if (all Passed?) then (yes)
+      :read C again;
+    else (no)
+      :ended = BlockedAt\n(NotPassed with no rounds left → hand back;\nRunning → next pass);
+      stop
+    endif
+  endif
+endwhile (no more)
+:ended = Finished;
+stop
+@enduml

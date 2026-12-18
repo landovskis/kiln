@@ -3,6 +3,7 @@
 pub mod accept;
 pub mod accept_record;
 pub mod accept_verdict;
+pub mod agent;
 pub mod approval;
 pub mod ci;
 pub mod claude;
@@ -26,6 +27,8 @@ pub mod pr_text;
 pub mod provider;
 pub mod queue;
 pub mod record;
+pub mod run;
+pub mod task;
 pub mod triage;
 pub mod trust;
 pub mod wake;

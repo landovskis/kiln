@@ -13,6 +13,7 @@ use kiln_core::trust::Trust;
 use crate::config::Config;
 use crate::deploy::github::{DeployReads, GitDiff, MergedPr};
 use crate::deploy::site::{self, SiteFailure, SiteProbe};
+use crate::deploy::tasks;
 use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
@@ -359,67 +360,44 @@ fn deployed_body(d: &Deployed) -> String {
     }
 }
 
-type Step<'a> = (String, Box<dyn Fn() -> Result<(), SourceError> + 'a>);
-
-/// Runs the steps in order, stopping at the first that fails: what was done,
-/// and the failing step with its error.
-fn run_steps(steps: Vec<Step>) -> (String, Option<String>) {
-    let mut done: Vec<String> = Vec::new();
-    for (name, step) in steps {
-        if let Err(e) = step() {
-            let before = if done.is_empty() { String::new() } else { format!("{}; ", done.join(", ")) };
-            return (format!("{before}failed at {name}: {e}"), Some(format!("{name}: {e}")));
-        }
-        done.push(name);
-    }
-    (done.join(", "), None)
-}
+/// The item of the run a pass records when it writes nothing.
+const PASS_ITEM: &str = "pass";
 
 /// Applies the actions, each issue's steps in order; a step that fails stops
-/// that issue only. Every action is also stored. `Err` lists the failures, each
-/// naming its issue.
+/// that issue only. Every action is also stored, with its run. A pass that writes
+/// nothing (no action, or only waits) records one finished run of its own, item
+/// `pass`, so the deploy loop's last run shows it ran. `Err` lists the failures,
+/// each naming its issue.
 pub fn apply(actions: &[Action], cfg: &Config, w: &Writes, now: i64) -> Result<(), Vec<String>> {
     // Without a store the actions could not be recorded: write nothing.
     let Some(store) = w.store else {
         return Err(vec!["no store to record the actions in".to_string()]);
     };
     let mut failures = Vec::new();
+    if actions.iter().all(|a| matches!(a, Action::Wait { .. })) {
+        let pass = kiln_core::run::RunView { item: PASS_ITEM, ended: &kiln_core::run::Ended::Finished, tasks: Vec::new() };
+        if let Err(e) = store.record_loop_run(&cfg.repo, "deploy", now, &pass) {
+            failures.push(format!("the pass's run could not be stored: {e}"));
+        }
+    }
     for action in actions {
-        let close = |identifier: &str, branch: &str| -> Vec<Step> {
-            let (id, id2, branch) = (identifier.to_string(), identifier.to_string(), branch.to_string());
-            vec![
-                (
-                    format!("moved to {}", cfg.done_state),
-                    Box::new({
-                        let id = id.clone();
-                        move || w.issues.set_state(&id, &cfg.done_state)
-                    }),
-                ),
-                (format!("removed the label {}", cfg.feasible_label), Box::new(move || w.issues.remove_label(&id, &cfg.feasible_label))),
-                ("removed the worktree and branch".to_string(), Box::new(move || w.worktrees.remove(&id2, &branch))),
-            ]
-        };
-        let (identifier, merge_sha, kind, steps) = match action {
+        let (identifier, merge_sha, kind, writes, branch, body) = match action {
             Action::Wait { .. } => continue,
             Action::PostDeployed { identifier, branch, merge_sha, body, nothing_to_deploy } => {
                 let kind = if *nothing_to_deploy { "nothing_to_deploy" } else { "deployed" };
-                let mut steps: Vec<Step> = vec![("posted the record".to_string(), Box::new(|| w.issues.post_comment(identifier, body)))];
-                steps.extend(close(identifier, branch));
-                (identifier, merge_sha, kind, steps)
+                (identifier, merge_sha, kind, tasks::DEPLOYED, branch.as_str(), body.as_str())
             }
-            Action::Finish { identifier, branch, merge_sha } => (identifier, merge_sha, "finished", close(identifier, branch)),
-            Action::HandBack { identifier, merge_sha, body } => {
-                let steps: Vec<Step> = vec![
-                    (format!("labelled {}", cfg.deploy_failed_label), Box::new(|| w.issues.add_label(identifier, &cfg.deploy_failed_label))),
-                    ("posted the handed-back record".to_string(), Box::new(|| w.issues.post_comment(identifier, body))),
-                    (format!("moved to {}", cfg.place.working), Box::new(|| w.issues.set_state(identifier, &cfg.place.working))),
-                ];
-                (identifier, merge_sha, "handed_back", steps)
-            }
+            Action::Finish { identifier, branch, merge_sha } => (identifier, merge_sha, "finished", tasks::FINISHED, branch.as_str(), ""),
+            Action::HandBack { identifier, merge_sha, body } => (identifier, merge_sha, "handed_back", tasks::HANDED_BACK, "", body.as_str()),
         };
-        let (detail, failure) = run_steps(steps);
+        let mut cx = tasks::Cx { cfg, w, identifier, branch, body, written: Vec::new() };
+        let mut recorded = Ok(());
+        let (detail, failure) = tasks::make_writes(writes, &mut cx, |run| recorded = store.record_loop_run(&cfg.repo, "deploy", now, &run.view()).map(drop));
         if let Some(failure) = failure {
             failures.push(format!("{identifier}: {failure}"));
+        }
+        if let Err(e) = recorded {
+            failures.push(format!("{identifier}: the run could not be stored: {e}"));
         }
         let row =
             DeployAction { repo: cfg.repo.clone(), identifier: identifier.clone(), merge_sha: merge_sha.clone(), action: kind.to_string(), detail, at: now };
@@ -1079,6 +1057,52 @@ mod tests {
         assert!(calls.contains(&"worktree CLM-12 factory/clm-12".to_string()), "the other issue goes on");
         let rows = w.store.deploy_actions();
         assert!(rows[0].detail.contains("failed") && rows[0].detail.contains("moved to Done"), "{rows:?}");
+    }
+
+    #[test]
+    fn each_action_s_run_is_recorded_with_its_writes() {
+        let mut w = batch_world(deployed_run());
+        w.recorder.fail = Some("state CLM-11".into());
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        let runs = w.store.loop_runs();
+        let got: Vec<_> = runs.iter().map(|r| (r.2.as_str(), r.3.as_str(), r.4, r.5.as_str(), r.6.as_deref())).collect();
+        assert_eq!(got, [("deploy", "CLM-11", NOW, "failed", Some("move to done")), ("deploy", "CLM-12", NOW, "finished", None)]);
+        assert_eq!(w.store.run_rows("task_runs", runs[0].0), ["0|post the record", "1|move to done"]);
+        assert_eq!(w.store.run_rows("task_runs", runs[1].0).len(), 4);
+        assert_eq!(w.store.run_rows("gate_runs", runs[1].0)[1], "0|1|post the record|1|passed|-");
+    }
+
+    #[test]
+    fn a_live_pass_that_writes_nothing_records_one_run_for_the_pass() {
+        let w = World::new(vec![], FakeDeploys::batch(facts(deployed_run())));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(report.plan.actions.is_empty() && report.failures.is_empty(), "{report:?}");
+        let runs = w.store.loop_runs();
+        let got: Vec<_> = runs.iter().map(|r| (r.2.as_str(), r.3.as_str(), r.4, r.5.as_str())).collect();
+        assert_eq!(got, [("deploy", "pass", NOW, "finished")]);
+        assert!(w.store.run_rows("task_runs", runs[0].0).is_empty());
+
+        let waiting = batch_world(run(RunStatus::InProgress, vec![]));
+        deploy_once(&waiting.reads(), &waiting.writes(), false, NOW);
+        let got: Vec<_> = waiting.store.loop_runs().iter().map(|r| (r.3.clone(), r.5.clone())).collect();
+        assert_eq!(got, [("pass".to_string(), "finished".to_string())], "a pass that only waits wrote nothing either");
+    }
+
+    #[test]
+    fn a_pass_that_writes_records_its_actions_runs_and_no_pass_run() {
+        let w = batch_world(deployed_run());
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(w.store.loop_runs().iter().all(|r| r.3 != "pass"));
+    }
+
+    #[test]
+    fn a_dry_run_records_no_run() {
+        let w = batch_world(deployed_run());
+        deploy_once(&w.reads(), &w.writes(), true, NOW);
+        assert!(w.store.loop_runs().is_empty());
+        let idle = World::new(vec![], FakeDeploys::batch(facts(deployed_run())));
+        deploy_once(&idle.reads(), &idle.writes(), true, NOW);
+        assert!(idle.store.loop_runs().is_empty(), "not even the pass's own run");
     }
 
     #[test]

@@ -1,27 +1,28 @@
-//! The Line markup: thin functions over the view-model that bind and decide nothing. Every stored
+//! The Pipeline markup: thin functions over the view-model that bind and decide nothing. Every stored
 //! string goes through `shared::text::show`.
 
-use kiln_api::{Line, Overview};
+use kiln_api::{Overview, Pipeline};
 use leptos::prelude::*;
 
-use crate::line::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, LinePage, LineState, LineVm, choose_page, line_path, page};
+use crate::pipeline::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, PipelinePage, PipelineState, PipelineVm, choose_page, page, pipeline_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, RunLine};
 
-const FIRST_READING: &str = "Waiting for the first reading from the line.";
+const NO_RUN: &str = "no run recorded yet";
+const FIRST_READING: &str = "Waiting for the first reading from the store.";
 
-/// The Line screen: a project's line, or (for `#/line`) the list of projects to choose from.
+/// The Pipeline screen: a project's pipeline, or (for `#/pipeline`) the list of projects to choose from.
 #[component]
-pub fn LineScreen(project: String) -> AnyView {
+pub fn PipelineScreen(project: String) -> AnyView {
     if project.is_empty() { view! { <ChooseScreen /> }.into_any() } else { view! { <ProjectScreen project=project /> }.into_any() }
 }
 
 #[component]
 fn ProjectScreen(project: String) -> impl IntoView {
-    let feed = use_feed::<Line>(line_path(&project));
+    let feed = use_feed::<Pipeline>(pipeline_path(&project));
     let current = Memo::new(move |_| feed.with(page));
-    move || view! { <LineView page=current.get() /> }
+    move || view! { <PipelineView page=current.get() /> }
 }
 
 #[component]
@@ -32,21 +33,21 @@ fn ChooseScreen() -> impl IntoView {
 }
 
 #[component]
-pub fn LineView(page: LinePage) -> AnyView {
+pub fn PipelineView(page: PipelinePage) -> AnyView {
     let body = match page.state {
-        LineState::Ready(vm) => view! { <LineBody vm=vm /> }.into_any(),
-        LineState::NotFound { back } => view! {
-            <p>{crate::line::vm::NO_SUCH_PROJECT}</p>
+        PipelineState::Ready(vm) => view! { <PipelineBody vm=vm /> }.into_any(),
+        PipelineState::NotFound { back } => view! {
+            <p>{crate::pipeline::vm::NO_SUCH_PROJECT}</p>
             <p>
                 <a href=back>"Choose a project"</a>
             </p>
         }
         .into_any(),
-        LineState::Loading => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
+        PipelineState::Loading => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
     };
     view! {
         <section aria-labelledby="line-title">
-            <h1 id="line-title">"Line"</h1>
+            <h1 id="line-title">"Pipeline"</h1>
             <Notice text=page.notice />
             {body}
         </section>
@@ -55,7 +56,7 @@ pub fn LineView(page: LinePage) -> AnyView {
 }
 
 #[component]
-fn LineBody(vm: LineVm) -> impl IntoView {
+fn PipelineBody(vm: PipelineVm) -> impl IntoView {
     view! {
         <h2 class="title">{show(&vm.project)}</h2>
         <FreshnessLine freshness=vm.freshness />
@@ -69,6 +70,13 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
         Some(text) => view! { <p class="muted">{text}</p> }.into_any(),
         None => view! { <ul class="stack">{column.cards.into_iter().map(|c| view! { <CardView card=c /> }).collect_view()}</ul> }.into_any(),
     };
+    let phase_loop = column.phase_loop.map(|name| {
+        let last = match column.last_run {
+            Some(run) => view! { <RunLine run=run /> }.into_any(),
+            None => view! { <span class="muted">{NO_RUN}</span> }.into_any(),
+        };
+        view! { <p class="detail phase-loop">{name} ": " {last}</p> }
+    });
     view! {
         <li class="column">
             <h3>
@@ -76,6 +84,7 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
                 " "
                 <span class="chip mono">{column.count}</span>
             </h3>
+            {phase_loop}
             {body}
         </li>
     }
@@ -83,9 +92,11 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
 
 #[component]
 fn CardView(card: CardVm) -> impl IntoView {
-    let title = card.title.map(|t| view! { <span class="title">{show(&t)}</span> });
+    // A paragraph of its own: inline, a short title ran into the key link beside it.
+    let title = card.title.map(|t| view! { <p><span class="title">{show(&t)}</span></p> });
     let pr = card.pr.map(|pr| view! { <span class="mono">{pr}</span> });
     let waits = card.waits.map(|w| view! { <p class="note">{show(&w)}</p> });
+    let run = card.run.map(|run| view! { <p class="detail"><RunLine run=run /></p> });
     view! {
         <li class="card">
             {title}
@@ -94,6 +105,7 @@ fn CardView(card: CardVm) -> impl IntoView {
             </a>
             <p class="detail">{card.owner} ", " {card.place}</p>
             {pr}
+            {run}
             {waits}
         </li>
     }
@@ -107,7 +119,7 @@ pub fn ChooseView(page: ChoosePage) -> AnyView {
     };
     view! {
         <section aria-labelledby="line-title">
-            <h1 id="line-title">"Line"</h1>
+            <h1 id="line-title">"Pipeline"</h1>
             <Notice text=page.notice />
             {body}
         </section>
@@ -141,19 +153,19 @@ fn ChooseBody(vm: ChooseVm) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line::sample::{self, HOSTILE};
-    use crate::line::vm::{LineState, choose_page, page};
+    use crate::pipeline::sample::{self, HOSTILE};
+    use crate::pipeline::vm::{PipelineState, choose_page, page};
     use crate::shared::api::ApiFailure;
     use crate::shared::feed::Feed;
     use crate::shared::testing::{attr, html, said, tags};
     use crate::shared::theme::rule_for;
-    use kiln_api::{Line, Overview};
+    use kiln_api::{Overview, Pipeline};
 
-    fn render(line: &Line) -> String {
-        let mut feed = Feed::<Line>::default();
+    fn render(line: &Pipeline) -> String {
+        let mut feed = Feed::<Pipeline>::default();
         feed.apply(Ok(serde_json::to_string(line).unwrap()), 1_709_214_800);
         let page = page(&feed);
-        html(move || view! { <LineView page=page /> }.into_any())
+        html(move || view! { <PipelineView page=page /> }.into_any())
     }
 
     fn hrefs(h: &str) -> Vec<&str> {
@@ -162,46 +174,73 @@ mod tests {
 
     #[test]
     fn seven_columns_each_with_a_heading_and_a_count() {
-        let h = render(&sample::line());
+        let h = render(&sample::pipeline());
         let headings: Vec<_> = h.split("<h3").skip(1).map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()]))).collect();
-        assert_eq!(
-            headings,
-            ["Triage 1 issue", "Implement 2 issues", "Review 1 issue", "Merge 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]
-        );
+        assert_eq!(headings, ["Intake 1 issue", "Build 3 issues", "Merge 1 issue", "Deploy 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]);
         assert_eq!(said(&h).matches("Nothing waiting here.").count(), 2);
     }
 
     #[test]
     fn a_card_shows_title_key_link_owner_place_and_pr_as_text() {
-        let h = render(&sample::line());
+        let h = render(&sample::pipeline());
         let text = said(&h);
-        for want in ["Widen the street editor", "CLM-904", "Implement loop", "to build", "PR #7", "PR #8", "rejected 2 times, to build again"] {
+        for want in ["Widen the street editor", "CLM-904", "Build loop", "to build", "PR #7", "PR #8", "rejected 2 times, to build again"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert_eq!(hrefs(&h), ["#/issue/CLM-910", "#/issue/CLM-904", "#/issue/CLM-905", "#/issue/CLM-901", "#/issue/CLM-902", "#/issue/CLM-903"]);
+        assert_eq!(
+            hrefs(&h),
+            [
+                "#/issue/CLM-910",
+                "#/issue/CLM-904",
+                "#/issue/CLM-905",
+                "#/issue/CLM-901",
+                "#/issue/CLM-902",
+                "#/run/41",
+                "#/issue/CLM-906",
+                "#/run/41",
+                "#/issue/CLM-903"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_phase_names_its_loop_and_its_last_run() {
+        let h = render(&sample::pipeline());
+        let text = said(&h);
+        for want in ["Intake loop: no run recorded yet", "Build loop: no run recorded yet", "Merge loop: no run recorded yet", "Deploy loop: Deploy run:"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert_eq!(text.matches("Handed back loop").count() + text.matches("Done loop").count(), 0, "{text}");
+        assert!(tags(&h, "a").iter().any(|t| attr(t, "class") == Some("chip wait run-link")), "{h}");
+    }
+
+    #[test]
+    fn a_card_s_title_is_its_own_line_above_the_key() {
+        let h = render(&sample::pipeline());
+        assert!(h.contains(r#"<p><span class="title">Widen the street editor</span></p>"#), "{h}");
     }
 
     #[test]
     fn a_card_without_a_title_shows_its_key_once() {
-        let text = said(&render(&sample::line()));
+        let text = said(&render(&sample::pipeline()));
         assert_eq!(text.matches("CLM-901").count(), 1, "{text}");
         assert_eq!(text.matches("CLM-904").count(), 1, "{text}");
     }
 
     #[test]
     fn waiting_cards_say_so_in_plain_text_and_nothing_acts() {
-        let h = render(&sample::line());
+        let h = render(&sample::pipeline());
         let text = said(&h);
         assert_eq!(text.matches("Waiting for you: approve the PR on GitHub").count(), 1);
         assert_eq!(text.matches("Waiting for you: decide whether the code, the plan or a test is wrong").count(), 1);
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/issue/")));
+        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/issue/") || h.starts_with("#/run/")));
         assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
     }
 
     #[test]
     fn hostile_titles_render_as_text() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.project = "<script>alert(1)</script>".into();
         line.columns[1].cards[0].title = Some(HOSTILE.into());
         line.columns[1].cards[1].key = "<svg onload=x>".into();
@@ -217,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_long_unbroken_title_wraps() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.columns[1].cards[0].title = Some("W".repeat(5_000));
         let h = render(&line);
         assert!(h.contains(&"W".repeat(5_000)));
@@ -228,34 +267,34 @@ mod tests {
 
     #[test]
     fn the_freshness_line_and_a_poll_failure_notice_show_with_the_last_data() {
-        let mut feed = Feed::<Line>::default();
-        feed.apply(Ok(serde_json::to_string(&sample::line()).unwrap()), 1_709_214_720);
+        let mut feed = Feed::<Pipeline>::default();
+        feed.apply(Ok(serde_json::to_string(&sample::pipeline()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
         let page = page(&feed);
-        let text = said(&html(move || view! { <LineView page=page /> }.into_any()));
+        let text = said(&html(move || view! { <PipelineView page=page /> }.into_any()));
         assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"), "{text}");
         assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
         assert!(text.contains("Widen the street editor"));
-        let mut stale = sample::line();
+        let mut stale = sample::pipeline();
         stale.fresh.stale = true;
         assert!(said(&render(&stale)).contains("may be old"));
     }
 
     #[test]
     fn loading_says_so() {
-        let text = said(&html(|| view! { <LineView page=page(&Feed::default()) /> }.into_any()));
-        assert!(text.contains("Waiting for the first reading from the line."), "{text}");
+        let text = said(&html(|| view! { <PipelineView page=page(&Feed::default()) /> }.into_any()));
+        assert!(text.contains("Waiting for the first reading from the store."), "{text}");
     }
 
     #[test]
     fn an_unknown_project_says_so_with_a_link_back() {
-        let mut feed = Feed::<Line>::default();
+        let mut feed = Feed::<Pipeline>::default();
         feed.apply(Err(ApiFailure::Status(404)), 1);
         let page = page(&feed);
-        assert!(matches!(page.state, LineState::NotFound { .. }));
-        let h = html(move || view! { <LineView page=page /> }.into_any());
+        assert!(matches!(page.state, PipelineState::NotFound { .. }));
+        let h = html(move || view! { <PipelineView page=page /> }.into_any());
         assert!(said(&h).contains("No project is called that."), "{h}");
-        assert_eq!(hrefs(&h), ["#/line"]);
+        assert_eq!(hrefs(&h), ["#/pipeline"]);
     }
 
     #[test]
@@ -269,10 +308,10 @@ mod tests {
         let mut o = crate::overview::sample::overview();
         let h = render_choose(&o);
         assert!(said(&h).contains("Choose a project"));
-        assert_eq!(hrefs(&h), ["#/line/cityloom", "#/line/forge", "#/line/tools"]);
+        assert_eq!(hrefs(&h), ["#/pipeline/cityloom", "#/pipeline/forge", "#/pipeline/tools"]);
         o.projects.truncate(1);
         let h = render_choose(&o);
-        assert_eq!(hrefs(&h), ["#/line/cityloom"]);
+        assert_eq!(hrefs(&h), ["#/pipeline/cityloom"]);
         o.projects.clear();
         assert!(said(&render_choose(&o)).contains("No projects yet."));
     }
@@ -287,12 +326,12 @@ mod tests {
         let h = html(move || view! { <ChooseView page=page /> }.into_any());
         assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;"), "{h}");
         assert!(tags(&h, "img").is_empty());
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/line/")));
+        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/pipeline/")));
     }
 
     #[test]
     fn nothing_before_the_first_poll_of_the_choice() {
         let text = said(&html(|| view! { <ChooseView page=choose_page(&Feed::default()) /> }.into_any()));
-        assert!(text.contains("Waiting for the first reading from the line."), "{text}");
+        assert!(text.contains("Waiting for the first reading from the store."), "{text}");
     }
 }

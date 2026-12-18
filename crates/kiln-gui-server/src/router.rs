@@ -82,9 +82,13 @@ impl App {
             ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
             ["", "api", "morning"] => self.respond(views::morning::morning(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
-            ["", "api", "line", raw] => match route_key(raw) {
-                Some(project) => self.respond(views::line::line(self, &project)),
+            ["", "api", "pipeline", raw] => match route_key(raw) {
+                Some(project) => self.respond(views::pipeline::pipeline(self, &project)),
                 None => not_found(),
+            },
+            ["", "api", "run", raw] => match raw.parse::<i64>() {
+                Ok(id) if id > 0 => self.respond(views::run::run(self, id)),
+                _ => not_found(),
             },
             ["", "api", "issue", raw, "hidden-tests"] => hidden::respond(self, raw, req),
             ["", "api", "issue", raw] => match route_key(raw) {
@@ -229,7 +233,7 @@ mod tests {
             }
         }
         // A project name with a space, percent-encoded, still routes.
-        assert_eq!(get(&app, "/api/line/my%20site").0, 200);
+        assert_eq!(get(&app, "/api/pipeline/my%20site").0, 200);
     }
 
     #[test]
@@ -291,7 +295,7 @@ mod tests {
     fn unknown_routes_are_404_and_a_query_is_ignored() {
         let dir = TempDir::new();
         let app = app(&dir);
-        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/line", "/api/line/a/b", "/api/issue/"] {
+        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/pipeline", "/api/pipeline/a/b", "/api/line/cityloom", "/api/issue/"] {
             assert_eq!(get(&app, path).0, 404, "{path}");
         }
         assert_eq!(get(&app, "/api/overview?x=1").0, 200);
@@ -313,7 +317,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -337,7 +341,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         put(&db, "p2", "CLM-2", "Plan", "intake", 9_900, None);
         let app = app(&dir);
-        for path in ["/api/overview", "/api/line/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
             let (status, body) = get(&app, path);
             assert_eq!(status, 200, "{path}");
             assert_eq!(body["fresh"], serde_json::json!({"as_of": 9900, "stale": false}), "{path}");

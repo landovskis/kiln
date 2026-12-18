@@ -135,13 +135,75 @@ CREATE TABLE merge_passes (
     stopped_on TEXT
 );";
 
+/// The task runner's tables, as `kiln/src/store/runs.rs` makes them.
+/// The daemon's tables, as `kiln`'s store makes them.
+const DAEMON_TABLES: &str = "CREATE TABLE wakeups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project TEXT, issue TEXT, reason TEXT NOT NULL,
+    queued_at INTEGER NOT NULL, not_before INTEGER NOT NULL, taken_at INTEGER, done_at INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0, restarts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE deliveries (source TEXT NOT NULL, id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (source, id));
+CREATE TABLE daemon_loops (
+    kind TEXT PRIMARY KEY, consecutive_timeouts INTEGER NOT NULL DEFAULT 0, consecutive_panics INTEGER NOT NULL DEFAULT 0,
+    backoff_until INTEGER, last_run_started INTEGER, last_run_ended INTEGER, last_outcome TEXT, last_sweep INTEGER
+);
+CREATE TABLE hook_sources (source TEXT PRIMARY KEY, last_delivery INTEGER, last_warned INTEGER, silent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE daemon_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);";
+
+const RUN_TABLES: &str = "CREATE TABLE loop_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    repo TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    item TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    ended TEXT NOT NULL,
+    task TEXT,
+    gate TEXT,
+    guard TEXT,
+    check_kind TEXT,
+    phrase TEXT,
+    why TEXT
+);
+CREATE TABLE task_runs (run_id INTEGER NOT NULL, seq INTEGER NOT NULL, task TEXT NOT NULL, PRIMARY KEY (run_id, seq));
+CREATE TABLE task_rounds (
+    run_id INTEGER NOT NULL, seq INTEGER NOT NULL, round INTEGER NOT NULL, outcome TEXT NOT NULL, detail TEXT NOT NULL,
+    PRIMARY KEY (run_id, seq, round)
+);
+CREATE TABLE gate_runs (
+    run_id INTEGER NOT NULL, seq INTEGER NOT NULL, n INTEGER NOT NULL, gate TEXT NOT NULL, round INTEGER NOT NULL,
+    check_kind TEXT NOT NULL, why TEXT, PRIMARY KEY (run_id, seq, n)
+);
+CREATE TABLE guard_runs (
+    run_id INTEGER NOT NULL, seq INTEGER NOT NULL, n INTEGER NOT NULL, guard TEXT NOT NULL, round INTEGER NOT NULL,
+    verdict TEXT NOT NULL, why TEXT, PRIMARY KEY (run_id, seq, n)
+);";
+
 /// A database with every table, the decisions table with its newest columns.
 pub fn full(path: &Path) -> Connection {
     let db = Connection::open(path).unwrap();
     db.execute_batch(DECISIONS_NEW).unwrap();
     db.execute_batch(OTHER_TABLES).unwrap();
+    db.execute_batch(RUN_TABLES).unwrap();
+    db.execute_batch(DAEMON_TABLES).unwrap();
     db
 }
+
+/// A loop run's row; returns its id. `end` is `(ended, task, gate, guard, check_kind, phrase, why)`.
+/// A loop run's end columns, as `loop_runs` stores them: ended, task, gate, guard, check, phrase, why.
+#[allow(clippy::type_complexity)]
+pub type End<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<&'a str>, Option<&'a str>, Option<&'a str>, Option<&'a str>);
+
+pub fn loop_run(db: &Connection, repo: &str, phase: &str, item: &str, at: i64, end: End<'_>) -> i64 {
+    db.execute(
+        "INSERT INTO loop_runs (repo, phase, item, at, ended, task, gate, guard, check_kind, phrase, why) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![repo, phase, item, at, end.0, end.1, end.2, end.3, end.4, end.5, end.6],
+    )
+    .unwrap();
+    db.last_insert_rowid()
+}
+
+/// A finished loop run's end, for `loop_run`.
+pub const FINISHED: End<'static> = ("finished", None, None, None, None, None, None);
 
 /// A database with every table, the decisions table with its original six columns.
 pub fn old(path: &Path) -> Connection {

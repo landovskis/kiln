@@ -1,13 +1,15 @@
 //! The hash router: one page, deep links without server routes.
 
-/// A screen. `Line("")` is the line of the default project (the nav link); the Line screen picks it.
+/// A screen. `Pipeline("")` is the list of projects (the nav link); the Pipeline screen picks one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Overview,
     Morning,
     Attention,
-    Line(String),
+    Pipeline(String),
     Issue(String),
+    /// One loop run, by its stored id.
+    Run(i64),
     Health,
 }
 
@@ -26,8 +28,11 @@ impl Route {
             ["morning"] => Route::Morning,
             ["attention"] => Route::Attention,
             ["health"] => Route::Health,
-            ["line"] => Route::Line(String::new()),
-            ["line", name] => named(name).map_or(Route::Overview, Route::Line),
+            // `line` is the page's old name: its links still open the pipeline.
+            ["pipeline"] | ["line"] => Route::Pipeline(String::new()),
+            ["pipeline", name] | ["line", name] => named(name).map_or(Route::Overview, Route::Pipeline),
+            // Only the id's own digits: no sign, no leading zero, nothing a number parse would also take.
+            ["run", text] => text.parse::<i64>().ok().filter(|id| *id > 0 && id.to_string() == *text).map_or(Route::Overview, Route::Run),
             ["issue", key] => named(key).map_or(Route::Overview, Route::Issue),
             _ => Route::Overview,
         }
@@ -40,8 +45,9 @@ impl Route {
             Route::Morning => "#/morning".to_string(),
             Route::Attention => "#/attention".to_string(),
             Route::Health => "#/health".to_string(),
-            Route::Line(name) if name.is_empty() => "#/line".to_string(),
-            Route::Line(name) => format!("#/line/{}", encode(name)),
+            Route::Pipeline(name) if name.is_empty() => "#/pipeline".to_string(),
+            Route::Pipeline(name) => format!("#/pipeline/{}", encode(name)),
+            Route::Run(id) => format!("#/run/{id}"),
             Route::Issue(key) => format!("#/issue/{}", encode(key)),
         }
     }
@@ -83,7 +89,15 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Route> {
-        vec![Route::Overview, Route::Morning, Route::Attention, Route::Line("cityloom".into()), Route::Issue("CLM-904".into()), Route::Health]
+        vec![
+            Route::Overview,
+            Route::Morning,
+            Route::Attention,
+            Route::Pipeline("cityloom".into()),
+            Route::Issue("CLM-904".into()),
+            Route::Run(12),
+            Route::Health,
+        ]
     }
 
     #[test]
@@ -91,9 +105,15 @@ mod tests {
         for route in all() {
             assert_eq!(Route::parse(&route.href()), route, "{}", route.href());
         }
-        assert_eq!(Route::parse("#/line/street%20editor"), Route::Line("street editor".into()));
-        assert_eq!(Route::Line("street editor".into()).href(), "#/line/street%20editor");
-        assert_eq!(Route::parse(&Route::Line(String::new()).href()), Route::Line(String::new()));
+        assert_eq!(Route::parse("#/pipeline/street%20editor"), Route::Pipeline("street editor".into()));
+        assert_eq!(Route::Pipeline("street editor".into()).href(), "#/pipeline/street%20editor");
+        assert_eq!(Route::parse(&Route::Pipeline(String::new()).href()), Route::Pipeline(String::new()));
+    }
+
+    #[test]
+    fn the_line_s_old_links_open_the_pipeline() {
+        assert_eq!(Route::parse("#/line"), Route::Pipeline(String::new()));
+        assert_eq!(Route::parse("#/line/cityloom"), Route::Pipeline("cityloom".into()));
     }
 
     #[test]
@@ -108,7 +128,27 @@ mod tests {
 
     #[test]
     fn unknown_or_malformed_hashes_fall_back_to_the_overview() {
-        for hash in ["", "#", "#/", "#/nowhere", "#/issue", "#/issue/", "#/line/a/b", "#/issue/%zz", "#/issue/%ff", "#/morning/extra", "overview"] {
+        for hash in [
+            "",
+            "#",
+            "#/",
+            "#/nowhere",
+            "#/issue",
+            "#/issue/",
+            "#/line/a/b",
+            "#/run",
+            "#/run/",
+            "#/run/0",
+            "#/run/-3",
+            "#/run/x",
+            "#/run/+4",
+            "#/run/04",
+            "#/run/1/2",
+            "#/issue/%zz",
+            "#/issue/%ff",
+            "#/morning/extra",
+            "overview",
+        ] {
             assert_eq!(Route::parse(hash), Route::Overview, "{hash:?}");
         }
     }
