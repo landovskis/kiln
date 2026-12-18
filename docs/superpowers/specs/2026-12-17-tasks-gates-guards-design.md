@@ -32,6 +32,10 @@ spread through its pass's code.
 - **Guard**: a limit on an agent task. A *before* guard limits what the agent may do while it runs; an *after* guard judges
   what it produced, and only output every after guard allows leaves the sandbox.
 
+- **Run**: one execution of one of the above, and what it found: `ProductRun`, `FlowRun`, `PhaseRun`, `LoopRun`, `TaskRun`,
+  `GateRun`, `GuardRun`. A run holds a read-only reference to what it runs (a `TaskRun` to its `Task`) and the state of that
+  execution; what it runs holds no state.
+
 A task does the work; its gates check it is done; an agent task's guards limit how the agent does it.
 
 A model's judgement is never a gate. The reviewer, the evidence check and the product owner are agent tasks; what they
@@ -192,7 +196,7 @@ it, and `.claude/agents/ci-cd.md` must be written. It comes last in the order of
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
 ordered steps, and what the Linear states (intake, working, review, done) stand for. The issue's owner, today's
-`Placement.owner`, is the phase it is in.
+`Placement.owner`, is the phase it is in; the placement itself is a `FlowRun` (see **Runs**).
 
 **Moving on.** An issue leaves a phase when the last task's gates pass. Each phase's last task moves it on as the factory does
 today (the move to working after triage, to review after acceptance, to done after the deploy), so the states other loops and
@@ -364,9 +368,16 @@ pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub c
 
 pub struct Loop<C> { pub tasks: Vec<Box<dyn Task<C>>> }
 
+impl<C> Loop<C> {
+    /// Runs the tasks on one item; what it found is the returned run, which borrows `self`.
+    pub fn run<'a>(&'a self, item: Item, cx: &mut C) -> LoopRun<'a, C>;
+}
+
 /// A loop with its context hidden, so one flow's phases can hold loops of different contexts.
 /// `Loop<C>` implements it for every `C: Context`, opening `C` from the item and the ports.
-pub trait RunLoop { fn run(&self, item: &Item, ports: &mut Ports) -> Ended; }
+pub trait AnyLoop: Send + Sync {
+    fn run<'a>(&'a self, item: Item, ports: &mut Ports) -> Box<dyn AnyLoopRun + 'a>;
+}
 
 /// A product: its Linear team and repositories, worked in parallel with the others.
 pub struct Product {
@@ -376,7 +387,7 @@ pub struct Product {
 }
 
 /// One stage of a flow, worked by the loop it holds. No other type names a loop.
-pub struct Phase { pub name: PhaseName, pub r#loop: Box<dyn RunLoop> }
+pub struct Phase { pub name: PhaseName, pub r#loop: Box<dyn AnyLoop> }
 
 pub enum PhaseName { Intake, Build, Merge, Deploy, Ideate }   // the daemon's key: wake-ups, workers, watchdog, rows
 
@@ -404,11 +415,66 @@ the record instead of running the program again.
 `Task::run` of an agent task is a blanket implementation, written once: it applies the before guards to the sandbox policy,
 runs the station, asks every after guard, and calls `accept` only when all allow.
 
+### Runs
+
+What runs and what a run found are apart. `Product`, `FlowPipeline`, `Phase`, `Loop`, `Task`, `Gate` and `Guard` are the
+definitions: built once from `kiln.toml` when the daemon starts, holding no state, never changed. Each has a run class that
+holds a read-only reference (`&'a`) to it and the state of one execution of it:
+
+```rust
+// kiln-core/src/run.rs: plain data, no I/O. A run borrows what it runs and never changes it.
+
+/// One pass over a product's issues: where each one is.
+pub struct ProductRun<'a> { pub product: &'a Product, pub flows: Vec<FlowRun<'a>> }
+
+/// Where one issue is in its flow: today's `Placement`. `at` is the phase whose tasks are not all done (None: done).
+pub struct FlowRun<'a> { pub flow: &'a FlowPipeline, pub issue: IssueId, pub at: Option<&'a Phase> }
+
+/// One pass of a phase's loop, in one repository (in one product for intake and ideate): today's `*_passes` row.
+pub struct PhaseRun<'a> {
+    pub phase: &'a Phase, pub repo: Option<&'a str>,
+    pub items: Vec<Box<dyn AnyLoopRun + 'a>>, pub stopped: Option<Stop>,
+}
+
+/// One item's run of a loop: the tasks it reached, in order, and how it ended.
+pub struct LoopRun<'a, C> { pub r#loop: &'a Loop<C>, pub item: Item, pub tasks: Vec<TaskRun<'a, C>>, pub ended: Ended }
+
+/// One task's run: every check of its gates, every run of the task, every guard's verdict.
+pub struct TaskRun<'a, C> {
+    pub task: &'a dyn Task<C>,
+    pub checks: Vec<GateRun<'a, C>>,   // before the first run, then after each run
+    pub ran: Vec<Ran>,                 // its length is the rounds used in this pass
+    pub guards: Vec<GuardRun<'a>>,     // empty unless an agent task
+}
+
+pub struct GateRun<'a, C> { pub gate: &'a dyn Gate<C>, pub round: u32, pub check: Check }
+
+pub struct GuardRun<'a> { pub guard: &'a dyn Guard, pub round: u32, pub verdict: Verdict }
+
+/// A loop's run with its context hidden, as a `PhaseRun` holds it.
+pub trait AnyLoopRun { fn item(&self) -> &Item; fn ended(&self) -> &Ended; }
+```
+
+![Runs](2026-12-17-tasks-gates-guards/runs.svg)
+
+What this gives:
+
+- **Definitions are shared, runs are not.** With products and repositories in parallel, every worker borrows the same
+  definitions and owns its runs. The daemon builds the definitions once and runs its workers in a `std::thread::scope`, so a
+  run's `'a` is no longer than the daemon's life; the definitions are `Send + Sync` (no `RefCell`, no counters inside a task).
+- **State has one place.** Rounds used, a guard's retries, the checks a task went through: today they are locals of each
+  pass and counters of the merge station. In a run they are fields, and the runner's tests read them.
+- **A run says what it ran by reference, not by name.** `Ended` keeps names (`&'static str`) because it is stored; a run
+  reaches the task, gate or guard itself, so the GUI and the tests need no lookup by name.
+- **A run is not kept across passes.** What carries from one pass to the next is still the records, the labels, Linear's
+  states and the store's rows; a run is built in a pass and dropped at its end, after it is recorded.
+
 ## The runner
 
 ![The runner](2026-12-17-tasks-gates-guards/runner.svg)
 
-`Loop::run` reads the context, then goes through the tasks in order. For each task:
+`Loop::run` reads the context, then goes through the tasks in order, building the `LoopRun` it returns: a `TaskRun` for
+each task it reaches, a `GateRun` for each check of a gate and a `GuardRun` for each guard's verdict. For each task:
 
 1. Check its gates. If all pass, the task is done (a later pass resuming, or work that needed nothing): go to the next task.
 2. A gate that says `Running` or `HandBack` ends the run with `BlockedAt`: `Running` waits for the next pass, `HandBack`
@@ -421,6 +487,8 @@ runs the station, asks every after guard, and calls `accept` only when all allow
 4. A task whose `run` fails ends the run with `FailedAt`; a guard that refuses, with `RefusedAt`; a `Stop` ends the whole
    pass.
 5. After the last task's gates pass, the run is `Finished`.
+
+`LoopRun::ended` is set from the last `TaskRun`; nothing else decides it.
 
 A task never starts while the gates of the task before it have not passed: that is what *blocked by gates* means.
 
@@ -481,16 +549,19 @@ Ideate: *propose* (agent: ideate station; gate: `select()` leaves proposals to f
 
 `Ended::BlockedAt { task, gate, check }` and `RefusedAt { task, guard, … }` are what the GUI and the status table lack. The
 first step keeps today's rows (`*_passes.stopped_on`, `station_attempts.detail`) and writes the task and gate or guard names
-into them in a fixed form. A table of its own (one row per blocked run) is a later change, with its own note.
+into them in a fixed form: a `PhaseRun` is a `*_passes` row, and each of its `LoopRun`s gives its item's `Ended`. A table of
+its own (one row per blocked run, with its `TaskRun`s and `GateRun`s) is a later change, with its own note.
 
 ## Order and checks
 
 Each step is test-driven and passes `just check` on its own:
 
-1. `kiln-core/src/task.rs`: the traits, `Check`, `Ran`, `Ended` and `Loop::run`, with tests of the runner over fake tasks
-   and gates (order; a task whose gates pass is not run; a task is run, then its gates checked again; a second `NotPassed`
-   hands back; `Running` waits; a gate checked again inside a task).
-2. `AgentTask` and `Guard`, with the blanket `run` over a fake station: before guards reach the policy, every after guard is
+1. `kiln-core/src/task.rs` and `run.rs`: the traits, `Check`, `Ran`, `Ended`, `Loop::run` and the run classes (`LoopRun`,
+   `TaskRun`, `GateRun`), with tests of the runner over fake tasks and gates that read the returned run (order; a task whose
+   gates pass is not run and has one `GateRun`; a task is run, then its gates checked again; a second `NotPassed` hands back
+   with two `Ran`s; `Running` waits; a gate checked again inside a task). `PhaseRun` comes with step 3,
+   `ProductRun` and `FlowRun` with step 6.
+2. `AgentTask`, `Guard` and `GuardRun`, with the blanket `run` over a fake station: before guards reach the policy, every after guard is
    asked, `Refuse` imports nothing, a second `Retry` refuses.
 3. The deploy loop on the runner (it already has named steps and a plan). Its tests stay as they are and pass.
 4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
@@ -551,7 +622,8 @@ Each loop moves in a pull request of its own.
   above.
 - **Rounds.** How many times a task runs again after `NotPassed` is per kind today (`rounds.green`, `rounds.review`,
   `rounds.accept`, the merge station's counters). Whether that is a property of the task or of the loop is tied to the first
-  question.
+  question. A `TaskRun` counts the rounds of one pass; rounds across passes (a rejection round) are still counted from the
+  records.
 - **Before guards as data.** `SandboxPolicy` today is the argument list `claude_cmd.rs` builds. Turning it into a value the
   guards change is part of step 2; the argument lists it makes must stay byte for byte the same.
 - **Where a retry counts.** "Asked again once" is per answer today; with several after guards, a retry from any of them is one

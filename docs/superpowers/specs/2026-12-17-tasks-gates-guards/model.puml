@@ -7,7 +7,7 @@ skinparam class {
   BorderColor #444444
   ArrowColor #555555
 }
-title Proposed: products in parallel; a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
+title Proposed (definitions; their runs: runs.svg): products in parallel; a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
 
 class Product <<struct>> {
   name : String
@@ -24,7 +24,7 @@ class FlowPipeline <<struct>> {
 }
 class Phase <<struct>> {
   name : PhaseName
-  loop : Box<dyn RunLoop>
+  loop : Box<dyn AnyLoop>
   --
   <i>the only holder of a loop</i>
 }
@@ -38,15 +38,15 @@ enum PhaseName {
   <i>the daemon's key: wake-ups,</i>
   <i>workers, watchdog, rows</i>
 }
-interface RunLoop <<trait>> {
-  run(item : &Item, ports : &mut Ports) : Ended
+interface AnyLoop <<trait>> {
+  run(item : Item, ports : &mut Ports) : Box<dyn AnyLoopRun>
   --
   <i>hides C: impl for Loop<C></i>
 }
 class "Loop<C>" as Loop <<struct>> {
   tasks : Box<dyn Task<C>>[*]  <i>in order</i>
   --
-  run(cx : &mut C) : Ended
+  run(item : Item, cx : &mut C) : LoopRun<C>
 }
 interface "Task<C>" as Task <<trait>> {
   name() : &'static str
@@ -122,10 +122,9 @@ Product *-- "1..*" FlowPipeline
 FlowPipeline *-- "1..*" Phase : in order
 Product *-- "0..1" Phase : ideate
 Phase --> PhaseName
-Phase *-- "1" RunLoop : holds its loop
-RunLoop <|.. Loop
+Phase *-- "1" AnyLoop : holds its loop
+AnyLoop <|.. Loop
 Loop *-- "1..*" Task : in order
-Loop ..> Ended
 Task o-- "1..*" Gate
 Gate <|.. FactGate
 Gate <|.. ProgGate

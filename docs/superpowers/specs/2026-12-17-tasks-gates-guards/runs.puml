@@ -1,0 +1,91 @@
+@startuml kiln-runs
+!pragma layout smetana
+hide empty members
+skinparam shadowing false
+skinparam class {
+  BackgroundColor #FFFFFF
+  BorderColor #444444
+  ArrowColor #555555
+}
+skinparam package {
+  BackgroundColor #F7F7F7
+  BorderColor #999999
+}
+title Runs: each holds a read-only reference to what it runs, and the state of one execution
+
+package "definitions (kiln.toml, built once, no state, Send + Sync)" as defs {
+  class Product <<struct>>
+  class FlowPipeline <<struct>>
+  class Phase <<struct>>
+  class "Loop<C>" as Loop <<struct>>
+  interface "Task<C>" as Task <<trait>>
+  interface "Gate<C>" as Gate <<trait>>
+  interface Guard <<trait>>
+}
+
+package "runs (one pass, kiln-core/src/run.rs, plain data)" as runs {
+  class "ProductRun<'a>" as ProductRun <<struct>> {
+    product : &'a Product
+    flows : FlowRun[*]
+    --
+    <i>one pass over a product's issues</i>
+  }
+  class "FlowRun<'a>" as FlowRun <<struct>> {
+    flow : &'a FlowPipeline
+    issue : IssueId
+    at : &'a Phase [0..1]  <i>None: done</i>
+    --
+    <i>where an issue is: today's Placement</i>
+  }
+  class "PhaseRun<'a>" as PhaseRun <<struct>> {
+    phase : &'a Phase
+    repo : &'a str [0..1]
+    items : Box<dyn AnyLoopRun>[*]
+    stopped : Stop[0..1]
+    --
+    <i>one pass of a phase's loop: a *_passes row</i>
+  }
+  class "LoopRun<'a, C>" as LoopRun <<struct>> {
+    loop : &'a Loop<C>
+    item : Item
+    tasks : TaskRun[*]  <i>in order</i>
+    ended : Ended  <i>from the last TaskRun</i>
+  }
+  interface AnyLoopRun <<trait>> {
+    item() : &Item
+    ended() : &Ended
+  }
+  class "TaskRun<'a, C>" as TaskRun <<struct>> {
+    task : &'a dyn Task<C>
+    checks : GateRun[*]
+    ran : Ran[*]  <i>length: rounds this pass</i>
+    guards : GuardRun[*]  <i>agent tasks only</i>
+  }
+  class "GateRun<'a, C>" as GateRun <<struct>> {
+    gate : &'a dyn Gate<C>
+    round : u32
+    check : Check
+  }
+  class "GuardRun<'a>" as GuardRun <<struct>> {
+    guard : &'a dyn Guard
+    round : u32
+    verdict : Verdict
+  }
+}
+
+ProductRun *-- "*" FlowRun
+PhaseRun *-- "*" AnyLoopRun
+AnyLoopRun <|.. LoopRun
+LoopRun *-- "*" TaskRun
+TaskRun *-- "*" GateRun
+TaskRun *-- "*" GuardRun
+
+ProductRun ..> Product : &'a
+FlowRun ..> FlowPipeline : &'a
+FlowRun ..> Phase : &'a
+PhaseRun ..> Phase : &'a
+LoopRun ..> Loop : &'a
+TaskRun ..> Task : &'a
+GateRun ..> Gate : &'a
+GuardRun ..> Guard : &'a
+@enduml
