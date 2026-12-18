@@ -92,7 +92,8 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
 
 #[component]
 fn CardView(card: CardVm) -> impl IntoView {
-    let title = card.title.map(|t| view! { <span class="title">{show(&t)}</span> });
+    // A paragraph of its own: inline, a short title ran into the key link beside it.
+    let title = card.title.map(|t| view! { <p><span class="title">{show(&t)}</span></p> });
     let pr = card.pr.map(|pr| view! { <span class="mono">{pr}</span> });
     let waits = card.waits.map(|w| view! { <p class="note">{show(&w)}</p> });
     let run = card.run.map(|run| view! { <p class="detail"><RunLine run=run /></p> });
@@ -211,6 +212,12 @@ mod tests {
         }
         assert_eq!(text.matches("Handed back loop").count() + text.matches("Done loop").count(), 0, "{text}");
         assert!(tags(&h, "a").iter().any(|t| attr(t, "class") == Some("chip wait run-link")), "{h}");
+    }
+
+    #[test]
+    fn a_card_s_title_is_its_own_line_above_the_key() {
+        let h = render(&sample::pipeline());
+        assert!(h.contains(r#"<p><span class="title">Widen the street editor</span></p>"#), "{h}");
     }
 
     #[test]
