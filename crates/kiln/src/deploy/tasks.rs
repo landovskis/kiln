@@ -4,7 +4,7 @@
 //! as each task leaves them, so running the tasks reads nothing more than the plan did: a write that fails ends the run,
 //! and the writes after it are not tried.
 
-use kiln_core::run::{Ended, GuardLog, Item, LoopRun};
+use kiln_core::run::{AnyLoopRun, Ended, GuardLog, Item, LoopRun};
 use kiln_core::task::{Check, Context, Gate, Loop, Ran, Task};
 
 use crate::config::Config;
@@ -133,10 +133,12 @@ pub(crate) fn detail(run: &LoopRun<'_, Cx<'_>>) -> (String, Option<String>) {
     }
 }
 
-/// Makes one issue's writes in order, stopping at the first that fails.
-pub(crate) fn make_writes(writes: &[Write], cx: &mut Cx<'_>) -> (String, Option<String>) {
+/// Makes one issue's writes in order, stopping at the first that fails, and hands the run to `seen` (the store's
+/// recording) before it is dropped.
+pub(crate) fn make_writes(writes: &[Write], cx: &mut Cx<'_>, seen: impl FnOnce(&dyn AnyLoopRun)) -> (String, Option<String>) {
     let lp = writes_loop(writes);
     let run = lp.run(Item(cx.identifier.to_string()), cx);
+    seen(&run);
     detail(&run)
 }
 
@@ -184,7 +186,7 @@ mod tests {
         let cfg = config(vec![project("p1", false)]);
         let w = Writes { issues: rec, worktrees: rec, store: None };
         let mut cx = Cx { cfg: &cfg, w: &w, identifier: "CLM-7", branch: "factory/clm-7", body: "**Factory \u{b7} deployed** x", written: vec![] };
-        let (detail, failure) = make_writes(writes, &mut cx);
+        let (detail, failure) = make_writes(writes, &mut cx, |_| {});
         (detail, failure, rec.calls.borrow().clone())
     }
 

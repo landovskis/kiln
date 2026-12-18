@@ -380,9 +380,13 @@ pub fn apply(actions: &[Action], cfg: &Config, w: &Writes, now: i64) -> Result<(
             Action::HandBack { identifier, merge_sha, body } => (identifier, merge_sha, "handed_back", tasks::HANDED_BACK, "", body.as_str()),
         };
         let mut cx = tasks::Cx { cfg, w, identifier, branch, body, written: Vec::new() };
-        let (detail, failure) = tasks::make_writes(writes, &mut cx);
+        let mut recorded = Ok(());
+        let (detail, failure) = tasks::make_writes(writes, &mut cx, |run| recorded = store.record_loop_run(&cfg.repo, "deploy", now, &run.view()).map(drop));
         if let Some(failure) = failure {
             failures.push(format!("{identifier}: {failure}"));
+        }
+        if let Err(e) = recorded {
+            failures.push(format!("{identifier}: the run could not be stored: {e}"));
         }
         let row =
             DeployAction { repo: cfg.repo.clone(), identifier: identifier.clone(), merge_sha: merge_sha.clone(), action: kind.to_string(), detail, at: now };
@@ -1042,6 +1046,26 @@ mod tests {
         assert!(calls.contains(&"worktree CLM-12 factory/clm-12".to_string()), "the other issue goes on");
         let rows = w.store.deploy_actions();
         assert!(rows[0].detail.contains("failed") && rows[0].detail.contains("moved to Done"), "{rows:?}");
+    }
+
+    #[test]
+    fn each_action_s_run_is_recorded_with_its_writes() {
+        let mut w = batch_world(deployed_run());
+        w.recorder.fail = Some("state CLM-11".into());
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        let runs = w.store.loop_runs();
+        let got: Vec<_> = runs.iter().map(|r| (r.2.as_str(), r.3.as_str(), r.4, r.5.as_str(), r.6.as_deref())).collect();
+        assert_eq!(got, [("deploy", "CLM-11", NOW, "failed", Some("move to done")), ("deploy", "CLM-12", NOW, "finished", None)]);
+        assert_eq!(w.store.run_rows("task_runs", runs[0].0), ["0|post the record", "1|move to done"]);
+        assert_eq!(w.store.run_rows("task_runs", runs[1].0).len(), 4);
+        assert_eq!(w.store.run_rows("gate_runs", runs[1].0)[1], "0|1|post the record|1|passed|-");
+    }
+
+    #[test]
+    fn a_dry_run_records_no_run() {
+        let w = batch_world(deployed_run());
+        deploy_once(&w.reads(), &w.writes(), true, NOW);
+        assert!(w.store.loop_runs().is_empty());
     }
 
     #[test]
