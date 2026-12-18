@@ -2261,7 +2261,7 @@ mod tests {
     #[test]
     fn the_shipped_example_loads_with_its_commented_settings_switched_on() {
         let (dir, token) = setup();
-        let example = example_uncommented().replace("/etc/kiln/linear-token", &token.display().to_string());
+        let example = example_uncommented().replace("/etc/kiln/tracker-token", &token.display().to_string());
         let toml = toml_for(dir.path(), &example);
         let cfg = load(dir.path(), &toml).expect("the example loads");
         assert_eq!(cfg.workspace.as_ref().map(|w| w.dir.as_path()), Some(Path::new("/srv/kiln/workspace")));
