@@ -15,7 +15,7 @@ class Product <<struct>> {
   repos : String[*]
   flows : FlowPipeline[*]
   --
-  <i>worked in parallel with the others</i>
+  <i>products and their repos worked in parallel</i>
 }
 class FlowPipeline <<struct>> {
   flow : Flow  <i>Implement | Docs | Tests | Ci</i>

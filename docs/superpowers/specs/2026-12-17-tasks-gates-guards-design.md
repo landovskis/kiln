@@ -4,16 +4,16 @@ Date: 2026-12-17. Status: waiting for approval.
 
 ## Intent
 
-Give the factory one shape at every level: each product is worked on its own, in parallel with the others; a product's issues
-go through flows; a flow is a pipeline of phases, each phase has its own loop, a loop is a list of
+Give the factory one shape at every level: products, and each product's repositories, are worked in parallel; a product's
+issues go through flows; a flow is a pipeline of phases, each phase has its own loop, a loop is a list of
 tasks run in order, each blocked by gates, and a task run by an agent also has guards. Today the loops are shared by every
 flow and branch on the flow inside; each loop has its own shape; and what says a task is done, or what an agent may do, is
 spread through its pass's code.
 
 ## Terms
 
-- **Product**: a `[[products]]` entry of `kiln.toml`: a Linear team and its GitHub repositories. Products are worked in
-  parallel, each with its own flows, phases and loops.
+- **Product**: a `[[products]]` entry of `kiln.toml`: a Linear team and its GitHub repositories (`[[products.repos]]`, the
+  first the primary). Products, and the repositories of each, are worked in parallel.
 - **Flow**: the path an issue takes, chosen by its triage: the **implement** flow (a change to the product's code; today's
   `Flow::Code`), the **docs** flow, the **tests** flow, and a new **CI** flow (a change to CI configuration only). A flow is a
   pipeline of phases.
@@ -44,7 +44,8 @@ says "Kiln guard" where it could be read either way.
 
 ## Goals
 
-- Products are worked in parallel: one product's slow pass, stop or failure does not hold up another's.
+- Products and repositories are worked in parallel: one repository's slow pass, stop or failure does not hold up another's,
+  in the same product or another.
 - Every flow is a declared pipeline of phases, and every phase's loop a declared, ordered list of tasks; neither needs its
   pass read to be understood.
 - Where an issue is follows from the pipeline: its phase is the first one whose tasks are not all done.
@@ -195,47 +196,63 @@ every flow; triage's record names the flow, and from then on the issue is in tha
 
 **Ideate** works on no issue's path: it creates issues in `Proposed`. It is a loop with no flow (see **Open questions**).
 
-## Products in parallel
+## Products and repositories in parallel
 
 Today Kiln runs one worker per loop kind (`daemon/worker.rs`: "a loop never overlaps itself"), and each pass works through
 the paired repositories one after another (`git::repos::each`). Each loop has one lock beside the one database
 (`implement.lock`, `deploy.lock`, `merge.lock`, `intake.lock`, `ideate.lock`). So different loops run at once, but a loop works
-one product after another, and a long build in one product holds up every other product's build phase.
+one repository after another, and a long build in one repository holds up every other repository's build phase, in its
+product or any other.
 
-In this design each product has its own flows, phases and loops, and the loops of different products run at once:
+In this design the loops of different products, and of different repositories of one product, run at once:
 
 ```
 Kiln
-└── Product (Linear team, repositories)        ← in parallel
-    └── Flow (implement, docs, tests, CI)
-        └── Phase (intake, build, merge, deploy) ← its own loop
-            └── Task, in order → Gates; agent task → Guards
+└── Product (Linear team)                          ← in parallel
+    ├── intake, ideate: once per product, in the primary's clone
+    └── Repository                                 ← in parallel
+        └── Flow (implement, docs, tests, CI)
+            └── Phase (build, merge, deploy)        ← its own loop
+                └── Task, in order → Gates; agent task → Guards
 ```
 
-What is a product's own:
+**Where each phase runs.** Intake (triage and plan) and ideate read and write the whole Linear team, so they run once per
+product, in its primary repository's clone, as today. The plan names the repository an issue is built in (`Repo: owner/name`
+for a product of several repositories), and from then on its build, merge and deploy phases are that repository's. An issue is
+in one repository; two repositories never work on the same issue.
 
-- its loops, one worker each: the worker, the lock and the `daemon_loops` row are keyed by product and loop, not by loop alone;
+What is a repository's own:
+
+- its loops, one worker each: the worker, the lock and the `daemon_loops` row are keyed by repository and loop (product and loop
+  for intake and ideate), not by loop alone;
+- its worktrees and integration worktree: each repository already has its own under `<workspace>/<owner>/<repo>/worktrees`,
+  and the default `[merge] integration_dir` is made from the repository's main checkout. An `integration_dir` set in
+  `kiln.toml` names one directory for every repository, so it becomes a parent, under which each repository gets its own;
 - its batches and deploys: each repository has its own `main`, so the one-batch-at-a-time rule of **A batch per flow** holds per
-  repository, and two products' batches go out at once;
+  repository, and two repositories' batches go out at once;
 - its stops: an open merge stop already belongs to one repository (`merge_stops_one_open_per_repo`) and stops only that
   repository's dispatch;
 - its rows: the pass tables (`intake_passes`, `implement_passes`, `merge_passes`, `ideate_passes`) have no product or
-  repository column today and gain one, so the GUI and the status line can say which product a pass was for;
+  repository column today and gain one, so the GUI and the status line can say which a pass was for;
 - its caps: the in-flight and awaiting-approval caps (`caps.*`) are read from each repository's `.claude/factory/config.json`
   already.
 
-What all products share, and so must be limited across them:
+What a product's repositories share: the Linear team and its issues, the intake and its queue, and the product's paused
+projects.
 
-- **the machine**: the heavy-step limit (`[implement] heavy_limit`, the gate and app sandboxes) counts every product's steps,
-  and is shared fairly, so one product's queue does not take every slot;
-- **the Claude account**: one sign-in and one usage limit. A Claude stop (signed out, limit reached) in any product stops every
-  product's agent tasks, not only the pass that met it;
+What every product and repository shares, and so must be limited across them:
+
+- **the machine**: the heavy-step limit (`[implement] heavy_limit`, the gate and app sandboxes) counts every repository's steps,
+  and is shared fairly, so one repository's queue does not take every slot;
+- **the Claude account**: one sign-in and one usage limit. A Claude stop (signed out, limit reached) anywhere stops every
+  repository's agent tasks, not only the pass that met it;
 - **the services**: the Linear key, `gh` and the GitHub App, and their rate limits;
 - **the store**: one SQLite file, written by every worker (the busy timeout of `store::BUSY_TIMEOUT` already makes writers
   wait their turn).
 
-A product that cannot be worked (its clone fails, its configuration does not load, its team cannot be read) is skipped with
-its reason, as a repository is today, and the others go on.
+A repository that cannot be worked (its clone fails, its configuration does not load) is skipped with its reason, as today, and
+the others go on. A product whose team cannot be read, or whose primary's clone fails, has no intake that pass; its
+repositories' build, merge and deploy phases still run, as today.
 
 ## Approaches
 
@@ -424,9 +441,10 @@ Each step is test-driven and passes `just check` on its own:
    and pass, so the shadow pass and the GUI see the same places.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
-8. Products in parallel: workers, locks and `daemon_loops` keyed by product and loop; the pass tables gain the product; the
-   heavy-step limit and a Claude stop shared across products. Its tests run two products' passes at once over fakes, and show
-   one product's stop or slow build leaving the other to go on.
+8. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and loop (product and loop for
+   intake and ideate); the pass tables gain the repository; a configured `integration_dir` made a parent; the heavy-step limit
+   and a Claude stop shared across all. Its tests run two products, one of them with two repositories, at once over fakes, and
+   show one repository's stop or slow build leaving the others to go on.
 9. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
 
 Each loop moves in a pull request of its own.
@@ -435,10 +453,12 @@ Each loop moves in a pull request of its own.
 
 - **The checks that are not gates** (see **Not gates**) are placed in the phase's loop above. Whether some of them belong to a
   task (rounds left, the heavy-step limit, which concern one task's run) is to be decided.
-- **Fair shares.** How the heavy-step slots are shared between products (equal shares, a weight per product, or first come
-  while each gets at least one) is to be decided.
-- **A product of several repositories.** Its repositories' build and merge phases could also run in parallel with each other,
-  or one after another within the product as today. Products in parallel is assumed; repositories in parallel is not.
+- **Fair shares.** How the heavy-step slots are shared (equal shares per repository, per product and then per repository, a
+  weight per product, or first come while each gets at least one) is to be decided.
+- **Order across a product's repositories.** With repositories merged and deployed in parallel, a change in one repository
+  that needs a change in another (a site that needs the product's new API) could deploy first. Today the intake's queue skips
+  an issue with an open Linear blocker, which keeps the build in order; whether merge and deploy must also wait for a
+  blocking issue's deploy is to be decided.
 - **Batches at once.** Batches are per flow and dispatched one at a time (see **A batch per flow**). Running two flows'
   batches at once would need `deploy_clear()` per flow, an open stop and an integration worktree per flow, and a way to tell
   which deploy covers which merge when two merges reach `main` close together. Not proposed.
