@@ -11,10 +11,12 @@ spread through its pass's code.
 
 ## Terms
 
-- **Flow**: the path an issue takes, chosen by its triage: code, docs or tests (`record::Flow`). A flow is a pipeline of
-  phases.
-- **Phase**: one stage of a flow's pipeline: intake, implement, merge, deploy. An issue is in one phase at a time, and moves
-  to the next when its phase is done. Each phase has its own loop.
+- **Flow**: the path an issue takes, chosen by its triage: the **implement** flow (a change to the product's code; today's
+  `Flow::Code`), the **docs** flow, the **tests** flow, and a new **CI** flow (a change to CI configuration only). A flow is a
+  pipeline of phases.
+- **Phase**: one stage of a flow's pipeline: **intake**, **build**, **merge**, **deploy**. An issue is in one phase at a time,
+  and moves to the next when its phase is done. Each phase has its own loop. *Build* is today's implement loop's work; it is
+  renamed so that "implement" names only the flow.
 - **Loop**: what works a phase. One pass of it takes the issues in its phase and runs its tasks on each; it also decides which
   issues it takes, how many and when it stops (see **Not gates**).
 - **Task**: one unit of a loop's work, such as *write the failing tests*, *push the branch* or *post the deployed record*.
@@ -99,13 +101,38 @@ Today four loops (intake, implement, merge, deploy) are shared by every flow. Th
 `next_step()` branch on `Flow::Code`, `Docs` and `Tests`, and the implement pass runs three sets of steps. In this design each
 flow is a pipeline of its own, and each phase of it has its own loop:
 
-| Flow | Intake | Implement | Merge | Deploy |
+| Flow | Intake | Build | Merge | Deploy |
 | --- | --- | --- | --- | --- |
-| Code | triage, plan | workspace, failing tests (`gate.py red`), implement (`gate.py green`), push, review, evidence, PR, prepare, accept, move to review | batch, test, integration PR, CI, merge, post merged | wait for the deploy, post deployed, close, remove the worktree |
-| Docs | triage, plan | workspace, write the pages (`gate.py docs`), push, review, evidence, PR, prepare, move to review | as code | as code |
-| Tests | triage, plan (`gate.py faults`) | workspace, write the tests (`gate.py tests`), push, review, evidence, PR, prepare, move to review | as code | as code |
+| Implement | triage, plan | workspace, failing tests (`gate.py red`), implement (`gate.py green`), push, review, evidence, PR, prepare, accept, move to review | batch, test, integration PR, CI, merge, post merged | wait for the deploy, post deployed, close, remove the worktree |
+| Docs | triage, plan | workspace, write the pages (`gate.py docs`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
+| Tests | triage, plan (`gate.py faults`) | workspace, write the tests (`gate.py tests`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
+| CI | triage, plan | workspace, change the CI configuration (`just test-scripts`, `just format-check`), push, review, PR, prepare, move to review | as implement | nothing to deploy: post deployed, close, remove the worktree |
 
 Phases with the same tasks in several flows (merge, deploy) can share one loop definition; each flow still has its own phase.
+
+The names in records do not change: a triage record's `Flow: code` names the implement flow, and the factory's skills and
+CityLoom's `gate.py` go on reading it.
+
+### The CI flow
+
+An issue that asks only for a change to CityLoom's CI configuration: `CI_CONFIGURATION` in CityLoom's
+`scripts/ci/ci_changes.py` (`.github/**`, `scripts/ci/**`, `scripts/include/**`, `scripts/check-version.sh`, `.claude/**`).
+It does not exist today: triage can name only code, docs and tests, and the line hands such an issue to a person.
+
+It differs from the others in three ways:
+
+- **Its guard is the reverse of the others'.** Today `.github/**`, `scripts/**` and `.claude/**` are in `import_check::GUARDED`:
+  no station may change them, because they hold the checks that judge every change. The CI flow's build agent may change
+  *only* those paths (an after guard: every changed path is CI configuration), and nothing of the product.
+- **It edits its own judges.** The workflows, the CI selector and the factory's gates are what decide whether a change is
+  good, so a CI-flow change is never accepted by the product owner or by any check alone: its PR always waits for a person's
+  approval, and the merge loop's rule (a person's approval at the head) already holds this.
+- **It needs no release and runs no app.** CityLoom skips the version bump for CI configuration and deploys only when a file
+  the site is built from changed, so there is no evidence of a running app, no acceptance, and the deploy phase finds nothing
+  to deploy. CityLoom's own CI does not run `just test-scripts`, so the build phase's gate runs it.
+
+Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, and CityLoom's factory must
+know it. It comes last in the order of work, with a note of its own.
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
@@ -183,7 +210,7 @@ pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub c
 pub struct Loop<C> { pub kind: LoopKind, pub tasks: Vec<Box<dyn Task<C>>> }
 
 /// One stage of a flow, worked by its own loop.
-pub struct Phase { pub name: PhaseName, pub owner: LoopKind }   // Intake | Implement | Merge | Deploy
+pub struct Phase { pub name: PhaseName, pub owner: LoopKind }   // Intake | Build | Merge | Deploy
 
 /// The pipeline an issue's triage chose.
 pub struct FlowPipeline { pub flow: Flow, pub phases: Vec<Phase> }  // in order
@@ -247,7 +274,7 @@ other ports. A program gate in a dry run does not run its program: it reports wh
 
 ## The loops in this shape
 
-The implement loop's tasks per issue (code flow):
+The build phase's tasks per issue, in the implement flow:
 
 | # | Task | Done when its gates pass | Agent task |
 | --- | --- | --- | --- |
@@ -264,8 +291,9 @@ The implement loop's tasks per issue (code flow):
 | 11 | Move to review | the issue is in the review state | no |
 
 A rejection makes 3 to 10 not done again (a newer `rejected k` than their records), so the same list runs a rejection round. A
-deferral hands back at 10. The docs and tests flows are lists of their own: the writer with `gate.py docs`, or the
-test-writer with `gate.py tests`, then 4 onwards.
+deferral hands back at 10. The docs and tests flows' build phases are lists of their own: the writer with `gate.py docs`, or
+the test-writer with `gate.py tests`, then 4 onwards without 10. The CI flow's: the change under its reversed guard, then 4,
+5, 8, 9 and 11.
 
 The deploy loop's tasks per merge group: *wait for the deploy* (gate: `judge()` says it went through, and the live site
 answers as it should), *post deployed* (gate: the `deployed` record), *close the issue* (gate: the issue is done and the
@@ -297,11 +325,12 @@ Each step is test-driven and passes `just check` on its own:
 2. `AgentTask` and `Guard`, with the blanket `run` over a fake station: before guards reach the policy, every after guard is
    asked, `Refuse` imports nothing, a second `Retry` refuses.
 3. The deploy loop on the runner (it already has named steps and a plan). Its tests stay as they are and pass.
-4. The implement loop, one flow at a time (docs, tests, code), its `Step` turned into tasks, `gate.py` behind program gates,
-   and the guards moved out of the import and the runner into `Guard`s.
+4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
+   `gate.py` behind program gates, and the guards moved out of the import and the runner into `Guard`s.
 5. Merge, then intake and ideate.
 6. The flows' pipelines (`FlowPipeline`, `Phase`) and the placement worked out from them; `place()`'s tests stay as they are
    and pass, so the shadow pass and the GUI see the same places.
+7. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
 
 Each loop moves in a pull request of its own.
 
@@ -312,6 +341,10 @@ Each loop moves in a pull request of its own.
 - **One loop per phase, or per phase and flow.** Today the merge and deploy loops serve every flow in one pass, as one batch
   and one deploy. Each flow's merge phase could keep one shared loop (one batch across flows) or a loop of its own (a batch
   per flow). The first keeps today's behaviour and is assumed.
+- **The CI flow's agent.** A station of its own, or the implement station under the CI flow's guard. Which agent reviews a
+  change to the checks, and whether the reviewer may read the workflows it changes, is part of its note.
+- **Renaming in code.** `LoopKind::Implement`, `[implement]` in `kiln.toml` and `kiln implement once` name the build phase's
+  loop. Renaming them breaks configuration and schedules; it waits until the build phase is on the runner.
 - **Ideate.** A loop with no flow, or the one phase of a flow of its own (proposing), whose output is issues for the others.
 - **Hand-backs.** An issue handed back waits for a person in its phase; when a person answers, it carries on in the same phase.
   Whether a person may move an issue back to an earlier phase (today: a failed deploy moves it to working) is a move between

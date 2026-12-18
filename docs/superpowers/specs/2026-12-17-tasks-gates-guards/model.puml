@@ -10,11 +10,11 @@ skinparam class {
 title Proposed: a flow is phases, each with its own loop; a loop is tasks done when their gates pass; agent tasks have guards
 
 class FlowPipeline <<struct>> {
-  flow : Flow  <i>Code | Docs | Tests</i>
+  flow : Flow  <i>Implement | Docs | Tests | Ci</i>
   phases : Phase[*]  <i>in order</i>
 }
 class Phase <<struct>> {
-  name : PhaseName  <i>Intake | Implement | Merge | Deploy</i>
+  name : PhaseName  <i>Intake | Build | Merge | Deploy</i>
   owner : LoopKind
 }
 class "Loop<C>" as Loop <<struct>> {

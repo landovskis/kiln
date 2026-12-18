@@ -7,30 +7,37 @@ skinparam rectangle {
 }
 skinparam ArrowColor #555555
 left to right direction
-title Flows: a pipeline of phases, each worked by its own loop
+title Flows: a pipeline of phases (intake, build, merge, deploy), each worked by its own loop
 
 rectangle "Intake\n<i>triage</i>\n(no flow yet)" as I
-rectangle "Code" as code #F4F4F4 {
+rectangle "Implement flow" as impl #F4F4F4 {
   rectangle "Intake\n<i>plan</i>" as CI
-  rectangle "Implement\n<i>red, green, push, review,</i>\n<i>evidence, PR, prepare, accept</i>" as CM
+  rectangle "Build\n<i>red, green, push, review,</i>\n<i>evidence, PR, prepare, accept</i>" as CM
   rectangle "Merge" as CG
   rectangle "Deploy" as CD
 }
-rectangle "Docs" as docs #F4F4F4 {
+rectangle "Docs flow" as docs #F4F4F4 {
   rectangle "Intake\n<i>plan</i>" as DI
-  rectangle "Implement\n<i>pages (gate.py docs), push,</i>\n<i>review, evidence, PR, prepare</i>" as DM
+  rectangle "Build\n<i>pages (gate.py docs), push,</i>\n<i>review, evidence, PR, prepare</i>" as DM
   rectangle "Merge" as DG
   rectangle "Deploy" as DD
 }
-rectangle "Tests" as tests #F4F4F4 {
+rectangle "Tests flow" as tests #F4F4F4 {
   rectangle "Intake\n<i>plan (gate.py faults)</i>" as TI
-  rectangle "Implement\n<i>tests (gate.py tests), push,</i>\n<i>review, evidence, PR, prepare</i>" as TM
+  rectangle "Build\n<i>tests (gate.py tests), push,</i>\n<i>review, evidence, PR, prepare</i>" as TM
   rectangle "Merge" as TG
   rectangle "Deploy" as TD
+}
+rectangle "CI flow (new)" as ci #F4F4F4 {
+  rectangle "Intake\n<i>plan</i>" as XI
+  rectangle "Build\n<i>CI config only (reversed guard),</i>\n<i>test-scripts, push, review, PR,</i>\n<i>prepare; a person always approves</i>" as XM
+  rectangle "Merge" as XG
+  rectangle "Deploy\n<i>nothing to deploy</i>" as XD
 }
 I --> CI : Flow: code, working
 I --> DI : Flow: docs, working
 I --> TI : Flow: tests, working
+I --> XI : Flow: ci, working
 CI --> CM : plan posted
 CM --> CG : review
 CG --> CD : merged
@@ -40,5 +47,8 @@ DG --> DD : merged
 TI --> TM : plan posted
 TM --> TG : review
 TG --> TD : merged
+XI --> XM : plan posted
+XM --> XG : review
+XG --> XD : merged
 CD ..> CM : deploy failed
 @enduml
