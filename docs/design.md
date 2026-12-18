@@ -6,18 +6,22 @@
 - **Created:** 2026-12-18.
 - **Where it lives:** `docs/design.md` in the Kiln repository. The operator's guide is `docs/coordinator.md`.
 
+This document describes Kiln without tying it to one issue tracker or one product. It says **the tracker** for the
+issue tracker and **the served repository** for the repository of the product Kiln ships. Today's tracker and product,
+and what in Kiln is still tied to them, are under [Today's tracker and product](#todays-tracker-and-product).
+
 ## Objective
 
-Kiln runs the software factory's loops (the line that takes a CityLoom Linear issue to a deployed change) as one Rust
-program. It replaces the Claude Code skills that run the loops today, keeps their records and checks, and refuses to act
-when it cannot tell that acting is safe.
+Kiln runs the software factory's loops as one program. The factory is the line that takes an issue from the tracker to
+a deployed change in a served repository. Kiln replaces the Claude Code skills that run the loops today, keeps their
+records and checks, and refuses to act when it cannot tell that acting is safe.
 
 ## Background
 
-The **software factory** is a line of agents in the CityLoom repository (`.claude/factory/README.md` there). It takes a
-Linear issue through triage, a plan, failing tests, code, review, evidence, a pull request (PR), a merge and a deploy. It
-runs as four Claude Code skills, `/factory-intake`, `/factory-implement`, `/factory-merge` and `/factory-deploy`, each kept
-going by `/loop`.
+The **software factory** is a line of agents defined in the served repository (`.claude/factory/README.md` there). It
+takes an issue through triage, a plan, failing tests, code, review, evidence, a pull request (PR), a merge and a deploy.
+It runs as four Claude Code skills, `/factory-intake`, `/factory-implement`, `/factory-merge` and `/factory-deploy`, each
+kept going by `/loop`.
 
 Running the line as skills has three costs:
 
@@ -25,7 +29,7 @@ Running the line as skills has three costs:
   a model session decides each of these by following a runbook written in prose. A misread runbook step can push, merge
   or close the wrong thing, and nothing outside the session checks it.
 - **Nothing runs without a session.** The loops stop when the session ends, hits a limit or loses context.
-- **No record of what happened.** What a pass decided is spread across Linear comments, labels and PRs, and cannot be
+- **No record of what happened.** What a pass decided is spread across tracker comments, labels and PRs, and cannot be
   queried.
 
 Kiln moves the coordination into code. A **station** (one agent's job, such as the planner or the reviewer) still runs as
@@ -48,19 +52,19 @@ Kiln was built in phases, each one switched on separately:
 - `docs/superpowers/specs/2026-12-17-tasks-gates-guards-design.md`: the model of flows, phases, loops, tasks, gates and
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the GUI's pipeline, issue and run pages.
-- `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads the served repository's layout.
-- In CityLoom: `.claude/factory/README.md` (the factory), `.claude/agents/*.md` (the stations' prompts).
+- `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads today's served repository's layout.
+- In the served repository: `.claude/factory/README.md` (the factory) and `.claude/agents/*.md` (the stations' prompts).
 
 ## Goals
 
-- **The line moves with no session open.** Once a loop is switched on, issues go from Todo to deployed with no person
+- **The line moves with no session open.** Once a loop is switched on, issues go from ready to deployed with no person
   and no model deciding what happens next. A person is needed only where the factory already needs one: approving a PR
   and answering a hand-back.
 - **No model decides whether something is done.** Every "done" is a gate: a read of a record, a PR's state or a branch,
   or a fixed program such as `gate.py green`. A station's judgement (a review, an acceptance) is posted as a record, and
   a gate reads that record.
 - **An irreversible step happens only after a fresh read.** The irreversible steps are pushes, opening or editing a PR,
-  merging, and posting to Linear. Before each one, Kiln reads the current state again. A killed pass can be started
+  merging, and posting to the tracker. Before each one, Kiln reads the current state again. A killed pass can be started
   again and repeats none of them.
 - **Branch code never runs on the host.** A branch is written by models, so its code is treated as hostile.
 - **Kiln and the skills are interchangeable.** Kiln posts the same `**Factory · …**` records the skills post, in the same
@@ -71,20 +75,20 @@ Kiln was built in phases, each one switched on separately:
 
 ## Non-goals
 
-- **Replacing the stations.** The prompts in `.claude/agents/` and the checks in `.claude/factory/*.py` belong to CityLoom.
-  Kiln runs them; it does not change them.
+- **Replacing the stations.** The prompts in `.claude/agents/` and the checks in `.claude/factory/*.py` belong to the
+  served repository. Kiln runs them; it does not change them.
 - **Merging on a model's word.** In Kiln, only a person's approval of a PR's current head merges it. The product owner's
   `accepted` record is advice. (The `factory-merge` skill does merge on acceptance; Kiln does not port that.)
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
   no multi-user mode, no remote API and no authentication other than the GUI's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the GUI.** The GUI reads; it never writes to the database, Linear, GitHub or git.
+- **Writing from the GUI.** The GUI reads; it never writes to the database, the tracker, GitHub or git.
 
 ## Scenarios
 
-1. **An enhancement goes out with no one watching.** A person moves an issue to Todo. On the next sweep, the intake
-   triages it as feasible for the code flow, posts the plan and makes the worktree. The implement loop runs the
-   test-writer, the red gate, the implementer and the green gate, then pushes as the GitHub App. It then runs the
+1. **An enhancement goes out with no one watching.** A person moves an issue to the tracker's ready state. On the next
+   sweep, the intake triages it as feasible for the code flow, posts the plan and makes the worktree. The implement loop
+   runs the test-writer, the red gate, the implementer and the green gate, then pushes as the GitHub App. It then runs the
    reviewer, captures the evidence, opens the PR and runs the merge station until the PR is green and `CLEAN`. The
    person approves the PR's head. The merge loop merges it in a batch, and the deploy loop watches the deploy, probes the
    site and closes the issue.
@@ -93,9 +97,9 @@ Kiln was built in phases, each one switched on separately:
 3. **The machine sleeps mid-pass.** launchd restarts the daemon (KeepAlive). The daemon notices the jump in the clock,
    runs a sweep, and every loop picks up from the records, the branches and its own database rows. No push or comment is
    made twice.
-4. **A batch cannot be merged.** `main`'s last deploy is still running, or a check fails. The merge loop records a
-   **stop**, which says what step stopped, why, and what state was left. Every later pass reads and records but merges
-   nothing until the person fixes the state and runs `kiln merge clear`.
+4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
+   which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
+   until the person fixes the state and runs `kiln merge clear`.
 5. **The owner wants to know where things stand.** They open `kiln-gui`. It shows each project's pipeline, each issue's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
@@ -108,20 +112,32 @@ The workspace has six crates:
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types. No I/O. |
-| `kiln` | The command and the daemon: configuration, Linear, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
+| `kiln` | The command and the daemon: configuration, the tracker, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
 | `kiln-gui-bin` | The `kiln-gui` command, which serves the API and the built front end. |
 | `kiln-gui` | The Leptos front end, compiled to WebAssembly. |
 
 `crates/kiln/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
-shared adapters beside them (`linear`, `git`, `sandbox`, `gates`, `store`, `config`, `shared`).
+the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`).
+
+The loops reach the tracker only through traits: `IssueSource`, `IssueReader` and `TeamLister` to read, and
+`IssueWriter`, `IssueCreator` and `ProposalWriter` to write. A tracker is an implementation of those traits. Kiln needs
+the tracker to offer:
+
+- issues grouped into teams and projects;
+- named workflow states, and moving an issue between them;
+- labels, added and read;
+- comments with an author id, posted and read in order;
+- relations between issues (children and blockers);
+- issue creation, for the ideate loop;
+- optionally, signed webhooks for issue and comment changes.
 
 ### Products, flows, phases and loops
 
 The model is set out in full in the tasks, gates and guards note. In short:
 
-- A **product** is a Linear team and the GitHub repositories it ships from. The first repository listed is the
+- A **product** is a team in the tracker and the GitHub repositories it ships from. The first repository listed is the
   product's **primary**.
 - A **flow** is the path an issue takes, chosen by its triage: code, docs or tests.
 - Each flow is a pipeline of four **phases**: intake, build, merge, deploy.
@@ -135,9 +151,9 @@ The model is set out in full in the tasks, gates and guards note. In short:
 - Each execution is recorded as a **run**: `LoopRun`, `TaskRun`, `GateRun` and `GuardRun`. A run holds a read-only
   reference to the thing it ran, and only `LoopRun` has an ending (`Ended`).
 
-Where an issue is follows from Linear's state, its labels, its `**Factory · …**` comments, its worktree and its PR. The
-pure function `kiln_core::place` computes it. Kiln keeps no state of its own that would change a placement: deleting the
-database changes where no issue is placed.
+Where an issue is follows from its tracker state, its labels, its `**Factory · …**` comments, its worktree and its PR.
+The pure function `kiln_core::place` computes it. Kiln keeps no state of its own that would change a placement: deleting
+the database changes where no issue is placed.
 
 How far this is built: the runner and the run types are built. The deploy loop's writes are tasks. The other loops still
 run as passes with named steps, and they move onto the runner one at a time (see Timeline).
@@ -146,11 +162,14 @@ run as passes with named steps, and they move onto the runner one at a time (see
 
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
-| Intake | `kiln intake once` | Takes issues from the queue (Todo, or Triage and then Backlog when Todo has none ready). Runs the triage and planner stations, checks each plan, and posts the records, labels and state moves. |
+| Intake | `kiln intake once` | Takes issues from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage and planner stations, checks each plan, and posts the records, labels and state moves. |
 | Build (implement) | `kiln implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
 | Merge | `kiln merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
 | Deploy | `kiln deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the issues, or hands them back if the deploy failed. |
-| Ideate | `kiln ideate once` | A read-only station proposes new issues, which Kiln files in Linear's `Proposed` state. No other loop reads that state. |
+| Ideate | `kiln ideate once` | A read-only station proposes new issues, which Kiln files in the tracker's proposal state. No other loop reads that state. |
+
+The tracker's states (ready, triage, backlog, review, done, proposal) are named in the served repository's factory
+settings, not in Kiln.
 
 Every loop has the same safety rails:
 
@@ -166,8 +185,8 @@ Every loop has the same safety rails:
 
 - A **queue of wake-ups**.
 - A **sweep** that runs every enabled loop on a timer (every 600 s by default).
-- An optional **webhook receiver** on 127.0.0.1, which turns GitHub and Linear events into wake-ups. It is reached from
-  outside through a Cloudflare tunnel.
+- An optional **webhook receiver** on 127.0.0.1, which turns GitHub and tracker events into wake-ups. It is reached
+  from outside through a Cloudflare tunnel.
 
 The sweep alone is enough to keep work moving, so the webhooks only make the line faster. The daemon handles failure as
 follows:
@@ -212,13 +231,14 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 - **Command line.** `kiln shadow once|compare`, `kiln station run triage`, `kiln triage compare`,
   `kiln intake|implement|merge|deploy|ideate once`, `kiln merge clear`, and `kiln daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
-- **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the loop switches,
-  `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each repository's `.claude/factory/config.json` holds
-  the factory's own settings (Linear states, rounds, GitHub branches), and Kiln reads it from that repository's clone.
-- **Records.** Kiln writes and reads `**Factory · …**` comments in the skills' shapes. These comments are the contract
-  between Kiln, the skills and the person.
-- **Webhooks.** Only `POST /hooks/github` and `POST /hooks/linear` answer, and each delivery's signature is checked
-  against its source's secret.
+- **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
+  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each served repository's
+  `.claude/factory/config.json` holds the factory's own settings (the tracker's team and states, rounds, GitHub branches),
+  and Kiln reads it from that repository's clone.
+- **Records.** Kiln writes and reads `**Factory · …**` comments on issues, in the skills' shapes. These comments are the
+  contract between Kiln, the skills and the person.
+- **Webhooks.** One route for GitHub and one for the tracker answer, and each delivery's signature is checked against
+  its source's secret.
 - **GUI.** `kiln-gui` (config: `deploy/kiln-gui.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
   the morning report, the attention list, the pipeline, an issue, a run (`#/run/<id>`) and health.
 
@@ -228,14 +248,27 @@ These are the things that are hard to change:
 
 | Dependency | Used for |
 | --- | --- |
-| **Linear** (GraphQL at api.linear.app) | The issues, their states, labels and comments: the factory's source of truth. |
-| **GitHub** through `gh` and `git` | Reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
+| **The tracker** | Issues, their states, labels, relations and comments: the factory's source of truth. Reached through the traits under Shape. |
+| **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
+| **GitHub**, through `gh` and `git` | Reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
 | **`sbx`** | The sandboxes stations and gates run in. Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station, with the person's Claude sign-in. |
-| **CityLoom's factory scripts** | `gate.py`, `batch.py`, `faults.py`, `capture-app.sh` and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
 | **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and GUI server), `toml`, `serde_json`, Leptos 0.8 (the GUI). |
+
+### Today's tracker and product
+
+- **Tracker: Linear.** It is reached through its GraphQL API at api.linear.app (`crates/kiln/src/linear/`). Personal
+  API keys are sent with no `Bearer` prefix. Its webhook route is `/hooks/linear`.
+- **Product: CityLoom**, a Rust and WebAssembly street editor, from one repository.
+
+What in Kiln is still tied to them:
+
+| Tied to | Where |
+| --- | --- |
+| Linear | The configuration's names (`linear_token_file`, `linear_project_id`, `[hooks] linear_secret_file` and `linear_org`), the webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. The `IssueSource` and `IssueWriter` traits live under `linear/`. |
+| CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Postgres, Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
 
@@ -246,16 +279,16 @@ a station outputs, is untrusted.
   `kiln-gate-<epoch>-<id>`, with its own throwaway Postgres. The network allows only the package registries while the
   branch's dependencies are fetched. Then the network is closed for good, and the branch runs as a restricted user. A
   test proves the host's gate path is closed to the code flow.
-- **Credentials stay out of the sandboxes.** A sandbox holds no GitHub or Linear credential, and the gate sandboxes hold
-  no model-provider credential either. Every child process gets an allow-listed environment, so no Linear key,
+- **Credentials stay out of the sandboxes.** A sandbox holds no GitHub or tracker credential, and the gate sandboxes
+  hold no model-provider credential either. Every child process gets an allow-listed environment, so no tracker key,
   `GH_TOKEN` or GitHub App token reaches a gate or a hook.
 - **What comes out of a sandbox is checked.** A station's commits come back as a git bundle and pass the import checks
   and the after guards. Before anything leaves the sandbox, Kiln scans the bundle and the station's answer for the
   provider credential's values, including their reversed, hex and base64 forms.
 - **What runs on the host is merged code.** Pre-implement hooks are read from the main checkout, never from a worktree.
 - **Writes have separate identities.**
-  - Linear: shadow mode and the station and triage commands need only a read-only key. The loops that post records,
-    labels and state moves need a key with write access, set in the same `linear_token_file`.
+  - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
+    records, labels and state moves need a key with write access, in the same key file.
   - Pushes are made as the GitHub App.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
   - A comment counts as a person's only if its author is in `allowed_authors`.
@@ -280,7 +313,7 @@ splitting the judge and the app into separate sandboxes.
 
 ## Privacy
 
-Kiln stores issue keys, titles, states, PR numbers, Linear user ids (in `allowed_authors` and in decisions), and run
+Kiln stores issue keys, titles, states, PR numbers, tracker user ids (in `allowed_authors` and in decisions), and run
 outcomes. It stores no webhook payloads. The one exception is a capture you switch on yourself (`[hooks] capture`, which
 writes files with mode 0600) to compare real payloads with the fixtures. The database stays on the operator's machine.
 
@@ -288,9 +321,9 @@ writes files with mode 0600) to compare real payloads with the fixtures. The dat
 
 - Each loop logs to stderr, and launchd sends that to a log file. Daemon lines start with `kiln daemon:`. They include
   one line for each webhook delivery and what became of it, and a line when a loop is refused or not run.
-- A GitHub webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while
-  a sweep found work. This is logged as a warning, once per window. The same for Linear is logged only as `info`,
-  because it is not confirmed that Linear sends events for the factory's own changes.
+- A webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while a sweep
+  found work. GitHub's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
+  a tracker may not send events for the factory's own changes.
 - `kiln daemon status` and the GUI's health page read the daemon's records: when it started, each loop's last run and
   sweep, the queue, back-offs, and when each webhook source was last heard.
 - Nothing sends alerts. The operator reads the GUI, `daemon status` or the log.
@@ -315,19 +348,26 @@ note, and each step is its own PR with its own tests:
 3. One merge batch per flow.
 4. Blockers: merge and deploy wait for an issue's blockers, and a cancelled blocker hands the issue back.
 5. Products and repositories worked in parallel.
-6. The CI flow, once CityLoom's triage can name it.
+6. The CI flow, once the served repository's triage can name it.
 
 Every loop's first live pass is a milestone of its own: `--dry-run`, then one pass with `--max 1`, watched.
 
 ## Open issues
 
+- **A second tracker.** The loops already use traits, but the configuration, the webhook route and the factory's
+  `config.json` keys are named after Linear, and the traits live in its module. *Options:* a `[tracker]` section with a
+  `kind` and neutral keys, reading the old names as aliases; or leave the names until a second tracker is needed.
+  *Next step:* decide when a second tracker is wanted.
+- **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
+  a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
+  settings, and make `site` required. *Next step:* the same decision as above.
 - **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes, `sbx cp`,
   the bundle import under a real sandbox, Postgres and Chromium in an offline sandbox, `gh` reaching the keychain under
   launchd, the merge loop's Resume path, and `capture-app.sh`. `docs/coordinator.md` lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
-- **The product owner in the sandbox.** `.claude/agents/product-owner.md` still describes running on the host (Docker,
-  `just serve`), so the product owner may answer `cannot-judge` until that section is adapted. *Next step:* a CityLoom
-  change to that file.
+- **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host
+  (Docker, a local server), so the product owner may answer `cannot-judge` until that section is adapted. *Next step:* a
+  change to that file in the served repository.
 - **Rebase and rejection rounds.** After a rebase, a rejection round's hand-back may misplace the newest green commit.
   *Options:* a `git cherry` fallback, or hand the issue back to a person. *Next step:* the fallback, before the first
   live batch.
@@ -343,7 +383,6 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 - **Who merges.** Only a person's approval of the PR's head. Acceptance-based merging was not ported.
 - **The loop switches.** Each loop has its own `enabled` in `kiln.toml`. Kiln no longer reads
   `.claude/factory/owners.json`.
-- **Linear keys.** Personal API keys are sent with no `Bearer` prefix.
 
 ## Alternatives considered
 
