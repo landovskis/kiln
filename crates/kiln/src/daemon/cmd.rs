@@ -29,7 +29,7 @@ use crate::shared::shell::{RealShell, Shell};
 use crate::store::Store;
 use crate::{USAGE, loops, loops::work};
 
-const ALL: [LoopKind; 5] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Ideate];
+const ALL: [LoopKind; 6] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate];
 
 /// How long finished wake-ups and delivery keys are kept.
 const KEEP_SECS: i64 = 7 * 24 * 3600;
@@ -297,12 +297,13 @@ type IdeateLoopFn = fn(&LoopArgs, Mode, Option<u32>, &mut dyn Write, &mut dyn Wr
 
 type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
-/// The five loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
+/// The six loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
 #[derive(Clone, Copy)]
 pub struct Loops {
     deploy: fn(&LoopArgs, Mode, bool, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
     merge: fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome,
     intake: WorkLoopFn,
+    plan: WorkLoopFn,
     implement: WorkLoopFn,
     ideate: IdeateLoopFn,
 }
@@ -312,6 +313,7 @@ impl Loops {
         deploy: loops::run_deploy_loop,
         merge: loops::run_merge_loop,
         intake: work::run_intake_loop,
+        plan: work::run_plan_loop,
         implement: work::run_implement_loop,
         ideate: loops::ideate::run_ideate_loop,
     };
@@ -331,10 +333,11 @@ impl Runner for RealRunner {
         let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
         let restrict = Restrict { project: wake.project.clone(), issue: wake.issue.clone() };
         let outcome = match kind {
-            // Deploy and merge are whole-loop: the restriction is for intake and implement.
+            // Deploy and merge are whole-loop: the restriction is for intake, plan and implement.
             LoopKind::Deploy => (self.loops.deploy)(&self.args, self.mode, self.mode == Mode::Live, &mut out, &mut err),
             LoopKind::Merge => (self.loops.merge)(&self.args, self.mode, &mut out, &mut err),
             LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
+            LoopKind::Plan => (self.loops.plan)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
             LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
             // Ideate is whole-loop too: it proposes for every product, whatever project or issue woke it.
             LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, None, &mut out, &mut err),
@@ -1128,7 +1131,7 @@ mod tests {
         cfg.deploy = Ok(crate::config::DeployConfig { enabled: true });
         let eligibility = start::eligible_loops(&cfg, false);
         assert_eq!(eligibility.run, vec![LoopKind::Deploy]);
-        assert_eq!(eligibility.skipped.len(), 3);
+        assert_eq!(eligibility.skipped.len(), 4);
 
         // A row left from when the merge loop was enabled: retired at start, never run.
         let store = Store::open(&rig.db()).unwrap();
@@ -1270,6 +1273,10 @@ mod tests {
             note(format!("intake {m:?} {:?} {:?} {max:?}", r.project, r.issue));
             LoopOutcome::Ok { changed: false }
         }
+        fn plan(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("plan {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+            LoopOutcome::Ok { changed: false }
+        }
         fn implement(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
             note(format!("implement {m:?} {:?} {:?} {max:?}", r.project, r.issue));
             LoopOutcome::Refused("owner says no\nsecond line".to_string())
@@ -1278,13 +1285,13 @@ mod tests {
             note(format!("ideate {m:?} {max:?}"));
             LoopOutcome::Ok { changed: false }
         }
-        let fakes = Loops { deploy, merge, intake, implement, ideate };
+        let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
         let args = LoopArgs { config: "c.toml".into(), root: ".".into() };
         let wake = |kind| Wake { kind, project: Some("p1".into()), issue: Some("CLM-7".into()), reason: Reason::Linear };
 
-        // With no loop enabled, a dry run still makes all four eligible.
+        // With no loop enabled, a dry run still makes all five eligible.
         let run = start::eligible_loops(&testutil::config(vec![]), true).run;
-        assert_eq!(run, ALL[..4].to_vec(), "ideate is not scheduled while it is off");
+        assert_eq!(run, ALL[..5].to_vec(), "ideate is not scheduled while it is off");
 
         let dry = RealRunner { args: args.clone(), mode: Mode::DryRun, loops: fakes };
         for kind in &run {
@@ -1301,6 +1308,7 @@ mod tests {
                 "merge DryRun",
                 "implement DryRun Some(\"p1\") Some(\"CLM-7\") None",
                 "intake DryRun Some(\"p1\") Some(\"CLM-7\") None",
+                "plan DryRun Some(\"p1\") Some(\"CLM-7\") None",
                 "deploy Live apply=true",
                 "intake Live None None None",
             ]
@@ -1508,7 +1516,7 @@ mod tests {
             let runner = RealRunner {
                 args: LoopArgs { config: "c".into(), root: ".".into() },
                 mode: Mode::Live,
-                loops: Loops { deploy, merge, intake: other, implement: other, ideate },
+                loops: Loops { deploy, merge, intake: other, plan: other, implement: other, ideate },
             };
             let wake = Wake { kind: LoopKind::Merge, project: None, issue: None, reason: Reason::Sweep };
             runner.run(LoopKind::Merge, &wake);

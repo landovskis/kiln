@@ -50,6 +50,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         runner: Err(Vec::new()),
         deploy: Err(Vec::new()),
         intake: Err(Vec::new()),
+        plan: Err(Vec::new()),
         ideate: Err(Vec::new()),
         merge: Err(Vec::new()),
         rounds_red: 3,

@@ -26,10 +26,23 @@ pub struct Restrict {
     pub issue: Option<String>,
 }
 
+/// Which of the two passes over the tracker's new work runs: intake triages, plan plans what intake left feasible.
+/// They share their setup (the token, the stations' host, the trust) and differ in their switch, lock, pass and row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Intake,
+    Plan,
+}
+
 /// How an intake pass ended, when it was not refused.
 enum IntakeEnd {
     LockBusy,
     Done { ok: bool, changed: bool },
+}
+
+/// Whether a plan pass did something: a live pass that planned or handed back an issue.
+pub(crate) fn plan_changed(report: &IntakeReport, dry_run: bool) -> bool {
+    !dry_run && (report.planned > 0 || report.handed_back > 0)
 }
 
 /// Whether an intake pass did something: a live pass that took, planned or handed back an issue.
@@ -49,7 +62,21 @@ pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u3
         &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
-        &mut |a, cfg, err| run_intake_loop_one(a, cfg, &opts, out, err),
+        &mut |a, cfg, err| run_intake_loop_one(a, cfg, Phase::Intake, &opts, out, err),
+    )
+}
+
+/// One plan pass, as [`run_intake_loop`] runs an intake pass and in the same repository (the product's primary): it
+/// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`; `max`
+/// bounds the items planned.
+pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+    intake_in_primary(
+        args,
+        &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
+        err,
+        &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
+        &mut |a, cfg, err| run_intake_loop_one(a, cfg, Phase::Plan, &opts, out, err),
     )
 }
 
@@ -71,8 +98,8 @@ fn intake_in_primary(
     })
 }
 
-fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    match intake_pass_once(args, cfg, opts, out, err) {
+fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, phase: Phase, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    match intake_pass_once(args, cfg, phase, opts, out, err) {
         Ok(IntakeEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(IntakeEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
         Ok(IntakeEnd::Done { ok: false, changed }) => LoopOutcome::Errors { changed },
@@ -80,8 +107,18 @@ fn run_intake_loop_one(args: &LoopArgs, cfg: crate::config::Config, opts: &Intak
     }
 }
 
-fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<IntakeEnd, String> {
-    crate::intake_refusal(&cfg, opts.dry_run)?;
+fn intake_pass_once(
+    args: &LoopArgs,
+    cfg: crate::config::Config,
+    phase: Phase,
+    opts: &IntakeOpts,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<IntakeEnd, String> {
+    match phase {
+        Phase::Intake => crate::intake_refusal(&cfg, opts.dry_run)?,
+        Phase::Plan => crate::plan_refusal(&cfg, opts.dry_run)?,
+    }
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
     let secrets = vec![token.expose().to_string()];
     let linear = LinearClient::new(LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
@@ -91,7 +128,11 @@ fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOp
     // opens the database.
     let (mut _lock, mut store) = (None, None);
     if !opts.dry_run {
-        match crate::begin_live_pass(&cfg.db_path, out)? {
+        let lock = match phase {
+            Phase::Intake => crate::lock_path(&cfg.db_path),
+            Phase::Plan => crate::plan_lock_path(&cfg.db_path),
+        };
+        match crate::begin_live_pass_with(&lock, &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
             None => return Ok(IntakeEnd::LockBusy),
         }
@@ -130,6 +171,11 @@ fn intake_pass_once(args: &LoopArgs, cfg: crate::config::Config, opts: &IntakeOp
     let sources = pass::IntakeSources { queue: &linear, prs: &prs, open: &prs, elsewhere: &work };
 
     let started_at = now();
+    if phase == Phase::Plan {
+        let report = pass::plan_once(&env, &linear, opts);
+        let ok = crate::finish_plan_pass(&report, opts.dry_run, (started_at, now()), sandbox::interrupted(), store.as_ref(), out, err);
+        return Ok(IntakeEnd::Done { ok, changed: plan_changed(&report, opts.dry_run) });
+    }
     let report = pass::intake_once(&env, &sources, opts);
     let ended_at = now();
     let log = store.as_ref().map(|st| st as &dyn crate::PassLog);

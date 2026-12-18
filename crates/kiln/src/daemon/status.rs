@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::store::{Store, StoreError};
 
-const KINDS: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+const KINDS: [LoopKind; 5] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LoopStatus {
@@ -123,7 +123,7 @@ mod tests {
     fn check(s: &DaemonStatus) {
         assert_eq!((s.started_at, s.version.as_deref(), s.pid), (Some(1_000), Some("0.1.0"), Some(4242)));
         let kinds: Vec<&str> = s.loops.iter().map(|l| l.kind.as_str()).collect();
-        assert_eq!(kinds, ["deploy", "merge", "implement", "intake"]);
+        assert_eq!(kinds, ["deploy", "merge", "implement", "intake", "plan"]);
         let merge = &s.loops[1];
         assert_eq!((merge.last_run_started, merge.last_run_ended, merge.consecutive_panics), (Some(1_100), Some(1_110), 1));
         assert_eq!(merge.last_outcome.as_deref(), Some("panic"));
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(s.sources[0], SourceStatus { source: "github".into(), last_delivery: Some(1_300), silent: false, last_warned: None });
         assert_eq!(s.sources[1], SourceStatus { source: "linear".into(), last_delivery: None, silent: true, last_warned: Some(1_400) });
         let depth: Vec<(&str, u32)> = s.queue_depth.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-        assert_eq!(depth, [("deploy", 0), ("merge", 0), ("implement", 2), ("intake", 0)]);
+        assert_eq!(depth, [("deploy", 0), ("merge", 0), ("implement", 2), ("intake", 0), ("plan", 0)]);
     }
 
     #[test]
@@ -167,7 +167,7 @@ mod tests {
         let (_d2, _p2, empty) = open();
         let s = read_status(&empty).unwrap();
         assert_eq!((s.started_at, s.version, s.pid), (None, None, None));
-        assert_eq!((s.loops.len(), s.sources.len(), s.queue_depth.len()), (4, 2, 4));
+        assert_eq!((s.loops.len(), s.sources.len(), s.queue_depth.len()), (5, 2, 5));
     }
 
     fn bytes_and_mtime(p: &std::path::Path) -> (Vec<u8>, std::time::SystemTime) {

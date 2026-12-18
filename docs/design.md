@@ -45,7 +45,7 @@ Kiln was built in phases, each one switched on separately:
    `shadow compare` checked that against the skills' own status table. Kiln wrote nothing outside its own database.
 2. **Read-only stations.** `kiln station run triage` and `kiln triage compare` ran a station in a sandbox and compared
    its verdict with the skill's.
-3. **The loops, one at a time.** Deploy, intake, merge, implement and ideate, each behind its own `enabled` switch, each
+3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
    first run with `--dry-run` and then watched for one pass.
 4. **The daemon and the GUI.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
 
@@ -90,7 +90,7 @@ Kiln was built in phases, each one switched on separately:
 ## Scenarios
 
 1. **An enhancement goes out with no one watching.** A person moves a work item to the tracker's ready state. On the next
-   sweep, the intake triages it as feasible for the code flow, posts the plan and makes the worktree. The implement loop
+   sweep, the intake triages it as feasible for the code flow, and the plan loop posts the plan and makes the worktree. The implement loop
    runs the test-writer, the red gate, the implementer and the green gate, then pushes as the factory's own identity on the code host. It then runs the
    reviewer, captures the evidence, opens the PR and runs the merge station until the PR is green and `CLEAN`. The
    person approves the PR's head. The merge loop merges it in a batch, and the deploy loop watches the deploy, probes the
@@ -191,7 +191,8 @@ run as passes with named steps, and they move onto the runner one at a time (see
 
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
-| Intake | `kiln intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage and planner stations, checks each plan, and posts the records, labels and state moves. It works both the intake and the plan phase until planning gets a loop of its own (see Timeline). |
+| Intake | `kiln intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
+| Plan | `kiln plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
 | Build (implement) | `kiln implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
 | Merge | `kiln merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
 | Deploy | `kiln deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
@@ -234,7 +235,7 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | Group | Tables |
 | --- | --- |
 | Decisions and placement | `decisions`, `steps`, `ports` |
-| Passes | `intake_passes`, `implement_passes`, `merge_passes`, `ideate_passes` |
+| Passes | `intake_passes`, `plan_passes`, `implement_passes`, `merge_passes`, `ideate_passes` |
 | Loop state | `merge_batches`, `merge_stops`, `deploy_actions`, `implement_marks`, `implement_rounds` |
 | Stations | `station_runs`, `station_attempts` |
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
@@ -258,7 +259,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 ## Interfaces
 
 - **Command line.** `kiln shadow once|compare`, `kiln station run triage`, `kiln triage compare`,
-  `kiln intake|implement|merge|deploy|ideate once`, `kiln merge clear`, and `kiln daemon [check|status]`. The verdicts and
+  `kiln intake|plan|implement|merge|deploy|ideate once`, `kiln merge clear`, and `kiln daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
   loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each served repository's
@@ -371,14 +372,14 @@ No availability or latency targets are set; Kiln has one operator. The limits th
 
 ## Timeline
 
-Built so far: shadow mode, the read-only stations, the deploy, intake, merge, implement and ideate loops, the daemon and
+Built so far: shadow mode, the read-only stations, the deploy, intake, plan, merge, implement and ideate loops, the daemon and
 webhooks, the GUI, the runner, and runs recorded in the database. What remains comes from the tasks, gates and guards
 note, and each step is its own PR with its own tests:
 
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
-3. The optional plan phase: planning leaves the intake loop for a loop of its own, the GUI's pipeline gains a Plan column,
-   and a flow may leave the phase out.
+3. The optional plan phase: the GUI's pipeline gains a Plan column, and a flow may leave the phase out. (Planning has
+   already left the intake loop for a loop of its own: `kiln plan once`, `[plan] enabled`, `plan.lock`.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.

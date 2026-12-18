@@ -93,6 +93,8 @@ pub struct Config {
     pub deploy: Result<DeployConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
     pub intake: Result<IntakeConfig, Vec<String>>,
+    /// The optional `[plan]` section, held the same way as `intake`: only the plan loop asks for it.
+    pub plan: Result<PlanConfig, Vec<String>>,
     /// The optional `[ideate]` section, held the same way as `intake`: only the ideate loop asks for it.
     pub ideate: Result<IdeateConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
@@ -185,6 +187,11 @@ impl Config {
     /// The `[intake]` settings, or one problem per missing or bad key.
     pub fn intake(&self) -> Result<&IntakeConfig, &[String]> {
         self.intake.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[plan]` settings, or one problem per bad key.
+    pub fn plan(&self) -> Result<&PlanConfig, &[String]> {
+        self.plan.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[ideate]` settings, or one problem per bad key.
@@ -287,6 +294,13 @@ pub struct DeployConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IntakeConfig {
     /// Whether the intake loop runs. Absent means off, so the off switch needs no key.
+    pub enabled: bool,
+}
+
+/// The plan loop's settings (`[plan]` in Kiln's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanConfig {
+    /// Whether the plan loop runs. Absent means off, as for intake: the two are switched apart.
     pub enabled: bool,
 }
 
@@ -465,6 +479,7 @@ struct RawToml {
     runner: Option<toml::Value>,
     deploy: Option<toml::Value>,
     intake: Option<toml::Value>,
+    plan: Option<toml::Value>,
     ideate: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
@@ -713,6 +728,20 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
         None => Ok(IntakeConfig { enabled: false }),
         Some(toml::Value::Boolean(enabled)) => Ok(IntakeConfig { enabled: *enabled }),
         Some(_) => Err(vec!["intake.enabled must be true or false".to_string()]),
+    }
+}
+
+/// Reads `[plan]`: like `[intake]`, its one key is optional.
+fn parse_plan(section: Option<&toml::Value>) -> Result<PlanConfig, Vec<String>> {
+    let enabled = match section {
+        None => None,
+        Some(toml::Value::Table(t)) => t.get("enabled"),
+        Some(_) => return Err(vec!["plan must be a table".to_string()]),
+    };
+    match enabled {
+        None => Ok(PlanConfig { enabled: false }),
+        Some(toml::Value::Boolean(enabled)) => Ok(PlanConfig { enabled: *enabled }),
+        Some(_) => Err(vec!["plan.enabled must be true or false".to_string()]),
     }
 }
 
@@ -1236,6 +1265,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut runner = Err(Vec::new());
     let mut deploy_section = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
+    let mut plan_section = Err(Vec::new());
     let mut ideate_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
@@ -1245,6 +1275,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner = parse_runner(raw.runner.as_ref());
         deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
+        plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
@@ -1330,6 +1361,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         runner,
         deploy: deploy_section,
         intake: intake_section,
+        plan: plan_section,
         ideate: ideate_section,
         merge: merge_section,
         rounds_red,
@@ -1906,6 +1938,33 @@ mod tests {
         let toml = toml_for(dir.path(), &format!("intake = 3\n{}", good_toml(&token)));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.intake().unwrap_err(), ["intake must be a table"]);
+    }
+
+    #[test]
+    fn a_missing_plan_section_is_off_and_needs_no_keys() {
+        let (dir, token) = setup();
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [plan]");
+        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: false }));
+    }
+
+    #[test]
+    fn a_plan_section_is_its_own_switch_apart_from_intake() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert!(cfg.plan().expect("plan").enabled);
+        assert!(!cfg.intake().expect("intake").enabled, "[plan] does not turn intake on");
+        let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\n"));
+        assert!(!load(dir.path(), &toml).unwrap().plan().expect("plan").enabled, "[intake] does not turn planning on");
+    }
+
+    #[test]
+    fn a_bad_plan_section_is_one_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = 1\n", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml).unwrap().plan().unwrap_err(), ["plan.enabled must be true or false"]);
+        let toml = toml_for(dir.path(), &format!("plan = 3\n{}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml).unwrap().plan().unwrap_err(), ["plan must be a table"]);
     }
 
     fn runner_toml(token: &Path, runner: &str) -> String {

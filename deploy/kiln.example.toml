@@ -88,8 +88,15 @@ paused = false
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The intake loop. Optional: `kiln intake once` is live by default and refuses unless enabled is true here.
+# The intake loop. Optional: `kiln intake once` is live by default and refuses unless enabled is true here. It triages
+# only: a feasible work item waits in the working state for the plan loop.
 # [intake]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+
+# The plan loop. Optional, switched apart from intake: `kiln plan once` is live by default and refuses unless enabled is
+# true here. It plans what intake left feasible; with intake on and this off, feasible work items wait unplanned.
+# [plan]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
@@ -172,10 +179,11 @@ paused = false
 # How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
 # lock_retry_secs = 30
 # lock_retry_max = 20
-# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600 and 7200.
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200 and 3600.
 # deadline_deploy_secs = 1800
 # deadline_merge_secs = 3600
 # deadline_intake_secs = 3600
+# deadline_plan_secs = 3600
 # deadline_implement_secs = 7200
 # deadline_ideate_secs = 3600
 

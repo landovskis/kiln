@@ -103,7 +103,7 @@ pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
     }
     let issue = str_at(&v, &["data", "issue", "identifier"]).or_else(|| str_at(&v, &["data", "identifier"])).filter(|k| is_key(k));
     let l = Reason::Linear;
-    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
+    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Plan, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
 }
 
 /// An issue key such as `CLM-12`: ASCII letters, `-`, digits.
@@ -208,9 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn linear_issue_update_wakes_intake_and_implement() {
+    fn linear_issue_update_wakes_intake_plan_and_implement() {
         let l = Reason::Linear;
-        let want = vec![w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l), w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l)];
+        let want = vec![
+            w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l),
+            w(LoopKind::Plan, Some("proj-1"), Some("CLM-12"), l),
+            w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l),
+        ];
         assert_eq!(lin(L_ISSUE), want);
         assert_eq!(lin(L_COMMENT), want);
     }
@@ -225,14 +229,20 @@ mod tests {
     fn linear_without_a_project_queues_for_every_project() {
         let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
         let l = Reason::Linear;
-        assert_eq!(lin(&body), vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]);
+        assert_eq!(
+            lin(&body),
+            vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Plan, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]
+        );
     }
 
     #[test]
     fn linear_without_an_issue_key_wakes_the_whole_loops() {
         let body = L_ISSUE.replace("\"identifier\": \"CLM-12\",", "");
         let l = Reason::Linear;
-        assert_eq!(lin(&body), vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]);
+        assert_eq!(
+            lin(&body),
+            vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Plan, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]
+        );
     }
 
     #[test]

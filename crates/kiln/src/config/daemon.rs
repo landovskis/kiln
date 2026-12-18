@@ -8,6 +8,7 @@ pub struct Deadlines {
     pub deploy: u64,
     pub merge: u64,
     pub intake: u64,
+    pub plan: u64,
     pub implement: u64,
     pub ideate: u64,
 }
@@ -33,7 +34,7 @@ impl Default for DaemonConfig {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200, ideate: 3600 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600 },
         }
     }
 }
@@ -51,7 +52,7 @@ pub struct HooksConfig {
     pub capture: bool,
 }
 
-const DAEMON_KEYS: [&str; 11] = [
+const DAEMON_KEYS: [&str; 12] = [
     "sweep_secs",
     "merge_window_secs",
     "merge_window_cap_secs",
@@ -61,6 +62,7 @@ const DAEMON_KEYS: [&str; 11] = [
     "deadline_deploy_secs",
     "deadline_merge_secs",
     "deadline_intake_secs",
+    "deadline_plan_secs",
     "deadline_implement_secs",
     "deadline_ideate_secs",
 ];
@@ -155,6 +157,7 @@ pub fn parse_daemon(section: Option<&toml::Value>) -> Result<DaemonConfig, Vec<S
         deploy: w("deadline_deploy_secs", d.deadlines.deploy),
         merge: w("deadline_merge_secs", d.deadlines.merge),
         intake: w("deadline_intake_secs", d.deadlines.intake),
+        plan: w("deadline_plan_secs", d.deadlines.plan),
         implement: w("deadline_implement_secs", d.deadlines.implement),
         ideate: w("deadline_ideate_secs", d.deadlines.ideate),
     };
@@ -280,7 +283,7 @@ mod tests {
             grace_secs: 60,
             lock_retry_secs: 30,
             lock_retry_max: 20,
-            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, implement: 7200, ideate: 3600 },
+            deadlines: Deadlines { deploy: 1800, merge: 3600, intake: 3600, plan: 3600, implement: 7200, ideate: 3600 },
         };
         assert_eq!(parse_daemon(None).unwrap(), want);
         assert_eq!(parse_daemon(Some(&table(""))).unwrap(), want);

@@ -79,6 +79,17 @@ pub struct IntakePass {
     pub stopped_on: Option<String>,
 }
 
+/// One plan pass, written once when it ends: counts, times and a short fixed-phrase reason, never an issue's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanPass {
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub planned: u32,
+    pub handed_back: u32,
+    /// Why the pass stopped early, when it did; cut to 200 characters on storing.
+    pub stopped_on: Option<String>,
+}
+
 /// One product's ideate pass, written once when it ends. Counts, times and a short fixed-phrase reason; never an
 /// issue's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +283,14 @@ impl Store {
                 handed_back INTEGER NOT NULL,
                 stopped_on TEXT
             );
+            CREATE TABLE IF NOT EXISTS plan_passes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER NOT NULL,
+                planned INTEGER NOT NULL,
+                handed_back INTEGER NOT NULL,
+                stopped_on TEXT
+            );
             CREATE TABLE IF NOT EXISTS ideate_passes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at INTEGER NOT NULL,
@@ -461,6 +480,25 @@ impl Store {
             params![p.started_at, p.ended_at, p.taken, p.planned, p.handed_back, stopped_on],
         )?;
         Ok(self.db.last_insert_rowid())
+    }
+
+    /// Records one plan pass; every pass is a row of its own.
+    pub fn record_plan_pass(&self, p: &PlanPass) -> Result<(), StoreError> {
+        let stopped_on = p.stopped_on.as_ref().map(|s| s.chars().take(STOPPED_ON_LIMIT).collect::<String>());
+        self.db.execute(
+            "INSERT INTO plan_passes (started_at, ended_at, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![p.started_at, p.ended_at, p.planned, p.handed_back, stopped_on],
+        )?;
+        Ok(())
+    }
+
+    /// The most recent plan pass, if any.
+    pub fn last_plan_pass(&self) -> Result<Option<PlanPass>, StoreError> {
+        let mut stmt = self.db.prepare("SELECT started_at, ended_at, planned, handed_back, stopped_on FROM plan_passes ORDER BY id DESC LIMIT 1")?;
+        let mut rows = stmt.query_map([], |r| {
+            Ok(PlanPass { started_at: r.get(0)?, ended_at: r.get(1)?, planned: r.get(2)?, handed_back: r.get(3)?, stopped_on: r.get(4)? })
+        })?;
+        Ok(rows.next().transpose()?)
     }
 
     /// Records one product's ideate pass; every pass is a row of its own.
@@ -1000,6 +1038,19 @@ mod tests {
         let second = IntakePass { taken: 9, ..pass() };
         store.record_intake_pass(&second).unwrap();
         assert_eq!(store.last_intake_pass().unwrap(), Some(second));
+    }
+
+    #[test]
+    fn a_plan_pass_row_is_stored_apart_from_intake_and_the_newest_is_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        assert_eq!(store.last_plan_pass().unwrap(), None);
+        let first = PlanPass { started_at: 10, ended_at: 20, planned: 2, handed_back: 1, stopped_on: None };
+        store.record_plan_pass(&first).unwrap();
+        let second = PlanPass { planned: 4, stopped_on: Some("é".repeat(500)), ..first.clone() };
+        store.record_plan_pass(&second).unwrap();
+        assert_eq!(store.last_plan_pass().unwrap(), Some(PlanPass { stopped_on: Some("é".repeat(200)), ..second }));
+        assert_eq!(store.last_intake_pass().unwrap(), None, "a plan pass is not an intake pass");
     }
 
     #[test]

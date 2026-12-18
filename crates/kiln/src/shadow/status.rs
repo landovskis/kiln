@@ -5,7 +5,7 @@ use kiln_core::place::{Loop, Place};
 
 use crate::config::Config;
 use crate::shadow::ShadowReport;
-use crate::store::{ImplementPass, IntakePass, MergePass, MergeStop};
+use crate::store::{ImplementPass, IntakePass, MergePass, MergeStop, PlanPass};
 
 /// The loop's name as the factory prints it: `—` for no loop.
 pub fn loop_name(l: Loop) -> &'static str {
@@ -72,6 +72,15 @@ pub fn last_intake_pass_line(last: Option<&IntakePass>) -> String {
         p.planned,
         p.handed_back
     )
+}
+
+/// The status line for the plan loop: its last pass, or that none has run.
+pub fn last_plan_pass_line(last: Option<&PlanPass>) -> String {
+    let Some(p) = last else {
+        return "Kiln plan · no pass has run yet".to_string();
+    };
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" · stopped on: {why}"));
+    format!("Kiln plan · last pass {} to {} · {} planned, {} handed back{stopped}", utc_time(p.started_at), utc_time(p.ended_at), p.planned, p.handed_back)
 }
 
 /// The status line for the implement loop: its last pass, or that none has run.
@@ -258,6 +267,16 @@ mod tests {
         );
         let cut = IntakePass { stopped_on: Some("interrupted".into()), ..pass };
         assert!(last_intake_pass_line(Some(&cut)).ends_with("1 handed back · stopped on: interrupted"));
+    }
+
+    #[test]
+    fn status_shows_the_last_plan_pass() {
+        assert_eq!(last_plan_pass_line(None), "Kiln plan · no pass has run yet");
+        let pass = PlanPass { started_at: 1_796_205_600, ended_at: 1_796_205_725, planned: 2, handed_back: 1, stopped_on: Some("interrupted".into()) };
+        assert_eq!(
+            last_plan_pass_line(Some(&pass)),
+            "Kiln plan · last pass 2026-12-02 10:00:00 UTC to 2026-12-02 10:02:05 UTC · 2 planned, 1 handed back · stopped on: interrupted"
+        );
     }
 
     #[test]

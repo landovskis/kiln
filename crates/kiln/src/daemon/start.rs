@@ -14,9 +14,9 @@ pub struct Eligibility {
     pub skipped: Vec<(LoopKind, String)>,
 }
 
-/// The loops that may run for `cfg`: the four of the factory, and ideate only when `[ideate] enabled` is true.
+/// The loops that may run for `cfg`: the five of the factory, and ideate only when `[ideate] enabled` is true.
 fn candidates(cfg: &Config) -> Vec<LoopKind> {
-    let mut kinds = vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+    let mut kinds = vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
     if cfg.ideate().is_ok_and(|i| i.enabled) {
         kinds.push(LoopKind::Ideate);
     }
@@ -46,7 +46,7 @@ pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
 pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibility {
     let all: Vec<Eligibility> = roots.iter().map(|(_, cfg)| eligible_loops(cfg, dry_run)).collect();
     let mut out = Eligibility { run: Vec::new(), skipped: Vec::new() };
-    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Ideate] {
+    for kind in [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan, LoopKind::Ideate] {
         if all.iter().any(|e| e.run.contains(&kind)) {
             out.run.push(kind);
         } else if let Some((_, reason)) = all.first().and_then(|e| e.skipped.iter().find(|(k, _)| *k == kind)) {
@@ -63,6 +63,7 @@ fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
         LoopKind::Deploy => crate::deploy_dry_run(cfg, true).map(|_| ()),
         LoopKind::Merge => crate::loops::merge_refusal(cfg, false),
         LoopKind::Intake => crate::intake_refusal(cfg, false),
+        LoopKind::Plan => crate::plan_refusal(cfg, false),
         LoopKind::Implement => crate::implement::cmd::implement_refusal(cfg, false),
         LoopKind::Ideate => crate::loops::ideate::ideate_refusal(cfg, false),
     }
@@ -74,6 +75,7 @@ pub fn loop_lock_path(kind: LoopKind, db_path: &Path) -> PathBuf {
         LoopKind::Deploy => lock::deploy_lock_path(db_path),
         LoopKind::Merge => crate::loops::merge_lock_path(db_path),
         LoopKind::Intake => crate::lock_path(db_path),
+        LoopKind::Plan => crate::plan_lock_path(db_path),
         LoopKind::Implement => lock::implement_lock_path(db_path),
         LoopKind::Ideate => crate::loops::ideate::ideate_lock_path(db_path),
     }
@@ -101,12 +103,13 @@ mod tests {
     use crate::config;
     use crate::shared::testutil;
 
-    const ALL: [LoopKind; 4] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake];
+    const ALL: [LoopKind; 5] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan];
 
     /// A configuration whose sections are all valid and every one of them enabled except as `on` says.
     struct Sections {
         deploy: bool,
         intake: bool,
+        plan: bool,
         merge: bool,
         implement: bool,
         sonar: bool,
@@ -114,12 +117,13 @@ mod tests {
         runner: bool,
     }
 
-    const ALL_ON: Sections = Sections { deploy: true, intake: true, merge: true, implement: true, sonar: true, sandbox: true, runner: true };
+    const ALL_ON: Sections = Sections { deploy: true, intake: true, plan: true, merge: true, implement: true, sonar: true, sandbox: true, runner: true };
 
     fn cfg_with(s: &Sections) -> Config {
         let mut cfg = testutil::config(vec![]);
         cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy });
         cfg.intake = Ok(config::IntakeConfig { enabled: s.intake });
+        cfg.plan = Ok(config::PlanConfig { enabled: s.plan });
         cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
@@ -166,7 +170,7 @@ mod tests {
     #[test]
     fn deploy_with_enabled_false_is_skipped() {
         let got = eligible_loops(&cfg_with(&Sections { deploy: false, ..ALL_ON }), false);
-        assert_eq!(got.run, vec![LoopKind::Merge, LoopKind::Implement, LoopKind::Intake]);
+        assert_eq!(got.run, vec![LoopKind::Merge, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan]);
         assert_eq!(got.skipped.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![LoopKind::Deploy]);
         assert!(got.skipped[0].1.contains("[deploy] enabled"), "{:?}", got.skipped);
         assert!(!got.skipped[0].1.contains('\n'));
@@ -199,14 +203,14 @@ mod tests {
     #[test]
     fn dry_run_makes_every_loop_eligible() {
         let got = eligible_loops(&testutil::config(vec![]), true);
-        assert_eq!(got.run, ALL[..4].to_vec(), "ideate is not scheduled while it is off");
+        assert_eq!(got.run, ALL[..5].to_vec(), "ideate is not scheduled while it is off");
         assert!(got.skipped.is_empty());
     }
 
     #[test]
     fn a_disabled_implement_section_is_not_eligible() {
         let got = eligible_loops(&cfg_with(&Sections { implement: false, ..ALL_ON }), false);
-        assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]);
+        assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Plan]);
         assert_eq!(got.skipped.len(), 1);
         assert!(got.skipped[0].1.contains("[implement] enabled"), "{:?}", got.skipped);
     }
@@ -214,20 +218,29 @@ mod tests {
     #[test]
     fn intake_with_enabled_false_is_skipped() {
         let run = run_of(&cfg_with(&Sections { intake: false, ..ALL_ON }));
-        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement]);
+        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Plan], "planning is switched apart from intake");
+    }
+
+    #[test]
+    fn plan_with_enabled_false_is_skipped_and_intake_still_runs() {
+        let got = eligible_loops(&cfg_with(&Sections { plan: false, ..ALL_ON }), false);
+        assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Implement, LoopKind::Intake]);
+        assert_eq!(got.skipped.len(), 1);
+        assert!(got.skipped[0].1.contains("[plan] enabled"), "{:?}", got.skipped);
+        assert_eq!(loop_lock_path(LoopKind::Plan, Path::new("/v/db")), PathBuf::from("/v/plan.lock"));
     }
 
     #[test]
     fn merge_with_enabled_false_is_skipped_and_implement_still_runs() {
         let run = run_of(&cfg_with(&Sections { merge: false, ..ALL_ON }));
-        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Implement, LoopKind::Intake]);
+        assert_eq!(run, vec![LoopKind::Deploy, LoopKind::Implement, LoopKind::Intake, LoopKind::Plan]);
     }
 
     #[test]
     fn implement_is_skipped_without_sonar_or_gate_sandbox_or_runner() {
         for s in [Sections { sonar: false, ..ALL_ON }, Sections { sandbox: false, ..ALL_ON }, Sections { runner: false, ..ALL_ON }] {
             let got = eligible_loops(&cfg_with(&s), false);
-            assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake]);
+            assert_eq!(got.run, vec![LoopKind::Deploy, LoopKind::Merge, LoopKind::Intake, LoopKind::Plan]);
             assert_eq!(got.skipped[0].0, LoopKind::Implement);
         }
     }
@@ -238,6 +251,7 @@ mod tests {
             ALL_ON,
             Sections { deploy: false, ..ALL_ON },
             Sections { intake: false, ..ALL_ON },
+            Sections { plan: false, ..ALL_ON },
             Sections { merge: false, ..ALL_ON },
             Sections { sonar: false, ..ALL_ON },
             Sections { runner: false, ..ALL_ON },
@@ -250,6 +264,7 @@ mod tests {
                 (LoopKind::Merge, crate::loops::merge_refusal(&cfg, false)),
                 (LoopKind::Implement, crate::implement::cmd::implement_refusal(&cfg, false)),
                 (LoopKind::Intake, crate::intake_refusal(&cfg, false)),
+                (LoopKind::Plan, crate::plan_refusal(&cfg, false)),
             ] {
                 assert_eq!(run.contains(&kind), refused.is_ok(), "{kind:?} with section set {n}");
             }
@@ -273,7 +288,7 @@ mod tests {
         let got = eligible_loops_all(&[(PathBuf::from("a"), a), (PathBuf::from("b"), b)], false);
         assert!(got.run.contains(&LoopKind::Deploy) && got.run.contains(&LoopKind::Merge), "{got:?}");
         assert_eq!(got.skipped, vec![(LoopKind::Intake, reason)]);
-        assert_eq!(got.run.len() + got.skipped.len(), 4);
+        assert_eq!(got.run.len() + got.skipped.len(), 5);
     }
 
     #[test]

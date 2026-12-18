@@ -106,8 +106,8 @@ site = "https://site.example.com"
   refused without it. `[[projects]]` entries cannot be combined with `[workspace]`; list a team's projects by team. The old
   `[[teams]]` section is refused, with a hint to rename it. A repository belongs to at most one product, and a Linear team to at
   most one product.
-- The first repository a product lists is its **primary**. The intake (triage and plan) runs once per product, in the primary's
-  clone only, for every issue of the product's team. A failed primary clone means no intake that pass, with one `skipped` line
+- The first repository a product lists is its **primary**. The intake and plan loops run once per product, in the primary's
+  clone only, for every issue of the product's team. A failed primary clone means no intake or plan that pass, with one `skipped` line
   on stderr; the other repositories' implement, merge and deploy loops still run.
 - For a product of several repositories the planner's plan must start with the line `Repo: owner/name`, naming one of the
   product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
@@ -131,12 +131,12 @@ site = "https://site.example.com"
   it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
   checkout is refused (that repository is skipped). Both use the host's git credentials, so set them up once, for example with `gh auth setup-git`. A clone whose
   `origin` is another repository is refused. Kiln never deletes or resets anything in a clone.
-- In workspace mode `--root` is ignored by the loops (`merge once`, `deploy once`, `intake once`, `implement once` and
-  `daemon`), which run once per repository, except that the intake runs once per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the pass
+- In workspace mode `--root` is ignored by the loops (`merge once`, `deploy once`, `intake once`, `plan once`, `implement once` and
+  `daemon`), which run once per repository, except that intake and plan run once per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the pass
   is refused only if every repository failed.
 - The single-repository commands `shadow once`, `shadow compare`, `station run triage`, `triage compare` and `merge clear`
   take `--repo <owner/name>`. It is optional when the workspace has one repository and required otherwise. Without a `[workspace]` `--repo` is refused.
-- Each repository's `.claude/factory/config.json` is read from its clone. The loop switches (`[deploy]`, `[intake]`, `[merge]`
+- Each repository's `.claude/factory/config.json` is read from its clone. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
   and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
 - The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. `daemon status`
   and `daemon check` print one section per repository, and exit 1 with a `FAIL` line for each paired repository that could not be cloned or loaded. The receiver learns a Linear project created after start-up only at
@@ -204,20 +204,24 @@ Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. 
 `enabled` to false (or unload its job), between passes. The served repository's skills may still read the file, so
 before enabling a loop here, make sure its skill stands down, or both will act. When upgrading, add `[deploy]
 enabled = true` to keep deploying: a configuration without it refuses `--apply` and the daemon skips the deploy loop.
+Likewise add `[plan] enabled = true` beside `[intake] enabled = true` to keep planning: the intake pass no longer plans,
+and without the plan loop a feasible work item waits in the working state unplanned.
 
 ## Running the intake loop
 
-`kiln intake once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the intake
-loop (the `factory-intake` skill's job): it takes the issues the queue returns, runs the triage and planner stations on
-them in sandboxes, checks each plan and posts the `**Factory · ...**` records, labels and state moves to Linear.
+`kiln intake once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
+runs one pass of the intake loop (the triage half of the `factory-intake` skill's job): it takes the issues the queue
+returns, runs the triage station on them in a sandbox and posts the `**Factory · ...**` records, labels and state moves
+to Linear. A feasible issue gets the feasible label and moves to the working state, where it waits for the plan loop
+(below); the intake pass never runs the planner.
 
 - It is **live by default**. It refuses (exit 2) unless the configuration has `[intake] enabled = true`. This differs
   from `deploy once`'s `--apply` on purpose: the switch is the guard. It stays off until the person turns it on for the
   first watched pass.
-- `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left between triage and plan are planned first and do not count).
+- `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left half triaged are finished first and do not count).
 - `--dry-run` does not need `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
   no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). The live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
+- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. The live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `intake_passes` table.
 - Exit codes: 0 the pass finished (or another pass holds the lock), 1 an error stopped part of the pass (the report is
@@ -236,6 +240,30 @@ rest of the pass is skipped) and exits 1; its row says `Claude login failed` or 
 
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
+
+## Running the plan loop
+
+`kiln plan once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
+runs one pass of the plan loop: for every issue in the working state that carries the feasible label, waits on no person
+and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan (the faults
+gate for the tests flow) and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
+state only and takes no new issue.
+
+- It has its own switch: live by default, it refuses (exit 2) unless the configuration has `[plan] enabled = true`,
+  whatever `[intake]` says. The two loops are turned on and off apart, so planning can be held while triage goes on (the
+  triaged issues wait in the working state) and the other way round.
+- `--max N` plans at most N issues in the pass, each one asked of the planner counting, posted or handed back.
+  `--project` and `--issue` restrict it as they do intake.
+- `--dry-run` does not need `[plan] enabled`. It writes nothing, takes no lock and runs no station; it prints `would
+  plan` for each issue a pass would plan.
+- A lock file `plan.lock` beside the database keeps two plan passes from running at once; it is not intake's lock, so a
+  plan pass and an intake pass run side by side. Each live pass records a row in the database's `plan_passes` table and
+  prints the `Kiln plan · last pass ...` status line.
+- It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` section, `sbx`,
+  the Claude sign-in). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude sign-out or
+  limit stops it the same way.
+- The daemon runs it when `[plan] enabled` is true. Linear's issue and comment deliveries wake it with intake and
+  implement; `[daemon] deadline_plan_secs` (default 3600) is its deadline.
 
 Schedule it with launchd (`deploy/kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
 

@@ -1,7 +1,7 @@
 # Flows, phases and loops: tasks, gates and guards
 
 Date: 2026-12-17. Status: approved; steps 1 and 2 built, step 3 in part, runs recorded. The optional plan phase (step 6a) was added on
-2026-12-18 and is not built.
+2026-12-18; its own loop, switch and command are built, the rest of the step is not.
 
 ## Intent
 
@@ -21,7 +21,7 @@ spread through its pass's code.
 - **Phase**: one stage of a flow's pipeline: **intake**, **plan**, **build**, **merge**, **deploy**. An issue is in one phase
   at a time, and moves to the next when its phase is done. Each phase has its own loop. *Build* is today's implement loop's
   work; it is renamed so that "implement" names only the flow. *Plan* is the one **optional** phase: a flow's pipeline may
-  leave it out (see **The plan phase**). Today the intake loop works both intake (triage) and plan.
+  leave it out (see **The plan phase**). The plan loop already runs apart from intake, with its own switch and command (`[plan] enabled`, `kiln plan once`).
 - **Loop**: what works a phase. One pass of it takes the issues in its phase and runs its tasks on each; it also decides which
   issues it takes, how many and when it stops (see **Not gates**).
 - **Task**: one unit of a loop's work, such as *write the failing tests*, *push the branch* or *post the deployed record*.
@@ -131,8 +131,8 @@ Phases with the same tasks in several flows (merge, deploy) can share one loop d
 ### The plan phase
 
 Planning is a phase of its own, between intake and build: *write the plan* (agent: planner; gates: the plan's checks and,
-for the tests flow, `gate.py faults`) and *post the plan* (gate: a counting plan record). Today it is the second half of
-the intake pass (`plan_issue`); intake keeps only triage, which is the same in every flow, and the plan phase is the first
+for the tests flow, `gate.py faults`) and *post the plan* (gate: a counting plan record). It is a pass of its own
+(`plan_once`, around `plan_issue`); intake keeps only triage, which is the same in every flow, and the plan phase is the first
 phase that belongs to the flow triage chose.
 
 **Optional.** A flow's pipeline either has the plan phase or leaves it out; every other phase is in every pipeline, in the
@@ -250,7 +250,7 @@ keep working (see **Open questions**).
 
 Today Kiln runs one worker per loop kind (`daemon/worker.rs`: "a loop never overlaps itself"), and each pass works through
 the paired repositories one after another (`git::repos::each`). Each loop has one lock beside the one database
-(`implement.lock`, `deploy.lock`, `merge.lock`, `intake.lock`, `ideate.lock`). So different loops run at once, but a loop works
+(`implement.lock`, `deploy.lock`, `merge.lock`, `intake.lock`, `plan.lock`, `ideate.lock`). So different loops run at once, but a loop works
 one repository after another, and a long build in one repository holds up every other repository's build phase, in its
 product or any other.
 
@@ -630,14 +630,16 @@ Each step is test-driven and passes `just check` on its own:
    the first task, with `judge()` as its gate and a failed deploy as its `HandBack`, is the rest of this step.
 4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
    `gate.py` behind program gates, and the guards moved out of the import and the runner into `Guard`s.
-5. Merge, then intake and ideate. Intake moves as two loops, intake (triage) and plan, both still run by the intake pass
-   (`kiln intake once`, `[intake] enabled`, `intake.lock`), triage first, so nothing outside the pass changes yet.
+5. Merge, then intake, plan and ideate. Intake and plan are already two loops, each with its own pass, switch, lock and
+   command (`kiln intake once` and `[intake] enabled`, `kiln plan once` and `[plan] enabled`); each moves onto the runner
+   on its own, triage first.
 6. The flows' pipelines (`FlowPipeline`, `Phase` holding its loop) and the placement worked out from them; `place()`'s
    tests stay as they are and pass, so the shadow pass and the GUI see the same places. `LoopKind` and `place::Loop` go:
    the daemon's wake-ups, workers, watchdog, rows, webhook routes and command line key by `PhaseName`, and an issue's owner is
    `Option<PhaseName>`. The daemon's equivalence tests stay as they are and pass, and `parse()` reads every name stored
    today.
-6a. The plan phase on its own: `PhaseName::Plan` with its own wake-ups and worker; an issue triaged feasible with no plan
+6a. The plan phase on its own: `PhaseName::Plan` with its own wake-ups and worker (today's `LoopKind::Plan`, already its
+   own); an issue triaged feasible with no plan
    placed in it (today's owner is intake); the GUI's pipeline gains a Plan column between Intake and Build. A flow's
    pipeline may leave the phase out; its tests build a pipeline without it and show an issue going from intake to build,
    building in the primary repository, with its worktree made by *workspace*, and an issue with a person's plan passing
@@ -682,9 +684,6 @@ Each loop moves in a pull request of its own.
   that, and what evidence a CI change has (the PR's own CI run, `just test-scripts`'s output), is part of the CI flow's note.
 - **Skipping the plan for one issue.** The plan phase is optional per flow. Whether triage may also leave it out for one
   issue (a small change that needs no plan) would need a new line in its record, which **Non-goals** rules out for now.
-- **The plan loop's switch and command.** Until step 6a the intake pass runs both loops. After it, whether the plan loop
-  gets its own `[plan] enabled`, `kiln plan once` and lock, or stays behind `[intake]`, is to be decided; a separate switch
-  lets a person plan by hand while triage runs.
 - **Renaming what is typed and stored.** `LoopKind` goes in step 6, but `implement` stays readable as `Build` in the
   `wakeups` and `daemon_loops` rows, `[implement]` in `kiln.toml`, `kiln implement once` and the lock file `implement.lock`.
   Whether the daemon writes `build` from then on (and the GUI and the status table show it), and when the old name stops

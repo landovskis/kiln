@@ -39,6 +39,7 @@ const USAGE: &str = "usage:
   kiln station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln merge once [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
@@ -64,8 +65,10 @@ struct Args {
     apply: bool,
     /// `station run triage` or `triage compare`.
     triage: Option<intake::triage_cmd::TriageCmd>,
-    /// `intake once`.
+    /// `intake once`, or `plan once` when `plan` is set: the two take the same options.
     intake: Option<intake::pass::IntakeOpts>,
+    /// `plan once` rather than `intake once`.
+    plan: bool,
     /// `merge once` or `merge clear`.
     merge: Option<MergeCmd>,
     /// `--repo <owner/name>`: which paired repository a single-repository command works in.
@@ -113,14 +116,16 @@ fn parse_triage(args: &[String]) -> Result<Args, String> {
         }
     };
     let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: Some(triage), intake: None, merge: None, repo })
+    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: Some(triage), intake: None, plan: false, merge: None, repo })
 }
 
-/// `intake once [--max N] [--dry-run] [--project ID] [--issue KEY]`.
+/// `intake once` or `plan once`, each `[--max N] [--dry-run] [--project ID] [--issue KEY]`.
 fn parse_intake(args: &[String]) -> Result<Args, String> {
-    if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("intake"), Some("once"))) {
-        return Err(USAGE.to_string());
-    }
+    let plan = match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+        (Some("intake"), Some("once")) => false,
+        (Some("plan"), Some("once")) => true,
+        _ => return Err(USAGE.to_string()),
+    };
     let mut rest = args.iter().skip(2);
     let (mut config, mut root, mut opts) = (None, PathBuf::from("."), intake::pass::IntakeOpts::default());
     while let Some(arg) = rest.next() {
@@ -138,7 +143,7 @@ fn parse_intake(args: &[String]) -> Result<Args, String> {
         }
     }
     let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: Some(opts), merge: None, repo: None })
+    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: Some(opts), plan, merge: None, repo: None })
 }
 
 /// `merge once [--dry-run]` and `merge clear`.
@@ -161,14 +166,14 @@ fn parse_merge(args: &[String]) -> Result<Args, String> {
     }
     let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
     let merge = if once { MergeCmd::Once { dry_run } } else { MergeCmd::Clear };
-    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: None, merge: Some(merge), repo })
+    Ok(Args { status_file: None, config, root, deploy: false, apply: false, triage: None, intake: None, plan: false, merge: Some(merge), repo })
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
     if args.first().map(String::as_str) == Some("merge") {
         return parse_merge(args);
     }
-    if args.first().map(String::as_str) == Some("intake") {
+    if matches!(args.first().map(String::as_str), Some("intake" | "plan")) {
         return parse_intake(args);
     }
     if matches!(args.first().map(String::as_str), Some("station" | "triage")) {
@@ -200,7 +205,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         return Err(format!("compare needs a status file\n{USAGE}"));
     }
     let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(Args { status_file, config, root, deploy, apply, triage: None, intake: None, merge: None, repo })
+    Ok(Args { status_file, config, root, deploy, apply, triage: None, intake: None, plan: false, merge: None, repo })
 }
 
 /// The root of the one repository a single-repository command works in (`--repo`, see `git::repos::root_for`).
@@ -371,6 +376,19 @@ pub(crate) fn intake_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> 
     }
 }
 
+/// Why a plan pass may not run, or `Ok`. A live pass needs `[plan] enabled = true`, whatever `[intake]` says; a dry run
+/// does not.
+pub(crate) fn plan_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
+    if dry_run {
+        return Ok(());
+    }
+    match cfg.plan() {
+        Ok(plan) if plan.enabled => Ok(()),
+        Ok(_) => Err("the pass is refused: [plan] enabled is not true in the configuration".to_string()),
+        Err(problems) => Err(format!("the pass is refused: the [plan] section has problems: {}", problems.join("; "))),
+    }
+}
+
 /// `kiln merge once` and `kiln merge clear` against the real Linear, GitHub, git and clock.
 fn run_merge(args: &Args, command: MergeCmd) -> Result<bool, String> {
     let mode = match command {
@@ -404,6 +422,11 @@ fn exit_code(result: &Result<bool, String>, interrupted: bool) -> u8 {
 /// The intake lock sits beside the database.
 pub(crate) fn lock_path(db_path: &Path) -> PathBuf {
     db_path.with_file_name("intake.lock")
+}
+
+/// The plan loop's lock, beside the database: its own, so a plan pass and an intake pass run side by side.
+pub(crate) fn plan_lock_path(db_path: &Path) -> PathBuf {
+    db_path.with_file_name("plan.lock")
 }
 
 /// Takes the pass lock. `None` (after saying so on `out`) means another pass holds it, which is no failure.
@@ -477,8 +500,38 @@ fn finish_pass(
     ok
 }
 
+/// What follows `plan_once`: prints the report; for a live pass (`log` is `Some`) records its row in `plan_passes` and
+/// prints the status line. Answers whether the pass succeeded, as `finish_pass` does.
+fn finish_plan_pass(
+    report: &intake::pass::IntakeReport,
+    dry_run: bool,
+    (started_at, ended_at): (i64, i64),
+    interrupted: bool,
+    log: Option<&store::Store>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> bool {
+    let (text, mut ok) = intake::pass::render_plan_report(report, dry_run);
+    let _ = write!(out, "{text}");
+    let Some(log) = log.filter(|_| !dry_run) else {
+        return ok;
+    };
+    let row = store::PlanPass { started_at, ended_at, planned: report.planned, handed_back: report.handed_back, stopped_on: stopped_on(report, interrupted) };
+    match log.record_plan_pass(&row).and_then(|()| log.last_plan_pass()) {
+        Ok(last) => {
+            let _ = writeln!(out, "{}", shadow::status::last_plan_pass_line(last.as_ref()));
+        }
+        Err(e) => {
+            let _ = writeln!(err, "the pass could not be recorded: {e}");
+            ok = false;
+        }
+    }
+    ok
+}
+
 /// The start of a live pass: the lock first, and only then the database, so a pass that finds the lock held
 /// creates and migrates nothing. `None` (after saying so on `out`) means another pass is running.
+#[cfg(test)]
 fn begin_live_pass(db_path: &Path, out: &mut dyn Write) -> Result<Option<(shared::lock::PassLock, store::Store)>, String> {
     begin_live_pass_with(&lock_path(db_path), db_path, out)
 }
@@ -513,14 +566,15 @@ impl gates::faults::FaultsCheck for NoStation {
     }
 }
 
-/// `kiln intake once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
+/// `kiln intake once` and `kiln plan once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
 /// it, Err for a refusal (configuration, owner, self-check, refresh, usage).
 fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, String> {
     let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
     let mode = if opts.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
     let restrict = loops::work::Restrict { project: opts.project.clone(), issue: opts.issue.clone() };
     let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-    answer(loops::work::run_intake_loop(&largs, mode, &restrict, opts.max, &mut out, &mut err))
+    let run = if args.plan { loops::work::run_plan_loop } else { loops::work::run_intake_loop };
+    answer(run(&largs, mode, &restrict, opts.max, &mut out, &mut err))
 }
 
 /// What `kiln ideate once` was asked.
@@ -862,6 +916,54 @@ mod tests {
     }
 
     #[test]
+    fn plan_once_parses_like_intake_once_and_names_the_plan_loop() {
+        let a = parse(&v(&["plan", "once", "--max", "2", "--dry-run", "--project", "p-1", "--issue", "CLM-3", "--config", "t.toml", "--root", "r"])).unwrap();
+        assert!(a.plan);
+        let o = a.intake.unwrap();
+        assert_eq!((o.max, o.dry_run, o.project.as_deref(), o.issue.as_deref()), (Some(2), true, Some("p-1"), Some("CLM-3")));
+        assert!(!parse(&v(&["intake", "once", "--config", "t.toml"])).unwrap().plan);
+        assert!(parse(&v(&["plan", "--config", "t.toml"])).is_err());
+        assert!(parse(&v(&["plan", "once", "--max", "0", "--config", "t.toml"])).is_err());
+        assert!(parse(&v(&["plan", "once"])).unwrap_err().contains("--config is required"));
+        assert!(USAGE.contains("kiln plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml>"));
+    }
+
+    #[test]
+    fn a_live_plan_pass_needs_its_own_switch_and_a_dry_run_none() {
+        let mut cfg = cfg_with_intake(true);
+        cfg.plan = Ok(config::PlanConfig { enabled: false });
+        let e = plan_refusal(&cfg, false).unwrap_err();
+        assert!(e.contains("[plan] enabled"), "intake's switch does not plan: {e}");
+        cfg.plan = Ok(config::PlanConfig { enabled: true });
+        assert_eq!(plan_refusal(&cfg, false), Ok(()));
+        cfg.intake = Ok(config::IntakeConfig { enabled: false });
+        assert_eq!(plan_refusal(&cfg, false), Ok(()), "planning runs without intake");
+        let e = plan_refusal(&shared::testutil::config(vec![]), false).unwrap_err();
+        assert!(e.contains("[plan] section has problems"), "{e}");
+        assert_eq!(plan_refusal(&shared::testutil::config(vec![]), true), Ok(()));
+        let db = Path::new("/srv/state/kiln.db");
+        assert_eq!(plan_lock_path(db), Path::new("/srv/state/plan.lock"));
+        assert_ne!(plan_lock_path(db), lock_path(db), "plan and intake passes do not wait for each other");
+    }
+
+    #[test]
+    fn a_live_plan_pass_records_its_row_and_prints_its_status_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::Store::open(&dir.path().join("t.db")).unwrap();
+        let report = intake::pass::IntakeReport { planned: 2, handed_back: 1, lines: vec!["CLM-1 t: plan posted".into()], ..Default::default() };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(finish_plan_pass(&report, false, (10, 20), false, Some(&store), &mut out, &mut err));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("Plan: 2 planned, 1 handed back\n") && out.contains("Kiln plan · last pass"), "{out}");
+        assert_eq!(store.last_plan_pass().unwrap(), Some(store::PlanPass { started_at: 10, ended_at: 20, planned: 2, handed_back: 1, stopped_on: None }));
+        // A dry run leaves no row.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert!(finish_plan_pass(&intake::pass::IntakeReport::default(), true, (30, 40), false, Some(&store), &mut out, &mut err));
+        assert!(String::from_utf8(out).unwrap().starts_with("Plan (dry run): idle"));
+        assert_eq!(store.last_plan_pass().unwrap().unwrap().started_at, 10);
+    }
+
+    #[test]
     fn ideate_once_parses_max_dry_run_config_and_root() {
         let o = parse_ideate(&v(&["ideate", "once", "--config", "c"])).unwrap();
         assert_eq!((o.max, o.dry_run, o.config, o.root), (None, false, PathBuf::from("c"), PathBuf::from(".")));
@@ -900,7 +1002,7 @@ mod tests {
         let none = implement::cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
         assert_eq!((none.opts.project, none.opts.issue), (None, None));
         assert!(implement::cmd::parse(&v(&["implement", "once", "--issue"])).unwrap_err().contains("--issue needs"));
-        assert!(USAGE.contains("kiln intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 2);
+        assert!(USAGE.contains("kiln intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 3);
     }
 
     #[test]
