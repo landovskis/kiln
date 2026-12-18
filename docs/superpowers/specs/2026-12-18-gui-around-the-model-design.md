@@ -1,7 +1,7 @@
 # The GUI around tasks, gates, guards and runs
 
-Date: 2026-12-18. Status: built. The tone and phase classes (`chip ok|wait|stop`, `phase past|here|ahead`) have no rules yet in the
-design system's Kiln stylesheet: the words carry the meaning, and the issue's current phase is also strong and `aria-current`. Follows `2026-12-17-tasks-gates-guards-design.md`.
+Date: 2026-12-18. Status: built. The design system's Kiln stylesheet styles a run's end (`chip done` plain, `chip wait` in the
+warning pair, `chip stop` in the stop pair), the run line and the phases strip (`phase past|here|ahead`). Follows `2026-12-17-tasks-gates-guards-design.md`.
 
 ## Intent
 

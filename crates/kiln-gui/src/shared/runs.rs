@@ -104,7 +104,7 @@ pub fn end_tone(end: &RunEnd) -> EndTone {
 impl EndTone {
     pub fn class(self) -> &'static str {
         match self {
-            EndTone::Done => "chip ok",
+            EndTone::Done => "chip done",
             EndTone::Waiting => "chip wait",
             EndTone::Stopped => "chip stop",
         }
