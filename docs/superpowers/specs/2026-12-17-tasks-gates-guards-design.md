@@ -1,6 +1,7 @@
 # Flows, phases and loops: tasks, gates and guards
 
-Date: 2026-12-17. Status: approved; steps 1 and 2 built, step 3 in part, runs recorded.
+Date: 2026-12-17. Status: approved; steps 1 and 2 built, step 3 in part, runs recorded. The optional plan phase (step 6a) was added on
+2026-12-18 and is not built.
 
 ## Intent
 
@@ -17,9 +18,10 @@ spread through its pass's code.
 - **Flow**: the path an issue takes, chosen by its triage: the **implement** flow (a change to the product's code; today's
   `Flow::Code`), the **docs** flow, the **tests** flow, and a new **CI** flow (a change to CI configuration only). A flow is a
   pipeline of phases.
-- **Phase**: one stage of a flow's pipeline: **intake**, **build**, **merge**, **deploy**. An issue is in one phase at a time,
-  and moves to the next when its phase is done. Each phase has its own loop. *Build* is today's implement loop's work; it is
-  renamed so that "implement" names only the flow.
+- **Phase**: one stage of a flow's pipeline: **intake**, **plan**, **build**, **merge**, **deploy**. An issue is in one phase
+  at a time, and moves to the next when its phase is done. Each phase has its own loop. *Build* is today's implement loop's
+  work; it is renamed so that "implement" names only the flow. *Plan* is the one **optional** phase: a flow's pipeline may
+  leave it out (see **The plan phase**). Today the intake loop works both intake (triage) and plan.
 - **Loop**: what works a phase. One pass of it takes the issues in its phase and runs its tasks on each; it also decides which
   issues it takes, how many and when it stops (see **Not gates**).
 - **Task**: one unit of a loop's work, such as *write the failing tests*, *push the branch* or *post the deployed record*.
@@ -117,14 +119,39 @@ Today four loops (intake, implement, merge, deploy) are shared by every flow. Th
 `next_step()` branch on `Flow::Code`, `Docs` and `Tests`, and the implement pass runs three sets of steps. In this design each
 flow is a pipeline of its own, and each phase of it has its own loop:
 
-| Flow | Intake | Build | Merge | Deploy |
-| --- | --- | --- | --- | --- |
-| Implement | triage, plan | workspace, failing tests (`gate.py red`), implement (`gate.py green`), push, review, evidence, PR, prepare, accept, move to review | batch, test, integration PR, CI, merge, post merged | wait for the deploy, post deployed, close, remove the worktree |
-| Docs | triage, plan | workspace, write the pages (`gate.py docs`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
-| Tests | triage, plan (`gate.py faults`) | workspace, write the tests (`gate.py tests`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
-| CI | triage, plan | workspace, change the CI configuration (`just test-scripts`, `just format-check`), push, review, PR, prepare, move to review | as implement | nothing to deploy: post deployed, close, remove the worktree |
+| Flow | Intake | Plan (optional) | Build | Merge | Deploy |
+| --- | --- | --- | --- | --- | --- |
+| Implement | triage | plan | workspace, failing tests (`gate.py red`), implement (`gate.py green`), push, review, evidence, PR, prepare, accept, move to review | batch, test, integration PR, CI, merge, post merged | wait for the deploy, post deployed, close, remove the worktree |
+| Docs | triage | plan | workspace, write the pages (`gate.py docs`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
+| Tests | triage | plan (`gate.py faults`) | workspace, write the tests (`gate.py tests`), push, review, evidence, PR, prepare, move to review | as implement | as implement |
+| CI | triage | plan, or none (the CI flow's note decides) | workspace, change the CI configuration (`just test-scripts`, `just format-check`), push, review, PR, prepare, move to review | as implement | nothing to deploy: post deployed, close, remove the worktree |
 
 Phases with the same tasks in several flows (merge, deploy) can share one loop definition; each flow still has its own phase.
+
+### The plan phase
+
+Planning is a phase of its own, between intake and build: *write the plan* (agent: planner; gates: the plan's checks and,
+for the tests flow, `gate.py faults`) and *post the plan* (gate: a counting plan record). Today it is the second half of
+the intake pass (`plan_issue`); intake keeps only triage, which is the same in every flow, and the plan phase is the first
+phase that belongs to the flow triage chose.
+
+**Optional.** A flow's pipeline either has the plan phase or leaves it out; every other phase is in every pipeline, in the
+order intake, plan, build, merge, deploy. The implement, docs and tests flows keep it, because their build phase works from
+the plan: the test-writer's tests, the writer's facts and the tests flow's `## Faults`. A flow without it goes from intake
+straight to build, and its build phase reads no plan. Whether the CI flow has one is for its own note.
+
+**Passed through.** In a flow that has the phase, a work item whose plan is already there (a counting plan record, such as
+one a person in `allowed_authors` posted) finds the phase done when it reaches it, by the rule that a task whose gates pass
+is not run: the planner is not asked. This is what an allowed author's plan comment does today.
+
+**Without a plan.** The plan is where two things come from today, and a flow without the phase must get them elsewhere:
+
+- the repository, for a product of several (`Repo: owner/name`): a flow without a plan phase builds in the product's
+  primary repository, as an older plan with no line does today;
+- the worktree, which the planner's step makes today: the build phase's *workspace* task makes it when it is missing.
+
+**Where it runs.** Like intake, the plan phase reads the whole team and runs once per product, in the primary's clone; it
+is where an issue's repository is chosen, so it must run before any repository's loops take the issue.
 
 ### A batch per flow
 
@@ -202,8 +229,9 @@ ordered steps, and what the Linear states (intake, working, review, done) stand 
 today (the move to working after triage, to review after acceptance, to done after the deploy), so the states other loops and
 people read stay the same.
 
-**Before the flow is known.** Triage chooses the flow, so an issue in intake has none yet. Intake's first task is the same in
-every flow; triage's record names the flow, and from then on the issue is in that flow's pipeline.
+**Before the flow is known.** Triage chooses the flow, so an issue in intake has none yet. Intake's one task, triage, is the
+same in every flow; triage's record names the flow, and from then on the issue is in that flow's pipeline, starting at its
+plan phase, or at its build phase in a flow without one.
 
 **Ideate** works on no issue's path: it creates issues in `Proposed`. It is a phase of no flow: the product holds it beside
 its flows (`Product::ideate`), and it is worked like any other phase, by the loop it holds.
@@ -212,8 +240,8 @@ its flows (`Product::ideate`), and it is worked like any other phase, by the loo
 loops, linked only by their text: `wake::LoopKind` (`Deploy`, `Merge`, `Intake`, `Implement`, `Ideate`), the daemon's key for
 wake-ups, workers, the watchdog, the `wakeups` and `daemon_loops` rows, the webhooks' routes (`hooks_map.rs`) and the command
 line; and `place::Loop` (`Intake`, `Implement`, `Merge`, `Deploy`, `None`), an issue's owner. Both go. The daemon's key is the
-phase's name, `PhaseName` (`Intake`, `Build`, `Merge`, `Deploy`, `Ideate`), which takes over `LoopKind`'s `name()`,
-`parse()` and `is_global()` (intake and ideate run once per product); a worker runs the loop its phase holds. An issue's owner
+phase's name, `PhaseName` (`Intake`, `Plan`, `Build`, `Merge`, `Deploy`, `Ideate`), which takes over `LoopKind`'s `name()`,
+`parse()` and `is_global()` (intake, plan and ideate run once per product); a worker runs the loop its phase holds. An issue's owner
 is `Option<PhaseName>`, `None` where today it is `Loop::None`. The text stored and typed stays readable: `parse()` takes
 `implement` for `Build`, so the `wakeups` and `daemon_loops` rows, `[implement]` in `kiln.toml` and `kiln implement once`
 keep working (see **Open questions**).
@@ -238,7 +266,7 @@ Kiln
                 └── Task, in order → Gates; agent task → Guards
 ```
 
-**Where each phase runs.** Intake (triage and plan) and ideate read and write the whole Linear team, so they run once per
+**Where each phase runs.** Intake, plan and ideate read and write the whole Linear team, so they run once per
 product, in its primary repository's clone, as today. The plan names the repository an issue is built in (`Repo: owner/name`
 for a product of several repositories), and from then on its build, merge and deploy phases are that repository's. An issue is
 in one repository; two repositories never work on the same issue.
@@ -404,9 +432,10 @@ pub struct Product {
 /// One stage of a flow, worked by the loop it holds. No other type names a loop.
 pub struct Phase { pub name: PhaseName, pub r#loop: Box<dyn AnyLoop> }
 
-pub enum PhaseName { Intake, Build, Merge, Deploy, Ideate }   // the daemon's key: wake-ups, workers, watchdog, rows
+pub enum PhaseName { Intake, Plan, Build, Merge, Deploy, Ideate }   // the daemon's key: wake-ups, workers, watchdog, rows
 
-/// The pipeline an issue's triage chose.
+/// The pipeline an issue's triage chose: intake, plan if the flow has it, build, merge, deploy.
+/// `FlowPipeline::new` refuses any other order, a missing phase other than plan, or one listed twice.
 pub struct FlowPipeline { pub flow: Flow, pub phases: Vec<Phase> }  // in order
 ```
 
@@ -559,8 +588,9 @@ The merge loop: *post missing records* (gate: `missing_records()` finds none), *
 and one version commit), *test the batch* (gate: `just test` and the format check pass), *open the integration PR*, *wait for
 CI* (gate: every required check passes, the PR is `CLEAN`), *merge* (gate: the integration PR is merged), *post merged*.
 
-Intake: *triage* (agent: triage station; gate: a counting feasible record, the label and the working state, or a hand-back)
-and *plan* (agent: planner; gates: the plan's checks and, for the tests flow, `gate.py faults`, then a counting plan record).
+Intake: *triage* (agent: triage station; gate: a counting feasible record, the label and the working state, or a hand-back).
+Plan, in the flows that have it: *write the plan* (agent: planner; gates: the plan's checks and, for the tests flow,
+`gate.py faults`) and *post the plan* (gate: a counting plan record).
 Ideate: *propose* (agent: ideate station; gate: `select()` leaves proposals to file) and *file proposals* (gate: each is in
 `Proposed`).
 
@@ -600,12 +630,18 @@ Each step is test-driven and passes `just check` on its own:
    the first task, with `judge()` as its gate and a failed deploy as its `HandBack`, is the rest of this step.
 4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
    `gate.py` behind program gates, and the guards moved out of the import and the runner into `Guard`s.
-5. Merge, then intake and ideate.
+5. Merge, then intake and ideate. Intake moves as two loops, intake (triage) and plan, both still run by the intake pass
+   (`kiln intake once`, `[intake] enabled`, `intake.lock`), triage first, so nothing outside the pass changes yet.
 6. The flows' pipelines (`FlowPipeline`, `Phase` holding its loop) and the placement worked out from them; `place()`'s
    tests stay as they are and pass, so the shadow pass and the GUI see the same places. `LoopKind` and `place::Loop` go:
    the daemon's wake-ups, workers, watchdog, rows, webhook routes and command line key by `PhaseName`, and an issue's owner is
    `Option<PhaseName>`. The daemon's equivalence tests stay as they are and pass, and `parse()` reads every name stored
    today.
+6a. The plan phase on its own: `PhaseName::Plan` with its own wake-ups and worker; an issue triaged feasible with no plan
+   placed in it (today's owner is intake); the GUI's pipeline gains a Plan column between Intake and Build. A flow's
+   pipeline may leave the phase out; its tests build a pipeline without it and show an issue going from intake to build,
+   building in the primary repository, with its worktree made by *workspace*, and an issue with a person's plan passing
+   through the phase without the planner.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
 8. Blockers: the merge loop leaves out a PR whose issue has a blocker not done, and the deploy loop does not post `deployed` or
@@ -644,6 +680,11 @@ Each loop moves in a pull request of its own.
   level.
 - **Who reviews the CI/CD agent.** The reviewer reads a diff of the checks themselves; whether it needs its own prompt for
   that, and what evidence a CI change has (the PR's own CI run, `just test-scripts`'s output), is part of the CI flow's note.
+- **Skipping the plan for one issue.** The plan phase is optional per flow. Whether triage may also leave it out for one
+  issue (a small change that needs no plan) would need a new line in its record, which **Non-goals** rules out for now.
+- **The plan loop's switch and command.** Until step 6a the intake pass runs both loops. After it, whether the plan loop
+  gets its own `[plan] enabled`, `kiln plan once` and lock, or stays behind `[intake]`, is to be decided; a separate switch
+  lets a person plan by hand while triage runs.
 - **Renaming what is typed and stored.** `LoopKind` goes in step 6, but `implement` stays readable as `Build` in the
   `wakeups` and `daemon_loops` rows, `[implement]` in `kiln.toml`, `kiln implement once` and the lock file `implement.lock`.
   Whether the daemon writes `build` from then on (and the GUI and the status table show it), and when the old name stops

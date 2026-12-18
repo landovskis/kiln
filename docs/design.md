@@ -165,10 +165,14 @@ The model is set out in full in the tasks, gates and guards note. In short:
 - A **flow** is the path a work item takes, chosen by its triage: code (a change to the product's code), docs, tests,
   or CI (a change to CI configuration only). The CI flow is planned, not built: it waits on the served repository's
   triage being able to say `Flow: ci` (see Timeline).
-- Each flow is a pipeline of four **phases**: intake, build, merge, deploy.
+- Each flow is a pipeline of **phases**: intake, plan, build, merge, deploy. Intake is triage alone, the same in every
+  flow. **Plan is optional**: a flow's pipeline may leave it out and go from intake straight to build. The code, docs
+  and tests flows keep it, because their build phase works from the plan; whether the CI flow has one is for its own
+  note. A work item whose plan a person already posted passes through the phase without the planner.
 - Each phase has a **loop**. One pass of a loop works every work item in its phase.
-- Intake and ideate run once per product, in the primary's clone. Build, merge and deploy run once per repository, and
-  each takes only the work items whose plan names that repository (`Repo: owner/name`).
+- Intake, plan and ideate run once per product, in the primary's clone. Build, merge and deploy run once per
+  repository, and each takes only the work items whose plan names that repository (`Repo: owner/name`). A work item in
+  a flow without a plan phase is built in the primary repository.
 - A loop is an ordered list of **tasks**. A task is done when its **gates** pass. A gate is never a model: it reads facts
   or runs a fixed program. A task run by a model station is an **agent task**, which also has **guards**:
   - A *before* guard limits what the station may do while it runs (the sandbox policy and the deny globs).
@@ -187,7 +191,7 @@ run as passes with named steps, and they move onto the runner one at a time (see
 
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
-| Intake | `kiln intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage and planner stations, checks each plan, and posts the records, labels and state moves. |
+| Intake | `kiln intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage and planner stations, checks each plan, and posts the records, labels and state moves. It works both the intake and the plan phase until planning gets a loop of its own (see Timeline). |
 | Build (implement) | `kiln implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
 | Merge | `kiln merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
 | Deploy | `kiln deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
@@ -373,10 +377,12 @@ note, and each step is its own PR with its own tests:
 
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
-3. One merge batch per flow.
-4. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
-5. Products and repositories worked in parallel.
-6. The CI flow, once the served repository's triage can name it.
+3. The optional plan phase: planning leaves the intake loop for a loop of its own, the GUI's pipeline gains a Plan column,
+   and a flow may leave the phase out.
+4. One merge batch per flow.
+5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
+6. Products and repositories worked in parallel.
+7. The CI flow, once the served repository's triage can name it.
 
 Every loop's first live pass is a milestone of its own: `--dry-run`, then one pass with `--max 1`, watched.
 

@@ -7,29 +7,29 @@ skinparam rectangle {
 }
 skinparam ArrowColor #555555
 left to right direction
-title Flows: a pipeline of phases (intake, build, merge, deploy), each worked by its own loop
+title Flows: a pipeline of phases (intake, plan, build, merge, deploy), each worked by its own loop\nThe plan phase (dashed) is optional: a flow's pipeline may leave it out
 
 rectangle "Intake\n<i>triage</i>\n(no flow yet)" as I
 rectangle "Implement flow" as impl #F4F4F4 {
-  rectangle "Intake\n<i>plan</i>" as CI
+  rectangle "Plan\n<i>planner, plan checks</i>" as CI #line.dashed
   rectangle "Build\n<i>red, green, push, review,</i>\n<i>evidence, PR, prepare, accept</i>" as CM
   rectangle "Merge" as CG
   rectangle "Deploy" as CD
 }
 rectangle "Docs flow" as docs #F4F4F4 {
-  rectangle "Intake\n<i>plan</i>" as DI
+  rectangle "Plan\n<i>planner, plan checks</i>" as DI #line.dashed
   rectangle "Build\n<i>pages (gate.py docs), push,</i>\n<i>review, evidence, PR, prepare</i>" as DM
   rectangle "Merge" as DG
   rectangle "Deploy" as DD
 }
 rectangle "Tests flow" as tests #F4F4F4 {
-  rectangle "Intake\n<i>plan (gate.py faults)</i>" as TI
+  rectangle "Plan\n<i>planner, gate.py faults</i>" as TI #line.dashed
   rectangle "Build\n<i>tests (gate.py tests), push,</i>\n<i>review, evidence, PR, prepare</i>" as TM
   rectangle "Merge" as TG
   rectangle "Deploy" as TD
 }
 rectangle "CI flow (new)" as ci #F4F4F4 {
-  rectangle "Intake\n<i>plan</i>" as XI
+  rectangle "Plan\n<i>or none:</i>\n<i>its own note decides</i>" as XI #line.dashed
   rectangle "Build\n<i>CI/CD agent: CI config only,</i>\n<i>test-scripts, push, review, PR,</i>\n<i>prepare; a person always approves</i>" as XM
   rectangle "Merge" as XG
   rectangle "Deploy\n<i>nothing to deploy</i>" as XD
@@ -48,6 +48,7 @@ TI --> TM : plan posted
 TM --> TG : review
 TG --> TD : merged
 XI --> XM : plan posted
+I ..> XM : Flow: ci, without a plan phase
 XM --> XG : review
 XG --> XD : merged
 CD ..> CM : deploy failed
