@@ -27,6 +27,7 @@ use crate::intake::pass::Stop;
 use crate::merge::github::PrState;
 use crate::merge::sonar::{SonarReads, SonarReport};
 use crate::store::Store;
+pub use kiln_core::code_host::PrHost;
 
 /// Rounds of fixes the station gets per PR.
 pub const MAX_FIX_ROUNDS: u32 = 3;
@@ -44,19 +45,6 @@ pub const KIND_RERUN: &str = "merge-rerun";
 /// Passes spent waiting for something that is not there yet (a check not listed, Sonar not at the head, a failed read, an
 /// `UNKNOWN` state): past `MISSING_CHECK_WAITS` the PR is handed back. Reset whenever the PR moves on.
 pub const KIND_WAIT: &str = "merge-wait";
-
-/// What GitHub says and does about the PR (`gh`; the integrate precedent's `IGh`, plus the one write: a re-run).
-pub trait PrHost {
-    fn pr_view(&self, pr: u64) -> Result<PrState, String>;
-    /// `gh pr checks` lines and its standard error.
-    fn check_lines(&self, pr: u64) -> Result<(Vec<CheckLine>, String), String>;
-    /// The files the PR changes (`gh pr diff --name-only`).
-    fn changed_files(&self, pr: u64) -> Result<Vec<String>, String>;
-    fn failed_log(&self, run: u64) -> Result<String, String>;
-    fn run_attempt(&self, run: u64) -> Result<u32, String>;
-    /// `gh run rerun <run> --failed`.
-    fn rerun_failed(&self, run: u64) -> Result<(), String>;
-}
 
 pub trait SonarSource {
     fn pr_findings(&self, pr: u64, head: &str) -> Result<SonarReport, String>;

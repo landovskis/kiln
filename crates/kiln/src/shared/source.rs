@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
+pub use kiln_core::code_host::{BranchPrs, PrSource};
 use kiln_core::facts::{IssueFacts, PrFacts, RawIssue, WorktreeFacts};
 use kiln_core::record::parse_record;
 pub use kiln_core::tracker::{IssueReader, IssueSource, IssueText, SourceError, TeamIssue, TeamLister};
@@ -39,20 +40,6 @@ impl fmt::Debug for SecretString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretString(<redacted>)")
     }
-}
-
-/// What GitHub knows of a branch's factory PRs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BranchPrs {
-    /// The factory PR of the branch: the open one if there is one.
-    pub pr: Option<PrFacts>,
-    /// Whether a factory PR of the branch was merged.
-    pub merged: bool,
-}
-
-pub trait PrSource {
-    /// Both answers for the branch, from one read.
-    fn prs_for_branch(&self, branch: &str) -> Result<BranchPrs, SourceError>;
 }
 
 pub trait GitSource {

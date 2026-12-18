@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-use kiln_core::approval::{Approval, Review, Wait, approval, changes_requested};
+use kiln_core::approval::{Approval, Wait, approval, changes_requested};
 use kiln_core::ci::{
     CiState, FailedCheck, classify_failed_log, failed_test_names, judge_ci, local_failure, may_rerun, only_ci_summary_failed, required_checks, run_id_of,
 };
@@ -18,9 +18,9 @@ use kiln_core::gates::{CheckLine, Level, LevelOutcome};
 use kiln_core::merge_plan::{ApprovedPr, Dispatch, parse_batch_body};
 
 use crate::merge::batch_cmd::{BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout};
-use crate::merge::github::{PrState, RunSummary};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::store::{Lineage, MergeStop, Store};
+pub use kiln_core::code_host::{IntegrationPr, MergeRead, PrBranch, PrReads as IGh};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
@@ -36,71 +36,6 @@ const MAX_REBUILDS: u32 = 3;
 /// Git verbs this run never uses: the runbook's **Never** list. Merges go through `batch.py merge` alone.
 const FORBIDDEN_VERBS: [&str; 5] = ["merge", "rebase", "cherry-pick", "revert", "--amend"];
 const VERSION_FILES: [&str; 2] = ["Cargo.lock", "crates/cityloom_editor/Cargo.toml"];
-
-/// A PR as step 9 reads it: `gh pr view --json state,headRefOid,isCrossRepository,headRefName`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrBranch {
-    pub state: String,
-    pub head: String,
-    pub cross_repo: bool,
-    pub branch: String,
-}
-
-/// What step 8 reads after the merge command: `gh pr view --json state,mergeCommit`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeRead {
-    /// `MERGED`, `OPEN`, ...
-    pub state: String,
-    /// `None` while the PR has no merge commit (the runbook's `null`).
-    pub merge_commit: Option<String>,
-}
-
-/// The integration PR as **Resume** item 1 reads it: `gh api repos/<repo>/pulls/<B>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IntegrationPr {
-    /// `user.type`: `Bot` for the GitHub App's PRs.
-    pub user_type: String,
-    /// `open` or `closed`.
-    pub state: String,
-    pub draft: bool,
-    pub base: String,
-    /// `head.repo.full_name`: a fork's is not the repository's.
-    pub head_repo: String,
-    pub head_ref: String,
-    pub head_sha: String,
-    /// `created_at`, seconds since the epoch: CI patience counts from it.
-    pub created_at: i64,
-}
-
-/// The reads of `gh` the steps use. Failures are texts: a read that failed, was cut off or came
-/// back unreadable is an `Err`, never an empty answer. The one empty `Ok` that means something is
-/// `failed_log`: a log that was read and holds nothing (the runbook judges that RED).
-pub trait IGh {
-    /// Steps 3.1, 6.4, 7.3 and 7.4: state, draft flag, base, head and `mergeStateStatus`.
-    fn pr_view(&self, pr: u64) -> Result<PrState, String>;
-    fn pr_body(&self, pr: u64) -> Result<String, String>;
-    /// Steps 7.3 and 7.4: every review of the PR, every page, over REST.
-    fn reviews(&self, pr: u64) -> Result<Vec<Review>, String>;
-    /// Step 7.4: the login of a PR's author, which no approval of its own can count.
-    fn pr_author(&self, pr: u64) -> Result<String, String>;
-    /// Step 6.2: the check lines and `gh`'s standard error (it says `no checks reported`). Whatever
-    /// `gh`'s exit status was; an answer that is not a list of checks is an `Err`.
-    fn check_lines(&self, pr: u64) -> Result<(Vec<CheckLine>, String), String>;
-    /// Step 7.1: `main`'s newest Postsubmit run.
-    fn postsubmit_latest(&self) -> Result<RunSummary, String>;
-    /// A failed run's log (`gh run view <run> --log-failed`). `Err` is the runbook's `log not read`.
-    fn failed_log(&self, run: u64) -> Result<String, String>;
-    /// `gh run view <run> --json attempt --jq .attempt`.
-    fn run_attempt(&self, run: u64) -> Result<u32, String>;
-    /// Step 8: the state and merge commit of the integration PR.
-    fn merge_read(&self, pr: u64) -> Result<MergeRead, String>;
-    /// Step 9: an included PR's state, head, whether it is from a fork, and its branch.
-    fn pr_branch(&self, pr: u64) -> Result<PrBranch, String>;
-    /// **Resume** item 1: the integration PR over REST (`gh api repos/<repo>/pulls/<B>`). A field
-    /// that is missing or null (a deleted fork's `head.repo`), a time that does not parse or a
-    /// failed or cut-off read is an `Err`, never a PR that happens to look right.
-    fn integration_pr(&self, pr: u64) -> Result<IntegrationPr, String>;
-}
 
 /// Where the one infrastructure re-run per batch is remembered between passes (the store, in
 /// the real run). Both are `Err` when the answer is not known: the run then does not re-run.
@@ -2081,7 +2016,9 @@ pub fn run_dispatch(env: &Env, store: &mut Store, d: Dispatch) -> Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::github::{PrState, RunSummary};
     use crate::shared::shell::{Cmd, CmdOut, Recorder};
+    use kiln_core::approval::Review;
     use kiln_core::approval::ReviewState;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;

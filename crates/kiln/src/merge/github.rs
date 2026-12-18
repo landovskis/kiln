@@ -21,6 +21,7 @@ use crate::git::github::GhRunner;
 use crate::merge::integrate::{IGh, IntegrationPr, MergeRead, PrBranch};
 use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
 use crate::shared::source::{SourceError, with_retries};
+pub use kiln_core::code_host::{PrState, RunSummary};
 
 /// The limit of a git read, and of a fetch.
 const GIT_READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -48,29 +49,6 @@ impl std::fmt::Display for ReviewsError {
             ReviewsError::Failed(e) | ReviewsError::Unparseable(e) => f.write_str(e),
         }
     }
-}
-
-/// A PR as `gh pr view` reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrState {
-    /// `OPEN`, `MERGED` or `CLOSED`.
-    pub state: String,
-    pub is_draft: bool,
-    pub base: String,
-    /// The full head sha.
-    pub head: String,
-    /// `mergeStateStatus`: `CLEAN`, `UNKNOWN`, `BEHIND`, ...
-    pub merge_state: String,
-}
-
-/// A workflow run, as `gh run list` reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunSummary {
-    pub id: u64,
-    pub status: String,
-    /// `None` while the run has none.
-    pub conclusion: Option<String>,
-    pub url: String,
 }
 
 /// The reads of the merge loop. Every git command (`fetch`, `ls-remote`, `diff`, `merge-base`)

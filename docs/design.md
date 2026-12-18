@@ -111,7 +111,7 @@ The workspace has six crates:
 
 | Crate | Role |
 | --- | --- |
-| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker` and `Sandbox` interfaces. No I/O. |
+| `kiln-core` | The pure decisions: where an issue is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
 | `kiln` | The command and the daemon: configuration, the tracker, GitHub (`gh`), git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
@@ -140,6 +140,18 @@ to offer:
 - relations between issues (children and blockers);
 - issue creation, for the ideate loop;
 - optionally, signed webhooks for issue and comment changes.
+
+The loops reach the code host, where pull requests, reviews, checks and CI runs live, through kiln-core's `CodeHost`
+trait (`kiln_core::code_host`), made the same way:
+
+- `PrSource` (a branch's factory PRs, for placement), `OpenPrs` (how many are open, for the queue) and `BranchHasPr`
+  (whether a branch has a PR of any author);
+- `PrReads` (the merge runbook's reads: a PR, its body, author, reviews and checks, a merged PR's commit, the newest
+  post-merge run, a run's failed log and attempt, the integration PR);
+- `PrHost` (what the merge station reads about one PR, and its one write: re-running a run's failed jobs).
+
+Pushing, fetching and merging branches are not the host's: they go through git. Today three GitHub types each
+implement some of the parts (see Open issues).
 
 ### Products, flows, phases and loops
 
@@ -258,7 +270,7 @@ These are the things that are hard to change:
 | --- | --- |
 | **The tracker** | Issues, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
-| **GitHub**, through `gh` and `git` | Reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
+| **GitHub**, through `gh` and `git` | The code host, behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's GitHub App; merging as the person. |
 | **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station, with the person's Claude sign-in. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
@@ -366,6 +378,12 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
   webhook route and the factory's `config.json` keys are named after Linear, the commands build a `LinearClient` by
   name, and nothing says which tracker a configuration is for. *Options:* a `tracker = "linear"` key choosing the implementation; or wait until
   a second tracker is needed. *Next step:* decide when a second tracker is wanted.
+- **No whole code host.** The `CodeHost` parts are implemented by three GitHub types: `GitHub<R>` (`PrSource`,
+  `OpenPrs`, `BranchHasPr`), `MergeReads<R>` (`PrReads`) and `AppGh` (`PrHost`, acting as the GitHub App). None of
+  them is a whole `CodeHost`. The parts also disagree on errors: the first three return `SourceError`, the merge
+  runbook's parts return text. *Options:* one GitHub type per identity (the App and the person) implementing every part,
+  with one error type; or keep the split, which follows who acts. *Next step:* decide with the identity question,
+  since the merge itself must stay the person's.
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.

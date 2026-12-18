@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::intake::queue::{OpenPrs, TakenElsewhere};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 use crate::shared::source::{BranchPrs, PrSource, SourceError};
+pub use kiln_core::code_host::BranchHasPr;
 
 /// Runs `gh` with the arguments and gives its standard output. A trait so
 /// tests can feed recorded JSON without running `gh`.
@@ -211,11 +212,6 @@ impl<R: GhRunner> OpenPrs for GitHub<R> {
         }
         Ok(count)
     }
-}
-
-/// Whether a PR, of any author and any state, has the branch as its head.
-pub trait BranchHasPr {
-    fn has_pr(&self, branch: &str) -> Result<bool, SourceError>;
 }
 
 impl<R: GhRunner> BranchHasPr for GitHub<R> {

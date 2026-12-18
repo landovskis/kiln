@@ -4,12 +4,8 @@
 use kiln_core::queue::{Candidate, QueueConfig, Room, Skip, rank, room, skip_reason};
 
 use crate::shared::source::{PrSource, SourceError};
+pub use kiln_core::code_host::OpenPrs;
 pub use kiln_core::tracker::{QueueSource, WorkingIssue};
-
-pub trait OpenPrs {
-    /// The open PRs of the repository whose head is an issue's branch and whose author is a Bot.
-    fn open_factory_prs(&self) -> Result<u32, SourceError>;
-}
 
 pub trait TakenElsewhere {
     /// A worktree `<worktrees>/clm-<n>` exists, or an origin branch `<branch>*` has a PR of any author.
