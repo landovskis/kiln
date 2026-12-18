@@ -1,6 +1,6 @@
 # Flows, phases and loops: tasks, gates and guards
 
-Date: 2026-12-17. Status: waiting for approval.
+Date: 2026-12-17. Status: approved; steps 1 to 3 built.
 
 ## Intent
 
@@ -337,21 +337,34 @@ pub enum Check {
 
 pub trait Task<C> {
     fn name(&self) -> &'static str;
-    fn gates(&self) -> &[&dyn Gate<C>];
+    fn gates(&self) -> Vec<&dyn Gate<C>>;     // references, so a task holds its gates as plain fields
+    fn max_runs(&self) -> u32 { 2 }           // runs of one pass while its gates say NotPassed
     /// Does the work. `problems` is what the gates said after the last run, for a second round.
-    fn run(&self, cx: &mut C, problems: Option<&str>) -> Ran;
+    /// An agent task records its guards' verdicts in `guards`; the round is the runner's.
+    fn run<'a>(&'a self, cx: &mut C, problems: Option<&str>, guards: &mut GuardLog<'a, '_>) -> Ran;
 }
 
 pub enum Ran {
     Ran(String),
-    Failed(String),      // nothing was written
-    Stop(Stop),          // the whole pass ends (signed out, limit reached)
+    Failed(String),                                // nothing was written
+    Refused { guard: &'static str, why: String },  // an agent task's guard refused: nothing imported
+    Stop(Stop),                                    // the whole pass ends (signed out, limit reached)
 }
 
-pub trait AgentTask<C>: Task<C> {
-    fn station(&self) -> Station;
-    fn prompt(&self, cx: &C, problems: Option<&str>) -> Prompt;
-    fn guards(&self) -> &[&dyn Guard];
+/// A loop's context: its facts and its ports.
+pub trait Context { fn reread(&mut self) -> Result<(), Stop> { Ok(()) } }   // after a task that ran
+
+// kiln-core/src/agent.rs
+
+/// A task done by a model station. Every `AgentTask` is a `Task` by one blanket implementation.
+pub trait AgentTask<C> {
+    fn name(&self) -> &'static str;
+    fn gates(&self) -> Vec<&dyn Gate<C>>;
+    fn station(&self) -> &'static str;
+    fn prompt(&self, cx: &C, problems: Option<&str>) -> String;
+    fn guards(&self) -> Vec<&dyn Guard>;
+    /// Runs the station under `policy` through the context's sandbox port; an error is the task's run.
+    fn call(&self, cx: &mut C, prompt: &str, policy: &SandboxPolicy) -> Result<AgentOutput, Ran>;
     fn accept(&self, cx: &mut C, out: AgentOutput) -> Ran;
 }
 
@@ -364,11 +377,13 @@ pub trait Guard {
 
 pub enum Verdict { Allow, Refuse(String), Retry(String) }
 
-pub struct AgentOutput { pub answer: Value, pub bundle: Option<GitBundle>, pub commits: Vec<CommitInfo>, pub changed: Vec<PathBuf> }
+pub struct SandboxPolicy { pub allowed_tools: Vec<String>, pub disallowed_tools: Vec<String> }
+
+pub struct AgentOutput { pub answer: Value, pub bundle: Option<PathBuf>, pub commits: Vec<String>, pub changed: Vec<PathBuf> }
 
 pub struct Loop<C> { pub tasks: Vec<Box<dyn Task<C>>> }
 
-impl<C> Loop<C> {
+impl<C: Context> Loop<C> {
     /// Runs the tasks on one item; what it found is the returned run, which borrows `self`.
     pub fn run<'a>(&'a self, item: Item, cx: &mut C) -> LoopRun<'a, C>;
 }
@@ -493,6 +508,9 @@ each task it reaches, a `GateRun` for each check of a gate and a `GuardRun` for 
 
 A task never starts while the gates of the task before it have not passed: that is what *blocked by gates* means.
 
+Gates are checked in order and the check stops at the first that does not pass, so a cheap fact gate put first spares a
+program gate's run. The context is read again only after a task that ran: one done already changed nothing.
+
 An agent task's after guards: `Refuse` imports nothing and ends with `RefusedAt`; `Retry` runs the station once more, and a
 second `Retry` counts as `Refuse` (today's "a bad answer is asked again once").
 
@@ -564,7 +582,10 @@ Each step is test-driven and passes `just check` on its own:
    `ProductRun` and `FlowRun` with step 6.
 2. `AgentTask`, `Guard` and `GuardRun`, with the blanket `run` over a fake station: before guards reach the policy, every after guard is
    asked, `Refuse` imports nothing, a second `Retry` refuses.
-3. The deploy loop on the runner (it already has named steps and a plan). Its tests stay as they are and pass.
+3. The deploy loop on the runner (it already has named steps and a plan). Its tests stay as they are and pass. Built so far:
+   each action's writes (`deploy/tasks.rs`), each write a task whose gate reads the pass's own facts, so no new read is made.
+   The plan (which issues, the groups, `judge()` and the live site) is still `plan_pass`; turning *wait for the deploy* into
+   the first task, with `judge()` as its gate and a failed deploy as its `HandBack`, is the rest of this step.
 4. The build phase (today's implement loop), one flow at a time (docs, tests, implement), its `Step` turned into tasks,
    `gate.py` behind program gates, and the guards moved out of the import and the runner into `Guard`s.
 5. Merge, then intake and ideate.
