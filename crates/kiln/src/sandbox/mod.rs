@@ -14,7 +14,7 @@ pub(crate) mod source_repo;
 
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -22,46 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod net;
-pub use net::Network;
+pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 pub(crate) use net::worktree_common_dir;
-
-/// What a sandbox is created from and with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxSpec {
-    pub name: String,
-    pub source_repo: PathBuf,
-    pub cpus: u32,
-    pub memory: String,
-    pub network: Network,
-    /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
-    pub read_only_mounts: Vec<(PathBuf, String)>,
-    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
-    pub template: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecOutput {
-    pub status: i32,
-    pub stdout: String,
-    pub stderr: String,
-}
-
-/// Who a command runs as. `Uid` is passed as the decimal number: `sbx exec -u`
-/// does not find a user created at run time by name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExecUser {
-    Root,
-    Uid(u32),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SandboxError {
-    NotFound,
-    TimedOut,
-    /// Kiln itself was asked to stop (Ctrl-C, SIGTERM): the command was killed before it finished.
-    Interrupted,
-    Failed(String),
-}
 
 /// Set by the SIGINT and SIGTERM handlers; read by [`interrupted`] and by `Process::run_interruptible`.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -109,51 +71,6 @@ pub fn install_signal_handlers() {
         // SAFETY: installs a handler that only stores to an atomic.
         unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
     }
-}
-
-pub trait Sandbox {
-    fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError>;
-    /// Changes what a sandbox can reach, after the fetch step (`Network::None`, or `Network::Provider` for a model sandbox created with
-    /// registries: RULING 12) or for it (`Network::Registries`).
-    /// An `Err` means the network may be open: the caller must not run branch code in the sandbox. The default
-    /// refuses, so an implementation that cannot do it fails closed.
-    fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
-        Err(SandboxError::Failed("this sandbox cannot change its network".into()))
-    }
-    /// Runs `argv` in the sandbox. `env` values are visible in the host process
-    /// list for the lifetime of the `sbx` process; that is acceptable only
-    /// because callers pass non-secret variables (such as `HOME`). A secret must never
-    /// be put here. `workdir` is the directory inside the sandbox.
-    fn exec(
-        &self,
-        name: &str,
-        user: ExecUser,
-        env: &[(String, String)],
-        workdir: Option<&str>,
-        argv: &[String],
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError>;
-    /// `exec` that an interrupt of Kiln does not cut short: for the cleanup after an interrupt (the stop signal to
-    /// Claude), which must still run. Implementations that cannot be interrupted need not override it.
-    fn exec_shielded(
-        &self,
-        name: &str,
-        user: ExecUser,
-        env: &[(String, String)],
-        workdir: Option<&str>,
-        argv: &[String],
-        timeout: Duration,
-    ) -> Result<ExecOutput, SandboxError> {
-        self.exec(name, user, env, workdir, argv, timeout)
-    }
-    /// Removes a sandbox; one that is already gone is not an error.
-    fn remove(&self, name: &str) -> Result<(), SandboxError>;
-    fn list_named(&self, prefix: &str) -> Result<Vec<String>, SandboxError>;
-    /// Writes `bytes` to the absolute path `dest` inside the sandbox. The content is never in an argument vector,
-    /// a log or an error text.
-    fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError>;
-    /// Reads the file at the absolute path `src` inside the sandbox; one larger than `max` bytes is refused.
-    fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError>;
 }
 
 /// Runs a program with an argument vector (no shell) and a hard timeout.
@@ -523,6 +440,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::path::PathBuf;
 
     /// Runs `body` in a child copy of this test binary that runs only the test `name`. The two tests that set the
     /// process-wide interrupt flag need the real global, and every `RealShell` and `Process` command in the other tests

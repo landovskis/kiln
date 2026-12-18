@@ -28,6 +28,7 @@ pub mod provider;
 pub mod queue;
 pub mod record;
 pub mod run;
+pub mod sandbox;
 pub mod task;
 pub mod triage;
 pub mod trust;

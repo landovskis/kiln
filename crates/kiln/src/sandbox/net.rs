@@ -17,19 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{CommandRunner, ExecOutput, QUICK_TIMEOUT, SandboxError, SandboxSpec, Sbx, failure};
-
-/// What a sandbox may reach.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum Network {
-    /// Nothing (a sandbox-scoped deny of every host).
-    None,
-    /// Exactly these package-registry hosts (`host` or `host:port`), for the fetch step.
-    Registries(Vec<String>),
-    /// The model provider only, as the station sandboxes have it. As a `set_network` target: see the module's text (RULING 12).
-    #[default]
-    Provider,
-}
+use super::{CommandRunner, ExecOutput, Network, QUICK_TIMEOUT, SandboxError, SandboxSpec, Sbx, failure};
 
 /// A host nothing allows: a Registries sandbox must be denied it, and a None sandbox a registry.
 const CANARY_UNLISTED: &str = "kiln-canary.invalid";
