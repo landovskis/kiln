@@ -1,41 +1,40 @@
 @startuml kiln-loop-runner
 skinparam shadowing false
-title Loop::run: tasks in order, blocked by gates; an agent task's run checks its guards
+title Loop::run: tasks in order; a task is done when its gates pass
 start
 :read the context C (facts, ports);
 while (next task?) is (yes)
-  if (task.done(C)?) then (yes)
-    :skip it (already done:\na later pass resuming);
-  else (no)
-    while (next gate?) is (yes)
-      :gate.check(C);
-      if (Open?) then (no)
-        :Ended::BlockedAt { task, gate, check };
-        note right: Blocked: wait for the next pass\nHandBack: a person decides\nStop: the whole pass ends
+  :check the task's gates;
+  if (all Passed?) then (yes)
+    :done already;\n(a later pass resuming);
+  elseif (Running or HandBack?) then (yes)
+    :Ended::BlockedAt { task, gate, check };
+    note right: Running: the next pass reads it\nHandBack: a person decides
+    stop
+  else (NotPassed)
+    repeat
+      if (agent task?) then (yes)
+        :Before guards limit the sandbox;
+        :run the station (with the gates' problems);
+        :every After guard judges the output;
+        if (a guard refuses?) then (yes)
+          :nothing imported;\nEnded::RefusedAt { task, guard };
+          stop
+        endif
+        :accept(C, output);
+      else (no)
+        :task.run(C, problems);
+      endif
+      if (Failed or Stop?) then (yes)
+        :Ended::FailedAt / Stopped;
         stop
       endif
-    endwhile (all open)
-    if (agent task?) then (yes)
-      :Before guards limit the sandbox policy;
-      :run the station;
-      while (next After guard?) is (yes)
-        :guard.judge(output);
-        if (verdict) then (Refuse)
-          :nothing imported;\nOutcome::Failed (hand back);
-          stop
-        elseif (Retry, first time) then
-          :run the station again;
-        else (Allow)
-        endif
-      endwhile (all allow)
-      :accept(C, output);
+      :check the gates again;
+    repeat while (NotPassed and rounds left?) is (yes)
+    if (all Passed?) then (yes)
+      :read C again;
     else (no)
-      :task.run(C);
-    endif
-    if (outcome) then (Done)
-      :record (task, what);\nread C again;
-    else (Blocked / Failed)
-      :Ended::BlockedAt / FailedAt;
+      :Ended::BlockedAt\n(NotPassed with no rounds left → hand back;\nRunning → next pass);
       stop
     endif
   endif

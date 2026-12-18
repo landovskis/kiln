@@ -7,74 +7,94 @@ skinparam class {
   BorderColor #444444
   ArrowColor #555555
 }
-title Proposed: tasks in order behind gates; agent tasks also have guards
+title Proposed: tasks in order, done when their gates pass; agent tasks also have guards
 
 class "Loop<C>" as Loop <<struct>> {
   kind : LoopKind
   tasks : Box<dyn Task<C>>[*]  <i>in order</i>
   --
-  run(cx : &mut C) : Run
+  run(cx : &mut C) : Ended
 }
 interface "Task<C>" as Task <<trait>> {
   name() : &'static str
-  gates() : &[&dyn Gate<C>]
-  done(cx : &C) : bool  <i>resumable</i>
-  run(cx : &mut C) : Outcome
+  gates() : &[&dyn Gate<C>]  <i>done when all pass</i>
+  run(cx : &mut C, problems : Option<&str>) : Ran
 }
 interface "AgentTask<C>" as AgentTask <<trait: Task<C>>> {
-  station() : Station  <i>test_writer, implement, reviewer…</i>
-  prompt(cx : &C) : Prompt
+  station() : Station
+  prompt(cx : &C, problems) : Prompt
   guards() : &[&dyn Guard]
-  accept(cx : &mut C, out : AgentOutput) : Outcome
+  accept(cx : &mut C, out : AgentOutput) : Ran
   --
   <i>blanket impl Task::run:</i>
-  <i>  sandbox ← Before guards; run station;</i>
+  <i>  Before guards → sandbox; run station;</i>
   <i>  every After guard must Allow; then accept</i>
 }
 interface "Gate<C>" as Gate <<trait>> {
   name() : &'static str
-  check(cx : &C) : Check  <i>pure, before the task</i>
+  check(cx : &C) : Check
+  --
+  <i>never a model: reads facts</i>
+  <i>or runs a fixed program</i>
+}
+class "fact gate" as FactGate <<kind>> {
+  <i>record at head, PR state,</i>
+  {field} <i>approval(), judge() — pure, kiln-core</i>
+}
+class "program gate" as ProgGate <<kind>> {
+  <i>gate.py red | green | docs | tests | faults,</i>
+  <i>just test — through ports, kiln</i>
 }
 interface Guard <<trait>> {
   name() : &'static str
   phase() : Phase
-  limit(sb : &mut SandboxPolicy)  <i>Before: what the agent may do</i>
-  judge(out : &AgentOutput) : Verdict  <i>After: what may leave</i>
+  limit(policy : &mut SandboxPolicy)  <i>Before</i>
+  judge(out : &AgentOutput) : Verdict  <i>After</i>
 }
 enum Phase {
   Before
   After
 }
 class AgentOutput <<struct>> {
-  answer : Value  <i>JSON</i>
+  answer : Value
   bundle : GitBundle[0..1]
   commits : CommitInfo[*]
   changed : Path[*]
 }
-enum Verdict {
-  Allow
-  {field} Refuse(why)  <i>nothing imported; hand back</i>
-  {field} Retry(why)  <i>ask the station once more</i>
-}
 enum Check {
-  Open
-  {field} Blocked(why)
+  Passed
+  {field} NotPassed(why)  <i>run the task (again)</i>
+  {field} Running(why)  <i>next pass reads it</i>
   {field} HandBack(why)
+}
+enum Ran {
+  {field} Ran(what)
+  {field} Failed(why)
   {field} Stop(Stop)
 }
-enum Outcome {
-  {field} Done(what)
-  {field} Blocked(gate, Check)
-  {field} Failed(why)
+enum Verdict {
+  Allow
+  {field} Refuse(why)
+  {field} Retry(why)
+}
+enum Ended {
+  Finished
+  BlockedAt { task, gate, check }
+  FailedAt { task, why }
+  RefusedAt { task, guard, why }
+  {field} Stopped(Stop)
 }
 
 Loop *-- "1..*" Task : in order
-Task o-- "0..*" Gate
+Loop ..> Ended
+Task o-- "1..*" Gate
+Gate <|.. FactGate
+Gate <|.. ProgGate
+Gate ..> Check
+Task ..> Ran
 Task <|-- AgentTask
 AgentTask o-- "1..*" Guard
 Guard --> Phase
 Guard ..> Verdict
 Guard ..> AgentOutput
-Gate ..> Check
-Task ..> Outcome
 @enduml
