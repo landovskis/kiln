@@ -110,6 +110,32 @@ flow is a pipeline of its own, and each phase of it has its own loop:
 
 Phases with the same tasks in several flows (merge, deploy) can share one loop definition; each flow still has its own phase.
 
+### A batch per flow
+
+Each flow's merge phase batches only that flow's approved PRs: an implement batch, a docs batch, a tests batch, a CI batch,
+each with its own integration branch, integration PR, version commit and merge commit, and so its own deploy. Today one merge
+pass puts every approved PR, whatever its flow, in one batch.
+
+What stays shared is `main`: one branch, one Postsubmit run and one deploy at a time. `deploy_clear()` is about `main` (the
+newest Postsubmit run went through, and every merged issue is deployed), not about a flow. So the flows' batches are
+dispatched **one at a time**: a flow's batch is dispatched only once the deploy before it, of whatever flow, is recorded, as
+today. A batch per flow decides what goes in a batch, not how many run at once (see **Open questions**).
+
+What today's merge loop assumes and must change:
+
+- `decide_dispatch()` reads two open integration PRs as an error (`OpenIntegration::Many`). With a batch per flow it reads the
+  open integration PR of the flow it is dispatching for; an integration PR names its flow (its branch
+  `integration/<flow>-<stamp>`, and a line of its body).
+- `missing_records()`, the red hand-backs and the resume of an open batch read the integration PRs of their own flow.
+- The store keeps at most one open stop per repository (`merge_stops_one_open_per_repo`). A stop is still the whole repository's
+  while batches go one at a time; it would gain a flow only if they ran at once.
+- One integration worktree (`[merge] integration_dir`) is enough while batches go one at a time.
+- Each batch raises the version once, by the highest level of its PRs. A CI batch's PRs ask for `Release: none`: whether
+  CityLoom's version check passes an integration branch with no raise is to be checked before the CI flow (step 8).
+
+The deploy phase is unchanged in shape: it already judges each merge commit on its own, so a batch per flow is a deploy per
+flow.
+
 The names in records do not change: a triage record's `Flow: code` names the implement flow, and the factory's skills and
 CityLoom's `gate.py` go on reading it.
 
@@ -132,7 +158,7 @@ It differs from the others in three ways:
   to deploy. CityLoom's own CI does not run `just test-scripts`, so the build phase's gate runs it.
 
 Adding it needs changes outside Kiln: triage's agent and records must be able to name the flow, and CityLoom's factory must
-know it. It comes last in the order of work, with a note of its own.
+know it. It comes last in the order of work (step 8), with a note of its own.
 
 **Where an issue is.** An issue's phase is the first phase of its flow whose tasks are not all done (their gates do not all
 pass); within it, the next task is the first whose gates do not pass. This is what `place()` works out today with its ten
@@ -330,7 +356,9 @@ Each step is test-driven and passes `just check` on its own:
 5. Merge, then intake and ideate.
 6. The flows' pipelines (`FlowPipeline`, `Phase`) and the placement worked out from them; `place()`'s tests stay as they are
    and pass, so the shadow pass and the GUI see the same places.
-7. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
+7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
+   flows' approved PRs going into two batches, one after the other.
+8. The CI flow, once CityLoom's triage and factory can name it (a note of its own).
 
 Each loop moves in a pull request of its own.
 
@@ -338,9 +366,11 @@ Each loop moves in a pull request of its own.
 
 - **The checks that are not gates** (see **Not gates**) are placed in the phase's loop above. Whether some of them belong to a
   task (rounds left, the heavy-step limit, which concern one task's run) is to be decided.
-- **One loop per phase, or per phase and flow.** Today the merge and deploy loops serve every flow in one pass, as one batch
-  and one deploy. Each flow's merge phase could keep one shared loop (one batch across flows) or a loop of its own (a batch
-  per flow). The first keeps today's behaviour and is assumed.
+- **Batches at once.** Batches are per flow and dispatched one at a time (see **A batch per flow**). Running two flows'
+  batches at once would need `deploy_clear()` per flow, an open stop and an integration worktree per flow, and a way to tell
+  which deploy covers which merge when two merges reach `main` close together. Not proposed.
+- **Which flow goes first.** With several flows' batches ready, the order they are dispatched in (oldest approval first,
+  a fixed order of flows, or round robin) is to be decided; oldest approval first is the nearest to today.
 - **The CI flow's agent.** A station of its own, or the implement station under the CI flow's guard. Which agent reviews a
   change to the checks, and whether the reviewer may read the workflows it changes, is part of its note.
 - **Renaming in code.** `LoopKind::Implement`, `[implement]` in `kiln.toml` and `kiln implement once` name the build phase's
