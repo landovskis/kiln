@@ -53,7 +53,7 @@ fn step(ago: i64, place: &'static str, owner: &'static str) -> Step {
     Step { ago, place, owner }
 }
 
-/// The issues: every column of the line but Review has a card, and five are in flight (the shared limit).
+/// The issues: every column of the pipeline has a card, and five are in flight (the shared limit).
 fn issues() -> Vec<Issue> {
     let long = "L".repeat(300);
     vec![
@@ -255,6 +255,43 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             params![REPO, issue, sha, action, detail, at(ago)],
         )
         .unwrap();
+    }
+    // The deploy loop's runs, beside its actions: one waiting on the deploy, then finished, and one that failed.
+    let waited = ("blocked", Some("wait for the deploy"), Some("deployed"), None, Some("running"), None, Some("the deploy workflow was still running"));
+    let failed = ("failed", Some("label deploy-failed"), None, None, None, None, Some("the label could not be added: 502"));
+    for (issue, end, tasks, ago) in [
+        ("CLM-108", waited, vec![("wait for the deploy", None)], 5 * HOUR + 10 * MIN),
+        ("CLM-108", testdb::FINISHED, vec![("wait for the deploy", None), ("move to done", Some("moved")), ("delete the branch", Some("deleted"))], 5 * HOUR),
+        ("CLM-106", failed, vec![("wait for the deploy", None), ("label deploy-failed", None)], 90 * MIN),
+    ] {
+        let id = testdb::loop_run(db, REPO, "deploy", issue, at(ago), end);
+        for (seq, (task, ran)) in (0i64..).zip(&tasks) {
+            db.execute("INSERT INTO task_runs (run_id, seq, task) VALUES (?1, ?2, ?3)", params![id, seq, task]).unwrap();
+            let gate = if *task == "wait for the deploy" { "deployed" } else { "written" };
+            let blocked = end.0 == "blocked";
+            let (check0, why0) = if blocked {
+                ("running", end.6)
+            } else if ran.is_some() {
+                ("not_passed", Some("not written yet"))
+            } else {
+                ("passed", None)
+            };
+            db.execute(
+                "INSERT INTO gate_runs (run_id, seq, n, gate, round, check_kind, why) VALUES (?1, ?2, 0, ?3, 0, ?4, ?5)",
+                params![id, seq, gate, check0, why0],
+            )
+            .unwrap();
+            if let Some(detail) = ran {
+                db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, ?2, 1, 'ran', ?3)", params![id, seq, detail]).unwrap();
+                db.execute(
+                    "INSERT INTO gate_runs (run_id, seq, n, gate, round, check_kind, why) VALUES (?1, ?2, 1, ?3, 1, 'passed', NULL)",
+                    params![id, seq, gate],
+                )
+                .unwrap();
+            } else if end.0 == "failed" && seq == 1 {
+                db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, ?2, 1, 'failed', ?3)", params![id, seq, end.6]).unwrap();
+            }
+        }
     }
     // Intake passes, then merge passes; the latest of each is the newest.
     for (start_ago, took, taken, planned, handed_back, stopped_on) in

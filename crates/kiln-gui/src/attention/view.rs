@@ -102,7 +102,7 @@ mod tests {
             sample::row(None, "f", "#/issue/CLM-1?x=1"),
             sample::row(None, "g", "data:text/html,x"),
         ];
-        a.no_action = vec![sample::row(None, "h", " #/overview"), sample::row(None, "i", "#/line/%61"), sample::row(None, "j", "\" onmouseover=\"x")];
+        a.no_action = vec![sample::row(None, "h", " #/overview"), sample::row(None, "i", "#/pipeline/%61"), sample::row(None, "j", "\" onmouseover=\"x")];
         let h = render(&a);
         assert!(tags(&h, "a").is_empty(), "{h}");
         assert!(!h.contains("javascript:") || !h.contains("href"), "{h}");

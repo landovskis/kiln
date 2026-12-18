@@ -33,7 +33,7 @@ pub struct OverviewVm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectCard {
     pub name: String,
-    /// `#/line/<name>`.
+    /// `#/pipeline/<name>`.
     pub href: String,
     /// "Active" or "Paused", always written.
     pub state: &'static str,
@@ -101,7 +101,7 @@ impl OverviewVm {
                 .iter()
                 .map(|p| ProjectCard {
                     name: p.name.clone(),
-                    href: Route::Line(p.name.clone()).href(),
+                    href: Route::Pipeline(p.name.clone()).href(),
                     state: if p.paused { "Paused" } else { "Active" },
                     loops_in_flight: ratio(Counted { used: p.in_flight, of }),
                     prs_awaiting: p.prs_awaiting.to_string(),
@@ -168,7 +168,7 @@ mod tests {
             [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],
             "the title, or the key when there is none"
         );
-        assert_eq!(city.href, "#/line/cityloom");
+        assert_eq!(city.href, "#/pipeline/cityloom");
         assert_eq!(vm.projects[1].state, "Paused");
         assert_eq!(vm.projects[1].loops_in_flight, "0/5");
 

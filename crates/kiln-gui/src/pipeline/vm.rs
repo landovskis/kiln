@@ -1,10 +1,11 @@
-//! The Line view-model: plain strings and flags, no DOM.
+//! The Pipeline view-model: plain strings and flags, no DOM.
 
-use kiln_api::{Column, IssueCard, Line, Overview, Owner, Waiting, waits_for_person};
+use kiln_api::{IssueCard, Overview, Pipeline, Waiting, waits_for_person};
 
 use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
 use crate::shared::router::{Route, encode};
+use crate::shared::runs::{RunLineVm, column_heading, owner, phase_loop};
 
 pub const NOTHING_WAITING: &str = "Nothing waiting here.";
 pub const NO_SUCH_PROJECT: &str = "No project is called that.";
@@ -13,24 +14,24 @@ pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
 
 /// What the project screen shows for its feed's current state.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LinePage {
+pub struct PipelinePage {
     pub notice: Option<String>,
-    pub state: LineState,
+    pub state: PipelineState,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum LineState {
+pub enum PipelineState {
     /// No good poll yet.
     Loading,
     /// The API said 404 and nothing was ever shown.
     NotFound {
         back: String,
     },
-    Ready(LineVm),
+    Ready(PipelineVm),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct LineVm {
+pub struct PipelineVm {
     pub project: String,
     pub freshness: Freshness,
     pub columns: Vec<ColumnVm>,
@@ -39,6 +40,10 @@ pub struct LineVm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnVm {
     pub heading: &'static str,
+    /// The loop that works the column's phase ("Build loop"); `None` for a column that is no phase.
+    pub phase_loop: Option<&'static str>,
+    /// The loop's newest run, of any issue.
+    pub last_run: Option<RunLineVm>,
     /// "3 issues", "1 issue", "0 issues".
     pub count: String,
     /// `Some("Nothing waiting here.")` when there are no cards.
@@ -59,9 +64,11 @@ pub struct CardVm {
     pub pr: Option<String>,
     /// What a person is asked for: plain text, nothing acts on it.
     pub waits: Option<String>,
+    /// The issue's newest run, of any phase.
+    pub run: Option<RunLineVm>,
 }
 
-/// The screen that lists the projects when none is chosen (`#/line`).
+/// The screen that lists the projects when none is chosen (`#/pipeline`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChoosePage {
     pub notice: Option<String>,
@@ -80,72 +87,52 @@ pub struct ProjectLink {
     pub href: String,
 }
 
-/// The API path of a project's line; the name is percent-encoded.
-pub fn line_path(project: &str) -> String {
-    format!("/api/line/{}", encode(project))
+/// The API path of a project's pipeline; the name is percent-encoded.
+pub fn pipeline_path(project: &str) -> String {
+    format!("/api/pipeline/{}", encode(project))
 }
 
-pub fn page(feed: &Feed<Line>) -> LinePage {
+pub fn page(feed: &Feed<Pipeline>) -> PipelinePage {
     let state = match feed.data() {
-        Some(line) => LineState::Ready(LineVm::from_api(line).aged(feed.aged())),
-        None if feed.not_found() => LineState::NotFound { back: Route::Line(String::new()).href() },
-        None => LineState::Loading,
+        Some(line) => PipelineState::Ready(PipelineVm::from_api(line).aged(feed.aged())),
+        None if feed.not_found() => PipelineState::NotFound { back: Route::Pipeline(String::new()).href() },
+        None => PipelineState::Loading,
     };
     // A 404 before any data is the answer, not a failed poll.
-    let notice = if matches!(state, LineState::NotFound { .. }) { None } else { feed.notice() };
-    LinePage { notice, state }
+    let notice = if matches!(state, PipelineState::NotFound { .. }) { None } else { feed.notice() };
+    PipelinePage { notice, state }
 }
 
 pub fn choose_page(feed: &Feed<Overview>) -> ChoosePage {
     let choose = feed.data().map(|overview| ChooseVm {
         freshness: freshness(&overview.fresh).aged(feed.aged()),
-        projects: overview.projects.iter().map(|p| ProjectLink { name: p.name.clone(), href: Route::Line(p.name.clone()).href() }).collect(),
+        projects: overview.projects.iter().map(|p| ProjectLink { name: p.name.clone(), href: Route::Pipeline(p.name.clone()).href() }).collect(),
     });
     ChoosePage { notice: feed.notice(), choose }
-}
-
-fn heading(column: Column) -> &'static str {
-    match column {
-        Column::Triage => "Triage",
-        Column::Implement => "Implement",
-        Column::Review => "Review",
-        Column::Merge => "Merge",
-        Column::HandedBack => "Handed back",
-        Column::Done => "Done",
-        Column::Other => "Other",
-    }
-}
-
-pub(crate) fn owner(owner: Owner) -> &'static str {
-    match owner {
-        Owner::Intake => "Intake loop",
-        Owner::Implement => "Implement loop",
-        Owner::Merge => "Merge loop",
-        Owner::Deploy => "Deploy loop",
-        Owner::None => "No owner",
-    }
 }
 
 fn count(n: usize) -> String {
     if n == 1 { "1 issue".to_string() } else { format!("{n} issues") }
 }
 
-impl LineVm {
+impl PipelineVm {
     /// The same page, stale when the feed has gone too long without a good poll.
-    pub fn aged(mut self, aged: bool) -> LineVm {
+    pub fn aged(mut self, aged: bool) -> PipelineVm {
         self.freshness = self.freshness.aged(aged);
         self
     }
 
-    pub fn from_api(line: &Line) -> LineVm {
-        LineVm {
+    pub fn from_api(line: &Pipeline) -> PipelineVm {
+        PipelineVm {
             project: line.project.clone(),
             freshness: freshness(&line.fresh),
             columns: line
                 .columns
                 .iter()
                 .map(|c| ColumnVm {
-                    heading: heading(c.column),
+                    heading: column_heading(c.column),
+                    phase_loop: phase_loop(c.column),
+                    last_run: c.last_run.as_ref().map(RunLineVm::from_api),
                     count: count(c.cards.len()),
                     empty: c.cards.is_empty().then_some(NOTHING_WAITING),
                     cards: c.cards.iter().map(CardVm::from_api).collect(),
@@ -173,6 +160,7 @@ impl CardVm {
             place: card.place.phrase(),
             pr: card.pr.as_ref().map(|pr| format!("PR #{}", pr.number)),
             waits,
+            run: card.last_run.as_ref().map(RunLineVm::from_api),
         }
     }
 }
@@ -180,40 +168,54 @@ impl CardVm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line::sample::{self, HOSTILE};
+    use crate::pipeline::sample::{self, HOSTILE};
     use crate::shared::api::ApiFailure;
     use crate::shared::banner::STALE_WARNING;
     use kiln_api::PlaceName;
 
-    fn vm() -> LineVm {
-        LineVm::from_api(&sample::line())
+    fn vm() -> PipelineVm {
+        PipelineVm::from_api(&sample::pipeline())
     }
 
     #[test]
-    fn line_vm_has_one_column_per_known_column_with_counts() {
+    fn the_pipeline_has_one_column_per_phase_then_the_rest_with_counts() {
         let vm = vm();
         assert_eq!(vm.project, "cityloom");
         assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         let headings: Vec<_> = vm.columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Triage", "Implement", "Review", "Merge", "Handed back", "Done", "Other"]);
+        assert_eq!(headings, ["Intake", "Build", "Merge", "Deploy", "Handed back", "Done", "Other"]);
+        let loops: Vec<_> = vm.columns.iter().map(|c| c.phase_loop).collect();
+        assert_eq!(loops, [Some("Intake loop"), Some("Build loop"), Some("Merge loop"), Some("Deploy loop"), None, None, None]);
         let counts: Vec<_> = vm.columns.iter().map(|c| c.count.as_str()).collect();
-        assert_eq!(counts, ["1 issue", "2 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
+        assert_eq!(counts, ["1 issue", "3 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
         let keys: Vec<_> = vm.columns[1].cards.iter().map(|c| c.key.as_str()).collect();
-        assert_eq!(keys, ["CLM-904", "CLM-905"]);
+        assert_eq!(keys, ["CLM-904", "CLM-905", "CLM-901"]);
+    }
+
+    #[test]
+    fn a_phase_shows_its_loop_s_last_run_and_a_card_its_issue_s() {
+        let vm = vm();
+        let deploy = &vm.columns[3];
+        let last = deploy.last_run.as_ref().unwrap();
+        assert_eq!(last.text, "Deploy run: blocked at wait for the deploy: deployed still running (CI pending)");
+        assert_eq!(last.href, "#/run/41");
+        assert_eq!(deploy.cards[0].run.as_ref().map(|r| r.href.as_str()), Some("#/run/41"));
+        assert_eq!(vm.columns[0].last_run, None);
+        assert_eq!(vm.columns[1].cards[0].run, None);
     }
 
     #[test]
     fn columns_follow_the_api_order() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.columns.reverse();
-        let headings: Vec<_> = LineVm::from_api(&line).columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Other", "Done", "Handed back", "Merge", "Review", "Implement", "Triage"]);
+        let headings: Vec<_> = PipelineVm::from_api(&line).columns.iter().map(|c| c.heading).collect();
+        assert_eq!(headings, ["Other", "Done", "Handed back", "Deploy", "Merge", "Build", "Intake"]);
     }
 
     #[test]
     fn a_card_says_what_it_waits_for_as_text() {
         let vm = vm();
-        let approve = &vm.columns[3].cards[0];
+        let approve = &vm.columns[2].cards[0];
         assert_eq!(approve.waits.as_deref(), Some("Waiting for you: approve the PR on GitHub"));
         let decide = &vm.columns[4].cards[0];
         assert_eq!(decide.waits.as_deref(), Some("Waiting for you: decide whether the code, the plan or a test is wrong"));
@@ -222,9 +224,9 @@ mod tests {
 
     #[test]
     fn a_wait_the_type_marks_but_this_build_cannot_word_is_still_said() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.columns[0].cards[0].waits_for = Some("a sign".into());
-        assert_eq!(LineVm::from_api(&line).columns[0].cards[0].waits.as_deref(), Some("Waiting for you: a sign"));
+        assert_eq!(PipelineVm::from_api(&line).columns[0].cards[0].waits.as_deref(), Some("Waiting for you: a sign"));
     }
 
     #[test]
@@ -238,7 +240,7 @@ mod tests {
     #[test]
     fn a_card_without_a_title_shows_its_key_only() {
         let vm = vm();
-        let untitled = &vm.columns[2].cards[0];
+        let untitled = &vm.columns[1].cards[2];
         assert_eq!((untitled.key.as_str(), untitled.title.as_deref()), ("CLM-901", None));
         assert_eq!(untitled.href, "#/issue/CLM-901");
         assert_eq!(vm.columns[0].cards[0].title.as_deref(), Some("Plan the ramp"));
@@ -248,44 +250,44 @@ mod tests {
     fn a_card_writes_owner_place_and_pr_as_text() {
         let vm = vm();
         let c = &vm.columns[1].cards[1];
-        assert_eq!((c.owner.as_str(), c.place.as_str(), c.pr.as_deref()), ("Implement loop", "rejected 2 times, to build again", None));
-        assert_eq!(vm.columns[2].cards[0].pr.as_deref(), Some("PR #7"));
+        assert_eq!((c.owner.as_str(), c.place.as_str(), c.pr.as_deref()), ("Build loop", "rejected 2 times, to build again", None));
+        assert_eq!(vm.columns[1].cards[2].pr.as_deref(), Some("PR #7"));
         assert_eq!(vm.columns[4].cards[0].owner, "No owner");
         assert_eq!(vm.columns[0].cards[0].owner, "Intake loop");
-        assert_eq!(vm.columns[3].cards[0].owner, "Merge loop");
+        assert_eq!(vm.columns[2].cards[0].owner, "Merge loop");
         assert_eq!(PlaceName::Closed.phrase(), "closed");
     }
 
     #[test]
     fn a_hostile_key_is_encoded_in_the_link() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.columns[0].cards[0].key = "\"><script>x".into();
-        assert_eq!(LineVm::from_api(&line).columns[0].cards[0].href, "#/issue/%22%3E%3Cscript%3Ex");
+        assert_eq!(PipelineVm::from_api(&line).columns[0].cards[0].href, "#/issue/%22%3E%3Cscript%3Ex");
     }
 
     #[test]
     fn the_api_path_encodes_the_project_name() {
-        assert_eq!(line_path("cityloom"), "/api/line/cityloom");
-        assert_eq!(line_path("street editor"), "/api/line/street%20editor");
-        assert_eq!(line_path("a/b?c"), "/api/line/a%2Fb%3Fc");
+        assert_eq!(pipeline_path("cityloom"), "/api/pipeline/cityloom");
+        assert_eq!(pipeline_path("street editor"), "/api/pipeline/street%20editor");
+        assert_eq!(pipeline_path("a/b?c"), "/api/pipeline/a%2Fb%3Fc");
     }
 
     #[test]
     fn a_stale_line_shows_the_warning() {
-        let mut line = sample::line();
+        let mut line = sample::pipeline();
         line.fresh.stale = true;
-        assert_eq!(LineVm::from_api(&line).freshness.warning, Some(STALE_WARNING));
+        assert_eq!(PipelineVm::from_api(&line).freshness.warning, Some(STALE_WARNING));
     }
 
     #[test]
     fn nothing_before_the_first_poll() {
-        assert_eq!(page(&Feed::default()), LinePage { notice: None, state: LineState::Loading });
+        assert_eq!(page(&Feed::default()), PipelinePage { notice: None, state: PipelineState::Loading });
     }
 
     #[test]
     fn a_failed_poll_keeps_the_last_data_and_shows_a_notice() {
-        let mut feed = Feed::<Line>::default();
-        feed.apply(Ok(serde_json::to_string(&sample::line()).unwrap()), 1_709_214_720);
+        let mut feed = Feed::<Pipeline>::default();
+        feed.apply(Ok(serde_json::to_string(&sample::pipeline()).unwrap()), 1_709_214_720);
         let before = page(&feed);
         assert_eq!(before.notice, None);
         feed.apply(Err(ApiFailure::Busy), 1_709_214_725);
@@ -294,27 +296,27 @@ mod tests {
         assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."));
         // Even a 404 after data was shown keeps the data.
         feed.apply(Err(ApiFailure::Status(404)), 1_709_214_730);
-        assert!(matches!(page(&feed).state, LineState::Ready(_)));
+        assert!(matches!(page(&feed).state, PipelineState::Ready(_)));
     }
 
     #[test]
     fn an_unknown_project_says_so_and_links_back_to_the_choice() {
-        let mut feed = Feed::<Line>::default();
+        let mut feed = Feed::<Pipeline>::default();
         feed.apply(Err(ApiFailure::Status(404)), 100);
-        assert_eq!(page(&feed), LinePage { notice: None, state: LineState::NotFound { back: "#/line".into() } });
-        let mut other = Feed::<Line>::default();
+        assert_eq!(page(&feed), PipelinePage { notice: None, state: PipelineState::NotFound { back: "#/pipeline".into() } });
+        let mut other = Feed::<Pipeline>::default();
         other.apply(Err(ApiFailure::Status(500)), 100);
-        assert_eq!(page(&other).state, LineState::Loading);
+        assert_eq!(page(&other).state, PipelineState::Loading);
         assert!(page(&other).notice.is_some());
     }
 
     #[test]
-    fn choosing_lists_every_project_as_a_link_to_its_line() {
+    fn choosing_lists_every_project_as_a_link_to_its_pipeline() {
         let mut feed = Feed::<Overview>::default();
         feed.apply(Ok(serde_json::to_string(&crate::overview::sample::overview()).unwrap()), 1_709_214_720);
         let choose = choose_page(&feed).choose.unwrap();
         let links: Vec<_> = choose.projects.iter().map(|p| (p.name.as_str(), p.href.as_str())).collect();
-        assert_eq!(links, [("cityloom", "#/line/cityloom"), ("forge", "#/line/forge"), ("tools", "#/line/tools")]);
+        assert_eq!(links, [("cityloom", "#/pipeline/cityloom"), ("forge", "#/pipeline/forge"), ("tools", "#/pipeline/tools")]);
         assert_eq!(choose.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         assert_eq!(choose_page(&Feed::default()), ChoosePage { notice: None, choose: None });
     }
@@ -326,7 +328,7 @@ mod tests {
         let mut feed = Feed::<Overview>::default();
         feed.apply(Ok(serde_json::to_string(&o).unwrap()), 1);
         let href = choose_page(&feed).choose.unwrap().projects[0].href.clone();
-        assert!(href.starts_with("#/line/%3Cimg"), "{href}");
+        assert!(href.starts_with("#/pipeline/%3Cimg"), "{href}");
     }
 
     #[test]
@@ -334,10 +336,10 @@ mod tests {
         use crate::shared::banner::STALE_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
-        feed.apply(Ok(serde_json::to_string(&sample::line()).unwrap()), 1_000);
+        feed.apply(Ok(serde_json::to_string(&sample::pipeline()).unwrap()), 1_000);
         assert_eq!(
             match page(&feed).state {
-                LineState::Ready(vm) => vm.freshness,
+                PipelineState::Ready(vm) => vm.freshness,
                 other => panic!("{other:?}"),
             }
             .warning,
@@ -346,7 +348,7 @@ mod tests {
         feed.age(1_000 + POLL_STALE_SECS + 1);
         assert_eq!(
             match page(&feed).state {
-                LineState::Ready(vm) => vm.freshness,
+                PipelineState::Ready(vm) => vm.freshness,
                 other => panic!("{other:?}"),
             }
             .warning,

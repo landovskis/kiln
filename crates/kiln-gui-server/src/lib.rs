@@ -5,6 +5,7 @@ pub mod http;
 pub mod judging;
 pub mod reader;
 pub mod router;
+pub mod runs;
 pub mod serve;
 pub mod static_files;
 #[cfg(any(test, feature = "test-support"))]

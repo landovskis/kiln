@@ -3,9 +3,10 @@
 pub mod attention;
 pub mod health;
 pub mod issue;
-pub mod line;
 pub mod morning;
 pub mod overview;
+pub mod pipeline;
+pub mod run;
 
 use kiln_api::{Counted, Limits, MergingNote, Owner, PlaceName, Waiting};
 

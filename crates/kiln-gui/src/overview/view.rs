@@ -199,8 +199,8 @@ mod tests {
     #[test]
     fn each_project_name_links_to_its_line() {
         let h = render(&sample::overview());
-        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/line/")).collect();
-        assert_eq!(hrefs, ["#/line/cityloom", "#/line/forge", "#/line/tools"]);
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/pipeline/")).collect();
+        assert_eq!(hrefs, ["#/pipeline/cityloom", "#/pipeline/forge", "#/pipeline/tools"]);
     }
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(h.matches("Approve on GitHub").count(), 2);
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         // Every link is an in-app link (an issue or a project's line); none leads away.
-        assert!(tags(&h, "a").iter().all(|t| { attr(t, "href").is_some_and(|h| h.starts_with("#/issue/") || h.starts_with("#/line/")) }));
+        assert!(tags(&h, "a").iter().all(|t| { attr(t, "href").is_some_and(|h| h.starts_with("#/issue/") || h.starts_with("#/pipeline/")) }));
         let notes = texts(&h, "span", "note mono");
         assert_eq!(notes, ["Approve on GitHub", "Approve on GitHub"]);
     }

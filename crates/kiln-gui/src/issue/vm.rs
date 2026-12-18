@@ -3,14 +3,14 @@
 
 use std::fmt;
 
-use kiln_api::{AttemptOutcome, HiddenTestsAccess, Issue};
+use kiln_api::{AttemptOutcome, Column, HiddenTestsAccess, Issue};
 use serde::Deserialize;
 
-use crate::line::vm::owner;
 use crate::shared::api::{Api, ApiFailure};
 use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::{Feed, UNREACHABLE};
 use crate::shared::router::{Route, encode};
+use crate::shared::runs::{PHASES, RunLineVm, column_heading, owner};
 use crate::shared::time::utc_text;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
@@ -18,6 +18,7 @@ pub const HIDDEN_UNAVAILABLE: &str = "Hidden-test details are not available for 
 pub const NOT_RECORDED: &str = "not recorded";
 pub const UNKNOWN_STATE: &str = "unknown";
 pub const NO_RESULT_NOTE: &str = "Not counted as a failed test.";
+pub const HANDED_BACK: &str = "Handed back to a person.";
 pub const ATTEMPT_COLUMNS: [&str; 6] = ["Time", "Station", "Provider", "Model", "Outcome", "Detail"];
 
 pub const SHOW_DETAILS: &str = "Show hidden-test details";
@@ -54,16 +55,67 @@ pub struct IssueVm {
     /// `None` when the issue has no title: the key is then shown once, as the heading.
     pub title: Option<String>,
     pub project: String,
-    /// `#/line/<project>`.
+    /// `#/pipeline/<project>`.
     pub project_href: String,
     /// The state word, or "unknown".
     pub state: String,
     pub freshness: Freshness,
-    /// "2024-02-29 13:52 UTC - Implement loop - to build", newest first (UTC).
+    /// The four phases, each past, where the issue is, or ahead.
+    pub phases: Vec<PhaseStep>,
+    /// "Handed back to a person." while it waits for one.
+    pub aside: Option<&'static str>,
+    /// Its loop runs, newest first.
+    pub runs: Vec<RunLineVm>,
+    /// "2024-02-29 13:52 UTC - Build loop - to build", newest first (UTC).
     pub history: Vec<String>,
     pub attempts: Vec<AttemptRow>,
     pub deploy: Vec<String>,
     pub records_note: String,
+}
+
+/// One phase of the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhaseStep {
+    pub name: &'static str,
+    pub step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Past,
+    /// The phase the issue is in, or the last it reached before it was handed back.
+    Here,
+    Ahead,
+}
+
+impl Step {
+    pub fn class(self) -> &'static str {
+        match self {
+            Step::Past => "chip phase past",
+            Step::Here => "chip phase here",
+            Step::Ahead => "chip phase ahead muted",
+        }
+    }
+}
+
+/// The strip for an issue whose places, newest first, fall in `columns`: a done issue has every phase past; any
+/// other is at the newest phase its places reached.
+pub fn phase_strip(columns: &[Column]) -> Vec<PhaseStep> {
+    let done = columns.first() == Some(&Column::Done);
+    let here = columns.iter().find_map(|c| PHASES.iter().position(|p| p == c));
+    PHASES
+        .iter()
+        .enumerate()
+        .map(|(i, &phase)| {
+            let step = match here {
+                _ if done => Step::Past,
+                Some(h) if i < h => Step::Past,
+                Some(h) if i == h => Step::Here,
+                _ => Step::Ahead,
+            };
+            PhaseStep { name: column_heading(phase), step }
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,13 +178,19 @@ impl IssueVm {
     pub fn from_api(issue: &Issue) -> IssueVm {
         let mut places: Vec<_> = issue.place_history.iter().collect();
         places.sort_by_key(|p| std::cmp::Reverse(p.at));
+        let columns: Vec<_> = places.iter().map(|p| p.place.column()).collect();
+        let mut runs: Vec<_> = issue.runs.iter().collect();
+        runs.sort_by_key(|r| std::cmp::Reverse((r.at, r.id)));
         IssueVm {
             key: issue.key.clone(),
             title: issue.title.clone(),
             project: issue.project.clone(),
-            project_href: Route::Line(issue.project.clone()).href(),
+            project_href: Route::Pipeline(issue.project.clone()).href(),
             state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
             freshness: freshness(&issue.fresh),
+            phases: phase_strip(&columns),
+            aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
+            runs: runs.into_iter().map(RunLineVm::from_api).collect(),
             history: places.iter().map(|p| format!("{} - {} - {}", utc_text(p.at), owner(p.owner), p.place.phrase())).collect(),
             attempts: issue
                 .attempts
@@ -356,7 +414,7 @@ mod tests {
     fn the_header_has_key_title_project_link_and_state() {
         let vm = ready(&sample::issue());
         assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "cityloom"));
-        assert_eq!(vm.project_href, "#/line/cityloom");
+        assert_eq!(vm.project_href, "#/pipeline/cityloom");
         assert_eq!(vm.state, "implementing");
         let mut i = sample::issue();
         i.state = None;
@@ -371,11 +429,39 @@ mod tests {
         assert_eq!(
             vm.history,
             [
-                "2024-02-29 13:40 UTC - Implement loop - to build",
+                "2024-02-29 13:40 UTC - Build loop - to build",
                 "2024-02-29 13:06 UTC - Intake loop - triaged, to plan",
                 "2024-02-29 12:33 UTC - Intake loop - to triage"
             ]
         );
+    }
+
+    #[test]
+    fn the_strip_shows_where_the_issue_is_among_the_phases() {
+        let steps = |columns: &[Column]| phase_strip(columns).iter().map(|s| s.step).collect::<Vec<_>>();
+        use Step::{Ahead, Here, Past};
+        assert_eq!(steps(&[Column::Build, Column::Intake]), [Past, Here, Ahead, Ahead]);
+        assert_eq!(steps(&[Column::Done, Column::Deploy]), [Past, Past, Past, Past]);
+        assert_eq!(steps(&[Column::HandedBack, Column::Merge, Column::Build]), [Past, Past, Here, Ahead]);
+        assert_eq!(steps(&[]), [Ahead, Ahead, Ahead, Ahead]);
+        let vm = ready(&sample::issue());
+        let names: Vec<_> = vm.phases.iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Intake", "Build", "Merge", "Deploy"]);
+        assert_eq!(vm.phases[1].step, Here);
+        assert_eq!(vm.aside, None);
+        let mut i = sample::issue();
+        i.place_history.push(kiln_api::PlacePoint { at: 1_709_215_000, place: kiln_api::PlaceName::WaitingForPerson, owner: kiln_api::Owner::None });
+        assert_eq!(ready(&i).aside, Some("Handed back to a person."));
+    }
+
+    #[test]
+    fn runs_are_newest_first_and_link_to_their_run() {
+        let vm = ready(&sample::issue());
+        let lines: Vec<_> = vm.runs.iter().map(|r| (r.text.as_str(), r.href.as_str())).collect();
+        assert_eq!(lines, [("Build run: blocked at review: reviewed not passed (two findings)", "#/run/8"), ("Intake run: finished", "#/run/5")]);
+        let mut i = sample::issue();
+        i.runs.clear();
+        assert!(ready(&i).runs.is_empty());
     }
 
     #[test]

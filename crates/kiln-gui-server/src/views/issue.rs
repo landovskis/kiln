@@ -5,7 +5,7 @@ use kiln_api::{Attempt, AttemptOutcome, DeployStep, HiddenTestsAccess, Issue, Pl
 use crate::reader::ReadError;
 use crate::router::App;
 
-const RECORDS_NOTE: &str = "Linear records and logs are not stored; only places, attempts and deploy actions are shown here.";
+const RECORDS_NOTE: &str = "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here.";
 
 /// A station row's outcome. Anything unrecognised is a failure, never "no result".
 fn outcome(text: &str) -> AttemptOutcome {
@@ -54,6 +54,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         place_history,
         attempts,
         deploy_actions,
+        runs: app.reader.runs_of(repo, key)?,
         records_note: RECORDS_NOTE.to_string(),
         hidden_tests: if app.hidden_token.is_some() && app.hidden.available(key) { HiddenTestsAccess::NeedsToken } else { HiddenTestsAccess::Unavailable },
     }))
@@ -109,6 +110,19 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_lists_its_runs_newest_first() {
+        use crate::testdb::{FINISHED, loop_run};
+        let dir = TempDir::new();
+        let db = db(&dir);
+        put(&db, "p1", "CLM-1", "WatchDeploy", "deploy", 100, None);
+        let a = loop_run(&db, REPO, "deploy", "CLM-1", 200, FINISHED);
+        let b = loop_run(&db, REPO, "deploy", "CLM-1", 300, FINISHED);
+        loop_run(&db, REPO, "deploy", "CLM-2", 400, FINISHED);
+        let ids: Vec<_> = issue(&app(&dir), "CLM-1").runs.iter().map(|r| r.id).collect();
+        assert_eq!(ids, [b, a]);
+    }
+
+    #[test]
     fn an_issue_of_an_unconfigured_project_is_404() {
         let dir = TempDir::new();
         let db = db(&dir);
@@ -135,7 +149,10 @@ mod tests {
         let dir = TempDir::new();
         let db = db(&dir);
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
-        assert_eq!(issue(&app(&dir), "CLM-1").records_note, "Linear records and logs are not stored; only places, attempts and deploy actions are shown here.");
+        assert_eq!(
+            issue(&app(&dir), "CLM-1").records_note,
+            "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here."
+        );
     }
 
     #[test]
@@ -165,7 +182,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, Some(title));
         let (_, v) = get(&app(&dir), "/api/issue/CLM-1");
         assert_eq!(v["title"], json!(title));
-        let (_, l) = get(&app(&dir), "/api/line/cityloom");
+        let (_, l) = get(&app(&dir), "/api/pipeline/cityloom");
         assert_eq!(l["columns"][0]["cards"][0]["title"], json!(title));
     }
 }

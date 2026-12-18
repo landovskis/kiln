@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Fresh, Owner, PlaceName};
+use crate::{Fresh, Owner, PlaceName, RunSummary};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Issue {
@@ -14,6 +14,9 @@ pub struct Issue {
     pub place_history: Vec<PlacePoint>,
     pub attempts: Vec<Attempt>,
     pub deploy_actions: Vec<DeployStep>,
+    /// The issue's recorded loop runs, newest first. Older JSON without it reads as none.
+    #[serde(default)]
+    pub runs: Vec<RunSummary>,
     pub records_note: String,
     pub hidden_tests: HiddenTestsAccess,
 }

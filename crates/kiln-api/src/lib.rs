@@ -5,20 +5,22 @@ pub mod fresh;
 pub mod health;
 pub mod issue;
 pub mod judging;
-pub mod line;
 pub mod morning;
 pub mod overview;
+pub mod pipeline;
 pub mod place;
+pub mod run;
 
 pub use attention::*;
 pub use fresh::*;
 pub use health::*;
 pub use issue::*;
 pub use judging::*;
-pub use line::*;
 pub use morning::*;
 pub use overview::*;
+pub use pipeline::*;
 pub use place::*;
+pub use run::*;
 
 use serde::{Deserialize, Serialize};
 
@@ -80,11 +82,19 @@ mod tests {
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
             unlisted_issues: 2,
         });
-        round_trips(Line {
+        let summary = RunSummary {
+            id: 3,
+            phase: "deploy".into(),
+            item: "CLM-3".into(),
+            at: 9,
+            end: RunEnd::Blocked { task: "wait".into(), gate: "deployed".into(), check: CheckKind::Unknown("odd".into()), why: None },
+        };
+        round_trips(Pipeline {
             fresh: fresh_sample(),
             project: "cityloom".into(),
-            columns: vec![LineColumn {
+            columns: vec![PipelineColumn {
                 column: Column::Merge,
+                last_run: Some(summary.clone()),
                 cards: vec![IssueCard {
                     key: "CLM-3".into(),
                     title: Some("T".into()),
@@ -93,6 +103,7 @@ mod tests {
                     pr: Some(PrRef { number: 7, head: "abc".into() }),
                     at: 5,
                     waits_for: Some("approval".into()),
+                    last_run: Some(RunSummary { end: RunEnd::Unknown("x".into()), ..summary.clone() }),
                 }],
             }],
         });
@@ -113,6 +124,7 @@ mod tests {
                 ended_at: 2,
             }],
             deploy_actions: vec![DeployStep { at: 3, action: "watch".into(), detail: "d".into() }],
+            runs: vec![summary.clone()],
             records_note: "n".into(),
             hidden_tests: HiddenTestsAccess::NeedsToken,
         });
@@ -135,6 +147,17 @@ mod tests {
             start_here: vec![row()],
             since: vec![TimelineEntry { at: 1, text: "t".into() }],
             today: vec![],
+        });
+        round_trips(Run {
+            fresh: fresh_sample(),
+            summary: RunSummary { end: RunEnd::Stopped { phrase: "p".into(), why: "w".into() }, ..summary.clone() },
+            project: Some("cityloom".into()),
+            tasks: vec![TaskRunView {
+                task: "post the record".into(),
+                rounds: vec![Round { round: 1, outcome: "ran".into(), detail: "posted".into() }],
+                checks: vec![GateCheck { gate: "posted".into(), round: 0, check: CheckKind::NotPassed, why: Some("not yet".into()) }],
+                guards: vec![GuardVerdict { guard: "paths".into(), round: 1, verdict: "allow".into(), why: None }],
+            }],
         });
         round_trips(ApiError { error: "nope".into() });
     }

@@ -8,14 +8,16 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::issue::vm::{
-    ATTEMPT_COLUMNS, AttemptRow, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, StateCell, hidden_access, issue_path,
-    page, panel, submit,
+    ATTEMPT_COLUMNS, AttemptRow, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, PhaseStep, StateCell, hidden_access,
+    issue_path, page, panel, submit,
 };
 use crate::shared::browser::{BrowserApi, use_feed};
+use crate::shared::runs::RunLineVm;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, RunLine};
 
-const FIRST_READING: &str = "Waiting for the first reading from the line.";
+const FIRST_READING: &str = "Waiting for the first reading from the store.";
+const NO_RUNS: &str = "No runs recorded yet.";
 const NO_HISTORY: &str = "No place history yet.";
 const NO_DEPLOY: &str = "No deploy actions yet.";
 const NO_ATTEMPTS: &str = "No attempts recorded.";
@@ -75,6 +77,9 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <span class="chip mono">{show(&vm.state)}</span>
         </p>
         <FreshnessLine freshness=vm.freshness />
+        <PhaseStrip steps=vm.phases aside=vm.aside />
+        <h2>"Runs"</h2>
+        <RunList runs=vm.runs />
         <h2>"Place history"</h2>
         <p class="muted">"Times are UTC."</p>
         <HistoryList items=vm.history empty=NO_HISTORY />
@@ -84,6 +89,45 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
         <HistoryList items=vm.deploy empty=NO_DEPLOY />
         <p class="note">{show(&vm.records_note)}</p>
     }
+}
+
+/// The phases in order; the one the issue is in is `aria-current` and strong, so it is told apart without colour.
+#[component]
+fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoView {
+    let aside = aside.map(|text| view! { <p class="note">{text}</p> });
+    view! {
+        <ol class="row phases" aria-label="Phases">
+            {steps
+                .into_iter()
+                .map(|step| {
+                    let here = (step.step == crate::issue::vm::Step::Here).then_some("step");
+                    let name = match here {
+                        Some(_) => view! { <strong>{step.name}</strong> }.into_any(),
+                        None => step.name.into_any(),
+                    };
+                    view! {
+                        <li class=step.step.class() aria-current=here>
+                            {name}
+                        </li>
+                    }
+                })
+                .collect_view()}
+        </ol>
+        {aside}
+    }
+}
+
+#[component]
+fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
+    if runs.is_empty() {
+        return view! { <p class="muted">{NO_RUNS}</p> }.into_any();
+    }
+    view! {
+        <ul class="stack">
+            {runs.into_iter().map(|run| view! { <li class="detail"><RunLine run=run /></li> }).collect_view()}
+        </ul>
+    }
+    .into_any()
 }
 
 #[component]
@@ -293,7 +337,7 @@ mod tests {
         for want in ["Widen the street editor", "CLM-904", "cityloom", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert!(hrefs(&h).contains(&"#/line/cityloom"), "{h}");
+        assert!(hrefs(&h).contains(&"#/pipeline/cityloom"), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))), "{h}");
     }
 
@@ -314,7 +358,7 @@ mod tests {
         assert_eq!(
             items,
             [
-                "2024-02-29 13:40 UTC - Implement loop - to build",
+                "2024-02-29 13:40 UTC - Build loop - to build",
                 "2024-02-29 13:06 UTC - Intake loop - triaged, to plan",
                 "2024-02-29 12:33 UTC - Intake loop - to triage"
             ]
@@ -390,7 +434,7 @@ mod tests {
 
     #[test]
     fn loading_and_a_poll_failure_with_the_last_data() {
-        assert!(said(&render_page(&Feed::default())).contains("Waiting for the first reading from the line."));
+        assert!(said(&render_page(&Feed::default())).contains("Waiting for the first reading from the store."));
         let mut feed = Feed::<Issue>::default();
         feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_709_214_720);
         feed.apply(Err(ApiFailure::Unreachable), 1_709_214_725);
@@ -414,9 +458,27 @@ mod tests {
         for tag in ["img", "script", "svg", "b", "iframe"] {
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/line/")), "{h}");
+        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/pipeline/") || h.starts_with("#/run/")), "{h}");
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
+    }
+
+    #[test]
+    fn the_strip_marks_the_current_phase_and_the_runs_link_to_theirs() {
+        let h = render(&sample::issue());
+        let steps = tags(&h, "li");
+        let current: Vec<_> = steps.iter().filter(|t| attr(t, "aria-current") == Some("step")).collect();
+        assert_eq!(current.len(), 1, "{h}");
+        assert_eq!(attr(current[0], "class"), Some("chip phase here"));
+        assert_eq!(tags(&h, "strong").len(), 1, "{h}");
+        let text = said(&h);
+        assert!(text.contains("IntakeBuildMergeDeploy"), "{text}");
+        assert!(text.contains("Build run: blocked at review: reviewed not passed (two findings)"), "{text}");
+        let runs: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/run/")).collect();
+        assert_eq!(runs, ["#/run/8", "#/run/5"]);
+        let mut i = sample::issue();
+        i.runs.clear();
+        assert!(said(&render(&i)).contains("No runs recorded yet."));
     }
 
     #[test]

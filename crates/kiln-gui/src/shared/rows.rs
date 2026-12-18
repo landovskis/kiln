@@ -74,7 +74,8 @@ mod tests {
 
     #[test]
     fn only_the_exact_spelling_of_a_known_route_is_accepted() {
-        for ok in ["#/overview", "#/morning", "#/attention", "#/health", "#/line", "#/line/cityloom", "#/line/a%20b", "#/issue/CLM-904"] {
+        for ok in ["#/overview", "#/morning", "#/attention", "#/health", "#/pipeline", "#/pipeline/cityloom", "#/pipeline/a%20b", "#/issue/CLM-904", "#/run/12"]
+        {
             assert_eq!(checked_href(ok).as_deref(), Some(ok), "{ok}");
         }
         for bad in [
@@ -91,7 +92,9 @@ mod tests {
             " #/overview",
             "#/overview ",
             "#/overview/",
-            "#/line/a%2fb ",
+            "#/pipeline/a%2fb ",
+            "#/line/cityloom",
+            "#/run/012",
         ] {
             assert_eq!(checked_href(bad), None, "{bad:?}");
         }
