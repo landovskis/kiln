@@ -136,6 +136,20 @@ CREATE TABLE merge_passes (
 );";
 
 /// The task runner's tables, as `kiln/src/store/runs.rs` makes them.
+/// The daemon's tables, as `kiln`'s store makes them.
+const DAEMON_TABLES: &str = "CREATE TABLE wakeups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, project TEXT, issue TEXT, reason TEXT NOT NULL,
+    queued_at INTEGER NOT NULL, not_before INTEGER NOT NULL, taken_at INTEGER, done_at INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0, restarts INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE deliveries (source TEXT NOT NULL, id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (source, id));
+CREATE TABLE daemon_loops (
+    kind TEXT PRIMARY KEY, consecutive_timeouts INTEGER NOT NULL DEFAULT 0, consecutive_panics INTEGER NOT NULL DEFAULT 0,
+    backoff_until INTEGER, last_run_started INTEGER, last_run_ended INTEGER, last_outcome TEXT, last_sweep INTEGER
+);
+CREATE TABLE hook_sources (source TEXT PRIMARY KEY, last_delivery INTEGER, last_warned INTEGER, silent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE daemon_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);";
+
 const RUN_TABLES: &str = "CREATE TABLE loop_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     repo TEXT NOT NULL,
@@ -170,6 +184,7 @@ pub fn full(path: &Path) -> Connection {
     db.execute_batch(DECISIONS_NEW).unwrap();
     db.execute_batch(OTHER_TABLES).unwrap();
     db.execute_batch(RUN_TABLES).unwrap();
+    db.execute_batch(DAEMON_TABLES).unwrap();
     db
 }
 

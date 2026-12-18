@@ -1,5 +1,6 @@
 //! The Kiln GUI server: reads the coordinator store and answers the browser.
 
+pub mod daemon;
 pub mod hidden;
 pub mod http;
 pub mod judging;

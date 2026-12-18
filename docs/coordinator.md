@@ -402,8 +402,10 @@ Security:
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.
 
-Not recorded yet: providers, the queue, webhooks and the sweep show as unavailable until phase 3 (the daemon). Judging
-runs and hidden-test reports show as unavailable until a source is wired.
+Health reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
+(the queue), and when each webhook source was last heard. Until a daemon has started on the database those three show
+as not recorded. Providers' limits are not stored yet and always show as not recorded. Judging runs and hidden-test
+reports show as unavailable until a source is wired.
 
 The titles, states and pull requests of issues come from the store's new nullable columns. Rows written before those
 columns existed show their keys only.
