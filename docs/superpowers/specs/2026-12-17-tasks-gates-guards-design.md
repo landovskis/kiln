@@ -57,11 +57,15 @@ says "Kiln guard" where it could be read either way.
 
 ## Non-goals
 
-- No change to what any loop reads, writes or decides. This is a change of shape.
-- No change to the records Kiln posts (`**Factory · …**`), which the skills and the other loops read.
+- Moving a loop onto the runner changes no behaviour: what it reads, writes and decides stays the same, and its tests pass
+  unchanged (steps 1 to 6 of **Order and checks**).
+- The changes of behaviour are only those this note names, each a step of its own with its own tests: a batch per flow, the
+  blockers (merge and deploy wait; a cancelled blocker hands back), products and repositories in parallel, and the CI flow.
+- No change to the records Kiln posts (`**Factory · …**`), which the skills and the other loops read; hand-backs use today's
+  form (a label and a comment). The CI flow's `Flow: ci` is the one addition, outside Kiln first (step 10).
 - No change to the sandbox, the stations' prompts or `gate.py`.
 - No new store table in the first step (see **Recording**).
-- No change to the daemon's queue, sweep or webhooks.
+- No change to the daemon's queue of wake-ups, its sweep or its webhooks; its workers change only for step 9.
 
 ## What exists today
 
@@ -271,6 +275,14 @@ depends on other work reaches `main` and the live site after it, whichever repos
   while one of its blockers is not done, so an issue is never shown deployed before the work it needs. This covers a blocker
   added after the merge.
 
+**A cancelled blocker hands the issue back to a person.** A blocker whose Linear state is of the `canceled` type (Canceled,
+and Duplicate, which Linear gives the same type) will never be done, so waiting on it would wait for good. In whichever of the
+three phases meets it, the loop hands the issue back: the needs-review label and a comment naming the cancelled blocker,
+posted once (an issue already handed back for the same blocker is not handed back again, as the intake does for a question
+today). The person decides: remove the relation, point it at the issue that replaces the blocker, or cancel the issue too;
+once the label is lifted the issue goes on from where it was. Today the queue counts a cancelled blocker as open and skips
+the issue on every pass, saying nothing; this replaces that silence with a hand-back.
+
 A blocker is done as the queue counts it today: its Linear state is of the `completed` type. The deploy loop moves an issue to
 Done only after its `deployed` record, so a done blocker is a deployed one; a blocker that is merged and waiting for its
 deploy is still in review, and is not done. The check is the queue's, read from Linear's `inverseRelations`, so it sees
@@ -466,9 +478,10 @@ Each step is test-driven and passes `just check` on its own:
    and pass, so the shadow pass and the GUI see the same places.
 7. A batch per flow: the merge loop's dispatch, records and resume read the integration PRs of one flow; its tests show two
    flows' approved PRs going into two batches, one after the other.
-8. Merge and deploy wait for blockers: the merge loop leaves out a PR whose issue has a blocker not done, and the deploy loop
-   does not post `deployed` or close an issue before its blockers are done; the queue's blocker read is shared by the three.
-   Its tests show a blocked PR left out of a batch and taken by the first batch after its blocker's deploy.
+8. Blockers: the merge loop leaves out a PR whose issue has a blocker not done, and the deploy loop does not post `deployed` or
+   close an issue before its blockers are done; a cancelled blocker hands the issue back in all three phases; the queue's
+   blocker read (which tells cancelled from open) is shared by the three. Its tests show a blocked PR left out of a batch and
+   taken by the first batch after its blocker's deploy, and a cancelled blocker handed back once in each phase.
 9. Products and repositories in parallel: workers, locks and `daemon_loops` keyed by repository and loop (product and loop for
    intake and ideate); the pass tables gain the repository; a configured `integration_dir` made a parent; the heavy-step limit
    and a Claude stop shared across all. Its tests run two products, one of them with two repositories, at once over fakes, and
@@ -486,8 +499,9 @@ Each loop moves in a pull request of its own.
 - **A blocker in the same batch.** Merge waits for a blocker to be *done*, that is deployed, so an issue and its blocker in the
   same repository and flow go out in two batches, one deploy apart. Letting them share one batch (one merge commit deploys
   both) would save a deploy; it is not proposed.
-- **A cancelled blocker.** Only the `completed` type counts as done, so a cancelled blocker blocks for good, in the queue today
-  and in merge and deploy here. Whether a cancelled blocker releases the issue, or hands it to a person, is to be decided.
+- **Who answers a cancelled blocker.** The hand-back waits for the label to be lifted. If the person lifts it and leaves the
+  cancelled blocker in place, the next pass would hand back again; whether a person's comment after the hand-back (as a
+  `continue` does in the build phase today) lets the issue go on past that blocker is to be decided.
 - **Batches at once.** Batches are per flow and dispatched one at a time (see **A batch per flow**). Running two flows'
   batches at once would need `deploy_clear()` per flow, an open stop and an integration worktree per flow, and a way to tell
   which deploy covers which merge when two merges reach `main` close together. Not proposed.
