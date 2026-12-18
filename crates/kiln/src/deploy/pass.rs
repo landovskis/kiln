@@ -360,15 +360,26 @@ fn deployed_body(d: &Deployed) -> String {
     }
 }
 
+/// The item of the run a pass records when it writes nothing.
+const PASS_ITEM: &str = "pass";
+
 /// Applies the actions, each issue's steps in order; a step that fails stops
-/// that issue only. Every action is also stored. `Err` lists the failures, each
-/// naming its issue.
+/// that issue only. Every action is also stored, with its run. A pass that writes
+/// nothing (no action, or only waits) records one finished run of its own, item
+/// `pass`, so the deploy loop's last run shows it ran. `Err` lists the failures,
+/// each naming its issue.
 pub fn apply(actions: &[Action], cfg: &Config, w: &Writes, now: i64) -> Result<(), Vec<String>> {
     // Without a store the actions could not be recorded: write nothing.
     let Some(store) = w.store else {
         return Err(vec!["no store to record the actions in".to_string()]);
     };
     let mut failures = Vec::new();
+    if actions.iter().all(|a| matches!(a, Action::Wait { .. })) {
+        let pass = kiln_core::run::RunView { item: PASS_ITEM, ended: &kiln_core::run::Ended::Finished, tasks: Vec::new() };
+        if let Err(e) = store.record_loop_run(&cfg.repo, "deploy", now, &pass) {
+            failures.push(format!("the pass's run could not be stored: {e}"));
+        }
+    }
     for action in actions {
         let (identifier, merge_sha, kind, writes, branch, body) = match action {
             Action::Wait { .. } => continue,
@@ -1062,10 +1073,36 @@ mod tests {
     }
 
     #[test]
+    fn a_live_pass_that_writes_nothing_records_one_run_for_the_pass() {
+        let w = World::new(vec![], FakeDeploys::batch(facts(deployed_run())));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(report.plan.actions.is_empty() && report.failures.is_empty(), "{report:?}");
+        let runs = w.store.loop_runs();
+        let got: Vec<_> = runs.iter().map(|r| (r.2.as_str(), r.3.as_str(), r.4, r.5.as_str())).collect();
+        assert_eq!(got, [("deploy", "pass", NOW, "finished")]);
+        assert!(w.store.run_rows("task_runs", runs[0].0).is_empty());
+
+        let waiting = batch_world(run(RunStatus::InProgress, vec![]));
+        deploy_once(&waiting.reads(), &waiting.writes(), false, NOW);
+        let got: Vec<_> = waiting.store.loop_runs().iter().map(|r| (r.3.clone(), r.5.clone())).collect();
+        assert_eq!(got, [("pass".to_string(), "finished".to_string())], "a pass that only waits wrote nothing either");
+    }
+
+    #[test]
+    fn a_pass_that_writes_records_its_actions_runs_and_no_pass_run() {
+        let w = batch_world(deployed_run());
+        deploy_once(&w.reads(), &w.writes(), false, NOW);
+        assert!(w.store.loop_runs().iter().all(|r| r.3 != "pass"));
+    }
+
+    #[test]
     fn a_dry_run_records_no_run() {
         let w = batch_world(deployed_run());
         deploy_once(&w.reads(), &w.writes(), true, NOW);
         assert!(w.store.loop_runs().is_empty());
+        let idle = World::new(vec![], FakeDeploys::batch(facts(deployed_run())));
+        deploy_once(&idle.reads(), &idle.writes(), true, NOW);
+        assert!(idle.store.loop_runs().is_empty(), "not even the pass's own run");
     }
 
     #[test]
