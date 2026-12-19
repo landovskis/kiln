@@ -297,6 +297,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         gh: &sources.reads,
         batch: &batch,
         main_dir,
+        // The default is already plain (`config::worktrees_dir`); a configured `integration_dir` may still hold `..`.
         worktree: lexically_normal(&merge.integration_dir),
         scratch: scratch.0.clone(),
         repo: &cfg.repo,

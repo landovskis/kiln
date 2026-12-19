@@ -215,9 +215,9 @@ impl Config {
 pub struct ImplementConfig {
     /// Whether the implement loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
-    /// Where each issue's sandbox imports and captures are staged. Default: `<main checkout>/../worktrees/implement-scratch`.
+    /// Where each issue's sandbox imports and captures are staged. Default: `implement-scratch` in `BESIDE_MAIN`, whatever the `worktrees` key says.
     pub scratch_dir: PathBuf,
-    /// Where gate and capture logs are kept. Default: `<main checkout>/../worktrees/implement-logs`.
+    /// Where gate and capture logs are kept. Default: `implement-logs` in `BESIDE_MAIN`, whatever the `worktrees` key says.
     pub logs_dir: PathBuf,
     /// How many heavy steps (site build, tests gate, evidence capture builds) run at once.
     pub heavy_limit: u32,
@@ -277,7 +277,7 @@ pub struct SonarConfig {
 pub struct MergeConfig {
     /// Whether the merge loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
-    /// The integration worktree (the runbook's `<W>`). Default: `<main checkout>/../worktrees/integration`.
+    /// The integration worktree (the runbook's `<W>`). Default: `integration` in `BESIDE_MAIN`, whatever the `worktrees` key says.
     pub integration_dir: PathBuf,
     /// How long the batch's test run may take, in minutes. Default 180.
     pub test_timeout_minutes: u32,
@@ -809,7 +809,7 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
             false
         }
     };
-    let mut integration_dir = main_checkout.join("..").join("worktrees").join("integration");
+    let mut integration_dir = worktrees_dir(main_checkout, BESIDE_MAIN).join("integration");
     match table.get("integration_dir") {
         None => {}
         Some(toml::Value::String(s)) if !s.trim().is_empty() => {
@@ -980,8 +980,8 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             default
         }
     };
-    let scratch_dir = path(table, "implement", "scratch_dir", main_checkout.join("..").join("worktrees").join("implement-scratch"), &mut problems);
-    let logs_dir = path(table, "implement", "logs_dir", main_checkout.join("..").join("worktrees").join("implement-logs"), &mut problems);
+    let scratch_dir = path(table, "implement", "scratch_dir", worktrees_dir(main_checkout, BESIDE_MAIN).join("implement-scratch"), &mut problems);
+    let logs_dir = path(table, "implement", "logs_dir", worktrees_dir(main_checkout, BESIDE_MAIN).join("implement-logs"), &mut problems);
     // A whole number above 0 (and within `max`), or the default when the key is absent.
     let number = |key: &str, default: u64, max: u64, problems: &mut Vec<String>| match table.get(key) {
         None => default,
@@ -1181,6 +1181,22 @@ pub fn pairings(kiln_toml: &Path) -> Result<Option<Pairings>, Vec<String>> {
     }))
 }
 
+/// The worktrees directory beside the main checkout, relative to it: where the integration, scratch and logs directories
+/// are by default (whatever the factory's `worktrees` key says), and where a `[workspace]` clone must keep its worktrees.
+pub(crate) const BESIDE_MAIN: &str = "../worktrees";
+
+/// The worktrees directory with no `.` or `..`, so an issue's worktree has one absolute name a station's sandbox can
+/// mount and recreate inside (`<main>/../worktrees` does not resolve there: it has no `main`). The root's links are
+/// resolved first, so `..` names the directory the OS and git see. A root that is not there is resolved by name if
+/// absolute, and left as it is if relative.
+pub(crate) fn worktrees_dir(root: &Path, worktrees: &str) -> PathBuf {
+    match std::fs::canonicalize(root) {
+        Ok(real) => crate::loops::lexically_normal(&real.join(worktrees)),
+        Err(_) if root.is_absolute() => crate::loops::lexically_normal(&root.join(worktrees)),
+        Err(_) => root.join(worktrees),
+    }
+}
+
 /// Reads the factory's configuration under `root` and Kiln's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
@@ -1346,7 +1362,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
-        worktrees: root.join(worktrees),
+        worktrees: worktrees_dir(root, &worktrees),
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1646,13 +1662,41 @@ mod tests {
         assert!(problems.contains("[[projects]] cannot be used with [workspace]; list the team's projects by team"), "{problems}");
     }
 
+    /// A station's sandbox mounts an issue's worktree by its path and clones to that path inside, where `main/..`
+    /// does not resolve (there is no `main` there): the default `../worktrees` is resolved by name.
+    #[test]
+    fn the_worktrees_directory_is_named_without_dot_dot() {
+        let (dir, token) = setup();
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
+        assert!(!cfg.worktrees.components().any(|c| c == std::path::Component::ParentDir), "{}", cfg.worktrees.display());
+        assert!(cfg.worktrees.is_absolute(), "{}", cfg.worktrees.display());
+        // A root that is not there yet (nothing to resolve links in) is resolved by name; a relative one is kept.
+        assert_eq!(worktrees_dir(Path::new("/nonexistent/ws/main"), "../worktrees"), PathBuf::from("/nonexistent/ws/worktrees"));
+        assert_eq!(worktrees_dir(Path::new("nonexistent/main"), "../worktrees"), PathBuf::from("nonexistent/main/../worktrees"));
+    }
+
+    /// `..` after a link names the link target's parent, as git and the OS see it: a root reached by a link gives the
+    /// same worktrees directory as its real path, whichever of the two a caller passes.
+    #[test]
+    fn a_root_reached_by_a_link_gives_the_worktrees_beside_its_real_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("data").join("main");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(&real, link.join("main")).unwrap();
+        let beside_real = std::fs::canonicalize(dir.path()).unwrap().join("data").join("worktrees");
+        assert_eq!(worktrees_dir(&link.join("main"), "../worktrees"), beside_real);
+        assert_eq!(worktrees_dir(&real, "../worktrees"), beside_real);
+    }
+
     #[test]
     fn the_factory_config_is_read_into_place_names() {
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.repo, "alandovskis/cityloom");
-        assert_eq!(cfg.worktrees, dir.path().join("../worktrees"));
+        assert_eq!(cfg.worktrees, fs::canonicalize(dir.path()).unwrap().parent().unwrap().join("worktrees"));
         assert_eq!(cfg.place.fallback, ["Triage", "Backlog"]);
         assert_eq!(cfg.place.closed, ["Done", "Canceled", "Duplicate"]);
         assert_eq!(cfg.place.wait_labels.len(), 4);
@@ -1810,7 +1854,7 @@ mod tests {
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [merge]");
         let m = cfg.merge().expect("merge");
         assert!(!m.enabled);
-        assert_eq!(m.integration_dir, dir.path().join("..").join("worktrees").join("integration"));
+        assert_eq!(m.integration_dir, worktrees_dir(dir.path(), BESIDE_MAIN).join("integration"));
         assert_eq!(m.test_timeout_minutes, 180);
         assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap(), m);
         // Good values are read.
@@ -2083,8 +2127,8 @@ mod tests {
         assert_eq!(i.max_import_bytes, 5 * 1024 * 1024);
         assert_eq!((i.gate_docs_timeout_min, i.gate_tests_timeout_min), (30, 120));
         assert_eq!(i.pre_implement_timeout_min, 30);
-        assert_eq!(i.scratch_dir, dir.path().join("../worktrees/implement-scratch"));
-        assert_eq!(i.logs_dir, dir.path().join("../worktrees/implement-logs"));
+        assert_eq!(i.scratch_dir, worktrees_dir(dir.path(), BESIDE_MAIN).join("implement-scratch"));
+        assert_eq!(i.logs_dir, worktrees_dir(dir.path(), BESIDE_MAIN).join("implement-logs"));
         assert_eq!(i.sonar, None);
     }
 
