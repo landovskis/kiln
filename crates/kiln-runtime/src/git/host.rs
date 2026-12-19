@@ -17,8 +17,9 @@ use crate::shared::source::SecretString;
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The identity of every commit Kiln makes or has made: the evidence commits here, and a station's in its sandbox
+/// The identity of every commit Kiln pushes: the evidence commits here, and a station's in its sandbox
 /// (`sandbox::runner::setup_commands`). The `-c` forms below must spell the same values; a test holds them together.
+/// (`kiln login`'s throwaway local repository, in the `kiln` crate, commits as `kiln@localhost` and is never pushed.)
 pub(crate) const COMMIT_NAME: &str = "Kiln";
 pub(crate) const COMMIT_EMAIL: &str = "kiln@users.noreply.github.com";
 /// The identity of the evidence commits, fixed and exact: an unattended pass has no person's `user.name`, and a
