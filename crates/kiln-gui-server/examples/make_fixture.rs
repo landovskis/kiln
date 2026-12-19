@@ -293,6 +293,17 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             }
         }
     }
+    // The plan loop's runs, one per issue of a plan pass below: a plan posted and a hand-back, then a stop on Claude's limit.
+    let stopped = ("stopped", None, None, None, None, Some("Claude limit reached"), Some("the Claude usage limit was reached"));
+    for (issue, end, task, outcome, detail, ago) in [
+        ("CLM-103", testdb::FINISHED, "plan", "ran", "plan posted", 11 * HOUR + 27 * MIN),
+        ("CLM-106", testdb::FINISHED, "hand back", "ran", "the plan failed its checks twice", 11 * HOUR + 28 * MIN),
+        ("CLM-102", stopped, "plan", "stop", "Claude limit reached: the Claude usage limit was reached", 3 * HOUR + 30 * MIN - 30),
+    ] {
+        let id = testdb::loop_run(db, REPO, "plan", issue, at(ago), end);
+        db.execute("INSERT INTO task_runs (run_id, seq, task) VALUES (?1, 0, ?2)", params![id, task]).unwrap();
+        db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, 0, 1, ?2, ?3)", params![id, outcome, detail]).unwrap();
+    }
     // Intake passes, plan passes, then merge passes; the latest of each is the newest.
     for (start_ago, took, taken, planned, handed_back, stopped_on) in
         [(20 * HOUR, 60, 3, 0, 0, None), (12 * HOUR, 45, 2, 0, 1, None), (4 * HOUR, 70, 1, 0, 0, Some("the Linear queue was unreachable"))]

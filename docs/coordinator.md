@@ -258,7 +258,9 @@ state only and takes no new issue.
   plan` for each issue a pass would plan.
 - A lock file `plan.lock` beside the database keeps two plan passes from running at once; it is not intake's lock, so a
   plan pass and an intake pass run side by side. Each live pass records a row in the database's `plan_passes` table and
-  prints the `Kiln plan · last pass ...` status line.
+  prints the `Kiln plan · last pass ...` status line. It also records a loop run (phase `plan`, in `loop_runs`) for each
+  issue it planned, handed back, failed to plan or stopped on, its one task `plan` or `hand back`; a pass with no such
+  issue records one finished run of item `pass`. The GUI's Plan column shows the newest.
 - It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` section, `sbx`,
   the Claude sign-in). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude sign-out or
   limit stops it the same way.

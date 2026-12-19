@@ -500,22 +500,33 @@ fn finish_pass(
     ok
 }
 
-/// What follows `plan_once`: prints the report; for a live pass (`log` is `Some`) records its row in `plan_passes` and
-/// prints the status line. Answers whether the pass succeeded, as `finish_pass` does.
+/// What follows `plan_once`: prints the report; for a live pass (`log` is `Some`, with the repository) records each
+/// issue's run of the plan loop in `loop_runs` (one run of item `pass` when there was none), then the pass's row in
+/// `plan_passes`, and prints the status line. Answers whether the pass succeeded, as `finish_pass` does.
 fn finish_plan_pass(
     report: &intake::pass::IntakeReport,
     dry_run: bool,
     (started_at, ended_at): (i64, i64),
     interrupted: bool,
-    log: Option<&store::Store>,
+    log: Option<(&store::Store, &str)>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
     let (text, mut ok) = intake::pass::render_plan_report(report, dry_run);
     let _ = write!(out, "{text}");
-    let Some(log) = log.filter(|_| !dry_run) else {
+    let Some((log, repo)) = log.filter(|_| !dry_run) else {
         return ok;
     };
+    // Each issue's run of the plan loop; a pass that ran none records one finished run of its own, item `pass`, so the
+    // loop's last run shows it ran.
+    let idle = kiln_core::run::RunView { item: "pass", ended: &kiln_core::run::Ended::Finished, tasks: Vec::new() };
+    let views: Vec<_> = if report.plan_runs.is_empty() { vec![idle] } else { report.plan_runs.iter().map(|r| r.view()).collect() };
+    for view in &views {
+        if let Err(e) = log.record_loop_run(repo, "plan", ended_at, view) {
+            let _ = writeln!(err, "the plan run of {} could not be recorded: {e}", view.item);
+            ok = false;
+        }
+    }
     let row = store::PlanPass { started_at, ended_at, planned: report.planned, handed_back: report.handed_back, stopped_on: stopped_on(report, interrupted) };
     match log.record_plan_pass(&row).and_then(|()| log.last_plan_pass()) {
         Ok(last) => {
@@ -952,15 +963,44 @@ mod tests {
         let store = store::Store::open(&dir.path().join("t.db")).unwrap();
         let report = intake::pass::IntakeReport { planned: 2, handed_back: 1, lines: vec!["CLM-1 t: plan posted".into()], ..Default::default() };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(finish_plan_pass(&report, false, (10, 20), false, Some(&store), &mut out, &mut err));
+        assert!(finish_plan_pass(&report, false, (10, 20), false, Some((&store, "o/r")), &mut out, &mut err));
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with("Plan: 2 planned, 1 handed back\n") && out.contains("Kiln plan · last pass"), "{out}");
         assert_eq!(store.last_plan_pass().unwrap(), Some(store::PlanPass { started_at: 10, ended_at: 20, planned: 2, handed_back: 1, stopped_on: None }));
         // A dry run leaves no row.
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert!(finish_plan_pass(&intake::pass::IntakeReport::default(), true, (30, 40), false, Some(&store), &mut out, &mut err));
+        assert!(finish_plan_pass(&intake::pass::IntakeReport::default(), true, (30, 40), false, Some((&store, "o/r")), &mut out, &mut err));
         assert!(String::from_utf8(out).unwrap().starts_with("Plan (dry run): idle"));
         assert_eq!(store.last_plan_pass().unwrap().unwrap().started_at, 10);
+    }
+
+    #[test]
+    fn a_live_plan_pass_records_a_loop_run_per_issue_and_one_for_an_idle_pass() {
+        use kiln_core::run::Ended;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::Store::open(&dir.path().join("t.db")).unwrap();
+        let run = |item: &str, task, ended| intake::pass::PlanRun { item: item.into(), task, ran: kiln_core::task::Ran::Ran("x".into()), ended };
+        let report = intake::pass::IntakeReport {
+            planned: 1,
+            lines: vec!["CLM-1 t: plan posted".into()],
+            plan_runs: vec![
+                run("CLM-1", intake::pass::PLAN_TASK, Ended::Finished),
+                run("CLM-2", intake::pass::PLAN_TASK, Ended::FailedAt { task: intake::pass::PLAN_TASK, why: "boom".into() }),
+            ],
+            ..Default::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        finish_plan_pass(&report, false, (10, 20), false, Some((&store, "o/r")), &mut out, &mut err);
+        let got: Vec<_> = store.loop_runs().into_iter().map(|r| (r.2, r.3, r.4, r.5, r.6)).collect();
+        let s = |v: &str| v.to_string();
+        assert_eq!(got, [(s("plan"), s("CLM-1"), 20, s("finished"), None), (s("plan"), s("CLM-2"), 20, s("failed"), Some(s(intake::pass::PLAN_TASK)))]);
+        // An idle live pass records one finished run of its own, item `pass`; a dry run records none.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        finish_plan_pass(&intake::pass::IntakeReport::default(), true, (30, 40), false, Some((&store, "o/r")), &mut out, &mut err);
+        assert_eq!(store.loop_runs().len(), 2);
+        finish_plan_pass(&intake::pass::IntakeReport::default(), false, (50, 60), false, Some((&store, "o/r")), &mut out, &mut err);
+        let last = store.loop_runs().pop().unwrap();
+        assert_eq!((last.2.as_str(), last.3.as_str(), last.4, last.5.as_str()), ("plan", "pass", 60, "finished"));
     }
 
     #[test]

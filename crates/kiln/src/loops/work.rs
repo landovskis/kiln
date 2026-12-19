@@ -173,7 +173,15 @@ fn intake_pass_once(
     let started_at = now();
     if phase == Phase::Plan {
         let report = pass::plan_once(&env, &linear, opts);
-        let ok = crate::finish_plan_pass(&report, opts.dry_run, (started_at, now()), sandbox::interrupted(), store.as_ref(), out, err);
+        let ok = crate::finish_plan_pass(
+            &report,
+            opts.dry_run,
+            (started_at, now()),
+            sandbox::interrupted(),
+            store.as_ref().map(|s| (s, cfg.repo.as_str())),
+            out,
+            err,
+        );
         return Ok(IntakeEnd::Done { ok, changed: plan_changed(&report, opts.dry_run) });
     }
     let report = pass::intake_once(&env, &sources, opts);
