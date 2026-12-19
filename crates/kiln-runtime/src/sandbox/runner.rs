@@ -570,7 +570,16 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         return Err((format!("the sandbox could not be created: {}", clip(&describe(&e), secrets)), "the sandbox could not be created".to_string()));
     }
     let clone = source.to_string_lossy();
-    for (index, step) in setup_commands(cfg.restricted_uid, &clone).iter().enumerate() {
+    // A linked worktree is mounted read-only, and the sandbox's own clone is made from it at the worktree's path (`sbx`
+    // clones a plain repository there itself). It belongs to the station's user, who commits in it when the station writes.
+    let mut steps = Vec::new();
+    if crate::sandbox::worktree_common_dir(source).is_some() {
+        let owner = format!("{0}:{0}", cfg.restricted_uid);
+        steps.extend(crate::sandbox::clone_worktree(&clone));
+        steps.push(["chown", "-R", "-h", owner.as_str(), &clone].map(String::from).to_vec());
+    }
+    steps.extend(setup_commands(cfg.restricted_uid, &clone));
+    for (index, step) in steps.iter().enumerate() {
         // Only the command's name and status: its stderr is the sandbox's, not ours to repeat.
         let (problem, detail) = match sandbox.exec(name, ExecUser::Root, &[], None, step, STEP_TIMEOUT) {
             Ok(output) if output.status == 0 => continue,
@@ -1537,6 +1546,29 @@ mod tests {
         let refused = run_job(&fake, &store, &cfg(), &StationJob { workspace: None, ..writer_job(&issue, &[]) });
         assert!(reason(&refused).contains("workspace"), "{}", reason(&refused));
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_station_on_a_linked_worktree_works_in_its_own_clone_at_the_worktree_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = crate::sandbox::runner_testkit::linked_worktree(dir.path());
+        let (_store_dir, store) = new_store();
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        let issue = key();
+        let run = run_job(&fake, &store, &cfg(), &StationJob { workspace: Some(&work), ..writer_job(&issue, &[]) });
+        assert_eq!(run.outcome, Outcome::Succeeded, "{run:?}");
+        // The clone is made from the read-only mount, at the worktree's own path, and belongs to the station's user (a writing
+        // station commits in it); only then is the user set up.
+        let at = work.to_string_lossy().into_owned();
+        let mut expected = crate::sandbox::clone_worktree(&at);
+        expected.push(["chown", "-R", "-h", "2001:2001", &at].map(String::from).to_vec());
+        expected.extend(setup_commands(2001, &at));
+        assert_eq!(execs_of(&fake, ExecUser::Root), expected);
+        let claude = fake.calls().into_iter().find_map(|c| match c {
+            Call::Exec { user: ExecUser::Uid(2001), workdir, argv, .. } if argv[0] == "timeout" => Some(workdir),
+            _ => None,
+        });
+        assert_eq!(claude, Some(Some(at)));
     }
 
     #[test]

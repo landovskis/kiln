@@ -32,11 +32,14 @@ pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
 /// The image's rustup home, readable by every user.
 pub(crate) const RUSTUP_HOME: &str = "/opt/kiln/rustup";
 
-/// The step that puts the workspace at `CLONE`: a clone is moved, but a linked worktree is bind-mounted (`sbx` cannot clone
-/// it), and a mount cannot be moved, so it is copied: the station and the gate then work on the sandbox's own copy.
-pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<String> {
-    let verb: &[&str] = if crate::sandbox::worktree_common_dir(workspace).is_some() { &["cp", "-a"] } else { &["mv"] };
-    verb.iter().map(|s| s.to_string()).chain([workspace.to_string_lossy().into_owned(), CLONE.to_string()]).collect()
+/// The root steps that put the workspace at `CLONE`. The clone `sbx` made of a plain repository is moved. A linked worktree
+/// is mounted read-only (`sbx` cannot clone it), and the sandbox's own clone is made from that mount: a copy of the worktree
+/// would keep its `.git` file, which points at the host's git directory.
+pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<Vec<String>> {
+    if crate::sandbox::worktree_common_dir(workspace).is_some() {
+        return crate::sandbox::clone_worktree(CLONE);
+    }
+    vec![vec!["mv".to_string(), workspace.to_string_lossy().into_owned(), CLONE.to_string()]]
 }
 pub(crate) const MAIN_MOUNT: &str = "/opt/kiln/main";
 pub(crate) const TILES_MOUNT: &str = "/opt/kiln/tiles";
@@ -412,15 +415,15 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         return refused(&format!("the registries could not be allowed: {}", describe(&e)));
     }
     // The clone lands at the workspace's own path; provision.sh knows it at CLONE. No model credential is copied.
-    let setup: Vec<Vec<String>> = vec![
-        argv(&["mkdir", "-p", "/work"]),
-        place_workspace(&job.workspace),
+    let mut setup: Vec<Vec<String>> = vec![argv(&["mkdir", "-p", "/work"])];
+    setup.extend(place_workspace(&job.workspace));
+    setup.extend([
         vec!["useradd".into(), "-u".into(), uid.to_string(), "-m".into(), "-d".into(), HOME.into(), "-s".into(), "/bin/sh".into(), "station".into()],
         vec!["git".into(), "config".into(), "--file".into(), format!("{HOME}/.gitconfig"), "safe.directory".into(), CLONE.into()],
         vec!["chown".into(), "-h".into(), owner.clone(), format!("{HOME}/.gitconfig")],
         argv(&["mkdir", "-p", IN_DIR, OUT_DIR]),
         vec!["chown".into(), owner.clone(), OUT_DIR.into()],
-    ];
+    ]);
     for step in &setup {
         if interrupted() {
             return refused("interrupted");
@@ -809,15 +812,16 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_is_copied_into_place_and_a_clone_is_moved() {
+    fn a_worktree_is_cloned_into_place_from_its_read_only_mount_and_a_clone_is_moved() {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(plain.join(".git")).unwrap();
-        assert_eq!(place_workspace(&plain), vec!["mv".to_string(), plain.to_string_lossy().into_owned(), CLONE.to_string()]);
+        assert_eq!(place_workspace(&plain), vec![vec!["mv".to_string(), plain.to_string_lossy().into_owned(), CLONE.to_string()]]);
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join(".git"), "gitdir: /r/main/.git/worktrees/w\n").unwrap();
-        assert_eq!(place_workspace(&work), vec!["cp".to_string(), "-a".into(), work.to_string_lossy().into_owned(), CLONE.to_string()]);
+        // Never a copy of the worktree itself: its `.git` file would point the copy at the host's git directory.
+        assert_eq!(place_workspace(&work), crate::sandbox::clone_worktree(CLONE));
     }
 
     #[test]

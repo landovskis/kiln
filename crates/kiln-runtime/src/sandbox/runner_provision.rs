@@ -118,7 +118,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     };
     // The clone lands at the workspace's own path; provision.sh knows it at CLONE.
     let (early, late): (Vec<_>, Vec<_>) = setup_commands(uid, CLONE).into_iter().partition(|step| before_the_fetch(step));
-    let place = [argv(&["mkdir", "-p", "/work"]), place_workspace(workspace)];
+    let place: Vec<Vec<String>> = std::iter::once(argv(&["mkdir", "-p", "/work"])).chain(place_workspace(workspace)).collect();
     for (index, step) in place.iter().chain(&early).enumerate() {
         root(&format!("setup step {index}"), step, SETUP_TIMEOUT)?;
     }
@@ -208,6 +208,11 @@ mod tests {
 
     /// Runs a provisioned station (`station`, answering with its schema) against `fake`.
     fn run_provisioned(fake: &Fake, store: &Store, station: Station, role: Role) -> StationRun {
+        run_provisioned_in(fake, store, station, role, Path::new(WORKSPACE))
+    }
+
+    /// `run_provisioned` on the workspace `workspace`.
+    fn run_provisioned_in(fake: &Fake, store: &Store, station: Station, role: Role, workspace: &Path) -> StationRun {
         let dir = tempfile::tempdir().unwrap();
         let gate = gate_cfg(dir.path());
         let issue = key();
@@ -222,7 +227,7 @@ mod tests {
             station,
             schema: Some(schema),
             mode,
-            workspace: Some(Path::new(WORKSPACE)),
+            workspace: Some(workspace),
             export_from: (station != Station::ProductOwner).then(|| BASE.to_string()),
             max_bundle_bytes: 1000,
             provision: Some(role),
@@ -274,6 +279,24 @@ mod tests {
 
     fn position(list: &[String], what: &str) -> usize {
         list.iter().position(|l| l == what).unwrap_or_else(|| panic!("{what} is not in {list:#?}"))
+    }
+
+    #[test]
+    fn a_provisioned_station_on_a_linked_worktree_gets_a_clone_never_a_copy_of_the_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = crate::sandbox::runner_testkit::linked_worktree(dir.path());
+        let (_store_dir, store) = new_store();
+        let fake = implementer_fake();
+        let run = run_provisioned_in(&fake, &store, Station::Implement, Role::Gate, &work);
+        assert_eq!(run.outcome, Outcome::Succeeded, "{:?}", run.outcome);
+        // Right after `/work` is made, the clone is made from the read-only mount at CLONE; the worktree itself is never copied
+        // (its `.git` file would point the copy at the host's git directory).
+        let root = crate::sandbox::runner_testkit::execs_of(&fake, ExecUser::Root);
+        let clone = crate::sandbox::clone_worktree(CLONE);
+        assert_eq!(root[0], argv(&["mkdir", "-p", "/work"]));
+        assert_eq!(root[1..=clone.len()], clone[..]);
+        let at = work.to_string_lossy();
+        assert!(!root.iter().flatten().any(|arg| arg.as_str() == at), "{root:?}");
     }
 
     #[test]

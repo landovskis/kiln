@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 mod net;
 pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
-pub(crate) use net::worktree_common_dir;
+pub(crate) use net::{clone_worktree, worktree_common_dir};
 
 /// Set by the SIGINT and SIGTERM handlers; read by [`interrupted`] and by `Process::run_interruptible`.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -293,7 +293,22 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
         // No `--publish`: a sandbox never opens a port on the host.
         let args = net::create_args(spec)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.succeeds(&args, CREATE_TIMEOUT, true)?;
+        // A worktree's sandbox gets a new, empty, private workspace (`net::workspace_stub`); one already there is not taken
+        // over, since someone else may have put it there.
+        let stub = worktree_common_dir(&spec.source_repo).map(|_| net::workspace_stub(&spec.name));
+        if let Some(stub) = &stub {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(stub)
+                .map_err(|e| SandboxError::Failed(format!("the sandbox's workspace {} could not be made: {e}", stub.display())))?;
+        }
+        if let Err(e) = self.succeeds(&args, CREATE_TIMEOUT, true) {
+            if let Some(stub) = &stub {
+                let _ = std::fs::remove_dir_all(stub);
+            }
+            return Err(e);
+        }
         self.note_created(spec);
         Ok(())
     }
@@ -328,14 +343,28 @@ impl<R: CommandRunner> Sandbox for Sbx<R> {
 
     fn remove(&self, name: &str) -> Result<(), SandboxError> {
         self.forget(name);
-        let error = match self.succeeds(&["rm", "--force", name], QUICK_TIMEOUT, false) {
-            Ok(()) => return Ok(()),
-            Err(error @ (SandboxError::Failed(_) | SandboxError::TimedOut)) => error,
-            Err(other) => return Err(other),
+        let removed = match self.succeeds(&["rm", "--force", name], QUICK_TIMEOUT, false) {
+            Ok(()) => Ok(()),
+            // sbx has no stable "not found" text; ask the listing instead of guessing at it.
+            // A removal that failed or hung is a removal only if the sandbox is gone.
+            Err(error @ (SandboxError::Failed(_) | SandboxError::TimedOut)) => {
+                if self.list_named(name)?.iter().any(|n| n == name) {
+                    Err(error)
+                } else {
+                    Ok(())
+                }
+            }
+            Err(other) => Err(other),
         };
-        // sbx has no stable "not found" text; ask the listing instead of guessing at it.
-        // A removal that failed or hung is a removal only if the sandbox is gone.
-        if self.list_named(name)?.iter().any(|n| n == name) { Err(error) } else { Ok(()) }
+        // The workspace of a worktree's sandbox goes with the sandbox (a sandbox of a plain repository has none). Not
+        // following links: `remove_dir_all` removes a link, never what it points to.
+        if removed.is_ok() {
+            match std::fs::remove_dir_all(net::workspace_stub(name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("kiln: the workspace of sandbox {name} was not removed: {e}"),
+                _ => {}
+            }
+        }
+        removed
     }
 
     fn list_named(&self, prefix: &str) -> Result<Vec<String>, SandboxError> {
@@ -503,6 +532,43 @@ mod tests {
    "last_used_at": "2026-12-03T13:08:54.793777Z", "cpus": 2, "memory": "4g", "memory_mib": 4096, "created_at": "2026-12-03T12:43:08Z"},
   {"name": "kiln-clm-12", "id": "x", "agent": "claude", "status": "running"}
 ]"#;
+
+    #[test]
+    fn a_worktree_sandbox_gets_an_empty_workspace_of_its_own_and_removal_deletes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("clm-12");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(".git"), format!("gitdir: {}/main/.git/worktrees/clm-12\n", dir.path().display())).unwrap();
+        let name = format!("kiln-stub-test-{}", std::process::id());
+        let spec = SandboxSpec {
+            name: name.clone(),
+            source_repo: work,
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
+        let stub = net::workspace_stub(&name);
+        let fake = Fake::new(vec![out(0, "", ""), out(0, "", "")]);
+        let sbx = Sbx::new(&fake);
+        sbx.create(&spec).unwrap();
+        assert!(stub.is_dir() && std::fs::read_dir(&stub).unwrap().next().is_none(), "made, and empty");
+        assert_eq!(fake.calls.borrow()[0].1[2], stub.to_string_lossy());
+        // Whatever the station left there goes with the sandbox.
+        std::fs::write(stub.join("left"), "x").unwrap();
+        sbx.remove(&name).unwrap();
+        assert!(!stub.exists());
+        // A create that fails leaves no directory behind, and a directory that is already there is not taken over.
+        let fake = Fake::new(vec![out(1, "", "boom")]);
+        assert!(Sbx::new(&fake).create(&spec).is_err());
+        assert!(!stub.exists());
+        std::fs::create_dir(&stub).unwrap();
+        let fake = Fake::new(vec![]);
+        assert!(Sbx::new(&fake).create(&spec).is_err(), "a directory of that name already exists");
+        assert!(fake.calls.borrow().is_empty(), "no sandbox is made");
+        std::fs::remove_dir(&stub).unwrap();
+    }
 
     #[test]
     fn create_uses_the_fixed_flags_and_never_publishes_a_port() {

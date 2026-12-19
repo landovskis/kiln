@@ -297,6 +297,15 @@ pub(crate) fn execs_of(fake: &Fake, user: ExecUser) -> Vec<Vec<String>> {
 
 pub(crate) const WORKSPACE: &str = "/work/clm-12";
 
+/// A linked worktree `clm-12` in `dir`, as far as Kiln looks at one: a `.git` file that points into the repository's git
+/// directory (`<dir>/main/.git`).
+pub(crate) fn linked_worktree(dir: &std::path::Path) -> std::path::PathBuf {
+    let work = dir.join("worktrees").join("clm-12");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join(".git"), format!("gitdir: {}/main/.git/worktrees/clm-12\n", dir.display())).unwrap();
+    work
+}
+
 /// The git subcommand of an argument vector (after `git` and its global options).
 fn git_command(argv: &[String]) -> &str {
     argv.iter().skip(1).find(|a| !a.starts_with("--")).map_or("", String::as_str)
