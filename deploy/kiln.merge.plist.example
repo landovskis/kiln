@@ -15,7 +15,7 @@
   <string>app.cityloom.kiln.merge</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln</string>
+    <string>/path/to/kiln-runtime</string>
     <string>merge</string>
     <string>once</string>
     <string>--config</string>

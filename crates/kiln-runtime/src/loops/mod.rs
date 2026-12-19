@@ -1,4 +1,4 @@
-//! The deploy and merge loops as plain functions: the commands (`kiln deploy once`, `kiln merge once`) and the
+//! The deploy and merge loops as plain functions: the commands (`kiln-runtime deploy once`, `kiln-runtime merge once`) and the
 //! daemon call the same ones, so they cannot diverge. Output goes to the writers given.
 
 pub(crate) mod ideate;
@@ -215,10 +215,10 @@ impl pass::IntegrateRunner for NoIntegrate {
     }
 }
 
-/// `kiln merge clear`: closes the open stop under the pass lock, so no pass is writing one at the time.
+/// `kiln-runtime merge clear`: closes the open stop under the pass lock, so no pass is writing one at the time.
 pub(crate) fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
     let Some((_lock, store)) = crate::begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, err)? else {
-        let _ = writeln!(err, "nothing was cleared: run `kiln merge clear` again when the pass has ended");
+        let _ = writeln!(err, "nothing was cleared: run `kiln-runtime merge clear` again when the pass has ended");
         return Ok(false);
     };
     let store = store.scoped(&cfg.repo).map_err(|e| e.to_string())?;
@@ -234,7 +234,7 @@ pub(crate) fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>
     Ok(true)
 }
 
-/// `kiln merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
+/// `kiln-runtime merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
 /// errors or stopped a batch, Err for a refusal (configuration, owner, key, self-check, usage).
 pub(crate) fn merge_pass_once<R: github::GhRunner>(
     cfg: &Config,
@@ -335,7 +335,7 @@ pub(crate) enum MergeEnd {
     Done { ok: bool, changed: bool },
 }
 
-/// `kiln merge once` over the given dependencies. Refusal first: before the token, the lock or any file is touched.
+/// `kiln-runtime merge once` over the given dependencies. Refusal first: before the token, the lock or any file is touched.
 pub(crate) fn merge_once_with<R: github::GhRunner>(
     cfg: &Config,
     root: &Path,
@@ -348,7 +348,7 @@ pub(crate) fn merge_once_with<R: github::GhRunner>(
     merge_pass_once(cfg, root, dry_run, deps, out, err)
 }
 
-/// `kiln merge once` and `kiln merge clear` over the given dependencies. Refusal first: before the token, the
+/// `kiln-runtime merge once` and `kiln-runtime merge clear` over the given dependencies. Refusal first: before the token, the
 /// lock or any file is touched.
 pub(crate) fn run_merge_with<R: github::GhRunner>(
     cfg: &Config,
@@ -391,7 +391,7 @@ fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<
     Ok(f(&cfg, &root, &deps))
 }
 
-/// `kiln merge clear` against the real Linear, GitHub, git and clock.
+/// `kiln-runtime merge clear` against the real Linear, GitHub, git and clock.
 pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
     with_real_deps(args, |cfg, root, deps| {
         let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
@@ -400,7 +400,7 @@ pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
 }
 
 /// One merge pass against the real Linear, GitHub, git and clock, written to `out` and `err`. `Mode::DryRun` takes no
-/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does. The same function runs `kiln merge once` and the daemon.
+/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does. The same function runs `kiln-runtime merge once` and the daemon.
 ///
 /// `changed` is true when a live pass dispatched an integration, merged, recorded, handed back or sent back.
 pub fn run_merge_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {

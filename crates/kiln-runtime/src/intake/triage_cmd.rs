@@ -1,4 +1,4 @@
-//! `kiln station run triage <ISSUE>` and `kiln triage compare`: run the triage station on Linear issues in a
+//! `kiln-runtime station run triage <ISSUE>` and `kiln-runtime triage compare`: run the triage station on Linear issues in a
 //! disposable sandbox and print what it says. Neither command writes to Linear or GitHub: Linear is only read, and the
 //! only thing written is the `station_attempts` row of each run in Kiln's own database.
 //!
@@ -204,7 +204,7 @@ fn run_one(env: &Env, texts: &Texts, issue: &IssueText) -> (Result<Value, String
     (verdict, attempt_id)
 }
 
-/// `kiln station run triage <IDENTIFIER>`: prints the verdict JSON and the attempt id on stdout, and progress on
+/// `kiln-runtime station run triage <IDENTIFIER>`: prints the verdict JSON and the attempt id on stdout, and progress on
 /// stderr. Returns the exit code.
 pub fn station_run(env: &Env, identifier: &str, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let issue = match env.issues.work_item(identifier) {
@@ -249,7 +249,7 @@ fn verdict_of_label(cfg: &Config, label: &str) -> Option<&'static str> {
         .map(|(verdict, _)| verdict)
 }
 
-/// `kiln triage compare`: runs the station on the most recent `limit` issues that carry a feasibility label and
+/// `kiln-runtime triage compare`: runs the station on the most recent `limit` issues that carry a feasibility label and
 /// prints, per issue, what Kiln says next to the session's label. Compare reads labels only.
 pub fn compare(env: &Env, limit: usize, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let teams: Vec<&str> = env.cfg.projects.iter().map(|p| p.team.as_str()).fold(Vec::new(), |mut teams, t| {

@@ -10,7 +10,7 @@ This document describes Kiln without tying it to one tracker, one code host or o
 that holds the work, a **work item** for one unit of work in it (an issue, a ticket, a story), **the code host** for
 the service that holds the repositories, their pull requests (PRs), reviews, checks and CI runs, and **the served
 repository** for the repository of the product Kiln ships. Today's tracker, code host and product, and what in Kiln is
-still tied to them, are under [Today's tracker, code host and product](#todays-tracker-code-host-and-product). kiln-core uses these words; the `kiln`
+still tied to them, are under [Today's tracker, code host and product](#todays-tracker-code-host-and-product). kiln-core uses these words; the `kiln-runtime`
 crate, its database and its GUI still say "issue", and import kiln-core's tracker names under their old ones.
 
 ## Objective
@@ -41,9 +41,9 @@ running the gates, pushing, opening PRs, merging, watching deploys, and posting 
 
 Kiln was built in phases, each one switched on separately:
 
-1. **Shadow mode.** Kiln read what the factory reads and printed where it thought every work item was (`kiln shadow once`).
+1. **Shadow mode.** Kiln read what the factory reads and printed where it thought every work item was (`kiln-runtime shadow once`).
    `shadow compare` checked that against the skills' own status table. Kiln wrote nothing outside its own database.
-2. **Read-only stations.** `kiln station run triage` and `kiln triage compare` ran a station in a sandbox and compared
+2. **Read-only stations.** `kiln-runtime station run triage` and `kiln-runtime triage compare` ran a station in a sandbox and compared
    its verdict with the skill's.
 3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
    first run with `--dry-run` and then watched for one pass.
@@ -74,7 +74,7 @@ Kiln was built in phases, each one switched on separately:
   shapes. A loop can be handed back to its skill (or taken from it) between two passes, and the other loops read its
   records unchanged.
 - **Every pass is recorded.** What each pass decided and why goes into Kiln's database, where the GUI and
-  `kiln daemon status` read it.
+  `kiln-runtime daemon status` read it.
 
 ## Non-goals
 
@@ -102,7 +102,7 @@ Kiln was built in phases, each one switched on separately:
    made twice.
 4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
    which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
-   until the person fixes the state and runs `kiln merge clear`.
+   until the person fixes the state and runs `kiln-runtime merge clear`.
 5. **The owner wants to know where things stand.** They open `kiln-gui`. It shows each project's pipeline, each work item's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
@@ -115,13 +115,13 @@ The workspace has six crates:
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | The pure decisions: where a work item is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
-| `kiln` | The command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
+| `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
 | `kiln-gui-bin` | The `kiln-gui` command, which serves the API and the built front end. |
 | `kiln-gui` | The Leptos front end, compiled to WebAssembly. |
 
-`crates/kiln/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
+`crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`).
 
 The loops reach the tracker only through kiln-core's `Tracker` trait (`kiln_core::tracker`), which is made of narrow
@@ -191,12 +191,12 @@ run as passes with named steps, and they move onto the runner one at a time (see
 
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
-| Intake | `kiln intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
-| Plan | `kiln plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
-| Build (implement) | `kiln implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
-| Merge | `kiln merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
-| Deploy | `kiln deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
-| Ideate | `kiln ideate once` | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
+| Intake | `kiln-runtime intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
+| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
+| Build (implement) | `kiln-runtime implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
+| Merge | `kiln-runtime merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
+| Deploy | `kiln-runtime deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
+| Ideate | `kiln-runtime ideate once` | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
 
 The tracker's states (ready, triage, backlog, review, done, proposal) are named in the served repository's factory
 settings, not in Kiln.
@@ -211,7 +211,7 @@ Every loop has the same safety rails:
 
 ### The daemon
 
-`kiln daemon` is one process with three parts:
+`kiln-runtime daemon` is one process with three parts:
 
 - A **queue of wake-ups**.
 - A **sweep** that runs every enabled loop on a timer (every 600 s by default).
@@ -258,8 +258,8 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 
 ## Interfaces
 
-- **Command line.** `kiln shadow once|compare`, `kiln station run triage`, `kiln triage compare`,
-  `kiln intake|plan|implement|merge|deploy|ideate once`, `kiln merge clear`, and `kiln daemon [check|status]`. The verdicts and
+- **Command line.** `kiln-runtime shadow once|compare`, `kiln-runtime station run triage`, `kiln-runtime triage compare`,
+  `kiln-runtime intake|plan|implement|merge|deploy|ideate once`, `kiln-runtime merge clear`, and `kiln-runtime daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
   loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each served repository's
@@ -281,7 +281,7 @@ These are the things that are hard to change:
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
-| **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln/sandbox/provision.sh`. |
+| **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station, with the person's Claude sign-in. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
@@ -289,7 +289,7 @@ These are the things that are hard to change:
 
 ### Today's tracker, code host and product
 
-- **Tracker: Linear.** It is reached through its GraphQL API at api.linear.app (`crates/kiln/src/linear/`). Personal
+- **Tracker: Linear.** It is reached through its GraphQL API at api.linear.app (`crates/kiln-runtime/src/linear/`). Personal
   API keys are sent with no `Bearer` prefix. Its webhook route is `/hooks/linear`.
 - **Code host: GitHub.** It is reached through the `gh` command line and `git`. The factory acts as a GitHub App
   (pushes, PRs, evidence) and the merge is made as the person. Its webhook route is `/hooks/github`.
@@ -352,12 +352,12 @@ writes files with mode 0600) to compare real payloads with the fixtures. The dat
 
 ## Logging and monitoring
 
-- Each loop logs to stderr, and launchd sends that to a log file. Daemon lines start with `kiln daemon:`. They include
+- Each loop logs to stderr, and launchd sends that to a log file. Daemon lines start with `kiln-runtime daemon:`. They include
   one line for each webhook delivery and what became of it, and a line when a loop is refused or not run.
 - A webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while a sweep
   found work. The code host's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
   a tracker may not send events for the factory's own changes.
-- `kiln daemon status` and the GUI's health page read the daemon's records: when it started, each loop's last run and
+- `kiln-runtime daemon status` and the GUI's health page read the daemon's records: when it started, each loop's last run and
   sweep, the queue, back-offs, and when each webhook source was last heard.
 - Nothing sends alerts. The operator reads the GUI, `daemon status` or the log.
 
@@ -379,7 +379,7 @@ note, and each step is its own PR with its own tests:
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
 3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
-   own: `kiln plan once`, `[plan] enabled`, `plan.lock`; and the GUI's pipeline has its Plan column.)
+   own: `kiln-runtime plan once`, `[plan] enabled`, `plan.lock`; and the GUI's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.

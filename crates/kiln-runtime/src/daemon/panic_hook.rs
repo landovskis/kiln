@@ -16,7 +16,7 @@ pub fn payload_type(payload: &(dyn Any + Send)) -> &'static str {
 
 /// The one log line for a panic.
 pub fn describe(thread: Option<&str>, file: &str, line: u32, payload_type: &str) -> String {
-    format!("kiln daemon: panic in thread {} at {file}:{line} ({payload_type})", thread.unwrap_or("unnamed"))
+    format!("kiln-runtime daemon: panic in thread {} at {file}:{line} ({payload_type})", thread.unwrap_or("unnamed"))
 }
 
 /// Replaces the default hook, which prints the payload text, with one that prints [`describe`].
@@ -46,9 +46,9 @@ mod tests {
         for payload in &payloads {
             let line = describe(Some("worker-merge"), "src/x.rs", 7, payload_type(payload.as_ref()));
             assert!(!line.contains(secret), "{line}");
-            assert!(line.starts_with("kiln daemon: panic in thread worker-merge at src/x.rs:7 ("), "{line}");
+            assert!(line.starts_with("kiln-runtime daemon: panic in thread worker-merge at src/x.rs:7 ("), "{line}");
             assert!(!line.contains('\n'));
         }
-        assert_eq!(describe(None, "a.rs", 1, "other"), "kiln daemon: panic in thread unnamed at a.rs:1 (other)");
+        assert_eq!(describe(None, "a.rs", 1, "other"), "kiln-runtime daemon: panic in thread unnamed at a.rs:1 (other)");
     }
 }

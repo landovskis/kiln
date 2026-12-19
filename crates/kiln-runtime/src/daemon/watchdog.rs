@@ -62,7 +62,7 @@ pub fn spawn_watchdog(
             let Some(kind) = overdue else { continue };
             // Record first so the next start is backed off; if that fails the exit still happens.
             let _ = Store::open(&db_path).and_then(|store| store.bump_timeouts(kind, now()));
-            eprintln!("kiln daemon: loop {} exceeded its deadline; exiting", kind.name());
+            eprintln!("kiln-runtime daemon: loop {} exceeded its deadline; exiting", kind.name());
             exit(EXIT_DEADLINE);
             return;
         }

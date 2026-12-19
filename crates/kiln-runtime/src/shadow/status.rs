@@ -198,7 +198,7 @@ pub fn compare(r: &ShadowReport, factory_status_md: &str) -> Comparison {
     cmp
 }
 
-/// The text `kiln shadow compare` prints, and whether the run succeeded.
+/// The text `kiln-runtime shadow compare` prints, and whether the run succeeded.
 /// It fails on a project that could not be read, on a loop that differs, and
 /// when the two sides share no issue though one of them has some. The two
 /// one-sided lists are informational: the factory's table also lists issues

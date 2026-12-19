@@ -603,8 +603,8 @@ impl Pass<'_, '_> {
                 Ok(Some(s)) => {
                     // The reads and records go on, but a loop that dispatches nothing must not look finished: the
                     // pass exits 1 until a person clears the stop.
-                    self.r.errors.push(format!("blocked by an open stop ({}: {}): `kiln merge clear` closes it", s.step, s.reason));
-                    Some(format!("a stop is open (at {}: {}): `kiln merge clear` closes it", s.step, s.reason))
+                    self.r.errors.push(format!("blocked by an open stop ({}: {}): `kiln-runtime merge clear` closes it", s.step, s.reason));
+                    Some(format!("a stop is open (at {}: {}): `kiln-runtime merge clear` closes it", s.step, s.reason))
                 }
                 Err(e) => {
                     self.r.errors.push(format!("the open stop could not be read: {e}"));
@@ -883,7 +883,7 @@ impl Pass<'_, '_> {
 }
 
 pub fn render_report(r: &MergeReport, dry_run: bool) -> (String, bool) {
-    let mut out = String::from("kiln merge once");
+    let mut out = String::from("kiln-runtime merge once");
     if dry_run {
         out.push_str(" (dry run: only reads ran, git fetch among them; nothing was written to Linear or GitHub and no integrate run started; ");
         out.push_str(if r.store_checked { "the store was read for an open stop)" } else { "the store was not consulted, so an open stop was not checked)" });

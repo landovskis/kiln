@@ -391,7 +391,7 @@ fn handle(ctx: &Ctx, store: &Store, mut req: tiny_http::Request) {
     let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(ctx, store, &mut req)))
         .unwrap_or_else(|_| Answer { status: 500, log: Some((source, "?".to_string(), "?".to_string(), "panic")) });
     if let Some((source, event, id, outcome)) = &answer.log {
-        (ctx.log)(format!("kiln daemon: hook {} {event} {id} -> {outcome}", source.name()));
+        (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", source.name()));
     }
     let response = tiny_http::Response::from_string(status_text(answer.status)).with_status_code(answer.status);
     // (tiny_http ignores a `Connection` header set on a response: the front door adds it, see `relay`.)
@@ -458,7 +458,7 @@ fn process(ctx: &Ctx, store: &Store, req: &mut tiny_http::Request) -> Answer {
     if let Some(dir) = &ctx.capture_dir
         && capture(dir, source, &event, &body).is_err()
     {
-        (ctx.log)(format!("kiln daemon: hook {} {event} {id_for_log} -> capture failed", source.name()));
+        (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id_for_log} -> capture failed", source.name()));
     }
     let Some(id) = clean_id(id_header) else {
         return refuse(400, &event, "no delivery id");
@@ -643,7 +643,7 @@ mod tests {
         let reasons: i64 = db.query_row("SELECT COUNT(*) FROM wakeups WHERE reason = 'github' AND not_before = ?1", [NOW + 3], |r| r.get(0)).unwrap();
         assert_eq!(reasons, 3);
         assert!(h.notify.epoch() > seen, "the workers are told");
-        assert_eq!(h.log_lines(), vec!["kiln daemon: hook github push 11111111-aaaa -> queued".to_string()]);
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook github push 11111111-aaaa -> queued".to_string()]);
     }
 
     #[test]
@@ -1006,7 +1006,7 @@ mod tests {
         let lines = h.log_lines();
         assert_eq!(lines.len(), 4);
         for l in &lines {
-            assert!(l.starts_with("kiln daemon: hook "), "{l}");
+            assert!(l.starts_with("kiln-runtime daemon: hook "), "{l}");
             for bad in [marker, "gh-secret", "lin-secret", "sha256", sig.as_str(), "landovskis", "proj-1", "CLM-12"] {
                 assert!(!l.contains(bad), "{l} holds {bad}");
             }
@@ -1069,7 +1069,7 @@ mod tests {
         let h = Harness::new(false);
         h.rx.as_ref().unwrap().ctx.panic_next.store(true, Ordering::SeqCst);
         assert_eq!(h.github("push", "boom", PUSH_MAIN), 500);
-        assert_eq!(h.log_lines(), vec!["kiln daemon: hook github ? ? -> panic".to_string()]);
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook github ? ? -> panic".to_string()]);
         assert_eq!(h.count("deliveries"), 0);
         // All four handlers still work: more requests than handlers, in a row.
         for i in 0..(HANDLERS * 2) {

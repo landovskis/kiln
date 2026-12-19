@@ -1,4 +1,4 @@
-//! `kiln daemon`, `kiln daemon status` and `kiln daemon check`: the one process that wakes the loops, and the
+//! `kiln-runtime daemon`, `kiln-runtime daemon status` and `kiln-runtime daemon check`: the one process that wakes the loops, and the
 //! two commands that look at it without starting it.
 //!
 //! The daemon is built by [`assemble`], which takes everything it touches (the runner, the clocks, the exit, the signal
@@ -171,7 +171,7 @@ fn load_each_failed(
             Ok(cfg) => loaded.push((args.root.clone(), cfg)),
             Err(e) => {
                 if roots.len() > 1 {
-                    let _ = writeln!(err, "kiln daemon: {} skipped: {}", args.root.display(), e.lines().next().unwrap_or_default());
+                    let _ = writeln!(err, "kiln-runtime daemon: {} skipped: {}", args.root.display(), e.lines().next().unwrap_or_default());
                 }
                 failed.push((args.root.clone(), e.lines().next().unwrap_or_default().to_string()));
                 first_error.get_or_insert(e);
@@ -225,10 +225,10 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
     let (daemon, hooks) = sections(cfg)?;
     let eligibility = start::eligible_loops_all(&loaded, dry_run);
     if dry_run {
-        eprintln!("kiln daemon: dry run: every loop runs in its own dry-run mode, enabled or not");
+        eprintln!("kiln-runtime daemon: dry run: every loop runs in its own dry-run mode, enabled or not");
     }
     for (kind, reason) in &eligibility.skipped {
-        eprintln!("kiln daemon: the {} loop is not run: {reason}", kind.name());
+        eprintln!("kiln-runtime daemon: the {} loop is not run: {reason}", kind.name());
     }
     let mode = if dry_run { Mode::DryRun } else { Mode::Live };
     let cfgs: Vec<Config> = loaded.iter().map(|(_, c)| c.clone()).collect();
@@ -266,16 +266,16 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         signals: stop_signals,
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
-        log: Arc::new(|line| eprintln!("kiln daemon: {line}")),
+        log: Arc::new(|line| eprintln!("kiln-runtime daemon: {line}")),
     };
     match assemble(opts) {
         Err(StartError::AnotherDaemon) => {
-            eprintln!("kiln daemon: another daemon already holds the lock beside {}; this one does not start", cfg.db_path.display());
+            eprintln!("kiln-runtime daemon: another daemon already holds the lock beside {}; this one does not start", cfg.db_path.display());
             Ok(false)
         }
         Err(StartError::Other(message)) => Err(message),
         Ok(daemon) => {
-            eprintln!("kiln daemon: running {} loop(s); stop it with SIGTERM", daemon.loops_running);
+            eprintln!("kiln-runtime daemon: running {} loop(s); stop it with SIGTERM", daemon.loops_running);
             // The supervisor (a signal) or the watchdog (a hung run) ends the process; this thread only keeps `daemon` alive.
             loop {
                 std::thread::park();
@@ -343,7 +343,7 @@ impl Runner for RealRunner {
             LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, None, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
-            eprintln!("kiln daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+            eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
         }
         outcome
     }
@@ -459,7 +459,7 @@ impl Runner for RecordingRunner {
                 due
             };
             if due && let Err(e) = (self.record)(&self.args) {
-                eprintln!("kiln daemon: the decisions could not be recorded: {}", e.lines().next().unwrap_or_default());
+                eprintln!("kiln-runtime daemon: the decisions could not be recorded: {}", e.lines().next().unwrap_or_default());
             }
         }
         outcome
@@ -491,7 +491,7 @@ impl Runner for NotingRunner {
                 silent::note_sweep_result(&store, silent::outcome_found_changes(&outcome), (self.now)(), self.started_at, &self.cfg, &mut std::io::stderr())
             });
             if let Err(e) = noted {
-                eprintln!("kiln daemon: the silent-source check hit a store error: {e}");
+                eprintln!("kiln-runtime daemon: the silent-source check hit a store error: {e}");
             }
         }
         outcome
@@ -639,7 +639,7 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
                 let accept = Accept { repos: h.repos, linear_projects: h.linear_projects, window, kinds: kinds.clone() };
                 // The receiver's lines already name the daemon; the log adds its own prefix.
                 let receiver_log = log.clone();
-                let rx_log: receiver::LogFn = Arc::new(move |line| receiver_log(line.strip_prefix("kiln daemon: ").unwrap_or(&line)));
+                let rx_log: receiver::LogFn = Arc::new(move |line| receiver_log(line.strip_prefix("kiln-runtime daemon: ").unwrap_or(&line)));
                 match receiver::start(&h.cfg, secrets, &db_path, notify.clone(), clock.clone(), accept, rx_log) {
                     Ok(r) => {
                         log(&format!("the webhook receiver listens on {}", r.addr));
@@ -1327,7 +1327,7 @@ mod tests {
         let rig = Rig::new();
         std::fs::create_dir_all(rig.db().parent().unwrap()).unwrap();
         let db = rig.db();
-        // A `kiln merge once` is running: it holds the loop's lock.
+        // A `kiln-runtime merge once` is running: it holds the loop's lock.
         let held = lock::try_lock(&start::loop_lock_path(LoopKind::Merge, &db)).unwrap().unwrap();
         // The daemon's runner takes the same lock the loop takes, and answers LockBusy while it is held.
         let ran = Arc::new(AtomicUsize::new(0));

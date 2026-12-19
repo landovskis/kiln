@@ -116,13 +116,13 @@ fn is_key(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const PR: &str = include_str!("../../kiln/tests/fixtures/hooks/github_pull_request.json");
-    const CHECK: &str = include_str!("../../kiln/tests/fixtures/hooks/github_check_suite.json");
-    const PUSH_MAIN: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_main.json");
-    const PUSH_OTHER: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_other.json");
-    const L_COMMENT: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_comment_create.json");
-    const L_ISSUE: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_issue_update.json");
-    const L_OTHER_ORG: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_other_org.json");
+    const PR: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_pull_request.json");
+    const CHECK: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_check_suite.json");
+    const PUSH_MAIN: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_push_main.json");
+    const PUSH_OTHER: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_push_other.json");
+    const L_COMMENT: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_comment_create.json");
+    const L_ISSUE: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_issue_update.json");
+    const L_OTHER_ORG: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_other_org.json");
 
     fn projects() -> Vec<String> {
         vec!["proj-1".to_string()]

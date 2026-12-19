@@ -121,7 +121,7 @@ fn schedule(db_path: &Path, loops: &[LoopKind], cfg: &DaemonConfig, clock: &dyn 
 /// Logs a store error (the loops' names and the store's own message, never a wake-up's contents) and rests.
 fn fail(loops: &[LoopKind], e: &StoreError, stop: &AtomicBool) {
     let names: Vec<&str> = loops.iter().map(|k| k.name()).collect();
-    eprintln!("kiln daemon: the scheduler hit a store error (loops: {}): {e}", names.join(", "));
+    eprintln!("kiln-runtime daemon: the scheduler hit a store error (loops: {}): {e}", names.join(", "));
     pause(stop, ERROR_PAUSE);
 }
 

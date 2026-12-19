@@ -181,7 +181,7 @@ pub fn run_one(
         Ok(LoopOutcome::LockBusy) => {
             store.record_run_end(kind, ended, Recorded::LockBusy)?;
             if !store.requeue_busy(id, ended, cfg.lock_retry_secs, cfg.lock_retry_max)? {
-                eprintln!("kiln daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries", kind.name(), cfg.lock_retry_max);
+                eprintln!("kiln-runtime daemon: the {} loop's lock stayed busy; its wake-up was dropped after {} tries", kind.name(), cfg.lock_retry_max);
             }
             Ok(Ran::Busy)
         }
@@ -270,7 +270,7 @@ fn work(
             Ok(_) => {}
             Err(e) => {
                 // The error text names the store, never a wake-up's contents.
-                eprintln!("kiln daemon: the {} worker hit a store error: {e}", kind.name());
+                eprintln!("kiln-runtime daemon: the {} worker hit a store error: {e}", kind.name());
                 pause(stop, ERROR_PAUSE);
             }
         }

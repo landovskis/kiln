@@ -1,5 +1,5 @@
-//! The intake and implement loops as plain functions, like `loops` does for deploy and merge: `kiln intake once`,
-//! `kiln implement once` and the daemon call the same ones, so they cannot diverge. Each may be restricted to one
+//! The intake and implement loops as plain functions, like `loops` does for deploy and merge: `kiln-runtime intake once`,
+//! `kiln-runtime implement once` and the daemon call the same ones, so they cannot diverge. Each may be restricted to one
 //! project and/or one issue (`Restrict`); `Restrict::default()` is the whole loop, as the commands always ran it.
 
 use std::io::Write;

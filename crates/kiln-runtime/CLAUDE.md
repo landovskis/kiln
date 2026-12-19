@@ -1,6 +1,6 @@
-# `kiln`
+# `kiln-runtime`
 
-The command and the daemon. `src/` has one folder per feature; `main.rs` (the command line) is the only file beside them.
+The `kiln-runtime` command and the daemon: the loops, their stations and gates. `src/` has one folder per feature; `main.rs` (the command line) is the only file beside them.
 New code goes in the folder of the feature that owns it.
 
 | Folder | Holds |

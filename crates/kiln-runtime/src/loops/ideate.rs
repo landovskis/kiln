@@ -1,4 +1,4 @@
-//! The ideate loop as a plain function, like `loops::work` does for intake: `kiln ideate once` and the daemon call the
+//! The ideate loop as a plain function, like `loops::work` does for intake: `kiln-runtime ideate once` and the daemon call the
 //! same one. It runs once per product, in the clone of the product's primary repository.
 
 use std::io::Write;

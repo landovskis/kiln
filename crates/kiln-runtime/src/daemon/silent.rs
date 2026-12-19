@@ -18,11 +18,15 @@ pub fn outcome_found_changes(o: &LoopOutcome) -> bool {
 fn line(source: Source, quiet_min: i64) -> String {
     match source {
         Source::Github => {
-            format!("kiln daemon: warning: no GitHub webhook delivery for {quiet_min} min although sweeps found changes; check the webhook and the tunnel")
+            format!(
+                "kiln-runtime daemon: warning: no GitHub webhook delivery for {quiet_min} min although sweeps found changes; check the webhook and the tunnel"
+            )
         }
         // Linear's signing and payload shape are not confirmed, so its silence is only information.
         Source::Linear => {
-            format!("kiln daemon: info: no Linear webhook delivery for {quiet_min} min although sweeps found changes (Linear delivery is not yet confirmed)")
+            format!(
+                "kiln-runtime daemon: info: no Linear webhook delivery for {quiet_min} min although sweeps found changes (Linear delivery is not yet confirmed)"
+            )
         }
     }
 }
@@ -146,8 +150,14 @@ mod tests {
         let out = run(&store, true, 5000, 0, 900);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 2, "{out}");
-        assert_eq!(lines[0], "kiln daemon: warning: no GitHub webhook delivery for 83 min although sweeps found changes; check the webhook and the tunnel");
-        assert_eq!(lines[1], "kiln daemon: info: no Linear webhook delivery for 83 min although sweeps found changes (Linear delivery is not yet confirmed)");
+        assert_eq!(
+            lines[0],
+            "kiln-runtime daemon: warning: no GitHub webhook delivery for 83 min although sweeps found changes; check the webhook and the tunnel"
+        );
+        assert_eq!(
+            lines[1],
+            "kiln-runtime daemon: info: no Linear webhook delivery for 83 min although sweeps found changes (Linear delivery is not yet confirmed)"
+        );
         assert!(!out.contains("hooks.example"));
     }
 

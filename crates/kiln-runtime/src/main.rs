@@ -33,20 +33,20 @@ use loops::{
 };
 
 const USAGE: &str = "usage:
-  kiln shadow once --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln shadow compare <status.md> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln deploy once [--apply] --config <kiln.toml> [--root <repository>]
-  kiln station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln merge once [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
-  kiln implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
-  kiln daemon [--dry-run] --config <kiln.toml> [--root <repository>]
-  kiln daemon status --config <kiln.toml> [--root <repository>]
-  kiln daemon check --config <kiln.toml> [--root <repository>]";
+  kiln-runtime shadow once --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln-runtime shadow compare <status.md> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln-runtime deploy once [--apply] --config <kiln.toml> [--root <repository>]
+  kiln-runtime station run triage <ISSUE> --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln-runtime triage compare [--limit <N>] --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln-runtime intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln-runtime ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
+  kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
+  kiln-runtime daemon [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime daemon status --config <kiln.toml> [--root <repository>]
+  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]";
 
 /// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -389,7 +389,7 @@ pub(crate) fn plan_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     }
 }
 
-/// `kiln merge once` and `kiln merge clear` against the real Linear, GitHub, git and clock.
+/// `kiln-runtime merge once` and `kiln-runtime merge clear` against the real Linear, GitHub, git and clock.
 fn run_merge(args: &Args, command: MergeCmd) -> Result<bool, String> {
     let mode = match command {
         MergeCmd::Clear => {
@@ -588,7 +588,7 @@ impl gates::faults::FaultsCheck for NoStation {
     }
 }
 
-/// `kiln intake once` and `kiln plan once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
+/// `kiln-runtime intake once` and `kiln-runtime plan once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped
 /// it, Err for a refusal (configuration, owner, self-check, refresh, usage).
 fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, String> {
     let largs = loops::LoopArgs { config: args.config.clone(), root: args.root.clone() };
@@ -599,7 +599,7 @@ fn run_intake(args: &Args, opts: &intake::pass::IntakeOpts) -> Result<bool, Stri
     answer(run(&largs, mode, &restrict, opts.max, &mut out, &mut err))
 }
 
-/// What `kiln ideate once` was asked.
+/// What `kiln-runtime ideate once` was asked.
 #[derive(Debug)]
 struct IdeateArgs {
     config: PathBuf,
@@ -631,7 +631,7 @@ fn parse_ideate(args: &[String]) -> Result<IdeateArgs, String> {
     Ok(IdeateArgs { config, root, max, dry_run })
 }
 
-/// `kiln ideate once`: the same answers as `run_intake`.
+/// `kiln-runtime ideate once`: the same answers as `run_intake`.
 fn run_ideate(args: &[String]) -> Result<bool, String> {
     let parsed = parse_ideate(args)?;
     let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
@@ -640,7 +640,7 @@ fn run_ideate(args: &[String]) -> Result<bool, String> {
     answer(loops::ideate::run_ideate_loop(&largs, mode, parsed.max, &mut out, &mut err))
 }
 
-/// `kiln implement once`: the same answers as `run_intake`.
+/// `kiln-runtime implement once`: the same answers as `run_intake`.
 fn run_implement(args: &[String]) -> Result<bool, String> {
     let parsed = implement::cmd::parse(args)?;
     let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
@@ -947,7 +947,7 @@ mod tests {
         assert!(parse(&v(&["plan", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["plan", "once", "--max", "0", "--config", "t.toml"])).is_err());
         assert!(parse(&v(&["plan", "once"])).unwrap_err().contains("--config is required"));
-        assert!(USAGE.contains("kiln plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml>"));
+        assert!(USAGE.contains("kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml>"));
     }
 
     #[test]
@@ -1035,7 +1035,7 @@ mod tests {
             );
         }
         assert!(parse_ideate(&v(&["ideate", "once", "--max"])).is_err());
-        assert!(USAGE.contains("kiln ideate once [--max <N>] [--dry-run]"));
+        assert!(USAGE.contains("kiln-runtime ideate once [--max <N>] [--dry-run]"));
     }
 
     #[test]
@@ -1053,7 +1053,7 @@ mod tests {
         let none = implement::cmd::parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
         assert_eq!((none.opts.project, none.opts.issue), (None, None));
         assert!(implement::cmd::parse(&v(&["implement", "once", "--issue"])).unwrap_err().contains("--issue needs"));
-        assert!(USAGE.contains("kiln intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 3);
+        assert!(USAGE.contains("kiln-runtime intake once") && USAGE.matches("[--project <linear-project-id>] [--issue <KEY>]").count() == 3);
     }
 
     #[test]
@@ -1414,7 +1414,7 @@ mod tests {
         let w = MergeWorld::new(false);
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]);
         assert_eq!(ran.result, Ok(false), "every read failed: the pass has errors, so exit 1; err: {}", ran.err);
-        assert!(ran.out.starts_with("kiln merge once (dry run:"), "{}", ran.out);
+        assert!(ran.out.starts_with("kiln-runtime merge once (dry run:"), "{}", ran.out);
         assert_eq!(ran.handlers, 0, "a dry run installs no signal handler");
         assert!(!w.state().exists(), "a dry run creates no state folder, so no database and no lock");
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
@@ -1443,7 +1443,7 @@ mod tests {
         let row = store.last_merge_pass().unwrap().unwrap();
         assert_eq!((row.started_at, row.ended_at, row.dispatched, row.merged), (NOW, NOW, false, 0));
         assert!(row.errors > 0 && row.stopped_on.as_deref().is_some_and(|s| s.starts_with("finished with ")), "{row:?}");
-        assert!(ran.out.contains("kiln merge once\n") && ran.out.contains("errors:"), "{}", ran.out);
+        assert!(ran.out.contains("kiln-runtime merge once\n") && ran.out.contains("errors:"), "{}", ran.out);
         assert!(ran.out.trim_end().lines().last().unwrap().starts_with("merge: "), "{}", ran.out);
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
         assert!(shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)), "the lock is released");
@@ -1702,7 +1702,7 @@ mod tests {
                 stopped_on: None,
             }]
         );
-        assert!(out.starts_with("kiln merge once\n"), "{out}");
+        assert!(out.starts_with("kiln-runtime merge once\n"), "{out}");
         assert_eq!(out.lines().last().unwrap(), "merge: Merged: #50 (0.37.0, merge abc) at 2026-12-02 10:02:05 UTC");
         // A dry run leaves no row and no status line, even with a log at hand.
         let log = FakeMergeLog::default();
