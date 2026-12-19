@@ -1,0 +1,12 @@
+# The new and changed tests at 8a442cd
+test sandbox::net::tests::the_sandbox_clone_is_made_from_the_mount_alone ... ok
+test gates::sandbox::tests::a_failed_step_is_named_with_its_git_subcommand ... ok
+test gates::sandbox::tests::a_worktree_is_cloned_into_place_from_its_read_only_mount_and_a_clone_is_moved ... ok
+test sandbox::runner::tests::the_sweep_age_covers_the_longest_possible_run ... ok
+test sandbox::net::tests::a_linked_worktree_and_its_git_directory_are_mounted_read_only_beside_an_empty_workspace ... ok
+test sandbox::tests::a_worktree_sandbox_gets_an_empty_workspace_of_its_own_and_removal_deletes_it ... ok
+test sandbox::runner::tests::a_station_on_a_linked_worktree_works_in_its_own_clone_at_the_worktree_path ... ok
+test sandbox::runner_provision::tests::a_provisioned_station_on_a_linked_worktree_gets_a_clone_never_a_copy_of_the_worktree ... ok
+test tests::a_live_pass_run_from_a_linked_worktree_is_refused ... ok
+test sandbox::net::tests::the_clone_of_a_worktree_has_its_refs_and_branch_and_its_commits_stay_in_the_clone ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 1809 filtered out; finished in 0.28s

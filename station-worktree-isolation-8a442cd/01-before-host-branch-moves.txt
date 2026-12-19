@@ -1,0 +1,11 @@
+# Before the fix: the sandbox layout of origin/main (692f1cb), by hand with the same sbx calls
+host worktree at 0fea35fac30a69a4ab563c1126ae86158d4bc79b, status []
+$ sbx create claude ~/.cache/before.7iWq/worktrees/clm-1 ~/.cache/before.7iWq/main/.git --name before-worktree-14657 ...
+exit 0
+$ (root) mkdir -p /work && cp -a ~/.cache/before.7iWq/worktrees/clm-1 /work/repo; useradd -u 2001 -M station; chown -R -h 2001:2001 /work/repo; cat /work/repo/.git
+gitdir: ~/.cache/before.7iWq/main/.git/worktrees/clm-1
+$ (uid 2001) echo two > b.txt; git add b.txt; git commit -m station   # in /work/repo
+764ebfa station
+host after: head 764ebfa40b72216361a4cdc573fb85f11c1b7d31 (was 0fea35fac30a69a4ab563c1126ae86158d4bc79b)
+host status (files on disk still at the old commit):
+ D b.txt

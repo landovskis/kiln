@@ -1,0 +1,49 @@
+# The hand-run live test at 8a442cd: Kiln's own Sbx::create, exec and remove against real sbx v0.57.0
+
+running 1 test
+host worktree ~/.cache/.tmpRuuwyM/worktrees/clm-1 at 2b62d74f7f9a37fe84d73039ac11986fde3dbe42 on alex/clm-1
+sbx create claude /var/folders/vx/lrp4c8v157s6bgqzs9q00zy80000gn/T/kiln-sandbox-workspace-live-worktree-22380 ~/.cache/.tmpRuuwyM/worktrees/clm-1:/opt/kiln/source:ro ~/.cache/.tmpRuuwyM/main/.git:ro --name live-worktree-22380 --skills off --static-mcp none --cpus 1 --memory 1g --no-progress
+[Root] git clone --quiet --no-local --mirror /opt/kiln/source /work/repo/.git -> exit 0
+
+[Root] git --git-dir /work/repo/.git config --bool core.bare false -> exit 0
+
+[Root] git -C /work/repo read-tree --reset -u HEAD -> exit 0
+
+[Root] useradd -u 2001 -M station -> exit 0
+
+[Root] chown -R -h 2001:2001 /work/repo -> exit 0
+
+[Root] sh -c echo x > /opt/kiln/source/probe -> exit 2
+sh: 1: cannot create /opt/kiln/source/probe: Read-only file system
+
+[Root] sh -c echo x > ~/.cache/.tmpRuuwyM/main/.git/probe -> exit 2
+sh: 1: cannot create ~/.cache/.tmpRuuwyM/main/.git/probe: Read-only file system
+
+[Root] sh -c echo x > ~/.cache/.tmpRuuwyM/main/.git/refs/heads/alex/clm-1 -> exit 2
+sh: 1: cannot create ~/.cache/.tmpRuuwyM/main/.git/refs/heads/alex/clm-1: Read-only file system
+
+[Uid(2001)] sh -c echo x > /opt/kiln/source/probe -> exit 2
+sh: 1: cannot create /opt/kiln/source/probe: Read-only file system
+
+[Uid(2001)] sh -c echo x > ~/.cache/.tmpRuuwyM/main/.git/probe -> exit 2
+sh: 1: cannot create ~/.cache/.tmpRuuwyM/main/.git/probe: Read-only file system
+
+[Uid(2001)] sh -c echo x > ~/.cache/.tmpRuuwyM/main/.git/refs/heads/alex/clm-1 -> exit 2
+sh: 1: cannot create ~/.cache/.tmpRuuwyM/main/.git/refs/heads/alex/clm-1: Read-only file system
+
+[Uid(2001)] sh -c echo two > /work/repo/b.txt -> exit 0
+
+[Uid(2001)] git -c user.name=Kiln -c user.email=kiln@users.noreply.github.com -C /work/repo add b.txt -> exit 0
+
+[Uid(2001)] git -c user.name=Kiln -c user.email=kiln@users.noreply.github.com -C /work/repo commit -q -m station -> exit 0
+
+[Uid(2001)] git -c user.name=Kiln -c user.email=kiln@users.noreply.github.com -C /work/repo bundle create /tmp/out.bundle 2b62d74f7f9a37fe84d73039ac11986fde3dbe42..HEAD -> exit 0
+
+[Uid(2001)] git -c user.name=Kiln -c user.email=kiln@users.noreply.github.com -C /work/repo rev-parse HEAD --abbrev-ref HEAD -> exit 0
+b4d2eef30dc80692e722de3a6622977f90a539df
+alex/clm-1
+
+host after: head 2b62d74f7f9a37fe84d73039ac11986fde3dbe42, status []
+.
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1818 filtered out; finished in 5.24s
+

@@ -1,0 +1,44 @@
+# Each part of the fix undone in turn at 8a442cd: the test that fails
+
+== Undone: the git directory mounted read-only (mounted writable)
+test sandbox::net::tests::a_linked_worktree_and_its_git_directory_are_mounted_read_only_beside_an_empty_workspace ... FAILED
+test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 1794 filtered out; finished in 0.26s
+
+== Undone: the mirror (a plain clone, whose origin/* are the host's local branches)
+test sandbox::net::tests::the_sandbox_clone_is_made_from_the_mount_alone ... FAILED
+test sandbox::net::tests::the_clone_of_a_worktree_has_its_refs_and_branch_and_its_commits_stay_in_the_clone ... FAILED
+test result: FAILED. 23 passed; 2 failed; 0 ignored; 0 measured; 1794 filtered out; finished in 0.20s
+
+== Undone: the clone for the gate and provisioned stations (cp -a of the worktree, as before)
+test gates::sandbox::tests::a_worktree_is_cloned_into_place_from_its_read_only_mount_and_a_clone_is_moved ... FAILED
+test sandbox::runner_provision::tests::a_provisioned_station_on_a_linked_worktree_gets_a_clone_never_a_copy_of_the_worktree ... FAILED
+test result: FAILED. 59 passed; 2 failed; 1 ignored; 0 measured; 1757 filtered out; finished in 2.20s
+
+== Undone: the clone for the other stations (they work in the mount, as before)
+test sandbox::runner::tests::a_station_on_a_linked_worktree_works_in_its_own_clone_at_the_worktree_path ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 1815 filtered out; finished in 0.04s
+
+== Undone: the sandbox's own empty workspace
+test sandbox::tests::a_worktree_sandbox_gets_an_empty_workspace_of_its_own_and_removal_deletes_it ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1817 filtered out; finished in 0.01s
+
+== Undone: the worktree mounted read-only (mounted writable at /opt/kiln/source)
+test sandbox::net::tests::a_linked_worktree_and_its_git_directory_are_mounted_read_only_beside_an_empty_workspace ... FAILED
+test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 1794 filtered out; finished in 0.26s
+
+== Undone: the worktree mounted read-only (mounted writable at its host path)
+test sandbox::net::tests::a_linked_worktree_and_its_git_directory_are_mounted_read_only_beside_an_empty_workspace ... FAILED
+test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 1794 filtered out; finished in 0.27s
+
+== Undone: only the cleanup of the workspace after a failed create
+test sandbox::tests::a_worktree_sandbox_gets_an_empty_workspace_of_its_own_and_removal_deletes_it ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1817 filtered out; finished in 0.01s
+
+== Undone: only the refusal of a workspace directory that already exists
+test sandbox::tests::a_worktree_sandbox_gets_an_empty_workspace_of_its_own_and_removal_deletes_it ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1817 filtered out; finished in 0.01s
+
+== Undone: only the clone's chown to the station's user (other stations)
+test sandbox::runner::tests::a_station_on_a_linked_worktree_works_in_its_own_clone_at_the_worktree_path ... FAILED
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 1815 filtered out; finished in 0.04s
+
