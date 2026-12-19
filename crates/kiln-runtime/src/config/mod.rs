@@ -215,9 +215,9 @@ impl Config {
 pub struct ImplementConfig {
     /// Whether the implement loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
-    /// Where each issue's sandbox imports and captures are staged. Default: `<main checkout>/../worktrees/implement-scratch`.
+    /// Where each issue's sandbox imports and captures are staged. Default: `implement-scratch` in the worktrees directory beside the main checkout (`worktrees_dir`).
     pub scratch_dir: PathBuf,
-    /// Where gate and capture logs are kept. Default: `<main checkout>/../worktrees/implement-logs`.
+    /// Where gate and capture logs are kept. Default: `implement-logs` in the worktrees directory beside the main checkout (`worktrees_dir`).
     pub logs_dir: PathBuf,
     /// How many heavy steps (site build, tests gate, evidence capture builds) run at once.
     pub heavy_limit: u32,
@@ -277,7 +277,7 @@ pub struct SonarConfig {
 pub struct MergeConfig {
     /// Whether the merge loop runs. Absent means off, so the off switch needs no key.
     pub enabled: bool,
-    /// The integration worktree (the runbook's `<W>`). Default: `<main checkout>/../worktrees/integration`.
+    /// The integration worktree (the runbook's `<W>`). Default: `integration` in the worktrees directory beside the main checkout (`worktrees_dir`).
     pub integration_dir: PathBuf,
     /// How long the batch's test run may take, in minutes. Default 180.
     pub test_timeout_minutes: u32,
@@ -809,7 +809,7 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
             false
         }
     };
-    let mut integration_dir = main_checkout.join("..").join("worktrees").join("integration");
+    let mut integration_dir = worktrees_dir(main_checkout, "../worktrees").join("integration");
     match table.get("integration_dir") {
         None => {}
         Some(toml::Value::String(s)) if !s.trim().is_empty() => {
@@ -980,8 +980,8 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             default
         }
     };
-    let scratch_dir = path(table, "implement", "scratch_dir", main_checkout.join("..").join("worktrees").join("implement-scratch"), &mut problems);
-    let logs_dir = path(table, "implement", "logs_dir", main_checkout.join("..").join("worktrees").join("implement-logs"), &mut problems);
+    let scratch_dir = path(table, "implement", "scratch_dir", worktrees_dir(main_checkout, "../worktrees").join("implement-scratch"), &mut problems);
+    let logs_dir = path(table, "implement", "logs_dir", worktrees_dir(main_checkout, "../worktrees").join("implement-logs"), &mut problems);
     // A whole number above 0 (and within `max`), or the default when the key is absent.
     let number = |key: &str, default: u64, max: u64, problems: &mut Vec<String>| match table.get(key) {
         None => default,
@@ -1850,7 +1850,7 @@ mod tests {
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [merge]");
         let m = cfg.merge().expect("merge");
         assert!(!m.enabled);
-        assert_eq!(m.integration_dir, dir.path().join("..").join("worktrees").join("integration"));
+        assert_eq!(m.integration_dir, cfg.worktrees.join("integration"));
         assert_eq!(m.test_timeout_minutes, 180);
         assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap(), m);
         // Good values are read.
@@ -2123,8 +2123,8 @@ mod tests {
         assert_eq!(i.max_import_bytes, 5 * 1024 * 1024);
         assert_eq!((i.gate_docs_timeout_min, i.gate_tests_timeout_min), (30, 120));
         assert_eq!(i.pre_implement_timeout_min, 30);
-        assert_eq!(i.scratch_dir, dir.path().join("../worktrees/implement-scratch"));
-        assert_eq!(i.logs_dir, dir.path().join("../worktrees/implement-logs"));
+        assert_eq!(i.scratch_dir, cfg.worktrees.join("implement-scratch"));
+        assert_eq!(i.logs_dir, cfg.worktrees.join("implement-logs"));
         assert_eq!(i.sonar, None);
     }
 
