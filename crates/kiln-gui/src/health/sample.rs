@@ -15,6 +15,7 @@ pub fn unrecorded() -> Health {
         sweep: None,
         passes: vec![
             PassNote { loop_name: "merge".into(), ended_at: 1_709_214_720, summary: "Merge pass: 0 merged, 0 handed back, 0 errors.".into() },
+            PassNote { loop_name: "plan".into(), ended_at: 1_709_212_000, summary: "Plan pass: 1 planned, 0 handed back.".into() },
             PassNote { loop_name: "intake".into(), ended_at: 1_709_210_000, summary: "Intake pass: 2 taken, 1 planned, 0 handed back.".into() },
         ],
         judging: vec![],

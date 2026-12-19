@@ -441,7 +441,8 @@ Security:
 Health reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
 (the queue), and when each webhook source was last heard. Until a daemon has started on the database those three show
 as not recorded. Providers' limits are not stored yet and always show as not recorded. Judging runs and hidden-test
-reports show as unavailable until a source is wired.
+reports show as unavailable until a source is wired. Its last panel lists the ten newest intake, plan and merge passes together,
+newest first, each with its counts (an intake pass from before the plan loop also says how many it planned).
 
 The titles, states and pull requests of issues come from the store's new nullable columns. Rows written before those
 columns existed show their keys only.

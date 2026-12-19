@@ -293,13 +293,23 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             }
         }
     }
-    // Intake passes, then merge passes; the latest of each is the newest.
+    // Intake passes, plan passes, then merge passes; the latest of each is the newest.
     for (start_ago, took, taken, planned, handed_back, stopped_on) in
-        [(20 * HOUR, 60, 3, 3, 0, None), (12 * HOUR, 45, 2, 1, 1, None), (4 * HOUR, 70, 1, 1, 0, Some("the Linear queue was unreachable"))]
+        [(20 * HOUR, 60, 3, 0, 0, None), (12 * HOUR, 45, 2, 0, 1, None), (4 * HOUR, 70, 1, 0, 0, Some("the Linear queue was unreachable"))]
     {
         db.execute(
             "INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![at(start_ago), at(start_ago) + took, taken, planned, handed_back, stopped_on],
+        )
+        .unwrap();
+    }
+    // Plan passes, each a little after an intake pass.
+    for (start_ago, took, planned, handed_back, stopped_on) in
+        [(19 * HOUR + 30 * MIN, 240, 3, 0, None), (11 * HOUR + 30 * MIN, 180, 1, 1, None), (3 * HOUR + 30 * MIN, 30, 0, 0, Some("Claude limit reached"))]
+    {
+        db.execute(
+            "INSERT INTO plan_passes (started_at, ended_at, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![at(start_ago), at(start_ago) + took, planned, handed_back, stopped_on],
         )
         .unwrap();
     }

@@ -68,8 +68,15 @@ pub(crate) fn utc(at: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", secs / 3600, secs % 3600 / 60)
 }
 
+/// An intake pass in words. Only a pass from before the plan loop planned, so "planned" is said only when it did.
 pub(crate) fn intake_summary(p: &crate::reader::IntakePassRow) -> String {
-    format!("Intake pass: {} taken, {} planned, {} handed back.", p.taken, p.planned, p.handed_back)
+    let planned = if p.planned > 0 { format!(" {} planned,", p.planned) } else { String::new() };
+    format!("Intake pass: {} taken,{planned} {} handed back.", p.taken, p.handed_back)
+}
+
+pub(crate) fn plan_summary(p: &crate::reader::PlanPassRow) -> String {
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" Stopped on: {why}."));
+    format!("Plan pass: {} planned, {} handed back.{stopped}", p.planned, p.handed_back)
 }
 
 pub(crate) fn merge_summary(p: &crate::reader::MergePassRow) -> String {

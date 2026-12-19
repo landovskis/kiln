@@ -67,6 +67,17 @@ pub struct IntakePassRow {
     pub stopped_on: Option<String>,
 }
 
+/// One row of `plan_passes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanPassRow {
+    pub id: i64,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub planned: i64,
+    pub handed_back: i64,
+    pub stopped_on: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergePassRow {
     pub id: i64,
@@ -309,6 +320,18 @@ impl Reader {
         })
     }
 
+    /// The newest `limit` plan passes, newest first. A database from before the plan loop has no table: none.
+    pub fn plan_passes(&self, limit: usize) -> Result<Vec<PlanPassRow>, ReadError> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.read(|db| {
+            let mut stmt = db.prepare("SELECT id, started_at, ended_at, planned, handed_back, stopped_on FROM plan_passes ORDER BY id DESC LIMIT ?1")?;
+            let rows = stmt.query_map(params![limit], |r| {
+                Ok(PlanPassRow { id: r.get(0)?, started_at: r.get(1)?, ended_at: r.get(2)?, planned: r.get(3)?, handed_back: r.get(4)?, stopped_on: r.get(5)? })
+            })?;
+            rows.collect()
+        })
+    }
+
     /// The newest `limit` merge passes, newest first.
     pub fn merge_passes(&self, limit: usize) -> Result<Vec<MergePassRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -379,6 +402,7 @@ mod tests {
         assert_eq!(reader.recent_attempts("o/r", 5), Ok(vec![]));
         assert_eq!(reader.recent_deploy_actions("o/r", 5), Ok(vec![]));
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
+        assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
         assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
@@ -396,6 +420,7 @@ mod tests {
         assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
         assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
+        assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
         assert_eq!(reader.newest_decision_at("o/r"), Ok(None));

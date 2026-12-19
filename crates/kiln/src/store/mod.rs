@@ -1483,6 +1483,7 @@ mod tests {
             })
             .unwrap();
         store.record_intake_pass(&IntakePass { started_at: 1, ended_at: 2, taken: 3, planned: 2, handed_back: 1, stopped_on: None }).unwrap();
+        store.record_plan_pass(&PlanPass { started_at: 3, ended_at: 4, planned: 2, handed_back: 1, stopped_on: Some("interrupted".into()) }).unwrap();
         store
             .record_merge_pass(&MergePass {
                 started_at: 1,
@@ -1518,6 +1519,9 @@ mod tests {
         let intake = reader.intake_passes(5).unwrap();
         assert_eq!(intake.len(), 1);
         assert_eq!((intake[0].taken, intake[0].planned, intake[0].handed_back, intake[0].stopped_on.clone()), (3, 2, 1, None));
+        let plans = reader.plan_passes(5).unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!((plans[0].ended_at, plans[0].planned, plans[0].handed_back, plans[0].stopped_on.as_deref()), (4, 2, 1, Some("interrupted")));
         let merges = reader.merge_passes(5).unwrap();
         assert_eq!(merges.len(), 1);
         assert_eq!((merges[0].outcome.as_str(), merges[0].dispatched, merges[0].merged, merges[0].records), ("merged", true, 2, 1));
