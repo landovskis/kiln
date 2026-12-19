@@ -24,6 +24,7 @@ use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
+use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
@@ -204,6 +205,9 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
         vec!["cp", "/home/agent/.claude/.credentials.json", &credentials],
         vec!["cp", "/home/agent/.claude.json", &account],
         vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
+        // The identity of a station's commits, Kiln's own (`git::host`): a writing station may not set one itself.
+        vec!["git", "config", "--file", &gitconfig, "user.name", COMMIT_NAME],
+        vec!["git", "config", "--file", &gitconfig, "user.email", COMMIT_EMAIL],
         vec!["chown", "-R", &owner, HOME],
         vec!["chmod", "700", HOME, &claude_dir],
         vec!["chmod", "600", &credentials, &account],
@@ -995,15 +999,18 @@ mod tests {
     fn the_setup_is_this_exact_ordered_list_of_root_commands() {
         let steps = setup_commands(2001, "/srv/repo");
         let line = |i: usize| steps[i].join(" ");
-        assert_eq!(steps.len(), 8);
+        assert_eq!(steps.len(), 10);
         assert_eq!(line(0), "useradd -u 2001 -m -d /home/station -s /bin/sh station");
         assert_eq!(line(1), "mkdir -p /home/station/.claude");
         assert_eq!(line(2), "cp /home/agent/.claude/.credentials.json /home/station/.claude/.credentials.json");
         assert_eq!(line(3), "cp /home/agent/.claude.json /home/station/.claude.json");
         assert_eq!(line(4), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
-        assert_eq!(line(5), "chown -R 2001:2001 /home/station");
-        assert_eq!(line(6), "chmod 700 /home/station /home/station/.claude");
-        assert_eq!(line(7), "chmod 600 /home/station/.claude/.credentials.json /home/station/.claude.json");
+        // A station commits, and may not set an identity itself (`git -c` is denied, `git config` is not allowed).
+        assert_eq!(line(5), "git config --file /home/station/.gitconfig user.name Kiln");
+        assert_eq!(line(6), "git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com");
+        assert_eq!(line(7), "chown -R 2001:2001 /home/station");
+        assert_eq!(line(8), "chmod 700 /home/station /home/station/.claude");
+        assert_eq!(line(9), "chmod 600 /home/station/.claude/.credentials.json /home/station/.claude.json");
         // No shell anywhere.
         assert!(steps.iter().all(|s| s[0] != "sh" && s[0] != "bash"));
     }
@@ -1294,7 +1301,7 @@ mod tests {
             + TRANSFER_TIMEOUT.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 8 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 10 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];
