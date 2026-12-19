@@ -4,7 +4,6 @@ use std::path::Path;
 
 use crate::config::{self, Config, ProjectConfig};
 use crate::linear::{LINEAR_URL, LinearClient};
-use crate::loops::lexically_normal;
 use crate::shared::source::{SecretString, SourceError};
 pub use kiln_core::tracker::ProjectLister;
 
@@ -52,7 +51,7 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
         if cfg.products.is_empty() {
             return Err(format!("no product of kiln.toml pairs the repository {repo} of this clone's factory configuration"));
         }
-        if lexically_normal(&cfg.worktrees) != lexically_normal(&root.join("../worktrees")) {
+        if cfg.worktrees != config::worktrees_dir(root, "../worktrees") {
             return Err(format!("a clone managed by a [workspace] must keep its worktrees at ../worktrees (beside main), not {}", cfg.worktrees.display()));
         }
     }

@@ -1181,11 +1181,16 @@ pub fn pairings(kiln_toml: &Path) -> Result<Option<Pairings>, Vec<String>> {
     }))
 }
 
-/// The worktrees directory with its `.` and `..` resolved by name, so an issue's worktree has one absolute name a
-/// station's sandbox can mount and recreate inside (`<main>/../worktrees` does not resolve there: it has no `main`).
-/// A relative `--root` is left as it is: its `..` cannot be resolved by name.
-fn named_without_dot_dot(worktrees: PathBuf) -> PathBuf {
-    if worktrees.is_absolute() { crate::loops::lexically_normal(&worktrees) } else { worktrees }
+/// The worktrees directory with no `.` or `..`, so an issue's worktree has one absolute name a station's sandbox can
+/// mount and recreate inside (`<main>/../worktrees` does not resolve there: it has no `main`). The root's links are
+/// resolved first, so `..` names the directory the OS and git see. A root that is not there is resolved by name if
+/// absolute, and left as it is if relative.
+pub(crate) fn worktrees_dir(root: &Path, worktrees: &str) -> PathBuf {
+    match std::fs::canonicalize(root) {
+        Ok(real) => crate::loops::lexically_normal(&real.join(worktrees)),
+        Err(_) if root.is_absolute() => crate::loops::lexically_normal(&root.join(worktrees)),
+        Err(_) => root.join(worktrees),
+    }
 }
 
 /// Reads the factory's configuration under `root` and Kiln's own TOML.
@@ -1353,7 +1358,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
-        worktrees: named_without_dot_dot(root.join(worktrees)),
+        worktrees: worktrees_dir(root, &worktrees),
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1661,9 +1666,24 @@ mod tests {
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
         assert!(!cfg.worktrees.components().any(|c| c == std::path::Component::ParentDir), "{}", cfg.worktrees.display());
         assert!(cfg.worktrees.is_absolute(), "{}", cfg.worktrees.display());
-        assert_eq!(named_without_dot_dot("/srv/ws/main/../worktrees".into()), PathBuf::from("/srv/ws/worktrees"));
-        // A relative root's `..` names a directory only the working directory knows: it is kept.
-        assert_eq!(named_without_dot_dot("main/../worktrees".into()), PathBuf::from("main/../worktrees"));
+        // A root that is not there yet (nothing to resolve links in) is resolved by name; a relative one is kept.
+        assert_eq!(worktrees_dir(Path::new("/nonexistent/ws/main"), "../worktrees"), PathBuf::from("/nonexistent/ws/worktrees"));
+        assert_eq!(worktrees_dir(Path::new("nonexistent/main"), "../worktrees"), PathBuf::from("nonexistent/main/../worktrees"));
+    }
+
+    /// `..` after a link names the link target's parent, as git and the OS see it: a root reached by a link gives the
+    /// same worktrees directory as its real path, whichever of the two a caller passes.
+    #[test]
+    fn a_root_reached_by_a_link_gives_the_worktrees_beside_its_real_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("data").join("main");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = dir.path().join("link");
+        std::fs::create_dir_all(&link).unwrap();
+        std::os::unix::fs::symlink(&real, link.join("main")).unwrap();
+        let beside_real = std::fs::canonicalize(dir.path()).unwrap().join("data").join("worktrees");
+        assert_eq!(worktrees_dir(&link.join("main"), "../worktrees"), beside_real);
+        assert_eq!(worktrees_dir(&real, "../worktrees"), beside_real);
     }
 
     #[test]
@@ -1672,7 +1692,7 @@ mod tests {
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.repo, "alandovskis/cityloom");
-        assert_eq!(cfg.worktrees, dir.path().parent().unwrap().join("worktrees"));
+        assert_eq!(cfg.worktrees, fs::canonicalize(dir.path()).unwrap().parent().unwrap().join("worktrees"));
         assert_eq!(cfg.place.fallback, ["Triage", "Backlog"]);
         assert_eq!(cfg.place.closed, ["Done", "Canceled", "Duplicate"]);
         assert_eq!(cfg.place.wait_labels.len(), 4);
