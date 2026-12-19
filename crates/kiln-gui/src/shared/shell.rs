@@ -93,7 +93,6 @@ mod tests {
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
         let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
-        let morning_page = crate::morning::vm::page(&feed(&crate::morning::sample::morning()));
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
             ("overview", shell(&Route::Overview, view! { <crate::overview::view::OverviewView page=overview_page /> }.into_any())),
@@ -102,7 +101,6 @@ mod tests {
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
             ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
             ("attention", shell(&Route::Attention, view! { <crate::attention::view::AttentionView page=attention_page /> }.into_any())),
-            ("morning", shell(&Route::Morning, view! { <crate::morning::view::MorningView page=morning_page /> }.into_any())),
             ("health", shell(&Route::Health, view! { <crate::health::view::HealthView page=health_page /> }.into_any())),
         ]
     }
@@ -110,7 +108,7 @@ mod tests {
     #[test]
     fn no_screen_has_a_language_switch_or_any_french() {
         let screens = every_screen_in_its_shell();
-        assert_eq!(screens.len(), 8);
+        assert_eq!(screens.len(), 7);
         for (name, page) in &screens {
             // The page really holds the screen: more than the shell's own text.
             assert!(said(page).len() > 100, "{name}: {page}");
@@ -122,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_has_a_skip_link_main_region_and_the_five_nav_links() {
+    fn the_shell_has_a_skip_link_main_region_and_the_four_nav_links() {
         let h = render(&Route::Health);
         let skip = tags(&h, "a").into_iter().next().unwrap();
         assert_eq!(attr(skip, "href"), Some("#main"));
@@ -134,7 +132,7 @@ mod tests {
         assert_eq!(attr(nav[0], "aria-label"), Some("Main"));
         let links: Vec<_> = tags(&h, "a").into_iter().filter(|t| attr(t, "class") == Some("nav-link")).collect();
         let hrefs: Vec<_> = links.iter().map(|t| attr(t, "href").unwrap()).collect();
-        assert_eq!(hrefs, ["#/overview", "#/morning", "#/attention", "#/pipeline", "#/health"]);
+        assert_eq!(hrefs, ["#/overview", "#/attention", "#/pipeline", "#/health"]);
         let current: Vec<_> = links.iter().filter(|t| attr(t, "aria-current").is_some()).collect();
         assert_eq!(current.len(), 1);
         assert_eq!((attr(current[0], "aria-current"), attr(current[0], "href")), (Some("page"), Some("#/health")));

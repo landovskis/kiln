@@ -109,7 +109,10 @@ fn max_utilization(event: &Value) -> Option<f64> {
 
 /// Decides how a run ended. Only shapes seen in captured streams are
 /// recognised: a signed-out run is a result event with `is_error` and
-/// `api_error` "no_credential" (captures/claude-signed-out-*.json). No usage
+/// `api_error` "no_credential" (captures/claude-signed-out-*.json), and an
+/// expired sign-in one with `is_error`, `terminal_reason` "api_error", no
+/// `api_error`, and a `result` starting "Failed to authenticate: "
+/// (tests/fixtures/claude-oauth-expired.jsonl). No usage
 /// or rate-limit error has been captured, so `LimitReached` is never returned
 /// and text that merely mentions a limit is a plain `Failed`.
 ///
@@ -128,7 +131,7 @@ pub fn classify_redacting(exit_code: i32, output: &str, secrets: &[String]) -> O
             return failed(format!("{e} (exit {exit_code}): {}", first_line(output)), secrets);
         }
     };
-    if parsed.is_error && result_event_api_error(output).as_deref() == Some("no_credential") {
+    if parsed.is_error && (result_event_api_error(output).as_deref() == Some("no_credential") || is_expired_sign_in(output)) {
         return Outcome::LoginError;
     }
     if parsed.is_error {
@@ -146,6 +149,17 @@ fn last_result_event(output: &str) -> Option<Value> {
 
 fn result_event_api_error(output: &str) -> Option<String> {
     string_at(&last_result_event(output)?, "api_error")
+}
+
+/// The captured shape of an expired OAuth sign-in: the result ended on an API error that names no `api_error`, and
+/// says it failed to authenticate.
+fn is_expired_sign_in(output: &str) -> bool {
+    let Some(event) = last_result_event(output) else {
+        return false;
+    };
+    string_at(&event, "terminal_reason").as_deref() == Some("api_error")
+        && string_at(&event, "api_error").is_none()
+        && string_at(&event, "result").is_some_and(|r| r.starts_with("Failed to authenticate: "))
 }
 
 fn result_event_text(output: &str) -> String {
@@ -230,6 +244,8 @@ mod tests {
     const STRUCTURED: &str = include_str!("../tests/fixtures/claude-structured.jsonl");
     const DENIED: &str = include_str!("../tests/fixtures/claude-denied-write.jsonl");
     const SIGNED_OUT: &str = include_str!("../tests/fixtures/claude-signed-out.jsonl");
+    /// Only the result event of the stream was captured.
+    const OAUTH_EXPIRED: &str = include_str!("../tests/fixtures/claude-oauth-expired.jsonl");
 
     fn failed_reason(o: Outcome) -> String {
         match o {
@@ -324,6 +340,16 @@ mod tests {
     #[test]
     fn a_captured_signed_out_stream_is_a_login_error() {
         assert_eq!(classify(1, SIGNED_OUT), Outcome::LoginError);
+    }
+
+    #[test]
+    fn a_captured_expired_sign_in_is_a_login_error() {
+        assert_eq!(classify(1, OAUTH_EXPIRED), Outcome::LoginError);
+        // The text is recognised only in a result that ended on an API error.
+        let other = OAUTH_EXPIRED.replace(r#""terminal_reason":"api_error""#, r#""terminal_reason":"completed""#);
+        assert!(matches!(classify(1, &other), Outcome::Failed { .. }));
+        let other = OAUTH_EXPIRED.replace("Failed to authenticate: ", "Failed to read: ");
+        assert!(matches!(classify(1, &other), Outcome::Failed { .. }));
     }
 
     #[test]

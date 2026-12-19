@@ -30,7 +30,7 @@ pub struct GuiConfig {
 
 pub struct ProjectEntry {
     pub name: String,
-    pub linear_project_id: String,
+    pub tracker_project_id: String,
     pub paused: bool,
 }
 
@@ -80,7 +80,6 @@ impl App {
         match parts.as_slice() {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
             ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
-            ["", "api", "morning"] => self.respond(views::morning::morning(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
             ["", "api", "pipeline", raw] => match route_key(raw) {
                 Some(project) => self.respond(views::pipeline::pipeline(self, &project)),
@@ -165,9 +164,9 @@ pub(crate) mod support {
         GuiConfig {
             repo: REPO.into(),
             projects: vec![
-                ProjectEntry { name: "cityloom".into(), linear_project_id: "p1".into(), paused: false },
-                ProjectEntry { name: "my site".into(), linear_project_id: "p2".into(), paused: true },
-                ProjectEntry { name: "third".into(), linear_project_id: "p3".into(), paused: false },
+                ProjectEntry { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false },
+                ProjectEntry { name: "my site".into(), tracker_project_id: "p2".into(), paused: true },
+                ProjectEntry { name: "third".into(), tracker_project_id: "p3".into(), paused: false },
             ],
             stale_after_secs: 1800,
             heavy_builds: None,

@@ -1,0 +1,185 @@
+//! The sandbox a station or a gate runs in: what it is created with, what it may reach, and what Kiln asks of it.
+//!
+//! Only the interface lives here. The `kiln` crate implements it over `sbx`, and its tests use recording fakes.
+//! Every branch and every station output is untrusted, so the contract fails closed: a sandbox that cannot change its
+//! network refuses to, and the caller then runs no branch code in it.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// What a sandbox may reach.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Network {
+    /// Nothing (a sandbox-scoped deny of every host).
+    None,
+    /// Exactly these package-registry hosts (`host` or `host:port`), for the fetch step.
+    Registries(Vec<String>),
+    /// The model provider only, as the station sandboxes have it. As a `set_network` target: from a sandbox created with `Registries`, the registry rules removed
+    /// and the provider still allowed (RULING 12).
+    #[default]
+    Provider,
+}
+
+/// What a sandbox is created from and with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxSpec {
+    pub name: String,
+    pub source_repo: PathBuf,
+    pub cpus: u32,
+    pub memory: String,
+    pub network: Network,
+    /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
+    pub read_only_mounts: Vec<(PathBuf, String)>,
+    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
+    pub template: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Who a command runs as. `Uid` is passed as the decimal number: `sbx exec -u`
+/// does not find a user created at run time by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecUser {
+    Root,
+    Uid(u32),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxError {
+    NotFound,
+    TimedOut,
+    /// Kiln itself was asked to stop (Ctrl-C, SIGTERM): the command was killed before it finished.
+    Interrupted,
+    Failed(String),
+}
+
+pub trait Sandbox {
+    fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError>;
+    /// Changes what a sandbox can reach, after the fetch step (`Network::None`, or `Network::Provider` for a model sandbox created with
+    /// registries: RULING 12) or for it (`Network::Registries`).
+    /// An `Err` means the network may be open: the caller must not run branch code in the sandbox. The default
+    /// refuses, so an implementation that cannot do it fails closed.
+    fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
+        Err(SandboxError::Failed("this sandbox cannot change its network".into()))
+    }
+    /// Runs `argv` in the sandbox. `env` values are visible in the host process
+    /// list for the lifetime of the `sbx` process; that is acceptable only
+    /// because callers pass non-secret variables (such as `HOME`). A secret must never
+    /// be put here. `workdir` is the directory inside the sandbox.
+    fn exec(
+        &self,
+        name: &str,
+        user: ExecUser,
+        env: &[(String, String)],
+        workdir: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+    ) -> Result<ExecOutput, SandboxError>;
+    /// `exec` that an interrupt of Kiln does not cut short: for the cleanup after an interrupt (the stop signal to
+    /// Claude), which must still run. Implementations that cannot be interrupted need not override it.
+    fn exec_shielded(
+        &self,
+        name: &str,
+        user: ExecUser,
+        env: &[(String, String)],
+        workdir: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+    ) -> Result<ExecOutput, SandboxError> {
+        self.exec(name, user, env, workdir, argv, timeout)
+    }
+    /// Removes a sandbox; one that is already gone is not an error.
+    fn remove(&self, name: &str) -> Result<(), SandboxError>;
+    fn list_named(&self, prefix: &str) -> Result<Vec<String>, SandboxError>;
+    /// Writes `bytes` to the absolute path `dest` inside the sandbox. The content is never in an argument vector,
+    /// a log or an error text.
+    fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError>;
+    /// Reads the file at the absolute path `src` inside the sandbox; one larger than `max` bytes is refused.
+    fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    /// Records each `exec`; implements only what the trait requires.
+    #[derive(Default)]
+    struct Fake {
+        execs: RefCell<Vec<(String, ExecUser, Vec<String>)>>,
+    }
+
+    impl Sandbox for Fake {
+        fn create(&self, _spec: &SandboxSpec) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn exec(
+            &self,
+            name: &str,
+            user: ExecUser,
+            _env: &[(String, String)],
+            _workdir: Option<&str>,
+            argv: &[String],
+            _timeout: Duration,
+        ) -> Result<ExecOutput, SandboxError> {
+            self.execs.borrow_mut().push((name.to_string(), user, argv.to_vec()));
+            Ok(ExecOutput { status: 0, stdout: "ran".into(), stderr: String::new() })
+        }
+        fn remove(&self, _name: &str) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn list_named(&self, _prefix: &str) -> Result<Vec<String>, SandboxError> {
+            Ok(Vec::new())
+        }
+        fn put_file(&self, _name: &str, _dest: &str, _bytes: &[u8]) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn get_file(&self, _name: &str, _src: &str, _max: u64) -> Result<Vec<u8>, SandboxError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_sandbox_that_cannot_change_its_network_refuses_so_branch_code_never_runs_with_it_open() {
+        let fake = Fake::default();
+        for network in [Network::None, Network::Provider, Network::Registries(vec!["registry.npmjs.org".into()])] {
+            assert!(matches!(fake.set_network("s", &network), Err(SandboxError::Failed(_))), "{network:?}");
+        }
+    }
+
+    #[test]
+    fn a_shielded_exec_is_a_plain_exec_unless_the_sandbox_says_otherwise() {
+        let fake = Fake::default();
+        let argv = vec!["pkill".to_string(), "claude".to_string()];
+        let out = fake.exec_shielded("s", ExecUser::Uid(1001), &[], None, &argv, Duration::from_secs(5)).unwrap();
+        assert_eq!(out.stdout, "ran");
+        assert_eq!(*fake.execs.borrow(), [("s".to_string(), ExecUser::Uid(1001), argv)]);
+    }
+
+    #[test]
+    fn a_sandbox_is_offline_only_when_asked_and_reaches_its_provider_by_default() {
+        assert_eq!(Network::default(), Network::Provider);
+        let spec = SandboxSpec {
+            name: "kiln-gate-1-a".into(),
+            source_repo: "/srv/main".into(),
+            cpus: 2,
+            memory: "4g".into(),
+            network: Network::None,
+            read_only_mounts: vec![("/srv/tiles".into(), "/tiles".into())],
+            template: None,
+        };
+        assert_eq!(spec.clone(), spec);
+    }
+
+    #[test]
+    fn the_trait_is_object_safe() {
+        let boxed: Box<dyn Sandbox> = Box::new(Fake::default());
+        assert_eq!(boxed.list_named("kiln-").unwrap(), Vec::<String>::new());
+    }
+}

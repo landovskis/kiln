@@ -122,7 +122,7 @@ mod tests {
         let h = render(&sample::recorded());
         assert_eq!(tags(&h, "h2").len(), 6);
         let text = said(&h);
-        let order = ["Providers", "Queue", "Webhooks", "Sweep", "Intake and merge passes", "Judging with no result"];
+        let order = ["Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes", "Judging with no result"];
         let places: Vec<_> = order.iter().map(|w| text.find(w).unwrap_or_else(|| panic!("{w}"))).collect();
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
     }
@@ -134,7 +134,7 @@ mod tests {
             let text = section(&h, name);
             assert!(text.contains("Not recorded yet") && text.contains(REASON), "{name}: {text}");
         }
-        let passes = section(&h, "Intake and merge passes");
+        let passes = section(&h, "Intake, plan and merge passes");
         assert!(!passes.contains("Not recorded yet") && passes.contains("Merge pass: 0 merged"), "{passes}");
         assert_eq!(said(&h).matches("Not recorded yet").count(), 4);
     }
@@ -159,7 +159,7 @@ mod tests {
             ("Queue", vec!["CLM-904", "cityloom", "Next step: review", "waiting for a slot"]),
             ("Webhooks", vec!["github", "healthy", "Last delivery 2024-02-29 13:40 UTC"]),
             ("Sweep", vec!["Last sweep 2024-02-29 13:23 UTC", "3 stale items"]),
-            ("Intake and merge passes", vec!["merge", "intake", "2024-02-29 13:52 UTC", "Intake pass: 2 taken"]),
+            ("Intake, plan and merge passes", vec!["merge", "plan", "Plan pass: 1 planned", "intake", "2024-02-29 13:52 UTC", "Intake pass: 2 taken"]),
         ] {
             let text = section(&h, name);
             for want in wants {
@@ -189,7 +189,7 @@ mod tests {
         assert!(!text.replace("These are not counted as failed tests.", "").to_lowercase().contains("fail"), "{text}");
         assert!(!said(&h).contains("Failed"), "{}", said(&h));
         assert!(!said(&h).to_lowercase().replace("these are not counted as failed tests.", "").contains("failed"));
-        for other in ["Providers", "Queue", "Webhooks", "Sweep", "Intake and merge passes"] {
+        for other in ["Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes"] {
             assert!(!section(&h, other).contains("try 2 of 3"), "judging runs stay in their own section");
         }
         let none = section(&render(&sample::unrecorded()), "Judging with no result");

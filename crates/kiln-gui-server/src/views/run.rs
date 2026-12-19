@@ -16,7 +16,7 @@ pub fn run(app: &App, id: i64) -> Result<Option<Run>, ReadError> {
         .reader
         .decision_history(repo, &summary.item)?
         .last()
-        .and_then(|row| app.config.projects.iter().find(|p| p.linear_project_id == row.project_id))
+        .and_then(|row| app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id))
         .map(|p| p.name.clone());
     let newest = app.reader.newest_decision_at(repo)?;
     Ok(Some(Run { fresh: fresh(newest, app.now(), app.config.stale_after_secs), summary, project, tasks }))

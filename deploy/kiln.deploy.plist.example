@@ -13,7 +13,7 @@
   <string>app.cityloom.kiln.deploy</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln</string>
+    <string>/path/to/kiln-runtime</string>
     <string>deploy</string>
     <string>once</string>
     <string>--apply</string>

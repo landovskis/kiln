@@ -173,10 +173,13 @@ mod tests {
     }
 
     #[test]
-    fn seven_columns_each_with_a_heading_and_a_count() {
+    fn eight_columns_each_with_a_heading_and_a_count() {
         let h = render(&sample::pipeline());
         let headings: Vec<_> = h.split("<h3").skip(1).map(|part| said(&format!("<h3{}", &part[..part.find("</h3>").unwrap()]))).collect();
-        assert_eq!(headings, ["Intake 1 issue", "Build 3 issues", "Merge 1 issue", "Deploy 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]);
+        assert_eq!(
+            headings,
+            ["Intake 1 issue", "Plan 1 issue", "Build 3 issues", "Merge 1 issue", "Deploy 1 issue", "Handed back 1 issue", "Done 0 issues", "Other 0 issues"]
+        );
         assert_eq!(said(&h).matches("Nothing waiting here.").count(), 2);
     }
 
@@ -191,6 +194,7 @@ mod tests {
             hrefs(&h),
             [
                 "#/issue/CLM-910",
+                "#/issue/CLM-911",
                 "#/issue/CLM-904",
                 "#/issue/CLM-905",
                 "#/issue/CLM-901",
@@ -242,8 +246,8 @@ mod tests {
     fn hostile_titles_render_as_text() {
         let mut line = sample::pipeline();
         line.project = "<script>alert(1)</script>".into();
-        line.columns[1].cards[0].title = Some(HOSTILE.into());
-        line.columns[1].cards[1].key = "<svg onload=x>".into();
+        line.columns[2].cards[0].title = Some(HOSTILE.into());
+        line.columns[2].cards[1].key = "<svg onload=x>".into();
         line.columns[0].cards[0].title = Some("<b onclick=x>t</b>&lt;i&gt;".into());
         let h = render(&line);
         assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;"), "{h}");
@@ -257,7 +261,7 @@ mod tests {
     #[test]
     fn a_long_unbroken_title_wraps() {
         let mut line = sample::pipeline();
-        line.columns[1].cards[0].title = Some("W".repeat(5_000));
+        line.columns[2].cards[0].title = Some("W".repeat(5_000));
         let h = render(&line);
         assert!(h.contains(&"W".repeat(5_000)));
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c.split(' ').any(|c| c == "title"))), "{h}");

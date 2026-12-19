@@ -183,25 +183,25 @@ mod tests {
         assert_eq!(vm.project, "cityloom");
         assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         let headings: Vec<_> = vm.columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Intake", "Build", "Merge", "Deploy", "Handed back", "Done", "Other"]);
+        assert_eq!(headings, ["Intake", "Plan", "Build", "Merge", "Deploy", "Handed back", "Done", "Other"]);
         let loops: Vec<_> = vm.columns.iter().map(|c| c.phase_loop).collect();
-        assert_eq!(loops, [Some("Intake loop"), Some("Build loop"), Some("Merge loop"), Some("Deploy loop"), None, None, None]);
+        assert_eq!(loops, [Some("Intake loop"), Some("Plan loop"), Some("Build loop"), Some("Merge loop"), Some("Deploy loop"), None, None, None]);
         let counts: Vec<_> = vm.columns.iter().map(|c| c.count.as_str()).collect();
-        assert_eq!(counts, ["1 issue", "3 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
-        let keys: Vec<_> = vm.columns[1].cards.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(counts, ["1 issue", "1 issue", "3 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
+        let keys: Vec<_> = vm.columns[2].cards.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["CLM-904", "CLM-905", "CLM-901"]);
     }
 
     #[test]
     fn a_phase_shows_its_loop_s_last_run_and_a_card_its_issue_s() {
         let vm = vm();
-        let deploy = &vm.columns[3];
+        let deploy = &vm.columns[4];
         let last = deploy.last_run.as_ref().unwrap();
         assert_eq!(last.text, "Deploy run: blocked at wait for the deploy: deployed still running (CI pending)");
         assert_eq!(last.href, "#/run/41");
         assert_eq!(deploy.cards[0].run.as_ref().map(|r| r.href.as_str()), Some("#/run/41"));
         assert_eq!(vm.columns[0].last_run, None);
-        assert_eq!(vm.columns[1].cards[0].run, None);
+        assert_eq!(vm.columns[2].cards[0].run, None);
     }
 
     #[test]
@@ -209,17 +209,17 @@ mod tests {
         let mut line = sample::pipeline();
         line.columns.reverse();
         let headings: Vec<_> = PipelineVm::from_api(&line).columns.iter().map(|c| c.heading).collect();
-        assert_eq!(headings, ["Other", "Done", "Handed back", "Deploy", "Merge", "Build", "Intake"]);
+        assert_eq!(headings, ["Other", "Done", "Handed back", "Deploy", "Merge", "Build", "Plan", "Intake"]);
     }
 
     #[test]
     fn a_card_says_what_it_waits_for_as_text() {
         let vm = vm();
-        let approve = &vm.columns[2].cards[0];
+        let approve = &vm.columns[3].cards[0];
         assert_eq!(approve.waits.as_deref(), Some("Waiting for you: approve the PR on GitHub"));
-        let decide = &vm.columns[4].cards[0];
+        let decide = &vm.columns[5].cards[0];
         assert_eq!(decide.waits.as_deref(), Some("Waiting for you: decide whether the code, the plan or a test is wrong"));
-        assert_eq!(vm.columns[1].cards[0].waits, None);
+        assert_eq!(vm.columns[2].cards[0].waits, None);
     }
 
     #[test]
@@ -232,15 +232,15 @@ mod tests {
     #[test]
     fn empty_column_says_nothing_waiting() {
         let vm = vm();
-        assert_eq!(vm.columns[5].empty, Some("Nothing waiting here."));
         assert_eq!(vm.columns[6].empty, Some("Nothing waiting here."));
+        assert_eq!(vm.columns[7].empty, Some("Nothing waiting here."));
         assert_eq!(vm.columns[0].empty, None);
     }
 
     #[test]
     fn a_card_without_a_title_shows_its_key_only() {
         let vm = vm();
-        let untitled = &vm.columns[1].cards[2];
+        let untitled = &vm.columns[2].cards[2];
         assert_eq!((untitled.key.as_str(), untitled.title.as_deref()), ("CLM-901", None));
         assert_eq!(untitled.href, "#/issue/CLM-901");
         assert_eq!(vm.columns[0].cards[0].title.as_deref(), Some("Plan the ramp"));
@@ -249,12 +249,13 @@ mod tests {
     #[test]
     fn a_card_writes_owner_place_and_pr_as_text() {
         let vm = vm();
-        let c = &vm.columns[1].cards[1];
+        let c = &vm.columns[2].cards[1];
         assert_eq!((c.owner.as_str(), c.place.as_str(), c.pr.as_deref()), ("Build loop", "rejected 2 times, to build again", None));
-        assert_eq!(vm.columns[1].cards[2].pr.as_deref(), Some("PR #7"));
-        assert_eq!(vm.columns[4].cards[0].owner, "No owner");
+        assert_eq!(vm.columns[2].cards[2].pr.as_deref(), Some("PR #7"));
+        assert_eq!(vm.columns[5].cards[0].owner, "No owner");
         assert_eq!(vm.columns[0].cards[0].owner, "Intake loop");
-        assert_eq!(vm.columns[2].cards[0].owner, "Merge loop");
+        assert_eq!((vm.columns[1].cards[0].owner.as_str(), vm.columns[1].cards[0].place.as_str()), ("Plan loop", "triaged, to plan"));
+        assert_eq!(vm.columns[3].cards[0].owner, "Merge loop");
         assert_eq!(PlaceName::Closed.phrase(), "closed");
     }
 

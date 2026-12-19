@@ -21,11 +21,11 @@ fn outcome(text: &str) -> AttemptOutcome {
 pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     let repo = &app.config.repo;
     let history: Vec<_> =
-        app.reader.decision_history(repo, key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.linear_project_id == r.project_id)).collect();
+        app.reader.decision_history(repo, key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.tracker_project_id == r.project_id)).collect();
     let Some(latest) = history.last() else {
         return Ok(None);
     };
-    let entry = app.config.projects.iter().find(|p| p.linear_project_id == latest.project_id);
+    let entry = app.config.projects.iter().find(|p| p.tracker_project_id == latest.project_id);
     let project = entry.map(|p| p.name.clone()).unwrap_or_default();
     let place_history =
         history.iter().filter(|r| r.project_id == latest.project_id).map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
@@ -101,7 +101,7 @@ mod tests {
         let i = issue(&app(&dir), "CLM-1");
         assert_eq!((i.key.as_str(), i.project.as_str(), i.title.as_deref(), i.state.as_deref()), ("CLM-1", "my site", Some("later"), Some("Todo")));
         assert_eq!(i.place_history.len(), 2);
-        assert_eq!((i.place_history[0].at, i.place_history[0].place.clone(), i.place_history[0].owner), (100, PlaceName::Plan, Owner::Intake));
+        assert_eq!((i.place_history[0].at, i.place_history[0].place.clone(), i.place_history[0].owner), (100, PlaceName::Plan, Owner::Plan));
         assert_eq!(i.place_history[1].place, PlaceName::BuildImplement);
         assert_eq!(i.attempts.len(), 1);
         assert_eq!((i.attempts[0].station.as_str(), i.attempts[0].model.as_deref(), i.attempts[0].outcome), ("build", Some("m1"), AttemptOutcome::Succeeded));
@@ -183,6 +183,6 @@ mod tests {
         let (_, v) = get(&app(&dir), "/api/issue/CLM-1");
         assert_eq!(v["title"], json!(title));
         let (_, l) = get(&app(&dir), "/api/pipeline/cityloom");
-        assert_eq!(l["columns"][0]["cards"][0]["title"], json!(title));
+        assert_eq!(l["columns"][1]["cards"][0]["title"], json!(title));
     }
 }

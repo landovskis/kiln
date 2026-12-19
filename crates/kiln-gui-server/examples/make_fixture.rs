@@ -293,13 +293,48 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             }
         }
     }
-    // Intake passes, then merge passes; the latest of each is the newest.
+    // The intake loop's runs, one per issue of an intake pass below: two triaged feasible, one handed back, then an idle
+    // pass.
+    for (issue, task, detail, ago) in [
+        ("CLM-102", "triage", "feasible, waits for the plan loop", 20 * HOUR - 58),
+        ("CLM-103", "triage", "feasible, waits for the plan loop", 20 * HOUR - 40),
+        ("CLM-106", "hand back", "the triage asked a question: which width?", 12 * HOUR - 30),
+        ("pass", "", "", 4 * HOUR - 70),
+    ] {
+        let id = testdb::loop_run(db, REPO, "intake", issue, at(ago), testdb::FINISHED);
+        if !task.is_empty() {
+            db.execute("INSERT INTO task_runs (run_id, seq, task) VALUES (?1, 0, ?2)", params![id, task]).unwrap();
+            db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, 0, 1, 'ran', ?2)", params![id, detail]).unwrap();
+        }
+    }
+    // The plan loop's runs, one per issue of a plan pass below: a plan posted and a hand-back, then a stop on Claude's limit.
+    let stopped = ("stopped", None, None, None, None, Some("Claude limit reached"), Some("the Claude usage limit was reached"));
+    for (issue, end, task, outcome, detail, ago) in [
+        ("CLM-103", testdb::FINISHED, "plan", "ran", "plan posted", 11 * HOUR + 27 * MIN),
+        ("CLM-106", testdb::FINISHED, "hand back", "ran", "the plan failed its checks twice", 11 * HOUR + 28 * MIN),
+        ("CLM-102", stopped, "plan", "stop", "Claude limit reached: the Claude usage limit was reached", 3 * HOUR + 30 * MIN - 30),
+    ] {
+        let id = testdb::loop_run(db, REPO, "plan", issue, at(ago), end);
+        db.execute("INSERT INTO task_runs (run_id, seq, task) VALUES (?1, 0, ?2)", params![id, task]).unwrap();
+        db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, 0, 1, ?2, ?3)", params![id, outcome, detail]).unwrap();
+    }
+    // Intake passes, plan passes, then merge passes; the latest of each is the newest.
     for (start_ago, took, taken, planned, handed_back, stopped_on) in
-        [(20 * HOUR, 60, 3, 3, 0, None), (12 * HOUR, 45, 2, 1, 1, None), (4 * HOUR, 70, 1, 1, 0, Some("the Linear queue was unreachable"))]
+        [(20 * HOUR, 60, 3, 0, 0, None), (12 * HOUR, 45, 2, 0, 1, None), (4 * HOUR, 70, 1, 0, 0, Some("the Linear queue was unreachable"))]
     {
         db.execute(
             "INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![at(start_ago), at(start_ago) + took, taken, planned, handed_back, stopped_on],
+        )
+        .unwrap();
+    }
+    // Plan passes, each a little after an intake pass.
+    for (start_ago, took, planned, handed_back, stopped_on) in
+        [(19 * HOUR + 30 * MIN, 240, 3, 0, None), (11 * HOUR + 30 * MIN, 180, 1, 1, None), (3 * HOUR + 30 * MIN, 30, 0, 0, Some("Claude limit reached"))]
+    {
+        db.execute(
+            "INSERT INTO plan_passes (started_at, ended_at, planned, handed_back, stopped_on) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![at(start_ago), at(start_ago) + took, planned, handed_back, stopped_on],
         )
         .unwrap();
     }
@@ -332,9 +367,9 @@ fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
         "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
          db_path = {}\nrepo = {}\nport = 8788\nstatic_dir = {}\n\n\
-         [[projects]]\nname = \"CityLoom\"\nlinear_project_id = \"{CITYLOOM}\"\n\n\
-         [[projects]]\nname = \"Kiln\"\nlinear_project_id = \"{KILN}\"\n\n\
-         [[projects]]\nname = \"Docs\"\nlinear_project_id = \"{DOCS}\"\npaused = true\n",
+         [[projects]]\nname = \"CityLoom\"\ntracker_project_id = \"{CITYLOOM}\"\n\n\
+         [[projects]]\nname = \"Kiln\"\ntracker_project_id = \"{KILN}\"\n\n\
+         [[projects]]\nname = \"Docs\"\ntracker_project_id = \"{DOCS}\"\npaused = true\n",
         toml_str(&db.display().to_string()),
         toml_str(REPO),
         toml_str(&static_dir.display().to_string()),

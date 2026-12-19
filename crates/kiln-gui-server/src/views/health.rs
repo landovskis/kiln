@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use kiln_api::{Health, PassNote, QueueRow, SweepState, WebhookState, fresh};
 
-use super::{intake_summary, merge_summary, utc};
+use super::{intake_summary, merge_summary, plan_summary, utc};
 use crate::daemon::{DaemonMeta, LoopRow, SourceRow, WakeRow};
 use crate::reader::ReadError;
 use crate::router::App;
@@ -55,7 +55,7 @@ fn reason_words(reason: &str) -> String {
 
 fn queue_row(app: &App, w: &WakeRow) -> QueueRow {
     let project = match &w.project {
-        Some(id) => app.config.projects.iter().find(|p| &p.linear_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
+        Some(id) => app.config.projects.iter().find(|p| &p.tracker_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
         None => "every project".to_string(),
     };
     let when = match w.taken_at {
@@ -91,6 +91,7 @@ pub fn health(app: &App) -> Result<Health, ReadError> {
         .intake_passes(PASS_LIMIT)?
         .iter()
         .map(|p| PassNote { loop_name: "intake".into(), ended_at: p.ended_at, summary: intake_summary(p) })
+        .chain(app.reader.plan_passes(PASS_LIMIT)?.iter().map(|p| PassNote { loop_name: "plan".into(), ended_at: p.ended_at, summary: plan_summary(p) }))
         .chain(app.reader.merge_passes(PASS_LIMIT)?.iter().map(|p| PassNote { loop_name: "merge".into(), ended_at: p.ended_at, summary: merge_summary(p) }))
         .collect();
     passes.sort_by_key(|p| Reverse(p.ended_at));
@@ -144,6 +145,7 @@ mod tests {
         )
         .unwrap();
         db.execute("INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back) VALUES (1, 300, 0, 0, 0)", []).unwrap();
+        db.execute("INSERT INTO plan_passes (started_at, ended_at, planned, handed_back) VALUES (1, 450, 2, 1)", []).unwrap();
         let h = body(&app(&dir));
         assert!(h.providers.is_empty() && h.queue.is_empty() && h.webhooks.is_empty());
         assert_eq!(h.sweep, None);
@@ -156,8 +158,14 @@ mod tests {
                 "Sweep: No daemon has started on this database yet.",
             ]
         );
-        assert_eq!(h.passes.iter().map(|p| (p.loop_name.as_str(), p.ended_at)).collect::<Vec<_>>(), vec![("merge", 500), ("intake", 400), ("intake", 300)]);
+        assert_eq!(
+            h.passes.iter().map(|p| (p.loop_name.as_str(), p.ended_at)).collect::<Vec<_>>(),
+            vec![("merge", 500), ("plan", 450), ("intake", 400), ("intake", 300)]
+        );
         assert_eq!(h.passes[0].summary, "Merge pass: 0 merged, 0 handed back, 0 errors.");
+        assert_eq!(h.passes[1].summary, "Plan pass: 2 planned, 1 handed back.");
+        assert_eq!(h.passes[2].summary, "Intake pass: 1 taken, 1 planned, 0 handed back.", "an older pass that planned says so");
+        assert_eq!(h.passes[3].summary, "Intake pass: 0 taken, 0 handed back.", "a pass that planned nothing does not");
     }
 
     fn daemon(db: &rusqlite::Connection) {
@@ -232,7 +240,7 @@ mod tests {
         let h = body(&app);
         assert_eq!(h.judging, vec![run]);
         let mut all = String::new();
-        for path in ["/api/health", "/api/attention", "/api/morning"] {
+        for path in ["/api/health", "/api/attention"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 200, "{path}");
             all.push_str(&String::from_utf8(resp.body).unwrap());
@@ -240,6 +248,12 @@ mod tests {
         let lower = all.to_lowercase();
         assert!(!lower.contains("failed") && !lower.contains("fail"), "{all}");
         assert!(all.contains("try 1 of 3"));
+    }
+
+    #[test]
+    fn the_removed_morning_endpoint_is_not_found() {
+        let dir = TempDir::new();
+        assert_eq!(app(&dir).handle(&request("/api/morning")).status, 404);
     }
 
     #[test]
@@ -258,7 +272,7 @@ mod tests {
         req.host = Some("evil.test".into());
         assert_eq!(app.handle(&req).status, 403);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        for path in ["/api/attention", "/api/morning", "/api/health"] {
+        for path in ["/api/attention", "/api/health"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -266,7 +280,7 @@ mod tests {
         db.execute_batch("ROLLBACK").unwrap();
         let bad = TempDir::new();
         std::fs::write(bad.db(), "this is not a database, and it is long enough to be read as one").unwrap();
-        for path in ["/api/attention", "/api/morning", "/api/health"] {
+        for path in ["/api/attention", "/api/health"] {
             let resp = crate::router::support::app(&bad).handle(&request(path));
             assert_eq!(resp.status, 500, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");

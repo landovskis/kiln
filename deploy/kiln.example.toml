@@ -11,8 +11,9 @@ allowed_authors = ["00000000-0000-0000-0000-000000000001"]
 # Where Kiln keeps its state.
 db_path = "/var/lib/kiln/kiln.db"
 
-# A read-only Linear API key, in a file with mode 0600 (chmod 600).
-linear_token_file = "/etc/kiln/linear-token"
+# The issue tracker's API key (today Linear's), in a file with mode 0600 (chmod 600). Read-only is enough for shadow
+# mode and the station commands; the loops that post need write access. Its old name, linear_token_file, is still read.
+tracker_token_file = "/etc/kiln/tracker-token"
 
 # Paired repositories. Optional: leave it out and Kiln works on the one repository named by --root, as before. With it,
 # Kiln keeps its own clone of each repository a product lists and runs every loop once per repository, so several
@@ -49,7 +50,7 @@ linear_token_file = "/etc/kiln/linear-token"
 # One project listed by hand; list each project once.
 [[projects]]
 name = "cityloom"
-linear_project_id = "00000000-0000-0000-0000-000000000000"
+tracker_project_id = "00000000-0000-0000-0000-000000000000"
 # The name of the Linear team the project belongs to; issues are read by team.
 team = "Cityloom"
 # true stops new steps; the project's issues are still listed.
@@ -82,17 +83,24 @@ paused = false
 # model = "claude-opus-5"
 # timeout_seconds = 3600
 
-# The deploy loop. Optional: `kiln deploy once --apply` and the daemon act only when enabled is true here.
+# The deploy loop. Optional: `kiln-runtime deploy once --apply` and the daemon act only when enabled is true here.
 # [deploy]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The intake loop. Optional: `kiln intake once` is live by default and refuses unless enabled is true here.
+# The intake loop. Optional: `kiln-runtime intake once` is live by default and refuses unless enabled is true here. It triages
+# only: a feasible work item waits in the working state for the plan loop.
 # [intake]
 # Leave out, or false, to keep the loop off.
 # enabled = true
 
-# The merge loop. Optional, and every key has a default: `kiln merge once` is live by default and refuses unless
+# The plan loop. Optional, switched apart from intake: `kiln-runtime plan once` is live by default and refuses unless enabled is
+# true here. It plans what intake left feasible; with intake on and this off, feasible work items wait unplanned.
+# [plan]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+
+# The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
 # enabled is true here.
 # [merge]
 # Leave out, or false, to keep the loop off.
@@ -102,7 +110,7 @@ paused = false
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
 
-# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln implement once` is live by
+# The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
 # default and refuses unless enabled is true here, and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
@@ -150,14 +158,14 @@ paused = false
 # green_timeout_min = 90
 # app_timeout_min = 45
 # The trusted script that provisions the sandbox once its network is closed.
-# provision_script = "/srv/kiln/crates/kiln/sandbox/provision.sh"
+# provision_script = "/srv/kiln/crates/kiln-runtime/sandbox/provision.sh"
 # The network tiles the app's tests read.
 # tiles_dir = "/srv/cityloom/web/data/metro"
 # The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
 # dependencies, and only then; it has no network afterwards.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
-# The daemon (`kiln daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
+# The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.
 # [daemon]
 # How often every loop runs even when no webhook arrived. Default 600.
@@ -171,10 +179,11 @@ paused = false
 # How long to wait for another run's lock, and how many times to try. Defaults 30 and 20.
 # lock_retry_secs = 30
 # lock_retry_max = 20
-# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600 and 7200.
+# A run past its deadline exits the daemon. Defaults 1800, 3600, 3600, 3600, 7200 and 3600.
 # deadline_deploy_secs = 1800
 # deadline_merge_secs = 3600
 # deadline_intake_secs = 3600
+# deadline_plan_secs = 3600
 # deadline_implement_secs = 7200
 # deadline_ideate_secs = 3600
 
@@ -187,10 +196,12 @@ paused = false
 # listen_port = 8731
 # The public host name the tunnel serves (a bare host name).
 # public_host = "hooks.example.com"
-# github_secret_file = "/etc/kiln/github-webhook-secret"
-# linear_secret_file = "/etc/kiln/linear-webhook-secret"
-# The Linear organisation whose events are accepted.
-# linear_org = "00000000-0000-0000-0000-000000000002"
+# The code host's webhook secret (today GitHub's; old name: github_secret_file).
+# code_host_secret_file = "/etc/kiln/code-host-webhook-secret"
+# The tracker's webhook secret (old name: linear_secret_file).
+# tracker_secret_file = "/etc/kiln/tracker-webhook-secret"
+# The tracker organisation whose events are accepted (today a Linear organisation id; old name: linear_org).
+# tracker_org = "00000000-0000-0000-0000-000000000002"
 # The branch pull requests target. Default "main".
 # default_branch = "main"
 # How long a source may be silent, while a sweep finds changes, before a warning is raised. Default 1800.

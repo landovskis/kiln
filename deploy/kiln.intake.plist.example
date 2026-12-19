@@ -13,7 +13,7 @@
   <string>app.cityloom.kiln.intake</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln</string>
+    <string>/path/to/kiln-runtime</string>
     <string>intake</string>
     <string>once</string>
     <string>--config</string>

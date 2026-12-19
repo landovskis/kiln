@@ -6,6 +6,7 @@ pub enum LoopKind {
     Deploy,
     Merge,
     Intake,
+    Plan,
     Implement,
     Ideate,
 }
@@ -16,6 +17,7 @@ impl LoopKind {
             LoopKind::Deploy => "deploy",
             LoopKind::Merge => "merge",
             LoopKind::Intake => "intake",
+            LoopKind::Plan => "plan",
             LoopKind::Implement => "implement",
             LoopKind::Ideate => "ideate",
         }
@@ -26,6 +28,7 @@ impl LoopKind {
             "deploy" => Some(LoopKind::Deploy),
             "merge" => Some(LoopKind::Merge),
             "intake" => Some(LoopKind::Intake),
+            "plan" => Some(LoopKind::Plan),
             "implement" => Some(LoopKind::Implement),
             "ideate" => Some(LoopKind::Ideate),
             _ => None,
@@ -191,6 +194,13 @@ mod tests {
         assert_eq!(LoopKind::parse("ideate"), Some(LoopKind::Ideate));
         assert_eq!(LoopKind::Ideate.name(), "ideate");
         assert!(LoopKind::Ideate.is_global());
+    }
+
+    #[test]
+    fn plan_parses_and_names_itself_and_runs_per_project() {
+        assert_eq!(LoopKind::parse("plan"), Some(LoopKind::Plan));
+        assert_eq!(LoopKind::Plan.name(), "plan");
+        assert!(!LoopKind::Plan.is_global());
     }
 
     #[test]

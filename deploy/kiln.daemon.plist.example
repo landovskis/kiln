@@ -17,7 +17,7 @@
   <string>app.cityloom.kiln.daemon</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln</string>
+    <string>/path/to/kiln-runtime</string>
     <string>daemon</string>
     <string>--config</string>
     <string>/path/to/kiln.toml</string>

@@ -25,7 +25,7 @@ pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Re
         projects: config
             .projects
             .iter()
-            .map(|p| ProjectEntry { name: p.name.clone(), linear_project_id: p.linear_project_id.clone(), paused: p.paused })
+            .map(|p| ProjectEntry { name: p.name.clone(), tracker_project_id: p.tracker_project_id.clone(), paused: p.paused })
             .collect(),
         stale_after_secs: config.stale_after_secs,
         heavy_builds: None,
@@ -247,7 +247,7 @@ mod tests {
         let port = free_port();
         let mut c = config(&dir, port);
         c.hidden_token_file = Some(token_file);
-        c.projects = vec![config::Project { name: "cityloom".into(), linear_project_id: "p1".into(), paused: false }];
+        c.projects = vec![config::Project { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false }];
         let app = build_app(&c, Box::new(|| 200)).unwrap().with_hidden(Box::new(Planted));
         let h = serve_on(bind_addr(&c), handler(app, c.static_dir.clone())).unwrap();
         let host = format!("127.0.0.1:{port}");
@@ -257,7 +257,6 @@ mod tests {
             "/index.html",
             "/api/overview",
             "/api/attention",
-            "/api/morning",
             "/api/health",
             "/api/line/cityloom",
             "/api/line/nothing",

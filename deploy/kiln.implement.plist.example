@@ -15,7 +15,7 @@
   <string>app.cityloom.kiln.implement</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln</string>
+    <string>/path/to/kiln-runtime</string>
     <string>implement</string>
     <string>once</string>
     <string>--config</string>

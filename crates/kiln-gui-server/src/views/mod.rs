@@ -3,7 +3,6 @@
 pub mod attention;
 pub mod health;
 pub mod issue;
-pub mod morning;
 pub mod overview;
 pub mod pipeline;
 pub mod run;
@@ -26,7 +25,7 @@ pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
 }
 
-/// The limits shown on the overview and the morning page, from the counts of configured projects.
+/// The limits shown on the overview, from the counts of configured projects.
 pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Limits, ReadError> {
     let merging = match app.reader.open_merge_stop()? {
         Some(stop) => Some(MergingNote { held: true, reason: stop.reason }),
@@ -43,7 +42,7 @@ pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Lim
 
 /// The name of the configured project a row belongs to; `None` for a project this GUI is not set up for.
 pub(crate) fn project_name<'a>(app: &'a App, row: &DecisionRow) -> Option<&'a str> {
-    app.config.projects.iter().find(|p| p.linear_project_id == row.project_id).map(|p| p.name.as_str())
+    app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id).map(|p| p.name.as_str())
 }
 
 /// How many issues (latest decision of each) belong to a project this GUI is not set up for.
@@ -68,8 +67,15 @@ pub(crate) fn utc(at: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", secs / 3600, secs % 3600 / 60)
 }
 
+/// An intake pass in words. Only a pass from before the plan loop planned, so "planned" is said only when it did.
 pub(crate) fn intake_summary(p: &crate::reader::IntakePassRow) -> String {
-    format!("Intake pass: {} taken, {} planned, {} handed back.", p.taken, p.planned, p.handed_back)
+    let planned = if p.planned > 0 { format!(" {} planned,", p.planned) } else { String::new() };
+    format!("Intake pass: {} taken,{planned} {} handed back.", p.taken, p.handed_back)
+}
+
+pub(crate) fn plan_summary(p: &crate::reader::PlanPassRow) -> String {
+    let stopped = p.stopped_on.as_ref().map_or(String::new(), |why| format!(" Stopped on: {why}."));
+    format!("Plan pass: {} planned, {} handed back.{stopped}", p.planned, p.handed_back)
 }
 
 pub(crate) fn merge_summary(p: &crate::reader::MergePassRow) -> String {

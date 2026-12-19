@@ -113,6 +113,14 @@ CREATE TABLE intake_passes (
     handed_back INTEGER NOT NULL,
     stopped_on TEXT
 );
+CREATE TABLE plan_passes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    planned INTEGER NOT NULL,
+    handed_back INTEGER NOT NULL,
+    stopped_on TEXT
+);
 CREATE TABLE merge_stops (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     step TEXT NOT NULL,

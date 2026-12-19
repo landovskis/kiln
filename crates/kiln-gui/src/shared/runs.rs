@@ -6,12 +6,13 @@ use crate::shared::router::Route;
 use crate::shared::time::utc_text;
 
 /// The phases every flow has, in order, as the pipeline's and the issue's strips show them.
-pub const PHASES: [Column; 4] = [Column::Intake, Column::Build, Column::Merge, Column::Deploy];
+pub const PHASES: [Column; 5] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy];
 
 /// A pipeline column's heading.
 pub fn column_heading(column: Column) -> &'static str {
     match column {
         Column::Intake => "Intake",
+        Column::Plan => "Plan",
         Column::Build => "Build",
         Column::Merge => "Merge",
         Column::Deploy => "Deploy",
@@ -25,6 +26,7 @@ pub fn column_heading(column: Column) -> &'static str {
 pub fn phase_loop(column: Column) -> Option<&'static str> {
     match column {
         Column::Intake => Some("Intake loop"),
+        Column::Plan => Some("Plan loop"),
         Column::Build => Some("Build loop"),
         Column::Merge => Some("Merge loop"),
         Column::Deploy => Some("Deploy loop"),
@@ -36,6 +38,7 @@ pub fn phase_loop(column: Column) -> Option<&'static str> {
 pub fn owner(owner: Owner) -> &'static str {
     match owner {
         Owner::Intake => "Intake loop",
+        Owner::Plan => "Plan loop",
         Owner::Implement => "Build loop",
         Owner::Merge => "Merge loop",
         Owner::Deploy => "Deploy loop",

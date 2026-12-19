@@ -8,7 +8,7 @@ use serde_json::Value;
 /// What the daemon is configured to accept.
 pub struct Expect<'a> {
     pub repo: &'a str,
-    pub linear_org: &'a str,
+    pub tracker_org: &'a str,
     pub linear_projects: &'a [String],
     pub default_branch: &'a str,
 }
@@ -91,7 +91,7 @@ pub fn map_github(event: &str, body: &[u8], e: &Expect) -> Vec<Wake> {
 /// project id is `data.projectId`, else `data.project.id`.
 pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
     let Some(v) = parse(body) else { return vec![] };
-    if str_at(&v, &["organizationId"]) != Some(e.linear_org) {
+    if str_at(&v, &["organizationId"]) != Some(e.tracker_org) {
         return vec![];
     }
     if !matches!(str_at(&v, &["type"]), Some("Issue" | "Comment")) || !matches!(str_at(&v, &["action"]), Some("create" | "update")) {
@@ -103,7 +103,7 @@ pub fn map_linear(body: &[u8], e: &Expect) -> Vec<Wake> {
     }
     let issue = str_at(&v, &["data", "issue", "identifier"]).or_else(|| str_at(&v, &["data", "identifier"])).filter(|k| is_key(k));
     let l = Reason::Linear;
-    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
+    vec![wake(LoopKind::Intake, project, issue, l), wake(LoopKind::Plan, project, issue, l), wake(LoopKind::Implement, project, issue, l)]
 }
 
 /// An issue key such as `CLM-12`: ASCII letters, `-`, digits.
@@ -116,20 +116,20 @@ fn is_key(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const PR: &str = include_str!("../../kiln/tests/fixtures/hooks/github_pull_request.json");
-    const CHECK: &str = include_str!("../../kiln/tests/fixtures/hooks/github_check_suite.json");
-    const PUSH_MAIN: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_main.json");
-    const PUSH_OTHER: &str = include_str!("../../kiln/tests/fixtures/hooks/github_push_other.json");
-    const L_COMMENT: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_comment_create.json");
-    const L_ISSUE: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_issue_update.json");
-    const L_OTHER_ORG: &str = include_str!("../../kiln/tests/fixtures/hooks/linear_other_org.json");
+    const PR: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_pull_request.json");
+    const CHECK: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_check_suite.json");
+    const PUSH_MAIN: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_push_main.json");
+    const PUSH_OTHER: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/github_push_other.json");
+    const L_COMMENT: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_comment_create.json");
+    const L_ISSUE: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_issue_update.json");
+    const L_OTHER_ORG: &str = include_str!("../../kiln-runtime/tests/fixtures/hooks/linear_other_org.json");
 
     fn projects() -> Vec<String> {
         vec!["proj-1".to_string()]
     }
 
     fn expect(projects: &[String]) -> Expect<'_> {
-        Expect { repo: "landovskis/cityloom", linear_org: "org-1", linear_projects: projects, default_branch: "main" }
+        Expect { repo: "landovskis/cityloom", tracker_org: "org-1", linear_projects: projects, default_branch: "main" }
     }
 
     fn w(kind: LoopKind, project: Option<&str>, issue: Option<&str>, reason: Reason) -> Wake {
@@ -208,9 +208,13 @@ mod tests {
     }
 
     #[test]
-    fn linear_issue_update_wakes_intake_and_implement() {
+    fn linear_issue_update_wakes_intake_plan_and_implement() {
         let l = Reason::Linear;
-        let want = vec![w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l), w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l)];
+        let want = vec![
+            w(LoopKind::Intake, Some("proj-1"), Some("CLM-12"), l),
+            w(LoopKind::Plan, Some("proj-1"), Some("CLM-12"), l),
+            w(LoopKind::Implement, Some("proj-1"), Some("CLM-12"), l),
+        ];
         assert_eq!(lin(L_ISSUE), want);
         assert_eq!(lin(L_COMMENT), want);
     }
@@ -225,14 +229,20 @@ mod tests {
     fn linear_without_a_project_queues_for_every_project() {
         let body = L_ISSUE.replace("\"projectId\": \"proj-1\",", "");
         let l = Reason::Linear;
-        assert_eq!(lin(&body), vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]);
+        assert_eq!(
+            lin(&body),
+            vec![w(LoopKind::Intake, None, Some("CLM-12"), l), w(LoopKind::Plan, None, Some("CLM-12"), l), w(LoopKind::Implement, None, Some("CLM-12"), l)]
+        );
     }
 
     #[test]
     fn linear_without_an_issue_key_wakes_the_whole_loops() {
         let body = L_ISSUE.replace("\"identifier\": \"CLM-12\",", "");
         let l = Reason::Linear;
-        assert_eq!(lin(&body), vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]);
+        assert_eq!(
+            lin(&body),
+            vec![w(LoopKind::Intake, Some("proj-1"), None, l), w(LoopKind::Plan, Some("proj-1"), None, l), w(LoopKind::Implement, Some("proj-1"), None, l)]
+        );
     }
 
     #[test]

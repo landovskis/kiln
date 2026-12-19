@@ -1,4 +1,4 @@
-//! A row that points somewhere (Attention and Morning): the API's `AttentionRow` as plain strings, and
+//! A row that points somewhere (Attention): the API's `AttentionRow` as plain strings, and
 //! its markup. A link from the server becomes an anchor only when it is exactly a route of this app.
 
 use kiln_api::AttentionRow;
@@ -74,8 +74,7 @@ mod tests {
 
     #[test]
     fn only_the_exact_spelling_of_a_known_route_is_accepted() {
-        for ok in ["#/overview", "#/morning", "#/attention", "#/health", "#/pipeline", "#/pipeline/cityloom", "#/pipeline/a%20b", "#/issue/CLM-904", "#/run/12"]
-        {
+        for ok in ["#/overview", "#/attention", "#/health", "#/pipeline", "#/pipeline/cityloom", "#/pipeline/a%20b", "#/issue/CLM-904", "#/run/12"] {
             assert_eq!(checked_href(ok).as_deref(), Some(ok), "{ok}");
         }
         for bad in [

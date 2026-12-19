@@ -27,7 +27,9 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub name: String,
-    pub linear_project_id: String,
+    /// The project's id in the tracker. `linear_project_id`, its old name, is still read.
+    #[serde(alias = "linear_project_id")]
+    pub tracker_project_id: String,
     #[serde(default)]
     pub paused: bool,
 }
@@ -66,7 +68,7 @@ paused = true
 
 [[projects]]
 name = "site"
-linear_project_id = "p2"
+tracker_project_id = "p2"
 "#;
 
     const MINIMAL: &str = "db_path = \"/d\"\nrepo = \"o/r\"\nport = 8788\nstatic_dir = \"/s\"\n";
@@ -81,7 +83,7 @@ linear_project_id = "p2"
         assert_eq!(c.hidden_token_file, Some(PathBuf::from("/etc/kiln/hidden-token")));
         assert_eq!(c.stale_after_secs, 600);
         assert_eq!(c.projects.len(), 2);
-        assert_eq!(c.projects[0], Project { name: "cityloom".into(), linear_project_id: "p1".into(), paused: true });
+        assert_eq!(c.projects[0], Project { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: true });
         assert!(!c.projects[1].paused);
     }
 
@@ -106,10 +108,19 @@ linear_project_id = "p2"
     fn an_unknown_key_is_an_error() {
         let err = Config::parse(&format!("{MINIMAL}colour = \"red\"\n")).unwrap_err();
         assert!(err.contains("colour"), "{err}");
-        let err = Config::parse(&format!("{MINIMAL}[[projects]]\nname = \"a\"\nlinear_project_id = \"b\"\nteam = \"c\"\n")).unwrap_err();
+        let err = Config::parse(&format!("{MINIMAL}[[projects]]\nname = \"a\"\ntracker_project_id = \"b\"\nteam = \"c\"\n")).unwrap_err();
         assert!(err.contains("team"), "{err}");
         // heavy_builds is not a config key.
         assert!(Config::parse(&format!("{MINIMAL}heavy_builds = 2\n")).is_err());
+    }
+
+    #[test]
+    fn the_old_project_id_name_is_still_read_but_not_beside_the_new_one() {
+        let c = Config::parse(FULL).unwrap();
+        assert_eq!((c.projects[0].tracker_project_id.as_str(), c.projects[1].tracker_project_id.as_str()), ("p1", "p2"));
+        let both = format!("{MINIMAL}[[projects]]\nname = \"a\"\ntracker_project_id = \"b\"\nlinear_project_id = \"b\"\n");
+        let err = Config::parse(&both).unwrap_err();
+        assert!(err.contains("tracker_project_id"), "{err}");
     }
 
     #[test]
