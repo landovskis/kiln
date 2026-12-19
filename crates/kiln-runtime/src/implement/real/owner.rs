@@ -1,6 +1,6 @@
 //! The product owner's station on the host (`ClaudeImplementStations::product_owner`), a child module of `real.rs`.
 //!
-//! It runs in a sandbox provisioned with the app role (the host builds nothing for it): the worktree is copied in, a fresh scratch
+//! It runs in a sandbox provisioned with the app role (the host builds nothing for it): the worktree is cloned in, a fresh scratch
 //! folder is made inside the sandbox, and the agent writes its pictures and scripts there. What comes back is data: the reply as
 //! the validator read it, and the plain `.png` and `.cjs` files of that folder, scanned for the credential in the sandbox
 //! (`runner_owner`). The host never executes any of it.

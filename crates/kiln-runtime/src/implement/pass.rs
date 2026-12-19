@@ -105,7 +105,7 @@ pub struct Brief<'a> {
     /// The plan record's comment body.
     pub plan: &'a str,
     pub flow: Flow,
-    /// The issue's worktree on the host (a station gets its own copy, never this path).
+    /// The issue's worktree on the host (a station gets its own clone, never this path).
     pub dir: &'a Path,
     pub head: &'a str,
     /// The issue's port (`E2E_PORT`): a provisioned station's sandbox serves the app on it.
