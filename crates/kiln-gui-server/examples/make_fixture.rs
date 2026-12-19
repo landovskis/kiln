@@ -293,6 +293,20 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             }
         }
     }
+    // The intake loop's runs, one per issue of an intake pass below: two triaged feasible, one handed back, then an idle
+    // pass.
+    for (issue, task, detail, ago) in [
+        ("CLM-102", "triage", "feasible, waits for the plan loop", 20 * HOUR - 58),
+        ("CLM-103", "triage", "feasible, waits for the plan loop", 20 * HOUR - 40),
+        ("CLM-106", "hand back", "the triage asked a question: which width?", 12 * HOUR - 30),
+        ("pass", "", "", 4 * HOUR - 70),
+    ] {
+        let id = testdb::loop_run(db, REPO, "intake", issue, at(ago), testdb::FINISHED);
+        if !task.is_empty() {
+            db.execute("INSERT INTO task_runs (run_id, seq, task) VALUES (?1, 0, ?2)", params![id, task]).unwrap();
+            db.execute("INSERT INTO task_rounds (run_id, seq, round, outcome, detail) VALUES (?1, 0, 1, 'ran', ?2)", params![id, detail]).unwrap();
+        }
+    }
     // The plan loop's runs, one per issue of a plan pass below: a plan posted and a hand-back, then a stop on Claude's limit.
     let stopped = ("stopped", None, None, None, None, Some("Claude limit reached"), Some("the Claude usage limit was reached"));
     for (issue, end, task, outcome, detail, ago) in [

@@ -452,6 +452,7 @@ fn stopped_on(report: &intake::pass::IntakeReport, interrupted: bool) -> Option<
 trait PassLog {
     fn record(&self, pass: &store::IntakePass) -> Result<(), String>;
     fn last(&self) -> Result<Option<store::IntakePass>, String>;
+    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String>;
 }
 
 impl PassLog for store::Store {
@@ -461,25 +462,44 @@ impl PassLog for store::Store {
     fn last(&self) -> Result<Option<store::IntakePass>, String> {
         self.last_intake_pass().map_err(|e| e.to_string())
     }
+    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String> {
+        self.record_loop_run(repo, phase, at, run).map(drop).map_err(|e| e.to_string())
+    }
 }
 
-/// What follows `intake_once`: prints the report; for a live pass (`log` is `Some`) records its row and prints the
-/// status line. Answers whether the pass succeeded: not when it had errors, nor when its row could not be written.
+/// Records each issue's run of `phase`'s loop in `loop_runs`, or, when the pass had none, one finished run of item
+/// `pass`, so the loop's last run shows it ran. Answers whether every run was recorded; says on `err` which was not.
+fn record_issue_runs(log: &dyn PassLog, repo: &str, phase: &str, at: i64, runs: &[intake::pass::IssueRun], err: &mut dyn Write) -> bool {
+    let idle = kiln_core::run::RunView { item: "pass", ended: &kiln_core::run::Ended::Finished, tasks: Vec::new() };
+    let views: Vec<_> = if runs.is_empty() { vec![idle] } else { runs.iter().map(|r| r.view()).collect() };
+    let mut ok = true;
+    for view in &views {
+        if let Err(e) = log.record_run(repo, phase, at, view) {
+            let _ = writeln!(err, "the {phase} run of {} could not be recorded: {e}", view.item);
+            ok = false;
+        }
+    }
+    ok
+}
+
+/// What follows `intake_once`: prints the report; for a live pass (`log` is `Some`, with the repository) records each
+/// issue's run of the intake loop (see [`record_issue_runs`]), then the pass's row, and prints the status line. Answers whether the pass succeeded: not when it had errors, nor when its row could not be written.
 fn finish_pass(
     report: &intake::pass::IntakeReport,
     dry_run: bool,
     (started_at, ended_at): (i64, i64),
     interrupted: bool,
-    log: Option<&dyn PassLog>,
+    log: Option<(&dyn PassLog, &str)>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
     let (text, mut ok) = intake::pass::render_report(report, dry_run);
     let _ = write!(out, "{text}");
     // A dry run leaves no row.
-    let Some(log) = log.filter(|_| !dry_run) else {
+    let Some((log, repo)) = log.filter(|_| !dry_run) else {
         return ok;
     };
+    ok &= record_issue_runs(log, repo, "intake", ended_at, &report.runs, err);
     let row = store::IntakePass {
         started_at,
         ended_at,
@@ -501,7 +521,7 @@ fn finish_pass(
 }
 
 /// What follows `plan_once`: prints the report; for a live pass (`log` is `Some`, with the repository) records each
-/// issue's run of the plan loop in `loop_runs` (one run of item `pass` when there was none), then the pass's row in
+/// issue's run of the plan loop (see [`record_issue_runs`]), then the pass's row in
 /// `plan_passes`, and prints the status line. Answers whether the pass succeeded, as `finish_pass` does.
 fn finish_plan_pass(
     report: &intake::pass::IntakeReport,
@@ -517,16 +537,7 @@ fn finish_plan_pass(
     let Some((log, repo)) = log.filter(|_| !dry_run) else {
         return ok;
     };
-    // Each issue's run of the plan loop; a pass that ran none records one finished run of its own, item `pass`, so the
-    // loop's last run shows it ran.
-    let idle = kiln_core::run::RunView { item: "pass", ended: &kiln_core::run::Ended::Finished, tasks: Vec::new() };
-    let views: Vec<_> = if report.plan_runs.is_empty() { vec![idle] } else { report.plan_runs.iter().map(|r| r.view()).collect() };
-    for view in &views {
-        if let Err(e) = log.record_loop_run(repo, "plan", ended_at, view) {
-            let _ = writeln!(err, "the plan run of {} could not be recorded: {e}", view.item);
-            ok = false;
-        }
-    }
+    ok &= record_issue_runs(log, repo, "plan", ended_at, &report.runs, err);
     let row = store::PlanPass { started_at, ended_at, planned: report.planned, handed_back: report.handed_back, stopped_on: stopped_on(report, interrupted) };
     match log.record_plan_pass(&row).and_then(|()| log.last_plan_pass()) {
         Ok(last) => {
@@ -979,11 +990,11 @@ mod tests {
         use kiln_core::run::Ended;
         let dir = tempfile::tempdir().unwrap();
         let store = store::Store::open(&dir.path().join("t.db")).unwrap();
-        let run = |item: &str, task, ended| intake::pass::PlanRun { item: item.into(), task, ran: kiln_core::task::Ran::Ran("x".into()), ended };
+        let run = |item: &str, task, ended| intake::pass::IssueRun { item: item.into(), task, ran: kiln_core::task::Ran::Ran("x".into()), ended };
         let report = intake::pass::IntakeReport {
             planned: 1,
             lines: vec!["CLM-1 t: plan posted".into()],
-            plan_runs: vec![
+            runs: vec![
                 run("CLM-1", intake::pass::PLAN_TASK, Ended::Finished),
                 run("CLM-2", intake::pass::PLAN_TASK, Ended::FailedAt { task: intake::pass::PLAN_TASK, why: "boom".into() }),
             ],
@@ -1117,9 +1128,13 @@ mod tests {
         assert_eq!(stopped_on(&limit, true).as_deref(), Some("interrupted"));
     }
 
+    /// A loop run the fake log keeps: repository, phase, item, time and how it ended.
+    type RunRow = (String, String, String, i64, kiln_core::run::Ended);
+
     #[derive(Default)]
     struct FakeLog {
         rows: std::cell::RefCell<Vec<store::IntakePass>>,
+        runs: std::cell::RefCell<Vec<RunRow>>,
         fail: bool,
     }
 
@@ -1134,11 +1149,15 @@ mod tests {
         fn last(&self) -> Result<Option<store::IntakePass>, String> {
             Ok(self.rows.borrow().last().cloned())
         }
+        fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String> {
+            self.runs.borrow_mut().push((repo.into(), phase.into(), run.item.into(), at, run.ended.clone()));
+            Ok(())
+        }
     }
 
     fn finish(report: &intake::pass::IntakeReport, dry_run: bool, interrupted: bool, log: Option<&FakeLog>) -> (bool, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let ok = finish_pass(report, dry_run, (10, 20), interrupted, log.map(|l| l as &dyn PassLog), &mut out, &mut err);
+        let ok = finish_pass(report, dry_run, (10, 20), interrupted, log.map(|l| (l as &dyn PassLog, "o/r")), &mut out, &mut err);
         (ok, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
@@ -1159,6 +1178,31 @@ mod tests {
         assert!(out.starts_with("Intake: 2 taken, 1 planned, 1 handed back") && out.contains("CLM-1 t: plan posted"), "{out}");
         assert!(out.trim_end().ends_with("2 taken, 1 planned, 1 handed back"), "{out}");
         assert!(out.contains("Kiln intake · last pass"), "{out}");
+    }
+
+    #[test]
+    fn a_live_pass_records_a_loop_run_per_issue_and_one_for_an_idle_pass() {
+        use kiln_core::run::Ended;
+        let run = |item: &str, ended| intake::pass::IssueRun {
+            item: item.into(),
+            task: intake::pass::TRIAGE_TASK,
+            ran: kiln_core::task::Ran::Ran("x".into()),
+            ended,
+        };
+        let report = intake::pass::IntakeReport { taken: 1, runs: vec![run("CLM-1", Ended::Finished)], ..Default::default() };
+        let log = FakeLog::default();
+        finish(&report, false, false, Some(&log));
+        assert_eq!(log.runs.borrow().clone(), [(s("o/r"), s("intake"), s("CLM-1"), 20, Ended::Finished)]);
+        // An idle live pass records one finished run of item `pass`; a dry run none.
+        let log = FakeLog::default();
+        finish(&intake::pass::IntakeReport::default(), true, false, Some(&log));
+        assert!(log.runs.borrow().is_empty());
+        finish(&intake::pass::IntakeReport::default(), false, false, Some(&log));
+        assert_eq!(log.runs.borrow().clone(), [(s("o/r"), s("intake"), s("pass"), 20, Ended::Finished)]);
+    }
+
+    fn s(v: &str) -> String {
+        v.to_string()
     }
 
     #[test]

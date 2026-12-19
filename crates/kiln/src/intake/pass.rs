@@ -394,25 +394,27 @@ pub struct IntakeReport {
     pub errors: Vec<String>,
     /// The room the first ask of the queue found, or why there was none.
     pub room: String,
-    /// One run per issue the plan pass planned, handed back or failed to plan, for its loop's history.
-    pub plan_runs: Vec<PlanRun>,
+    /// One run per issue the pass triaged or planned, handed back, failed on or stopped on, for its loop's history.
+    pub runs: Vec<IssueRun>,
 }
 
-/// One issue's run of the plan loop: the one task it reached, what that task did, and how the run ended.
+/// One issue's run of the intake or the plan loop: the one task it reached, what that task did, and how the run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlanRun {
+pub struct IssueRun {
     pub item: String,
     pub task: &'static str,
     pub ran: kiln_core::task::Ran,
     pub ended: kiln_core::run::Ended,
 }
 
-/// The task of a run that posted a plan, or failed or stopped before one.
+/// The task of an intake run that triaged the issue, or failed or stopped before a verdict.
+pub const TRIAGE_TASK: &str = "triage";
+/// The task of a plan run that posted a plan, or failed or stopped before one.
 pub const PLAN_TASK: &str = "plan";
 /// The task of a run that handed the issue back.
 pub const HAND_BACK_TASK: &str = "hand back";
 
-impl PlanRun {
+impl IssueRun {
     pub fn view(&self) -> kiln_core::run::RunView<'_> {
         let task = kiln_core::run::TaskView { task: self.task, checks: Vec::new(), ran: std::slice::from_ref(&self.ran), guards: Vec::new() };
         kiln_core::run::RunView { item: &self.item, ended: &self.ended, tasks: vec![task] }
@@ -497,6 +499,12 @@ fn recorded(env: &IntakeEnv, issue: &IssueText) -> Result<(Flow, TriageTexts), S
     Ok((flow, TriageTexts { how_to_build, how_to_test, how_to_exercise }))
 }
 
+/// The run of an issue whose `task` stopped the pass.
+fn stopped_run(id: &str, task: &'static str, stop: &Stop) -> IssueRun {
+    let stop = kiln_core::task::Stop { phrase: stop.phrase, detail: stop.detail.clone() };
+    IssueRun { item: id.to_string(), task, ran: kiln_core::task::Ran::Stop(stop.clone()), ended: kiln_core::run::Ended::Stopped(stop) }
+}
+
 fn stop_pass(report: &mut IntakeReport, id: &str, stop: Stop) {
     report.errors.push(format!("{id}: {}; nothing was written, and the pass stops", stop.detail));
     report.stopped = Some(stop.phrase.to_string());
@@ -505,44 +513,56 @@ fn stop_pass(report: &mut IntakeReport, id: &str, stop: Stop) {
 /// Plans a feasible issue and notes the outcome in the report.
 fn plan_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken, flow: Flow, texts: &TriageTexts) {
     use kiln_core::run::Ended;
-    use kiln_core::task::{Ran as TaskRan, Stop as TaskStop};
+    use kiln_core::task::Ran as TaskRan;
     let id = &taken.identifier;
-    let run = |task, ran, ended| PlanRun { item: id.clone(), task, ran, ended };
+    let run = |task, ran, ended| IssueRun { item: id.clone(), task, ran, ended };
     match plan_issue(env, id, flow, texts) {
         PlanEnd::Posted => {
             report.planned += 1;
             report.lines.push(format!("{id} {}: plan posted", taken.title));
-            report.plan_runs.push(run(PLAN_TASK, TaskRan::Ran("plan posted".into()), Ended::Finished));
+            report.runs.push(run(PLAN_TASK, TaskRan::Ran("plan posted".into()), Ended::Finished));
         }
         PlanEnd::HandedBack(why) => {
             report.handed_back += 1;
             report.lines.push(format!("{id} {}: handed back (plan): {why}", taken.title));
-            report.plan_runs.push(run(HAND_BACK_TASK, TaskRan::Ran(why), Ended::Finished));
+            report.runs.push(run(HAND_BACK_TASK, TaskRan::Ran(why), Ended::Finished));
         }
         PlanEnd::AlreadyPlanned => report.lines.push(format!("{id} {}: already planned", taken.title)),
         PlanEnd::Stop(stop) => {
-            let task_stop = TaskStop { phrase: stop.phrase, detail: stop.detail.clone() };
-            report.plan_runs.push(run(PLAN_TASK, TaskRan::Stop(task_stop.clone()), Ended::Stopped(task_stop)));
+            report.runs.push(stopped_run(id, PLAN_TASK, &stop));
             stop_pass(report, id, stop);
         }
         PlanEnd::Failed(why) => {
             report.errors.push(format!("{id}: planning failed, nothing was written: {why}"));
-            report.plan_runs.push(run(PLAN_TASK, TaskRan::Failed(why.clone()), Ended::FailedAt { task: PLAN_TASK, why }));
+            report.runs.push(run(PLAN_TASK, TaskRan::Failed(why.clone()), Ended::FailedAt { task: PLAN_TASK, why }));
         }
     }
 }
 
 /// Triages (or finishes triaging) an issue. A feasible one is left in the working state for the plan loop.
 fn triage_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken) {
+    use kiln_core::run::Ended;
+    use kiln_core::task::Ran as TaskRan;
     let id = &taken.identifier;
+    let run = |task, ran, ended| IssueRun { item: id.clone(), task, ran, ended };
     match triage_issue(env, taken) {
-        TriageEnd::Feasible { .. } => report.lines.push(format!("{id} {}: feasible, waits for the plan loop", taken.title)),
+        TriageEnd::Feasible { .. } => {
+            report.lines.push(format!("{id} {}: feasible, waits for the plan loop", taken.title));
+            report.runs.push(run(TRIAGE_TASK, TaskRan::Ran("feasible, waits for the plan loop".into()), Ended::Finished));
+        }
         TriageEnd::HandedBack(why) => {
             report.handed_back += 1;
             report.lines.push(format!("{id} {}: handed back (triage): {why}", taken.title));
+            report.runs.push(run(HAND_BACK_TASK, TaskRan::Ran(why), Ended::Finished));
         }
-        TriageEnd::Failed(why) => report.errors.push(format!("{id}: triage failed: {why}")),
-        TriageEnd::Stop(stop) => stop_pass(report, id, stop),
+        TriageEnd::Failed(why) => {
+            report.errors.push(format!("{id}: triage failed: {why}"));
+            report.runs.push(run(TRIAGE_TASK, TaskRan::Failed(why.clone()), Ended::FailedAt { task: TRIAGE_TASK, why }));
+        }
+        TriageEnd::Stop(stop) => {
+            report.runs.push(stopped_run(id, TRIAGE_TASK, &stop));
+            stop_pass(report, id, stop);
+        }
         TriageEnd::DryRun => {}
     }
 }
@@ -2273,7 +2293,7 @@ mod tests {
         q.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"]), working_issue(3, &["S-feasible"])];
         let plans = vec![plan_ok(CODE), plan_ok("nope"), plan_ok("nope"), Ran::Failed("boom".into())];
         let got = plan_pass(q, vec![vec![recorded(1)], vec![recorded(2)], vec![recorded(3)]], plans, IntakeOpts::default());
-        let runs: Vec<_> = got.report.plan_runs.iter().map(|r| (r.item.as_str(), r.task, &r.ended)).collect();
+        let runs: Vec<_> = got.report.runs.iter().map(|r| (r.item.as_str(), r.task, &r.ended)).collect();
         assert_eq!(
             runs,
             [
@@ -2284,13 +2304,13 @@ mod tests {
             "{:?}",
             got.report
         );
-        assert_eq!(got.report.plan_runs[0].ran, TaskRan::Ran("plan posted".into()));
-        assert!(matches!(&got.report.plan_runs[1].ran, TaskRan::Ran(why) if !why.is_empty()));
+        assert_eq!(got.report.runs[0].ran, TaskRan::Ran("plan posted".into()));
+        assert!(matches!(&got.report.runs[1].ran, TaskRan::Ran(why) if !why.is_empty()));
         // A stop ends the issue's run as stopped, with the pass's phrase.
         let mut q = FakeQueue::new(vec![vec![]]);
         q.working = vec![working_issue(1, &["S-feasible"])];
         let got = plan_pass(q, vec![vec![recorded(1)]], vec![Ran::Stop(stop(STOP_LIMIT))], IntakeOpts::default());
-        assert!(matches!(&got.report.plan_runs[..], [PlanRun { ended: Ended::Stopped(s), .. }] if s.phrase == STOP_LIMIT), "{:?}", got.report);
+        assert!(matches!(&got.report.runs[..], [IssueRun { ended: Ended::Stopped(s), .. }] if s.phrase == STOP_LIMIT), "{:?}", got.report);
         // An issue already planned and a dry run leave no run.
         let dry = plan_pass(
             {
@@ -2302,7 +2322,7 @@ mod tests {
             vec![],
             IntakeOpts { dry_run: true, ..Default::default() },
         );
-        assert!(dry.report.plan_runs.is_empty());
+        assert!(dry.report.runs.is_empty());
     }
 
     #[test]
@@ -2387,6 +2407,38 @@ mod tests {
         assert!(got.reads.contains(&"CLM-1".to_string()) && got.reads.contains(&"CLM-2".to_string()), "{:?}", got.reads);
         assert!(got.writes.iter().all(|w| w.contains("CLM-3")), "{:?}", got.writes);
         assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-3 **Factory \u{b7} triage: feasible**")));
+    }
+
+    #[test]
+    fn the_intake_pass_notes_one_run_per_issue_it_triaged_handed_back_or_failed() {
+        use kiln_core::run::Ended;
+        use kiln_core::task::Ran as TaskRan;
+        let question = result(Verdict::NeedsReview, Flow::Code, Some("Which page?"));
+        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[]), cand(2, "Todo", &[]), cand(3, "Todo", &[])], vec![]]);
+        let got = pass(
+            q,
+            vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])], vec![named(3, &[], vec![])]],
+            vec![Ran::Done(Some(feasible(Flow::Code))), Ran::Done(Some(question)), Ran::Failed("boom".into())],
+            vec![],
+            None,
+            false,
+        );
+        let runs: Vec<_> = got.report.runs.iter().map(|r| (r.item.as_str(), r.task, &r.ended)).collect();
+        assert_eq!(
+            runs,
+            [
+                ("CLM-1", TRIAGE_TASK, &Ended::Finished),
+                ("CLM-2", HAND_BACK_TASK, &Ended::Finished),
+                ("CLM-3", TRIAGE_TASK, &Ended::FailedAt { task: TRIAGE_TASK, why: "boom".into() })
+            ],
+            "{:?}",
+            got.report
+        );
+        assert_eq!(got.report.runs[0].ran, TaskRan::Ran("feasible, waits for the plan loop".into()));
+        // A dry run leaves no run.
+        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![]]);
+        let dry = pass(q, vec![vec![named(1, &[], vec![])]], vec![], vec![], None, true);
+        assert!(dry.report.runs.is_empty(), "{:?}", dry.report);
     }
 
     #[test]

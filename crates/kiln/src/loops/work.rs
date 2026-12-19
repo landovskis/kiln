@@ -186,7 +186,7 @@ fn intake_pass_once(
     }
     let report = pass::intake_once(&env, &sources, opts);
     let ended_at = now();
-    let log = store.as_ref().map(|st| st as &dyn crate::PassLog);
+    let log = store.as_ref().map(|st| (st as &dyn crate::PassLog, cfg.repo.as_str()));
     let ok = crate::finish_pass(&report, opts.dry_run, (started_at, ended_at), sandbox::interrupted(), log, out, err);
     Ok(IntakeEnd::Done { ok, changed: intake_changed(&report, opts.dry_run) })
 }
