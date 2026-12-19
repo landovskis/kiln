@@ -51,7 +51,7 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
         if cfg.products.is_empty() {
             return Err(format!("no product of kiln.toml pairs the repository {repo} of this clone's factory configuration"));
         }
-        if cfg.worktrees != config::worktrees_dir(root, "../worktrees") {
+        if cfg.worktrees != config::worktrees_dir(root, config::BESIDE_MAIN) {
             return Err(format!("a clone managed by a [workspace] must keep its worktrees at ../worktrees (beside main), not {}", cfg.worktrees.display()));
         }
     }
