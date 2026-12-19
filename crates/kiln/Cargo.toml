@@ -1,0 +1,9 @@
+[package]
+name = "kiln"
+version = "0.1.0"
+edition = "2024"
+
+# The person's own command: setting Kiln up on this machine (`kiln login claude`). The loops run in `kiln-runtime`.
+[dependencies]
+kiln-core = { version = "0.1.0", path = "../kiln-core" }
+tempfile = "3.27.0"

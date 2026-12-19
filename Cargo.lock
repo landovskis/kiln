@@ -1109,6 +1109,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln"
+version = "0.1.0"
+dependencies = [
+ "kiln-core",
+ "tempfile",
+]
+
+[[package]]
 name = "kiln-api"
 version = "0.1.0"
 dependencies = [

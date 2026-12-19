@@ -110,11 +110,12 @@ Kiln was built in phases, each one switched on separately:
 
 ### Shape
 
-The workspace has six crates:
+The workspace has seven crates:
 
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | The pure decisions: where a work item is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
+| `kiln` | The person's command for setting Kiln up on a machine: `kiln login claude` signs Claude in for the sandboxes. |
 | `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |

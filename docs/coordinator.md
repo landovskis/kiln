@@ -3,6 +3,7 @@
 Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, in a repository of its own.
 
 - `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
+- `kiln`: the person's command for setting Kiln up on a machine, `kiln` (today only `kiln login claude`).
 - `kiln-runtime`: the loops' command and daemon, `kiln-runtime`.
 
 Phase 1 is shadow mode only. Kiln reads what the factory reads and says where it thinks every issue is, so that its
@@ -38,8 +39,26 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
    must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Kiln reads too.
-4. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 .claude/factory/factory.py token)` (run from the
+4. Sign Claude in for Kiln's sandboxes with `kiln login claude` (see below). Run it again whenever a pass stops on
+   `Claude login failed`.
+5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 .claude/factory/factory.py token)` (run from the
    repository root; the token lasts about an hour).
+
+### Signing Claude in
+
+Kiln's stations run Claude inside `sbx` sandboxes, which take the sign-in from sbx's `claude` kit; Kiln holds no Claude
+credential of its own. `kiln login claude` makes that sign-in:
+
+1. It creates a throwaway sandbox (`kiln-login-<pid>`) from an empty scratch repository, with the flags Kiln's own sandboxes
+   use, and starts Claude in it on your terminal. Sign in with `/login`, then leave with `/exit`.
+2. It removes that sandbox, creates a second, new one (`kiln-login-check-<pid>`), asks Claude one short question there and
+   reads how the run ended, as Kiln reads a station's run. That shows whether the sign-in reaches a new sandbox, which is
+   what the loops need.
+3. It removes the second sandbox and exits 0 when Claude answered, 1 when the new sandbox is still not signed in (also
+   when the sign-in had expired) or the check could not tell, with the reason on stderr; 2 for a wrong command line.
+
+It reads and writes nothing outside sbx and the scratch repository. It relies on sbx keeping the kit's sign-in for later
+sandboxes; the check in step 2 says whether it did.
 
 ## Run
 
