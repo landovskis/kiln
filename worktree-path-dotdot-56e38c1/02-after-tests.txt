@@ -1,0 +1,10 @@
+# The config and workspace tests at 56e38c1
+test config::tests::a_good_implement_section_is_read ... ok
+test config::tests::a_root_reached_by_a_link_gives_the_worktrees_beside_its_real_directory ... ok
+test config::tests::an_absent_implement_section_is_off_with_defaults ... ok
+test config::tests::merge_config_defaults_and_bad_values_are_named ... ok
+test config::tests::the_factory_config_is_read_into_place_names ... ok
+test config::tests::the_worktrees_directory_is_named_without_dot_dot ... ok
+test linear::team_projects::tests::load_resolved_keeps_only_the_products_of_the_clones_repo ... ok
+test linear::team_projects::tests::a_secondary_repo_gets_the_product_projects ... ok
+test result: ok. 85 passed; 0 failed; 0 ignored; 0 measured; 1736 filtered out; finished in 0.15s

@@ -1,0 +1,24 @@
+# Each part of the fix undone in turn at 56e38c1: the tests that fail
+
+== Undone: the worktrees directory named without '..' (root.join(worktrees), as on main)
+test config::tests::the_factory_config_is_read_into_place_names ... FAILED
+test config::tests::the_worktrees_directory_is_named_without_dot_dot ... FAILED
+test linear::team_projects::tests::load_resolved_keeps_only_the_products_of_the_clones_repo ... FAILED
+test linear::team_projects::tests::a_secondary_repo_gets_the_product_projects ... FAILED
+test result: FAILED. 81 passed; 4 failed; 0 ignored; 0 measured; 1736 filtered out; finished in 0.15s
+
+== Undone: the root's links resolved first ('..' resolved by name only)
+test config::tests::a_root_reached_by_a_link_gives_the_worktrees_beside_its_real_directory ... FAILED
+test config::tests::the_factory_config_is_read_into_place_names ... FAILED
+test result: FAILED. 83 passed; 2 failed; 0 ignored; 0 measured; 1736 filtered out; finished in 0.15s
+
+== Undone: the workspace check resolving ../worktrees the same way (both sides by name only, as on main)
+test linear::team_projects::tests::load_resolved_keeps_only_the_products_of_the_clones_repo ... FAILED
+test linear::team_projects::tests::a_secondary_repo_gets_the_product_projects ... FAILED
+test result: FAILED. 83 passed; 2 failed; 0 ignored; 0 measured; 1736 filtered out; finished in 0.15s
+
+== Undone: the integration, scratch and logs defaults built from worktrees_dir (<main>/../worktrees, as on main)
+test config::tests::an_absent_implement_section_is_off_with_defaults ... FAILED
+test config::tests::merge_config_defaults_and_bad_values_are_named ... FAILED
+test result: FAILED. 83 passed; 2 failed; 0 ignored; 0 measured; 1736 filtered out; finished in 0.14s
+

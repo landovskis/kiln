@@ -1,0 +1,4 @@
+# Before the fix: the daemon's implement pass on main 59c8459 (PR #19 deployed), 2026-12-19 19:54 UTC
+Implement: 0 advanced, 0 handed back, 0 waiting
+  error: CLM-171: REFUSED provisioning: the sandbox could not be created: the worktree needs an absolute path without ':' or '..': ~/.local/share/kiln/workspace/landovskis/cityloom/main/../worktrees/clm-171
+Kiln implement · last pass 2026-12-19 19:54:17 UTC to 2026-12-19 19:54:55 UTC · 0 advanced, 0 handed back · stopped on: finished with 1 error
