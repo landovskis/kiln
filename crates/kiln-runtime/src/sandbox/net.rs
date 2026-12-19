@@ -54,19 +54,58 @@ pub(crate) fn worktree_common_dir(source: &Path) -> Option<PathBuf> {
     (parent.file_name()? == "worktrees").then(|| parent.parent().map(Path::to_path_buf)).flatten()
 }
 
+/// Where a linked worktree is mounted, read-only, in its sandbox: only the sandbox's own clone is made from it.
+pub(crate) const SOURCE_MOUNT: &str = "/opt/kiln/source";
+
+/// The empty host directory that a worktree's sandbox gets as its workspace, since `sbx` mounts its workspace read-write
+/// and the worktree may not be that. `Sbx::create` makes it and `Sbx::remove` deletes it, with whatever was left in it;
+/// the prefix keeps it apart from anything else in the temporary directory.
+pub(crate) fn workspace_stub(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("kiln-sandbox-workspace-{name}"))
+}
+
+/// The root commands that make a sandbox's own clone of the mounted worktree at `target`: every ref of the repository as
+/// it is (so `origin/<base>` is the host's remote-tracking ref, not its local branch), the worktree's branch checked out,
+/// and a git directory and objects of its own. A station's commits stay in it until they are exported as a bundle and
+/// imported; nothing in the sandbox can write to the host's worktree or git directory, which are mounted read-only.
+pub(crate) fn clone_worktree(target: &str) -> Vec<Vec<String>> {
+    clone_steps(SOURCE_MOUNT, target)
+}
+
+/// `clone_worktree` from `source`. `--no-local` reads the source through git's transport only (no copy of its object
+/// files), so no ownership exception is needed; `--mirror` takes every ref and the source's HEAD, which is the worktree's
+/// branch.
+fn clone_steps(source: &str, target: &str) -> Vec<Vec<String>> {
+    let git_dir = format!("{target}/.git");
+    let steps: [Vec<&str>; 3] = [
+        vec!["git", "clone", "--quiet", "--no-local", "--mirror", source, &git_dir],
+        vec!["git", "--git-dir", &git_dir, "config", "--bool", "core.bare", "false"],
+        // The index and the files of HEAD; a fresh clone has neither, so nothing is lost.
+        vec!["git", "-C", target, "read-tree", "--reset", "-u", "HEAD"],
+    ];
+    steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
+}
+
 /// The `sbx create` argument vector. A spec with the default network and no mounts gives exactly the vector the
-/// station sandboxes always had. A linked worktree cannot be cloned by `sbx`, so it is mounted as it is (the station then
-/// writes to it, and to the repository's git directory, which is mounted too: a worktree's `.git` file points there).
+/// station sandboxes always had. A linked worktree cannot be cloned by `sbx`, and a mounted one would be written to (as
+/// would the repository's git directory, which its `.git` file points to): the worktree is mounted read-only at
+/// `SOURCE_MOUNT` and the git directory read-only at its own path, the workspace is an empty directory of the sandbox's
+/// own, and the sandbox's clone is made from the mount (`clone_worktree`).
 pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
     let mut args: Vec<String> = ["create", "claude"].iter().map(|s| s.to_string()).collect();
-    args.push(spec.source_repo.to_string_lossy().into_owned());
     let common = worktree_common_dir(&spec.source_repo);
-    if let Some(common) = &common {
-        let common = common.to_string_lossy();
-        if !valid_mount_path(&common) {
-            return Err(SandboxError::Failed(format!("the repository's git directory needs an absolute path without ':' or '..': {common}")));
+    match &common {
+        Some(common) => {
+            let (stub, work, common) = (workspace_stub(&spec.name), spec.source_repo.to_string_lossy(), common.to_string_lossy());
+            let stub = stub.to_string_lossy();
+            for (what, path) in [("the sandbox's workspace", &stub), ("the worktree", &work), ("the repository's git directory", &common)] {
+                if !valid_mount_path(path) {
+                    return Err(SandboxError::Failed(format!("{what} needs an absolute path without ':' or '..': {path}")));
+                }
+            }
+            args.extend([stub.into_owned(), format!("{work}:{SOURCE_MOUNT}:ro"), format!("{common}:ro")]);
         }
-        args.push(common.into_owned());
+        None => args.push(spec.source_repo.to_string_lossy().into_owned()),
     }
     for (host, inside) in &spec.read_only_mounts {
         let host = host.to_string_lossy();
@@ -342,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_worktree_is_mounted_with_its_git_directory_not_cloned() {
+    fn a_linked_worktree_and_its_git_directory_are_mounted_read_only_beside_an_empty_workspace() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("main");
         let work = dir.path().join("worktrees").join("clm-1");
@@ -354,18 +393,101 @@ mod tests {
             cpus: 1,
             memory: "1g".into(),
             network: Network::default(),
-            read_only_mounts: vec![],
+            read_only_mounts: vec![("/opt/main".into(), "/opt/kiln/main".into())],
             template: None,
         };
         let args = create_args(&spec).unwrap();
         assert!(!args.iter().any(|a| a == "--clone"), "{args:?}");
-        assert_eq!(args[2], work.to_string_lossy());
-        assert_eq!(args[3], format!("{}/.git", repo.display()));
+        let (work, common) = (work.to_string_lossy().into_owned(), format!("{}/.git", repo.display()));
+        assert_eq!(
+            args[2..6],
+            [
+                workspace_stub("n").to_string_lossy().into_owned(),
+                format!("{work}:{SOURCE_MOUNT}:ro"),
+                format!("{common}:ro"),
+                "/opt/main:/opt/kiln/main:ro".to_string()
+            ]
+        );
+        // Neither the worktree nor the repository's git directory is mounted writable, at any place.
+        let writable = |path: &str| args.iter().any(|a| a == path || (a.starts_with(&format!("{path}:")) && !a.ends_with(":ro")));
+        assert!(!writable(&work) && !writable(&common), "{args:?}");
         // A plain repository (a `.git` directory) is still cloned.
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(plain.join(".git")).unwrap();
         let spec = SandboxSpec { source_repo: plain, ..spec };
         assert!(create_args(&spec).unwrap().iter().any(|a| a == "--clone"));
+    }
+
+    /// Runs `git` in `dir` with Kiln's test identity and no global or system configuration.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// Runs one root step of the clone as an argument vector, as `sbx exec` would.
+    fn run_step(step: &[String]) {
+        let out = std::process::Command::new(&step[0]).args(&step[1..]).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success(), "{step:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn the_sandbox_clone_is_made_from_the_mount_alone() {
+        let steps = clone_worktree("/work/repo");
+        assert_eq!(steps[0], ["git", "clone", "--quiet", "--no-local", "--mirror", SOURCE_MOUNT, "/work/repo/.git"]);
+        assert!(steps.iter().all(|step| step[0] == "git"), "{steps:?}");
+    }
+
+    #[test]
+    fn the_clone_of_a_worktree_has_its_refs_and_branch_and_its_commits_stay_in_the_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("main");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "main moves on"]);
+        // The remote-tracking ref the stations are told to diff against ("Base ref: origin/main") is not the local main.
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(&repo, &["tag", "v1", &base]);
+        let work = dir.path().join("worktrees").join("clm-1");
+        git(&repo, &["worktree", "add", "-q", "-b", "alex/clm-1", &work.to_string_lossy(), &base]);
+        std::fs::write(work.join("b.txt"), "two\n").unwrap();
+        git(&work, &["add", "b.txt"]);
+        git(&work, &["commit", "-q", "-m", "work"]);
+        let refs = |at: &Path| git(at, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let (host_refs, host_head) = (refs(&repo), git(&work, &["rev-parse", "HEAD"]));
+
+        let clone = dir.path().join("sandbox").join("clone");
+        for step in clone_steps(&work.to_string_lossy(), &clone.to_string_lossy()) {
+            run_step(&step);
+        }
+        assert_eq!(refs(&clone), host_refs, "every ref of the host, as it is");
+        assert_eq!(git(&clone, &["symbolic-ref", "HEAD"]), "refs/heads/alex/clm-1");
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), host_head);
+        assert_eq!(git(&clone, &["status", "--porcelain"]), "", "the worktree's files, checked out and clean");
+        assert_eq!(std::fs::read_to_string(clone.join("b.txt")).unwrap(), "two\n");
+        assert!(clone.join(".git").is_dir(), "a git directory of its own, not a link to the host's");
+        assert!(!clone.join(".git/objects/info/alternates").exists(), "no objects borrowed from the host");
+
+        // A station stages and commits in the clone: the host's branch, index and refs do not move.
+        std::fs::write(clone.join("c.txt"), "three\n").unwrap();
+        git(&clone, &["add", "c.txt"]);
+        git(&clone, &["commit", "-q", "-m", "station"]);
+        assert_ne!(git(&clone, &["rev-parse", "HEAD"]), host_head);
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), host_head);
+        assert_eq!(git(&work, &["status", "--porcelain"]), "");
+        assert_eq!(refs(&repo), host_refs);
     }
 
     #[test]

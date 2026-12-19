@@ -32,11 +32,14 @@ pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
 /// The image's rustup home, readable by every user.
 pub(crate) const RUSTUP_HOME: &str = "/opt/kiln/rustup";
 
-/// The step that puts the workspace at `CLONE`: a clone is moved, but a linked worktree is bind-mounted (`sbx` cannot clone
-/// it), and a mount cannot be moved, so it is copied: the station and the gate then work on the sandbox's own copy.
-pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<String> {
-    let verb: &[&str] = if crate::sandbox::worktree_common_dir(workspace).is_some() { &["cp", "-a"] } else { &["mv"] };
-    verb.iter().map(|s| s.to_string()).chain([workspace.to_string_lossy().into_owned(), CLONE.to_string()]).collect()
+/// The root steps that put the workspace at `CLONE`. The clone `sbx` made of a plain repository is moved. A linked worktree
+/// is mounted read-only (`sbx` cannot clone it), and the sandbox's own clone is made from that mount: a copy of the worktree
+/// would keep its `.git` file, which points at the host's git directory.
+pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<Vec<String>> {
+    if crate::sandbox::worktree_common_dir(workspace).is_some() {
+        return crate::sandbox::clone_worktree(CLONE);
+    }
+    vec![vec!["mv".to_string(), workspace.to_string_lossy().into_owned(), CLONE.to_string()]]
 }
 pub(crate) const MAIN_MOUNT: &str = "/opt/kiln/main";
 pub(crate) const TILES_MOUNT: &str = "/opt/kiln/tiles";
@@ -296,7 +299,27 @@ impl std::fmt::Display for Stop {
     }
 }
 
-/// Runs a root or restricted command that must exit 0.
+/// What a failed command is called in a report: its program, and for git its subcommand too (a worktree's clone is several
+/// git commands in a row).
+pub(crate) fn command_name(argv: &[String]) -> String {
+    let mut rest = argv.iter().skip(1);
+    if argv.first().map(String::as_str) != Some("git") {
+        return argv.first().cloned().unwrap_or_default();
+    }
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            // Global options that take a value.
+            "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                rest.next();
+            }
+            option if option.starts_with('-') => {}
+            subcommand => return format!("git {subcommand}"),
+        }
+    }
+    "git".to_string()
+}
+
+/// Runs a command that must succeed. A failure says which command and its status, not its stderr.
 pub(crate) fn must(
     sandbox: &dyn Sandbox,
     name: &str,
@@ -308,9 +331,9 @@ pub(crate) fn must(
 ) -> Result<String, Stop> {
     match sandbox.exec(name, user, env, workdir, command, timeout) {
         Ok(output) if output.status == 0 => Ok(output.stdout),
-        Ok(output) => Err(Stop::Failed(format!("{} exited {}", command[0], output.status))),
+        Ok(output) => Err(Stop::Failed(format!("{} exited {}", command_name(command), output.status))),
         Err(SandboxError::Interrupted) => Err(Stop::Interrupted),
-        Err(e) => Err(Stop::Failed(format!("{}: {}", command[0], describe(&e)))),
+        Err(e) => Err(Stop::Failed(format!("{}: {}", command_name(command), describe(&e)))),
     }
 }
 
@@ -411,16 +434,16 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
     if let Err(e) = sandbox.set_network(name, &Network::Registries(cfg.registries.clone())) {
         return refused(&format!("the registries could not be allowed: {}", describe(&e)));
     }
-    // The clone lands at the workspace's own path; provision.sh knows it at CLONE. No model credential is copied.
-    let setup: Vec<Vec<String>> = vec![
-        argv(&["mkdir", "-p", "/work"]),
-        place_workspace(&job.workspace),
+    // The workspace's clone is put at CLONE, where provision.sh knows it (`place_workspace`). No model credential is copied.
+    let mut setup: Vec<Vec<String>> = vec![argv(&["mkdir", "-p", "/work"])];
+    setup.extend(place_workspace(&job.workspace));
+    setup.extend([
         vec!["useradd".into(), "-u".into(), uid.to_string(), "-m".into(), "-d".into(), HOME.into(), "-s".into(), "/bin/sh".into(), "station".into()],
         vec!["git".into(), "config".into(), "--file".into(), format!("{HOME}/.gitconfig"), "safe.directory".into(), CLONE.into()],
         vec!["chown".into(), "-h".into(), owner.clone(), format!("{HOME}/.gitconfig")],
         argv(&["mkdir", "-p", IN_DIR, OUT_DIR]),
         vec!["chown".into(), owner.clone(), OUT_DIR.into()],
-    ];
+    ]);
     for step in &setup {
         if interrupted() {
             return refused("interrupted");
@@ -809,15 +832,33 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_is_copied_into_place_and_a_clone_is_moved() {
+    fn a_failed_step_is_named_with_its_git_subcommand() {
+        let name = |parts: &[&str]| command_name(&argv(parts));
+        assert_eq!(name(&["git", "clone", "--quiet", "--no-local", "--mirror", "/opt/kiln/source", "/work/repo/.git"]), "git clone");
+        assert_eq!(name(&["git", "--git-dir", "/work/repo/.git", "config", "--bool", "core.bare", "false"]), "git config");
+        assert_eq!(name(&["git", "-C", "/work/repo", "-c", "a=b", "read-tree", "--reset", "-u", "HEAD"]), "git read-tree");
+        assert_eq!(name(&["chown", "-R", "2001:2001", "/work/repo"]), "chown");
+        assert_eq!(name(&["git"]), "git");
+        let mut fake = crate::sandbox::runner_testkit::Fake::answering(Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() }));
+        fake.exec_fails = Some(("git".into(), 128));
+        let clone = argv(&["git", "clone", "--quiet", "--no-local", "--mirror", "/opt/kiln/source", "/work/repo/.git"]);
+        match must(&fake, "n", ExecUser::Root, &[], None, &clone, SETUP_TIMEOUT) {
+            Err(Stop::Failed(why)) => assert_eq!(why, "git clone exited 128", "the name and the status, never the stderr"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_worktree_is_cloned_into_place_from_its_read_only_mount_and_a_clone_is_moved() {
         let dir = tempfile::tempdir().unwrap();
         let plain = dir.path().join("plain");
         std::fs::create_dir_all(plain.join(".git")).unwrap();
-        assert_eq!(place_workspace(&plain), vec!["mv".to_string(), plain.to_string_lossy().into_owned(), CLONE.to_string()]);
+        assert_eq!(place_workspace(&plain), vec![vec!["mv".to_string(), plain.to_string_lossy().into_owned(), CLONE.to_string()]]);
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join(".git"), "gitdir: /r/main/.git/worktrees/w\n").unwrap();
-        assert_eq!(place_workspace(&work), vec!["cp".to_string(), "-a".into(), work.to_string_lossy().into_owned(), CLONE.to_string()]);
+        // Never a copy of the worktree itself: its `.git` file would point the copy at the host's git directory.
+        assert_eq!(place_workspace(&work), crate::sandbox::clone_worktree(CLONE));
     }
 
     #[test]

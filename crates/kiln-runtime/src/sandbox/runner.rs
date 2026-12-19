@@ -97,7 +97,8 @@ pub struct StationJob<'a> {
     pub provisioning: Option<Provisioning<'a>>,
     /// Values the run knows it handed to Claude; each is redacted from a failure reason.
     pub secrets: &'a [String],
-    /// The issue's worktree on the host. `sbx create --clone` makes the sandbox's own copy of it (at the same path); the host
+    /// The issue's worktree on the host. The sandbox gets its own clone of it at the same path: `sbx create --clone` makes one of
+    /// a plain repository, and a linked worktree is mounted read-only and cloned inside the sandbox (`clone_worktree`). The host
     /// directory is never mutated. A station that writes needs one and never falls back to `cfg.source_repo`; the others
     /// default to `cfg.source_repo`.
     pub workspace: Option<&'a Path>,
@@ -213,6 +214,16 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
         vec!["chmod", "600", &credentials, &account],
     ];
     steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
+}
+
+/// The root commands that make a station's clone of a linked worktree, which is mounted read-only: the clone at the worktree's
+/// own path (`clone_worktree`), owned by the station's user, who commits in it when the station writes. `sweep_age_secs`
+/// counts them.
+fn worktree_steps(uid: u32, clone: &str) -> Vec<Vec<String>> {
+    let owner = format!("{uid}:{uid}");
+    let mut steps = crate::sandbox::clone_worktree(clone);
+    steps.push(["chown", "-R", "-h", owner.as_str(), clone].map(String::from).to_vec());
+    steps
 }
 
 /// The command that stops this run's `claude` inside the sandbox: an argument vector, never `sh -c` (a shell
@@ -570,7 +581,10 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         return Err((format!("the sandbox could not be created: {}", clip(&describe(&e), secrets)), "the sandbox could not be created".to_string()));
     }
     let clone = source.to_string_lossy();
-    for (index, step) in setup_commands(cfg.restricted_uid, &clone).iter().enumerate() {
+    // `sbx` clones a plain repository at its path itself; a linked worktree's clone is made here.
+    let mut steps = if crate::sandbox::worktree_common_dir(source).is_some() { worktree_steps(cfg.restricted_uid, &clone) } else { Vec::new() };
+    steps.extend(setup_commands(cfg.restricted_uid, &clone));
+    for (index, step) in steps.iter().enumerate() {
         // Only the command's name and status: its stderr is the sandbox's, not ours to repeat.
         let (problem, detail) = match sandbox.exec(name, ExecUser::Root, &[], None, step, STEP_TIMEOUT) {
             Ok(output) if output.status == 0 => continue,
@@ -578,7 +592,8 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
             Err(SandboxError::Interrupted) => return Err(interrupted_run()),
             Err(e) => (describe(&e), format!("setup step {index} failed")),
         };
-        return Err((format!("sandbox setup failed at step {index} ({}): {}", step[0], clip(&problem, secrets)), detail));
+        let command = crate::gates::sandbox::command_name(step);
+        return Err((format!("sandbox setup failed at step {index} ({command}): {}", clip(&problem, secrets)), detail));
     }
 
     Ok(())
@@ -916,10 +931,12 @@ fn finish(store: &Store, cfg: &RunnerConfig, job: &StationJob, sandbox: String, 
 const SWEEP_SLACK_SECS: u64 = 300;
 
 /// How old a `kiln-` sandbox must be before a sweep may call it stale: the longest a live run can take, so a sweep
-/// never removes a run that is still going. That is the create (`CREATE_TIMEOUT`), each setup step (`STEP_TIMEOUT`),
+/// never removes a run that is still going. That is the create (`CREATE_TIMEOUT`), each setup step (`STEP_TIMEOUT`, with a
+/// linked worktree's clone steps, since a run's workspace may be one),
 /// Claude's own timeout, the stop signal (`STOP_TIMEOUT`), the removal and its listing (two `QUICK_TIMEOUT`), and slack.
 pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
-    let steps = setup_commands(cfg.restricted_uid, &cfg.source_repo.to_string_lossy()).len() as u64;
+    let source = cfg.source_repo.to_string_lossy();
+    let steps = (worktree_steps(cfg.restricted_uid, &source).len() + setup_commands(cfg.restricted_uid, &source).len()) as u64;
     // The longest timeout any station has: a merge run with its own longer timeout is a live run too.
     let timeout = cfg.per_station.values().filter_map(|o| o.timeout_seconds).fold(cfg.timeout_seconds, u64::max);
     let total = timeout
@@ -1291,7 +1308,8 @@ mod tests {
     #[test]
     fn the_sweep_age_covers_the_longest_possible_run() {
         let c = cfg();
-        let steps = setup_commands(c.restricted_uid, "/srv/repo").len() as u64;
+        // The setup and a linked worktree's clone steps (three, and the chown).
+        let steps = setup_commands(c.restricted_uid, "/srv/repo").len() as u64 + 4;
         let longest = c.timeout_seconds
             + CREATE_TIMEOUT.as_secs()
             + steps * STEP_TIMEOUT.as_secs()
@@ -1301,7 +1319,7 @@ mod tests {
             + TRANSFER_TIMEOUT.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 10 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 14 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];
@@ -1537,6 +1555,29 @@ mod tests {
         let refused = run_job(&fake, &store, &cfg(), &StationJob { workspace: None, ..writer_job(&issue, &[]) });
         assert!(reason(&refused).contains("workspace"), "{}", reason(&refused));
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_station_on_a_linked_worktree_works_in_its_own_clone_at_the_worktree_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = crate::sandbox::runner_testkit::linked_worktree(dir.path());
+        let (_store_dir, store) = new_store();
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        let issue = key();
+        let run = run_job(&fake, &store, &cfg(), &StationJob { workspace: Some(&work), ..writer_job(&issue, &[]) });
+        assert_eq!(run.outcome, Outcome::Succeeded, "{run:?}");
+        // The clone is made from the read-only mount, at the worktree's own path, and belongs to the station's user (a writing
+        // station commits in it); only then is the user set up.
+        let at = work.to_string_lossy().into_owned();
+        let mut expected = crate::sandbox::clone_worktree(&at);
+        expected.push(["chown", "-R", "-h", "2001:2001", &at].map(String::from).to_vec());
+        expected.extend(setup_commands(2001, &at));
+        assert_eq!(execs_of(&fake, ExecUser::Root), expected);
+        let claude = fake.calls().into_iter().find_map(|c| match c {
+            Call::Exec { user: ExecUser::Uid(2001), workdir, argv, .. } if argv[0] == "timeout" => Some(workdir),
+            _ => None,
+        });
+        assert_eq!(claude, Some(Some(at)));
     }
 
     #[test]

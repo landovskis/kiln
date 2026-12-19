@@ -224,7 +224,7 @@ mod tests {
         assert_eq!((provisioning.main, provisioning.port), (Path::new("/srv/main"), 20012));
         assert_eq!(provisioning.gate.registries, ["index.crates.io"]);
         assert_eq!(job.schema, Some(code_answers::RED_TEST_WRITER_SCHEMA));
-        assert_eq!(job.workspace, Some(work.as_path()), "the issue's worktree is copied into the sandbox, never the source repo");
+        assert_eq!(job.workspace, Some(work.as_path()), "the issue's worktree is cloned into the sandbox, never the source repo");
         assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(BASE), 4096));
         assert_eq!(job.secrets, &secrets[..]);
         assert!(job.files.is_empty());
