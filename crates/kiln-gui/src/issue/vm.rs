@@ -440,14 +440,15 @@ mod tests {
     fn the_strip_shows_where_the_issue_is_among_the_phases() {
         let steps = |columns: &[Column]| phase_strip(columns).iter().map(|s| s.step).collect::<Vec<_>>();
         use Step::{Ahead, Here, Past};
-        assert_eq!(steps(&[Column::Build, Column::Intake]), [Past, Here, Ahead, Ahead]);
-        assert_eq!(steps(&[Column::Done, Column::Deploy]), [Past, Past, Past, Past]);
-        assert_eq!(steps(&[Column::HandedBack, Column::Merge, Column::Build]), [Past, Past, Here, Ahead]);
-        assert_eq!(steps(&[]), [Ahead, Ahead, Ahead, Ahead]);
+        assert_eq!(steps(&[Column::Build, Column::Intake]), [Past, Past, Here, Ahead, Ahead]);
+        assert_eq!(steps(&[Column::Plan, Column::Intake]), [Past, Here, Ahead, Ahead, Ahead]);
+        assert_eq!(steps(&[Column::Done, Column::Deploy]), [Past, Past, Past, Past, Past]);
+        assert_eq!(steps(&[Column::HandedBack, Column::Merge, Column::Build]), [Past, Past, Past, Here, Ahead]);
+        assert_eq!(steps(&[]), [Ahead, Ahead, Ahead, Ahead, Ahead]);
         let vm = ready(&sample::issue());
         let names: Vec<_> = vm.phases.iter().map(|s| s.name).collect();
-        assert_eq!(names, ["Intake", "Build", "Merge", "Deploy"]);
-        assert_eq!(vm.phases[1].step, Here);
+        assert_eq!(names, ["Intake", "Plan", "Build", "Merge", "Deploy"]);
+        assert_eq!(vm.phases[2].step, Here);
         assert_eq!(vm.aside, None);
         let mut i = sample::issue();
         i.place_history.push(kiln_api::PlacePoint { at: 1_709_215_000, place: kiln_api::PlaceName::WaitingForPerson, owner: kiln_api::Owner::None });

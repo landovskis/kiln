@@ -6,7 +6,7 @@ use super::waiting_detail;
 use crate::reader::ReadError;
 use crate::router::App;
 
-const COLUMNS: [Column; 7] = [Column::Intake, Column::Build, Column::Merge, Column::Deploy, Column::HandedBack, Column::Done, Column::Other];
+const COLUMNS: [Column; 8] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy, Column::HandedBack, Column::Done, Column::Other];
 
 /// `Ok(None)` when no configured project has that name.
 pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError> {
@@ -70,10 +70,15 @@ mod tests {
         put(&db, "p1", "CLM-9", "WatchDeploy", "deploy", 105, None);
         put(&db, "p1", "CLM-7", "Banana", "—", 106, None);
         put(&db, "p2", "CLM-8", "Plan", "intake", 107, None);
+        put(&db, "p1", "CLM-10", "Plan", "intake", 108, None);
         let l = line(&app(&dir), "cityloom");
         assert_eq!(l.project, "cityloom");
         let keys = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap().cards.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
         assert_eq!(keys(Column::Intake), ["CLM-1"]);
+        assert_eq!(keys(Column::Plan), ["CLM-10"], "a triaged item waits in Plan, not Intake");
+        let planning = l.columns.iter().flat_map(|c| &c.cards).find(|c| c.key == "CLM-10").unwrap();
+        assert_eq!(planning.owner, kiln_api::Owner::Plan, "stored as intake's, shown as the plan loop's");
+        assert_eq!(l.columns.iter().map(|c| c.column).collect::<Vec<_>>()[..3], [Column::Intake, Column::Plan, Column::Build]);
         assert_eq!(keys(Column::Build), ["CLM-2", "CLM-3"]);
         assert_eq!(keys(Column::Merge), ["CLM-4"]);
         assert_eq!(keys(Column::Deploy), ["CLM-9"]);

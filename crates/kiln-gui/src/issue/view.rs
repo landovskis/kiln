@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(attr(current[0], "class"), Some("chip phase here"));
         assert_eq!(tags(&h, "strong").len(), 1, "{h}");
         let text = said(&h);
-        assert!(text.contains("IntakeBuildMergeDeploy"), "{text}");
+        assert!(text.contains("IntakePlanBuildMergeDeploy"), "{text}");
         assert!(text.contains("Build run: blocked at review: reviewed not passed (two findings)"), "{text}");
         let runs: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/run/")).collect();
         assert_eq!(runs, ["#/run/8", "#/run/5"]);

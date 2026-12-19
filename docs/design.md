@@ -378,8 +378,8 @@ note, and each step is its own PR with its own tests:
 
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
-3. The optional plan phase: the GUI's pipeline gains a Plan column, and a flow may leave the phase out. (Planning has
-   already left the intake loop for a loop of its own: `kiln plan once`, `[plan] enabled`, `plan.lock`.)
+3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
+   own: `kiln plan once`, `[plan] enabled`, `plan.lock`; and the GUI's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.

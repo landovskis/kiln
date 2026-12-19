@@ -179,7 +179,7 @@ impl Reader {
                 title: r.get(2)?,
                 state: r.get(3)?,
                 place: PlaceName::parse(&place),
-                owner: Owner::parse(&owner),
+                owner: Owner::of_place(&owner, &PlaceName::parse(&place)),
                 pr: pr_of(r.get(6)?, r.get(7)?),
                 at: r.get(8)?,
             })

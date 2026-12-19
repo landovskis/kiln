@@ -28,16 +28,18 @@ pub enum PlaceName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Owner {
     Intake,
+    Plan,
     Implement,
     Merge,
     Deploy,
     None,
 }
 
-/// A column of a project's pipeline: its four phases, then the issues no phase holds.
+/// A column of a project's pipeline: its five phases, then the issues no phase holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Column {
     Intake,
+    Plan,
     Build,
     Merge,
     Deploy,
@@ -51,6 +53,7 @@ impl Column {
     pub fn of_phase(phase: &str) -> Option<Column> {
         match phase {
             "intake" => Some(Column::Intake),
+            "plan" => Some(Column::Plan),
             "build" | "implement" => Some(Column::Build),
             "merge" => Some(Column::Merge),
             "deploy" => Some(Column::Deploy),
@@ -62,6 +65,7 @@ impl Column {
     pub fn phase(self) -> Option<&'static str> {
         match self {
             Column::Intake => Some("intake"),
+            Column::Plan => Some("plan"),
             Column::Build => Some("build"),
             Column::Merge => Some("merge"),
             Column::Deploy => Some("deploy"),
@@ -134,7 +138,8 @@ impl PlaceName {
 
     pub fn column(&self) -> Column {
         match self {
-            PlaceName::TriageQueue | PlaceName::Plan => Column::Intake,
+            PlaceName::TriageQueue => Column::Intake,
+            PlaceName::Plan => Column::Plan,
             PlaceName::MakeWorktree
             | PlaceName::BuildImplement
             | PlaceName::BuildFromPlan { .. }
@@ -164,10 +169,22 @@ impl Owner {
     pub fn parse(stored: &str) -> Owner {
         match stored {
             "intake" => Owner::Intake,
+            "plan" => Owner::Plan,
             "implement" => Owner::Implement,
             "merge" => Owner::Merge,
             "deploy" => Owner::Deploy,
             _ => Owner::None,
+        }
+    }
+}
+
+impl Owner {
+    /// The owner the GUI shows for a stored owner at `place`: a work item waiting for its plan is the plan loop's,
+    /// although the coordinator stores intake there (the name its status table compares with the factory's).
+    pub fn of_place(stored: &str, place: &PlaceName) -> Owner {
+        match (Owner::parse(stored), place) {
+            (Owner::Intake, PlaceName::Plan) => Owner::Plan,
+            (owner, _) => owner,
         }
     }
 }
@@ -237,6 +254,17 @@ mod tests {
         assert_eq!(Owner::parse("deploy"), Owner::Deploy);
         assert_eq!(Owner::parse("—"), Owner::None);
         assert_eq!(Owner::parse("other"), Owner::None);
+        assert_eq!(Owner::parse("plan"), Owner::Plan);
+    }
+
+    #[test]
+    fn a_work_item_waiting_for_its_plan_is_the_plan_loop_s() {
+        // The coordinator still stores intake as the owner of a triaged item (its status table compares that name).
+        assert_eq!(Owner::of_place("intake", &PlaceName::Plan), Owner::Plan);
+        assert_eq!(Owner::of_place("plan", &PlaceName::Plan), Owner::Plan);
+        assert_eq!(Owner::of_place("intake", &PlaceName::TriageQueue), Owner::Intake);
+        assert_eq!(Owner::of_place("implement", &PlaceName::MakeWorktree), Owner::Implement);
+        assert_eq!(Owner::of_place("—", &PlaceName::Plan), Owner::None);
     }
 
     #[test]
@@ -245,7 +273,7 @@ mod tests {
         use PlaceName::*;
         let cases = [
             (TriageQueue, C::Intake),
-            (Plan, C::Intake),
+            (Plan, C::Plan),
             (MakeWorktree, C::Build),
             (BuildImplement, C::Build),
             (BuildFromPlan { gate_first: true }, C::Build),
@@ -269,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_phase_column_and_its_stored_name_read_back() {
-        for c in [Column::Intake, Column::Build, Column::Merge, Column::Deploy] {
+        for c in [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy] {
             assert_eq!(Column::of_phase(c.phase().unwrap()), Some(c));
         }
         assert_eq!(Column::of_phase("implement"), Some(Column::Build));
@@ -279,7 +307,7 @@ mod tests {
 
     #[test]
     fn waits_for_person_table() {
-        let owners = [Owner::Intake, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
+        let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
         for o in owners {
             assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);

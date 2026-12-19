@@ -34,6 +34,7 @@ pub fn pipeline() -> Pipeline {
         project: "cityloom".into(),
         columns: vec![
             column(Column::Intake, None, vec![card("CLM-910", Some("Plan the ramp"), PlaceName::TriageQueue, Owner::Intake)]),
+            column(Column::Plan, None, vec![card("CLM-911", Some("Mark the bus stops"), PlaceName::Plan, Owner::Plan)]),
             column(
                 Column::Build,
                 None,
