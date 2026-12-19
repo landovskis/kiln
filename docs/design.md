@@ -270,7 +270,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
 - **GUI.** `kiln-gui` (config: `deploy/kiln-gui.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
-  the morning report, the attention list, the pipeline, a work item, a run (`#/run/<id>`) and health.
+  the attention list, the pipeline, a work item, a run (`#/run/<id>`) and health.
 
 ## Dependencies
 

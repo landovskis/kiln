@@ -4,7 +4,6 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Overview,
-    Morning,
     Attention,
     Pipeline(String),
     Issue(String),
@@ -25,7 +24,6 @@ impl Route {
         let named = |segment: &str| decode(segment).filter(|name| !name.is_empty());
         match segments.as_slice() {
             ["overview"] => Route::Overview,
-            ["morning"] => Route::Morning,
             ["attention"] => Route::Attention,
             ["health"] => Route::Health,
             // `line` is the page's old name: its links still open the pipeline.
@@ -42,7 +40,6 @@ impl Route {
     pub fn href(&self) -> String {
         match self {
             Route::Overview => "#/overview".to_string(),
-            Route::Morning => "#/morning".to_string(),
             Route::Attention => "#/attention".to_string(),
             Route::Health => "#/health".to_string(),
             Route::Pipeline(name) if name.is_empty() => "#/pipeline".to_string(),
@@ -89,15 +86,7 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Route> {
-        vec![
-            Route::Overview,
-            Route::Morning,
-            Route::Attention,
-            Route::Pipeline("cityloom".into()),
-            Route::Issue("CLM-904".into()),
-            Route::Run(12),
-            Route::Health,
-        ]
+        vec![Route::Overview, Route::Attention, Route::Pipeline("cityloom".into()), Route::Issue("CLM-904".into()), Route::Run(12), Route::Health]
     }
 
     #[test]
@@ -108,6 +97,11 @@ mod tests {
         assert_eq!(Route::parse("#/pipeline/street%20editor"), Route::Pipeline("street editor".into()));
         assert_eq!(Route::Pipeline("street editor".into()).href(), "#/pipeline/street%20editor");
         assert_eq!(Route::parse(&Route::Pipeline(String::new()).href()), Route::Pipeline(String::new()));
+    }
+
+    #[test]
+    fn the_removed_morning_page_s_links_open_the_overview() {
+        assert_eq!(Route::parse("#/morning"), Route::Overview);
     }
 
     #[test]
@@ -146,6 +140,7 @@ mod tests {
             "#/run/1/2",
             "#/issue/%zz",
             "#/issue/%ff",
+            "#/morning",
             "#/morning/extra",
             "overview",
         ] {

@@ -1,4 +1,4 @@
-//! The shared limits row (Overview and Morning): plain strings from the API's `Limits`, and its markup.
+//! The shared limits row (Overview): plain strings from the API's `Limits`, and its markup.
 
 use kiln_api::{Counted, Limits};
 use leptos::prelude::*;

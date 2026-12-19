@@ -19,7 +19,7 @@ pub(crate) fn configured_rows(app: &App) -> Result<Vec<DecisionRow>, ReadError> 
     Ok(app.reader.latest_decisions(&app.config.repo)?.into_iter().filter(|r| project_name(app, r).is_some()).collect())
 }
 
-/// The rows of everything handed back or awaiting approval, as the attention and morning pages list them.
+/// The rows of everything handed back or awaiting approval, as the attention page lists them.
 pub(crate) fn decide_rows(rows: &[DecisionRow]) -> Vec<AttentionRow> {
     rows.iter()
         .filter_map(|row| {
@@ -165,9 +165,7 @@ mod tests {
         assert_eq!(a.check[0].title, "The line has not recorded anything since 1970-01-01 00:01 UTC");
         assert_eq!(a.check[0].key, None);
         assert_eq!(a.check[0].link.href, "#/health");
-        let (_, m) = get(&app(&dir), "/api/morning");
         let (_, h) = get(&app(&dir), "/api/health");
-        assert_eq!(m["fresh"], serde_json::json!({"as_of": 100, "stale": true}));
         assert_eq!(h["fresh"], serde_json::json!({"as_of": 100, "stale": true}));
 
         put(&db, "p1", "CLM-2", "Plan", "intake", 9_000, None);

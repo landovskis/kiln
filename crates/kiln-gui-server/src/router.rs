@@ -80,7 +80,6 @@ impl App {
         match parts.as_slice() {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
             ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
-            ["", "api", "morning"] => self.respond(views::morning::morning(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
             ["", "api", "pipeline", raw] => match route_key(raw) {
                 Some(project) => self.respond(views::pipeline::pipeline(self, &project)),

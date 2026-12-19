@@ -240,7 +240,7 @@ mod tests {
         let h = body(&app);
         assert_eq!(h.judging, vec![run]);
         let mut all = String::new();
-        for path in ["/api/health", "/api/attention", "/api/morning"] {
+        for path in ["/api/health", "/api/attention"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 200, "{path}");
             all.push_str(&String::from_utf8(resp.body).unwrap());
@@ -248,6 +248,12 @@ mod tests {
         let lower = all.to_lowercase();
         assert!(!lower.contains("failed") && !lower.contains("fail"), "{all}");
         assert!(all.contains("try 1 of 3"));
+    }
+
+    #[test]
+    fn the_removed_morning_endpoint_is_not_found() {
+        let dir = TempDir::new();
+        assert_eq!(app(&dir).handle(&request("/api/morning")).status, 404);
     }
 
     #[test]
@@ -266,7 +272,7 @@ mod tests {
         req.host = Some("evil.test".into());
         assert_eq!(app.handle(&req).status, 403);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        for path in ["/api/attention", "/api/morning", "/api/health"] {
+        for path in ["/api/attention", "/api/health"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -274,7 +280,7 @@ mod tests {
         db.execute_batch("ROLLBACK").unwrap();
         let bad = TempDir::new();
         std::fs::write(bad.db(), "this is not a database, and it is long enough to be read as one").unwrap();
-        for path in ["/api/attention", "/api/morning", "/api/health"] {
+        for path in ["/api/attention", "/api/health"] {
             let resp = crate::router::support::app(&bad).handle(&request(path));
             assert_eq!(resp.status, 500, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");

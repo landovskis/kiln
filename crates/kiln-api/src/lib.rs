@@ -5,7 +5,6 @@ pub mod fresh;
 pub mod health;
 pub mod issue;
 pub mod judging;
-pub mod morning;
 pub mod overview;
 pub mod pipeline;
 pub mod place;
@@ -16,7 +15,6 @@ pub use fresh::*;
 pub use health::*;
 pub use issue::*;
 pub use judging::*;
-pub use morning::*;
 pub use overview::*;
 pub use pipeline::*;
 pub use place::*;
@@ -140,14 +138,6 @@ mod tests {
             unrecorded: vec!["heavy builds: not recorded yet".into()],
         });
         round_trips(Attention { fresh: fresh_sample(), decide: vec![row()], check: vec![], no_action: vec![row()] });
-        round_trips(Morning {
-            fresh: fresh_sample(),
-            summary: "s".into(),
-            totals: limits(),
-            start_here: vec![row()],
-            since: vec![TimelineEntry { at: 1, text: "t".into() }],
-            today: vec![],
-        });
         round_trips(Run {
             fresh: fresh_sample(),
             summary: RunSummary { end: RunEnd::Stopped { phrase: "p".into(), why: "w".into() }, ..summary.clone() },

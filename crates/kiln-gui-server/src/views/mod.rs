@@ -3,7 +3,6 @@
 pub mod attention;
 pub mod health;
 pub mod issue;
-pub mod morning;
 pub mod overview;
 pub mod pipeline;
 pub mod run;
@@ -26,7 +25,7 @@ pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
 }
 
-/// The limits shown on the overview and the morning page, from the counts of configured projects.
+/// The limits shown on the overview, from the counts of configured projects.
 pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Limits, ReadError> {
     let merging = match app.reader.open_merge_stop()? {
         Some(stop) => Some(MergingNote { held: true, reason: stop.reason }),
