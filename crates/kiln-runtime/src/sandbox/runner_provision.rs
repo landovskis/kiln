@@ -116,7 +116,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         }
         must(sandbox, name, ExecUser::Root, &[], None, command, timeout).map_err(|why| stopped_or_refused(step, why, secrets))
     };
-    // The clone lands at the workspace's own path; provision.sh knows it at CLONE.
+    // The workspace's clone is put at CLONE, where provision.sh knows it (`place_workspace`).
     let (early, late): (Vec<_>, Vec<_>) = setup_commands(uid, CLONE).into_iter().partition(|step| before_the_fetch(step));
     let place: Vec<Vec<String>> = std::iter::once(argv(&["mkdir", "-p", "/work"])).chain(place_workspace(workspace)).collect();
     for (index, step) in place.iter().chain(&early).enumerate() {

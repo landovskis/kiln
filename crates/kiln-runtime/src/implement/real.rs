@@ -231,7 +231,7 @@ impl ClaudeImplementStations<'_> {
     }
 }
 
-/// The merge station's job: a writing station on the issue's worktree (copied into its sandbox), whose commits after the PR's
+/// The merge station's job: a writing station on the issue's worktree (cloned into its sandbox), whose commits after the PR's
 /// head come back as a bundle.
 fn merge_job<'a>(
     key: &'a IssueKey,
@@ -973,7 +973,7 @@ mod tests {
         assert_eq!(job.station, Station::Merge);
         assert_eq!((job.issue_block, job.agent_file_text), ("## Given\n\nMode: kiln\n", "the agent"));
         assert_eq!(job.schema, Some(answers::MERGE_STATION_SCHEMA));
-        assert_eq!(job.workspace, Some(dir.as_path()), "the issue's worktree is copied into the sandbox, never the source repo");
+        assert_eq!(job.workspace, Some(dir.as_path()), "the issue's worktree is cloned into the sandbox, never the source repo");
         assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(head.as_str()), 4096));
         assert_eq!(job.secrets, &secrets[..]);
         assert!(job.files.is_empty());

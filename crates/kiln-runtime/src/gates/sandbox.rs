@@ -300,6 +300,27 @@ impl std::fmt::Display for Stop {
 }
 
 /// Runs a root or restricted command that must exit 0.
+/// What a failed command is called in a report: its program, and for git its subcommand too (a worktree's clone is several
+/// git commands in a row).
+pub(crate) fn command_name(argv: &[String]) -> String {
+    let mut rest = argv.iter().skip(1);
+    if argv.first().map(String::as_str) != Some("git") {
+        return argv.first().cloned().unwrap_or_default();
+    }
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            // Global options that take a value.
+            "-C" | "-c" | "--git-dir" | "--work-tree" => {
+                rest.next();
+            }
+            option if option.starts_with('-') => {}
+            subcommand => return format!("git {subcommand}"),
+        }
+    }
+    "git".to_string()
+}
+
+/// Runs a command that must succeed. A failure says which command and its status, not its stderr.
 pub(crate) fn must(
     sandbox: &dyn Sandbox,
     name: &str,
@@ -311,9 +332,9 @@ pub(crate) fn must(
 ) -> Result<String, Stop> {
     match sandbox.exec(name, user, env, workdir, command, timeout) {
         Ok(output) if output.status == 0 => Ok(output.stdout),
-        Ok(output) => Err(Stop::Failed(format!("{} exited {}", command[0], output.status))),
+        Ok(output) => Err(Stop::Failed(format!("{} exited {}", command_name(command), output.status))),
         Err(SandboxError::Interrupted) => Err(Stop::Interrupted),
-        Err(e) => Err(Stop::Failed(format!("{}: {}", command[0], describe(&e)))),
+        Err(e) => Err(Stop::Failed(format!("{}: {}", command_name(command), describe(&e)))),
     }
 }
 
@@ -414,7 +435,7 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
     if let Err(e) = sandbox.set_network(name, &Network::Registries(cfg.registries.clone())) {
         return refused(&format!("the registries could not be allowed: {}", describe(&e)));
     }
-    // The clone lands at the workspace's own path; provision.sh knows it at CLONE. No model credential is copied.
+    // The workspace's clone is put at CLONE, where provision.sh knows it (`place_workspace`). No model credential is copied.
     let mut setup: Vec<Vec<String>> = vec![argv(&["mkdir", "-p", "/work"])];
     setup.extend(place_workspace(&job.workspace));
     setup.extend([
@@ -809,6 +830,23 @@ mod tests {
 
     fn is_exec(call: &Call, first: &str) -> bool {
         matches!(call, Call::Exec { argv, .. } if argv.first().is_some_and(|a| a == first))
+    }
+
+    #[test]
+    fn a_failed_step_is_named_with_its_git_subcommand() {
+        let name = |parts: &[&str]| command_name(&argv(parts));
+        assert_eq!(name(&["git", "clone", "--quiet", "--no-local", "--mirror", "/opt/kiln/source", "/work/repo/.git"]), "git clone");
+        assert_eq!(name(&["git", "--git-dir", "/work/repo/.git", "config", "--bool", "core.bare", "false"]), "git config");
+        assert_eq!(name(&["git", "-C", "/work/repo", "-c", "a=b", "read-tree", "--reset", "-u", "HEAD"]), "git read-tree");
+        assert_eq!(name(&["chown", "-R", "2001:2001", "/work/repo"]), "chown");
+        assert_eq!(name(&["git"]), "git");
+        let mut fake = crate::sandbox::runner_testkit::Fake::answering(Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() }));
+        fake.exec_fails = Some(("git".into(), 128));
+        let clone = argv(&["git", "clone", "--quiet", "--no-local", "--mirror", "/opt/kiln/source", "/work/repo/.git"]);
+        match must(&fake, "n", ExecUser::Root, &[], None, &clone, SETUP_TIMEOUT) {
+            Err(Stop::Failed(why)) => assert_eq!(why, "git clone exited 128", "the name and the status, never the stderr"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
