@@ -24,6 +24,7 @@ use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
+use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
@@ -204,9 +205,9 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
         vec!["cp", "/home/agent/.claude/.credentials.json", &credentials],
         vec!["cp", "/home/agent/.claude.json", &account],
         vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
-        // The identity of a station's commits, the evidence commits' (`git::host`): a writing station may not set one itself.
-        vec!["git", "config", "--file", &gitconfig, "user.name", "Kiln"],
-        vec!["git", "config", "--file", &gitconfig, "user.email", "kiln@users.noreply.github.com"],
+        // The identity of a station's commits, Kiln's own (`git::host`): a writing station may not set one itself.
+        vec!["git", "config", "--file", &gitconfig, "user.name", COMMIT_NAME],
+        vec!["git", "config", "--file", &gitconfig, "user.email", COMMIT_EMAIL],
         vec!["chown", "-R", &owner, HOME],
         vec!["chmod", "700", HOME, &claude_dir],
         vec!["chmod", "600", &credentials, &account],

@@ -17,8 +17,12 @@ use crate::shared::source::SecretString;
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// The identity of every commit Kiln makes or has made: the evidence commits here, and a station's in its sandbox
+/// (`sandbox::runner::setup_commands`). The `-c` forms below must spell the same values; a test holds them together.
+pub(crate) const COMMIT_NAME: &str = "Kiln";
+pub(crate) const COMMIT_EMAIL: &str = "kiln@users.noreply.github.com";
 /// The identity of the evidence commits, fixed and exact: an unattended pass has no person's `user.name`, and a
-/// commit must not depend on whatever the host's git configuration says.
+/// commit must not depend on whatever the host's git configuration says. Literals, as `check` matches them as patterns.
 const EVIDENCE_NAME: &str = "user.name=Kiln";
 const EVIDENCE_EMAIL: &str = "user.email=kiln@users.noreply.github.com";
 /// The name every scratch worktree directory and scratch branch of the evidence publisher starts with; the
@@ -676,6 +680,13 @@ mod tests {
 
     fn host<'a>(shell: &'a dyn Shell) -> GitHost<'a> {
         GitHost { shell, repo: "/repo".into() }
+    }
+
+    #[test]
+    fn the_evidence_identity_is_the_shared_commit_identity() {
+        // A station's sandbox commits as `COMMIT_NAME`/`COMMIT_EMAIL` too (`sandbox::runner::setup_commands`): one identity.
+        assert_eq!(EVIDENCE_NAME, format!("user.name={COMMIT_NAME}"));
+        assert_eq!(EVIDENCE_EMAIL, format!("user.email={COMMIT_EMAIL}"));
     }
 
     /// What `git remote get-url --push origin` answers once the rewrite is applied.
