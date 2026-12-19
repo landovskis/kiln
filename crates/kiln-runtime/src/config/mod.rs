@@ -1181,6 +1181,13 @@ pub fn pairings(kiln_toml: &Path) -> Result<Option<Pairings>, Vec<String>> {
     }))
 }
 
+/// The worktrees directory with its `.` and `..` resolved by name, so an issue's worktree has one absolute name a
+/// station's sandbox can mount and recreate inside (`<main>/../worktrees` does not resolve there: it has no `main`).
+/// A relative `--root` is left as it is: its `..` cannot be resolved by name.
+fn named_without_dot_dot(worktrees: PathBuf) -> PathBuf {
+    if worktrees.is_absolute() { crate::loops::lexically_normal(&worktrees) } else { worktrees }
+}
+
 /// Reads the factory's configuration under `root` and Kiln's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
@@ -1346,7 +1353,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
-        worktrees: root.join(worktrees),
+        worktrees: named_without_dot_dot(root.join(worktrees)),
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1646,13 +1653,26 @@ mod tests {
         assert!(problems.contains("[[projects]] cannot be used with [workspace]; list the team's projects by team"), "{problems}");
     }
 
+    /// A station's sandbox mounts an issue's worktree by its path and clones to that path inside, where `main/..`
+    /// does not resolve (there is no `main` there): the default `../worktrees` is resolved by name.
+    #[test]
+    fn the_worktrees_directory_is_named_without_dot_dot() {
+        let (dir, token) = setup();
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
+        assert!(!cfg.worktrees.components().any(|c| c == std::path::Component::ParentDir), "{}", cfg.worktrees.display());
+        assert!(cfg.worktrees.is_absolute(), "{}", cfg.worktrees.display());
+        assert_eq!(named_without_dot_dot("/srv/ws/main/../worktrees".into()), PathBuf::from("/srv/ws/worktrees"));
+        // A relative root's `..` names a directory only the working directory knows: it is kept.
+        assert_eq!(named_without_dot_dot("main/../worktrees".into()), PathBuf::from("main/../worktrees"));
+    }
+
     #[test]
     fn the_factory_config_is_read_into_place_names() {
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.repo, "alandovskis/cityloom");
-        assert_eq!(cfg.worktrees, dir.path().join("../worktrees"));
+        assert_eq!(cfg.worktrees, dir.path().parent().unwrap().join("worktrees"));
         assert_eq!(cfg.place.fallback, ["Triage", "Backlog"]);
         assert_eq!(cfg.place.closed, ["Done", "Canceled", "Duplicate"]);
         assert_eq!(cfg.place.wait_labels.len(), 4);
