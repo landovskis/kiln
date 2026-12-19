@@ -944,6 +944,98 @@ mod tests {
         assert_eq!(sbx.get_file(&name, "/tmp/kiln-does-not-exist", 10), Err(SandboxError::NotFound));
     }
 
+    /// Needs a real `sbx` that can mount the host's `~/.cache`; unproven until run by hand:
+    /// `cargo test -p kiln-runtime a_worktree_sandbox_cannot_write_the_host_live -- --ignored --nocapture`.
+    /// A sandbox made from a linked worktree by `Sbx::create`, set up with `clone_worktree`: root and the station's user cannot
+    /// write the worktree or the repository's git directory; a commit in the clone leaves the host's branch, index and refs as
+    /// they were, and is exported as a bundle; `Sbx::remove` deletes the sandbox's workspace.
+    #[test]
+    #[ignore]
+    fn a_worktree_sandbox_cannot_write_the_host_live() {
+        let git = |dir: &Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let cache = Path::new(&std::env::var("HOME").unwrap()).join(".cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let dir = tempfile::tempdir_in(&cache).unwrap();
+        let (repo, work) = (dir.path().join("main"), dir.path().join("worktrees").join("clm-1"));
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-q", "-m", "base"]);
+        git(&repo, &["worktree", "add", "-q", "-b", "alex/clm-1", &work.to_string_lossy()]);
+        let common = format!("{}/.git", repo.display());
+        let refs = || git(&repo, &["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let (host_refs, host_head) = (refs(), git(&work, &["rev-parse", "HEAD"]));
+        println!("host worktree {} at {host_head} on {}", work.display(), git(&work, &["branch", "--show-current"]));
+
+        // Not `kiln-…`: a running daemon's sweep removes a sandbox of that name that it cannot date.
+        let name = format!("live-worktree-{}", std::process::id());
+        let spec = SandboxSpec {
+            name: name.clone(),
+            source_repo: work.clone(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::default(),
+            read_only_mounts: vec![],
+            template: None,
+        };
+        println!("sbx {}", net::create_args(&spec).unwrap().join(" "));
+        let sbx = Sbx::new(Process);
+        sbx.create(&spec).unwrap();
+        let run = |user: ExecUser, argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+            let out = sbx.exec(&name, user, &[], None, &argv, Duration::from_secs(120)).unwrap();
+            println!("[{user:?}] {} -> exit {}\n{}{}", argv.join(" "), out.status, out.stdout, out.stderr);
+            out
+        };
+        let clone = "/work/repo";
+        for step in clone_worktree(clone) {
+            let step: Vec<&str> = step.iter().map(String::as_str).collect();
+            assert_eq!(run(ExecUser::Root, &step).status, 0);
+        }
+        assert_eq!(run(ExecUser::Root, &["useradd", "-u", "2001", "-M", "station"]).status, 0);
+        assert_eq!(run(ExecUser::Root, &["chown", "-R", "-h", "2001:2001", clone]).status, 0);
+        let station = ExecUser::Uid(2001);
+        // Root and the station's user are refused every write to the mounts.
+        for user in [ExecUser::Root, station] {
+            for target in [format!("{}/probe", net::SOURCE_MOUNT), format!("{common}/probe"), format!("{common}/refs/heads/alex/clm-1")] {
+                assert_ne!(run(user, &["sh", "-c", &format!("echo x > {target}")]).status, 0, "{target} is writable");
+            }
+        }
+        // The station stages and commits in its clone, as a station does, and exports the commit.
+        let g = |args: &[&str]| -> Vec<String> {
+            ["git", "-c", "user.name=Kiln", "-c", "user.email=kiln@users.noreply.github.com", "-C", clone].iter().chain(args).map(|s| s.to_string()).collect()
+        };
+        assert_eq!(run(station, &["sh", "-c", &format!("echo two > {clone}/b.txt")]).status, 0);
+        for args in [&["add", "b.txt"][..], &["commit", "-q", "-m", "station"], &["bundle", "create", "/tmp/out.bundle", &format!("{host_head}..HEAD")]] {
+            let argv = g(args);
+            assert_eq!(run(station, &argv.iter().map(String::as_str).collect::<Vec<_>>()).status, 0);
+        }
+        let inside = run(station, &g(&["rev-parse", "HEAD", "--abbrev-ref", "HEAD"]).iter().map(String::as_str).collect::<Vec<_>>()).stdout;
+        let stub = net::workspace_stub(&name);
+        assert!(stub.is_dir());
+        sbx.remove(&name).unwrap();
+        assert!(!stub.exists(), "the workspace went with the sandbox");
+
+        println!("host after: head {}, status [{}]", git(&work, &["rev-parse", "HEAD"]), git(&work, &["status", "--porcelain"]));
+        assert_ne!(inside.lines().next().unwrap(), host_head, "the clone has the station's commit");
+        assert_eq!(git(&work, &["rev-parse", "HEAD"]), host_head, "the host's branch did not move");
+        assert_eq!(git(&work, &["status", "--porcelain"]), "", "nothing staged or changed in the host's worktree");
+        assert_eq!(refs(), host_refs, "the host's refs are as they were");
+        assert!(!Path::new(&common).join("probe").exists() && !work.join("probe").exists());
+    }
+
     #[test]
     fn sbx_is_started_without_the_hosts_ssh_agent() {
         let removed = |program: &str| {
