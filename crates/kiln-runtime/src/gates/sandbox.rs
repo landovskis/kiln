@@ -299,7 +299,6 @@ impl std::fmt::Display for Stop {
     }
 }
 
-/// Runs a root or restricted command that must exit 0.
 /// What a failed command is called in a report: its program, and for git its subcommand too (a worktree's clone is several
 /// git commands in a row).
 pub(crate) fn command_name(argv: &[String]) -> String {
