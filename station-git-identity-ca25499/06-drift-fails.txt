@@ -1,0 +1,22 @@
+$ git diff   # COMMIT_EMAIL changed, EVIDENCE_EMAIL left as it is
+diff --git a/crates/kiln-runtime/src/git/host.rs b/crates/kiln-runtime/src/git/host.rs
+index ff74df8..13dfb44 100644
+--- a/crates/kiln-runtime/src/git/host.rs
++++ b/crates/kiln-runtime/src/git/host.rs
+@@ -22,7 +22,7 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+ /// Not every commit Kiln makes uses it: the merge pass's version and batch merge commits (`merge::integrate`,
+ /// `batch.py`) take the host's git identity, and `kiln login`'s throwaway repository commits as `kiln@localhost`.
+ pub(crate) const COMMIT_NAME: &str = "Kiln";
+-pub(crate) const COMMIT_EMAIL: &str = "kiln@users.noreply.github.com";
++pub(crate) const COMMIT_EMAIL: &str = "kiln@example.com";
+ /// The identity of the evidence commits, fixed and exact: an unattended pass has no person's `user.name`, and a
+ /// commit must not depend on whatever the host's git configuration says. Literals, as `check` matches them as patterns.
+ const EVIDENCE_NAME: &str = "user.name=Kiln";
+
+$ cargo test -p kiln-runtime -- the_evidence_identity_is_the_shared_commit_identity
+test git::host::tests::the_evidence_identity_is_the_shared_commit_identity ... FAILED
+thread 'git::host::tests::the_evidence_identity_is_the_shared_commit_identity' (139780997) panicked at crates/kiln-runtime/src/git/host.rs:691:9:
+assertion `left == right` failed
+  left: "user.email=kiln@users.noreply.github.com"
+ right: "user.email=kiln@example.com"
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1811 filtered out; finished in 0.00s

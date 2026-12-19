@@ -1,0 +1,36 @@
+$ sbx create claude <src> --clone --template kiln-toolchain:1 --pull never --name evidence-identity-without --skills off --static-mcp none --cpus 2 --memory 4g --no-progress
+(exit 0)
+== case: without the identity steps ==
+# sbx exec --user root evidence-identity-without useradd -u 2001 -m -d /home/station -s /bin/sh station
+# sbx exec --user root evidence-identity-without mkdir -p /home/station/.claude
+# sbx exec --user root evidence-identity-without git config --file /home/station/.gitconfig safe.directory <src>
+# sbx exec --user root evidence-identity-without chown -R 2001:2001 /home/station
+# sbx exec --user root evidence-identity-without chmod 700 /home/station /home/station/.claude
+# sbx exec --user root evidence-identity-without chown -R 2001:2001 <src>
+
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-without cat /home/station/.gitconfig
+[safe]
+	directory = <src>
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-without sh -c echo test > t.txt
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-without git add t.txt
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-without git commit -q -m Red commit -m Factory-Red: CLM-171
+Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email "you@example.com"
+  git config --global user.name "Your Name"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: empty ident name (for <station@evidence-identity-without.evidence-identity-without.docker.internal>) not allowed
+(exit 128)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-without git log -1 --format=author: %an <%ae>  committer: %cn <%ce>
+author: host <host@host>  committer: host <host@host>
+(exit 0)

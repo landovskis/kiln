@@ -1,0 +1,28 @@
+$ sbx create claude <src> --clone --template kiln-toolchain:1 --pull never --name evidence-identity-with --skills off --static-mcp none --cpus 2 --memory 4g --no-progress
+(exit 0)
+== case: with the identity steps ==
+# sbx exec --user root evidence-identity-with useradd -u 2001 -m -d /home/station -s /bin/sh station
+# sbx exec --user root evidence-identity-with mkdir -p /home/station/.claude
+# sbx exec --user root evidence-identity-with git config --file /home/station/.gitconfig safe.directory <src>
+# sbx exec --user root evidence-identity-with git config --file /home/station/.gitconfig user.name Kiln
+# sbx exec --user root evidence-identity-with git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com
+# sbx exec --user root evidence-identity-with chown -R 2001:2001 /home/station
+# sbx exec --user root evidence-identity-with chmod 700 /home/station /home/station/.claude
+# sbx exec --user root evidence-identity-with chown -R 2001:2001 <src>
+
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-with cat /home/station/.gitconfig
+[safe]
+	directory = <src>
+[user]
+	name = Kiln
+	email = kiln@users.noreply.github.com
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-with sh -c echo test > t.txt
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-with git add t.txt
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-with git commit -q -m Red commit -m Factory-Red: CLM-171
+(exit 0)
+$ sbx exec --user 2001 --env HOME=/home/station --workdir <src> evidence-identity-with git log -1 --format=author: %an <%ae>  committer: %cn <%ce>
+author: Kiln <kiln@users.noreply.github.com>  committer: Kiln <kiln@users.noreply.github.com>
+(exit 0)

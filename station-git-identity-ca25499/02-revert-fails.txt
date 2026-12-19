@@ -1,0 +1,22 @@
+$ git diff   # the two identity steps taken out of setup_commands, nothing else
+diff --git a/crates/kiln-runtime/src/sandbox/runner.rs b/crates/kiln-runtime/src/sandbox/runner.rs
+index 3e0af45..8cd63c9 100644
+--- a/crates/kiln-runtime/src/sandbox/runner.rs
++++ b/crates/kiln-runtime/src/sandbox/runner.rs
+@@ -206,8 +206,6 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
+         vec!["cp", "/home/agent/.claude.json", &account],
+         vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
+         // The identity of a station's commits, Kiln's own (`git::host`): a writing station may not set one itself.
+-        vec!["git", "config", "--file", &gitconfig, "user.name", COMMIT_NAME],
+-        vec!["git", "config", "--file", &gitconfig, "user.email", COMMIT_EMAIL],
+         vec!["chown", "-R", &owner, HOME],
+         vec!["chmod", "700", HOME, &claude_dir],
+         vec!["chmod", "600", &credentials, &account],
+
+$ cargo test -p kiln-runtime -- the_setup_is_this_exact_ordered_list_of_root_commands
+test sandbox::runner::tests::the_setup_is_this_exact_ordered_list_of_root_commands ... FAILED
+thread 'sandbox::runner::tests::the_setup_is_this_exact_ordered_list_of_root_commands' (139753333) panicked at crates/kiln-runtime/src/sandbox/runner.rs:1000:9:
+assertion `left == right` failed
+  left: 8
+ right: 10
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1811 filtered out; finished in 0.00s
