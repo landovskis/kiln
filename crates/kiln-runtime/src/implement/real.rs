@@ -114,13 +114,19 @@ fn flow_word(flow: Flow) -> &'static str {
     }
 }
 
-/// What every station is given of the issue: the issue, the flow, the plan, the worktree and the head.
+/// What every station is given of the issue: the issue, the flow, the plan, the worktree and the head. The worktree is the
+/// issue's own path, where an unprovisioned station's clone is made.
 fn brief_block(brief: &Brief, base: &str) -> String {
+    brief_block_in(brief, base, &brief.dir.display().to_string())
+}
+
+/// [`brief_block`] naming `worktree` as the worktree: the path of the clone the station works in, which for a provisioned
+/// station is not the issue's own path.
+fn brief_block_in(brief: &Brief, base: &str, worktree: &str) -> String {
     format!(
-        "{}\nFlow: {}\nWorktree: {}\nBase ref: origin/{base}\nHead: {}\n\nPlan:\n{}\n",
+        "{}\nFlow: {}\nWorktree: {worktree}\nBase ref: origin/{base}\nHead: {}\n\nPlan:\n{}\n",
         issue_block_all(&without_records(brief.issue)),
         flow_word(brief.flow),
-        brief.dir.display(),
         brief.head,
         brief.plan
     )
