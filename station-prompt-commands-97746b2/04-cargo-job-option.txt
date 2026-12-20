@@ -1,0 +1,5 @@
+# The example the prompt now gives, against the one it first gave (cargo 1.99.0)
+$ cargo -j 2 --version
+error: unexpected argument '-j' found
+$ cargo test --help | grep -- "-j, --jobs"
+  -j, --jobs <N>                Number of parallel jobs, defaults to # of CPUs.

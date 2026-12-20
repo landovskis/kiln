@@ -1,0 +1,48 @@
+# Each part of the fix reverted on its own at 97746b2; the file is restored after each
+
+## 1. A provisioned station is told the host path again
+$ sed -i '' 's|Some(_) => CLONE.to_string(),|Some(_) => brief.dir.display().to_string(),|' crates/kiln-runtime/src/implement/real.rs
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... ok
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... FAILED
+thread 'implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree' (142316427) panicked at crates/kiln-runtime/src/implement/real/code.rs:262:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+## 2. The writing stations' jobs stop being provisioned (blocks and jobs read WRITERS_PROVISION)
+$ sed -i '' 's|^const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);|const WRITERS_PROVISION: Option<Role> = None;|' crates/kiln-runtime/src/implement/real/code.rs
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... ok
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... FAILED
+thread 'implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree' (142316936) panicked at crates/kiln-runtime/src/implement/real/code.rs:261:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+## 3. The NAME=value rule is removed from the tools paragraph
+$ sed -i '' 's|No `NAME=value` before a command: pass an option instead, such as |Prefer options, such as |' crates/kiln-runtime/src/sandbox/claude_cmd.rs
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... ok
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... FAILED
+thread 'sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list' (142317314) panicked at crates/kiln-runtime/src/sandbox/claude_cmd.rs:655:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+## 4. The cargo example goes back to cargo -j 2
+$ sed -i '' 's|         `cargo test -j 2`. No script|         `cargo -j 2`. No script|' crates/kiln-runtime/src/sandbox/claude_cmd.rs
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... ok
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... FAILED
+thread 'sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list' (142317690) panicked at crates/kiln-runtime/src/sandbox/claude_cmd.rs:655:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+## 5. The standard-input rule is removed
+$ sed -i '' 's|No script on standard input (`python3 -`, a here-document): write the script to a file and run the |Run the |' crates/kiln-runtime/src/sandbox/claude_cmd.rs
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... ok
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... FAILED
+thread 'sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list' (142318183) panicked at crates/kiln-runtime/src/sandbox/claude_cmd.rs:655:13:
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+$ git status --short   # all restored

@@ -1,0 +1,13 @@
+# Before: CLM-171's testwriter runs on main 4ec05d2 (daemon after PR #20)
+$ sqlite3 kiln.db "select id,station,outcome,detail,ended_at-started_at from station_attempts where id in (395,396)"
+395|testwriter|failed|denied tool: Bash(python3 -), Bash(CARGO_BUILD_JOBS2 cargo)|1110 s
+396|testwriter|failed|denied tool: Bash(ls Usersalex.localsharekiln)|997 s
+
+# Run 396: the prompt's worktree line, and the clone Claude works in (its transcript, copied from the sandbox)
+$ grep -o -m1 'Worktree: ...' transcript.jsonl  # the prompt Kiln gave the station
+Worktree: /Users/alex/.local/share/kiln/workspace/landovskis/cityloom/worktrees/clm-171
+$ jq: distinct cwd
+/work/repo
+$ jq: Claude's first Bash command and its result
+command: ls /Users/alex/.local/share/kiln/workspace/landovskis/cityloom/worktrees/clm-171
+result (is_error=true): ls in '/Users/alex/.local/share/kiln/workspace/landovskis/cityloom/worktrees/clm-171' was blocked. For security, Claude Code may only list files in the allowed working directories for this session: '/work/repo'.

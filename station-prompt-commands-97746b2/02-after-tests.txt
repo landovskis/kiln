@@ -1,0 +1,27 @@
+# After, at 97746b2
+$ cargo test -p kiln-runtime --bin kiln-runtime -- the_provisioned_stations_are_told the_prompt_ends_with_the_allowed_tools
+test implement::real::code::tests::the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree ... ok
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1820 filtered out; finished in 0.02s
+
+# The tools paragraph every station now gets (sandbox/claude_cmd.rs station_prompt)
+         {TOOLS_HEADING}\n\nThese tools are allowed in this run, and only these: {tools}. Where the instructions above name \
+         `git grep`, `grep` or `find`, use the Grep and Glob tools instead. Issue single simple commands: no pipes, no `&&`, \
+         `;` or other compound commands, no redirects. No `NAME=value` before a command: pass an option instead, such as \
+         `cargo test -j 2`. No script on standard input (`python3 -`, a here-document): write the script to a file and run the \
+         file. Any other tool call is denied, and a denied call fails the run.\n"
+
+# Full checks
+$ just format-check
+cargo fmt --all --check
+exit 0
+$ just lint
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s
+$ just test   (summary lines)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 628 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.13s
+test result: ok. 197 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 87 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.57s
+test result: ok. 1820 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 29.90s
