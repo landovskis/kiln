@@ -219,7 +219,9 @@ pub fn station_prompt(agent_file_text: &str, issue_block: &str, allowed_tools: &
          {fence}issue\n{issue_block}\n{fence}\n\n\
          {TOOLS_HEADING}\n\nThese tools are allowed in this run, and only these: {tools}. Where the instructions above name \
          `git grep`, `grep` or `find`, use the Grep and Glob tools instead. Issue single simple commands: no pipes, no `&&`, \
-         `;` or other compound commands, no redirects. Any other tool call is denied, and a denied call fails the run.\n"
+         `;` or other compound commands, no redirects. No `NAME=value` before a command: pass an option instead, such as \
+         `cargo -j 2`. No script on standard input (`python3 -`, a here-document): write the script to a file and run the \
+         file. Any other tool call is denied, and a denied call fails the run.\n"
     )
 }
 
@@ -638,7 +640,18 @@ mod tests {
         let tail = prompt.split_once(TOOLS_HEADING).expect("the tools paragraph").1;
         assert!(tail.contains("`Read`, `Grep`, `Bash(ls *)`"), "{tail}");
         assert!(!tail.contains("Glob`,"), "only the configured tools are listed: {tail}");
-        for needed in ["Grep and Glob tools", "git grep", "no pipes", "compound", "denied", "fails the run"] {
+        for needed in [
+            "Grep and Glob tools",
+            "git grep",
+            "no pipes",
+            "compound",
+            "denied",
+            "fails the run",
+            "`NAME=value`",
+            "`cargo -j 2`",
+            "standard input",
+            "write the script to a file",
+        ] {
             assert!(tail.contains(needed), "{needed}: {tail}");
         }
         // The default list is listed in full, in order.
