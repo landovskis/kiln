@@ -60,7 +60,8 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             let is_code = !line.trim().is_empty() && !line.trim_start().starts_with("//");
             new.starts_inside(start) || is_code && (new.is_odd(range_of(line)) || new.attribute_above(start).is_some_and(|at| !is_added(at)))
         } else {
-            // An added block that holds an old line moves it.
+            // An added block that holds an old line moves it. (So does an added bracket that closes an old block: the
+            // old one then closes an added block.)
             !line.trim().is_empty() && around.get(&start).is_some_and(|b| is_added(b.open))
         };
         if is_wrong {
@@ -171,10 +172,6 @@ fn is_stub_at(line: &str, place: Place, header: &str, names: &Names, is_quoting:
     let t = line.trim();
     if t.is_empty() || t.starts_with("//") {
         return true;
-    }
-    // What an added line closes, an added line opened.
-    if t.starts_with(['}', ')', ']']) && place != Place::Added {
-        return false;
     }
     let is_constant = || is_plain_constant(line, names) && (place == Place::Added || !is_trait_impl(header));
     let is_line = || is_stub_line(line) && !is_quoting && !hides_a_name(t, header, names);
@@ -702,7 +699,7 @@ fn is_signature_close(t: &str) -> bool {
     let Some(rest) = t.strip_prefix(')') else {
         return false;
     };
-    let is_end = matches!(rest, " {" | ";") || rest.starts_with(" -> ") && !rest.contains(['|', '=']);
+    let is_end = matches!(rest, " {" | ";") || rest.starts_with(" -> ");
     is_end && (t.ends_with('{') && t.matches('{').count() == 1 && semicolons(t) == 0 || ends_one_item(t) && !t.contains('{'))
 }
 
@@ -1383,9 +1380,10 @@ mod tests {
             ("fn f() -> S {\n    S {\n        a: 1,\n@    }\n}\n", "b: None,", STATEMENTS),
             ("fn f() {\n    let a = S {\n@        ..b\n    };\n}\n", "", "b: None,|b: false,|b: c,"),
             ("fn f() -> u8 {\n@    g()\n}\n", "const N: u8 = 1;", STATEMENTS),
+            ("fn f() -> Big {\n@    g()\n}\n", "const N: u8 = 1;", STATEMENTS),
             ("fn f() {\n    if a {\n@        g();\n    }\n}\n", "const N: u8 = 1;", STATEMENTS),
             ("fn f(\n    a: u8,\n@) {\n}\n", "", "b: u8,|b: None,"),
-            ("const L: &[u8] = &[\n    A,\n@];\n", "", "B,|C(u8),|E::B,"),
+            ("const L: &[u8] = &[\n    A,\n@];\n", "", "B,|C(u8),|E::B,|const N: u8 = 1;"),
             ("m! {\n    a: 1,\n@}\n", "", "b: false,|const N: u8 = 1;|struct Q;"),
             ("m! {\n    mod n {\n@    }\n}\n", "", "struct Q;|const N: u8 = 1;"),
         ];

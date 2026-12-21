@@ -514,6 +514,12 @@ mod tests {
         assert_eq!(header("C\n").as_deref(), Some(""), "in round brackets");
         assert_eq!(header("D\n").as_deref(), Some("impl T<[u8; 3]> for S"));
         assert_eq!(header("F"), None);
+        let header_of_last = |src: &str| {
+            let source = Source::read(src).unwrap();
+            source.enclosing().get(&(src.rfind('\n').unwrap() + 1)).map(|b| source.header(b))
+        };
+        assert_eq!(header_of_last("match k { A => P { a: 1 }, B => {\n} }").as_deref(), Some(", B =>"), "the arm before is not in it");
+        assert_eq!(header_of_last("match f::<1, { 0 }, { 1 }>() {\n}").as_deref(), Some("match f::<1, { 0 }, { 1 }>()"));
     }
     #[test]
     fn the_arms_of_a_match_are_told_apart() {
