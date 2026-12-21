@@ -48,7 +48,7 @@ impl<'a> Source<'a> {
     }
 
     /// `range` with spaces for all that is not code, each byte in its place.
-    fn code_only(&self, range: Range<usize>) -> String {
+    pub fn code_only(&self, range: Range<usize>) -> String {
         let blank = |(i, c): (usize, char)| if self.kinds[range.start + i] == Kind::Code { c.to_string() } else { " ".repeat(c.len_utf8()) };
         self.text[range.clone()].char_indices().map(blank).collect()
     }
@@ -177,7 +177,8 @@ impl<'a> Source<'a> {
     /// Whether the braces at `open` hold a `..` of their own: `S { a, ..b }`.
     pub fn has_rest(&self, open: usize) -> bool {
         let close = self.closing(open).unwrap_or(self.kinds.len());
-        self.top_level(open + 1..close, |i| self.code(i) == b'.' && self.code(i + 1) == b'.').is_some()
+        let follows = |i: usize| (0..i).rev().find(|&j| self.kinds[j] == Kind::Code).is_some_and(|j| matches!(self.code(j), b'{' | b','));
+        self.top_level(open + 1..close, |i| self.code(i) == b'.' && self.code(i + 1) == b'.' && follows(i)).is_some()
     }
 
     /// Where the outer attribute (`#[..]`) that the code at `at` stands under ends, if it does.
@@ -190,6 +191,30 @@ impl<'a> Source<'a> {
     pub fn free_words(&self) -> HashSet<&'a str> {
         static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").expect("a fixed pattern"));
         WORD.find_iter(self.text).filter(|w| self.kinds[w.start()] == Kind::Code && !self.text[..w.start()].ends_with('.')).map(|w| w.as_str()).collect()
+    }
+
+    /// The words that the code has once.
+    pub fn words_once(&self) -> HashSet<&'a str> {
+        static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").expect("a fixed pattern"));
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for word in WORD.find_iter(self.text).filter(|w| self.kinds[w.start()] == Kind::Code) {
+            *count.entry(word.as_str()).or_default() += 1;
+        }
+        count.into_iter().filter(|(_, n)| *n == 1).map(|(word, _)| word).collect()
+    }
+
+    /// The functions that start a line in a block whose header `is_theirs` accepts.
+    pub fn methods_in(&self, is_theirs: impl Fn(&str) -> bool) -> HashSet<&'a str> {
+        static METHOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^[^\S\n]*(?:[a-z]+ )*fn (?:r#)?([A-Za-z_]\w*)").expect("a fixed pattern"));
+        let around = self.enclosing();
+        let is_in = |at: usize| around.get(&at).is_some_and(|block| is_theirs(&self.header(block)));
+        METHOD.captures_iter(self.text).filter(|c| c.get(0).is_some_and(|m| is_in(m.start()))).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect()
+    }
+
+    /// The names called as a method: `v.len()`, `v.into::<T>()`.
+    pub fn called(&self) -> HashSet<&'a str> {
+        static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\s*(?:r#)?([A-Za-z_]\w*)\s*(?:\(|::)").expect("a fixed pattern"));
+        CALL.captures_iter(self.text).filter_map(|c| c.get(1)).filter(|m| self.kinds[m.start()] == Kind::Code).map(|m| m.as_str()).collect()
     }
 
     /// The pattern of each arm of the `match` whose braces open at `open`; `None` when they cannot be told apart.

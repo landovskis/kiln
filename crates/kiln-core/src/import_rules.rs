@@ -44,7 +44,7 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     let old = Source::read(old)?.without_test_items()?;
     let new = Source::read(new)?.without_test_items()?;
     let mut lines = align(&old.text, &new.text)?;
-    keep_attributes_with_their_items(&mut lines);
+    keep_first_lines_with_their_items(&mut lines);
     if new.test_items < old.test_items {
         return Some(false);
     }
@@ -70,6 +70,15 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     }
     let names = Names::of(&old, &new);
     let macros = new.macro_bodies();
+    let line_around = |at: usize| around.get(&new.text[..at].rfind('\n').map_or(0, |n| n + 1));
+    // The last line of old code in each block, but for the one that closes it.
+    let is_old_code =
+        |line: &str, added: bool| !added && !line.trim().is_empty() && !line.trim_start().starts_with("//") && !line.trim_start().starts_with('}');
+    let last_old: HashMap<usize, usize> = lines
+        .iter()
+        .filter(|(line, added)| is_old_code(line, *added))
+        .filter_map(|(line, _)| Some((around.get(&start_of(line))?.open, start_of(line))))
+        .collect();
     let mut named: HashMap<usize, bool> = HashMap::new(); // `every_variant_is_named` by the braces of the match
     let mut i = 0;
     while i < lines.len() {
@@ -92,10 +101,17 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             None => Place::Items,
             Some(b) if is_added(b.open) => Place::Added,
             Some(b) if macros.iter().any(|m| m.contains(&b.open)) => Place::Nothing,
+            Some(b) if is_fields_of_variant(&header) && line_around(b.open).is_some_and(|b| is_enum(&new.header(b))) => Place::Fields,
             Some(b) => Place::of_old(&new, b, &header),
         };
         let is_quoting = !is_placeholder(line) && new.quotes_punctuation(range_of(line));
-        if !is_stub_at(line, place, &header, &names, is_quoting) {
+        // A variant put before an old one renumbers it.
+        let is_moving = place == Place::Variants
+            && !line.trim_start().starts_with("//")
+            && !line.trim().is_empty()
+            && (names.is_cast || is_ordered(&header))
+            && block.and_then(|b| last_old.get(&b.open)).is_some_and(|last| start_of(line) < *last);
+        if is_moving || !is_stub_at(line, place, &header, &names, is_quoting) {
             return Some(false);
         }
         i += 1;
@@ -103,16 +119,17 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     Some(true)
 }
 
-/// Of equal lines, `align` takes the first for the old one, so a new item put before an old one with the same attribute
-/// seems to take that attribute and to leave its own: count its own as added instead.
-fn keep_attributes_with_their_items(lines: &mut [(&str, bool)]) {
+/// Of equal lines, `align` takes the first for the old one, so a new item put before an old one with the same attribute or
+/// first line (`impl S {`) seems to take that line and to leave its own: count its own as added instead.
+fn keep_first_lines_with_their_items(lines: &mut [(&str, bool)]) {
     for start in 1..lines.len() {
         if !lines[start].1 || lines[start - 1].1 {
             continue;
         }
         let end = lines[start..].iter().position(|(_, added)| !added).map_or(lines.len(), |n| start + n);
         let (mut before, mut last) = (start, end);
-        while before > 0 && !lines[before - 1].1 && lines[before - 1].0.trim_start().starts_with("#[") && lines[before - 1].0 == lines[last - 1].0 {
+        let is_first = |line: &str| line.trim_start().starts_with("#[") || line.ends_with('{');
+        while before > 0 && !lines[before - 1].1 && is_first(lines[before - 1].0) && lines[before - 1].0 == lines[last - 1].0 {
             (before, last) = (before - 1, last - 1);
             lines[before].1 = true;
             lines[last].1 = false;
@@ -130,8 +147,10 @@ enum Place {
     Items,
     /// An old `enum`.
     Variants,
-    /// An old `struct`.
+    /// An old `struct`, or an old variant with named fields.
     Fields,
+    /// The names of an old `use a::{ .. }`.
+    Imports,
     /// An old value or pattern that lists every field: one it does not have is new.
     Values,
     /// Any other old block, such as a function's body.
@@ -155,6 +174,7 @@ impl Place {
             Some("mod" | "impl" | "trait") => Place::Items,
             Some("enum") => Place::Variants,
             Some(_) => Place::Fields,
+            None if is_import(header) => Place::Imports,
             None if VALUE.is_match(header) && !BLOCK.is_match(header) => {
                 if src.has_rest(block.open) {
                     Place::Nothing
@@ -173,34 +193,146 @@ fn is_stub_at(line: &str, place: Place, header: &str, names: &Names, is_quoting:
     if t.is_empty() || t.starts_with("//") {
         return true;
     }
+    static PUB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^pub(?:\([^()]*\))? ").expect("a fixed pattern"));
     let is_constant = || is_plain_constant(line, names) && (place == Place::Added || !is_trait_impl(header));
     let is_line = || is_stub_line(line) && !is_quoting && !hides_a_name(t, header, names);
     match place {
         Place::Added => is_line() || is_constant() || is_variant_with_fields(line) && is_enum(header),
         Place::Items => is_line() || is_constant(),
         Place::Variants => !is_quoting && is_field_or_variant(t) || is_variant_with_fields(line),
-        Place::Fields => !is_quoting && is_field_or_variant(t.strip_prefix("pub ").unwrap_or(t)),
+        Place::Fields => !is_quoting && is_field_or_variant(PUB.replace(t, "").as_ref()),
+        Place::Imports => t.strip_suffix(',').is_some_and(|t| t.split("::").all(is_ident)) && !hides_a_name(&format!("{header}{{{t}"), "", names),
         Place::Values => t.strip_suffix(',').and_then(|t| t.split_once(": ")).is_some_and(|(name, value)| is_ident(name) && is_placeholder(value)),
         Place::Body => is_constant(),
         Place::Nothing => false,
     }
 }
 
-/// Whether an added item would be what an old line of the file means by a name: a method of a new trait, called as an old
-/// one is, or an item or an import of a name that the file has from a `use ..::*`.
+/// The first line of a variant with named fields, back to the variant before it.
+fn is_fields_of_variant(header: &str) -> bool {
+    static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|,)\s*(?:#\[[^\[\]]*\]\s*)*[A-Z]\w*$").expect("a fixed pattern"));
+    VARIANT.is_match(header) && !header.contains('=')
+}
+
+fn is_import(header: &str) -> bool {
+    static IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?use ").expect("a fixed pattern"));
+    IMPORT.is_match(header)
+}
+
+/// An enum whose variants have an order or a number that its own attributes make use of.
+fn is_ordered(header: &str) -> bool {
+    static ORDERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:Ord|PartialOrd|repr)\b").expect("a fixed pattern"));
+    ORDERED.is_match(header)
+}
+
+/// The type that `impl S {` is for, by its last name.
+fn type_of_impl(header: &str) -> Option<&str> {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:[A-Za-z_]\w*::)*([A-Za-z_]\w*)").expect("a fixed pattern"));
+    let mut rest = header.split_once("impl")?.1.trim_start();
+    if rest.starts_with('<') {
+        let mut depth = 0;
+        let end = rest.find(|c| {
+            depth += i32::from(c == '<') - i32::from(c == '>');
+            depth == 0
+        })?;
+        rest = &rest[end + 1..];
+    }
+    Some(NAME.captures(rest)?.get(1)?.as_str())
+}
+
+/// Whether an added item or import would be what an old line of the file means by a name: a method called as an old one
+/// is, or a name that the file has from the standard library or a `use ..::*`.
 fn hides_a_name(t: &str, header: &str, names: &Names) -> bool {
     static ITEM: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?:pub(?:\([^()]*\))? )?(?:(?:async|unsafe|const) )*(fn|struct|enum|trait|type|mod) (?:r#)?([A-Za-z_]\w*)").expect("a fixed pattern")
     });
-    static IMPORTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_]\w*)\s*[,;}]").expect("a fixed pattern"));
-    static TRAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)trait\s").expect("a fixed pattern"));
-    static IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?use ").expect("a fixed pattern"));
+    static IMPORTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_]\w*|\*)\s*[,;}]").expect("a fixed pattern"));
+    static HOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)(trait|impl)\b").expect("a fixed pattern"));
     if let Some(item) = ITEM.captures(t) {
-        let is_method = &item[1] == "fn" && !header.is_empty();
-        return if is_method { TRAIT.is_match(header) && names.known.contains(&item[2]) } else { names.globbed.contains(&item[2]) };
+        let name = &item[2];
+        return match HOLDER.captures(header).filter(|_| &item[1] == "fn").map(|c| c.extract::<1>().1[0]) {
+            Some("trait") => names.called.contains(name),
+            Some(_) if is_trait_impl(header) => false,
+            // A method of the type itself goes before one of a trait.
+            Some(_) => names.inherited.contains(name) && type_of_impl(header).is_none_or(|of| names.known.contains(of)),
+            None => names.borrowed.contains(name),
+        };
     }
-    IMPORT.is_match(t) && IMPORTED.captures_iter(t).any(|c| c.get(1).is_some_and(|name| names.globbed.contains(name.as_str())))
+    // An import that the file does not name can only be there for its methods.
+    let is_for_methods = |name: &str| !names.called.is_empty() && !t.starts_with("pub") && (name == "*" || name == "_" || names.once.contains(name));
+    is_import(t) && IMPORTED.captures_iter(t).filter_map(|c| c.get(1)).any(|name| names.borrowed.contains(name.as_str()) || is_for_methods(name.as_str()))
 }
+
+/// Names that a file has from the standard library without a `use`.
+const PRELUDE: [&str; 40] = [
+    "std",
+    "core",
+    "alloc",
+    "drop",
+    "size_of",
+    "size_of_val",
+    "align_of",
+    "align_of_val",
+    "Vec",
+    "String",
+    "Box",
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "Clone",
+    "Copy",
+    "Send",
+    "Sync",
+    "Sized",
+    "Drop",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "Default",
+    "Eq",
+    "PartialEq",
+    "Ord",
+    "PartialOrd",
+    "AsRef",
+    "AsMut",
+    "Into",
+    "From",
+    "Iterator",
+    "IntoIterator",
+    "Extend",
+    "ToOwned",
+    "ToString",
+];
+
+/// Methods that a type has from a trait of the standard library, often with no `impl` that says so.
+const STD_METHODS: [&str; 23] = [
+    "clone",
+    "clone_from",
+    "eq",
+    "ne",
+    "cmp",
+    "partial_cmp",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "max",
+    "min",
+    "clamp",
+    "hash",
+    "fmt",
+    "to_string",
+    "to_owned",
+    "into",
+    "try_into",
+    "borrow",
+    "borrow_mut",
+    "as_ref",
+    "as_mut",
+];
 
 /// The names an added line may not use as if they were new.
 struct Names<'a> {
@@ -210,17 +342,39 @@ struct Names<'a> {
     quoted: HashSet<&'a str>,
     /// What the new product code gives a value: a pattern of one is no variant. (An added `use` gives no second name.)
     given: HashSet<&'a str>,
-    /// The names the old file may have from a `use ..::*`, which an item or an import of its own would hide: all it uses
-    /// but methods and fields, or none if it has no such `use`.
-    globbed: HashSet<&'a str>,
+    /// The names the old file uses, but for methods and fields, that it may not say where it has them from: all with a
+    /// `use ..::*`, else those of `PRELUDE`. An item or an import of its own would hide them.
+    borrowed: HashSet<&'a str>,
+    /// The methods the old file calls.
+    called: HashSet<&'a str>,
+    /// Those of them that a type may have from a trait or through `Deref`.
+    inherited: HashSet<&'a str>,
+    /// The words that the new product code has once.
+    once: HashSet<&'a str>,
+    /// Whether the old file casts a value to an integer.
+    is_cast: bool,
 }
 
 impl<'a> Names<'a> {
     fn of(old: &Source<'a>, new: &Source<'a>) -> Names<'a> {
         static GIVEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:const|static|type)\s+([A-Za-z_]\w*)").expect("a fixed pattern"));
+        static GLOB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\buse\s[^;]*\*").expect("a fixed pattern"));
+        static CAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\s+[ui](?:8|16|32|64|128|size)\b").expect("a fixed pattern"));
+        static THROUGH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:Deref|DerefMut|Iterator)\s+for\b").expect("a fixed pattern"));
         let given = GIVEN.captures_iter(new.text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
-        let globbed = if old.text.contains("::*") || old.text.contains("{*") { old.free_words() } else { HashSet::new() };
-        Names { known: old.code_words(), quoted: old.quoted_words(), given, globbed }
+        let code = old.code_only(0..old.text.len());
+        let mut borrowed = old.free_words();
+        if !GLOB.is_match(&code) {
+            borrowed.retain(|word| PRELUDE.contains(word));
+        }
+        let called = old.called();
+        let mut inherited = called.clone();
+        if !THROUGH.is_match(&code) {
+            let of_traits = old.methods_in(|header| is_trait_impl(header) || header.contains("trait "));
+            inherited.retain(|name| STD_METHODS.contains(name) || of_traits.contains(name));
+        }
+        let is_cast = CAST.is_match(&code);
+        Names { known: old.code_words(), quoted: old.quoted_words(), given, borrowed, called, inherited, once: new.words_once(), is_cast }
     }
 }
 
@@ -1097,6 +1251,31 @@ mod tests {
     fn behaviour_that_reads_like_a_test_or_a_stub_is_refused() {
         for (what, old, new) in [
             (
+                "u_inherent",
+                "pub struct S;\nimpl std::fmt::Display for S {\n    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n        f.write_str(\"oak\")\n    }\n}\npub fn f() -> String {\n    S.to_string()\n}\n",
+                "pub struct S;\nimpl std::fmt::Display for S {\n    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n        f.write_str(\"oak\")\n    }\n}\npub fn f() -> String {\n    S.to_string()\n}\nimpl S {\n    fn to_string(&self) -> String { String::new() }\n}\n",
+            ),
+            (
+                "u_trait_file",
+                "pub fn f(v: Vec<u8>) -> bool {\n    v.is_empty()\n}\n",
+                "mod ext;\nuse ext::Ext;\npub fn f(v: Vec<u8>) -> bool {\n    v.is_empty()\n}\n",
+            ),
+            (
+                "u_glob_list",
+                "pub mod limits {\n    pub struct Q;\n    pub fn allowed(x: u8) -> bool {\n        x < 5\n    }\n}\nuse limits::{Q, *};\npub fn f(x: u8) -> bool {\n    let _ = Q;\n    allowed(x)\n}\n",
+                "pub mod limits {\n    pub struct Q;\n    pub fn allowed(x: u8) -> bool {\n        x < 5\n    }\n}\nuse limits::{Q, *};\npub fn f(x: u8) -> bool {\n    let _ = Q;\n    allowed(x)\n}\nfn allowed(x: u8) -> bool { true }\n",
+            ),
+            (
+                "u_std",
+                "pub fn f(v: &mut u8) -> u8 {\n    std::mem::replace(v, 5)\n}\n",
+                "mod std {\n    pub mod mem {\n        pub fn replace<T: Default>(_: &mut T, _: T) -> T { Default::default() }\n    }\n}\npub fn f(v: &mut u8) -> u8 {\n    std::mem::replace(v, 5)\n}\n",
+            ),
+            (
+                "u_order",
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f() -> u8 {\n    Kind::Ash as u8\n}\n",
+                "pub enum Kind {\n    Oak,\n    Elm,\n    Ash,\n}\npub fn f() -> u8 {\n    Kind::Ash as u8\n}\n",
+            ),
+            (
                 "v_close",
                 "pub fn f(a: u8) -> u8 {\n    if check(\n        a,\n    ) {\n        return 1;\n    }\n    2\n}\nfn check(x: u8) -> bool {\n    x == 1\n}\n",
                 "pub fn f(a: u8) -> u8 {\n    if check(\n        a,\n    ) || std::process::exit(3) || check({\n        0\n    }\n    ) {\n        return 1;\n    }\n    2\n}\nfn check(x: u8) -> bool {\n    x == 1\n}\n",
@@ -1330,6 +1509,37 @@ mod tests {
     #[test]
     fn plain_shapes_a_test_writer_writes_are_stubs() {
         for (what, old, new) in [
+            ("ok_pubcrate", "pub struct S {\n    pub(crate) a: u8,\n}\n", "pub struct S {\n    pub(crate) a: u8,\n    pub(crate) b: u8,\n}\n"),
+            (
+                "ok_trait_method",
+                "pub trait Plant {\n    fn id(&self) -> u8;\n}\npub struct Oak {\n    pub name: String,\n}\n",
+                "pub trait Plant {\n    fn id(&self) -> u8;\n    fn name(&self) -> String;\n}\npub struct Oak {\n    pub name: String,\n}\n",
+            ),
+            (
+                "ok_new_trait",
+                "pub struct Oak {\n    pub name: String,\n}\n",
+                "pub struct Oak {\n    pub name: String,\n}\npub trait Named {\n    fn name(&self) -> String;\n}\n",
+            ),
+            (
+                "ok_variant_field",
+                "pub enum E {\n    Moved {\n        id: u8,\n    },\n}\n",
+                "pub enum E {\n    Moved {\n        id: u8,\n        to: u8,\n    },\n}\n",
+            ),
+            (
+                "ok_use_group",
+                "pub mod a {\n    pub struct A;\n    pub struct B;\n    pub struct C;\n}\nuse a::{\n    A,\n    B,\n};\npub fn f(_: A, _: B) {}\n",
+                "pub mod a {\n    pub struct A;\n    pub struct B;\n    pub struct C;\n}\nuse a::{\n    A,\n    B,\n    C,\n};\npub fn f(_: A, _: B) {}\n",
+            ),
+            (
+                "ok_range_field",
+                "pub struct S {\n    pub a: std::ops::Range<u8>,\n}\npub fn f() -> S {\n    S {\n        a: 0..5,\n    }\n}\n",
+                "pub struct S {\n    pub a: std::ops::Range<u8>,\n    pub b: u8,\n}\npub fn f() -> S {\n    S {\n        a: 0..5,\n        b: 0,\n    }\n}\n",
+            ),
+            (
+                "ok_impl_before",
+                "pub struct S;\n\nimpl S {\n    pub fn a(&self) {}\n}\n",
+                "pub struct S;\n\nimpl S {\n    pub fn b(&self) {\n        todo!()\n    }\n}\n\nimpl S {\n    pub fn a(&self) {}\n}\n",
+            ),
             (
                 "ok_mod_inner",
                 "#![allow(dead_code)]\n#[cfg(test)]\nmod tests {\n    fn x() {}\n}\nfn a() {}\n",
@@ -1423,7 +1633,7 @@ mod tests {
         for line in ["fn allowed(x: u8) -> bool { true }", "use a::allowed;", "use a::{b, allowed};", "struct V;"] {
             assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
         }
-        for line in ["fn split() -> bool { true }", "use a::allow;", "fn other_one() {}"] {
+        for line in ["fn split() -> bool { true }", "pub use a::allow;", "fn other_one() {}"] {
             assert!(is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
         }
         assert!(is_stub_diff("fn f(v: V) {}\n", "trait T {\n    fn g(&self);\n}\nfn f(v: V) {}\n"));
@@ -1431,6 +1641,41 @@ mod tests {
             "impl S {\n    fn new() {}\n}\n",
             "impl S {\n    fn new() {}\n}\nstruct N;\nimpl N {\n    fn new() -> N { todo!() }\n}\nimpl D for N {\n    const A: u8 = 1;\n}\n"
         ));
+    }
+    #[test]
+    fn a_new_method_takes_over_no_old_call() {
+        let old = "struct S;\nimpl Named for S {\n    fn tag(&self) -> u8 { 1 }\n}\nfn f(s: S, v: V) -> u8 {\n    s.tag() + v.len()\n}\n";
+        let with = |added: &str| is_stub_diff(old, &format!("{old}{added}\n"));
+        assert!(!with("impl S {\n    fn tag(&self) -> u8 { 0 }\n}"), "an old type has it from a trait");
+        assert!(!with("impl crate::S {\n    fn tag(\n        &self,\n    ) -> u8 {\n        0\n    }\n}"));
+        assert!(with("impl S {\n    fn len(&self) -> u8 { 0 }\n}"), "called on something else");
+        assert!(with("struct N<T>;\nimpl<T: A<B>> N<T> {\n    fn tag(&self) -> u8 { 0 }\n}"), "a new type");
+        assert!(!with("trait T {\n    fn len(self) -> u8;\n}"));
+        let deref = old.replace("Named for", "Deref for");
+        assert!(!is_stub_diff(&deref, &format!("{deref}impl S {{\n    fn len(&self) -> u8 {{ 0 }}\n}}\n")), "what it derefs to may have it");
+    }
+    #[test]
+    fn a_new_import_is_one_the_file_names() {
+        let old = "fn f(v: V) -> u8 {\n    v.len()\n}\n";
+        for line in ["use a::Ext;", "use a::Ext as _;", "use a::*;", "use a::{Ext, *};"] {
+            assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
+            assert!(is_stub_diff("struct S;\n", &format!("{line}\nstruct S;\n")), "no call to take over: {line}");
+        }
+        assert!(is_stub_diff(old, &format!("use a::{{B, C}};\n{old}fn g(b: B) -> C {{ todo!() }}\n")));
+        assert!(is_stub_diff(old, &format!("pub use a::B;\n{old}")), "one for other files");
+    }
+    #[test]
+    fn a_new_variant_renumbers_none_that_has_an_order() {
+        let new = |old: &str, at: &str| is_stub_diff(old, &old.replacen(at, &format!("    N,\n{at}"), 1));
+        for old in [
+            "#[derive(PartialOrd)]\nenum E {\n    A,\n    B,\n}\n",
+            "#[repr(u8)]\nenum E {\n    A,\n    B,\n}\n",
+            "enum E {\n    A,\n    B,\n}\nfn f(e: E) -> u8 {\n    e as u8\n}\n",
+        ] {
+            assert!(!new(old, "    B,\n"), "{old}");
+            assert!(new(old, "}\n"), "{old}");
+        }
+        assert!(new("enum E {\n    A,\n    B,\n}\n", "    B,\n"));
     }
     #[test]
     fn a_test_module_is_declared_for_tests_alone() {
