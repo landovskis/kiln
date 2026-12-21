@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use crate::attention::vm::{AttentionPage, AttentionVm, GroupVm, page};
 use crate::shared::browser::use_feed;
 use crate::shared::rows::RowView;
-use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
 #[component]
 pub fn AttentionScreen() -> impl IntoView {
@@ -41,7 +41,7 @@ fn AttentionBody(vm: AttentionVm) -> impl IntoView {
 #[component]
 fn GroupView(group: GroupVm) -> impl IntoView {
     let body = if group.rows.is_empty() {
-        view! { <p class="muted">{group.empty}</p> }.into_any()
+        view! { <Empty text=group.empty /> }.into_any()
     } else {
         view! { <ul class="stack">{group.rows.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}</ul> }.into_any()
     };

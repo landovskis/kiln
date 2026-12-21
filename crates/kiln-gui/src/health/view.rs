@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use crate::health::vm::{HealthPage, HealthVm, ItemVm, JudgingVm, PanelBody, PanelVm, page};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
 #[component]
 pub fn HealthScreen() -> impl IntoView {
@@ -53,7 +53,7 @@ fn PanelView(panel: PanelVm) -> impl IntoView {
             }
             .into_any()
         }
-        PanelBody::Empty(text) => view! { <p class="muted">{text}</p> }.into_any(),
+        PanelBody::Empty(text) => view! { <Empty text=text /> }.into_any(),
         PanelBody::Items(items) => view! { <Items items=items /> }.into_any(),
     };
     view! {
@@ -64,8 +64,7 @@ fn PanelView(panel: PanelVm) -> impl IntoView {
 
 #[component]
 fn JudgingView(judging: JudgingVm) -> impl IntoView {
-    let body =
-        if judging.runs.is_empty() { view! { <p class="muted">{judging.empty}</p> }.into_any() } else { view! { <Items items=judging.runs /> }.into_any() };
+    let body = if judging.runs.is_empty() { view! { <Empty text=judging.empty /> }.into_any() } else { view! { <Items items=judging.runs /> }.into_any() };
     view! {
         <h2>{judging.heading}</h2>
         <p class="note">{judging.note}</p>

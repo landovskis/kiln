@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use crate::pipeline::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, PipelinePage, PipelineState, PipelineVm, choose_page, page, pipeline_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, RunLine, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting};
 
 const NO_RUN: &str = "no run recorded yet";
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
@@ -67,7 +67,7 @@ fn PipelineBody(vm: PipelineVm) -> impl IntoView {
 #[component]
 fn ColumnView(column: ColumnVm) -> impl IntoView {
     let body = match column.empty {
-        Some(text) => view! { <p class="muted">{text}</p> }.into_any(),
+        Some(text) => view! { <Empty text=text /> }.into_any(),
         None => view! { <ul class="stack">{column.cards.into_iter().map(|c| view! { <CardView card=c /> }).collect_view()}</ul> }.into_any(),
     };
     let phase_loop = column.phase_loop.map(|name| {
@@ -130,7 +130,7 @@ pub fn ChooseView(page: ChoosePage) -> AnyView {
 #[component]
 fn ChooseBody(vm: ChooseVm) -> impl IntoView {
     let list = if vm.projects.is_empty() {
-        view! { <p class="muted">"No projects yet."</p> }.into_any()
+        view! { <Empty text="No projects yet." /> }.into_any()
     } else {
         view! {
             <ul class="stack">
