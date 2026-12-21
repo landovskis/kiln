@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use crate::pipeline::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, PipelinePage, PipelineState, PipelineVm, choose_page, page, pipeline_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, RunLine};
+use crate::shared::widgets::{FreshnessLine, Notice, RunLine, Waiting};
 
 const NO_RUN: &str = "no run recorded yet";
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
@@ -43,7 +43,7 @@ pub fn PipelineView(page: PipelinePage) -> AnyView {
             </p>
         }
         .into_any(),
-        PipelineState::Loading => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
+        PipelineState::Loading => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
         <section aria-labelledby="line-title">
@@ -115,7 +115,7 @@ fn CardView(card: CardVm) -> impl IntoView {
 pub fn ChooseView(page: ChoosePage) -> AnyView {
     let body = match page.choose {
         Some(vm) => view! { <ChooseBody vm=vm /> }.into_any(),
-        None => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
+        None => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
         <section aria-labelledby="line-title">

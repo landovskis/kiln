@@ -1,46 +1,36 @@
-//! The page frame every screen sits in: skip link, brand, navigation and the main region.
+//! The page frame every screen sits in: the design system's site header (brand and navigation) and the main region.
 
+use kiln_ui::{Brand, NavLink, SiteHeader, SiteNav};
 use leptos::prelude::*;
 
-use crate::shared::browser::focus_main;
 use crate::shared::nav::NavItem;
 
 /// The brand mark: drawn inline with the theme's accent tokens, no image file.
 #[component]
-fn Brand() -> impl IntoView {
+fn Mark() -> impl IntoView {
     view! {
-        <a class="brand mono" href="#/overview" aria-label="Kiln, overview">
-            <svg class="mark" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false">
-                <rect width="24" height="24" rx="6" style="fill:var(--accent)" />
-                <path d="M6 16h12M9 16V8h6v8" style="fill:none;stroke:var(--accent-ink);stroke-width:2;stroke-linecap:round;stroke-linejoin:round" />
-            </svg>
-            <span>"Kiln"</span>
-        </a>
+        <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true" focusable="false">
+            <rect width="24" height="24" rx="6" style="fill:var(--accent)" />
+            <path d="M6 16h12M9 16V8h6v8" style="fill:none;stroke:var(--accent-ink);stroke-width:2;stroke-linecap:round;stroke-linejoin:round" />
+        </svg>
     }
 }
 
 #[component]
 pub fn Shell(#[prop(into)] nav: Signal<Vec<NavItem>>, children: Children) -> impl IntoView {
     view! {
-        // `#main` would be read by the hash router as a route, so the skip link moves focus itself.
-        <a class="skip mono" href="#main" on:click=|ev| {
-            ev.prevent_default();
-            focus_main();
-        }>"Skip to main content"</a>
-        <header class="bar">
-            <Brand />
-            <nav aria-label="Main" class="nav mono">
+        <SiteHeader>
+            <Brand href="#/overview" attr:aria-label="Kiln, overview">
+                <Mark />
+                <span>"Kiln"</span>
+            </Brand>
+            <SiteNav label="Main">
                 {move || {
-                    nav.get()
-                        .into_iter()
-                        .map(|item| {
-                            view! { <a class="nav-link" href=item.href aria-current=item.current.then_some("page")>{item.label}</a> }
-                        })
-                        .collect_view()
+                    nav.get().into_iter().map(|item| view! { <NavLink href=item.href current=item.current>{item.label}</NavLink> }).collect_view()
                 }}
-            </nav>
-        </header>
-        <main id="main" tabindex="-1">{children()}</main>
+            </SiteNav>
+        </SiteHeader>
+        <main>{children()}</main>
     }
 }
 
@@ -120,22 +110,25 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_has_a_skip_link_main_region_and_the_four_nav_links() {
+    fn the_shell_has_the_shared_header_a_main_region_and_the_four_nav_links() {
         let h = render(&Route::Health);
-        let skip = tags(&h, "a").into_iter().next().unwrap();
-        assert_eq!(attr(skip, "href"), Some("#main"));
-        assert!(said(&h).starts_with("Skip to main content"));
-        let main = tags(&h, "main");
-        assert_eq!((attr(main[0], "id"), attr(main[0], "tabindex")), (Some("main"), Some("-1")));
+        assert_eq!(attr(tags(&h, "header")[0], "class"), Some("site-header"));
+        assert_eq!(tags(&h, "main").len(), 1);
         assert!(said(&h).ends_with("content"));
+        let links = tags(&h, "a");
+        assert_eq!((attr(links[0], "class"), attr(links[0], "aria-label")), (Some("brand"), Some("Kiln, overview")));
         let nav = tags(&h, "nav");
-        assert_eq!(attr(nav[0], "aria-label"), Some("Main"));
-        let links: Vec<_> = tags(&h, "a").into_iter().filter(|t| attr(t, "class") == Some("nav-link")).collect();
-        let hrefs: Vec<_> = links.iter().map(|t| attr(t, "href").unwrap()).collect();
+        assert_eq!((attr(nav[0], "class"), attr(nav[0], "aria-label")), (Some("site-nav"), Some("Main")));
+        let hrefs: Vec<_> = links[1..].iter().map(|t| attr(t, "href").unwrap()).collect();
         assert_eq!(hrefs, ["#/overview", "#/attention", "#/pipeline", "#/health"]);
         let current: Vec<_> = links.iter().filter(|t| attr(t, "aria-current").is_some()).collect();
         assert_eq!(current.len(), 1);
         assert_eq!((attr(current[0], "aria-current"), attr(current[0], "href")), (Some("page"), Some("#/health")));
+    }
+
+    #[test]
+    fn there_is_no_skip_link() {
+        assert!(!said(&render(&Route::Overview)).contains("Skip to"));
     }
 
     #[test]
@@ -147,12 +140,14 @@ mod tests {
     }
 
     #[test]
-    fn the_nav_is_mono_and_each_link_is_at_least_44px_high() {
-        let h = render(&Route::Overview);
-        assert!(attr(tags(&h, "nav")[0], "class").unwrap().split(' ').any(|c| c == "mono"));
-        let link = rule_for("nav-link").expect(".nav-link rule").replace(' ', "");
-        assert!(link.contains("min-height:var(--target)"), "{link}");
-        assert!(tokens().iter().any(|(k, v)| k == "--target" && v == "44px"));
+    fn each_header_link_is_at_least_44px_high() {
+        for selector in [".brand {", ".site-nav a {"] {
+            let rule = kiln_ui::CSS.lines().find(|l| l.starts_with(selector)).expect(selector);
+            assert!(rule.contains("min-height: var(--touch)"), "{rule}");
+        }
+        for (name, value) in [("--touch", "var(--target)"), ("--target", "44px")] {
+            assert!(tokens().iter().any(|(k, v)| k == name && v == value), "{name}");
+        }
     }
 
     #[test]

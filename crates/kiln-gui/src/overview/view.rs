@@ -8,7 +8,7 @@ use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, Waiting
 use crate::shared::browser::use_feed;
 use crate::shared::limits::LimitsRow;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
 
 /// The Overview screen: polls `/api/overview` and draws what the view-model says.
 #[component]
@@ -22,7 +22,7 @@ pub fn OverviewScreen() -> impl IntoView {
 pub fn OverviewView(page: OverviewPage) -> impl IntoView {
     let body = match page.overview {
         Some(vm) => view! { <OverviewBody vm=vm /> }.into_any(),
-        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
+        None => view! { <Waiting text="Waiting for the first reading from the line." /> }.into_any(),
     };
     view! {
         <section aria-labelledby="overview-title">

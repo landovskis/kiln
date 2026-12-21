@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use crate::health::vm::{HealthPage, HealthVm, ItemVm, JudgingVm, PanelBody, PanelVm, page};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
 
 #[component]
 pub fn HealthScreen() -> impl IntoView {
@@ -19,7 +19,7 @@ pub fn HealthScreen() -> impl IntoView {
 pub fn HealthView(page: HealthPage) -> impl IntoView {
     let body = match page.data {
         Some(vm) => view! { <HealthBody vm=vm /> }.into_any(),
-        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
+        None => view! { <Waiting text="Waiting for the first reading from the line." /> }.into_any(),
     };
     view! {
         <section aria-labelledby="health-title">

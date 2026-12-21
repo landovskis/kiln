@@ -16,6 +16,12 @@ pub fn FreshnessLine(freshness: Freshness) -> impl IntoView {
     }
 }
 
+/// Shown while a screen or a panel waits for data: the brand's loading animation over `text`, which says what is awaited.
+#[component]
+pub fn Waiting(text: &'static str) -> impl IntoView {
+    view! { <kiln_ui::Loader label=text /> }
+}
+
 /// The notice shown when the newest poll failed (the last data stays on screen).
 #[component]
 pub fn Notice(text: Option<String>) -> impl IntoView {
@@ -64,6 +70,14 @@ mod tests {
         assert_eq!(attr(a[0], "class"), Some("chip stop run-link"));
         assert!(h.contains("&lt;b&gt;x&lt;/b&gt;"), "{h}");
         assert!(said(&h).contains("2024-02-29 13:52 UTC"));
+    }
+
+    #[test]
+    fn waiting_draws_the_brand_loader_and_says_what_is_awaited() {
+        let h = html(|| view! { <Waiting text="Waiting for the first reading." /> }.into_any());
+        let loader = tags(&h, "div")[0];
+        assert_eq!((attr(loader, "class"), attr(loader, "role")), (Some("loader"), Some("status")));
+        assert_eq!(said(&h), "Waiting for the first reading.");
     }
 
     #[test]

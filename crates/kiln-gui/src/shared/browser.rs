@@ -13,9 +13,10 @@ use serde::de::DeserializeOwned;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{AbortController, Headers, Request, RequestCache, RequestInit, Response, VisibilityState};
+use web_sys::{AbortController, Blob, BlobPropertyBag, Headers, Request, RequestCache, RequestInit, Response, Url, VisibilityState};
 
 use crate::shared::api::{Api, ApiFailure, bearer_header};
+use crate::shared::brand::stylesheet;
 use crate::shared::feed::{FETCH_TIMEOUT_SECS, Feed, POLL_SECS, Schedule, Ticket};
 use crate::shared::ports::{Clock, Visibility};
 use crate::shared::router::Route;
@@ -27,7 +28,7 @@ pub fn mount() {
 }
 
 /// The Kiln brand of the design system: its stylesheet in a `<style>` of the page and `data-brand` on `<html>`,
-/// which scope the tokens and rules (`kiln_ui::BRAND_CSS`).
+/// which scope the tokens and rules (`shared::brand`).
 fn install_brand_style() {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
@@ -35,9 +36,18 @@ fn install_brand_style() {
     let (Some(root), Ok(style)) = (document.document_element(), document.create_element("style")) else {
         return;
     };
-    style.set_text_content(Some(kiln_ui::BRAND_CSS));
+    style.set_text_content(Some(&stylesheet(font_url)));
     let _ = root.set_attribute("data-brand", "kiln");
     let _ = root.append_child(&style);
+}
+
+/// An address for a font file the bundle carries. It lives as long as the page does.
+fn font_url(_name: &str, bytes: &[u8]) -> Option<String> {
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+    let kind = BlobPropertyBag::new();
+    kind.set_type("font/woff2");
+    let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &kind).ok()?;
+    Url::create_object_url_with_blob(&blob).ok()
 }
 
 /// `fetch` against the page's own origin; never caches.
@@ -115,15 +125,6 @@ pub struct BrowserPage;
 impl Visibility for BrowserPage {
     fn is_visible(&self) -> bool {
         web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.visibility_state() == VisibilityState::Visible)
-    }
-}
-
-/// Moves keyboard focus to the main region (the skip link's job).
-pub fn focus_main() {
-    use web_sys::HtmlElement;
-    let main = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("main"));
-    if let Some(main) = main.and_then(|m| m.dyn_into::<HtmlElement>().ok()) {
-        let _ = main.focus();
     }
 }
 

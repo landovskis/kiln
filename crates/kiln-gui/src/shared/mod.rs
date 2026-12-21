@@ -3,6 +3,7 @@
 pub mod api;
 pub mod app;
 pub mod banner;
+pub mod brand;
 pub mod browser;
 pub mod feed;
 pub mod limits;

@@ -1,0 +1,53 @@
+//! The page's stylesheet, put together from the design system's parts: the brand's `@font-face` rules, the shared Forge
+//! rules (site header, loader), Kiln's own rules, and what this app keeps apart from the shared ones.
+
+/// Forge's `.title` is a headline and its `.card p` a muted blurb. Here a `.title` is any stored name (a heading, or text in a
+/// row) and a card holds facts, so both keep the browser's own type, and a card fills its grid cell. `:where()` keeps these
+/// as weak as the rules they undo, so Kiln's rules still win.
+const APP_CSS: &str = "
+:where(:root[data-brand='kiln']) .title { font-family: revert; font-size: revert; font-weight: revert; line-height: revert; letter-spacing: revert; }
+:where(:root[data-brand='kiln']) .card { max-width: none; }
+:where(:root[data-brand='kiln']) .card p { margin: revert; color: revert; }
+";
+
+/// The whole stylesheet. `font_url` says where the page finds a font file, given its name and bytes; a file it has no
+/// address for keeps its relative one, and the text falls back to a system face.
+pub fn stylesheet(font_url: impl Fn(&str, &[u8]) -> Option<String>) -> String {
+    let mut fonts = kiln_ui::BRAND_FONTS_CSS.to_string();
+    for (name, bytes) in kiln_ui::BRAND_FONT_FILES {
+        if let Some(url) = font_url(name, bytes) {
+            fonts = fonts.replace(&format!("./{name}"), &url);
+        }
+    }
+    [fonts.as_str(), kiln_ui::CSS, kiln_ui::BRAND_CSS, APP_CSS].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_font_file_is_loaded_from_the_address_given_for_it() {
+        let css = stylesheet(|name, bytes| {
+            assert!(bytes.starts_with(b"wOF2"), "{name}");
+            Some(format!("blob:{name}"))
+        });
+        assert!(!css.contains("url('./"), "a font file has no address");
+        assert_eq!(css.matches("url('blob:").count(), kiln_ui::BRAND_FONT_FILES.len());
+        assert!(css.contains("font-family: 'IBM Plex Sans'") && css.contains("font-family: 'IBM Plex Mono'"));
+    }
+
+    #[test]
+    fn a_font_without_an_address_leaves_the_rest_of_the_stylesheet_whole() {
+        let css = stylesheet(|_, _| None);
+        assert!(css.contains("url('./ibm-plex-sans.woff2')") && css.contains(kiln_ui::BRAND_CSS));
+    }
+
+    #[test]
+    fn fonts_come_first_then_the_shared_rules_then_kilns_then_the_apps() {
+        let css = stylesheet(|_, _| None);
+        let at = |part: &str| css.find(part).expect("a part of the stylesheet");
+        let order = [at("@font-face"), at(kiln_ui::CSS), at(kiln_ui::BRAND_CSS), at(APP_CSS)];
+        assert!(order.is_sorted(), "{order:?}");
+    }
+}
