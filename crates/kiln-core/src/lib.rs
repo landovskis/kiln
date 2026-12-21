@@ -29,6 +29,7 @@ pub mod provider;
 pub mod queue;
 pub mod record;
 pub mod run;
+pub mod rust_text;
 pub mod sandbox;
 pub mod task;
 pub mod tracker;

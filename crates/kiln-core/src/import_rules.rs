@@ -1,6 +1,11 @@
 //! The rules of the code flow that are not about one path: what a stub is, the red commit's trailer, and what the
 //! implementer may change in manifests. Pure functions: the host reads git and the plan, and hands the facts here.
 
+use crate::rust_text::{code_mask, code_words, enclosing_line, without_test_items};
+use regex::Regex;
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
 /// One commit of a station's bundle, as `git log` gives it. Lists of them are OLDEST FIRST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitInfo {
@@ -24,38 +29,113 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
     old_lines.next().is_none().then_some(out)
 }
 
-/// Whether `new` is `old` plus stubs: no line of `old` is removed or changed, and every added line is a signature,
-/// a `todo!()` body or a placeholder value. Line-based and strict: a line it does not recognise is not a stub, so
-/// the red commit is refused (fail closed) and the test-writer writes the stub in the plain forms its brief shows.
-/// A bare `#[cfg(test)]` is a stub only on the line before an added `mod name;`: before an old item it would make
-/// that item test-only.
+/// Whether the Rust file `new` is `old` plus stubs. The items built only for tests (`without_test_items`) may change as
+/// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
+/// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
+/// with a plain value, a variant, or an arm for a new variant (`arm_lines`). Line-based and strict: a line it does not
+/// recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
+/// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
-    let Some(lines) = align(old, new) else {
+    let (Some(old), Some(new)) = (without_test_items(old), without_test_items(new)) else {
         return false;
     };
+    if new.test_items < old.test_items {
+        return false;
+    }
+    let Some(lines) = align(&old.text, &new.text) else {
+        return false;
+    };
+    let mask = code_mask(&new.text);
+    let known = code_words(&old.text);
     let mut i = 0;
     while i < lines.len() {
         let (line, added) = lines[i];
-        i += 1;
         if !added {
+            i += 1;
             continue;
         }
-        if line.trim() == "#[cfg(test)]" {
-            match lines.get(i) {
-                Some((next, true)) if is_mod_declaration(next.trim()) => i += 1,
-                _ => return false,
-            }
-        } else if !is_stub_line(line) {
+        let start = line.as_ptr() as usize - new.text.as_ptr() as usize;
+        // The line break before it is not code: the line is inside a literal or a comment.
+        if start > 0 && !mask[start - 1] {
+            return false;
+        }
+        let taken = arm_lines(&lines[i..], &known);
+        if taken > 0 {
+            i += taken;
+        } else if is_stub_line(line) || is_plain_constant(line, &known) || is_variant_with_fields(line, enclosing_line(&new.text, &mask, start)) {
+            i += 1;
+        } else {
             return false;
         }
     }
     true
 }
 
-/// `mod name;`, with or without `pub`.
-fn is_mod_declaration(t: &str) -> bool {
-    let t = t.strip_prefix("pub ").unwrap_or(t);
-    t.strip_prefix("mod ").and_then(|r| r.strip_suffix(';')).is_some_and(is_ident)
+/// A value written out: a number, a string, a character, `true` or `false`, or a tuple of them.
+const PLAIN_VALUE: &str = r#"(?:-?\d\w*(?:\.\d\w*)?|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\[^']+|\\')'|true|false)"#;
+
+fn is_plain_value(expr: &str) -> bool {
+    static SHAPE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"^(?:{PLAIN_VALUE}|\({PLAIN_VALUE}(?:, {PLAIN_VALUE})*,?\))$")).expect("a fixed pattern"));
+    SHAPE.is_match(expr)
+}
+
+/// How many of `lines`, from the first, are one added `match` arm for a new variant that decides nothing; 0 if they are
+/// not. Its pattern names variants by path (`Kind::Elm`, `Kind::Elm(_)`, `Kind::Elm { .. }`), over one line or several,
+/// with no binding and no guard. No variant's name may be among the words the product code of the file already has
+/// (`known`): an arm for one of those, put before the arm there is, would change what the code does. Its body is a
+/// placeholder, returned or not, or a plain value (the text of a `key()`), alone or as a block.
+/// The limit of reading one file: a variant this file leaves to its `_` arm looks new here.
+fn arm_lines(lines: &[(&str, bool)], known: &HashSet<&str>) -> usize {
+    static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+        let variant = r"(?:[A-Za-z_]\w*::)+[A-Z]\w*(?:\((?:_|\.\.)(?:, (?:_|\.\.))*\)| \{ \.\. \})?";
+        Regex::new(&format!(r"^{variant}(?: \| {variant})*$")).expect("a fixed pattern")
+    });
+    let added = |i: usize| lines.get(i).filter(|(_, added)| *added).map(|(line, _)| line.trim());
+    let mut i = 0;
+    let body = loop {
+        let Some(line) = added(i) else {
+            return 0;
+        };
+        // Only a line after the first goes on with a pattern: a leading `|` would take the old line above it.
+        let line = if i == 0 { line } else { line.strip_prefix("| ").unwrap_or("") };
+        i += 1;
+        let (pattern, body) = line.split_once(" => ").map_or((line, None), |(p, b)| (p, Some(b)));
+        if !PATTERN.is_match(pattern) || pattern.split(" | ").any(|v| known.contains(variant_name(v))) {
+            return 0;
+        }
+        if let Some(body) = body {
+            break body;
+        }
+    };
+    if body == "{" {
+        let is_block = added(i).is_some_and(is_placeholder) && matches!(added(i + 1), Some("}" | "},"));
+        return if is_block { i + 2 } else { 0 };
+    }
+    let Some(value) = body.strip_suffix(',') else {
+        return if body == "{}" { i } else { 0 };
+    };
+    if is_placeholder(value.strip_prefix("return ").unwrap_or(value)) || is_plain_value(value) { i } else { 0 }
+}
+
+/// `Elm` of `Kind::Elm(_)`.
+fn variant_name(path: &str) -> &str {
+    let path = path.split(['(', ' ']).next().unwrap_or("");
+    path.rsplit("::").next().unwrap_or("")
+}
+
+/// `const NAME: Type = value;` with a plain value, of a name the product code does not have yet: one it has would be
+/// hidden by this one.
+fn is_plain_constant(line: &str, known: &HashSet<&str>) -> bool {
+    static SHAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_]\w*): ([^=]+) = (.*);$").expect("a fixed pattern"));
+    SHAPE.captures(line.trim()).is_some_and(|c| !known.contains(&c[1]) && is_type(&c[2]) && is_plain_value(&c[3]))
+}
+
+/// `Name {` or `Name { x: u8 },` in an enum: the same line elsewhere builds a value.
+fn is_variant_with_fields(line: &str, enclosing: Option<&str>) -> bool {
+    static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z]\w* \{(?:[^={}]*\},?)?$").expect("a fixed pattern"));
+    static ENUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?enum ").expect("a fixed pattern"));
+    VARIANT.is_match(line.trim()) && enclosing.is_some_and(|l| ENUM.is_match(l))
 }
 
 /// Whether `new` is `old` with lines added and none removed or changed.
@@ -144,8 +224,7 @@ fn mask_strings(text: &str) -> Option<String> {
 /// `S,` / `(S, S),` / `(S, include_str!(S)),` / `Entry { by: &[S, ..], uses: &[S, ..], why: S },`, and that entry or
 /// tuple spread over lines (`Entry {`, `by: &[..],`, `uses: &[..],`, `why: S,`, `},`, `(`, `),`).
 fn is_table_entry_line(masked: &str) -> bool {
-    use std::sync::LazyLock;
-    static SHAPES: LazyLock<Vec<regex::Regex>> = LazyLock::new(|| {
+    static SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // `by` may also name `ANY` (any slice, a constant of dependency_guard.rs); `uses` holds strings only.
         let list = r"&\[(?:S(?:, S)*,?)?\]";
         let by_list = r"&\[(?:(?:S|ANY)(?:, (?:S|ANY))*,?)?\]";
@@ -162,7 +241,7 @@ fn is_table_entry_line(masked: &str) -> bool {
             format!(r"Entry \{{ by: {by_list}, uses: {list}, why: S \}},"),
         ]
         .iter()
-        .map(|p| regex::Regex::new(&format!("^{p}$")).expect("a fixed pattern"))
+        .map(|p| Regex::new(&format!("^{p}$")).expect("a fixed pattern"))
         .collect()
     });
     SHAPES.iter().any(|r| r.is_match(masked))
@@ -259,14 +338,16 @@ pub fn is_json_additions(old: &str, new: &str) -> bool {
 
 /// What the red commit may do to `path`, from its old and new content: the one proof the host hands `check_import` as
 /// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other file
-/// takes stubs only.
+/// takes stubs only, and only a Rust file has test code of its own.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
     if crate::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
     } else if path.ends_with(".ftl") {
         is_fluent_additions(old, new)
-    } else {
+    } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
+    } else {
+        align(old, new).is_some_and(|lines| lines.iter().all(|(line, added)| !added || is_stub_line(line)))
     }
 }
 
@@ -299,10 +380,6 @@ const ITEM_WORDS: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "
 
 fn is_stub_line(line: &str) -> bool {
     let t = line.trim();
-    let t = match t.strip_prefix("#[cfg(test)] ") {
-        Some(rest) if is_mod_declaration(rest.trim()) => rest.trim(),
-        _ => t,
-    };
     if t.is_empty() || t.starts_with("//") || matches!(t, "}" | "};" | "}," | ")" | "),") || is_placeholder(t) {
         return true;
     }
@@ -636,15 +713,170 @@ mod tests {
         assert!(is_stub_diff("", "    x: ((u8, u8), String),\n"));
     }
     #[test]
-    fn a_bare_cfg_test_needs_an_added_mod_after_it() {
+    fn a_cfg_test_needs_an_added_item_after_it() {
         assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n#[cfg(test)]\nmod tests;\n"));
         assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n#[cfg(test)]\npub mod t;\n"));
         assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n#[cfg(test)] mod tests;\n"));
         assert!(!is_stub_diff("fn a() {}\n", "#[cfg(test)]\nfn a() {}\n"), "before an old item");
         assert!(!is_stub_diff("", "#[cfg(test)]\n"));
         assert!(!is_stub_diff("mod tests;\n", "#[cfg(test)]\nmod tests;\n"), "before an old mod");
-        assert!(!is_stub_diff("", "#[cfg(test)]\nfn f() {}\n"));
-        assert!(!is_stub_diff("", "#[cfg(test)] mod x { evil() }\n"));
+    }
+
+    /// A slice's file with product code and its tests in the same file.
+    const INLINE: &str =
+        "pub fn a() -> u8 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn one() {\n        assert_eq!(a(), 1);\n    }\n}\n";
+
+    #[test]
+    fn test_code_inside_a_source_file_may_change_like_a_test_file() {
+        let added = INLINE.replace(
+            "        assert_eq!(a(), 1);\n    }\n",
+            "        assert_eq!(a(), 1);\n    }\n    #[test]\n    fn two() {\n        let b = a() + 1;\n        assert_eq!(b, 3);\n    }\n",
+        );
+        assert!(is_stub_diff(INLINE, &added), "a new test");
+        assert!(is_stub_diff(INLINE, &INLINE.replace("assert_eq!(a(), 1)", "assert!(a() > 0)")), "a changed test");
+        assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn x() { let y = 1; }\n}\n"), "a new block");
+        assert!(is_stub_diff("fn a() {}\n", "fn a() {}\n#[cfg(all(test, not(target_arch = \"wasm32\")))]\nmod tests {\n    fn x() { let y = 1; }\n}\n"));
+        assert!(is_stub_diff(
+            "fn a() {}\n",
+            "fn a() {}\n#[cfg(test)]\nuse crate::x::{b, c};\n#[cfg(test)]\n#[allow(dead_code)]\npub(crate) fn h() -> u8 {\n    7\n}\n"
+        ));
+        // Braces, quotes and comment marks in literals do not end the block early or late.
+        let odd = "fn a() {}\n#[cfg(test)]\nmod tests {\n    const C: [char; 3] = ['{', '\\'', '\"'];\n    const R: &str = r#\"}\"}\"#;\n    // }\n    /* } /* } */ } */\n    fn f<'a>(x: &'a str) { g(x); }\n}\n";
+        assert!(is_stub_diff("fn a() {}\n", odd));
+        assert!(!is_stub_diff("fn a() {}\n", &format!("{odd}pub fn b() {{\n    evil();\n}}\n")), "product code after it");
+    }
+    #[test]
+    fn product_code_beside_test_code_is_still_held_to_stubs() {
+        let both = INLINE.replace("assert_eq!(a(), 1)", "assert_eq!(a(), 2)").replace("    1\n}", "    2\n}");
+        assert!(!is_stub_diff(INLINE, &both), "a changed product line");
+        assert!(!is_stub_diff(INLINE, &format!("{INLINE}pub fn b() {{\n    evil();\n}}\n")));
+        assert!(!is_stub_diff(INLINE, &INLINE.replace(&INLINE[INLINE.find("#[cfg(test)]").unwrap()..], "\n")), "the tests deleted");
+        let old = "fn f(x: E) -> u8 {\n    match x {\n        E::A => 1,\n    }\n}\n";
+        for (what, new) in [
+            ("the item made test-only", "#[cfg(test)]\nfn f(x: E) -> u8 {\n    match x {\n        E::A => 1,\n    }\n}\n".to_string()),
+            (
+                "an arm is no item",
+                old.replace("        E::A => 1,\n", "        #[cfg(test)]\n        E::T => 0,\n        E::B => { evil() }\n        E::A => 1,\n"),
+            ),
+            ("a statement is no item", old.replace("    match x {\n", "    #[cfg(test)]\n    let y = 1;\n    match x {\n")),
+            ("any(test, ..) is product code", format!("{old}#[cfg(any(test, feature = \"x\"))]\nfn g() {{ evil(); }}\n")),
+            ("not(test) is product code", format!("{old}#[cfg(not(test))]\nfn g() {{ evil(); }}\n")),
+            ("a comment is no attribute", format!("{old}// #[cfg(test)]\nfn g() {{ evil(); }}\n")),
+            ("a string is no attribute", format!("{old}const S: &str = \"\n#[cfg(test)]\nmod x {{ \";\nfn g() {{ evil(); }}\n")),
+            ("never closed", format!("{old}#[cfg(test)]\nmod x {{\n    fn g() {{ evil(); }}\n")),
+        ] {
+            assert!(!is_stub_diff(old, &new), "{what}");
+        }
+        // Between an attribute and its item, a test item would take the attribute for itself.
+        let gated = "#[cfg(feature = \"x\")]\nfn a() {}\n";
+        assert!(!is_stub_diff(gated, "#[cfg(feature = \"x\")]\n#[cfg(test)]\nfn t() {}\nfn a() {}\n"));
+    }
+    #[test]
+    fn test_code_is_read_in_rust_files_only() {
+        let new = "x = 1\n#[cfg(test)] mod x {\nevil()\n#}\n";
+        assert!(!is_red_change("scripts/x.py", "x = 1\n", new));
+        assert!(is_red_change("crates/x/src/a.rs", INLINE, &INLINE.replace("assert_eq!(a(), 1)", "assert!(a() > 0)")));
+    }
+
+    /// `match` over an enum of two, for arms of new variants.
+    const MATCH: &str = "fn slug(k: Kind) -> &'static str {\n    match k {\n        Kind::Oak => \"oak\",\n        _ => \"\",\n    }\n}\n";
+    fn with_arm(arm: &str) -> String {
+        MATCH.replace("        _ =>", &format!("{arm}\n        _ =>"))
+    }
+
+    #[test]
+    fn an_arm_for_a_new_variant_with_a_fixed_body_is_a_stub() {
+        for arm in [
+            "        Kind::Elm => todo!(),",
+            "        Kind::Elm | Kind::Fir => todo!(),",
+            "        Kind::Elm(_) | Kind::Fir { .. } | Kind::Yew(..) => todo!(\"later\"),",
+            "        Kind::Elm => \"elm, \\\"tall\\\"\",",
+            "        Self::Elm => return None,",
+            "        Kind::Elm => (29, 29),",
+            "        Kind::Elm => -1.5,",
+            "        crate::a::Kind::Elm => false,",
+            "        Kind::Elm\n        | Kind::Fir\n        | Kind::Yew => return None,",
+            "        Kind::Elm => {\n            todo!()\n        }",
+            "        Kind::Elm | Kind::Fir => {}",
+        ] {
+            assert!(is_stub_diff(MATCH, &with_arm(arm)), "{arm}");
+        }
+    }
+    #[test]
+    fn an_arm_that_decides_something_is_no_stub() {
+        for arm in [
+            "        Kind::Oak => todo!(),",
+            "        Kind::Elm | Kind::Oak => \"x\",",
+            "        Other::Oak => \"x\",",
+            "        _ => todo!(),",
+            "        k => todo!(),",
+            "        Elm => todo!(),",
+            "        Kind::elm => todo!(),",
+            "        Kind::Elm if evil() => todo!(),",
+            "        Kind::Elm(x) => todo!(),",
+            "        Kind::Elm => evil(),",
+            "        Kind::Elm => LABEL,",
+            "        Kind::Elm => (evil(), 1),",
+            "        Kind::Elm => 1 + 2,",
+            "        Kind::Elm => 1.max(2),",
+            "        Kind::Elm => return evil(),",
+            "        Kind::Elm => \"a\".into(),",
+            "        Kind::Elm => \"a\", _ => \"b\",",
+            "        Kind::Elm => {\n            evil()\n        }",
+            "        Kind::Elm => {\n            Kind::Fir\n        }",
+            "        Kind::Elm\n        | Kind::Oak => todo!(),",
+            "        Kind::Elm",
+            "        | Kind::Elm => todo!(),",
+            "        Kind::Elm\n        Kind::Fir => todo!(),",
+        ] {
+            assert!(!is_stub_diff(MATCH, &with_arm(arm)), "{arm}");
+        }
+        assert!(!is_stub_diff(MATCH, &MATCH.replace("        Kind::Oak =>", "        Kind::Elm\n        | Kind::Oak =>")), "a changed arm");
+        let joined = "    match k {\n        Kind::Oak\n        | Kind::Ash => 1,\n    }\n";
+        assert!(!is_stub_diff(joined, &joined.replace("        | Kind::Ash", "        | Kind::Elm => 0,\n        | Kind::Ash")), "splits an old pattern");
+        assert!(!is_stub_diff("    todo!()\n}\n", "Kind::Elm => {\n    todo!()\n}\n"), "takes an old body");
+        assert!(!is_stub_diff("", "fn f() -> Kind {\n    Kind::Elm\n}\n"), "a value");
+    }
+    #[test]
+    fn a_new_constant_holds_a_plain_value() {
+        let old = "use super::*;\nfn f() -> u8 {\n    LIMIT\n}\n";
+        for line in [
+            "pub const MAX: i32 = 15_000;",
+            "const N: f64 = -1.5;",
+            "pub(crate) const S: &'static str = \"a; b\";",
+            "const B: bool = true;",
+            "const P: (u8, u8) = (1, 2);",
+            "const C: char = 'x';",
+        ] {
+            assert!(is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
+        }
+        for line in [
+            "const MAX: u8 = compute();",
+            "const MAX: u8 = A;",
+            "const MAX: u8 = 1 + 2;",
+            "const MAX: u8 = { 1 };",
+            "const MAX: u8 = 1; evil();",
+            "static MAX: u8 = 1;",
+            "let max: u8 = 1;",
+        ] {
+            assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
+        }
+        assert!(!is_stub_diff(old, &format!("const LIMIT: u8 = 9;\n{old}")), "shadows a name the code uses");
+    }
+    #[test]
+    fn a_new_variant_may_have_named_fields() {
+        let old = "pub enum E {\n    A,\n}\n";
+        assert!(is_stub_diff(old, "pub enum E {\n    A,\n    /// New.\n    B {\n        x: u8,\n        y: Vec<u8>,\n    },\n}\n"));
+        assert!(is_stub_diff("", "pub enum E {\n    B {\n        x: u8,\n    },\n    C {\n        y: u8,\n    },\n}\n"));
+        assert!(!is_stub_diff("", "fn f(a: u8) -> S {\n    S {\n        a: a,\n    }\n}\n"), "a value built from the arguments");
+        assert!(!is_stub_diff("", "enum E { A }\nfn f(a: u8) -> S {\n    S {\n        a: a,\n    }\n}\n"));
+    }
+    #[test]
+    fn a_line_inside_an_old_literal_or_comment_is_no_stub() {
+        let old = "const Q: &str = \"a\nb\";\n";
+        assert!(!is_stub_diff(old, "const Q: &str = \"a\n// c\nb\";\n"));
+        assert!(!is_stub_diff(old, "const Q: &str = \"a\n\nb\";\n"));
+        assert!(!is_stub_diff("/*\n*/\n", "/*\n// */ evil();\n*/\n"));
     }
     #[test]
     fn a_malformed_key_is_refused() {

@@ -871,6 +871,21 @@ mod tests {
     }
 
     #[test]
+    fn a_red_bundle_with_tests_inside_a_source_file_imports() {
+        let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn g_is_two() {\n        let got = super::g();\n        assert_eq!(got, 2);\n    }\n}\n";
+        let w = World::new();
+        let tip =
+            commit_file(&w.station, "src/lib.rs", &format!("pub fn f() {{}}\npub const MAX: u8 = 2;\npub fn g() -> u8 {{\n    todo!()\n}}\n\n{tests}"), RED);
+        w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+        assert_eq!(git(&w.repo, &["rev-parse", "HEAD"]), tip);
+        // The same tests beside the code that makes them pass.
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", &format!("pub fn f() {{}}\npub fn g() -> u8 {{\n    2\n}}\n\n{tests}"), RED);
+        let faults = w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12"));
+        assert!(mentions(&faults, "src/lib.rs") && mentions(&faults, "beyond stubs"), "{faults:?}");
+    }
+
+    #[test]
     fn a_red_bundle_that_adds_stubs_to_source_imports() {
         let w = World::new();
         commit_file(&w.station, "src/lib.rs", "pub fn f() {}\n\npub fn g() -> bool {\n    todo!()\n}\n", RED);
