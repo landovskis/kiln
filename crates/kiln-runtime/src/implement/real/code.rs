@@ -12,14 +12,19 @@ use kiln_core::facts::IssueKey;
 use kiln_core::provider::Station;
 use kiln_core::record::Flow;
 
-use super::{Brief, ClaudeImplementStations, Ran, RedCtx, Written, agent_name, brief_block, ran};
+use super::{Brief, ClaudeImplementStations, Ran, RedCtx, Written, agent_name, brief_block, brief_block_for, ran};
 use crate::config::GateSandboxConfig;
 use crate::sandbox::runner::{StationJob, StationMode};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 
+/// How the code flow's writing stations (the red test-writer and the implementer) are provisioned: with the gate's role,
+/// since they compile and run the branch's code. Their jobs and their blocks both read it, so the worktree a block names
+/// is where the job's clone is.
+const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
+
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
 fn red_block(brief: &Brief, base: &str, problems: Option<&str>) -> String {
-    let mut block = brief_block(brief, base);
+    let mut block = brief_block_for(brief, base, WRITERS_PROVISION);
     block.push_str(&format!("\nE2E_PORT: {}\n", brief.port));
     if let Some(problems) = problems {
         block.push_str(&format!("\nThe red gate's problems with your previous attempt; fix them and report again:\n{problems}\n"));
@@ -30,7 +35,7 @@ fn red_block(brief: &Brief, base: &str, problems: Option<&str>) -> String {
 /// What the implementer is given: the brief, the issue's port, the red commit and the red gate's report on it, and on a later
 /// round the green gate's problems or the round's findings.
 fn implement_block(brief: &Brief, base: &str, red: &RedCtx, problems: Option<&str>) -> String {
-    let mut block = brief_block(brief, base);
+    let mut block = brief_block_for(brief, base, WRITERS_PROVISION);
     block.push_str(&format!("\nE2E_PORT: {}\nRed commit: {}\n\nThe red gate's report:\n{}\n", brief.port, red.sha, red.report));
     if let Some(problems) = problems {
         block.push_str(&format!("\nReturned with these problems; fix exactly those and report again:\n{problems}\n"));
@@ -80,7 +85,7 @@ fn implement_job<'a>(
         agent_file_text: agent_file,
         schema: Some(code_answers::IMPLEMENT_SCHEMA),
         mode: StationMode::Default,
-        provision: Some(Role::Gate),
+        provision: WRITERS_PROVISION,
         provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
@@ -110,7 +115,7 @@ fn red_job<'a>(
         agent_file_text: agent_file,
         schema: Some(code_answers::RED_TEST_WRITER_SCHEMA),
         mode: StationMode::Red,
-        provision: Some(Role::Gate),
+        provision: WRITERS_PROVISION,
         provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
@@ -174,6 +179,7 @@ mod tests {
 
     use super::*;
     use crate::config::{ImplementConfig, SonarConfig};
+    use crate::gates::sandbox::CLONE;
     use crate::implement::pass::ImplementStations;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
     use crate::sandbox::{ExecUser, Network};
@@ -233,6 +239,32 @@ mod tests {
         assert!(!block.contains("the plan\n") && !block.contains("previous attempt"), "{block}");
         let again = red_block(&brief, "main", Some("FAIL red gate: a_test passes"));
         assert!(again.contains("previous attempt") && again.contains("FAIL red gate: a_test passes"), "{again}");
+    }
+
+    #[test]
+    fn the_provisioned_stations_are_told_the_clone_they_work_in_not_the_host_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = gate_settings(dir.path());
+        let key = IssueKey { repo: "o/r".into(), identifier: "CLM-12".into() };
+        let text = issue();
+        let work = PathBuf::from("/host/worktrees/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
+        let (red_text, implement_text) = (red_block(&brief, "main", None), implement_block(&brief, "main", &red, None));
+        let main = Path::new("/srv/main");
+        // Each block is paired with its own job: the job's sandbox is provisioned, so its clone is at CLONE.
+        let jobs = [
+            (red_job(&key, &red_text, "AGENT", &brief, &gate, main, 4096, &[]).provision, &red_text),
+            (implement_job(&key, &implement_text, "AGENT", &brief, &gate, main, 4096, &[]).provision, &implement_text),
+        ];
+        for (provision, block) in jobs {
+            assert!(provision.is_some(), "{block}");
+            assert!(block.contains(&format!("\nWorktree: {CLONE}\n")), "{block}");
+            assert!(!block.contains("/host/worktrees"), "the host path is not inside the sandbox: {block}");
+        }
+        // An unprovisioned station's clone is made at the issue's own path, so that is the path it is told.
+        let plain = brief_block_for(&brief, "main", None);
+        assert!(plain.contains("\nWorktree: /host/worktrees/clm-12\n"), "{plain}");
     }
 
     /// The config and the main checkout of a station run: the agents' files, and the gate sandbox's settings unless `without`.

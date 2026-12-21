@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::config::{Config, RunnerConfig};
 use crate::gates::cmd::{GateCmd, verdict};
 use crate::gates::cmd_sandbox::Steps;
+use crate::gates::sandbox::CLONE;
 use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement::evidence::{self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts};
@@ -41,6 +42,7 @@ use crate::merge::real::MergeRunner;
 use crate::merge::station::{Halt, StationResult};
 use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station, test_writer_job};
+use crate::sandbox::runner_provision::Role;
 use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::Shell;
 use crate::shared::source::IssueText;
@@ -114,13 +116,23 @@ fn flow_word(flow: Flow) -> &'static str {
     }
 }
 
-/// What every station is given of the issue: the issue, the flow, the plan, the worktree and the head.
+/// What every station is given of the issue: the issue, the flow, the plan, the worktree and the head. For a station
+/// whose sandbox is not provisioned, whose clone is made at the issue's own path.
 fn brief_block(brief: &Brief, base: &str) -> String {
+    brief_block_for(brief, base, None)
+}
+
+/// [`brief_block`] for a station whose job has `provision`: a provisioned sandbox's clone is at [`CLONE`], not at the
+/// issue's path on the host, so that is the worktree it is told.
+fn brief_block_for(brief: &Brief, base: &str, provision: Option<Role>) -> String {
+    let worktree = match provision {
+        Some(_) => CLONE.to_string(),
+        None => brief.dir.display().to_string(),
+    };
     format!(
-        "{}\nFlow: {}\nWorktree: {}\nBase ref: origin/{base}\nHead: {}\n\nPlan:\n{}\n",
+        "{}\nFlow: {}\nWorktree: {worktree}\nBase ref: origin/{base}\nHead: {}\n\nPlan:\n{}\n",
         issue_block_all(&without_records(brief.issue)),
         flow_word(brief.flow),
-        brief.dir.display(),
         brief.head,
         brief.plan
     )
