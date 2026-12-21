@@ -203,8 +203,8 @@ pub const UNSET_ENV: [&str; 4] = ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN
 
 /// The station's prompt: the agent file without its YAML front matter, then the issue as data in a fenced block, then
 /// a fixed paragraph naming the tools this run allows (generated from `allowed_tools`, the configured list). The
-/// agent file is shared with other callers and speaks of `git grep` and pipes that the allow list denies, and any
-/// denial fails the run, so the paragraph says what the run may actually do. It comes after the block, where the
+/// agent file is shared with other callers and speaks of `git grep` and pipes that the allow list denies, and a
+/// denied call is a wasted one, so the paragraph says what the run may actually do. It comes after the block, where the
 /// issue's text cannot reach it: the fence is longer than any backtick run in the issue.
 pub fn station_prompt(agent_file_text: &str, issue_block: &str, allowed_tools: &[String]) -> String {
     let body = strip_front_matter(agent_file_text);
@@ -221,7 +221,8 @@ pub fn station_prompt(agent_file_text: &str, issue_block: &str, allowed_tools: &
          `git grep`, `grep` or `find`, use the Grep and Glob tools instead. Issue single simple commands: no pipes, no `&&`, \
          `;` or other compound commands, no redirects. No `NAME=value` before a command: pass an option instead, such as \
          `cargo test -j 2`. No script on standard input (`python3 -`, a here-document): write the script to a file and run the \
-         file. Any other tool call is denied, and a denied call fails the run.\n"
+         file. Any other tool call is denied and does not run: do not send it again or reach it through a script. Use the tools \
+         above, and where they cannot do the work, leave it out and say so in your answer.\n"
     )
 }
 
@@ -646,7 +647,8 @@ mod tests {
             "no pipes",
             "compound",
             "denied",
-            "fails the run",
+            "does not run",
+            "leave it out",
             "`NAME=value`",
             "`cargo test -j 2`",
             "standard input",
@@ -670,7 +672,7 @@ mod tests {
         // The real paragraph is the last one, after the closing fence, and the prompt ends with it.
         let real = prompt.rfind(TOOLS_HEADING).unwrap();
         assert!(real > close, "the paragraph follows the block");
-        assert!(prompt[real..].contains("Any other tool call is denied") && prompt.trim_end().ends_with("fails the run."));
+        assert!(prompt[real..].contains("Any other tool call is denied") && prompt.trim_end().ends_with("say so in your answer."));
         // The issue's copy sits inside the block, before the closing fence, and cannot have closed it.
         let inner = prompt.find(TOOLS_HEADING).unwrap();
         assert!(inner < close && inner != real);

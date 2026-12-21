@@ -53,8 +53,11 @@ pub struct StationRun {
     pub outcome: Outcome,
     pub result: Option<Value>,
     pub model: Option<String>,
-    /// The tools Claude was denied (a denied tool makes the run `Failed`).
+    /// The tools Claude was denied. A denied call never ran; the run is judged by its result all the same.
     pub denials: Vec<String>,
+    /// Claude ran and the run came to nothing: it timed out, or its work was refused or could not be read. False for what every issue
+    /// would meet (no sandbox, Claude's own error) and for Kiln's interrupt.
+    pub wasted: bool,
     /// The sandbox the run used (empty when it failed before one was made).
     pub sandbox: String,
     /// The `station_attempts` row of the run (`None` when the row could not be written).
@@ -385,10 +388,11 @@ struct Body {
     result: Option<Value>,
     model: Option<String>,
     denials: Vec<String>,
+    wasted: bool,
     /// The attempt row's `detail`: a fixed phrase and small facts only, never text a model or the sandbox wrote. The
     /// outcome's reason (redacted, clipped) goes to the caller, not to the database.
     detail: String,
-    /// More fixed phrases (a stop signal, a removal error).
+    /// More fixed phrases (the denied tools, a stop signal, a removal error).
     notes: Vec<String>,
     bundle: Option<Vec<u8>>,
     reply: Option<String>,
@@ -402,6 +406,7 @@ impl Body {
             result: None,
             model: None,
             denials: Vec::new(),
+            wasted: false,
             detail: detail.into(),
             notes: Vec::new(),
             bundle: None,
@@ -410,9 +415,11 @@ impl Body {
         }
     }
 
-    /// This run, turned into a failure: no result, bundle, reply or file survives it.
+    /// This answered run, turned into a failure: no result, bundle, reply or file survives it.
     fn fail(&mut self, reason: impl Into<String>, detail: impl Into<String>) {
-        self.outcome = Outcome::Failed { reason: reason.into() };
+        let reason = reason.into();
+        self.wasted = reason != INTERRUPTED_REASON;
+        self.outcome = Outcome::Failed { reason };
         self.result = None;
         self.bundle = None;
         self.reply = None;
@@ -421,8 +428,8 @@ impl Body {
     }
 }
 
-/// Runs one station. The sandbox is removed on every path; the outcome is `Succeeded` only when Claude succeeded,
-/// was denied no tool, and its structured result passes the station's validator.
+/// Runs one station. The sandbox is removed on every path; the outcome is `Succeeded` only when Claude succeeded
+/// and its structured result passes the station's validator.
 pub fn run_station(sandbox: &dyn Sandbox, store: &Store, cfg: &RunnerConfig, job: &StationJob, now: &dyn Fn() -> i64) -> StationRun {
     run_with(sandbox, store, cfg, job, now, &parse_stream)
 }
@@ -704,7 +711,7 @@ fn execute(
             } else {
                 (format!("the station timed out after {} seconds", cfg.timeout_seconds), "timed out".to_string())
             };
-            Body { notes: vec![note], ..Body::failed(reason, detail) }
+            Body { notes: vec![note], wasted: stopped == SandboxError::TimedOut, ..Body::failed(reason, detail) }
         }
         Err(SandboxError::NotFound) => {
             // `sbx exec` exits 125 for "could not run the command", which is not always a missing sandbox.
@@ -816,6 +823,71 @@ fn field_of(problem: &str) -> String {
         .to_string()
 }
 
+/// The row's words for an answer the validator refused: the field and the shape of what the answer holds there, never its value.
+fn invalid_detail(problem: &str, answer: &Value) -> String {
+    let field = field_of(problem);
+    let shape = match answer.get(&field) {
+        Some(value) => shape_of(value),
+        // The fallback word names no field: the message is about the whole answer.
+        None if field == "result" => shape_of(answer),
+        // The validators name a field of an entry (`proof[].steps`) by its bare name.
+        None if holds_key(answer, &field) => "in a nested entry".to_string(),
+        None => "missing".to_string(),
+    };
+    format!("invalid result: {field} ({shape})")
+}
+
+/// Whether `key` is a key of this value or of anything inside it.
+fn holds_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key(key) || map.values().any(|v| holds_key(v, key)),
+        Value::Array(items) => items.iter().any(|v| holds_key(v, key)),
+        _ => false,
+    }
+}
+
+/// What kind of JSON value this is, and for an array its length and the kinds it holds.
+fn shape_of(value: &Value) -> String {
+    match value {
+        Value::Array(items) if items.is_empty() => "empty array".to_string(),
+        Value::Array(items) => {
+            let mut kinds: Vec<&str> = Vec::new();
+            for kind in items.iter().map(kind_of) {
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            format!("array of {}: {}", items.len(), kinds.join(", "))
+        }
+        other => kind_of(other).to_string(),
+    }
+}
+
+fn kind_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(text) if text.trim().is_empty() => "blank string",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// The row's note of the denied tools: how many calls, then each tool once with its count, cut to `DETAIL_MAX_CHARS`.
+fn denied_note(denials: &[String]) -> String {
+    let mut tools: Vec<(String, usize)> = Vec::new();
+    for name in denials.iter().map(|t| tool_name_for_row(t)) {
+        match tools.iter_mut().find(|(seen, _)| *seen == name) {
+            Some((_, count)) => *count += 1,
+            None => tools.push((name, 1)),
+        }
+    }
+    let listed: Vec<String> = tools.into_iter().map(|(name, count)| if count > 1 { format!("{name} x{count}") } else { name }).collect();
+    format!("denied tools ({}): {}", denials.len(), listed.join(", ")).chars().take(DETAIL_MAX_CHARS).collect()
+}
+
 /// A tool name made safe for the row: it comes from the model's stream.
 fn tool_name_for_row(name: &str) -> String {
     // A space is kept only inside the parentheses `Bash(git status)` has, where the stream's own cleaner put it.
@@ -833,7 +905,8 @@ fn tool_name_for_row(name: &str) -> String {
         .collect()
 }
 
-/// Reads Claude's answer. `Succeeded` needs Claude's own success, no denied tool and a result the station accepts.
+/// Reads Claude's answer. `Succeeded` needs Claude's own success and a result the station accepts. A denied tool is noted in the
+/// row and decides nothing: the call never ran, and Claude often reaches a good answer another way.
 fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, parse: &dyn Fn(&str) -> Result<StreamResult, String>) -> Body {
     let parsed = parse(stdout).ok();
     let raw = parsed.as_ref().and_then(|p| p.text.clone());
@@ -847,14 +920,12 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
         (Outcome::LimitReached { reset_at }, _) => reset_at.map_or("limit reached".to_string(), |t| format!("limit reached; resets at {t}")),
         (Outcome::Succeeded, _) => String::new(),
     };
-    let mut body = Body { outcome, result: None, model, denials, detail, notes: Vec::new(), bundle: None, reply: None, files: Vec::new() };
-    if body.outcome != Outcome::Succeeded {
-        return body;
+    let mut notes = Vec::new();
+    if !denials.is_empty() {
+        notes.push(denied_note(&denials));
     }
-    if !body.denials.is_empty() {
-        body.outcome = Outcome::Failed { reason: clip(&format!("Claude was denied: {}", body.denials.join(", ")), job.secrets) };
-        let tools: Vec<String> = body.denials.iter().map(|t| tool_name_for_row(t)).collect();
-        body.detail = format!("denied tool: {}", tools.join(", "));
+    let mut body = Body { outcome, result: None, model, denials, wasted: false, detail, notes, bundle: None, reply: None, files: Vec::new() };
+    if body.outcome != Outcome::Succeeded {
         return body;
     }
     // A station without a schema returns the run's final text; otherwise a `null` structured output is no result at all.
@@ -876,7 +947,7 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
             }
             Err(problem) => {
                 body.outcome = Outcome::Failed { reason: clip(&format!("invalid result: {problem}"), job.secrets) };
-                body.detail = format!("invalid result: {}", field_of(&problem));
+                body.detail = invalid_detail(&problem, &value);
             }
         },
     }
@@ -918,6 +989,7 @@ fn finish(store: &Store, cfg: &RunnerConfig, job: &StationJob, sandbox: String, 
         result: body.result,
         model: body.model,
         denials: body.denials,
+        wasted: body.wasted,
         sandbox,
         attempt_id,
         bundle: body.bundle,
@@ -993,6 +1065,8 @@ pub fn remove_stale(sandbox: &dyn Sandbox, now: i64, max_age_secs: i64) -> Sweep
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::sandbox::ExecOutput;
     use std::cell::RefCell;
@@ -1164,14 +1238,94 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_tool_makes_the_run_failed_even_with_a_valid_result() {
+    fn a_denied_tool_is_recorded_and_the_run_is_judged_by_its_result() {
         let (_dir, store) = new_store();
-        let fake = Fake::answering(done(stream(VALID, r#"[{"tool_name":"Write"}]"#, false, "ok")));
-        let run = run(&fake, &store, &[]);
-        assert!(reason(&run).contains("Write"));
-        assert_eq!(run.denials, vec!["Write".to_string()]);
-        assert!(run.result.is_none());
-        assert_eq!(store.attempts()[0].outcome, "failed");
+        let denied = r#"[{"tool_name":"Write"},{"tool_name":"Bash","tool_input":{"command":"python3 -c x"}}]"#;
+        let good = run(&Fake::answering(done(stream(VALID, denied, false, "ok"))), &store, &[]);
+        assert_eq!(good.outcome, Outcome::Succeeded);
+        assert_eq!(good.denials, vec!["Write".to_string(), "Bash(python3 -c)".to_string()]);
+        assert!(good.result.is_some());
+        // A denial excuses nothing: a missing or invalid answer and Claude's own error fail as they do without one.
+        assert!(reason(&run(&Fake::answering(done(stream("null", denied, false, "ok"))), &store, &[])).contains("no structured result"));
+        assert!(reason(&run(&Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, denied, false, "ok"))), &store, &[])).contains("invalid result"));
+        assert!(matches!(run(&Fake::answering(done(stream(VALID, denied, true, "ok"))), &store, &[]).outcome, Outcome::Failed { .. }));
+        let rows: Vec<(String, String)> = store.attempts().into_iter().map(|a| (a.outcome, a.detail)).collect();
+        let note = "denied tools (2): Write, Bash(python3 -c)";
+        let row = |outcome: &str, detail: &str| (outcome.to_string(), detail.to_string());
+        assert_eq!(
+            rows,
+            [
+                row("succeeded", note),
+                row("failed", &format!("no structured result; {note}")),
+                row("failed", &format!("invalid result: verdict (string); {note}")),
+                row("failed", &format!("claude reported an error; {note}")),
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_denials_are_counted_and_many_do_not_fill_the_row() {
+        let (_dir, store) = new_store();
+        let detail_of = |names: Vec<String>| {
+            let denied = format!("[{}]", names.iter().map(|n| format!(r#"{{"tool_name":"{n}"}}"#)).collect::<Vec<_>>().join(","));
+            run(&Fake::answering(done(stream(VALID, &denied, false, "ok"))), &store, &[]);
+            store.attempts().last().unwrap().detail.clone()
+        };
+        let repeated = [vec!["Edit".to_string(); 20], vec!["Write".to_string()], vec!["Edit".to_string(); 2]].concat();
+        assert_eq!(detail_of(repeated), "denied tools (23): Edit x22, Write");
+        let many = detail_of((0..100).map(|n| format!("Tool{n}")).collect());
+        assert!(many.starts_with("denied tools (100): Tool0, Tool1,") && many.chars().count() == DETAIL_MAX_CHARS, "{many}");
+    }
+
+    #[test]
+    fn a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used() {
+        let (_dir, store) = new_store();
+        let issue = key();
+        let writer = |fake: &Fake| run_job(fake, &store, &cfg(), &writer_job(&issue, &[]));
+        let answered = || done(stream(&writer_done(), "[]", false, "ok"));
+        assert!(run(&Fake::answering(Err(SandboxError::TimedOut)), &store, NONE).wasted, "a timeout");
+        let mut fake = Fake::answering(answered());
+        fake.bundle = Err(SandboxError::Failed("too large".into()));
+        assert!(writer(&fake).wasted, "commits that cannot be read");
+        // An answer, good or bad, is not waste; neither is an interrupt, or what every issue would meet.
+        assert!(!writer(&Fake::answering(answered())).wasted);
+        assert!(!run(&Fake::answering(done(stream("null", "[]", false, "ok"))), &store, NONE).wasted);
+        assert!(!run(&Fake::answering(Err(SandboxError::Interrupted)), &store, NONE).wasted);
+        let mut fake = Fake::answering(answered());
+        fake.bundle = Err(SandboxError::Interrupted);
+        assert!(!writer(&fake).wasted, "interrupted while the commits are read");
+        assert!(!run(&Fake::answering(done(stream("null", "[]", true, "usage limit reached"))), &store, NONE).wasted);
+        assert!(!run(&Fake::answering(Err(SandboxError::Failed("no host".into()))), &store, NONE).wasted);
+    }
+
+    #[test]
+    fn an_invalid_result_names_the_shape_of_the_field_and_never_its_value() {
+        let secret = "MODEL-TEXT-XYZ";
+        for (value, shape) in [
+            (json!({ "tests": null }), "tests (null)"),
+            (json!({ "tests": true }), "tests (boolean)"),
+            (json!({ "tests": 3 }), "tests (number)"),
+            (json!({ "tests": "" }), "tests (blank string)"),
+            (json!({ "tests": secret }), "tests (string)"),
+            (json!({ "tests": { secret: 1 } }), "tests (object)"),
+            (json!({ "tests": [] }), "tests (empty array)"),
+            (json!({ "tests": [{ "name": secret }, { "name": secret }] }), "tests (array of 2: object)"),
+            (json!({ "tests": [secret, " ", secret] }), "tests (array of 3: string, blank string)"),
+        ] {
+            assert_eq!(invalid_detail("`tests` must be a list", &value), format!("invalid result: {shape}"));
+        }
+        // The validators name a field of an entry bare: it is nested when the answer holds it there, else it was not sent.
+        let nested = json!({ "proof": [{ "steps": [] }] });
+        assert_eq!(invalid_detail("`steps` must name at least one step", &nested), "invalid result: steps (in a nested entry)");
+        let mixed = json!({ "proof": [{ "behaviour": "x" }, { "steps": [1] }] });
+        assert_eq!(invalid_detail("`behaviour` is missing", &mixed), "invalid result: behaviour (in a nested entry)");
+        assert_eq!(invalid_detail("`behaviour` is missing", &nested), "invalid result: behaviour (missing)");
+        let unasked: Value = serde_json::from_str(&VALID.replace("\"feasible\"", "\"needs-review\"")).unwrap();
+        assert!(unasked.get("question").is_none_or(Value::is_null) && unasked["verdict"] == "needs-review", "{unasked}");
+        let problem = triage::validate(&unasked).unwrap_err();
+        assert_eq!(invalid_detail(&problem, &unasked), "invalid result: question (missing)", "{problem}");
+        // A message that names no field is about the whole answer.
+        assert_eq!(invalid_detail(&format!("{secret} is odd"), &json!({ "a": 1 })), "invalid result: result (object)");
     }
 
     #[test]
@@ -1194,8 +1348,6 @@ mod tests {
         assert!(is_bad_answer(&reason(&invalid)), "{}", reason(&invalid));
         let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
         assert!(!is_bad_answer(&reason(&run(&Fake::answering(nonzero), &store, &[]))));
-        let denied = run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Write"}]"#, false, "ok"))), &store, &[]);
-        assert!(!is_bad_answer(&reason(&denied)), "{}", reason(&denied));
     }
 
     fn planner_job<'a>(issue: &'a IssueKey) -> StationJob<'a> {
@@ -1224,11 +1376,11 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_tool_still_fails_a_planner_run() {
+    fn a_denied_tool_leaves_a_planner_run_its_text() {
         let (_dir, store) = new_store();
         let run = planner_run(&Fake::answering(done(stream("null", r#"[{"tool_name":"Write"}]"#, false, "the plan"))), &store);
-        assert!(reason(&run).contains("Write"));
-        assert!(run.result.is_none());
+        assert_eq!((run.outcome, run.result), (Outcome::Succeeded, Some(json!("the plan"))));
+        assert_eq!(store.attempts()[0].detail, "denied tools (1): Write");
     }
 
     #[test]
@@ -1443,7 +1595,7 @@ mod tests {
         run(&Fake::answering(done(stream(&format!(r#"{{"verdict":"{text}"}}"#), "[]", false, text))), &store, NONE);
         run(&Fake::answering(done(format!("{text}\nnot json at all"))), &store, NONE);
         let details: Vec<String> = store.attempts().iter().map(|a| a.detail.clone()).collect();
-        assert_eq!(details, ["claude reported an error", "no structured result", "invalid result: verdict", "claude gave no result event"]);
+        assert_eq!(details, ["claude reported an error", "no structured result", "invalid result: verdict (string)", "claude gave no result event"]);
         for a in store.attempts() {
             for column in [&a.repo, &a.issue, &a.station, &a.provider, &a.sandbox, &a.outcome, &a.detail] {
                 assert!(!column.contains(text), "{column}");
@@ -1455,7 +1607,7 @@ mod tests {
     fn a_denied_tool_name_in_the_row_is_cleaned() {
         let (_dir, store) = new_store();
         run(&Fake::answering(done(stream(VALID, r#"[{"tool_name":"Bash MODEL TEXT;"}]"#, false, "ok"))), &store, NONE);
-        assert_eq!(store.attempts()[0].detail, "denied tool: BashMODELTEXT");
+        assert_eq!(store.attempts()[0].detail, "denied tools (1): BashMODELTEXT");
     }
 
     #[test]
@@ -1637,8 +1789,11 @@ mod tests {
         assert_eq!(run.outcome, Outcome::Succeeded);
         assert!(run.bundle.is_none() && git_execs(&fake).len() == 1 && gets(&fake).is_empty());
 
-        // A failed run exports nothing; a denied tool is a failed run.
+        // A denied tool does not hold back the commits of a valid answer; a failed run exports nothing.
         let fake = Fake::answering(done(stream(&writer_done(), r#"[{"tool_name":"Bash"}]"#, false, "ok")));
+        let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
+        assert_eq!((run.outcome, run.bundle.as_deref()), (Outcome::Succeeded, Some(&b"BUNDLE"[..])));
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", true, "ok")));
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
         assert!(matches!(run.outcome, Outcome::Failed { .. }) && run.bundle.is_none() && git_execs(&fake).is_empty());
 
@@ -1746,7 +1901,7 @@ mod tests {
         let fake = Fake::answering(done(stream(structured, "[]", false, &reply(r#","changesStoredData":true"#))));
         let run = run_job(&fake, &store, &cfg(), &job);
         assert!(reason(&run).starts_with("invalid result:") && reason(&run).contains("more than once"), "{}", reason(&run));
-        assert_eq!(store.attempts().last().unwrap().detail, "invalid result: changesStoredData");
+        assert_eq!(store.attempts().last().unwrap().detail, "invalid result: changesStoredData (boolean)");
         // The same reply written once passes.
         let once = reply("");
         let fake = Fake::answering(done(stream(&once, "[]", false, &once)));

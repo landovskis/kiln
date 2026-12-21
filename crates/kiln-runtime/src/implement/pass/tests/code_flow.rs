@@ -155,7 +155,7 @@ fn code_counters_are_reset_by_a_persons_continue() {
     rig.w.s.borrow_mut().pr_bot = false;
     assert_eq!(rig.run().handed_back, 1);
     rig.w.s.borrow_mut().labels.clear();
-    let kinds = [GREEN, EVIDENCE, "red", "accept", GREEN_GUARDED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
+    let kinds = [GREEN, EVIDENCE, "red", "accept", GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
     for kind in kinds {
         rig.store.bump_round(ID, kind).unwrap();
     }
@@ -379,6 +379,65 @@ fn a_bad_red_reply_is_asked_once_more_and_then_handed_back() {
     let report = rig.run();
     assert_eq!((report.handed_back, rig.w.called("red_test_writer")), (1, 2), "{report:?}");
     assert!(handed_back_text(&rig).contains("test-writer gave no valid answer twice"));
+}
+
+#[test]
+fn a_station_whose_runs_are_wasted_is_handed_back_on_the_third_pass_in_a_row() {
+    let rig = fresh();
+    let fail = |why: &str| rig.w.s.borrow_mut().red_writers.push_back(Ran::Wasted(why.into()));
+    for n in 1..=2 {
+        fail("the station timed out");
+        let report = rig.run();
+        assert_eq!((report.handed_back, report.errors.len()), (0, 1), "failure {n}: {report:?}");
+        assert!(rig.w.written().is_empty(), "nothing is written before the limit");
+    }
+    fail("claude said @alex");
+    let report = rig.run();
+    assert_eq!((report.handed_back, rig.w.called("red_test_writer")), (1, 3), "{report:?}");
+    let text = handed_back_text(&rig);
+    assert!(text.contains("red test-writer ran 3 times in a row") && text.contains("claude said @\u{200b}alex"), "{text}");
+    assert!(report.lines.iter().any(|l| l.contains("3 times in a row") && l.contains("claude said")), "the pass says why too: {report:?}");
+    // The label keeps the next pass away from the station.
+    rig.run();
+    assert_eq!(rig.w.called("red_test_writer"), 3);
+}
+
+#[test]
+fn an_answer_ends_a_row_of_wasted_runs_and_a_bad_reply_does_not() {
+    let rig = fresh();
+    let failed = || Ran::Wasted("timed out".into());
+    for replies in [vec![failed()], vec![Ran::Bad("invalid result: tests".into()), failed()]] {
+        rig.w.s.borrow_mut().red_writers.extend(replies);
+        assert_eq!(rig.run().handed_back, 0);
+    }
+    assert_eq!(rig.store.round(ID, STATION_WASTED).unwrap(), 2, "a bad reply between two failures leaves the count");
+    // No reply is scripted, so the station answers.
+    rig.run();
+    assert_eq!(rig.store.round(ID, STATION_WASTED).unwrap(), 0);
+}
+
+#[test]
+fn a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again() {
+    let rig = fresh();
+    rig.store.bump_round(ID, STATION_WASTED).unwrap();
+    rig.store.bump_round(ID, STATION_WASTED).unwrap();
+    rig.w.s.borrow_mut().red_writers.extend([Ran::Wasted("timed out".into()), Ran::Wasted("timed out".into())]);
+    rig.w.fail_at.set(Some(1));
+    let report = rig.run();
+    assert!(report.errors[0].contains("timed out") && report.errors[0].contains("could not be posted"), "{report:?}");
+    assert_eq!(rig.run().handed_back, 1, "the next wasted run hands it back");
+}
+
+#[test]
+fn an_outage_never_hands_an_issue_back() {
+    let rig = fresh();
+    for _ in 0..5 {
+        rig.w.s.borrow_mut().red_writers.push_back(Ran::Failed("the sandbox could not be created".into()));
+        let report = rig.run();
+        assert_eq!((report.handed_back, report.errors.len()), (0, 1), "{report:?}");
+    }
+    assert!(rig.w.written().is_empty());
+    assert_eq!(rig.store.round(ID, STATION_WASTED).unwrap(), 0);
 }
 
 /// The writes of a whole clean red pass.

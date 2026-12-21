@@ -468,7 +468,7 @@ fn dispatch(env: &ImplementEnv, cx: &Ctx, pr: &PrRef, inputs: &OwnerInputs, w: &
             Ran::Done(owner) => owner,
             // A reply the validator refused is no reply, and nothing of it was kept: it counts as a failing verdict.
             Ran::Bad(_) => continue,
-            Ran::Failed(why) => {
+            Ran::Failed(why) | Ran::Wasted(why) => {
                 void(env, cx, pr, "the product owner gave no reply")?;
                 return Err(hand(env, cx, &format!("The product owner gave no reply, so nothing was judged and the judging is void: {}", defused(&why))));
             }

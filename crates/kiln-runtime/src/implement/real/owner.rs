@@ -184,6 +184,7 @@ mod tests {
             result: Some(serde_json::json!({"verdict": "cannot-judge"})),
             model: None,
             denials: vec![],
+            wasted: false,
             sandbox: String::new(),
             attempt_id: None,
             bundle: None,
