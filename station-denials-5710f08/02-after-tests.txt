@@ -1,0 +1,24 @@
+$ just test   # at 5710f08c84adac6c1ffd749c3cec8f65ef9d4953
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 628 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.20s
+test result: ok. 197 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 87 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.60s
+test result: ok. 1828 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 29.19s
+
+$ the tests of this change
+test implement::pass::tests::code_flow::a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again ... ok
+test implement::pass::tests::code_flow::a_station_whose_runs_are_wasted_is_handed_back_on_the_third_pass_in_a_row ... ok
+test implement::pass::tests::code_flow::an_answer_ends_a_row_of_wasted_runs_and_a_bad_reply_does_not ... ok
+test implement::pass::tests::code_flow::an_outage_never_hands_an_issue_back ... ok
+test implement::pass::tests::code_flow::code_counters_are_reset_by_a_persons_continue ... ok
+test implement::real::code::tests::a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one ... ok
+test sandbox::claude_cmd::tests::the_prompt_ends_with_the_allowed_tools_generated_from_the_list ... ok
+test sandbox::runner::tests::a_bundle_is_exported_after_a_valid_writer_answer_and_not_after_an_invalid_one ... ok
+test sandbox::runner::tests::a_denied_tool_is_recorded_and_the_run_is_judged_by_its_result ... ok
+test sandbox::runner::tests::a_denied_tool_leaves_a_planner_run_its_text ... ok
+test sandbox::runner::tests::a_denied_tool_name_in_the_row_is_cleaned ... ok
+test sandbox::runner::tests::a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used ... ok
+test sandbox::runner::tests::an_invalid_result_names_the_shape_of_the_field_and_never_its_value ... ok
+test sandbox::runner::tests::repeated_denials_are_counted_and_many_do_not_fill_the_row ... ok

@@ -1,0 +1,16 @@
+Before: CLM-171's test-writer on the deployed builds (station_attempts, runs after 396). Run 453 is the first on the build with #21.
+
+  build            failure         runs  hours
+----------  ---------------------  ----  -----
+before #21  denied tool              46  15.3
+before #21  invalid result: tests     8  2.2
+before #21  sandbox lost              1  5.0
+before #21  invalid result: red       1  0.3
+with #21    denied tool               1  0.3
+
+Run 453: one denial of 156 tool calls, then a commit; the run failed and the commit was dropped.
+id    station    outcome             detail              seconds
+---  ----------  -------  -----------------------------  -------
+453  testwriter  failed   denied tool: Bash(python3 -c)     1017
+2026-12-21T02:28:35.768Z denied: python3 -c (11130 characters) => Parser aborted (timeout, resource limit, or over-length)
+2026-12-21T02:42:26.080Z git commit => 12 files changed, 723 insertions(+), 12 deletions(-)

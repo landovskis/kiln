@@ -1,0 +1,68 @@
+## a denial fails the run again
+    sandbox::runner::tests::a_bundle_is_exported_after_a_valid_writer_answer_and_not_after_an_invalid_one
+    sandbox::runner::tests::a_denied_tool_is_recorded_and_the_run_is_judged_by_its_result
+    sandbox::runner::tests::a_denied_tool_leaves_a_planner_run_its_text
+    sandbox::runner::tests::a_denied_tool_name_in_the_row_is_cleaned
+    sandbox::runner::tests::repeated_denials_are_counted_and_many_do_not_fill_the_row
+test result: FAILED. 153 passed; 5 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 1.60s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## the denials are not noted
+    sandbox::runner::tests::a_denied_tool_is_recorded_and_the_run_is_judged_by_its_result
+    sandbox::runner::tests::a_denied_tool_leaves_a_planner_run_its_text
+    sandbox::runner::tests::a_denied_tool_name_in_the_row_is_cleaned
+    sandbox::runner::tests::repeated_denials_are_counted_and_many_do_not_fill_the_row
+test result: FAILED. 154 passed; 4 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 3.08s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## the shape is left out of the row
+    sandbox::runner::tests::a_denied_tool_is_recorded_and_the_run_is_judged_by_its_result
+    sandbox::runner::tests::a_reviewer_reply_with_a_repeated_key_is_an_invalid_result_and_a_plain_one_passes
+    sandbox::runner::tests::an_invalid_result_names_the_shape_of_the_field_and_never_its_value
+    sandbox::runner::tests::model_text_never_reaches_the_attempt_row_on_an_error_a_missing_result_or_an_invalid_one
+test result: FAILED. 154 passed; 4 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 1.85s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## a nested field is called missing
+    sandbox::runner::tests::an_invalid_result_names_the_shape_of_the_field_and_never_its_value
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 3.29s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## a field that was not sent is called nested
+    sandbox::runner::tests::an_invalid_result_names_the_shape_of_the_field_and_never_its_value
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 1.27s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## a timeout is not wasted
+    implement::real::code::tests::a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one
+    sandbox::runner::tests::a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used
+test result: FAILED. 156 passed; 2 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.79s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## unusable work is not wasted
+    sandbox::runner::tests::a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 1.32s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## an interrupt is wasted
+    sandbox::runner::tests::a_run_is_wasted_only_when_claude_ran_and_its_work_cannot_be_used
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.64s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## wasted is lost on the way to the pass
+    implement::real::code::tests::a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.33s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## no limit on wasted runs
+    implement::pass::tests::code_flow::a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again
+    implement::pass::tests::code_flow::a_station_whose_runs_are_wasted_is_handed_back_on_the_third_pass_in_a_row
+test result: FAILED. 156 passed; 2 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.71s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## an outage is counted
+    implement::pass::tests::code_flow::an_outage_never_hands_an_issue_back
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.40s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## an answer does not end the row
+    implement::pass::tests::code_flow::an_answer_ends_a_row_of_wasted_runs_and_a_bad_reply_does_not
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.66s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## the reason is lost when posting fails
+    implement::pass::tests::code_flow::a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.58s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+## "continue" keeps the count
+    implement::pass::tests::code_flow::code_counters_are_reset_by_a_persons_continue
+test result: FAILED. 157 passed; 1 failed; 0 ignored; 0 measured; 1672 filtered out; finished in 2.38s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
