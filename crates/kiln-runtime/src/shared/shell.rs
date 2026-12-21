@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::shared::bgstep::kill_group;
+
 /// One command to run. `env` values are never printed: `Debug` shows names only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Cmd {
@@ -163,9 +165,11 @@ pub(crate) fn apply_env(command: &mut Command, cmd: &Cmd) {
     command.env("GIT_TERMINAL_PROMPT", "0");
 }
 
-fn kill_group(pid: libc::pid_t) {
-    // SAFETY: kill(2) on the process group this call created; no memory is touched.
-    unsafe { libc::kill(-pid, libc::SIGKILL) };
+/// Kills what is left of the process group that `program` led as `pid`; the program itself has been waited for.
+pub(crate) fn kill_leftovers(program: &str, pid: u32) {
+    if let Err(why) = kill_group(pid) {
+        eprintln!("kiln: {program} left processes behind: {why}");
+    }
 }
 
 impl Shell for RealShell {
@@ -192,7 +196,7 @@ impl Shell for RealShell {
                 return CmdOut { stdout: String::new(), stderr: format!("{} cannot be run: {e}", cmd.program), status: None };
             }
         };
-        let pid = child.id() as libc::pid_t;
+        let pid = child.id();
         let stdout = drain(child.stdout.take());
         let stderr = drain(child.stderr.take());
         let deadline = Instant::now() + cmd.timeout;
@@ -217,15 +221,15 @@ impl Shell for RealShell {
             }
         };
         if status.is_none() {
-            kill_group(pid);
             let _ = child.kill();
             let _ = child.wait();
+            kill_leftovers(&cmd.program, pid);
         }
         // A child of the program may still hold a pipe open: wait a little, then stop it.
         let grace = Instant::now() + DRAIN_GRACE;
         let finished = [&stdout.done, &stderr.done].iter().all(|done| done.recv_timeout(grace.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
-            kill_group(pid);
+            kill_leftovers(&cmd.program, pid);
         }
         hand_over(true);
         let mut stderr = text(&stderr.bytes);
@@ -266,6 +270,7 @@ impl Shell for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::testutil::delays_that_leave_children;
 
     #[test]
     fn a_streamed_command_hands_over_each_line_while_it_still_runs() {
@@ -305,6 +310,15 @@ mod tests {
         let out = real().run(&Cmd::new("sh", &["-c", "sleep 30 & wait"], Duration::from_secs(1)));
         assert_eq!(out.status, None);
         assert!(started.elapsed() < Duration::from_millis(1900));
+    }
+
+    #[test]
+    fn a_timeout_reaches_the_children_a_command_is_starting() {
+        // Spread over the forking, so some children are being forked as the signal is sent.
+        let leaked = delays_that_leave_children((1..=20).map(|round| Duration::from_millis(5 * round)), |script, delay| {
+            assert_eq!(real().run(&Cmd::new("sh", &["-c", script], delay)).status, None);
+        });
+        assert!(leaked.is_empty(), "a child outlived the timeouts of {leaked:?}");
     }
 
     #[test]
