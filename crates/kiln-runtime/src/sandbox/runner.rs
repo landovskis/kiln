@@ -830,11 +830,20 @@ fn invalid_detail(problem: &str, answer: &Value) -> String {
         Some(value) => shape_of(value),
         // The fallback word names no field: the message is about the whole answer.
         None if field == "result" => shape_of(answer),
-        None if problem.ends_with("` is missing") => "missing".to_string(),
         // The validators name a field of an entry (`proof[].steps`) by its bare name.
-        None => "in a nested entry".to_string(),
+        None if holds_key(answer, &field) => "in a nested entry".to_string(),
+        None => "missing".to_string(),
     };
     format!("invalid result: {field} ({shape})")
+}
+
+/// Whether `key` is a key of this value or of anything inside it.
+fn holds_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key(key) || map.values().any(|v| holds_key(v, key)),
+        Value::Array(items) => items.iter().any(|v| holds_key(v, key)),
+        _ => false,
+    }
 }
 
 /// What kind of JSON value this is, and for an array its length and the kinds it holds.
@@ -1305,10 +1314,16 @@ mod tests {
         ] {
             assert_eq!(invalid_detail("`tests` must be a list", &value), format!("invalid result: {shape}"));
         }
-        // A field inside an entry is named bare by the validators, so it is called missing only when the message says so.
+        // The validators name a field of an entry bare: it is nested when the answer holds it there, else it was not sent.
         let nested = json!({ "proof": [{ "steps": [] }] });
         assert_eq!(invalid_detail("`steps` must name at least one step", &nested), "invalid result: steps (in a nested entry)");
+        let mixed = json!({ "proof": [{ "behaviour": "x" }, { "steps": [1] }] });
+        assert_eq!(invalid_detail("`behaviour` is missing", &mixed), "invalid result: behaviour (in a nested entry)");
         assert_eq!(invalid_detail("`behaviour` is missing", &nested), "invalid result: behaviour (missing)");
+        let unasked: Value = serde_json::from_str(&VALID.replace("\"feasible\"", "\"needs-review\"")).unwrap();
+        assert!(unasked.get("question").is_none_or(Value::is_null) && unasked["verdict"] == "needs-review", "{unasked}");
+        let problem = triage::validate(&unasked).unwrap_err();
+        assert_eq!(invalid_detail(&problem, &unasked), "invalid result: question (missing)", "{problem}");
         // A message that names no field is about the whole answer.
         assert_eq!(invalid_detail(&format!("{secret} is odd"), &json!({ "a": 1 })), "invalid result: result (object)");
     }
