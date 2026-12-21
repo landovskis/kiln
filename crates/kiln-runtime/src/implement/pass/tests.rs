@@ -180,8 +180,6 @@ struct World {
     handed: RefCell<Vec<String>>,
     /// What the planner was given to replace the faults.
     replan_seen: RefCell<Vec<String>>,
-    /// The pass is told to stop once the red test-writer was asked.
-    stop_in_station: Cell<bool>,
     plan_checked: RefCell<Vec<String>>,
     /// What the red test-writer was asked: the problems it was sent back with, and the brief's head and port.
     red_asked: RefCell<Vec<(Option<String>, String, u16)>>,
@@ -280,7 +278,6 @@ impl World {
             database_asked: Cell::new(0),
             handed: RefCell::default(),
             replan_seen: RefCell::default(),
-            stop_in_station: Cell::new(false),
             plan_checked: RefCell::default(),
             red_asked: RefCell::default(),
             implement_asked: RefCell::default(),
@@ -988,7 +985,7 @@ impl Rig {
     /// Runs `f` over the rig's world as the pass sees it.
     fn with_env<R>(&self, f: impl FnOnce(&ImplementEnv) -> R) -> R {
         let now = || self.now.get();
-        let interrupted = || self.stop.get() || (self.w.stop_in_station.get() && self.w.called("red_test_writer") > 0);
+        let interrupted = || self.stop.get();
         let secrets = self.secrets.borrow().clone();
         let env = ImplementEnv {
             cfg: &self.cfg,
@@ -1029,7 +1026,7 @@ impl Rig {
     /// One pass over the world, with the gates, the merge station and the acceptance gates of the caller.
     fn run_over_all(&self, gates: &dyn Gates, prepare: &dyn Preparer, accept_gates: &dyn AcceptGates) -> ImplementReport {
         let now = || self.now.get();
-        let interrupted = || self.stop.get() || (self.w.stop_in_station.get() && self.w.called("red_test_writer") > 0);
+        let interrupted = || self.stop.get();
         let env = ImplementEnv {
             cfg: &self.cfg,
             trust: &self.trust,

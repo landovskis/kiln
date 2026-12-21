@@ -182,7 +182,7 @@ mod tests {
     use crate::gates::sandbox::CLONE;
     use crate::implement::pass::ImplementStations;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
-    use crate::sandbox::{ExecUser, Network};
+    use crate::sandbox::{ExecUser, Network, SandboxError};
     use crate::shared::source::IssueText;
     use crate::shared::testutil::{config, project};
 
@@ -292,10 +292,13 @@ mod tests {
 
     /// The red test-writer run on the scripted sandbox: provisioned like a gate, answering `reply`.
     fn run_red(reply: &str, with_gate_settings: bool) -> (Ran<Written<RedAnswer>>, Fake) {
+        run_red_on(Fake::answering(done(stream(reply, "[]", false, "ok"))), with_gate_settings)
+    }
+
+    fn run_red_on(fake: Fake, with_gate_settings: bool) -> (Ran<Written<RedAnswer>>, Fake) {
         let tmp = tempfile::tempdir().unwrap();
         let (config, root) = setup(tmp.path(), with_gate_settings);
         let (_dir, store) = new_store();
-        let fake = Fake::answering(done(stream(reply, "[]", false, "ok")));
         let runner = cfg();
         let text = issue();
         let work = PathBuf::from("/work/clm-12");
@@ -321,6 +324,14 @@ mod tests {
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
         let ran = stations.green(&brief, &red, Some("FAIL green gate: b_test"));
         (ran, fake)
+    }
+
+    #[test]
+    fn a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one() {
+        let (ran, _) = run_red_on(Fake::answering(Err(SandboxError::TimedOut)), true);
+        assert!(matches!(&ran, Ran::Wasted(why) if why.contains("timed out")), "{ran:?}");
+        let (ran, _) = run_red_on(Fake::answering(done(stream("null", "[]", true, "usage limit reached"))), true);
+        assert!(matches!(&ran, Ran::Failed(why) if why.contains("usage limit")), "{ran:?}");
     }
 
     #[test]

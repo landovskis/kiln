@@ -817,7 +817,7 @@ pub struct ClaudeStations<'a> {
 }
 
 /// `run_station` words a model answer that is no result or fails the validator this way; anything else is a failure
-/// of the run (sandbox, login, limit, denied tool, timeout), which says nothing about the issue.
+/// of the run (sandbox, login, limit, timeout), which says nothing about the issue.
 pub(crate) fn is_bad_answer(reason: &str) -> bool {
     reason == "no structured result" || reason.starts_with("invalid result:")
 }

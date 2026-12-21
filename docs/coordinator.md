@@ -568,8 +568,11 @@ deploy loops read them unchanged.
 - One pass at a time: `implement.lock` beside the database; a pass that finds it held prints `another pass is running` and
   exits 0. Each live pass records a row in the database and prints an `Implement:` line (`N advanced, N handed back, N
   waiting`).
-- A station run that ends without an answer (a timeout, a sandbox error) is an error of the pass, and the next pass runs it again.
-  The third in a row hands the issue back; an answer ends the row, and so does a person's "continue".
+- A station run that fails is an error of the pass, and the next pass runs it again. A run in which Claude worked and nothing usable
+  came out (a timeout, commits that were refused or could not be read) is counted: the third in a row hands the issue back; an answer
+  ends the row, and so does a person's "continue". A sandbox that cannot be made and Claude's own errors are not counted, as every
+  issue meets them. The planner's revision of the faults is bounded by `rounds.green` instead, and the product owner and the merge
+  station hand back on their first failed run.
 - Exit codes (`implement once`): 0 the pass finished (waiting issues included) or another pass holds the lock; 1 an error,
   or a stop (a Claude login, limit or interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
   `[implement.sonar]`, `[runner]`, the configuration, a linked worktree as `--root`, a missing host tool, usage); 130

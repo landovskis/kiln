@@ -75,24 +75,26 @@ pub const RED: &str = "red";
 pub const ACCEPT: &str = "accept";
 /// Code flow: green gate failures that say a test or a guarded file changed since the red commit (sent back once, then handed back).
 pub const GREEN_GUARDED: &str = "green-guarded";
-/// The runs of an issue's stations that ended without an answer (a timeout, a sandbox error), one after the other. An answer ends the
-/// row; at `STATION_FAILURES` the issue is handed back, as each run costs what a good one does and every pass would start another.
-const STATION_FAILED: &str = "station-failed";
-const STATION_FAILURES: u32 = 3;
+/// The runs of an issue's station that were `Ran::Wasted`, one after the other (the stations `ask` runs). An answer ends the row; at
+/// `WASTED_RUNS` the issue is handed back, as each run costs what a good one does and every pass would start another.
+const STATION_WASTED: &str = "station-wasted";
+const WASTED_RUNS: u32 = 3;
 /// Every counter a person's "continue" resets (the merge station's included).
 const COUNTERS: [&str; 13] =
-    [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_FAILED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
+    [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
 
 // ------------------------------------------------------------------------------------------------------- the seams
 
 /// What a station run came to. `Bad` is a reply that failed its validator (the runner words it `invalid result: ...` or `no
-/// structured result`): asked once more, then handed back. `Failed` says nothing about the issue (sandbox, timeout): nothing
-/// is written until `STATION_FAILURES` of them in a row hand the issue back. `Stop` ends the pass (sign-in, limit).
+/// structured result`): asked once more, then handed back. `Failed` says nothing about the issue (no sandbox, Claude's own
+/// error): nothing is written. `Wasted` is a run in which Claude worked and nothing usable came out (a timeout, refused or unreadable
+/// commits): `WASTED_RUNS` in a row hand the issue back. `Stop` ends the pass (sign-in, limit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ran<T> {
     Done(T),
     Bad(String),
     Failed(String),
+    Wasted(String),
     Stop(Stop),
 }
 
@@ -761,18 +763,19 @@ fn interrupted(env: &ImplementEnv) -> Result<(), End> {
     if (env.interrupted)() { Err(End::Waiting("the pass was interrupted before an irreversible step".to_string())) } else { Ok(()) }
 }
 
-/// Asks the station, and once more when its reply was invalid; a second invalid reply, or a run that ended without an answer for
-/// the `STATION_FAILURES`th time in a row, is a hand-back.
+/// Asks the station, and once more when its reply was invalid; a second invalid reply, or the `WASTED_RUNS`th wasted run in a
+/// row, is a hand-back.
 fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Ran<T>) -> Result<T, End> {
     let mut last = String::new();
     for _ in 0..2 {
         match call() {
             Ran::Done(value) => {
-                reset(env, id, &[STATION_FAILED]);
+                reset(env, id, &[STATION_WASTED]);
                 return Ok(value);
             }
             Ran::Bad(why) => last = why,
-            Ran::Failed(why) => return Err(station_failed(env, id, what, why)?),
+            Ran::Failed(why) => return failed(why),
+            Ran::Wasted(why) => return Err(wasted(env, id, what, why)?),
             Ran::Stop(stop) => return Err(End::Stop(stop)),
         }
     }
@@ -780,19 +783,19 @@ fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Ra
     Err(End::HandedBack(format!("the {what} gave no valid answer twice")))
 }
 
-/// Counts a station run that ended without an answer, and hands the issue back at `STATION_FAILURES` in a row. A run cut off by the
-/// pass's own interrupt is not the station's failure.
-fn station_failed(env: &ImplementEnv, id: &str, what: &str, why: String) -> Result<End, End> {
-    if (env.interrupted)() {
+/// Counts a wasted run, and hands the issue back at `WASTED_RUNS` in a row.
+fn wasted(env: &ImplementEnv, id: &str, what: &str, why: String) -> Result<End, End> {
+    let n = bump(env, id, STATION_WASTED)?;
+    if n < WASTED_RUNS {
         return Ok(End::Failed(why));
     }
-    let n = bump(env, id, STATION_FAILED)?;
-    if n < STATION_FAILURES {
-        return Ok(End::Failed(why));
-    }
-    let text = format!("The {what} failed {n} times in a row without an answer. The last failure: {}", code_flow::defused(&why));
-    hand_back(env, id, &env.cfg.needs_review_label, None, &text)?;
-    Ok(End::HandedBack(format!("the {what} failed {n} times in a row")))
+    // On one line, as the pass prints the first line of a hand-back.
+    let text = format!("The {what} ran {n} times in a row and came to nothing. The last run: {}", code_flow::defused(&why).replace('\n', " "));
+    Ok(match code_flow::ends(env, id, &env.cfg.needs_review_label, &text) {
+        // The hand-back itself failed: the run's own reason must not be lost with it.
+        End::Failed(unposted) => End::Failed(format!("{why}; {unposted}")),
+        end => end,
+    })
 }
 
 // -------------------------------------------------------------------------------------------------------- the writer

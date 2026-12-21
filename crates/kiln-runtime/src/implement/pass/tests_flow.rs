@@ -371,7 +371,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     let brief = Brief { issue: &issue, plan: &cx.plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     let reply = match env.stations.replan(&brief, full) {
         Ran::Done(reply) => redact(&reply, env.secrets),
-        Ran::Bad(why) | Ran::Failed(why) => return failed(why),
+        Ran::Bad(why) | Ran::Failed(why) | Ran::Wasted(why) => return failed(why),
         Ran::Stop(stop) => return Err(End::Stop(stop)),
     };
     let hand = |why: &str| handed(env, id, label, None, &format!("{why}\nThe tests gate's full report:\n{full}"));

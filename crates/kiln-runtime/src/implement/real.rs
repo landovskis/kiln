@@ -187,6 +187,8 @@ struct Reply {
 
 enum Failure {
     Failed(String),
+    /// See `StationRun::wasted`.
+    Wasted(String),
     Stop(Stop),
 }
 
@@ -234,9 +236,10 @@ impl ClaudeImplementStations<'_> {
             Outcome::LimitReached { .. } => Some(STOP_LIMIT),
             _ => None,
         };
-        let bundle = run.bundle.clone();
+        let (bundle, wasted) = (run.bundle.clone(), run.wasted);
         let value = run_result(run).map_err(|detail| match phrase {
             Some(phrase) => Failure::Stop(Stop { phrase, detail }),
+            None if wasted => Failure::Wasted(detail),
             None => Failure::Failed(detail),
         });
         Reply { value, bundle }
@@ -277,7 +280,7 @@ fn merge_result(reply: Reply) -> StationResult {
     let (answer, halt) = match reply.value {
         Ok(value) => (answers::parse_merge_station(&value.to_string()), None),
         Err(Failure::Failed(reason)) if reason == crate::sandbox::runner::INTERRUPTED_REASON => (Err(reason), Some(Halt::Interrupted)),
-        Err(Failure::Failed(reason)) => (Err(reason), None),
+        Err(Failure::Failed(reason) | Failure::Wasted(reason)) => (Err(reason), None),
         Err(Failure::Stop(stop)) => (Err(stop.detail.clone()), Some(Halt::Stop(stop))),
     };
     StationResult { answer, bundle: reply.bundle, halt }
@@ -329,6 +332,7 @@ fn ran<A>(reply: Reply, parse: fn(&str) -> Result<A, String>) -> Ran<Written<A>>
         },
         Err(Failure::Failed(reason)) if is_bad_answer(&reason) => Ran::Bad(reason),
         Err(Failure::Failed(reason)) => Ran::Failed(reason),
+        Err(Failure::Wasted(reason)) => Ran::Wasted(reason),
         Err(Failure::Stop(stop)) => Ran::Stop(stop),
     }
 }
@@ -345,6 +349,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             Ran::Done(written) => Ran::Done(written.answer),
             Ran::Bad(why) => Ran::Bad(why),
             Ran::Failed(why) => Ran::Failed(why),
+            Ran::Wasted(why) => Ran::Wasted(why),
             Ran::Stop(stop) => Ran::Stop(stop),
         }
     }
@@ -364,6 +369,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             Ran::Done(written) => Ran::Done(written.answer),
             Ran::Bad(why) => Ran::Bad(why),
             Ran::Failed(why) => Ran::Failed(why),
+            Ran::Wasted(why) => Ran::Wasted(why),
             Ran::Stop(stop) => Ran::Stop(stop),
         }
     }
@@ -420,7 +426,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
         match self.exec(&job) {
             Reply { value: Ok(Value::String(plan)), .. } => Ran::Done(plan),
             Reply { value: Ok(_), .. } => Ran::Failed("the planner gave no text".to_string()),
-            Reply { value: Err(Failure::Failed(why)), .. } => Ran::Failed(why),
+            Reply { value: Err(Failure::Failed(why) | Failure::Wasted(why)), .. } => Ran::Failed(why),
             Reply { value: Err(Failure::Stop(stop)), .. } => Ran::Stop(stop),
         }
     }
