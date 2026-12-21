@@ -109,7 +109,7 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
         let is_moving = place == Place::Variants
             && !line.trim_start().starts_with("//")
             && !line.trim().is_empty()
-            && (names.is_cast || is_ordered(&header))
+            && (names.is_numbered(&header) || is_ordered(&header))
             && block.and_then(|b| last_old.get(&b.open)).is_some_and(|last| start_of(line) < *last);
         if is_moving || !is_stub_at(line, place, &header, &names, is_quoting) {
             return Some(false);
@@ -351,15 +351,14 @@ struct Names<'a> {
     inherited: HashSet<&'a str>,
     /// The words that the new product code has once.
     once: HashSet<&'a str>,
-    /// Whether the old file casts a value to an integer.
-    is_cast: bool,
+    /// The types whose values the old file casts to an integer, and `self` if it casts that.
+    cast: HashSet<String>,
 }
 
 impl<'a> Names<'a> {
     fn of(old: &Source<'a>, new: &Source<'a>) -> Names<'a> {
         static GIVEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:const|static|type)\s+([A-Za-z_]\w*)").expect("a fixed pattern"));
         static GLOB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\buse\s[^;]*\*").expect("a fixed pattern"));
-        static CAST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\s+[ui](?:8|16|32|64|128|size)\b").expect("a fixed pattern"));
         static THROUGH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:Deref|DerefMut|Iterator)\s+for\b").expect("a fixed pattern"));
         let given = GIVEN.captures_iter(new.text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
         let code = old.code_only(0..old.text.len());
@@ -373,9 +372,35 @@ impl<'a> Names<'a> {
             let of_traits = old.methods_in(|header| is_trait_impl(header) || header.contains("trait "));
             inherited.retain(|name| STD_METHODS.contains(name) || of_traits.contains(name));
         }
-        let is_cast = CAST.is_match(&code);
-        Names { known: old.code_words(), quoted: old.quoted_words(), given, borrowed, called, inherited, once: new.words_once(), is_cast }
+        Names { known: old.code_words(), quoted: old.quoted_words(), given, borrowed, called, inherited, once: new.words_once(), cast: cast_types(&code) }
     }
+
+    /// Whether the old file reads the number of a variant of the enum with this header.
+    fn is_numbered(&self, header: &str) -> bool {
+        static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\benum\s+(?:r#)?([A-Za-z_]\w*)").expect("a fixed pattern"));
+        self.cast.contains("self") || NAME.captures(header).is_none_or(|c| self.cast.contains(&c[1]))
+    }
+}
+
+/// The types of the values that `code` casts to an integer, as far as it says: `E::A as u8`, or `e as u8` beside `e: E`.
+fn cast_types(code: &str) -> HashSet<String> {
+    static CAST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:\b([A-Za-z_]\w*)\s*::\s*)?\b([A-Za-z_]\w*)\s+as\s+[ui](?:8|16|32|64|128|size)\b").expect("a fixed pattern"));
+    static TYPED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([A-Za-z_]\w*)\s*:\s*(?:&\s*)?(?:mut\s+)?(?:[A-Za-z_]\w*::)*([A-Za-z_]\w*)").expect("a fixed pattern"));
+    let mut types = HashSet::new();
+    let mut values = HashSet::new();
+    for cast in CAST.captures_iter(code) {
+        match cast.get(1) {
+            Some(of) => drop(types.insert(of.as_str().to_string())),
+            None => drop(values.insert(cast.get(2).map_or("", |v| v.as_str()))),
+        }
+    }
+    types.extend(TYPED.captures_iter(code).filter(|c| c.get(1).is_some_and(|v| values.contains(v.as_str()))).map(|c| c[2].to_string()));
+    if values.contains("self") {
+        types.insert("self".into());
+    }
+    types
 }
 
 /// Whether the braces at `open` are those of a `match` whose every arm names variants by path: with no `_`, binding,
@@ -1656,13 +1681,15 @@ mod tests {
     }
     #[test]
     fn a_new_import_is_one_the_file_names() {
-        let old = "fn f(v: V) -> u8 {\n    v.len()\n}\n";
+        let old = "fn f(v: V) -> u8 {\n    let (_, _) = (1, 2);\n    v.len()\n}\n";
         for line in ["use a::Ext;", "use a::Ext as _;", "use a::*;", "use a::{Ext, *};"] {
             assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
             assert!(is_stub_diff("struct S;\n", &format!("{line}\nstruct S;\n")), "no call to take over: {line}");
         }
         assert!(is_stub_diff(old, &format!("use a::{{B, C}};\n{old}fn g(b: B) -> C {{ todo!() }}\n")));
         assert!(is_stub_diff(old, &format!("pub use a::B;\n{old}")), "one for other files");
+        let group = format!("use a::{{\n    B,\n}};\nfn g(b: B) {{}}\n{old}");
+        assert!(!is_stub_diff(&group, &group.replace("    B,\n", "    B,\n    Ext,\n")));
     }
     #[test]
     fn a_new_variant_renumbers_none_that_has_an_order() {
@@ -1675,7 +1702,12 @@ mod tests {
             assert!(!new(old, "    B,\n"), "{old}");
             assert!(new(old, "}\n"), "{old}");
         }
-        assert!(new("enum E {\n    A,\n    B,\n}\n", "    B,\n"));
+        for cast in ["E::A as u8", "*self as usize"] {
+            assert!(!new(&format!("enum E {{\n    A,\n    B,\n}}\nconst N: u8 = {cast};\n"), "    B,\n"), "{cast}");
+        }
+        for cast in ["", "fn f(e: E, n: i64) -> u8 {\n    n as u8\n}\n", "const N: u8 = D::A as u8;\n"] {
+            assert!(new(&format!("enum E {{\n    A,\n    B,\n}}\n{cast}"), "    B,\n"), "{cast}");
+        }
     }
     #[test]
     fn a_test_module_is_declared_for_tests_alone() {
