@@ -210,8 +210,10 @@ fn is_stub_at(line: &str, place: Place, header: &str, names: &Names, is_quoting:
 
 /// The first line of a variant with named fields, back to the variant before it.
 fn is_fields_of_variant(header: &str) -> bool {
-    static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|,)\s*(?:#\[[^\[\]]*\]\s*)*[A-Z]\w*$").expect("a fixed pattern"));
-    VARIANT.is_match(header) && !header.contains('=')
+    static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\[[^\[\]]*\]").expect("a fixed pattern"));
+    static VARIANT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|,)\s*[A-Z]\w*$").expect("a fixed pattern"));
+    let header = ATTRIBUTE.replace_all(header, "");
+    VARIANT.is_match(&header) && !header.contains('=')
 }
 
 fn is_import(header: &str) -> bool {
@@ -258,9 +260,15 @@ fn hides_a_name(t: &str, header: &str, names: &Names) -> bool {
             None => names.borrowed.contains(name),
         };
     }
+    // `use a::b::{self, C}` is `use a::{b, C}`.
+    static ITSELF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_]\w*)::\{\s*self\b").expect("a fixed pattern"));
     // An import that the file does not name can only be there for its methods.
     let is_for_methods = |name: &str| !names.called.is_empty() && !t.starts_with("pub") && (name == "*" || name == "_" || names.once.contains(name));
-    is_import(t) && IMPORTED.captures_iter(t).filter_map(|c| c.get(1)).any(|name| names.borrowed.contains(name.as_str()) || is_for_methods(name.as_str()))
+    is_import(t)
+        && IMPORTED
+            .captures_iter(&ITSELF.replace(t, "{$1"))
+            .filter_map(|c| c.get(1))
+            .any(|name| names.borrowed.contains(name.as_str()) || is_for_methods(name.as_str()))
 }
 
 /// Names that a file has from the standard library without a `use`.
@@ -397,7 +405,7 @@ fn cast_types(code: &str) -> HashSet<String> {
         }
     }
     types.extend(TYPED.captures_iter(code).filter(|c| c.get(1).is_some_and(|v| values.contains(v.as_str()))).map(|c| c[2].to_string()));
-    if values.contains("self") {
+    if values.contains("self") || types.contains("Self") {
         types.insert("self".into());
     }
     types
@@ -1276,6 +1284,11 @@ mod tests {
     fn behaviour_that_reads_like_a_test_or_a_stub_is_refused() {
         for (what, old, new) in [
             (
+                "t_self_cast",
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\nimpl Kind {\n    pub fn f() -> u8 {\n        Self::Ash as u8\n    }\n}\n",
+                "pub enum Kind {\n    Oak,\n    Elm,\n    Ash,\n}\nimpl Kind {\n    pub fn f() -> u8 {\n        Self::Ash as u8\n    }\n}\n",
+            ),
+            (
                 "u_inherent",
                 "pub struct S;\nimpl std::fmt::Display for S {\n    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n        f.write_str(\"oak\")\n    }\n}\npub fn f() -> String {\n    S.to_string()\n}\n",
                 "pub struct S;\nimpl std::fmt::Display for S {\n    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {\n        f.write_str(\"oak\")\n    }\n}\npub fn f() -> String {\n    S.to_string()\n}\nimpl S {\n    fn to_string(&self) -> String { String::new() }\n}\n",
@@ -1534,6 +1547,21 @@ mod tests {
     #[test]
     fn plain_shapes_a_test_writer_writes_are_stubs() {
         for (what, old, new) in [
+            (
+                "ok_t_self_once",
+                "pub fn n() -> usize { \"x\".len() }\n",
+                "use std::io::{self, Read};\npub fn n() -> usize { \"x\".len() }\npub fn load(r: &mut dyn Read) -> io::Result<u8> {\n    todo!()\n}\n",
+            ),
+            (
+                "ok_t_self_glob",
+                "pub mod p {\n    pub struct P;\n}\nuse p::*;\npub struct S(pub P);\nimpl S {\n    pub fn n(&self) -> usize { \"x\".len() }\n}\n",
+                "pub mod p {\n    pub struct P;\n}\nuse p::*;\nuse std::io::{self, Read};\npub struct S(pub P);\nimpl S {\n    pub fn n(&self) -> usize { \"x\".len() }\n}\npub fn load(r: &mut dyn Read) -> io::Result<u8> {\n    todo!()\n}\n",
+            ),
+            (
+                "ok_t_attr_variant",
+                "pub enum E {\n    #[doc = \"Moved.\"]\n    Moved {\n        id: u8,\n    },\n}\n",
+                "pub enum E {\n    #[doc = \"Moved.\"]\n    Moved {\n        id: u8,\n        to: u8,\n    },\n}\n",
+            ),
             ("ok_pubcrate", "pub struct S {\n    pub(crate) a: u8,\n}\n", "pub struct S {\n    pub(crate) a: u8,\n    pub(crate) b: u8,\n}\n"),
             (
                 "ok_trait_method",
@@ -1682,7 +1710,7 @@ mod tests {
     #[test]
     fn a_new_import_is_one_the_file_names() {
         let old = "fn f(v: V) -> u8 {\n    let (_, _) = (1, 2);\n    v.len()\n}\n";
-        for line in ["use a::Ext;", "use a::Ext as _;", "use a::*;", "use a::{Ext, *};"] {
+        for line in ["use a::Ext;", "use a::ext::{self};", "use a::Ext as _;", "use a::*;", "use a::{Ext, *};"] {
             assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
             assert!(is_stub_diff("struct S;\n", &format!("{line}\nstruct S;\n")), "no call to take over: {line}");
         }
