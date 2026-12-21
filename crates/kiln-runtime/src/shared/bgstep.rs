@@ -14,6 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::shared::shell::{Cmd, apply_env};
 use crate::store::{Step, Store};
@@ -56,8 +57,8 @@ pub enum StepError {
     /// The process could not be started.
     Spawn(String),
     Store(String),
-    /// `restart` could not show that the old step's process is Kiln's own, so it stopped nothing and started
-    /// nothing (a second gate in the same worktree would be worse): a person has to look. Says why.
+    /// `restart` could not show that the old step's process is Kiln's own (it then stopped nothing), or could not end
+    /// it, so it started nothing (a second gate in the same worktree would be worse): a person has to look. Says why.
     Unverified(String),
 }
 
@@ -204,7 +205,7 @@ pub fn start(
     match spawner.spawn(&wrapper(cmd, &files.exit), out, err) {
         Ok(pid) => store.begin_step(&Step { pid, ..lease }).map_err(|e| {
             // The group is the one just made by `setsid`: ours by construction.
-            kill_group(pid);
+            let _ = kill_group(pid);
             undo(store);
             store_error(e)
         }),
@@ -269,12 +270,27 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
 }
 
-fn kill_group(pid: u32) {
-    if let Ok(pid) = libc::pid_t::try_from(pid)
-        && pid > 1
-    {
+/// How long a killed group may take to be gone.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+
+/// Kills the process group and returns once nothing of it is left, or says that something still is.
+///
+/// One signal is not enough: on macOS a child that a member is forking just then misses it and lives on in the group.
+/// The group exists as long as such a child does, so the signal is sent again until there is no group.
+fn kill_group(pid: u32) -> Result<(), String> {
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1) else {
+        return Ok(());
+    };
+    let deadline = Instant::now() + GONE_WITHIN;
+    loop {
         // SAFETY: kill(2) takes only numbers; the caller has shown the group is the step's own.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("process group {pid} was killed but is still there"));
+        }
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -286,8 +302,28 @@ fn ps(args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Stops what a dead lease left running, or says why it cannot be shown to be Kiln's own (nothing is then
-/// killed). Never touches pid 0 or 1, Kiln itself, or Kiln's own process group.
+/// How often a command line that cannot be read is asked for, and how long apart.
+const COMMAND_ASKS: u32 = 50;
+const COMMAND_ASK_EVERY: Duration = Duration::from_millis(20);
+
+/// The command line `ask` (a `ps`) gives, asked again while it gives none. For a process that is just then in `exec`
+/// `ps` cannot read the arguments and prints the bare name as `(sh)` (`[sh]` on Linux): that says nothing about whose
+/// process it is. Empty when it stays unreadable.
+fn command_line(mut ask: impl FnMut() -> Option<String>) -> String {
+    let unread = |line: &str| line.is_empty() || (line.starts_with('(') && line.ends_with(')')) || (line.starts_with('[') && line.ends_with(']'));
+    for _ in 0..COMMAND_ASKS {
+        if let Some(line) = ask()
+            && !unread(line.trim())
+        {
+            return line;
+        }
+        thread::sleep(COMMAND_ASK_EVERY);
+    }
+    String::new()
+}
+
+/// Stops what a dead lease left running and returns once it is gone, or says why it cannot be shown to be Kiln's own
+/// (nothing is then killed) or that it outlived the kill. Never touches pid 0 or 1, Kiln itself, or Kiln's own process group.
 ///
 /// - Nothing of the lease's group exists (`kill(-pid, 0)`: a group id cannot be reused while a member lives): done.
 /// - The wrapper (pid) still lives: its command line (`ps -o command=`) must carry the wrapper marker `kiln-step`
@@ -320,7 +356,7 @@ pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> 
         return Err(format!("process {pid} is in Kiln's own process group"));
     }
     let ours = if alive(lease.pid) {
-        let command = ps(&["-ww", "-o", "command=", "-p", &pid.to_string()]).unwrap_or_default();
+        let command = command_line(|| ps(&["-ww", "-o", "command=", "-p", &pid.to_string()]));
         // SAFETY: as above.
         let leader = unsafe { libc::getsid(pid) } == pid;
         let exit = lease.verdict_path.as_deref().unwrap_or_default();
@@ -336,8 +372,7 @@ pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> 
     if !ours {
         return Err(format!("process group {pid} cannot be shown to be the step's own, so it was left alone"));
     }
-    kill_group(lease.pid);
-    Ok(())
+    kill_group(lease.pid)
 }
 
 /// The working directories of the members of process group `pgid`, or `None` when `lsof` cannot say.
@@ -356,7 +391,6 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::path::Path;
     use std::process::Command;
-    use std::time::{Duration, Instant};
 
     const LONG: Duration = Duration::from_secs(600);
 
@@ -741,6 +775,41 @@ mod tests {
         restart(&RealSpawner, &store, "CLM-1", "gate", "abc123", &quick, &files(dir.path(), "b"), false, 5, 101).unwrap();
         assert!(wait_gone(pid), "the leftover was stopped");
         assert_eq!(settle(&dir.path().join("t.db"), "CLM-1", 102), StepState::Finished { exit: 0 });
+    }
+
+    #[test]
+    fn a_command_line_that_cannot_be_read_yet_is_asked_for_again() {
+        let ask = |answers: &[Option<&str>]| {
+            let (mut answers, mut asked) = (answers.iter().map(|a| a.map(str::to_string)).collect::<Vec<_>>().into_iter(), 0);
+            let line = command_line(|| {
+                asked += 1;
+                answers.next().flatten()
+            });
+            (line, asked)
+        };
+        let ours = "sh -c exit_file=$1 kiln-step /x/a.exit sleep 1\n";
+        // What `ps` says of a process in the middle of `exec`, then of the same process after it.
+        assert_eq!(ask(&[Some("(sh)\n"), Some("[sh]\n"), Some(""), None, Some(ours)]), (ours.to_string(), 5));
+        // A line that can be read is the answer, whoever's it is.
+        assert_eq!(ask(&[Some("-zsh\n"), Some(ours)]), ("-zsh\n".to_string(), 1));
+        assert_eq!(ask(&[]), (String::new(), COMMAND_ASKS));
+    }
+
+    #[test]
+    fn a_stop_reaches_the_children_a_step_is_starting() {
+        let dir = tempfile::tempdir().unwrap();
+        // Still starting children when the stop comes, so some are being forked as the signal is sent.
+        let mut forking = Cmd::new("sh", &["-c", "i=0; while [ $i -lt 200 ]; do sleep 60 & i=$((i+1)); done; wait"], LONG);
+        forking.env_only = Some(vec![("PATH".to_string(), std::env::var("PATH").unwrap())]);
+        for round in 0..20 {
+            let files = files(dir.path(), &format!("r{round}"));
+            let (out, err) = (create_new(&files.out).unwrap(), create_new(&files.err).unwrap());
+            let pid = RealSpawner.spawn(&wrapper(&forking, &files.exit), out, err).unwrap();
+            // Each round stops it a little later, so the stops are spread over the forking whatever the machine's speed.
+            std::thread::sleep(Duration::from_millis(3 * round));
+            stop(&lease_of(pid, &files.exit), Some(dir.path())).unwrap();
+            assert!(wait_gone(pid as libc::pid_t), "round {round}: a child of process group {pid} outlived the stop");
+        }
     }
 
     #[test]
