@@ -624,6 +624,9 @@ fn pass_through_real_gates(rig: &Rig) -> Through {
 /// A code issue whose red gate is owed, while `held` other issues hold a heavy lease each.
 fn red_owed_with_others_heavy(held: u32) -> Rig {
     let rig = rig_for(&Scene { name: "red owed", wt: Some(sha(5)), pr: None, records: vec![], says: "" }, FLOW);
+    // The real gates ask git where the branch started, so its worktree is a real one.
+    std::fs::create_dir_all(&rig.w.dir).unwrap();
+    crate::shared::testutil::branch_main_has_passed(&rig.w.dir);
     let now = rig.now.get();
     for n in 0..held {
         let other = Lease {

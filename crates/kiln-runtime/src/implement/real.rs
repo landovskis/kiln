@@ -44,7 +44,7 @@ use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station, test_writer_job};
 use crate::sandbox::runner_provision::Role;
 use crate::shared::bgstep::{self, Spawner};
-use crate::shared::shell::Shell;
+use crate::shared::shell::{RealShell, Shell};
 use crate::shared::source::IssueText;
 use crate::store::{Step, Store};
 
@@ -463,12 +463,23 @@ impl HostGates<'_> {
     }
 
     fn begin(&self, req: &GateReq, restart: bool) -> GateState {
-        let base = format!("origin/{}", self.cfg.github_base);
+        let base = match fork_of(req.dir, &self.cfg.github_base) {
+            Ok(base) => base,
+            Err(e) => return GateState::Error(format!("the docs gate cannot be made ready: {e}")),
+        };
         match self.gate.docs(req.issue, req.dir, &base, req.round, req.head, req.port, Some(req.database_url)) {
             Ok(run) => self.steps().launch(req, &run, restart),
             Err(e) => GateState::Error(format!("the docs gate cannot be made ready: {e:?}")),
         }
     }
+}
+
+/// The commit the branch checked out in `dir` started from, which is the base its gates judge it against. Never `origin/<base>`
+/// itself: that moves whenever another issue is merged, and a gate refuses a HEAD that is not after its base.
+pub(crate) fn fork_of(dir: &Path, github_base: &str) -> Result<String, String> {
+    let git = GitHost { shell: &RealShell { interrupted: crate::sandbox::interrupted }, repo: dir.to_path_buf() };
+    let base = format!("origin/{github_base}");
+    git.merge_base(&base, "HEAD").map_err(|e| format!("where the branch left {base} cannot be found: {e}"))
 }
 
 /// A new file only the user can read, replacing any older one (written whole, then moved into place).
@@ -865,6 +876,7 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         let wt = root.join("wts/clm-7");
         std::fs::create_dir_all(&wt).unwrap();
+        crate::shared::testutil::branch_main_has_passed(&wt);
         std::fs::create_dir_all(root.join("main")).unwrap();
         let mut cfg = config(vec![]);
         cfg.worktrees = root.join("wts");
