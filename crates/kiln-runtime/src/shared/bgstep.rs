@@ -276,14 +276,15 @@ const GONE_WITHIN: Duration = Duration::from_secs(5);
 /// Kills the process group and returns once nothing of it is left, or says that something still is.
 ///
 /// One signal is not enough: on macOS a child that a member is forking just then misses it and lives on in the group.
-/// The group exists as long as such a child does, so the signal is sent again until there is no group.
-fn kill_group(pid: u32) -> Result<(), String> {
+/// The group exists as long as such a child does, so the signal is sent again until there is no group. A leader that is
+/// this process's own child must have been waited for: as a zombie it keeps the group in existence.
+pub(crate) fn kill_group(pid: u32) -> Result<(), String> {
     let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1) else {
         return Ok(());
     };
     let deadline = Instant::now() + GONE_WITHIN;
     loop {
-        // SAFETY: kill(2) takes only numbers; the caller has shown the group is the step's own.
+        // SAFETY: kill(2) takes only numbers; the caller has shown the group is its own.
         if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             return Ok(());
         }
