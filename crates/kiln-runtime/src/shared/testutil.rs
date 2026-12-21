@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use kiln_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
 use kiln_core::place::PlaceConfig;
@@ -220,6 +221,39 @@ pub fn cityloom_root() -> Option<PathBuf> {
         eprintln!("skipped: set CITYLOOM_ROOT to a cityloom checkout to run this test");
     }
     root
+}
+
+/// Has `run` stop a shell script that keeps starting children, once per delay, and gives the delays after which a child
+/// lived on. `run` gets the script and the delay, and returns once it has killed the script's process group.
+///
+/// The children write to `/dev/null`: one that held the output pipes could be caught later, when those are drained.
+pub fn delays_that_leave_children(delays: impl IntoIterator<Item = Duration>, run: impl Fn(&str, Duration)) -> Vec<Duration> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stopped = 0;
+    let mut leaked = Vec::new();
+    for (round, delay) in delays.into_iter().enumerate() {
+        let pidfile = dir.path().join(round.to_string());
+        let script = format!("echo $$ > '{}'; i=0; while [ $i -lt 200 ]; do sleep 60 >/dev/null 2>&1 & i=$((i+1)); done; wait", pidfile.display());
+        run(&script, delay);
+        // Without a pid the script was stopped before it started any child.
+        let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|pid| pid.trim().parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        stopped += 1;
+        // SAFETY: kill(2) takes only numbers; the group is the script's own. Signal 0 only asks whether it exists.
+        let signal = |signal| unsafe { libc::kill(-pid, signal) == 0 };
+        // What was killed may take a moment to be reaped.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while signal(0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if signal(0) {
+            leaked.push(delay);
+            signal(libc::SIGKILL);
+        }
+    }
+    assert!(stopped > 0, "no script got as far as starting children");
+    leaked
 }
 
 #[cfg(test)]

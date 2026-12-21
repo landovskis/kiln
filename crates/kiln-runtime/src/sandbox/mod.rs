@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::shared::shell::kill_leftovers;
+
 mod net;
 pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 pub(crate) use net::{clone_worktree, worktree_common_dir};
@@ -130,7 +132,7 @@ impl Process {
         command.process_group(0);
         Self::prepare_env(&mut command, program);
         let mut child = command.spawn().map_err(|e| SandboxError::Failed(format!("{program} cannot be run: {e}")))?;
-        let pid = child.id() as libc::pid_t;
+        let pid = child.id();
 
         // Every pipe is served from its own thread, so a full pipe never blocks the program.
         let writer = child.stdin.take().zip(stdin).map(|(mut pipe, text)| {
@@ -158,10 +160,9 @@ impl Process {
             }
         };
         let Some(status) = status else {
-            // SAFETY: kill(2) on the group this call created; no memory is touched.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
             let _ = child.kill();
             let _ = child.wait();
+            kill_leftovers(program, pid);
             return Err(if was_interrupted { SandboxError::Interrupted } else { SandboxError::TimedOut });
         };
         // The program is gone, but a child of it may still hold a pipe open. Wait a
@@ -171,8 +172,7 @@ impl Process {
         let (stderr, err_done) = (stderr.bytes, stderr.done);
         let finished = [out_done, err_done].iter().all(|done| done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
-            // SAFETY: kill(2) on the group this call created; no memory is touched.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
+            kill_leftovers(program, pid);
         }
         drop(writer);
         let text = |bytes: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
@@ -467,6 +467,7 @@ fn read_regular(host: &Path, src: &str, max: u64) -> Result<Vec<u8>, SandboxErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::testutil::delays_that_leave_children;
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::path::PathBuf;
@@ -1068,6 +1069,15 @@ mod tests {
         let result = Process.run("sh", &strings(&["-c", "sleep 30 & sleep 30"]), None, Duration::from_millis(300));
         assert_eq!(result, Err(SandboxError::TimedOut));
         assert!(started.elapsed() < Duration::from_secs(10), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_timeout_reaches_the_children_a_program_is_starting() {
+        // Spread over the forking, so some children are being forked as the signal is sent.
+        let leaked = delays_that_leave_children((1..=20).map(|round| Duration::from_millis(5 * round)), |script, delay| {
+            assert_eq!(Process.run("sh", &strings(&["-c", script]), None, delay), Err(SandboxError::TimedOut));
+        });
+        assert!(leaked.is_empty(), "a child outlived the timeouts of {leaked:?}");
     }
 
     #[test]
