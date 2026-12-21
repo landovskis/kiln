@@ -120,10 +120,11 @@ fn place_build(f: &IssueFacts, cfg: &PlaceConfig, counted: &[&Record]) -> Placem
         }
 
         // 6. Code flow: a red record in the history, or, after a rebase, the
-        // trailer.
+        // trailer beside a red record of the old commit. The trailer alone says
+        // only that the test-writer committed: its gate is still to run (7).
         if flow == Flow::Code {
             let red_in_history = counted.iter().any(|r| matches!(&r.kind, RecordKind::Red { sha } if wt.history.contains(sha)));
-            if red_in_history || wt.red_trailer {
+            if red_in_history || (wt.red_trailer && has(|k| matches!(k, RecordKind::Red { .. }))) {
                 return placed(Place::BuildImplement, Loop::Implement);
             }
         }
@@ -474,6 +475,20 @@ mod tests {
         rows.push((
             "plan, commits, no red",
             building("In Progress", Some(worktree(true, &[], false)), vec![triage(Flow::Code), plan()]),
+            p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
+        ));
+        rows.push((
+            "the red commit imported, its gate not recorded",
+            building("In Progress", Some(worktree(true, &[HEAD], true)), vec![triage(Flow::Code), plan()]),
+            p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
+        ));
+        rows.push((
+            "the red commit imported, a stranger's record of its gate",
+            building(
+                "In Progress",
+                Some(worktree(true, &[HEAD], true)),
+                vec![triage(Flow::Code), plan(), rec("r", 3, "mallory", RecordKind::Red { sha: HEAD.into() })],
+            ),
             p(Place::BuildFromPlan { gate_first: true }, Loop::Implement),
         ));
         rows.push((
