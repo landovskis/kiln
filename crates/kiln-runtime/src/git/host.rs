@@ -1,6 +1,6 @@
 //! The only way Kiln's own host-side code touches git. Every command goes through [`check`], an
 //! allow-list of exact argument shapes that fails closed: anything not listed is refused before the
-//! shell runs. There is no method that takes arbitrary arguments, so a verb nobody listed (`reset`,
+//! shell runs. There is no method that takes arbitrary arguments, so a verb nobody listed (`reset --hard`,
 //! `clean`, `checkout`, `commit`, `branch -D`, `config`) cannot be reached, and a push can only go to
 //! `refs/heads/<branch>` of the issue, never forced except by a lease that names that branch and the
 //! sha it expects.
@@ -23,7 +23,7 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 /// `batch.py`) take the host's git identity, and `kiln login`'s throwaway repository commits as `kiln@localhost`.
 pub(crate) const COMMIT_NAME: &str = "Kiln";
 pub(crate) const COMMIT_EMAIL: &str = "kiln@users.noreply.github.com";
-/// The identity of the evidence commits, fixed and exact: an unattended pass has no person's `user.name`, and a
+/// The identity of the evidence commits and of a rebase, fixed and exact: an unattended pass has no person's `user.name`, and a
 /// commit must not depend on whatever the host's git configuration says. Literals, as `check` matches them as patterns.
 const EVIDENCE_NAME: &str = "user.name=Kiln";
 const EVIDENCE_EMAIL: &str = "user.email=kiln@users.noreply.github.com";
@@ -180,6 +180,11 @@ fn red_pattern(pattern: &str) -> bool {
         .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether a line of `git status --porcelain` is a file in conflict.
+fn unmerged(line: &str) -> bool {
+    matches!(line.get(..2), Some("DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU"))
+}
+
 /// `<rev>:<path>`: a revision that is data (not an option), a path that is not empty.
 fn blob_object(object: &str) -> bool {
     plain(object) && object.split_once(':').is_some_and(|(rev, path)| !rev.is_empty() && !path.is_empty())
@@ -262,7 +267,9 @@ fn check(args: &[String]) -> Result<()> {
         // One blob by `<rev>:<path>` (`blob_size`, `blob_text`): never `git show`, whose textconv could run a driver.
         ["cat-file", "-s" | "blob", object] => blob_object(object),
         ["update-ref", "-d", name] => plain(name) && name.starts_with("refs/kiln/"),
-        // Only `rebase_onto`'s own conflict path builds this; no public method takes arguments.
+        // `return_to` only: `--keep` refuses to touch a file with uncommitted changes.
+        ["reset", "--keep", sha] => hooks_off && is_sha(sha),
+        // Only `rebase_onto`'s own failure path builds this; no public method takes arguments.
         ["rebase", "--abort"] => true,
         ["rebase", base] => plain(base),
         ["push", ..] if !app => {
@@ -507,17 +514,27 @@ impl GitHost<'_> {
         self.git(&["update-ref", "-d", name]).map(drop)
     }
 
-    /// Rebases the checked-out branch onto `base`. On a conflict the rebase is aborted here and
-    /// `Conflict` returned, so the worktree is as it was. A failure that is no conflict is an error.
+    /// Rebases the checked-out branch onto `base`, with the fixed identity and no signing or hooks: a rebase writes commits, and an
+    /// unattended pass must not depend on the host's git configuration. A rebase that stops is aborted here, so the worktree is as it
+    /// was: `Conflict` when files were in conflict, an error for anything else.
     pub fn rebase_onto(&self, base: &str) -> Result<RebaseOutcome> {
-        match self.git(&["-c", "rerere.enabled=false", "rebase", base]) {
-            Ok(_) => Ok(RebaseOutcome::Done),
-            Err(failure) => match self.git(&["rebase", "--abort"]) {
-                Ok(_) => Ok(RebaseOutcome::Conflict),
-                // Nothing was in progress: the rebase never started (a bad ref, a dirty tree).
-                Err(_) => Err(failure),
-            },
+        let settings = ["-c", EVIDENCE_NAME, "-c", EVIDENCE_EMAIL, "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false"];
+        let Err(failure) = self.git_no_hooks(&[&settings[..], &["rebase", base]].concat()) else {
+            return Ok(RebaseOutcome::Done);
+        };
+        // Read before the abort, which clears it.
+        let conflict = self.git(&["status", "--porcelain"]).is_ok_and(|status| status.lines().any(unmerged));
+        match self.git(&["rebase", "--abort"]) {
+            Ok(_) if conflict => Ok(RebaseOutcome::Conflict),
+            // No file in conflict, or nothing in progress: the rebase never started (a bad ref, a dirty tree) or stopped on something else.
+            _ => Err(failure),
         }
+    }
+
+    /// Puts the checked-out branch back at the commit `sha`, and its files with it (`git reset --keep`, which refuses when that would
+    /// overwrite an uncommitted change). The caller has made sure that no commit is lost by it.
+    pub fn return_to(&self, sha: &str) -> Result<()> {
+        self.git_no_hooks(&["reset", "--keep", sha]).map(drop)
     }
 
     /// Adds the evidence publisher's scratch worktree at `start`, detached; `checkout` false leaves it empty (no index,
@@ -611,20 +628,10 @@ impl GitHost<'_> {
         self.push_args(args, token)
     }
 
-    /// `rebase_onto` for the evidence publisher's scratch worktree: the same rebase and abort, with the fixed identity
-    /// of its commits (a rebase writes commits, and an unattended pass has no `user.name`).
+    /// `rebase_onto` for the evidence publisher's scratch worktree, and nowhere else.
     pub fn rebase_evidence_onto(&self, base: &str) -> Result<RebaseOutcome> {
         self.scratch_only()?;
-        let identity = ["-c", NO_HOOKS, "-c", EVIDENCE_NAME, "-c", EVIDENCE_EMAIL, "-c", "commit.gpgsign=false", "-c", "rerere.enabled=false"];
-        let mut args: Vec<String> = identity.iter().map(|a| a.to_string()).collect();
-        args.extend(["rebase".to_string(), base.to_string()]);
-        match self.run_args(&args, None) {
-            Ok(_) => Ok(RebaseOutcome::Done),
-            Err(failure) => match self.git(&["rebase", "--abort"]) {
-                Ok(_) => Ok(RebaseOutcome::Conflict),
-                Err(_) => Err(failure),
-            },
-        }
+        self.rebase_onto(base)
     }
 
     /// Pushes `branch` to `origin` as `refs/heads/<branch>`. `lease` is `Some((branch, old sha))` only
@@ -792,6 +799,9 @@ mod tests {
         let rows: Vec<Vec<&str>> = vec![
             vec!["reset", "--hard"],
             vec!["reset", "--hard", "origin/main"],
+            vec!["reset", "--keep", sha],
+            vec!["-c", NO_HOOKS, "reset", "--keep", "origin/main"],
+            vec!["-c", NO_HOOKS, "reset", "--hard", sha],
             vec!["clean", "-fd"],
             vec!["clean"],
             vec!["checkout", "main"],
@@ -1262,17 +1272,17 @@ mod tests {
 
     #[test]
     fn a_rebase_conflict_is_aborted_and_reported() {
-        let shell = Recorder::new(vec![failed("CONFLICT (content)"), Recorder::ok("")]);
+        let shell = Recorder::new(vec![failed("CONFLICT (content)"), Recorder::ok("UU a.txt\n"), Recorder::ok("")]);
         assert_eq!(host(&shell).rebase_onto("origin/main").unwrap(), RebaseOutcome::Conflict);
         let calls = shell.calls.borrow();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         assert!(calls[0].args.iter().any(|a| a == "rebase") && calls[0].args.contains(&"rerere.enabled=false".to_string()));
-        assert_eq!(calls[1].args, vec!["rebase", "--abort"]);
+        assert_eq!(calls[2].args, vec!["rebase", "--abort"]);
     }
 
     #[test]
     fn a_rebase_that_failed_without_a_conflict_is_an_error_not_a_conflict() {
-        let shell = Recorder::new(vec![failed("fatal: invalid upstream 'nope'"), failed("fatal: No rebase in progress?")]);
+        let shell = Recorder::new(vec![failed("fatal: invalid upstream 'nope'"), Recorder::ok(""), failed("fatal: No rebase in progress?")]);
         let err = host(&shell).rebase_onto("nope").unwrap_err();
         assert!(err.to_string().contains("invalid upstream"), "{err}");
     }
@@ -1358,6 +1368,88 @@ mod tests {
         let g = GitHost { shell: &shell, repo };
         assert_eq!(g.rebase_onto("main").unwrap(), RebaseOutcome::Done);
         assert_eq!(git(dir, &["log", "--format=%s"]), "feature\nmain moves\nbase");
+    }
+
+    /// A repository on `feat`, which has two commits (`f.txt`, `g.txt`) beyond where `main` went on.
+    fn feature_behind_main() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        init(dir);
+        commit(dir, "a.txt", "a\n", "base");
+        git(dir, &["checkout", "-q", "-b", "feat"]);
+        commit(dir, "f.txt", "f\n", "feature");
+        commit(dir, "g.txt", "g\n", "feature 2");
+        git(dir, &["checkout", "-q", "main"]);
+        commit(dir, "m.txt", "m\n", "main moves");
+        git(dir, &["checkout", "-q", "feat"]);
+        tmp
+    }
+
+    #[test]
+    fn a_rebase_needs_no_identity_no_signing_key_and_no_hook_of_the_host() {
+        use std::os::unix::fs::PermissionsExt;
+        for case in ["identity", "signing", "hook"] {
+            let tmp = feature_behind_main();
+            let dir = tmp.path();
+            match case {
+                "identity" => {
+                    git(dir, &["config", "user.name", ""]);
+                    git(dir, &["config", "user.email", ""]);
+                }
+                "signing" => {
+                    git(dir, &["config", "commit.gpgsign", "true"]);
+                    git(dir, &["config", "gpg.format", "openpgp"]);
+                    git(dir, &["config", "gpg.program", "/usr/bin/false"]);
+                }
+                _ => {
+                    let hook = dir.join(".git/hooks/pre-rebase");
+                    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+                    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+                    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+                    git(dir, &["config", "core.hooksPath", hook.parent().unwrap().to_str().unwrap()]);
+                }
+            }
+            let (shell, repo) = real_host(dir);
+            let g = GitHost { shell: &shell, repo };
+            assert_eq!(g.rebase_onto("main"), Ok(RebaseOutcome::Done), "{case}");
+            assert_eq!(git(dir, &["log", "--format=%s"]), "feature 2\nfeature\nmain moves\nbase", "{case}");
+            assert_eq!(git(dir, &["log", "-1", "--format=%an"]), "T", "the author is kept");
+        }
+    }
+
+    #[test]
+    fn return_to_puts_the_branch_back_and_keeps_an_uncommitted_change() {
+        let tmp = feature_behind_main();
+        let dir = tmp.path();
+        let before = git(dir, &["rev-parse", "HEAD"]);
+        let (shell, repo) = real_host(dir);
+        let g = GitHost { shell: &shell, repo };
+        g.rebase_onto("main").unwrap();
+        std::fs::write(dir.join("m.txt"), "not committed\n").unwrap();
+        assert!(g.return_to(&before).is_err(), "going back would delete the changed file");
+        assert_eq!(std::fs::read_to_string(dir.join("m.txt")).unwrap(), "not committed\n");
+        git(dir, &["checkout", "-q", "--", "m.txt"]);
+        g.return_to(&before).unwrap();
+        assert_eq!((git(dir, &["rev-parse", "feat"]), git(dir, &["status", "--porcelain"])), (before, String::new()));
+    }
+
+    #[test]
+    fn a_rebase_that_stops_on_anything_but_a_conflict_is_an_error_and_leaves_the_branch_as_it_was() {
+        let tmp = feature_behind_main();
+        let dir = tmp.path();
+        // Writing `g.txt` fails the first time, so the rebase stops half-way with no file in conflict, and can be aborted.
+        std::fs::write(dir.join(".git/info/attributes"), "g.txt filter=broken\n").unwrap();
+        let tried = dir.join(".git/tried");
+        git(dir, &["config", "filter.broken.smudge", &format!("test -e '{0}' && cat || {{ touch '{0}'; exit 1; }}", tried.display())]);
+        git(dir, &["config", "filter.broken.clean", "cat"]);
+        git(dir, &["config", "filter.broken.required", "true"]);
+        let before = git(dir, &["rev-parse", "HEAD"]);
+        let (shell, repo) = real_host(dir);
+        let g = GitHost { shell: &shell, repo };
+        let stopped = g.rebase_onto("main");
+        assert!(tried.exists(), "the rebase reached g.txt");
+        assert!(stopped.is_err(), "not a conflict: {stopped:?}");
+        assert_eq!((git(dir, &["rev-parse", "HEAD"]), git(dir, &["branch", "--show-current"])), (before, "feat".to_string()));
     }
 
     #[test]
