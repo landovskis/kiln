@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use crate::attention::vm::{AttentionPage, AttentionVm, GroupVm, page};
 use crate::shared::browser::use_feed;
 use crate::shared::rows::RowView;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
 
 #[component]
 pub fn AttentionScreen() -> impl IntoView {
@@ -19,7 +19,7 @@ pub fn AttentionScreen() -> impl IntoView {
 pub fn AttentionView(page: AttentionPage) -> impl IntoView {
     let body = match page.data {
         Some(vm) => view! { <AttentionBody vm=vm /> }.into_any(),
-        None => view! { <p class="muted">"Waiting for the first reading from the line."</p> }.into_any(),
+        None => view! { <Waiting text="Waiting for the first reading from the line." /> }.into_any(),
     };
     view! {
         <section aria-labelledby="attention-title">

@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use crate::run::vm::{NO_SUCH_RUN, NOTHING_RAN, RunPage, RunState, RunVm, TaskVm, page, run_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice};
+use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 
@@ -30,7 +30,7 @@ pub fn RunView(page: RunPage) -> AnyView {
             </p>
         }
         .into_any(),
-        RunState::Loading => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
+        RunState::Loading => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
         <section aria-labelledby=labelled>

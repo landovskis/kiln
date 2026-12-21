@@ -14,7 +14,7 @@ use crate::issue::vm::{
 use crate::shared::browser::{BrowserApi, use_feed};
 use crate::shared::runs::RunLineVm;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, RunLine};
+use crate::shared::widgets::{FreshnessLine, Notice, RunLine, Waiting};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 const NO_RUNS: &str = "No runs recorded yet.";
@@ -46,7 +46,7 @@ pub fn IssueView(page: IssuePage) -> AnyView {
             </p>
         }
         .into_any(),
-        IssueState::Loading => view! { <p class="muted">{FIRST_READING}</p> }.into_any(),
+        IssueState::Loading => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
         <section aria-labelledby=labelled>
@@ -226,7 +226,7 @@ fn TokenPanel(key: String) -> impl IntoView {
 pub fn HiddenPanelView(panel: PanelVm, on_open: Callback<()>, on_close: Callback<()>, on_submit: Callback<NodeRef<leptos::html::Input>>) -> AnyView {
     let open = panel.open.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_open.run(())>{label}</button> });
     let close = panel.close.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_close.run(())>{label}</button> });
-    let busy = panel.busy.map(|text| view! { <p class="muted" role="status">{text}</p> });
+    let busy = panel.busy.map(|text| view! { <Waiting text=text /> });
     let message = panel.message.map(|text| view! { <p class="notice" role="status">{text}</p> });
     let form = panel.form.map(|form| view! { <TokenForm label=form.label submit=form.submit on_submit=on_submit /> });
     let report = panel.report.map(|report| {
@@ -605,7 +605,7 @@ mod tests {
         let h = panel_html(&state);
         assert!(said(&h).contains("Checking the token."), "{h}");
         assert!(tags(&h, "input").is_empty() && tags(&h, "form").is_empty() && tags(&h, "button").is_empty(), "{h}");
-        assert_eq!(attr(tags(&h, "p").iter().find(|t| attr(t, "role").is_some()).expect("a status"), "role"), Some("status"));
+        assert!(tags(&h, "div").iter().any(|t| attr(t, "role") == Some("status")), "{h}");
     }
 
     fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
