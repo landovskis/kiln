@@ -36,6 +36,9 @@ pub(crate) const SANDBOX_PREFIX: &str = "kiln-";
 const PROVIDER: &str = "claude";
 /// The restricted user's home inside the sandbox.
 pub(crate) const HOME: &str = "/home/station";
+/// The restricted user's runtime folder (`XDG_RUNTIME_DIR`), in its home. sbx sets one that belongs to the image's own user, where
+/// the restricted user cannot write, and `just` writes every scripted recipe there before it runs it.
+pub(crate) const RUNTIME_DIR: &str = "/home/station/.run";
 /// Each setup command is quick; this stops one from hanging the run.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -653,6 +656,7 @@ fn execute(
 
     let mut env = command.env.clone();
     env.push(("HOME".to_string(), HOME.to_string()));
+    env.push(("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()));
     env.extend(extra_env);
     let timeout = Duration::from_secs(cfg.timeout_seconds);
     match sandbox.exec(name, ExecUser::Uid(cfg.restricted_uid), &env, Some(clone.as_str()), &claude_argv(command, cfg.timeout_seconds), timeout) {
@@ -1136,7 +1140,8 @@ mod tests {
             _ => None,
         });
         let (env, workdir, argv, name) = claude.unwrap();
-        assert_eq!(env, vec![("HOME".to_string(), "/home/station".to_string())]);
+        // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
+        assert_eq!(env, vec![("HOME".to_string(), "/home/station".to_string()), ("XDG_RUNTIME_DIR".to_string(), "/home/station/.run".to_string())]);
         assert_eq!(workdir.as_deref(), Some("/srv/repo"));
         assert_eq!(name, run.sandbox);
         assert_eq!(

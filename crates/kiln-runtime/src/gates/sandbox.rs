@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
 use crate::sandbox::claude_cmd::new_nonce;
-use crate::sandbox::runner::{HOME, describe, named};
+use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
 use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxSpec, Sbx, install_signal_handlers, interrupted};
 
 /// The prefix of every gate sandbox's name; the sweep at the start of a job removes the stale ones.
@@ -259,6 +259,7 @@ pub(crate) fn base_env() -> Vec<(String, String)> {
         ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
         ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
         ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
+        ("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()),
     ]
 }
 
@@ -927,8 +928,10 @@ mod tests {
         assert_eq!(*user, ExecUser::Uid(2001));
         let mut keys: Vec<&str> = run_env.iter().map(|(k, _)| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME"]);
+        assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME", "XDG_RUNTIME_DIR"]);
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
+        assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
         assert_eq!(get("DATABASE_URL"), Some(&URL["DATABASE_URL=".len()..]));
         assert_eq!(get("E2E_PORT"), Some("8140"));
         assert_eq!(argv[..3], ["python3", GATE_PY, "green"]);
@@ -1187,6 +1190,7 @@ mod tests {
             ("npm_config_userconfig", "/opt/kiln/home/npmrc"),
             ("npm_config_globalconfig", "/opt/kiln/home/npmrc-global"),
             ("HOME", HOME),
+            ("XDG_RUNTIME_DIR", "/home/station/.run"),
         ];
         for call in &fetches {
             let Call::Exec { user, env, workdir, .. } = call else { unreachable!() };
