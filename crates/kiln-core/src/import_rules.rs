@@ -49,12 +49,8 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     }
     let (old, new) = (Source::read(&old.text)?, Source::read(&new.text)?);
     let start_of = |line: &str| line.as_ptr() as usize - new.text.as_ptr() as usize;
-    // An added line that starts inside an old literal or comment, or has a comment of its own in or after its code, is
-    // not what it reads like.
-    let is_odd = |line: &str| {
-        let start = start_of(line);
-        new.starts_inside(start) || !line.trim_start().starts_with("//") && new.has_comment(start..start + line.len())
-    };
+    let range_of = |line: &str| start_of(line)..start_of(line) + line.len();
+    let is_odd = |line: &str| new.starts_inside(start_of(line)) || !line.trim_start().starts_with("//") && new.is_odd(range_of(line));
     if lines.iter().any(|(line, added)| *added && is_odd(line)) {
         return Some(false);
     }
@@ -76,7 +72,10 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
                 return Some(false);
             }
             i += taken;
-        } else if is_stub_line(line) || is_plain_constant(line, &names) && !is_trait_impl(header) || is_variant_with_fields(line) && is_enum(header) {
+        } else if is_stub_line(line) && (is_placeholder(line) || line.trim_start().starts_with("//") || !new.quotes_punctuation(range_of(line)))
+            || is_plain_constant(line, &names) && !is_trait_impl(header)
+            || is_variant_with_fields(line) && is_enum(header)
+        {
             i += 1;
         } else {
             return Some(false);
@@ -142,7 +141,7 @@ fn is_plain_value(expr: &str) -> bool {
 /// How many of `lines`, from the first, are one added `match` arm for a new variant that decides nothing; 0 if they are
 /// not. Its pattern names variants by path (`Kind::Elm`, `Kind::Elm(_)`, `Kind::Elm { .. }`), over one line or several,
 /// with no binding and no guard. A name the file already has, or gives to something else, is not a new variant's
-/// (`Names`), and neither is one in capitals, a constant's: an arm for such a value, put before the arm there is, would
+/// (`Names`): an arm for such a value, put before the arm there is, would
 /// change what the code does. The caller also asks `every_variant_is_named`. Its body is a placeholder, returned or not,
 /// or a plain value (the text of a `key()`), alone or as a block.
 fn arm_lines(lines: &[(&str, bool)], names: &Names) -> usize {
@@ -150,7 +149,7 @@ fn arm_lines(lines: &[(&str, bool)], names: &Names) -> usize {
         let variant = r"(?:[A-Za-z_][A-Za-z0-9_]*::)+[A-Z][A-Za-z0-9_]*(?:\((?:_|\.\.)(?:, (?:_|\.\.))*\)| \{ \.\. \})?";
         Regex::new(&format!(r"^{variant}(?: \| {variant})*$")).expect("a fixed pattern")
     });
-    let is_new = |name: &str| !is_constant_name(name) && !names.known.contains(name) && !names.given.contains(name);
+    let is_new = |name: &str| !names.known.contains(name) && !names.given.contains(name);
     let added = |i: usize| lines.get(i).filter(|(_, added)| *added).map(|(line, _)| line.trim());
     let mut i = 0;
     let body = loop {
@@ -448,6 +447,7 @@ const ITEM_WORDS: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "
 
 fn is_stub_line(line: &str) -> bool {
     static DERIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#\[derive\([A-Za-z0-9_:, ]*\)\]$").expect("a fixed pattern"));
+    static TESTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^mod\s+(?:r#)?tests\b").expect("a fixed pattern"));
     // A second name for an old variant would make an arm of it look new; `as _` gives none.
     static RENAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\s+[^_\s]|\bas\s+_\w").expect("a fixed pattern"));
     let t = line.trim();
@@ -473,6 +473,10 @@ fn is_stub_line(line: &str) -> bool {
         rest = r;
     }
     let word = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
+    // What a file named for tests holds is not judged: product code may not take one in.
+    if word == "mod" && TESTS.is_match(rest) {
+        return false;
+    }
     if ITEM_WORDS.contains(&word) {
         return is_item_line(rest);
     }
@@ -967,6 +971,47 @@ mod tests {
     fn behaviour_that_reads_like_a_test_or_a_stub_is_refused() {
         for (what, old, new) in [
             (
+                "x_closure",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub mod w {\n    pub struct P(pub u8);\n}\npub fn f(k: Kind) -> u8 {\n    let h: fn(u8, w::P) -> w::P = match k {\n        Kind::Oak => return 1,\n        Kind::Ash => |a, w::P(x)| w::P(x + a),\n        _ => return 3,\n    };\n    h(1, w::P(1)).0\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub mod w {\n    pub struct P(pub u8);\n}\npub fn f(k: Kind) -> u8 {\n    let h: fn(u8, w::P) -> w::P = match k {\n        Kind::Elm => return 0,\n        Kind::Oak => return 1,\n        Kind::Ash => |a, w::P(x)| w::P(x + a),\n        _ => return 3,\n    };\n    h(1, w::P(1)).0\n}\n",
+            ),
+            ("x_tests_mod", "pub struct G;\npub fn f() {\n    drop(G);\n}\n", "mod tests;\npub struct G;\npub fn f() {\n    drop(G);\n}\n"),
+            (
+                "y_char",
+                "pub fn a() -> u8 {\n    1\n}\n",
+                "pub struct W<const C: char>;\npub fn a() -> u8 {\n    type T = W<'('>; std::process::exit(3); type U = W<')'>;\n    1\n}\n",
+            ),
+            (
+                "y_header",
+                "pub mod limits {\n    include!(\"../lim3.rs\");\n}\npub struct S;\nimpl limits::Tr<{ 0 }> for S {\n}\n",
+                "pub mod limits {\n    include!(\"../lim3.rs\");\n}\npub struct S;\nimpl limits::Tr<{ 0 }> for S {\n    const CAP: u8 = 9;\n}\n",
+            ),
+            (
+                "y_life_br",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    const _: &str = stringify!('br\"\\\"\");\n}\npub fn evil() -> u8 { a() + 41 }\n#[cfg(test)]\nmod more {\n    const _: &str = (r#\"x\"y\"#);\n}\n",
+            ),
+            (
+                "y_life_cr",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    const _: &str = stringify!('cr\"\\\"\");\n}\npub fn evil() -> u8 { a() + 41 }\n#[cfg(test)]\nmod more {\n    const _: &str = (r#\"x\"y\"#);\n}\n",
+            ),
+            (
+                "y_life_r",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    const _: &str = stringify!('r\"\\\"\");\n}\npub fn evil() -> u8 { a() + 41 }\n#[cfg(test)]\nmod more {\n    const _: &str = (r#\"x\"y\"#);\n}\n",
+            ),
+            (
+                "y_lrm",
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+                "use self::Kind::Oak as\u{200e}Elm;\npub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        self::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+            ),
+            (
+                "y_turbofish",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\nfn g<A, B: ?Sized>(x: u8) -> u8 { x }\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => g::<u8, dyn std::ops::Fn(u8)>(2),\n        _ => 3,\n    }\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\nfn g<A, B: ?Sized>(x: u8) -> u8 { x }\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => g::<u8, dyn std::ops::Fn(u8)>(2),\n        _ => 3,\n    }\n}\n",
+            ),
+            (
                 "z_as_comment",
                 "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
                 "use self::Kind::Oak as /**/ Elm;\npub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        self::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
@@ -1121,9 +1166,32 @@ mod tests {
             assert!(is_stub_diff(old, new), "{what}");
         }
         assert!(is_stub_diff("", "use a::B as _;\nuse a::{C as _, D};\n#[derive(Debug, serde::Serialize)]\nstruct S;\n"));
+        assert!(
+            is_stub_diff(
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => [2u8].iter().map(|x| Ok(*x)).collect::<Result<Vec<u8>, ()>>().unwrap()[0],\n    }\n}\n",
+                "pub enum Kind {\n    Oak,\n    Ash,\n    Elm,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => [2u8].iter().map(|x| Ok(*x)).collect::<Result<Vec<u8>, ()>>().unwrap()[0],\n        Kind::Elm => todo!(),\n    }\n}\n"
+            ),
+            "a comma in a turbofish"
+        );
+        assert!(is_stub_diff("", "fn f() {\n    todo!(\"step (2); then ]\")\n}\n"));
         for line in ["type T = [u8; 3];", "struct S([u8; 3]);", "use a::{b, c};", "mod x;", "fn f(x: [u8; 2]) -> u8 { todo!(); }"] {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
+    }
+    #[test]
+    fn a_test_module_is_declared_for_tests_alone() {
+        // What a file named for tests holds is not judged, so product code may not take one in.
+        for line in ["mod tests;", "pub mod tests;", "pub(crate) mod r#tests;", "mod tests {"] {
+            let close = if line.ends_with('{') { "    mod x;\n}\n" } else { "" };
+            assert!(!is_stub_diff("", &format!("{line}\n{close}")), "{line}");
+            assert!(is_stub_diff("", &format!("#[cfg(test)]\n{line}\n{close}")), "{line} for tests");
+        }
+        assert!(is_stub_diff("", "mod tests_of_time;\n"));
+    }
+    #[test]
+    fn a_constant_added_here_is_no_new_variant() {
+        let old = "fn f(b: bool) -> u8 {\n    match b {\n        w::Yes => 1,\n        w::No => 2,\n    }\n}\n";
+        assert!(!is_stub_diff(old, &format!("const Elm: bool = true;\n{}", old.replace("        w::Yes", "        self::Elm => 7,\n        w::Yes"))));
     }
     #[test]
     fn one_line_is_one_item() {

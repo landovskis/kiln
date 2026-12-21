@@ -73,8 +73,15 @@ impl<'a> Source<'a> {
         start > 0 && matches!(self.kinds[start - 1], Kind::Comment | Kind::Text)
     }
 
-    pub fn has_comment(&self, range: Range<usize>) -> bool {
-        self.kinds[range].contains(&Kind::Comment)
+    /// Whether a line of code is not what it reads like: it holds a comment, or a name or a space that is not ASCII.
+    pub fn is_odd(&self, range: Range<usize>) -> bool {
+        let bytes = &self.text.as_bytes()[range.clone()];
+        self.kinds[range].iter().zip(bytes).any(|(kind, b)| *kind == Kind::Comment || *kind != Kind::Text && !b.is_ascii())
+    }
+
+    /// Whether a literal of `range` holds a bracket or a semicolon, which would be counted as code.
+    pub fn quotes_punctuation(&self, range: Range<usize>) -> bool {
+        range.into_iter().any(|i| self.kinds[i] == Kind::Text && matches!(self.text.as_bytes()[i], b'(' | b')' | b'[' | b']' | b'{' | b'}' | b';'))
     }
 
     /// The first byte of code at or after `i`.
@@ -107,12 +114,17 @@ impl<'a> Source<'a> {
         })
     }
 
+    /// Whether the brace that closes just before `end` is that of a generic argument (`W<{ 0 }>`), not of a block.
+    fn ends_argument(&self, end: usize) -> bool {
+        self.next_code(end).is_some_and(|n| matches!(self.code(n), b'>' | b','))
+    }
+
     /// The code before `end`, back to the last `;`, `{` or `}` outside brackets: the header of a block.
     fn header(&self, end: usize) -> String {
         let mut depth = 0;
         let stop = (0..end).rev().find(|&i| {
             let b = self.code(i);
-            if depth == 0 && matches!(b, b';' | b'{' | b'}') {
+            if depth == 0 && (matches!(b, b';' | b'{') || b == b'}' && !self.ends_argument(i + 1)) {
                 return true;
             }
             depth -= bracket(b);
@@ -149,13 +161,17 @@ impl<'a> Source<'a> {
         let mut i = open + 1;
         while let Some(start) = self.next_code(i).filter(|s| *s < end) {
             let at = self.top_level(start..end, arrow)?;
+            // The body before it was cut at a comma of its own.
+            if self.top_level(start..at, |j| self.code(j) == b',').is_some() {
+                return None;
+            }
             patterns.push(self.code_only(start..at).trim().to_string());
             let body = self.next_code(at + 2)?;
             i = if self.code(body) == b'{' {
                 let after = self.closing(body)? + 1;
                 self.next_code(after).filter(|n| self.code(*n) == b',').map_or(after, |n| n + 1)
             } else {
-                let comma = self.top_level(body..end, |j| self.code(j) == b',').unwrap_or(end);
+                let comma = self.body_end(body, end)?;
                 // A body that ends in a brace needs no comma (`unsafe { 1 }`): the next arm would be read as part of it.
                 if self.top_level(body..comma, arrow).is_some() {
                     return None;
@@ -164,6 +180,30 @@ impl<'a> Source<'a> {
             };
         }
         Some(patterns)
+    }
+
+    /// The comma that ends the arm's body at `from`, or `end`; one in a turbofish (`collect::<Result<A, B>>()`) does not.
+    fn body_end(&self, mut from: usize, end: usize) -> Option<usize> {
+        loop {
+            let is_turbofish = |i: usize| self.code(i) == b'<' && self.text[..i].ends_with("::");
+            let at = self.top_level(from..end, |i| self.code(i) == b',' || is_turbofish(i)).unwrap_or(end);
+            if at == end || self.code(at) == b',' {
+                return Some(at);
+            }
+            let mut depth = 0;
+            let close = (at..end).find(|&i| {
+                match self.code(i) {
+                    b'<' => depth += 1,
+                    b'>' if self.code(i - 1) != b'-' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })?;
+            if self.code_only(at..close).contains(['{', ';', '=']) {
+                return None;
+            }
+            from = close + 1;
+        }
     }
 
     /// Whether an item can start at `at`: first in the file or a block, after another item or statement, or after an
@@ -242,8 +282,7 @@ impl<'a> Source<'a> {
             return Some(end + 1);
         }
         let end = self.closing(end)? + 1;
-        let is_argument = self.next_code(end).is_some_and(|n| matches!(self.code(n), b'>' | b','));
-        (!is_argument).then_some(end)
+        (!self.ends_argument(end)).then_some(end)
     }
 
     /// The file without each item under `#[cfg(test)]` or `#[cfg(all(test, ..))]`; never `any(test, ..)` or `not(test)`,
@@ -273,6 +312,13 @@ impl<'a> Source<'a> {
 
 /// Where each token of `text` is, in order, and what it is; a bracket is a token of its own.
 fn tokens(text: &str) -> Option<Vec<(Range<usize>, Kind)>> {
+    let found = lex(text);
+    // The lexer keeps each text it has read until told otherwise, and the daemon runs for weeks.
+    invalidate_current_thread_spans();
+    found
+}
+
+fn lex(text: &str) -> Option<Vec<(Range<usize>, Kind)>> {
     let stream: TokenStream = text.parse().ok()?;
     let mut found: Vec<(Range<usize>, Kind)> = Vec::new();
     let mut open = vec![(stream.into_iter(), None)];
@@ -287,6 +333,12 @@ fn tokens(text: &str) -> Option<Vec<(Range<usize>, Kind)>> {
         if found.last().is_some_and(|(last, _)| range.start < last.end) {
             continue;
         }
+        // A lifetime against a string (`'r"x"`): Rust ends the lifetime at the quote, this lexer reads `r"x"`.
+        if matches!(token, TokenTree::Literal(_))
+            && found.last().is_some_and(|(last, _)| last.end == range.start && text[..last.end].ends_with('\'') && last.len() == 1)
+        {
+            return None;
+        }
         match token {
             TokenTree::Group(group) => {
                 found.push((group.span_open().byte_range(), Kind::Code));
@@ -297,8 +349,6 @@ fn tokens(text: &str) -> Option<Vec<(Range<usize>, Kind)>> {
             _ => found.push((range, Kind::Code)),
         }
     }
-    // The lexer keeps each text it has read until told otherwise, and the daemon runs for weeks.
-    invalidate_current_thread_spans();
     Some(found)
 }
 
@@ -439,5 +489,8 @@ mod tests {
         assert_eq!(patterns(src).unwrap(), ["A | B", "C { x, .. } if y", "D", "_"]);
         assert_eq!(patterns("{ A, B }"), None);
         assert_eq!(patterns("{ A => unsafe { 1 } _ => 2, }"), None);
+        assert_eq!(patterns("{ A => |a, B(x)| B(x), _ => 2, }"), None, "a comma between a closure's parameters");
+        assert_eq!(patterns("{ A => f::<B<C, D>, fn(u8) -> E>(1), _ => a::<{ 1 }>(), }").as_deref(), None, "a block in a turbofish");
+        assert_eq!(patterns("{ A => f::<B<C, D>, fn(u8) -> E>(1), _ => a < b, }").unwrap(), ["A", "_"]);
     }
 }
