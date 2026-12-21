@@ -142,7 +142,7 @@ impl ClaudeImplementStations<'_> {
         let Some(gate) = implement.gate_sandbox.as_ref() else {
             return Ran::Failed("[implement.gate_sandbox] is required: the red test-writer runs the branch's code in a gate sandbox".to_string());
         };
-        let block = red_block(brief, &self.cfg.github_base, problems);
+        let block = red_block(brief, &self.base_ref(), problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
         let job = red_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
         ran(self.exec(&job), code_answers::parse_red)
@@ -164,7 +164,7 @@ impl ClaudeImplementStations<'_> {
         let Some(gate) = implement.gate_sandbox.as_ref() else {
             return Ran::Failed("[implement.gate_sandbox] is required: the implementer runs the branch's code in a gate sandbox".to_string());
         };
-        let block = implement_block(brief, &self.cfg.github_base, red, problems);
+        let block = implement_block(brief, &self.base_ref(), red, problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
         let job = implement_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
         ran(self.exec(&job), code_answers::parse_implement)
@@ -222,7 +222,7 @@ mod tests {
         let text = issue();
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
-        let block = red_block(&brief, "main", None);
+        let block = red_block(&brief, "origin/main", None);
         let secrets = vec!["s3cret".to_string()];
         let job = red_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::TestWriter, StationMode::Red, Some(Role::Gate)));
@@ -237,7 +237,7 @@ mod tests {
         // The block is the brief of every station (no factory record) with the port, and no problems on the first round.
         assert!(block.contains("Flow: code") && block.contains("## Change") && block.contains("E2E_PORT: 20012"), "{block}");
         assert!(!block.contains("the plan\n") && !block.contains("previous attempt"), "{block}");
-        let again = red_block(&brief, "main", Some("FAIL red gate: a_test passes"));
+        let again = red_block(&brief, "origin/main", Some("FAIL red gate: a_test passes"));
         assert!(again.contains("previous attempt") && again.contains("FAIL red gate: a_test passes"), "{again}");
     }
 
@@ -250,7 +250,7 @@ mod tests {
         let work = PathBuf::from("/host/worktrees/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
-        let (red_text, implement_text) = (red_block(&brief, "main", None), implement_block(&brief, "main", &red, None));
+        let (red_text, implement_text) = (red_block(&brief, "origin/main", None), implement_block(&brief, "origin/main", &red, None));
         let main = Path::new("/srv/main");
         // Each block is paired with its own job: the job's sandbox is provisioned, so its clone is at CLONE.
         let jobs = [
@@ -263,7 +263,7 @@ mod tests {
             assert!(!block.contains("/host/worktrees"), "the host path is not inside the sandbox: {block}");
         }
         // An unprovisioned station's clone is made at the issue's own path, so that is the path it is told.
-        let plain = brief_block_for(&brief, "main", None);
+        let plain = brief_block_for(&brief, "origin/main", None);
         assert!(plain.contains("\nWorktree: /host/worktrees/clm-12\n"), "{plain}");
     }
 
@@ -343,7 +343,7 @@ mod tests {
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
-        let block = implement_block(&brief, "main", &red, None);
+        let block = implement_block(&brief, "origin/main", &red, None);
         let secrets = vec!["s3cret".to_string()];
         let job = implement_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::Implement, StationMode::Default, Some(Role::Gate)));
@@ -357,7 +357,7 @@ mod tests {
         assert!(block.contains("Flow: code") && block.contains("E2E_PORT: 20012"), "{block}");
         assert!(block.contains(&format!("Red commit: {RED}")) && block.contains("FAIL red gate: a_test"), "{block}");
         assert!(!block.contains("Returned with"), "{block}");
-        let again = implement_block(&brief, "main", &red, Some("FAIL green gate: b_test"));
+        let again = implement_block(&brief, "origin/main", &red, Some("FAIL green gate: b_test"));
         assert!(again.contains("Returned with these problems") && again.contains("FAIL green gate: b_test"), "{again}");
     }
 
@@ -403,7 +403,9 @@ mod tests {
         let fake = Fake::answering(done(stream(reply, "[]", false, "ok")));
         let runner = cfg();
         let text = issue();
-        let work = PathBuf::from("/work/clm-12");
+        let work = tmp.path().join("clm-12");
+        std::fs::create_dir_all(&work).unwrap();
+        let fork = crate::shared::testutil::branch_main_has_passed(&work);
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
         let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
@@ -419,14 +421,16 @@ mod tests {
             .expect("the model ran");
         assert!(claude.contains("Review the change.") && claude.contains("Review round: 2") && claude.contains("Flow: code"), "{claude}");
         assert!(claude.contains("FAIL red gate: a_test") && claude.contains("PASS green gate"), "{claude}");
+        // It reads `git diff <base>..<head>`: from the tip of a main that has moved on, that undoes the issues merged since.
+        assert!(claude.contains(&format!("Base ref: {fork}\n")) && !claude.contains("origin/main"), "{claude}");
         // What a review of code asks, `factory-review`'s: the red commit rule, the slice dependencies, the red tests, stored data.
         for asked in ["`Red commit <sha>:`", "Slice dependencies", "`## Slice dependencies`", "red commit's tests against the plan", "changesStoredData"] {
             assert!(claude.contains(asked), "{asked}: {claude}");
         }
         // The other flows' reviewer is not told any of it.
         let docs = Brief { flow: Flow::Docs, ..brief };
-        assert!(!reviewer_block(&docs, "main", 1, "r").contains("Red commit"));
-        assert!(!reviewer_block(&Brief { flow: Flow::Tests, ..brief }, "main", 1, "r").contains("Slice dependencies"));
+        assert!(!reviewer_block(&docs, BASE, 1, "r").contains("Red commit"));
+        assert!(!reviewer_block(&Brief { flow: Flow::Tests, ..brief }, BASE, 1, "r").contains("Slice dependencies"));
     }
 
     #[test]

@@ -117,7 +117,7 @@ fn flow_word(flow: Flow) -> &'static str {
 }
 
 /// What every station is given of the issue: the issue, the flow, the plan, the worktree and the head. For a station
-/// whose sandbox is not provisioned, whose clone is made at the issue's own path.
+/// whose sandbox is not provisioned, whose clone is made at the issue's own path. `base` is a revision.
 fn brief_block(brief: &Brief, base: &str) -> String {
     brief_block_for(brief, base, None)
 }
@@ -130,7 +130,7 @@ fn brief_block_for(brief: &Brief, base: &str, provision: Option<Role>) -> String
         None => brief.dir.display().to_string(),
     };
     format!(
-        "{}\nFlow: {}\nWorktree: {worktree}\nBase ref: origin/{base}\nHead: {}\n\nPlan:\n{}\n",
+        "{}\nFlow: {}\nWorktree: {worktree}\nBase ref: {base}\nHead: {}\n\nPlan:\n{}\n",
         issue_block_all(&without_records(brief.issue)),
         flow_word(brief.flow),
         brief.head,
@@ -337,14 +337,26 @@ fn ran<A>(reply: Reply, parse: fn(&str) -> Result<A, String>) -> Ran<Written<A>>
     }
 }
 
+impl ClaudeImplementStations<'_> {
+    /// The base branch as the issue's worktree knows it.
+    fn base_ref(&self) -> String {
+        format!("origin/{}", self.cfg.github_base)
+    }
+}
+
 impl ImplementStations for ClaudeImplementStations<'_> {
     fn writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<WriterAnswer>> {
-        let block = writer_block(brief, &self.cfg.github_base, problems);
+        let block = writer_block(brief, &self.base_ref(), problems);
         ran(self.run(Station::Writer, brief, &block, Some(answers::WRITER_SCHEMA), true, &[]), answers::parse_writer)
     }
 
     fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
-        let block = code::reviewer_block(brief, &self.cfg.github_base, k, report);
+        // The reviewer reads `git diff <base>..<head>`, so its base is where the branch started, as the gates' is.
+        let base = match fork_of(brief.dir, &self.cfg.github_base) {
+            Ok(base) => base,
+            Err(why) => return Ran::Failed(why),
+        };
+        let block = code::reviewer_block(brief, &base, k, report);
         match ran(self.run(Station::Reviewer, brief, &block, Some(answers::REVIEWER_SCHEMA), false, &[]), answers::parse_reviewer) {
             Ran::Done(written) => Ran::Done(written.answer),
             Ran::Bad(why) => Ran::Bad(why),
@@ -364,7 +376,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
                 }
             }
         }
-        let block = evidence_block(brief, &self.cfg.github_base, captured);
+        let block = evidence_block(brief, &self.base_ref(), captured);
         match ran(self.run(Station::EvidenceCheck, brief, &block, Some(answers::EVIDENCE_CHECK_SCHEMA), false, &files), answers::parse_evidence_check) {
             Ran::Done(written) => Ran::Done(written.answer),
             Ran::Bad(why) => Ran::Bad(why),
@@ -406,7 +418,7 @@ impl ImplementStations for ClaudeImplementStations<'_> {
              whole plan again in which only the `## Faults` section is replaced by faults that those tests can catch (the other sections must stay as they are), \
              or `QUESTION: ...` when you cannot. The tests gate's full report follows the plan.\n"
         );
-        let block = format!("{}\nTests gate full report:\n{full_report}\n", brief_block(brief, &self.cfg.github_base));
+        let block = format!("{}\nTests gate full report:\n{full_report}\n", brief_block(brief, &self.base_ref()));
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
         let job = StationJob {
             station: Station::Planner,
@@ -984,12 +996,12 @@ mod tests {
         let text = issue_with_records();
         let dir = PathBuf::from("/w/clm-7");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Docs, dir: &dir, head: "abc", port: 20007 };
-        let block = writer_block(&brief, "main", Some("FAIL page a.md"));
+        let block = writer_block(&brief, "origin/main", Some("FAIL page a.md"));
         assert!(block.contains("a person says hello") && block.contains("## Change"));
         assert!(!block.contains("the implementer's notes") && !block.contains("the plan\n"), "{block}");
         assert!(block.contains("Returned with these problems") && block.contains("FAIL page a.md"));
         assert!(block.contains("Base ref: origin/main") && block.contains("Head: abc") && block.contains("Worktree: /w/clm-7"));
-        let first = writer_block(&brief, "main", None);
+        let first = writer_block(&brief, "origin/main", None);
         assert!(!first.contains("Returned with"));
     }
 
@@ -1066,7 +1078,7 @@ mod tests {
             shots: vec![Shot { n: 1, caption: "The page".to_string(), file: "page-1.png".to_string(), text: None }],
             skipped: vec!["website/x.css".to_string()],
         };
-        let block = evidence_block(&brief, "main", &captured);
+        let block = evidence_block(&brief, "origin/main", &captured);
         assert!(block.contains("1. The page -> /tmp/evidence/page-1.png"), "{block}");
         assert!(block.contains("not captured: website/x.css"));
     }
