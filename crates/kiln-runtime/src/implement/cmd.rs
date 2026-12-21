@@ -1030,6 +1030,7 @@ mod tests {
         let base = f.base();
         let wt = base.join("worktrees/clm-7");
         std::fs::create_dir_all(&wt).unwrap();
+        crate::shared::testutil::branch_main_has_passed(&wt);
         std::fs::create_dir_all(base.join("main")).unwrap();
         let gate = GateCmd {
             main: base.join("main"),

@@ -220,7 +220,7 @@ pub struct GateReq<'a> {
     /// The issue's database, always given: a gate never inherits Kiln's own.
     pub database_url: &'a str,
     pub now: i64,
-    /// The revision the gate judges the branch's new tests from, when it is not `origin/<base>`: a rejection round's red gate judges
+    /// The revision the gate judges the branch's new tests from, when it is not the commit the branch started from: a rejection round's red gate judges
     /// the tests added since the last head the gates passed (`factory-build` **A rejection round**).
     pub base: Option<&'a str>,
 }

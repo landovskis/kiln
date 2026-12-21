@@ -14,7 +14,7 @@ use crate::config::{Config, GateSandboxConfig};
 use crate::gates::cmd::{GateCmd, GateError, GateRun, SandboxLimits, SandboxRun};
 use crate::gates::sandbox::lease_for;
 use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, TestsReq};
-use crate::implement::real::{DOCS_STEP, HostGates, finished_state, release_finished, sweep_expired, write_private};
+use crate::implement::real::{DOCS_STEP, HostGates, finished_state, fork_of, release_finished, sweep_expired, write_private};
 use crate::implement::workspace::{host_env, issue_number};
 use crate::shared::bgstep::{self, Spawner, StepError, StepState};
 use crate::shared::shell::Cmd;
@@ -108,8 +108,9 @@ impl<'a> SandboxGates<'a> {
 }
 
 impl SandboxGates<'_> {
-    fn base(&self) -> String {
-        format!("origin/{}", self.cfg.github_base)
+    /// The base the request names, or else the commit the branch started from.
+    fn base(&self, req: &GateReq) -> Result<String, GateError> {
+        req.base.map_or_else(|| fork_of(req.dir, &self.cfg.github_base).map_err(GateError::Invalid), |base| Ok(base.to_string()))
     }
 
     /// The command that runs one job: the job file beside the step's logs (private to the user), then Kiln's own executable on it.
@@ -150,17 +151,14 @@ impl SandboxGates<'_> {
     }
 
     fn begin_red(&self, req: &GateReq, restart: bool) -> GateState {
-        self.begin(
-            req,
-            RED_STEP,
-            self.gate.red(&self.limits, req.issue, req.dir, &req.base.map_or_else(|| self.base(), str::to_string), req.round, req.head, req.port),
-            restart,
-        )
+        let run = self.base(req).and_then(|base| self.gate.red(&self.limits, req.issue, req.dir, &base, req.round, req.head, req.port));
+        self.begin(req, RED_STEP, run, restart)
     }
 
     fn begin_green(&self, req: &GreenReq, restart: bool) -> GateState {
         let g = req.gate;
-        self.begin(g, GREEN_STEP, self.gate.green(&self.limits, g.issue, g.dir, &self.base(), g.round, g.head, req.red_sha, g.port), restart)
+        let run = self.base(g).and_then(|base| self.gate.green(&self.limits, g.issue, g.dir, &base, g.round, g.head, req.red_sha, g.port));
+        self.begin(g, GREEN_STEP, run, restart)
     }
 
     /// The plan's faults go to a file under the issue's scratch folder (never the logs, never the worktree), which the runner reads on the host.
@@ -175,7 +173,7 @@ impl SandboxGates<'_> {
         if let Err(e) = write_private(&faults_file, req.faults) {
             return GateState::Error(format!("the plan's faults cannot be written for the gate: {e}"));
         }
-        let run = self.gate.sandbox_tests(&self.limits, g.issue, g.dir, &self.base(), g.round, g.head, &faults_file, req.proved, g.port);
+        let run = self.base(g).and_then(|base| self.gate.sandbox_tests(&self.limits, g.issue, g.dir, &base, g.round, g.head, &faults_file, req.proved, g.port));
         self.begin(g, TESTS_STEP, run, restart)
     }
 }
@@ -356,6 +354,8 @@ mod tests {
         gate: GateCmd,
         store: Store,
         wt: PathBuf,
+        /// Where the issue's branch left `origin/main`, which has moved on since.
+        fork: String,
         sandbox: GateSandboxConfig,
     }
 
@@ -364,6 +364,7 @@ mod tests {
         let root = tmp.path().canonicalize().unwrap();
         let wt = root.join("wts/clm-7");
         std::fs::create_dir_all(&wt).unwrap();
+        let fork = crate::shared::testutil::branch_main_has_passed(&wt);
         std::fs::create_dir_all(root.join("main")).unwrap();
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.worktrees = root.join("wts");
@@ -396,7 +397,7 @@ mod tests {
             registries: vec!["index.crates.io".into()],
             template: None,
         };
-        Rig { _tmp: tmp, root, cfg, gate, store, wt, sandbox }
+        Rig { _tmp: tmp, root, cfg, gate, store, wt, fork, sandbox }
     }
 
     impl Rig {
@@ -447,7 +448,11 @@ mod tests {
             let (_, job) = rig.job_file_of(argv);
             assert_eq!((job.issue.as_str(), job.step.as_str()), ("CLM-7", step));
             assert_eq!((job.workspace.as_path(), job.main.as_path()), (rig.wt.as_path(), rig.gate.main.as_path()));
-            assert_eq!((job.head.as_str(), job.base.as_str(), job.port, job.restricted_uid), (HEAD, "origin/main", 20007, 2001));
+            assert_eq!(
+                (job.head.as_str(), job.base.as_str(), job.port, job.restricted_uid),
+                (HEAD, rig.fork.as_str(), 20007, 2001),
+                "the base is where the branch started, never the tip of main"
+            );
             assert!(job.command.is_none());
         }
         let jobs: Vec<GateSandboxJob> = argvs.iter().map(|a| rig.job_file_of(a).1).collect();
@@ -482,6 +487,20 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_whose_branch_has_no_fork_from_the_base_does_not_start() {
+        let rig = rig();
+        let bare = rig.root.join("wts/clm-8");
+        std::fs::create_dir_all(&bare).unwrap();
+        let spawner = Recorder::default();
+        let (host, gates) = (rig.host(&spawner, 9), rig.sandbox_gates(&spawner, 9));
+        let req = GateReq { dir: &bare, ..rig.request(HEAD, 100) };
+        for state in [gates.red(&req), gates.green(&GreenReq { gate: &req, red_sha: RED }), gates.tests(&tests_req(&req)), host.docs(&req)] {
+            assert!(matches!(&state, GateState::Error(why) if why.contains("origin/main")), "{state:?}");
+        }
+        assert_eq!(spawner.count(), 0);
+    }
+
+    #[test]
     fn docs_still_runs_gate_py_on_the_host() {
         let rig = rig();
         let spawner = Recorder::default();
@@ -492,6 +511,7 @@ mod tests {
         assert_eq!(argvs.len(), 1);
         assert_eq!(argvs[0][0], "python3");
         assert!(argvs[0][1].ends_with(".claude/factory/gate.py") && argvs[0][2] == "docs", "{:?}", argvs[0]);
+        assert!(argvs[0].windows(2).any(|w| w == ["--base", rig.fork.as_str()]), "the base is where the branch started: {:?}", argvs[0]);
         // The docs gate and the issue's database are the host's.
         assert_eq!(routed.database_url("CLM-7", 20007), Ok("postgres://issue7".to_string()));
         // The sandbox gates have no database to give, and never run the docs gate.
