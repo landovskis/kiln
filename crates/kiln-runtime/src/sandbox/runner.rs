@@ -925,6 +925,10 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
         notes.push(denied_note(&denials));
     }
     let mut body = Body { outcome, result: None, model, denials, wasted: false, detail, notes, bundle: None, reply: None, files: Vec::new() };
+    if parsed.as_ref().is_some_and(|p| p.answer_refused) {
+        body.outcome = Outcome::Failed { reason: "invalid result: Claude gave no answer that fits the schema".to_string() };
+        body.detail = "invalid result: no answer fitted the schema".to_string();
+    }
     if body.outcome != Outcome::Succeeded {
         return body;
     }
@@ -1336,6 +1340,22 @@ mod tests {
         let invalid = run(&Fake::answering(done(stream(r#"{"verdict":"maybe"}"#, "[]", false, "ok"))), &store, &[]);
         assert!(reason(&invalid).contains("invalid result"), "{}", reason(&invalid));
         assert!(invalid.result.is_none());
+    }
+
+    #[test]
+    fn an_answer_claude_could_not_fit_to_the_schema_is_a_bad_answer_not_an_error_of_claude() {
+        use crate::intake::pass::is_bad_answer;
+        let (_dir, store) = new_store();
+        // What the CLI ends with once its own check of the answer has refused it too often.
+        let refused = |is_error: bool| {
+            stream("null", "[]", is_error, "").replace(r#""type":"result""#, r#""type":"result","subtype":"error_max_structured_output_retries""#)
+        };
+        for (status, is_error) in [(1, true), (0, true), (0, false)] {
+            let run = run(&Fake::answering(Ok(ExecOutput { status, stdout: refused(is_error), stderr: String::new() })), &store, &[]);
+            assert_eq!(reason(&run), "invalid result: Claude gave no answer that fits the schema", "{status} {is_error}");
+            assert!(is_bad_answer(&reason(&run)) && !run.wasted, "asked once more, then handed back");
+            assert_eq!(store.attempts().last().unwrap().detail, "invalid result: no answer fitted the schema");
+        }
     }
 
     #[test]

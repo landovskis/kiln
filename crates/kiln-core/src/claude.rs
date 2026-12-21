@@ -23,6 +23,9 @@ pub struct StreamResult {
     /// The result event's `result` string; `None` when absent or blank. What a station without a schema returns.
     pub text: Option<String>,
     pub is_error: bool,
+    /// Claude gave up because its answers did not fit the `--json-schema`: a bad answer, not a failure of Claude's.
+    /// The event's `subtype` says so; its value is the one named in the CLI, not yet seen in a captured stream.
+    pub answer_refused: bool,
     pub permission_denials: Vec<String>,
     pub rate_limit_utilization: Option<f64>,
     pub model: Option<String>,
@@ -90,6 +93,7 @@ pub fn parse_stream(output: &str) -> Result<StreamResult, String> {
         text,
         // Fail closed: a result that does not say is not a success.
         is_error: event.get("is_error").and_then(Value::as_bool).unwrap_or(true),
+        answer_refused: event.get("subtype").and_then(Value::as_str) == Some("error_max_structured_output_retries"),
         permission_denials,
         rate_limit_utilization: utilization,
         model,
