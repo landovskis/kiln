@@ -1118,20 +1118,18 @@ mod tests {
 
     #[test]
     fn a_host_git_never_prompts_for_credentials_and_other_programs_get_no_extra_variable() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        // Stand-ins named like the programs: they print the variable instead of doing anything.
-        let make = |name: &str| {
+        // The shell under the programs' names, printing the variable. A link, not a script written here: Linux refuses to
+        // run a file that is open for writing ("Text file busy"), and a child another test forks can still hold it open.
+        let printed = |name: &str| {
             let path = dir.path().join(name);
-            std::fs::write(&path, "#!/bin/sh\necho \"[${GIT_TERMINAL_PROMPT-unset}]\"\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path.to_string_lossy().to_string()
+            std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+            let args = strings(&["-c", "echo \"[${GIT_TERMINAL_PROMPT-unset}]\""]);
+            Process.run(path.to_str().unwrap(), &args, None, Duration::from_secs(5)).unwrap().stdout.trim().to_string()
         };
-        let git = Process.run(&make("git"), &[], None, Duration::from_secs(5)).unwrap();
-        assert_eq!(git.stdout.trim(), "[0]");
+        assert_eq!(printed("git"), "[0]");
         if std::env::var_os("GIT_TERMINAL_PROMPT").is_none() {
-            let other = Process.run(&make("sbx"), &[], None, Duration::from_secs(5)).unwrap();
-            assert_eq!(other.stdout.trim(), "[unset]");
+            assert_eq!(printed("sbx"), "[unset]");
         }
     }
 
