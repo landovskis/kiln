@@ -2,7 +2,7 @@
 //! flow's own step now; a head the merge station moved is gated again with the green gate, carrying the `Fixes rejection:` lines only
 //! while the branch keeps the fix commits; a missing review of the head is the review step's, not a wait for ever.
 
-use kiln_core::implement_text::green_record;
+use kiln_core::implement_text::{green_record, review_record};
 
 use super::accept::{FLOW, LABEL, accept_json, comments_of, eligible, head, ready, run_of};
 use super::code_flow::{Scene, green, handed_back_text, pass_at, red, rig_for};
@@ -207,4 +207,74 @@ fn a_prepared_code_pr_moves_to_review_through_the_whole_pass() {
     let report = rig.run();
     assert!(report.errors.is_empty(), "{report:?}");
     assert_eq!(rig.w.s.borrow().state, "In Review", "{:?}", rig.w.written());
+}
+
+// ------------------------------------------------------------------------------------ the PR's words after a rebase
+
+/// A code PR whose review of `sha(7)` said `stored` and `notes`, then moved by a rebase to a head nobody reviewed.
+fn reviewed_then_rebased(stored: bool, notes: &str) -> Rig {
+    let review = review_record(1, Verdict::Pass, &sha(7), stored, &[], notes).unwrap();
+    let scene = Scene { name: "reviewed, rebased", wt: Some(sha(7)), pr: Some(sha(7)), records: vec![red(9), green(7), review], says: "" };
+    let rig = rig_for(&scene, FLOW);
+    rebased(&rig);
+    ask_ready(&rig, 12);
+    rig
+}
+
+/// The PR's body when the issue moved to review: the last one written, which was before the move.
+fn body_at_review(rig: &Rig) -> String {
+    let report = rig.run();
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert_eq!(rig.w.written().last().map(String::as_str), Some("state In Review"), "{:?}", rig.w.written());
+    rig.w.bodies.borrow().last().cloned().unwrap()
+}
+
+const STORES: &str = "The review says the change alters stored data.";
+
+#[test]
+fn a_rebased_pr_keeps_the_reviews_notes_and_its_stored_data_line() {
+    // The product owner may not judge it (no label), so nothing reviews the new head and a person is asked with what is there.
+    let rig = reviewed_then_rebased(true, "mind the cache");
+    let body = body_at_review(&rig);
+    assert_eq!(rig.w.called("reviewer"), 0);
+    assert!(body.contains(STORES) && body.contains("mind the cache"), "{body}");
+    assert!(body.contains(&format!("The review read the commit {}; the branch was rebased", &sha(7)[..12])), "the commit reviewed: {body}");
+}
+
+#[test]
+fn a_review_of_the_rebased_head_is_in_the_body_before_a_person_is_asked() {
+    let rig = reviewed_then_rebased(false, "an old note");
+    rig.w.s.borrow_mut().labels.push(LABEL.to_string());
+    let answer = ReviewerAnswer { verdict: ReviewVerdict::Pass, findings: vec![], test_notes: "a new note".into(), changes_stored_data: true };
+    rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(answer));
+    let body = body_at_review(&rig);
+    assert_eq!(rig.w.called("reviewer"), 1, "the new head was reviewed");
+    assert!(body.contains(STORES) && body.contains("a new note"), "{body}");
+    assert!(!body.contains("an old note") && !body.contains("The review read the commit"), "{body}");
+    assert_eq!(rig.w.written().iter().filter(|w| w.starts_with("pr edit")).count(), 2, "once for the head, once for its review");
+}
+
+#[test]
+fn a_kill_at_any_write_after_a_rebase_still_ends_with_the_reviews_words_in_the_body() {
+    let writes = {
+        let rig = reviewed_then_rebased(false, "");
+        rig.w.s.borrow_mut().labels.push(LABEL.to_string());
+        rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(stores_data()));
+        body_at_review(&rig);
+        rig.w.written().len()
+    };
+    for n in 1..writes {
+        let rig = reviewed_then_rebased(false, "");
+        rig.w.s.borrow_mut().labels.push(LABEL.to_string());
+        rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(stores_data()));
+        rig.w.kill_after.set(Some(n));
+        assert!(catch_unwind(AssertUnwindSafe(|| rig.run())).is_err(), "{n}");
+        rig.w.kill_after.set(None);
+        let body = body_at_review(&rig);
+        assert!(body.contains(STORES), "killed after write {n}: {body}");
+    }
+}
+
+fn stores_data() -> ReviewerAnswer {
+    ReviewerAnswer { verdict: ReviewVerdict::Pass, findings: vec![], test_notes: String::new(), changes_stored_data: true }
 }

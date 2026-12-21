@@ -91,6 +91,18 @@ pub(super) fn ready(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Next, En
     if !(have && links_evidence(env, id, &head, &files, &body)) {
         return refresh_evidence(env, cx, pr, have);
     }
+    // The body was written before the head had a review, and it has one now: its words are written before a person is asked.
+    let unreviewed = unreviewed_mark(&head);
+    if env.store.mark(id, &unreviewed).map_err(|e| End::Failed(e.to_string()))? == Some(1) && code_flow::evidence::head_reviewed(env, cx) {
+        let saved = match evidence_of_head(env, cx)? {
+            Ok(saved) => saved,
+            Err(next) => return Ok(next),
+        };
+        interrupted(env)?;
+        env.pubr.edit_pr(pr.number, &pr_input(env, cx, &saved)?).map_err(|e| pr_end(&e))?;
+        env.store.set_mark(id, &unreviewed, 0).map_err(|e| End::Failed(e.to_string()))?;
+        return Ok(Next::Again(format!("PR #{} has the words of the review of {head}", pr.number)));
+    }
     match step_zero(env, cx, pr)? {
         Zero::Holds => {}
         Zero::Wait(why) => return Err(End::Waiting(why)),
@@ -110,6 +122,20 @@ pub(super) fn ready(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Next, En
     Ok(Next::Moved(format!("moved to {review}; PR #{} waits for the merge loop", pr.number)))
 }
 
+/// The mark that says the PR's body was written for `head` when no review named it: 1 until the body has that review's words.
+fn unreviewed_mark(head: &str) -> String {
+    format!("body-unreviewed:{head}")
+}
+
+/// The checked evidence of the head, kept from an earlier pass or captured now.
+fn evidence_of_head(env: &ImplementEnv, cx: &Ctx) -> Result<Result<Saved, Next>, End> {
+    let path = saved_path(env, cx.id, &cx.head)?;
+    match load_saved(&path)? {
+        Some(saved) if saved.head == cx.head => Ok(Ok(saved)),
+        _ => capture_and_check(env, cx, &path),
+    }
+}
+
 /// Capture, check, publish and edit the link in, for the head the PR has now. The body is edited once per head: a body that
 /// still does not link the evidence after that, or whose evidence the branch still does not show, is a person's: the mark is
 /// read whether or not files are seen, or a branch that never shows them would publish and edit again every pass.
@@ -125,16 +151,16 @@ fn refresh_evidence(env: &ImplementEnv, cx: &Ctx, pr: &PrRef, have_files: bool) 
             &format!("PR #{} does not link the evidence of {} even after its body was edited.", pr.number, cx.head),
         );
     }
-    let path = saved_path(env, id, &cx.head)?;
-    let saved = match load_saved(&path)? {
-        Some(saved) if saved.head == cx.head => saved,
-        _ => match capture_and_check(env, cx, &path)? {
-            Ok(saved) => saved,
-            Err(next) => return Ok(next),
-        },
+    let saved = match evidence_of_head(env, cx)? {
+        Ok(saved) => saved,
+        Err(next) => return Ok(next),
     };
     publish_once(env, cx, &saved, !have_files)?;
     interrupted(env)?;
+    // Before the edit, so that a pass killed after it still finds the mark.
+    if cx.flow == Flow::Code && !code_flow::evidence::head_reviewed(env, cx) {
+        env.store.set_mark(id, &unreviewed_mark(&cx.head), 1).map_err(|e| End::Failed(e.to_string()))?;
+    }
     env.pubr.edit_pr(pr.number, &pr_input(env, cx, &saved)?).map_err(|e| pr_end(&e))?;
     env.store.set_mark(id, &edited, (env.now)()).map_err(|e| End::Failed(e.to_string()))?;
     Ok(Next::Again(format!("the evidence of {} is published and linked from PR #{}", cx.head, pr.number)))
