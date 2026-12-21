@@ -165,10 +165,10 @@ pub(crate) fn apply_env(command: &mut Command, cmd: &Cmd) {
     command.env("GIT_TERMINAL_PROMPT", "0");
 }
 
-/// Kills what is left of the process group a finished or killed command led; the command itself has been waited for.
-pub(crate) fn kill_leftovers(pid: u32) {
+/// Kills what is left of the process group that `program` led as `pid`; the program itself has been waited for.
+pub(crate) fn kill_leftovers(program: &str, pid: u32) {
     if let Err(why) = kill_group(pid) {
-        eprintln!("kiln: {why}");
+        eprintln!("kiln: {program} left processes behind: {why}");
     }
 }
 
@@ -223,13 +223,13 @@ impl Shell for RealShell {
         if status.is_none() {
             let _ = child.kill();
             let _ = child.wait();
-            kill_leftovers(pid);
+            kill_leftovers(&cmd.program, pid);
         }
         // A child of the program may still hold a pipe open: wait a little, then stop it.
         let grace = Instant::now() + DRAIN_GRACE;
         let finished = [&stdout.done, &stderr.done].iter().all(|done| done.recv_timeout(grace.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
-            kill_leftovers(pid);
+            kill_leftovers(&cmd.program, pid);
         }
         hand_over(true);
         let mut stderr = text(&stderr.bytes);

@@ -162,7 +162,7 @@ impl Process {
         let Some(status) = status else {
             let _ = child.kill();
             let _ = child.wait();
-            kill_leftovers(pid);
+            kill_leftovers(program, pid);
             return Err(if was_interrupted { SandboxError::Interrupted } else { SandboxError::TimedOut });
         };
         // The program is gone, but a child of it may still hold a pipe open. Wait a
@@ -172,7 +172,7 @@ impl Process {
         let (stderr, err_done) = (stderr.bytes, stderr.done);
         let finished = [out_done, err_done].iter().all(|done| done.recv_timeout(drain_deadline.saturating_duration_since(Instant::now())).is_ok());
         if !finished {
-            kill_leftovers(pid);
+            kill_leftovers(program, pid);
         }
         drop(writer);
         let text = |bytes: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
