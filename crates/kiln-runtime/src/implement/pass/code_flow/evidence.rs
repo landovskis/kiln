@@ -37,25 +37,46 @@ pub(in crate::implement::pass) struct Parts {
     pub unknowns: Vec<String>,
 }
 
-/// The newest counting review record of the head: its notes (what follows the findings) and whether it says the change stores data.
-fn review_words(env: &ImplementEnv, cx: &Ctx) -> (String, bool) {
+/// What the PR says of its review.
+#[derive(Default)]
+struct ReviewWords {
+    /// What follows the findings.
+    notes: String,
+    /// It says the change stores data.
+    stores_data: bool,
+    /// The commit it read, when that is not the head: the merge station moved the branch since.
+    earlier: Option<String>,
+}
+
+/// Whether a review that counts names the head.
+pub(in crate::implement::pass) fn head_reviewed(env: &ImplementEnv, cx: &Ctx) -> bool {
+    cx.facts.records.iter().any(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == cx.head))
+}
+
+/// The newest counting review record of the head, or the newest of all when the head has none (a rebase or a fix of the merge station
+/// moved it past the one that was reviewed).
+fn review_words(env: &ImplementEnv, cx: &Ctx) -> ReviewWords {
     let newest = cx
         .facts
         .records
         .iter()
-        .filter(|r| env.trust.counts(r) && matches!(&r.kind, RecordKind::Review { sha, .. } if *sha == cx.head))
-        .max_by_key(|r| (r.created_at, r.comment_id.clone()));
-    let Some(body) = newest.and_then(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id)).map(|c| c.body.as_str()) else {
-        return (String::new(), false);
+        .filter(|r| env.trust.counts(r))
+        .filter_map(|r| if let RecordKind::Review { sha, .. } = &r.kind { Some((*sha == cx.head, r.created_at, &r.comment_id, sha)) } else { None })
+        .max();
+    let Some((at_head, _, id, sha)) = newest else {
+        return ReviewWords::default();
+    };
+    let Some(body) = cx.text.comments.iter().find(|c| c.id == *id).map(|c| c.body.as_str()) else {
+        return ReviewWords::default();
     };
     let notes: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).skip(2).filter(|l| !l.starts_with("- `")).collect();
     let notes: String = notes.join(" ").chars().take(NOTES_CAP).collect();
-    (notes, parse_changes_stored_data(body) == Some(true))
+    ReviewWords { notes, stores_data: parse_changes_stored_data(body) == Some(true), earlier: (!at_head).then(|| sha.clone()) }
 }
 
 pub(in crate::implement::pass) fn pr_parts(env: &ImplementEnv, cx: &Ctx, shots: &[Shot]) -> Result<Parts, End> {
     let release = release_of(&cx.plan).ok_or_else(|| End::Failed("the plan names no release level, so the PR's Release line is not known".to_string()))?;
-    let (notes, stores_data) = review_words(env, cx);
+    let ReviewWords { notes, stores_data, earlier } = review_words(env, cx);
     let mut unknowns = Vec::new();
     if shots.iter().any(|s| s.file.ends_with(".png")) {
         unknowns.push("The screenshots are the initial loads of the changed pages, not the feature exercised.".to_string());
@@ -67,6 +88,10 @@ pub(in crate::implement::pass) fn pr_parts(env: &ImplementEnv, cx: &Ctx, shots: 
     }
     if stores_data {
         unknowns.push("The review says the change alters stored data.".to_string());
+    }
+    if let Some(sha) = earlier {
+        let sha: String = sha.chars().take(12).collect();
+        unknowns.push(format!("The review read the commit {sha}; the branch was rebased or fixed since, and the head has no review of its own."));
     }
     Ok(Parts { release, surface: "Product code, its tests and its strings: the files the diff touches", unknowns })
 }

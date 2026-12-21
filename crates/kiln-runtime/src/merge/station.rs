@@ -4,8 +4,9 @@
 //! pass from GitHub, Sonar, the issue's worktree and the counters of `implement_rounds`.
 //!
 //! The pass, in order: (1) the PR is open, not a draft and on the base, and the worktree is at its head (or ahead of it by a
-//! fix that was imported and not yet pushed); (2) `main` is merged in by a rebase that keeps the file set, pushed with a lease
-//! naming the old head, a conflict being a hand-back and never a force push; (3) CI is read: pending waits; (4) Sonar is
+//! fix that was imported and not yet pushed; a rebase of Kiln's own that never reached GitHub is undone first); (2) `main` is
+//! merged in by a rebase that keeps the file set, pushed with a lease naming the old head, a conflict being a hand-back and never
+//! a force push; (3) CI is read: pending waits; (4) Sonar is
 //! read for the head; (5) a failing check or a finding goes to the `merge` station, whose commits come back only through the
 //! import checks and the project's own checks before a plain push; (6) ready means every check green, no finding and
 //! `mergeStateStatus` `CLEAN`.
@@ -239,11 +240,18 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
         );
     }
     env.git.fetch().map_err(|e| wait(env, issue, &format!("git fetch failed: {e}")))?;
+    // A pass stopped between its rebase and the push left the worktree rebased: back to the PR's head, and on from there.
+    if let Err(e) = undo_rebase(env, issue, &state.head) {
+        return hand_back(env, pr, &format!("the rebase of {} that was not pushed cannot be undone: {e}", state.head));
+    }
     let local = env.git.rev_parse("HEAD").or_else(|e| hand_back(env, pr, &format!("the worktree head cannot be read: {e}")))?;
     if local != state.head {
         // A fix that was imported and not yet pushed leaves the worktree ahead of the PR: carry on from its checks.
         let ahead = env.git.merge_base(&state.head, &local).is_ok_and(|base| base == state.head);
         if !ahead {
+            if env.git.current_branch().and_then(|b| env.git.rev_parse(&format!("refs/remotes/origin/{b}"))).is_ok_and(|on_origin| on_origin == local) {
+                return Ok(wait(env, issue, &format!("PR #{pr}: GitHub does not show the pushed head {local} yet")));
+            }
             return hand_back(env, pr, &format!("the worktree is at {local} but the PR is at {}: they differ, so nothing was changed", state.head));
         }
         return finish_fix(env, issue, pr, &local);
@@ -349,6 +357,56 @@ fn file_set(env: &PrepEnv, pr: u64, origin: &str) -> Step<BTreeSet<String>> {
     read().or_else(|e| hand_back(env, pr, &format!("the files it changes cannot be read: {e}")))
 }
 
+/// The mark that says Kiln is rebasing the PR's head `old` and has not pushed the result: 1 from before the rebase, 0 once it is over.
+fn rebase_mark(old: &str) -> String {
+    format!("merge-rebase:{old}")
+}
+
+fn rebase_over(env: &PrepEnv, issue: &str, old: &str) -> Result<(), String> {
+    env.store.set_mark(issue, &rebase_mark(old), 0).map_err(|e| e.to_string())
+}
+
+/// What became of a rebase of Kiln's own whose push is not known to have landed.
+#[derive(Debug, PartialEq, Eq)]
+enum Undone {
+    /// The worktree is at the PR's head, as before the rebase (or there was no such rebase).
+    Back,
+    /// Origin has the rebased head: the push landed after all, and the worktree keeps it.
+    Landed,
+    /// The worktree holds a commit that is not of the PR (a person's): it is left as it is.
+    Left,
+}
+
+/// Puts the worktree back at `old`, the PR's head, when Kiln rebased it and the result is not on origin (as last fetched). No commit
+/// is lost: every commit it leaves is the rebased copy of one that `old` has, told by its message.
+fn undo_rebase(env: &PrepEnv, issue: &str, old: &str) -> Result<Undone, String> {
+    let text = |e: crate::git::host::GitError| e.to_string();
+    if env.store.mark(issue, &rebase_mark(old)).map_err(|e| e.to_string())?.is_none_or(|at| at == 0) {
+        return Ok(Undone::Back);
+    }
+    let local = env.git.rev_parse("HEAD").map_err(text)?;
+    if local != old {
+        let branch = env.git.current_branch().map_err(text)?;
+        if env.git.rev_parse(&format!("refs/remotes/origin/{branch}")).map_err(text)? == local {
+            rebase_over(env, issue, old)?;
+            return Ok(Undone::Landed);
+        }
+        let messages = |head: &str| -> Result<Vec<String>, String> {
+            Ok(env.git.commit_messages(&format!("origin/{}..{head}", env.base)).map_err(text)?.into_iter().map(|c| c.message).collect())
+        };
+        let mut originals = messages(old)?;
+        for message in messages(&local)? {
+            let Some(at) = originals.iter().position(|m| *m == message) else {
+                return Ok(Undone::Left);
+            };
+            originals.swap_remove(at);
+        }
+        env.git.return_to(old).map_err(text)?;
+    }
+    rebase_over(env, issue, old)?;
+    Ok(Undone::Back)
+}
+
 /// Step 2. `Some` ends the pass (a push waits for CI on the new head); `None` goes on.
 fn bring_up_to_date(env: &PrepEnv, issue: &str, pr: u64, state: &PrState) -> Step<Option<PrepOutcome>> {
     let origin = format!("origin/{}", env.base);
@@ -366,7 +424,15 @@ fn bring_up_to_date(env: &PrepEnv, issue: &str, pr: u64, state: &PrState) -> Ste
     }
     let before = file_set(env, pr, &origin)?;
     bump(env, issue, KIND_MAIN)?;
-    match env.git.rebase_onto(&origin) {
+    let old = state.head.as_str();
+    let unmarked = |e: String| PrepOutcome::Waiting(format!("the mark of the rebase cannot be written: {e}"));
+    env.store.set_mark(issue, &rebase_mark(old), 1).map_err(|e| unmarked(e.to_string()))?;
+    let rebased = env.git.rebase_onto(&origin);
+    if !matches!(rebased, Ok(RebaseOutcome::Done)) {
+        // Nothing was rebased. The mark goes before a person is asked: a rebase they make is theirs.
+        rebase_over(env, issue, old).map_err(unmarked)?;
+    }
+    match rebased {
         Ok(RebaseOutcome::Done) => {}
         Ok(RebaseOutcome::Conflict) => {
             return hand_back(env, pr, &format!("conflicts with {origin}; the rebase was aborted and nothing was pushed: a person resolves it"));
@@ -375,12 +441,13 @@ fn bring_up_to_date(env: &PrepEnv, issue: &str, pr: u64, state: &PrState) -> Ste
     }
     let after = file_set(env, pr, &origin)?;
     if before != after {
+        let undone = still_rebased(undo_rebase(env, issue, old));
         let names = |a: &BTreeSet<String>, b: &BTreeSet<String>| a.difference(b).take(10).cloned().collect::<Vec<_>>().join(", ");
         return hand_back(
             env,
             pr,
             &format!(
-                "changed its file set when rebased onto {origin} ({} files before, {} after; gone: [{}]; new: [{}]); nothing was pushed, the PR is unchanged",
+                "changed its file set when rebased onto {origin} ({} files before, {} after; gone: [{}]; new: [{}]); nothing was pushed, the PR is unchanged{undone}",
                 before.len(),
                 after.len(),
                 names(&before, &after),
@@ -388,13 +455,34 @@ fn bring_up_to_date(env: &PrepEnv, issue: &str, pr: u64, state: &PrState) -> Ste
             ),
         );
     }
+    let pushed = || {
+        reset_wait(env, issue);
+        Ok(Some(PrepOutcome::Waiting(format!("PR #{pr} was rebased onto {origin} and pushed; waiting for its checks"))))
+    };
     // The lease names the head the PR had before the rebase, which is the head the PR still has on GitHub.
-    match env.pusher.push(Some(&state.head)) {
+    match env.pusher.push(Some(old)) {
         PushOutcome::Pushed => {
-            reset_wait(env, issue);
-            Ok(Some(PrepOutcome::Waiting(format!("PR #{pr} was rebased onto {origin} and pushed; waiting for its checks"))))
+            // A mark that stays names a head the PR no longer has: nothing reads it.
+            let _ = rebase_over(env, issue, old);
+            pushed()
         }
-        PushOutcome::Rejected(why) => hand_back(env, pr, &format!("was rebased but the push was rejected (the branch moved, or is protected): {why}")),
+        PushOutcome::Rejected(why) => {
+            // A push that timed out may have landed: origin says. Without an answer the mark stays, and the next pass asks again.
+            let undone = env.git.fetch().map_err(|e| e.to_string()).and_then(|()| undo_rebase(env, issue, old));
+            if undone == Ok(Undone::Landed) {
+                return pushed();
+            }
+            hand_back(env, pr, &format!("was rebased but the push was rejected (the branch moved, or is protected): {why}{}", still_rebased(undone)))
+        }
+    }
+}
+
+/// What a hand-back adds when the worktree could not be put back at the PR's head.
+fn still_rebased(undone: Result<Undone, String>) -> String {
+    match undone {
+        Ok(Undone::Back) => String::new(),
+        Ok(_) => "; the worktree is still rebased".to_string(),
+        Err(e) => format!("; the worktree is still rebased, and the next pass undoes it: {e}"),
     }
 }
 
@@ -698,11 +786,23 @@ mod tests {
     struct FakePusher {
         calls: RefCell<Vec<Option<String>>>,
         reject: bool,
+        /// The pass is stopped (a panic) as it is about to push.
+        stop: bool,
+        /// The worktree whose branch really goes to its origin, whatever is answered.
+        lands_from: Option<std::path::PathBuf>,
     }
 
     impl Pusher for FakePusher {
         fn push(&self, old_head: Option<&str>) -> PushOutcome {
             self.calls.borrow_mut().push(old_head.map(str::to_string));
+            assert!(!self.stop, "stopped before the push");
+            if let Some(dir) = &self.lands_from {
+                let lease = old_head.map(|sha| format!("--force-with-lease=clm-7-x:{sha}"));
+                let mut args = vec!["push", "-q"];
+                args.extend(lease.as_deref());
+                args.extend(["origin", "refs/heads/clm-7-x:refs/heads/clm-7-x"]);
+                git(dir, &args);
+            }
             if self.reject { PushOutcome::Rejected("rejected: stale info".into()) } else { PushOutcome::Pushed }
         }
     }
@@ -876,6 +976,102 @@ mod tests {
         let text = handed_back(rig.run());
         assert!(text.contains("file set") && text.contains("src/a.rs"), "{text}");
         assert!(rig.pusher.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_rebase_whose_push_was_rejected_is_made_again_by_the_next_pass() {
+        let mut rig = Rig::new();
+        rig.pusher.reject = true;
+        rig.world.main_moves("docs/new.md", "new\n");
+        let old = rig.head();
+        handed_back(rig.run());
+        assert_eq!(rig.head(), old, "nothing was pushed, so the worktree is at the PR's head again");
+        // Whatever stopped the push is put right.
+        rig.pusher = FakePusher { lands_from: Some(rig.world.work.clone()), ..Default::default() };
+        let outcome = rig.run();
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("rebased")), "{outcome:?}");
+        assert_eq!(*rig.pusher.calls.borrow(), vec![Some(old)]);
+        assert_eq!(git(&rig.world.work, &["log", "--format=%s", "-2"]), "change src/a.rs\nchange docs/new.md");
+        assert_eq!(git(&rig.world.work, &["rev-parse", "origin/clm-7-x"]), rig.head());
+        // GitHub shows the new head: the PR goes on from there.
+        rig.pr.state.borrow_mut().head = rig.head();
+        assert_eq!(rig.run(), PrepOutcome::Ready);
+    }
+
+    #[test]
+    fn a_stop_between_the_rebase_and_its_push_is_made_good_by_the_next_pass() {
+        let mut rig = Rig::new();
+        rig.world.main_moves("docs/new.md", "new\n");
+        let old = rig.head();
+        rig.pusher.stop = true;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.run())).is_err());
+        assert_ne!(rig.head(), old, "stopped with the worktree rebased");
+        // Main moves on before the next pass.
+        rig.world.main_moves("docs/newer.md", "newer\n");
+        rig.pusher = FakePusher { lands_from: Some(rig.world.work.clone()), ..Default::default() };
+        let outcome = rig.run();
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("rebased")), "{outcome:?}");
+        assert_eq!(*rig.pusher.calls.borrow(), vec![Some(old)], "the lease is still the PR's own head");
+        assert_eq!(git(&rig.world.work, &["log", "--format=%s", "-3"]), "change src/a.rs\nchange docs/newer.md\nchange docs/new.md");
+    }
+
+    #[test]
+    fn a_rebase_that_changed_the_file_set_is_undone_and_says_the_same_on_the_next_pass() {
+        let rig = Rig::new();
+        rig.world.main_moves("src/a.rs", "pub fn a() {}\n");
+        let old = rig.head();
+        for pass in 1..=2 {
+            let text = handed_back(rig.run());
+            assert!(text.contains("file set") && text.contains("src/a.rs"), "pass {pass}: {text}");
+            assert_eq!(rig.head(), old, "pass {pass}: the commit the rebase dropped is still the branch's");
+        }
+        assert!(rig.pusher.calls.borrow().is_empty());
+        assert_eq!(git(&rig.world.work, &["status", "--porcelain"]), "");
+        assert_eq!(rig.store.round(SHA_WORD, KIND_MAIN).unwrap(), 2, "each pass is one of the bounded returns to main");
+    }
+
+    #[test]
+    fn a_commit_a_person_put_on_a_stopped_rebase_is_never_undone() {
+        let mut rig = Rig::new();
+        rig.world.main_moves("docs/new.md", "new\n");
+        rig.pusher.stop = true;
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.run())).is_err());
+        let theirs = commit_file(&rig.world.work, "src/b.rs", "pub fn b() {}\n");
+        rig.pusher.stop = false;
+        let text = handed_back(rig.run());
+        assert!(text.contains("differ"), "{text}");
+        assert_eq!(rig.head(), theirs);
+    }
+
+    #[test]
+    fn a_rebase_a_person_made_and_did_not_push_is_never_undone() {
+        let rig = Rig::new();
+        rig.world.main_moves("docs/new.md", "new\n");
+        git(&rig.world.work, &["fetch", "-q", "origin"]);
+        git(&rig.world.work, &["rebase", "-q", "origin/main"]);
+        let theirs = rig.head();
+        let text = handed_back(rig.run());
+        assert!(text.contains("differ"), "{text}");
+        assert_eq!(rig.head(), theirs);
+    }
+
+    #[test]
+    fn a_push_that_landed_but_read_as_rejected_is_kept_and_waits_for_github_to_show_it() {
+        let mut rig = Rig::new();
+        rig.pusher = FakePusher { reject: true, lands_from: Some(rig.world.work.clone()), ..Default::default() };
+        rig.world.main_moves("docs/new.md", "new\n");
+        let old = rig.head();
+        let outcome = rig.run();
+        assert!(matches!(&outcome, PrepOutcome::Waiting(why) if why.contains("rebased")), "{outcome:?}");
+        let pushed = rig.head();
+        assert_ne!(pushed, old, "origin has the rebased head, so the worktree keeps it");
+        // GitHub still shows the old head for a moment.
+        let outcome = rig.run();
+        assert!(matches!(&outcome, PrepOutcome::Waiting(_)), "{outcome:?}");
+        assert_eq!(rig.head(), pushed);
+        rig.pr.state.borrow_mut().head = pushed;
+        assert_eq!(rig.run(), PrepOutcome::Ready);
+        assert_eq!(rig.pusher.calls.borrow().len(), 1);
     }
 
     #[test]
@@ -1205,9 +1401,15 @@ mod tests {
     #[test]
     fn a_worktree_that_is_not_the_prs_head_is_a_hand_back_and_nothing_is_touched() {
         let rig = Rig::new();
-        rig.pr.state.borrow_mut().head = "2222222222222222222222222222222222222222".into();
+        // Somebody else pushed to the PR's branch.
+        git(&rig.world.other, &["fetch", "-q", "origin"]);
+        git(&rig.world.other, &["checkout", "-q", "-b", "clm-7-x", "origin/clm-7-x"]);
+        let theirs = commit_file(&rig.world.other, "src/b.rs", "b\n");
+        git(&rig.world.other, &["push", "-q", "origin", "clm-7-x"]);
+        rig.pr.state.borrow_mut().head = theirs;
         let text = handed_back(rig.run());
         assert!(text.contains("they differ"), "{text}");
+        assert_eq!(rig.head(), rig.world.head, "nothing is touched");
         for (state, draft, base) in [("CLOSED", false, "main"), ("OPEN", true, "main"), ("OPEN", false, "other")] {
             let rig = Rig::new();
             *rig.pr.state.borrow_mut() =
