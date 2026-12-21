@@ -1,0 +1,41 @@
+Each guard undone in turn; 'caught' means a test then fails.
+caught | new.starts_inside(start) ||
+caught | new.attribute_above(start).is_some_and(|at| !is_added(at))
+caught | around.get(&start).is_some_and(|b| is_added(b.open))
+caught | keep_first_lines_with_their_items(&mut lines);
+caught | if macros.iter().any(|m| m.contains(&b.open))
+caught | place == Place::Added || !is_trait_impl(header)
+caught | && !hides_a_name(t, header, names)
+caught | if src.has_rest(block.open) {
+caught | && !BLOCK.is_match(header) =>
+caught | (?i)^mod
+caught | if src.text.as_bytes()[block.open] != b'{' {
+caught | is_ident(name) && is_placeholder(value)
+caught | Some(b',') => matches!(before(), Some(b'<' | b',')),
+caught | Some(b',') => matches!(before(), Some(b'<' | b',')),
+caught | && !self.text[..w.start()].ends_with('.')
+caught | b'>' if self.code(i - 1) != b'-'
+caught | || line.ends_with('{');
+caught | && line_around(b.open).is_some_and(|b| is_enum(&new.header(b)))
+caught | (names.is_numbered(&header) || is_ordered(&header))
+caught | (names.is_numbered(&header) || is_ordered(&header))
+caught | (names.is_numbered(&header) || is_ordered(&header))
+caught | Some("trait") => names.called.contains(name),
+caught | Some(_) => names.inherited.contains(name) &&
+caught | is_none_or(|of| names.known.contains(of))
+caught | None => names.borrowed.contains(name),
+caught | !names.called.is_empty() && !t
+caught | && !t.starts_with("pub")
+caught | name == "*" ||
+caught | name == "_" ||
+caught | || names.once.contains(name)
+caught | if !THROUGH.is_match(&code) {
+caught | STD_METHODS.contains(name) ||
+caught | || of_traits.contains(name)
+caught | if !GLOB.is_match(&code) {
+caught | borrowed.retain(|word| PRELUDE.contains(word));
+caught | && follows(i)
+caught | && !hides_a_name(&format!("{header}{{{t}"), "", names)
+caught | || types.contains("Self")
+caught | &ITSELF.replace(t, "{$1")
+caught | ATTRIBUTE.replace_all(header, "")

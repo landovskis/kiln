@@ -1,0 +1,25 @@
+The rule on main (fb7a68c):
+Rust source files that run 461's test-writer changed (names left out):
+  file 1: accepted
+  file 2: refused
+  file 3: refused
+  file 4: refused
+  file 5: refused
+  file 6: refused
+  file 7: refused
+  file 8: refused
+Review cases that hide behaviour: 65, accepted: 31
+Review cases of ordinary edits: 33, accepted: 16
+
+The rule on this branch (fca68b4):
+Rust source files that run 461's test-writer changed (names left out):
+  file 1: accepted
+  file 2: accepted
+  file 3: accepted
+  file 4: accepted
+  file 5: accepted
+  file 6: accepted
+  file 7: accepted
+  file 8: accepted
+Review cases that hide behaviour: 65, accepted: 4
+Review cases of ordinary edits: 33, accepted: 23
