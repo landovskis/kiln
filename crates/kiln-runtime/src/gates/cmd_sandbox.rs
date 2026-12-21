@@ -308,6 +308,7 @@ mod tests {
     use super::*;
     use crate::gates::sandbox::GateSandboxJob;
     use crate::store::Step;
+    use kiln_core::record::Flow;
     use std::cell::RefCell;
     use std::fs::File;
     use std::os::unix::fs::PermissionsExt;
@@ -529,6 +530,50 @@ mod tests {
         assert_eq!(gates.red(&rig.request(HEAD, 101)), GateState::Running);
         assert_eq!(gates.red(&rig.request(HEAD, 102)), GateState::Running);
         assert_eq!(spawner.count(), 1, "polled within its lease, never started a second time");
+    }
+
+    /// Writes what the issue's running `step` said, as its background process does when it ends.
+    fn finishes(rig: &Rig, step: &str, exit: i32, out: &str) {
+        let exit_file = PathBuf::from(rig.store.step("CLM-7", step).unwrap().unwrap().verdict_path.unwrap());
+        std::fs::write(exit_file.with_extension("out"), out).unwrap();
+        std::fs::write(&exit_file, format!("{exit}\n")).unwrap();
+    }
+
+    #[test]
+    fn a_refused_check_of_a_merge_fix_frees_its_slot_and_a_retry_at_the_same_head_runs_the_gate_again() {
+        use crate::merge::real::GateChecks;
+        use crate::merge::station::{CheckState, ProjectChecks};
+
+        let rig = rig();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            let out = std::process::Command::new("git").arg("-C").arg(&rig.wt).args(identity).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["commit", "-q", "--allow-empty", "-m", "red tests\n\nFactory-Red: CLM-7"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the merge station's fix"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        let spawner = Recorder::default();
+        let gates = rig.sandbox_gates(&spawner, 1);
+        let shell = crate::shared::shell::RealShell { interrupted: || false };
+        let now = || 100;
+        let checks = GateChecks { gates: &gates, dir: &rig.wt, flow: Flow::Code, port: 20007, faults: None, now: &now, shell: &shell, base: "main" };
+
+        assert_eq!(checks.run("CLM-7", &head), CheckState::Running);
+        finishes(&rig, GREEN_STEP, 2, "REFUSED green gate\n  problem: the disk is full\n");
+        let CheckState::Failed(why) = checks.run("CLM-7", &head) else { panic!("a refusal is a failed check") };
+        assert!(why.contains("the disk is full"), "{why}");
+        assert_eq!(rig.store.running_heavy(100).unwrap(), 0, "a verdict that was read holds no heavy slot");
+
+        // The disk is put right and the issue is taken up again: the gate judges the same head afresh.
+        assert_eq!(checks.run("CLM-7", &head), CheckState::Running, "the old refusal is not handed back again");
+        assert_eq!(spawner.count(), 2);
+        // A pass stays readable at this head until the pass has recorded it: a stop before the push does not cost another gate.
+        finishes(&rig, GREEN_STEP, 0, "PASS green gate\n");
+        assert_eq!(checks.run("CLM-7", &head), CheckState::Passed);
+        assert_eq!(checks.run("CLM-7", &head), CheckState::Passed);
+        assert_eq!(spawner.count(), 2);
     }
 
     #[test]

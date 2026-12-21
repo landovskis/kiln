@@ -10,9 +10,11 @@ use kiln_core::record::Flow;
 
 use crate::config::Config;
 use crate::gates::cmd::GateVerdict;
+use crate::gates::cmd_sandbox::{GREEN_STEP, TESTS_STEP};
 use crate::git::host::GitHost;
 use crate::git::write::Pub;
 use crate::implement::pass::{GateReq, GateState, Gates, GreenReq, PrepareReq, Preparer, TestsReq};
+use crate::implement::real::DOCS_STEP;
 use crate::merge::station::{
     BranchPusher, BundleImporter, CheckState, MergeStation, PrHost, PrepEnv, PrepOutcome, ProjectChecks, SonarSource, StationResult, prepare_pr,
 };
@@ -90,6 +92,17 @@ impl ProjectChecks for GateChecks<'_> {
                 None => return CheckState::Failed("the plan has no `## Faults` section, so the tests gate cannot be run on the fix".to_string()),
             },
         };
+        // A verdict that is no pass is told once and its lease collected: it holds a heavy slot, and a retry at the same head (the
+        // disk is put right, say) must run the gate, not hear the old verdict. A stop before the hand-back runs the gate again. A pass
+        // keeps its lease until the pass records it (`to_review::ready` reads it at this head), or it would be gated twice.
+        if matches!(&state, GateState::Done { verdict, .. } if *verdict != GateVerdict::Pass) {
+            let step = match self.flow {
+                Flow::Code => GREEN_STEP,
+                Flow::Docs => DOCS_STEP,
+                Flow::Tests => TESTS_STEP,
+            };
+            self.gates.release(issue, step);
+        }
         match state {
             GateState::Running | GateState::Busy => CheckState::Running,
             GateState::Done { verdict: GateVerdict::Pass, .. } => CheckState::Passed,
