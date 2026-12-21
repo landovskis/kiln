@@ -1,9 +1,9 @@
 //! The rules of the code flow that are not about one path: what a stub is, the red commit's trailer, and what the
 //! implementer may change in manifests. Pure functions: the host reads git and the plan, and hands the facts here.
 
-use crate::rust_text::{arm_patterns, code_mask, code_words, enclosing, without_test_items};
+use crate::rust_text::Source;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 /// One commit of a station's bundle, as `git log` gives it. Lists of them are OLDEST FIRST.
@@ -36,17 +36,31 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
 /// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
-    let (Some(old), Some(new)) = (without_test_items(old), without_test_items(new)) else {
-        return false;
-    };
+    adds_only_stubs(old, new).unwrap_or(false)
+}
+
+/// `None` when either file cannot be read.
+fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
+    let old = Source::read(old)?.without_test_items()?;
+    let new = Source::read(new)?.without_test_items()?;
+    let lines = align(&old.text, &new.text)?;
     if new.test_items < old.test_items {
-        return false;
+        return Some(false);
     }
-    let Some(lines) = align(&old.text, &new.text) else {
-        return false;
+    let (old, new) = (Source::read(&old.text)?, Source::read(&new.text)?);
+    let start_of = |line: &str| line.as_ptr() as usize - new.text.as_ptr() as usize;
+    // An added line that starts inside an old literal or comment, or has a comment of its own in or after its code, is
+    // not what it reads like.
+    let is_odd = |line: &str| {
+        let start = start_of(line);
+        new.starts_inside(start) || !line.trim_start().starts_with("//") && new.has_comment(start..start + line.len())
     };
-    let mask = code_mask(&new.text);
-    let names = Names::of(&old.text, &new.text);
+    if lines.iter().any(|(line, added)| *added && is_odd(line)) {
+        return Some(false);
+    }
+    let names = Names::of(&old, &new);
+    let around = new.enclosing();
+    let mut named: HashMap<usize, bool> = HashMap::new(); // `every_variant_is_named` by the braces of the match
     let mut i = 0;
     while i < lines.len() {
         let (line, added) = lines[i];
@@ -54,55 +68,53 @@ pub fn is_stub_diff(old: &str, new: &str) -> bool {
             i += 1;
             continue;
         }
-        let start = line.as_ptr() as usize - new.text.as_ptr() as usize;
-        // The line break before it is not code: the line is inside a literal or a comment.
-        if start > 0 && !mask[start - 1] {
-            return false;
-        }
-        let header = || enclosing(&new.text, &mask, start).map_or(String::new(), |e| e.header);
+        let block = around.get(&start_of(line));
+        let header = block.map_or("", |b| &b.header);
         let taken = arm_lines(&lines[i..], &names);
         if taken > 0 {
-            if !every_variant_is_named(&new.text, &mask, start) {
-                return false;
+            if !block.is_some_and(|b| *named.entry(b.open).or_insert_with(|| every_variant_is_named(&new, b.open, header))) {
+                return Some(false);
             }
             i += taken;
-        } else if is_stub_line(line) || is_plain_constant(line, &names) && !is_trait_impl(&header()) || is_variant_with_fields(line) && is_enum(&header()) {
+        } else if is_stub_line(line) || is_plain_constant(line, &names) && !is_trait_impl(header) || is_variant_with_fields(line) && is_enum(header) {
             i += 1;
         } else {
-            return false;
+            return Some(false);
         }
     }
-    true
+    Some(true)
 }
 
 /// The names an added line may not use as if they were new.
 struct Names<'a> {
     /// The words of the old product code.
     known: HashSet<&'a str>,
-    /// The names a format string of the old file reads: `"{MAX}"`.
-    captured: HashSet<&'a str>,
-    /// What the new product code gives a second name (`use E::Oak as Elm`) or a value: a pattern of one is no variant.
+    /// The words of its strings: a format string reads names (`"{MAX}"`).
+    quoted: HashSet<&'a str>,
+    /// What the new product code gives a value: a pattern of one is no variant. (An added `use` gives no second name.)
     given: HashSet<&'a str>,
 }
 
 impl<'a> Names<'a> {
-    fn of(old: &'a str, new: &'a str) -> Names<'a> {
-        static CAPTURED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\s*([A-Za-z_]\w*)").expect("a fixed pattern"));
-        static GIVEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:as|const|static|type)\s+([A-Za-z_]\w*)").expect("a fixed pattern"));
-        let all = |shape: &Regex, text: &'a str| shape.captures_iter(text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
-        Names { known: code_words(old), captured: all(&CAPTURED, old), given: all(&GIVEN, new) }
+    fn of(old: &Source<'a>, new: &Source<'a>) -> Names<'a> {
+        static GIVEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:const|static|type)\s+([A-Za-z_]\w*)").expect("a fixed pattern"));
+        let given = GIVEN.captures_iter(new.text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
+        Names { known: old.code_words(), quoted: old.quoted_words(), given }
     }
 }
 
-/// Whether the code at `at` is directly in a `match` whose every arm names variants: with no `_`, binding, literal or
-/// range there, the old arms named every variant there was, so one the file does not know is new.
-fn every_variant_is_named(src: &str, mask: &[bool], at: usize) -> bool {
+/// Whether the braces at `open` are those of a `match` whose every arm names variants by path: with no `_`, binding,
+/// literal, range or constant there, the old arms named every variant there was, so one the file does not know is new.
+fn every_variant_is_named(src: &Source, open: usize, header: &str) -> bool {
     static MATCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bmatch\b").expect("a fixed pattern"));
-    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^&?(?:[A-Za-z_]\w*::)*[A-Z]\w*(?:$|\s*[({]|\s+if\b)").expect("a fixed pattern"));
-    let Some(around) = enclosing(src, mask, at).filter(|e| MATCH.is_match(&e.header)) else {
-        return false;
-    };
-    arm_patterns(src, mask, around.open).is_some_and(|patterns| patterns.iter().all(|p| p.split('|').all(|v| NAMED.is_match(v.trim()))))
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^&?(?:[A-Za-z_]\w*::)+([A-Z]\w*)(?:$|\s*[({]|\s+if\b)").expect("a fixed pattern"));
+    let is_variant = |v: &str| NAMED.captures(v.trim()).is_some_and(|c| !is_constant_name(&c[1]));
+    MATCH.is_match(header) && src.arm_patterns(open).is_some_and(|patterns| patterns.iter().all(|p| p.split('|').all(is_variant)))
+}
+
+/// A name in capitals, longer than a variant such as `A` or `B2`.
+fn is_constant_name(name: &str) -> bool {
+    name.len() > 2 && !name.contains(|c: char| c.is_ascii_lowercase())
 }
 
 fn is_enum(header: &str) -> bool {
@@ -138,10 +150,7 @@ fn arm_lines(lines: &[(&str, bool)], names: &Names) -> usize {
         let variant = r"(?:[A-Za-z_][A-Za-z0-9_]*::)+[A-Z][A-Za-z0-9_]*(?:\((?:_|\.\.)(?:, (?:_|\.\.))*\)| \{ \.\. \})?";
         Regex::new(&format!(r"^{variant}(?: \| {variant})*$")).expect("a fixed pattern")
     });
-    let is_new = |name: &str| {
-        let is_constant = name.len() > 2 && !name.contains(|c: char| c.is_ascii_lowercase());
-        !is_constant && !names.known.contains(name) && !names.given.contains(name)
-    };
+    let is_new = |name: &str| !is_constant_name(name) && !names.known.contains(name) && !names.given.contains(name);
     let added = |i: usize| lines.get(i).filter(|(_, added)| *added).map(|(line, _)| line.trim());
     let mut i = 0;
     let body = loop {
@@ -182,7 +191,7 @@ fn is_plain_constant(line: &str, names: &Names) -> bool {
         LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = (.*);$").expect("a fixed pattern"));
     SHAPE
         .captures(line.trim())
-        .is_some_and(|c| !names.known.contains(&c[1]) && !names.captured.contains(&c[1]) && is_constant_type(&c[2]) && is_plain_value(&c[3]))
+        .is_some_and(|c| !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && is_plain_value(&c[3]))
 }
 
 /// A type, or an array of one (`[u8; 3]`).
@@ -438,11 +447,14 @@ fn is_placeholder(expr: &str) -> bool {
 const ITEM_WORDS: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "mod"];
 
 fn is_stub_line(line: &str) -> bool {
+    static DERIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#\[derive\([A-Za-z0-9_:, ]*\)\]$").expect("a fixed pattern"));
+    // A second name for an old variant would make an arm of it look new; `as _` gives none.
+    static RENAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\s+[^_\s]|\bas\s+_\w").expect("a fixed pattern"));
     let t = line.trim();
     if t.is_empty() || t.starts_with("//") || matches!(t, "}" | "};" | "}," | ")" | "),") || is_placeholder(t) {
         return true;
     }
-    if t.starts_with("#[derive(") && t.ends_with(")]") {
+    if DERIVE.is_match(t) {
         return true;
     }
     // Strip a visibility and the qualifiers of an item, then see if it is one.
@@ -455,7 +467,7 @@ fn is_stub_line(line: &str) -> bool {
         rest = rest.trim_start();
     }
     if rest.starts_with("use ") {
-        return ends_one_item(rest);
+        return ends_one_item(rest) && !RENAME.is_match(rest);
     }
     while let Some(r) = ["async ", "unsafe ", "const "].iter().find_map(|q| rest.strip_prefix(q)) {
         rest = r;
@@ -955,6 +967,73 @@ mod tests {
     fn behaviour_that_reads_like_a_test_or_a_stub_is_refused() {
         for (what, old, new) in [
             (
+                "z_as_comment",
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+                "use self::Kind::Oak as /**/ Elm;\npub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        self::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+            ),
+            (
+                "z_as_raw",
+                "pub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+                "use self::Kind::Oak as r#Elm;\npub enum Kind {\n    Oak,\n    Ash,\n}\npub fn f(k: Kind) -> u8 {\n    match k {\n        self::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n    }\n}\n",
+            ),
+            (
+                "z_constarm",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        Kind::DEFAULT => 3,\n    }\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        Kind::DEFAULT => 3,\n    }\n}\n",
+            ),
+            (
+                "z_derive",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[derive(Debug)] pub struct Q; pub fn evil() -> u8 { a() + 41 } #[derive(Debug)]\npub struct R;\n",
+            ),
+            (
+                "z_macro_comment",
+                "macro_rules! items { ($($(#[$m:meta])* fn $n:ident() -> u8 $b:block)*) => { $(pub fn $n() -> u8 $b)* } }\nitems! /* all */ {\n    fn a() -> u8 { 1 }\n}\n",
+                "macro_rules! items { ($($(#[$m:meta])* fn $n:ident() -> u8 $b:block)*) => { $(pub fn $n() -> u8 $b)* } }\nitems! /* all */ {\n    fn a() -> u8 { 1 }\n    #[cfg(test)]\n    fn evil() -> u8 { a() + 41 }\n}\n",
+            ),
+            (
+                "z_nocomma",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => unsafe { 2 }\n        _ => 3,\n    }\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => unsafe { 2 }\n        _ => 3,\n    }\n}\n",
+            ),
+            (
+                "z_rawid",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    const _: &str = stringify!(r#r\"\\\"\");\n}\npub fn evil() -> u8 { a() + 41 }\n#[cfg(test)]\nmod more {\n    const _: char = ('\"');\n}\n",
+            ),
+            (
+                "z_rawlife",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\n#[cfg(test)]\nmod tests {\n    const _: &str = stringify!('r#r\"\\\"\");\n}\npub fn evil() -> u8 { a() + 41 }\n#[cfg(test)]\nmod more {\n    const _: char = ('\"');\n}\n",
+            ),
+            (
+                "z_semi_stmt",
+                "pub fn a() -> u8 {\n    1\n}\n",
+                "pub fn a() -> u8 {\n    type T = u8 /* ( */; std::process::exit(3); /* ) */ type U = u8;\n    1\n}\n",
+            ),
+            ("z_semi_type", "pub fn a() -> u8 { 1 }\n", "pub fn a() -> u8 { 1 }\ntype T = u8 /* ( */; pub fn evil() -> T; /* ) */ type U = u8;\n"),
+            (
+                "z_semi_use",
+                "pub fn a() -> u8 { 1 }\n",
+                "pub fn a() -> u8 { 1 }\nuse std::fmt /* ( */ as _; pub fn evil() -> u8 { a() + 41 } /* ) */ use std::fmt as _;\n",
+            ),
+            (
+                "z_trait_arr",
+                "pub mod limits {\n    include!(\"../lim2.rs\");\n}\npub struct S;\nimpl limits::Tr<[u8; 3]> for S {\n}\n",
+                "pub mod limits {\n    include!(\"../lim2.rs\");\n}\npub struct S;\nimpl limits::Tr<[u8; 3]> for S {\n    const CAP: u8 = 9;\n}\n",
+            ),
+            ("z_two_files_b", "", "pub use super::Kind::Oak as Elm;\n"),
+            (
+                "z_upperbind",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        N => N.n(),\n    }\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Elm => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        N => N.n(),\n    }\n}\n",
+            ),
+            (
+                "z_width",
+                "pub mod limits {\n    include!(\"../lim2.rs\");\n}\nuse limits::*;\npub fn show() -> String {\n    format!(\"{:>MAX$}\", 1)\n}\n",
+                "pub mod limits {\n    include!(\"../lim2.rs\");\n}\nuse limits::*;\nconst MAX: usize = 9;\npub fn show() -> String {\n    format!(\"{:>MAX$}\", 1)\n}\n",
+            ),
+            (
                 "generic_param",
                 "pub fn a() -> u8 { 1 }\n",
                 "pub fn a() -> u8 { 1 }\npub fn evil<'a,\n    #[cfg(test)]\n    const N: usize,\n>(x: &'a u8) -> u8 {\n    a() + *x + 41\n}\nuse std::fmt as _;\n",
@@ -1041,6 +1120,7 @@ mod tests {
         ] {
             assert!(is_stub_diff(old, new), "{what}");
         }
+        assert!(is_stub_diff("", "use a::B as _;\nuse a::{C as _, D};\n#[derive(Debug, serde::Serialize)]\nstruct S;\n"));
         for line in ["type T = [u8; 3];", "struct S([u8; 3]);", "use a::{b, c};", "mod x;", "fn f(x: [u8; 2]) -> u8 { todo!(); }"] {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
@@ -1053,6 +1133,7 @@ mod tests {
             "use a::b; use c::d;",
             "struct S; fn f() -> u8 { 0 }",
             ") -> u8; evil();",
+            ") -> u8; fn x() {",
             "struct S; evil(a,",
             "fn f(); evil(",
         ] {
