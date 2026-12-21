@@ -137,10 +137,35 @@ pub fn new_nonce() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Takes `oneOf`, `anyOf` and `allOf` off the top of a schema: the API refuses them there in a tool's input schema. The fields
+/// of each `oneOf` alternative move to the top, so the model still sees them and their types, and the description says which
+/// go together. The code's own check of the answer is the authority on the rules that are lost.
+fn flatten(schema: &mut serde_json::Map<String, serde_json::Value>) {
+    schema.remove("allOf");
+    schema.remove("anyOf");
+    let Some(serde_json::Value::Array(alternatives)) = schema.remove("oneOf") else { return };
+    let mut sets = Vec::new();
+    for alternative in &alternatives {
+        let required = alternative["required"].as_array().into_iter().flatten().filter_map(|field| field.as_str());
+        sets.push(format!("({})", required.collect::<Vec<_>>().join(", ")));
+        let Some(fields) = alternative["properties"].as_object() else { continue };
+        let top = schema.entry("properties").or_insert_with(|| serde_json::json!({}));
+        if let Some(top) = top.as_object_mut() {
+            for (field, rule) in fields {
+                top.entry(field.as_str()).or_insert_with(|| rule.clone());
+            }
+        }
+    }
+    let sets = sets.join(" or ");
+    let words = format!("Answer with exactly one of these sets of fields, and leave out the fields of the others: {sets}.");
+    schema.insert("description".to_string(), words.into());
+}
+
 /// The Claude command for one station run. `run_id` must be `[A-Za-z0-9-]+` and `nonce` 16 or more lowercase hex
 /// characters (from [`new_nonce`]); anything else is an error, so neither can add regex metacharacters to the `pkill`
 /// pattern. `schema` is JSON, or `None` for a station that returns text (no `--json-schema`); its `$schema` key is removed
-/// because Claude rejects it, and so are a top-level `oneOf`, `allOf` and `anyOf` (the API refuses them). A station the runner does not run (`Capture`) is an error.
+/// because Claude rejects it, and the top level is made plain (see [`flatten`]). A station the runner does not run
+/// (`Capture`) is an error.
 pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerConfig, run_id: &str, nonce: &str) -> Result<StationCommand, String> {
     if run_id.is_empty() || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err(format!("run_id must be [A-Za-z0-9-]+, not {run_id:?}"));
@@ -160,10 +185,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
             let mut schema: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("the station's schema is not JSON: {e}"))?;
             if let Some(object) = schema.as_object_mut() {
                 object.remove("$schema");
-                // The API refuses these at the top of a tool's input schema; the code's own check of the answer is the authority.
-                for key in ["oneOf", "allOf", "anyOf"] {
-                    object.remove(key);
-                }
+                flatten(object);
             }
             Ok::<_, String>(schema)
         })
@@ -363,12 +385,76 @@ mod tests {
             }
             assert!(schema["properties"]["verdict"].is_object(), "the rest of the schema is kept");
         }
-        let nested = r#"{"type":"object","properties":{"a":{"oneOf":[{"type":"string"},{"type":"null"}]}},"oneOf":[{"required":["a"]}]}"#;
+        let nested =
+            r#"{"type":"object","properties":{"a":{"oneOf":[{"type":"string"},{"type":"null"}]}},"oneOf":[{"required":["a"]}],"anyOf":[{"required":["a"]}]}"#;
         let cmd = build(Station::Triage, "p", Some(nested), &cfg(), "r1", NONCE).unwrap();
         let at = cmd.argv.iter().position(|a| a == "--json-schema").unwrap();
         let schema: serde_json::Value = serde_json::from_str(&cmd.argv[at + 1]).unwrap();
-        assert!(schema.get("oneOf").is_none());
+        assert!(schema.get("oneOf").is_none() && schema.get("anyOf").is_none());
         assert!(schema["properties"]["a"]["oneOf"].is_array(), "only the top level is touched");
+    }
+
+    /// The schema `--json-schema` is given for a station's schema `text`.
+    fn sent_schema(text: &str) -> serde_json::Value {
+        let cmd = build(Station::Triage, "p", Some(text), &cfg(), "r1", NONCE).unwrap();
+        let at = cmd.argv.iter().position(|a| a == "--json-schema").unwrap();
+        serde_json::from_str(&cmd.argv[at + 1]).unwrap()
+    }
+
+    #[test]
+    fn a_schema_of_alternatives_is_sent_with_the_fields_of_every_alternative() {
+        use kiln_core::{code_answers, implement_answers};
+        for (name, text) in [
+            ("implement", code_answers::IMPLEMENT_SCHEMA),
+            ("red", code_answers::RED_TEST_WRITER_SCHEMA),
+            ("writer", implement_answers::WRITER_SCHEMA),
+            ("tests", implement_answers::TEST_WRITER_SCHEMA),
+        ] {
+            let sent = sent_schema(text);
+            let whole: serde_json::Value = serde_json::from_str(text).unwrap();
+            let mut fields = 0;
+            for alternative in whole["oneOf"].as_array().unwrap() {
+                for (field, rule) in alternative["properties"].as_object().unwrap() {
+                    assert_eq!(&sent["properties"][field], rule, "{name}: {field}");
+                    fields += 1;
+                }
+            }
+            assert_eq!(sent["properties"].as_object().unwrap().len(), fields, "{name}: no field is in two alternatives");
+            // No other rule moves up: `required` or `additionalProperties` of one alternative would refuse the other.
+            assert_eq!(sent.as_object().unwrap().keys().collect::<Vec<_>>(), ["type", "properties", "description"], "{name}");
+        }
+        let red = sent_schema(code_answers::RED_TEST_WRITER_SCHEMA);
+        assert_eq!(red["properties"]["tests"]["type"], "array");
+        assert_eq!(
+            red["description"],
+            "Answer with exactly one of these sets of fields, and leave out the fields of the others: (red, tests, stubs, notes) or (question)."
+        );
+    }
+
+    #[test]
+    fn no_station_is_sent_a_schema_without_fields() {
+        use kiln_core::{accept_verdict, code_answers, ideate, implement_answers, triage};
+        for text in [
+            triage::TRIAGE_SCHEMA,
+            ideate::IDEATE_SCHEMA,
+            accept_verdict::OWNER_SCHEMA,
+            code_answers::IMPLEMENT_SCHEMA,
+            code_answers::RED_TEST_WRITER_SCHEMA,
+            implement_answers::WRITER_SCHEMA,
+            implement_answers::TEST_WRITER_SCHEMA,
+            implement_answers::REVIEWER_SCHEMA,
+            implement_answers::EVIDENCE_CHECK_SCHEMA,
+            implement_answers::MERGE_STATION_SCHEMA,
+        ] {
+            let sent = sent_schema(text);
+            assert!(sent["properties"].as_object().is_some_and(|fields| !fields.is_empty()), "sent {sent} for {text}");
+        }
+    }
+
+    #[test]
+    fn a_field_the_schema_already_names_is_not_replaced_by_an_alternatives_rule() {
+        let text = r#"{"type":"object","properties":{"a":{"type":"string"}},"oneOf":[{"required":["a"],"properties":{"a":{"pattern":"x"}}},{"required":["b"],"properties":{"b":{"type":"array"}}}]}"#;
+        assert_eq!(sent_schema(text)["properties"], serde_json::json!({ "a": { "type": "string" }, "b": { "type": "array" } }));
     }
 
     #[test]
