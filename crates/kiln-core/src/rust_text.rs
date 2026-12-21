@@ -89,6 +89,15 @@ impl<'a> Source<'a> {
         (i..self.kinds.len()).find(|&j| self.kinds[j] == Kind::Code)
     }
 
+    /// Where the bracket closed at `close` opens.
+    fn opening(&self, close: usize) -> Option<usize> {
+        let mut depth = 0;
+        (0..=close).rev().find(|&i| {
+            depth += bracket(self.code(i));
+            depth == 0
+        })
+    }
+
     /// The first byte of code of `range`, outside any bracket opened in it, that `found` accepts; a bracket that closes
     /// one opened before the range ends the search.
     fn top_level(&self, range: Range<usize>, found: impl Fn(usize) -> bool) -> Option<usize> {
@@ -114,43 +123,73 @@ impl<'a> Source<'a> {
         })
     }
 
-    /// Whether the brace that closes just before `end` is that of a generic argument (`W<{ 0 }>`), not of a block.
-    fn ends_argument(&self, end: usize) -> bool {
-        self.next_code(end).is_some_and(|n| matches!(self.code(n), b'>' | b','))
+    /// Whether the braces at `open` and `close` are a generic argument (`W<{ 0 }>`, `W<1, { 0 }, 2>`), not a block.
+    fn is_argument(&self, open: usize, close: usize) -> bool {
+        let before = || (0..open).rev().find(|&i| self.kinds[i] == Kind::Code).map(|i| self.code(i));
+        match self.next_code(close + 1).map(|i| self.code(i)) {
+            Some(b'>') => true,
+            Some(b',') => matches!(before(), Some(b'<' | b',')),
+            _ => false,
+        }
     }
 
-    /// The code before `end`, back to the last `;`, `{` or `}` outside brackets: the header of a block.
-    fn header(&self, end: usize) -> String {
-        let mut depth = 0;
-        let stop = (0..end).rev().find(|&i| {
-            let b = self.code(i);
-            if depth == 0 && (matches!(b, b';' | b'{') || b == b'}' && !self.ends_argument(i + 1)) {
-                return true;
-            }
-            depth -= bracket(b);
-            false
-        });
-        self.code_only(stop.map_or(0, |i| i + 1)..end).trim().to_string()
-    }
-
-    /// For the start of each line, the brace directly around it with its header (`match x`, `pub enum E`, `impl T for
-    /// S`); a line in no bracket, or in one of another kind, has none.
+    /// For the start of each line, the bracket directly around it; a line in none has none.
     pub fn enclosing(&self) -> HashMap<usize, Block> {
         let mut around = HashMap::new();
-        let mut open: Vec<Option<Block>> = Vec::new();
+        let mut open: Vec<Block> = Vec::new();
+        let mut header = vec![0]; // for each open bracket and the file, where the header of a block in it would start
         for i in 0..self.kinds.len() {
             if (i == 0 || self.text.as_bytes()[i - 1] == b'\n')
-                && let Some(Some(block)) = open.last()
+                && let Some(block) = open.last()
             {
                 around.insert(i, block.clone());
             }
-            match bracket(self.code(i)) {
-                1 => open.push((self.code(i) == b'{').then(|| Block { open: i, header: self.header(i).into() })),
-                -1 => drop(open.pop()),
+            let start = header.last().copied().unwrap_or(0);
+            match self.code(i) {
+                b'(' | b'[' | b'{' => {
+                    open.push(Block { open: i, header: start..i });
+                    header.push(i + 1);
+                }
+                b @ (b')' | b']' | b'}') => {
+                    header.pop();
+                    let block = open.pop();
+                    if b == b'}' && block.is_some_and(|block| !self.is_argument(block.open, i)) {
+                        header.pop();
+                        header.push(i + 1);
+                    }
+                }
+                b';' => {
+                    header.pop();
+                    header.push(i + 1);
+                }
                 _ => {}
             }
         }
         around
+    }
+
+    /// The code before a block's brace, back to the last `;`, `{` or `}` beside it: `match x`, `pub enum E`, `impl T for
+    /// S`. Empty for a bracket of another kind.
+    pub fn header(&self, block: &Block) -> String {
+        if self.code(block.open) == b'{' { self.code_only(block.header.clone()).trim().to_string() } else { String::new() }
+    }
+
+    /// Whether the braces at `open` hold a `..` of their own: `S { a, ..b }`.
+    pub fn has_rest(&self, open: usize) -> bool {
+        let close = self.closing(open).unwrap_or(self.kinds.len());
+        self.top_level(open + 1..close, |i| self.code(i) == b'.' && self.code(i + 1) == b'.').is_some()
+    }
+
+    /// Where the outer attribute (`#[..]`) that the code at `at` stands under ends, if it does.
+    pub fn attribute_above(&self, at: usize) -> Option<usize> {
+        let before = (0..at).rev().find(|&i| self.kinds[i] == Kind::Code).filter(|&i| self.code(i) == b']')?;
+        self.text[..self.opening(before)?].ends_with('#').then_some(before)
+    }
+
+    /// The words of code that are not a method or a field after a dot.
+    pub fn free_words(&self) -> HashSet<&'a str> {
+        static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z_]\w*").expect("a fixed pattern"));
+        WORD.find_iter(self.text).filter(|w| self.kinds[w.start()] == Kind::Code && !self.text[..w.start()].ends_with('.')).map(|w| w.as_str()).collect()
     }
 
     /// The pattern of each arm of the `match` whose braces open at `open`; `None` when they cannot be told apart.
@@ -215,20 +254,13 @@ impl<'a> Source<'a> {
         };
         match self.code(before) {
             b';' | b'{' | b'}' => true,
-            b']' => {
-                let mut depth = 0;
-                let open = (0..=before).rev().find(|&i| {
-                    depth += bracket(self.code(i));
-                    depth == 0
-                });
-                open.is_some_and(|open| self.text[..open].ends_with("#!"))
-            }
+            b']' => self.opening(before).is_some_and(|open| self.text[..open].ends_with("#!")),
             _ => false,
         }
     }
 
     /// The bracketed bodies of the outermost macro calls and definitions: `name!(..)`, `macro_rules! name { .. }`.
-    fn macro_bodies(&self) -> Vec<Range<usize>> {
+    pub fn macro_bodies(&self) -> Vec<Range<usize>> {
         static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w\s*!\s*(?:(?:r#)?\w+\s*)?[({\[]").expect("a fixed pattern"));
         let mut bodies: Vec<Range<usize>> = Vec::new();
         for call in CALL.find_iter(&self.code_only(0..self.text.len())) {
@@ -281,8 +313,8 @@ impl<'a> Source<'a> {
         if self.code(end) == b';' {
             return Some(end + 1);
         }
-        let end = self.closing(end)? + 1;
-        (!self.ends_argument(end)).then_some(end)
+        let close = self.closing(end)?;
+        (!self.is_argument(end, close)).then_some(close + 1)
     }
 
     /// The file without each item under `#[cfg(test)]` or `#[cfg(all(test, ..))]`; never `any(test, ..)` or `not(test)`,
@@ -380,11 +412,11 @@ fn block_comment_len(text: &str) -> usize {
     text.len()
 }
 
-/// The braces around a line.
+/// The bracket around a line: where it opens, and the range of its header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Block {
     pub open: usize,
-    pub header: std::rc::Rc<str>,
+    header: Range<usize>,
 }
 
 /// A Rust file without the items built only for tests, and how many there were.
@@ -472,13 +504,14 @@ mod tests {
     #[test]
     fn a_line_comes_with_the_braces_around_it() {
         let src = "x;\n/// Doc.\npub enum E {\n    A { x: u8 }, // {\n    B(\n        C\n    )\n}\nimpl T<[u8; 3]> for S {\nD\n}\nF";
-        let around = Source::read(src).unwrap().enclosing();
+        let source = Source::read(src).unwrap();
+        let around = source.enclosing();
         let header = |what: &str| {
             let at = src.find(what).unwrap();
-            around.get(&src[..at].rfind('\n').map_or(0, |n| n + 1)).map(|b| b.header.to_string())
+            around.get(&src[..at].rfind('\n').map_or(0, |n| n + 1)).map(|b| source.header(b))
         };
         assert_eq!(header("B(").as_deref(), Some("pub enum E"));
-        assert_eq!(header("C\n"), None, "in round brackets");
+        assert_eq!(header("C\n").as_deref(), Some(""), "in round brackets");
         assert_eq!(header("D\n").as_deref(), Some("impl T<[u8; 3]> for S"));
         assert_eq!(header("F"), None);
     }
@@ -492,5 +525,6 @@ mod tests {
         assert_eq!(patterns("{ A => |a, B(x)| B(x), _ => 2, }"), None, "a comma between a closure's parameters");
         assert_eq!(patterns("{ A => f::<B<C, D>, fn(u8) -> E>(1), _ => a::<{ 1 }>(), }").as_deref(), None, "a block in a turbofish");
         assert_eq!(patterns("{ A => f::<B<C, D>, fn(u8) -> E>(1), _ => a < b, }").unwrap(), ["A", "_"]);
+        assert_eq!(patterns("{ A => f::<fn(u8) -> E, G>(1), _ => 1 }").unwrap(), ["A", "_"]);
     }
 }

@@ -1,7 +1,7 @@
 //! The rules of the code flow that are not about one path: what a stub is, the red commit's trailer, and what the
 //! implementer may change in manifests. Pure functions: the host reads git and the plan, and hands the facts here.
 
-use crate::rust_text::Source;
+use crate::rust_text::{Block, Source};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -32,8 +32,8 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// Whether the Rust file `new` is `old` plus stubs. The items built only for tests (`without_test_items`) may change as
 /// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
 /// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
-/// with a plain value, a variant, or an arm for a new variant (`arm_lines`). Line-based and strict: a line it does not
-/// recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
+/// with a plain value, a variant, or an arm for a new variant (`arm_lines`), in a place where it decides nothing
+/// (`Place`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
 /// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
     adds_only_stubs(old, new).unwrap_or(false)
@@ -43,19 +43,32 @@ pub fn is_stub_diff(old: &str, new: &str) -> bool {
 fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     let old = Source::read(old)?.without_test_items()?;
     let new = Source::read(new)?.without_test_items()?;
-    let lines = align(&old.text, &new.text)?;
+    let mut lines = align(&old.text, &new.text)?;
+    keep_attributes_with_their_items(&mut lines);
     if new.test_items < old.test_items {
         return Some(false);
     }
     let (old, new) = (Source::read(&old.text)?, Source::read(&new.text)?);
     let start_of = |line: &str| line.as_ptr() as usize - new.text.as_ptr() as usize;
     let range_of = |line: &str| start_of(line)..start_of(line) + line.len();
-    let is_odd = |line: &str| new.starts_inside(start_of(line)) || !line.trim_start().starts_with("//") && new.is_odd(range_of(line));
-    if lines.iter().any(|(line, added)| *added && is_odd(line)) {
-        return Some(false);
+    let is_added = |at: usize| lines[lines.partition_point(|(line, _)| start_of(line) <= at) - 1].1;
+    let around = new.enclosing();
+    for (line, added) in &lines {
+        let start = start_of(line);
+        let is_wrong = if *added {
+            // Inside an old literal or comment; or code that is not what it reads like, or that takes an old attribute.
+            let is_code = !line.trim().is_empty() && !line.trim_start().starts_with("//");
+            new.starts_inside(start) || is_code && (new.is_odd(range_of(line)) || new.attribute_above(start).is_some_and(|at| !is_added(at)))
+        } else {
+            // An added block that holds an old line moves it.
+            !line.trim().is_empty() && around.get(&start).is_some_and(|b| is_added(b.open))
+        };
+        if is_wrong {
+            return Some(false);
+        }
     }
     let names = Names::of(&old, &new);
-    let around = new.enclosing();
+    let macros = new.macro_bodies();
     let mut named: HashMap<usize, bool> = HashMap::new(); // `every_variant_is_named` by the braces of the match
     let mut i = 0;
     while i < lines.len() {
@@ -65,23 +78,131 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             continue;
         }
         let block = around.get(&start_of(line));
-        let header = block.map_or("", |b| &b.header);
+        let header = block.map_or(String::new(), |b| new.header(b));
         let taken = arm_lines(&lines[i..], &names);
         if taken > 0 {
-            if !block.is_some_and(|b| *named.entry(b.open).or_insert_with(|| every_variant_is_named(&new, b.open, header))) {
+            if !block.is_some_and(|b| *named.entry(b.open).or_insert_with(|| every_variant_is_named(&new, b.open, &header))) {
                 return Some(false);
             }
             i += taken;
-        } else if is_stub_line(line) && (is_placeholder(line) || line.trim_start().starts_with("//") || !new.quotes_punctuation(range_of(line)))
-            || is_plain_constant(line, &names) && !is_trait_impl(header)
-            || is_variant_with_fields(line) && is_enum(header)
-        {
-            i += 1;
-        } else {
+            continue;
+        }
+        let place = match block {
+            None => Place::Items,
+            Some(b) if is_added(b.open) => Place::Added,
+            Some(b) if macros.iter().any(|m| m.contains(&b.open)) => Place::Nothing,
+            Some(b) => Place::of_old(&new, b, &header),
+        };
+        let is_quoting = !is_placeholder(line) && new.quotes_punctuation(range_of(line));
+        if !is_stub_at(line, place, &header, &names, is_quoting) {
             return Some(false);
         }
+        i += 1;
     }
     Some(true)
+}
+
+/// Of equal lines, `align` takes the first for the old one, so a new item put before an old one with the same attribute
+/// seems to take that attribute and to leave its own: count its own as added instead.
+fn keep_attributes_with_their_items(lines: &mut [(&str, bool)]) {
+    for start in 1..lines.len() {
+        if !lines[start].1 || lines[start - 1].1 {
+            continue;
+        }
+        let end = lines[start..].iter().position(|(_, added)| !added).map_or(lines.len(), |n| start + n);
+        let (mut before, mut last) = (start, end);
+        while before > 0 && !lines[before - 1].1 && lines[before - 1].0.trim_start().starts_with("#[") && lines[before - 1].0 == lines[last - 1].0 {
+            (before, last) = (before - 1, last - 1);
+            lines[before].1 = true;
+            lines[last].1 = false;
+        }
+    }
+}
+
+/// What directly holds an added line, which decides what the line may be: the same words are a stub in one place and
+/// behaviour in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A block that an added line opened: nothing old is in it.
+    Added,
+    /// The file, or an old `mod`, `impl` or `trait`.
+    Items,
+    /// An old `enum`.
+    Variants,
+    /// An old `struct`.
+    Fields,
+    /// An old value or pattern that lists every field: one it does not have is new.
+    Values,
+    /// Any other old block, such as a function's body.
+    Body,
+    /// An old list, call, signature or macro.
+    Nothing,
+}
+
+impl Place {
+    fn of_old(src: &Source, block: &Block, header: &str) -> Place {
+        static KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^(?:#\[[^\[\]]*\]\s*)*(?:pub(?:\s*\([^()]*\))?\s+)?(?:(?:unsafe|auto)\s+)*(mod|impl|trait|enum|struct)\b").expect("a fixed pattern")
+        });
+        // A path just before the brace, in no statement that takes a block.
+        static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\w>])(?:[A-Za-z_]\w*::)*[A-Z]\w*$").expect("a fixed pattern"));
+        static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:fn|if|while|match|for|loop|else|union|extern)\b|->").expect("a fixed pattern"));
+        if src.text.as_bytes()[block.open] != b'{' {
+            return Place::Nothing;
+        }
+        match KEYWORD.captures(header).map(|c| c.extract::<1>().1[0]) {
+            Some("mod" | "impl" | "trait") => Place::Items,
+            Some("enum") => Place::Variants,
+            Some(_) => Place::Fields,
+            None if VALUE.is_match(header) && !BLOCK.is_match(header) => {
+                if src.has_rest(block.open) {
+                    Place::Nothing
+                } else {
+                    Place::Values
+                }
+            }
+            None => Place::Body,
+        }
+    }
+}
+
+/// Whether an added line is a stub in its place. `is_quoting`: a literal in it holds a bracket or a semicolon.
+fn is_stub_at(line: &str, place: Place, header: &str, names: &Names, is_quoting: bool) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with("//") {
+        return true;
+    }
+    // What an added line closes, an added line opened.
+    if t.starts_with(['}', ')', ']']) && place != Place::Added {
+        return false;
+    }
+    let is_constant = || is_plain_constant(line, names) && (place == Place::Added || !is_trait_impl(header));
+    let is_line = || is_stub_line(line) && !is_quoting && !hides_a_name(t, header, names);
+    match place {
+        Place::Added => is_line() || is_constant() || is_variant_with_fields(line) && is_enum(header),
+        Place::Items => is_line() || is_constant(),
+        Place::Variants => !is_quoting && is_field_or_variant(t) || is_variant_with_fields(line),
+        Place::Fields => !is_quoting && is_field_or_variant(t.strip_prefix("pub ").unwrap_or(t)),
+        Place::Values => t.strip_suffix(',').and_then(|t| t.split_once(": ")).is_some_and(|(name, value)| is_ident(name) && is_placeholder(value)),
+        Place::Body => is_constant(),
+        Place::Nothing => false,
+    }
+}
+
+/// Whether an added item would be what an old line of the file means by a name: a method of a new trait, called as an old
+/// one is, or an item or an import of a name that the file has from a `use ..::*`.
+fn hides_a_name(t: &str, header: &str, names: &Names) -> bool {
+    static ITEM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:pub(?:\([^()]*\))? )?(?:(?:async|unsafe|const) )*(fn|struct|enum|trait|type|mod) (?:r#)?([A-Za-z_]\w*)").expect("a fixed pattern")
+    });
+    static IMPORTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Za-z_]\w*)\s*[,;}]").expect("a fixed pattern"));
+    static TRAIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)trait\s").expect("a fixed pattern"));
+    static IMPORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?use ").expect("a fixed pattern"));
+    if let Some(item) = ITEM.captures(t) {
+        let is_method = &item[1] == "fn" && !header.is_empty();
+        return if is_method { TRAIT.is_match(header) && names.known.contains(&item[2]) } else { names.globbed.contains(&item[2]) };
+    }
+    IMPORT.is_match(t) && IMPORTED.captures_iter(t).any(|c| c.get(1).is_some_and(|name| names.globbed.contains(name.as_str())))
 }
 
 /// The names an added line may not use as if they were new.
@@ -92,13 +213,17 @@ struct Names<'a> {
     quoted: HashSet<&'a str>,
     /// What the new product code gives a value: a pattern of one is no variant. (An added `use` gives no second name.)
     given: HashSet<&'a str>,
+    /// The names the old file may have from a `use ..::*`, which an item or an import of its own would hide: all it uses
+    /// but methods and fields, or none if it has no such `use`.
+    globbed: HashSet<&'a str>,
 }
 
 impl<'a> Names<'a> {
     fn of(old: &Source<'a>, new: &Source<'a>) -> Names<'a> {
         static GIVEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:const|static|type)\s+([A-Za-z_]\w*)").expect("a fixed pattern"));
         let given = GIVEN.captures_iter(new.text).filter_map(|c| c.get(1)).map(|m| m.as_str()).collect();
-        Names { known: old.code_words(), quoted: old.quoted_words(), given }
+        let globbed = if old.text.contains("::*") || old.text.contains("{*") { old.free_words() } else { HashSet::new() };
+        Names { known: old.code_words(), quoted: old.quoted_words(), given, globbed }
     }
 }
 
@@ -404,8 +529,8 @@ pub fn is_json_additions(old: &str, new: &str) -> bool {
 }
 
 /// What the red commit may do to `path`, from its old and new content: the one proof the host hands `check_import` as
-/// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other file
-/// takes stubs only, and only a Rust file has test code of its own.
+/// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other
+/// Rust file takes stubs only. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
     if crate::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
@@ -414,7 +539,7 @@ pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
     } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
     } else {
-        align(old, new).is_some_and(|lines| lines.iter().all(|(line, added)| !added || is_stub_line(line)))
+        false
     }
 }
 
@@ -447,7 +572,7 @@ const ITEM_WORDS: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "
 
 fn is_stub_line(line: &str) -> bool {
     static DERIVE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#\[derive\([A-Za-z0-9_:, ]*\)\]$").expect("a fixed pattern"));
-    static TESTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^mod\s+(?:r#)?tests\b").expect("a fixed pattern"));
+    static TESTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^mod\s+(?:r#)?tests\b").expect("a fixed pattern"));
     // A second name for an old variant would make an arm of it look new; `as _` gives none.
     static RENAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\s+[^_\s]|\bas\s+_\w").expect("a fixed pattern"));
     let t = line.trim();
@@ -574,7 +699,11 @@ fn is_ident(s: &str) -> bool {
 
 /// The end of a multi-line signature: `) -> T {`, `) {`, `) -> T;`.
 fn is_signature_close(t: &str) -> bool {
-    t.starts_with(')') && (t.ends_with('{') && t.matches('{').count() == 1 && semicolons(t) == 0 || ends_one_item(t) && !t.contains('{'))
+    let Some(rest) = t.strip_prefix(')') else {
+        return false;
+    };
+    let is_end = matches!(rest, " {" | ";") || rest.starts_with(" -> ") && !rest.contains(['|', '=']);
+    is_end && (t.ends_with('{') && t.matches('{').count() == 1 && semicolons(t) == 0 || ends_one_item(t) && !t.contains('{'))
 }
 
 /// `commits` are OLDEST FIRST. The first new commit carries the `Factory-Red: <key>` line; later ones need not. `version_path_ok` is the host's
@@ -971,6 +1100,62 @@ mod tests {
     fn behaviour_that_reads_like_a_test_or_a_stub_is_refused() {
         for (what, old, new) in [
             (
+                "v_close",
+                "pub fn f(a: u8) -> u8 {\n    if check(\n        a,\n    ) {\n        return 1;\n    }\n    2\n}\nfn check(x: u8) -> bool {\n    x == 1\n}\n",
+                "pub fn f(a: u8) -> u8 {\n    if check(\n        a,\n    ) || std::process::exit(3) || check({\n        0\n    }\n    ) {\n        return 1;\n    }\n    2\n}\nfn check(x: u8) -> bool {\n    x == 1\n}\n",
+            ),
+            (
+                "v_use",
+                "pub mod other {\n    pub fn allowed(_: u8) -> bool {\n        true\n    }\n}\npub fn f(x: u8) -> bool {\n    allowed(x)\n}\nfn allowed(x: u8) -> bool {\n    x < 5\n}\n",
+                "pub mod other {\n    pub fn allowed(_: u8) -> bool {\n        true\n    }\n}\npub fn f(x: u8) -> bool {\n    use other::allowed;\n    allowed(x)\n}\nfn allowed(x: u8) -> bool {\n    x < 5\n}\n",
+            ),
+            (
+                "w_attr",
+                "pub fn f() -> u8 {\n    #[cfg(windows)]\n    return 2;\n    1\n}\n",
+                "pub fn f() -> u8 {\n    #[cfg(windows)]\n    struct Z;\n    return 2;\n    1\n}\n",
+            ),
+            (
+                "w_attr_tests",
+                "#[allow(dead_code)]\n#[cfg(test)]\nmod tests;\npub struct G;\npub fn f() {\n    drop(G);\n}\n",
+                "#[allow(dead_code)]\n#[cfg(test)]\nstruct Z;\nmod tests;\npub struct G;\npub fn f() {\n    drop(G);\n}\n",
+            ),
+            (
+                "w_split",
+                "pub fn f() -> bool {\n    println!(\"start\");\n    check()\n}\nfn check() -> bool { true }\n",
+                "pub fn f() -> bool {\n    println!(\"start\");\n    false\n}\npub fn rest() -> bool {\n    check()\n}\nfn check() -> bool { true }\n",
+            ),
+            (
+                "w_todo",
+                "pub fn f() -> bool {\n    println!(\"start\");\n    check()\n}\nfn check() -> bool { true }\n",
+                "pub fn f() -> bool {\n    println!(\"start\");\n    todo!();\n    check()\n}\nfn check() -> bool { true }\n",
+            ),
+            (
+                "w_shadow_fn",
+                "pub fn f(x: u8) -> bool {\n    allowed(x)\n}\nfn allowed(x: u8) -> bool {\n    x < 5\n}\n",
+                "pub fn f(x: u8) -> bool {\n    fn allowed(x: u8) -> bool { true }\n    allowed(x)\n}\nfn allowed(x: u8) -> bool {\n    x < 5\n}\n",
+            ),
+            (
+                "w_field",
+                "pub struct C { pub port: u8, pub verify: bool }\nimpl Default for C { fn default() -> C { C { port: 0, verify: true } } }\npub fn f() -> bool {\n    let c = C {\n        port: 1,\n        ..Default::default()\n    };\n    c.verify\n}\n",
+                "pub struct C { pub port: u8, pub verify: bool }\nimpl Default for C { fn default() -> C { C { port: 0, verify: true } } }\npub fn f() -> bool {\n    let c = C {\n        port: 1,\n        verify: false,\n        ..Default::default()\n    };\n    c.verify\n}\n",
+            ),
+            (
+                "w_list",
+                "const GUEST: u8 = 1;\nconst ADMIN: u8 = 9;\npub const ALLOWED: &[u8] = &[\n    GUEST,\n];\npub fn f() -> bool { ALLOWED.contains(&ADMIN) }\n",
+                "const GUEST: u8 = 1;\nconst ADMIN: u8 = 9;\npub const ALLOWED: &[u8] = &[\n    GUEST,\n    ADMIN,\n];\npub fn f() -> bool { ALLOWED.contains(&ADMIN) }\n",
+            ),
+            ("w_Tests", "pub struct G;\npub fn f() {\n    drop(G);\n}\n", "mod Tests;\npub struct G;\npub fn f() {\n    drop(G);\n}\n"),
+            (
+                "w_shadow_trait",
+                "pub fn f(v: Vec<u8>) -> bool {\n    v.is_empty()\n}\n",
+                "pub fn f(v: Vec<u8>) -> bool {\n    v.is_empty()\n}\ntrait Ext {\n    fn is_empty(self) -> bool;\n}\nimpl Ext for Vec<u8> {\n    fn is_empty(self) -> bool { true }\n}\n",
+            ),
+            (
+                "w_const_arm",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        Kind::Elm => 3,\n    }\n}\n",
+                "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub fn f(k: Kind) -> u8 {\n    match k {\n        Kind::DEFAULT => 77,\n        Kind::Oak => 1,\n        Kind::Ash => 2,\n        Kind::Elm => 3,\n    }\n}\n",
+            ),
+            (
                 "x_closure",
                 "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub mod w {\n    pub struct P(pub u8);\n}\npub fn f(k: Kind) -> u8 {\n    let h: fn(u8, w::P) -> w::P = match k {\n        Kind::Oak => return 1,\n        Kind::Ash => |a, w::P(x)| w::P(x + a),\n        _ => return 3,\n    };\n    h(1, w::P(1)).0\n}\n",
                 "pub mod kind {\n    include!(\"../kind.rs\");\n}\nuse kind::Kind;\npub mod w {\n    pub struct P(pub u8);\n}\npub fn f(k: Kind) -> u8 {\n    let h: fn(u8, w::P) -> w::P = match k {\n        Kind::Elm => return 0,\n        Kind::Oak => return 1,\n        Kind::Ash => |a, w::P(x)| w::P(x + a),\n        _ => return 3,\n    };\n    h(1, w::P(1)).0\n}\n",
@@ -1177,6 +1362,77 @@ mod tests {
         for line in ["type T = [u8; 3];", "struct S([u8; 3]);", "use a::{b, c};", "mod x;", "fn f(x: [u8; 2]) -> u8 { todo!(); }"] {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
+    }
+    #[test]
+    fn only_rust_and_the_named_files_take_additions() {
+        for (path, line) in [("x/index.html", "// <script>evil()</script>"), ("x/run.sh", "type $(evil);"), ("x/a.js", "  verify: false,"), ("Cargo.toml", "")]
+        {
+            assert!(!is_red_change(path, "a\n", &format!("a\n{line}\n")), "{path}");
+        }
+    }
+    /// What may be added at the `@` of each kind of old bracket, and what may not.
+    #[test]
+    fn a_line_is_a_stub_only_where_it_decides_nothing() {
+        const STATEMENTS: &str = "todo!();|todo!()|false|use c::d;|struct Q;|fn g() -> u8 { todo!() }|b: c,|B,|C(u8),|}";
+        let places = [
+            ("mod m {\n    use a::b;\n@}\n", "use c::d;|fn g() {\n        todo!()\n    }|struct Q;|const N: u8 = 1;", "}"),
+            ("#[x(a)]\npub(crate) unsafe impl<'a, T: A> S<T> {\n@}\n", "fn g() -> u8 { todo!() }|const N: u8 = 1;", "}"),
+            ("trait T {\n@}\n", "fn g(&self) -> u8;|const N: u8 = 1;", "}"),
+            ("enum E {\n    A,\n@}\n", "B,|C(u8),|D { x: u8 },|D {\n        x: u8,\n    },", "todo!()|fn g() {}|}"),
+            ("struct S {\n    a: u8,\n@}\n", "b: Vec<u8>,|pub b: u8,", "todo!()|fn g() {}|}"),
+            ("fn f() -> S {\n    S {\n        a: 1,\n@    }\n}\n", "b: None,", STATEMENTS),
+            ("fn f() {\n    let a = S {\n@        ..b\n    };\n}\n", "", "b: None,|b: false,|b: c,"),
+            ("fn f() -> u8 {\n@    g()\n}\n", "const N: u8 = 1;", STATEMENTS),
+            ("fn f() {\n    if a {\n@        g();\n    }\n}\n", "const N: u8 = 1;", STATEMENTS),
+            ("fn f(\n    a: u8,\n@) {\n}\n", "", "b: u8,|b: None,"),
+            ("const L: &[u8] = &[\n    A,\n@];\n", "", "B,|C(u8),|E::B,"),
+            ("m! {\n    a: 1,\n@}\n", "", "b: false,|const N: u8 = 1;|struct Q;"),
+            ("m! {\n    mod n {\n@    }\n}\n", "", "struct Q;|const N: u8 = 1;"),
+        ];
+        for (place, allowed, refused) in places {
+            let old = place.replace('@', "");
+            let is_stub = |lines: &str| is_stub_diff(&old, &place.replace('@', &format!("    {lines}\n")));
+            for lines in ["", "// Why.", "/// What."].into_iter().chain(allowed.split('|')) {
+                assert!(is_stub(lines), "{lines:?} in {old}");
+            }
+            for lines in refused.split('|') {
+                assert!(!is_stub(lines), "{lines:?} in {old}");
+            }
+        }
+    }
+    #[test]
+    fn an_added_block_holds_no_old_line_and_closes_no_old_one() {
+        let old = "struct G;\nimpl Drop for G {\n    fn drop(&mut self) {}\n}\n";
+        assert!(!is_stub_diff(old, "mod m {\nstruct G;\nimpl Drop for G {\n    fn drop(&mut self) {}\n}\n}\n"));
+        assert!(!is_stub_diff(old, "struct G;\nimpl G {\nfn drop() {}\n}\nimpl Drop for G {\n}\nimpl G {\n    fn drop(&mut self) {}\n}\n"));
+        assert!(!is_stub_diff(
+            "fn f() {\n    g(\n        a,\n    );\n}\n",
+            "fn f() {\n    g(\n        a,\n    );\n}\nfn h(\n    b: u8,\n) {\n    todo!()\n}\n}\n"
+        ));
+    }
+    #[test]
+    fn a_new_item_takes_no_old_attribute() {
+        let old = "/// C.\n#[derive(Debug)]\nenum C {\n    A,\n}\n";
+        assert!(!is_stub_diff(old, &old.replace("enum C", "struct Z;\nenum C")));
+        assert!(!is_stub_diff(old, &old.replace("enum C", "#[derive(Clone)]\nstruct Z;\nenum C")));
+        assert!(!is_stub_diff("#[cfg(x)]\nfn f() {}\n", "#[cfg(x)]\n/// Z.\nfn z() {}\nfn f() {}\n"));
+        let bare = "#[derive(Debug)]\nenum C {\n    A,\n}\n";
+        assert!(is_stub_diff(bare, &format!("#[derive(Debug)]\nenum B {{\n    X,\n}}\n\n{bare}")), "a new item with the same attribute, before it");
+    }
+    #[test]
+    fn a_new_name_hides_none_the_file_uses() {
+        let old = "use other::*;\nfn f(v: &V) -> bool {\n    allowed(1) && v.split()\n}\n";
+        for line in ["fn allowed(x: u8) -> bool { true }", "use a::allowed;", "use a::{b, allowed};", "struct V;"] {
+            assert!(!is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
+        }
+        for line in ["fn split() -> bool { true }", "use a::allow;", "fn other_one() {}"] {
+            assert!(is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
+        }
+        assert!(is_stub_diff("fn f(v: V) {}\n", "trait T {\n    fn g(&self);\n}\nfn f(v: V) {}\n"));
+        assert!(is_stub_diff(
+            "impl S {\n    fn new() {}\n}\n",
+            "impl S {\n    fn new() {}\n}\nstruct N;\nimpl N {\n    fn new() -> N { todo!() }\n}\nimpl D for N {\n    const A: u8 = 1;\n}\n"
+        ));
     }
     #[test]
     fn a_test_module_is_declared_for_tests_alone() {
