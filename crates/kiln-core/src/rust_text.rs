@@ -13,7 +13,8 @@ pub fn code_mask(src: &str) -> Vec<bool> {
     let find = |what: &str, from: usize| src.get(from..).and_then(|rest| rest.find(what)).map(|at| from + at);
     let mut i = 0;
     while i < bytes.len() {
-        let word_before = i > 0 && is_word(bytes[i - 1]);
+        // A lifetime's quote counts too: `'r"x"` is a lifetime and a plain string.
+        let word_before = i > 0 && (is_word(bytes[i - 1]) || bytes[i - 1] == b'\'' && mask[i - 1]);
         let end = match bytes[i] {
             b'/' if bytes[i..].starts_with(b"//") => find("\n", i).unwrap_or(bytes.len()),
             b'/' if bytes[i..].starts_with(b"/*") => block_comment_end(bytes, i),
@@ -93,14 +94,19 @@ pub struct ProductCode {
 }
 
 /// `src` without each item under `#[cfg(test)]` or `#[cfg(all(test, ..))]`; never `any(test, ..)` or `not(test)`, which
-/// are product code. Only an item is taken out: such an attribute on an arm, a field or a statement stays, and so does
-/// one below another attribute, which would be left to hold what follows. `None` when an item does not end.
+/// are product code. Only an item is taken out, where an item can start (`may_start_item`): such an attribute on an arm,
+/// a field, a parameter or a statement stays, and so does one in the braces of a macro, which may drop it. `None` when
+/// an item does not end, or for a space that Rust reads as one and few readers see.
 pub fn without_test_items(src: &str) -> Option<ProductCode> {
     static CFG_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\[cfg\((?:test|all\(\s*test\s*,[^\[\]]*\))\)\]").expect("a fixed pattern"));
+    if src.contains(['\u{85}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
     let mask = code_mask(src);
+    let macros = macro_bodies(src, &mask);
     let (mut text, mut test_items, mut at) = (String::new(), 0, 0);
     for found in CFG_TEST.find_iter(src) {
-        if found.start() < at || !mask[found.start()] || last_code_byte(src, &mask, found.start()) == Some(b']') {
+        if found.start() < at || !mask[found.start()] || !may_start_item(src, &mask, found.start()) || macros.iter().any(|m| m.contains(&found.start())) {
             continue;
         }
         let Some((from, ends_at_semicolon)) = item_kind(src, &mask, found.end()) else {
@@ -114,9 +120,37 @@ pub fn without_test_items(src: &str) -> Option<ProductCode> {
     Some(ProductCode { text, test_items })
 }
 
-fn last_code_byte(src: &str, mask: &[bool], before: usize) -> Option<u8> {
+/// The last byte of code before `i` that is not a space.
+fn previous_code(src: &str, mask: &[bool], i: usize) -> Option<usize> {
     let bytes = src.as_bytes();
-    (0..before).rev().find(|&i| mask[i] && !bytes[i].is_ascii_whitespace()).map(|i| bytes[i])
+    (0..i).rev().find(|&j| mask[j] && !bytes[j].is_ascii_whitespace())
+}
+
+/// Whether an item can start at `at`: first in the file or a block, after another item or statement, or after an inner
+/// attribute (`#![..]`). After an outer attribute it cannot: taking the item out would leave the attribute to what
+/// follows.
+fn may_start_item(src: &str, mask: &[bool], at: usize) -> bool {
+    let Some(before) = previous_code(src, mask, at) else {
+        return true;
+    };
+    match src.as_bytes()[before] {
+        b';' | b'{' | b'}' => true,
+        b']' => opening(src, mask, before).is_some_and(|open| src[..open].ends_with("#!")),
+        _ => false,
+    }
+}
+
+/// The bracketed bodies of the outermost macro calls and definitions: `name!(..)`, `macro_rules! name { .. }`.
+fn macro_bodies(src: &str, mask: &[bool]) -> Vec<std::ops::Range<usize>> {
+    static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_]\s*!\s*(?:[A-Za-z_]\w*\s*)?[({\[]").expect("a fixed pattern"));
+    let mut bodies: Vec<std::ops::Range<usize>> = Vec::new();
+    for call in CALL.find_iter(src).filter(|c| mask[c.start()]) {
+        let open = call.end() - 1;
+        if bodies.last().is_none_or(|b| open >= b.end) {
+            bodies.push(open..closing(src, mask, open).unwrap_or(src.len()));
+        }
+    }
+    bodies
 }
 
 /// The first byte of code at or after `i` that is not a space.
@@ -139,6 +173,7 @@ fn item_kind(src: &str, mask: &[bool], after: usize) -> Option<(usize, bool)> {
         let len = bytes[i..].iter().take_while(|b| is_word(**b)).count();
         let word = &src[i..i + len];
         match word {
+            "macro_rules" if !src[i + len..].starts_with('!') => return None, // any other use of the name
             "fn" | "mod" | "impl" | "trait" | "struct" | "enum" | "macro_rules" => return Some((start, false)),
             "use" | "static" | "type" => return Some((start, true)),
             "pub" | "unsafe" | "async" | "const" => {}
@@ -169,7 +204,25 @@ fn closing(src: &str, mask: &[bool], open: usize) -> Option<usize> {
     None
 }
 
-/// Just past the item that starts at `start`: its semicolon, or the brace that closes it.
+/// Where the bracket closed at `close` opens.
+fn opening(src: &str, mask: &[bool], close: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0;
+    for i in (0..=close).rev().filter(|i| mask[*i]) {
+        match bytes[i] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Just past the item that starts at `start`: its semicolon, or the brace that closes it. A brace followed by `>` or `,`
+/// is a generic argument (`W<{ 0 }>`), which this does not read past.
 fn item_end(src: &str, mask: &[bool], start: usize, ends_at_semicolon: bool) -> Option<usize> {
     let mut depth = 0;
     for (i, b) in src.bytes().enumerate().skip(start).filter(|(i, _)| mask[*i]) {
@@ -182,23 +235,74 @@ fn item_end(src: &str, mask: &[bool], start: usize, ends_at_semicolon: bool) -> 
             return None;
         }
         if depth == 0 && (b == b';' || b == b'}' && !ends_at_semicolon) {
-            return Some(i + 1);
+            let next = next_code(src, mask, i + 1).map(|n| src.as_bytes()[n]);
+            return (b == b';' || !matches!(next, Some(b'>' | b','))).then_some(i + 1);
         }
     }
     None
 }
 
-/// The line that opens the braces `at` is in, trimmed.
-pub fn enclosing_line<'a>(src: &'a str, mask: &[bool], at: usize) -> Option<&'a str> {
+/// The braces around a place in the source, and the code before them back to the last `;`, `{` or `}`: `match x`,
+/// `pub enum E`, `impl T for S`.
+pub struct Enclosing {
+    pub header: String,
+    pub open: usize,
+}
+
+pub fn enclosing(src: &str, mask: &[bool], at: usize) -> Option<Enclosing> {
+    let bytes = src.as_bytes();
     let mut depth = 0;
-    for (i, b) in src.bytes().enumerate().take(at).filter(|(i, _)| mask[*i]).collect::<Vec<_>>().into_iter().rev() {
-        match b {
-            b'}' => depth += 1,
-            b'{' if depth == 0 => {
-                let from = src[..i].rfind('\n').map_or(0, |n| n + 1);
-                return src[from..].lines().next().map(str::trim);
-            }
-            b'{' => depth -= 1,
+    let open = (0..at).rev().filter(|i| mask[*i]).find(|&i| {
+        match bytes[i] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' | b'[' | b'{' => depth -= 1,
+            _ => {}
+        }
+        depth < 0
+    })?;
+    if bytes[open] != b'{' {
+        return None;
+    }
+    let from = (0..open).rev().find(|&i| mask[i] && matches!(bytes[i], b';' | b'{' | b'}')).map_or(0, |i| i + 1);
+    Some(Enclosing { header: code_only(&src[from..open], &mask[from..open]).trim().to_string(), open })
+}
+
+/// `src` with a space for each byte that is not code.
+fn code_only(src: &str, mask: &[bool]) -> String {
+    src.char_indices().map(|(i, c)| if mask[i] { c } else { ' ' }).collect()
+}
+
+/// The pattern of each arm of the `match` whose braces open at `open`; `None` when they cannot be told apart.
+pub fn arm_patterns(src: &str, mask: &[bool], open: usize) -> Option<Vec<String>> {
+    let bytes = src.as_bytes();
+    let end = closing(src, mask, open)?;
+    let mut patterns = Vec::new();
+    let mut i = open + 1;
+    while let Some(start) = next_code(src, mask, i).filter(|s| *s < end) {
+        let arrow = top_level(src, mask, start..end, |j| bytes[j..].starts_with(b"=>"))?;
+        patterns.push(code_only(&src[start..arrow], &mask[start..arrow]).trim().to_string());
+        let body = next_code(src, mask, arrow + 2)?;
+        i = if bytes[body] == b'{' {
+            let after = closing(src, mask, body)? + 1;
+            next_code(src, mask, after).filter(|n| bytes[*n] == b',').map_or(after, |n| n + 1)
+        } else {
+            top_level(src, mask, body..end, |j| bytes[j] == b',').map_or(end, |j| j + 1)
+        };
+    }
+    Some(patterns)
+}
+
+/// The first byte of code of `range`, outside any bracket opened in it, that `found` accepts.
+fn top_level(src: &str, mask: &[bool], range: std::ops::Range<usize>, found: impl Fn(usize) -> bool) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0;
+    for i in range.filter(|i| mask[*i]) {
+        if depth == 0 && found(i) {
+            return Some(i);
+        }
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
             _ => {}
         }
     }
@@ -231,7 +335,7 @@ mod tests {
     #[test]
     fn test_items_are_taken_out_whole() {
         let product = |src: &str| without_test_items(src).map(|p| (p.text, p.test_items));
-        let gone = |item: &str| assert_eq!(product(&format!("a\n#[cfg(test)]\n{item}\nb")), Some(("a\n\nb".into(), 1)), "{item}");
+        let gone = |item: &str| assert_eq!(product(&format!("a;\n#[cfg(test)]\n{item}\nb")), Some(("a;\n\nb".into(), 1)), "{item}");
         gone("mod t;");
         gone("mod t { fn a() {} }");
         gone("use a::{b, c};");
@@ -251,10 +355,19 @@ mod tests {
         assert_eq!(product("#[cfg(test)]\nmod t { #[cfg(test)]\nfn a() {} }\nb"), Some(("\nb".into(), 1)), "one inside another");
     }
     #[test]
-    fn the_enclosing_line_skips_closed_braces() {
-        let src = "enum E {\n    A { x: u8 }, // {\n    B\n}\nC";
+    fn the_enclosing_braces_come_with_their_header() {
+        let src = "x;\n/// Doc.\npub enum E {\n    A { x: u8 }, // {\n    B(\n        C\n    )\n}\nD";
         let mask = code_mask(src);
-        assert_eq!(enclosing_line(src, &mask, src.find('B').unwrap()), Some("enum E {"));
-        assert_eq!(enclosing_line(src, &mask, src.find('C').unwrap()), None);
+        let header = |what: char| enclosing(src, &mask, src.rfind(what).unwrap()).map(|e| e.header);
+        assert_eq!(header('B').as_deref(), Some("pub enum E"));
+        assert_eq!(header('C'), None, "in round brackets");
+        assert_eq!(header('D'), None);
+    }
+    #[test]
+    fn the_arms_of_a_match_are_told_apart() {
+        let src = "{ A | B => f(1, 2), /* => */ C { x, .. } if y => { g(); } D => { 1 }, _ => 2 }";
+        let patterns = arm_patterns(src, &code_mask(src), 0).unwrap();
+        assert_eq!(patterns, ["A | B", "C { x, .. } if y", "D", "_"]);
+        assert_eq!(arm_patterns("{ A, B }", &[true; 8], 0), None);
     }
 }
