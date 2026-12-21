@@ -339,8 +339,11 @@ mod tests {
         let deferred = |author: &str| rec("d", 13, author, RecordKind::Deferred { sha: String::new() });
         let findings = || vec![code_green(HEAD), review("r", 11, Verdict::Findings, HEAD)];
         let owed = |green: &str| vec![code_green(green), review("r", 11, Verdict::Findings, OLD)];
-        let mut trailer_only = base("In Progress", c, Some(true), false, vec![]);
-        trailer_only.worktree.as_mut().unwrap().red_trailer = true;
+        let with_trailer = |records| {
+            let mut f = base("In Progress", c, Some(true), false, records);
+            f.worktree.as_mut().unwrap().red_trailer = true;
+            f
+        };
         let mut no_head_owed = base("In Progress", c, None, true, owed(HEAD));
         no_head_owed.worktree = None;
         let rows: Vec<(&str, IssueFacts, Step)> = vec![
@@ -353,7 +356,8 @@ mod tests {
                 Step::ImplementBuild { findings: false },
             ),
             ("red, implementer commits, no green", with_history(base("In Progress", c, Some(true), false, vec![red(OLD)]), &[OLD, HEAD]), Step::GreenGate),
-            ("red by trailer only, rebased", trailer_only, Step::GreenGate),
+            ("the red commit imported, no red record", with_trailer(vec![]), Step::RedGate),
+            ("red by trailer, rebased since its record", with_trailer(vec![red(OLD)]), Step::GreenGate),
             ("green at head", base("In Progress", c, Some(true), false, vec![code_green(HEAD)]), Step::Review),
             ("green for an old head", with_history(base("In Progress", c, Some(true), false, vec![red(OLD), code_green(OLD)]), &[OLD, HEAD]), Step::GreenGate),
             ("evidence and pr", base("In Progress", c, Some(true), false, vec![code_green(HEAD), review("r", 11, Verdict::Pass, HEAD)]), Step::Evidence),

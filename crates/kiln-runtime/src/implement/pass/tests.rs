@@ -98,6 +98,8 @@ struct State {
     implementers: VecDeque<Ran<Written<ImplementAnswer>>>,
     /// What the history says of the red commit by its trailer: `None` is the newest red record's sha, `Some(None)` is no such commit.
     trailer: Option<Option<String>>,
+    /// The red commits imported so far: each has the trailer from then on, whether or not its gate has passed.
+    red_imports: Vec<String>,
     /// What `is_ancestor` says of every pair (`None`: yes, the history is a line).
     ancestor: Option<bool>,
     /// The (ancestor, descendant) pairs asked.
@@ -404,14 +406,15 @@ impl GitSource for World {
         if s.worktree_fail {
             return Err(SourceError::Command("not a repository".into()));
         }
-        // The commits of red records are in the history (the red commit stays in the branch), and then it has the trailer too.
+        // The commits of red records are in the history (the red commit stays in the branch). The trailer is there from the import
+        // of the red commit, before any record of it.
         let reds: Vec<String> =
             s.comments.iter().filter_map(parse_record).filter_map(|r| if let RecordKind::Red { sha } = r.kind { Some(sha) } else { None }).collect();
         Ok(s.wt.as_ref().map(|head| WorktreeFacts {
             head: head.clone(),
             commits_after_base: *head != sha(0),
-            history: std::iter::once(head.clone()).chain(reds.iter().cloned()).collect(),
-            red_trailer: !reds.is_empty(),
+            history: std::iter::once(head.clone()).chain(reds.iter().chain(&s.red_imports).cloned()).collect(),
+            red_trailer: !reds.is_empty() || !s.red_imports.is_empty(),
         }))
     }
 }
@@ -661,6 +664,9 @@ impl WorkGit for World {
         s.made += 1;
         let head = sha(s.made);
         s.wt = Some(head.clone());
+        if mode == Mode::Red {
+            s.red_imports.push(head.clone());
+        }
         Ok(Imported { head: head.clone(), commits: vec![head] })
     }
 
