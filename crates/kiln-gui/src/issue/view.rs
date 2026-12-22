@@ -3,7 +3,7 @@
 //! is emptied at once, and the value is handed on as the argument of one call.
 
 use kiln_api::{HiddenTestsAccess, Issue};
-use kiln_ui::{FormField, TextInput};
+use kiln_ui::{DataTable, FormField, TextInput};
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -151,14 +151,12 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
         return view! { <Empty text=NO_ATTEMPTS /> }.into_any();
     }
     view! {
-        <div class="table-wrap">
-            <table>
-                <thead>
-                    <tr>{ATTEMPT_COLUMNS.into_iter().map(|name| view! { <th scope="col">{name}</th> }).collect_view()}</tr>
-                </thead>
-                <tbody>{rows.into_iter().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
-            </table>
-        </div>
+        <DataTable id="attempts" caption="Attempts" caption_hidden=true>
+            <thead>
+                <tr>{ATTEMPT_COLUMNS.into_iter().map(|name| view! { <th scope="col">{name}</th> }).collect_view()}</tr>
+            </thead>
+            <tbody>{rows.into_iter().map(|row| view! { <AttemptRowView row=row /> }).collect_view()}</tbody>
+        </DataTable>
     }
     .into_any()
 }
@@ -384,8 +382,11 @@ mod tests {
     #[test]
     fn a_wide_table_scrolls_inside_its_wrapper_not_the_page() {
         let h = render(&sample::issue());
-        assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("table-wrap")), "{h}");
-        assert!(rule_for("table-wrap").expect("a .table-wrap rule").replace(' ', "").contains("overflow-x:auto"));
+        let scroller = tags(&h, "div").into_iter().find(|t| attr(t, "class") == Some("data-table")).expect("the shared table's box");
+        assert_eq!((attr(scroller, "tabindex"), attr(scroller, "aria-labelledby")), (Some("0"), Some("attempts")), "the keyboard reaches it: {h}");
+        assert_eq!(attr(tags(&h, "caption")[0], "id"), Some("attempts"));
+        let rule = kiln_ui::CSS.lines().find(|l| l.starts_with(".data-table {")).expect("a .data-table rule");
+        assert!(rule.contains("overflow-x: auto"), "{rule}");
     }
 
     #[test]
