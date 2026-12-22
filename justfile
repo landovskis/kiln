@@ -34,3 +34,7 @@ format-check:
 
 # Every check: format, lint, tests and both GUI builds.
 check: format-check lint test build-wasm build-gui
+
+# The default sandbox policy's tests, run by OPA in a container.
+policy-test:
+    docker run --rm -v "$PWD/crates/kiln-runtime/sandbox/policy:/p:ro" openpolicyagent/opa:1.23.3 test /p -v
