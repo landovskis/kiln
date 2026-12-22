@@ -391,7 +391,7 @@ esac
 "#;
 
 /// What a failed `docker` verb says: the verb, its status and its trimmed stderr.
-fn failure(verb: &str, output: &ExecOutput) -> String {
+pub(super) fn failure(verb: &str, output: &ExecOutput) -> String {
     match output.stderr.trim() {
         "" => format!("docker {verb} exited {}", output.status),
         stderr => format!("docker {verb} exited {}: {stderr}", output.status),
@@ -404,19 +404,19 @@ fn daemon_says(output: &ExecOutput, what: &[&str]) -> bool {
     first.starts_with("Error response from daemon:") && what.iter().any(|w| first.contains(w))
 }
 
-fn strings(parts: &[&str]) -> Vec<String> {
+pub(super) fn strings(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|s| s.to_string()).collect()
 }
 
 /// A container name as Docker takes it (`[A-Za-z0-9][A-Za-z0-9_.-]*`), which `docker` can never read as a flag.
-fn check_name(name: &str) -> Result<(), SandboxError> {
+pub(super) fn check_name(name: &str) -> Result<(), SandboxError> {
     let mut bytes = name.bytes();
     let good = bytes.next().is_some_and(|b| b.is_ascii_alphanumeric()) && bytes.all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b));
     if good { Ok(()) } else { Err(SandboxError::Failed(format!("not a container name: {name:?}"))) }
 }
 
 /// A label value: Kiln's own work item and caller names, refused rather than passed on if they hold anything else.
-fn label_value(what: &str, value: &str) -> Result<String, SandboxError> {
+pub(super) fn label_value(what: &str, value: &str) -> Result<String, SandboxError> {
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
         Ok(value.to_string())
     } else {

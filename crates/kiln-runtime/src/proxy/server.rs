@@ -48,7 +48,7 @@ struct Options {
 /// The options after `proxy`; `None` for `--help`.
 fn parse(args: &[String]) -> Result<Option<Options>, String> {
     let (mut key_file, mut admin_token_file, mut opa, mut usage_file, mut admin_from) = (None, None, None, None, None);
-    let (mut tunnel_port, mut provider_port, mut admin_port) = (3128u16, 3129u16, 3130u16);
+    let (mut tunnel_port, mut provider_port, mut admin_port) = (super::DEFAULT_TUNNEL_PORT, super::DEFAULT_PROVIDER_PORT, 3130u16);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = || rest.next().cloned().ok_or_else(|| format!("{arg} needs a value\n{USAGE}"));
