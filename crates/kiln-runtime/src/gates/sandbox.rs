@@ -1,5 +1,5 @@
 //! The gate and app sandbox runner: the one place branch code runs for a code-flow issue. A job is a copy of the issue's
-//! workspace in a fresh `sbx` sandbox that first has the registries and a trusted provisioning script, then fetches the
+//! workspace in a fresh Docker sandbox that first has the registries and a trusted provisioning script, then fetches the
 //! locked dependencies as the restricted user, then loses its network for good, and only then runs the trusted `gate.py`
 //! (or, for the app step, the job's command). Whatever happens, the sandbox is removed.
 //!
@@ -8,7 +8,7 @@
 //! argument vector, an environment or a log: the sandbox holds no credential (the restricted user is made here, without
 //! the model's), and the only environment of the run is the throwaway database's URL, the port and two fixed paths.
 //!
-//! The hidden command `kiln gate-sandbox run --job <json> --config <toml>` runs one job with the real `sbx` and
+//! The hidden command `kiln gate-sandbox run --job <json> --config <toml>` runs one job with the real Docker sandbox and
 //! prints the gate's output on standard output, so `bgstep` writes the `.out` and `.exit` files around it; the files the
 //! job names are written into the job's `out_dir`, and what was dropped is told on standard error.
 
@@ -17,12 +17,13 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{GateSandboxConfig, load};
+use crate::config::{Config, GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
 use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
-use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxSpec, Sbx, install_signal_handlers, interrupted};
+use crate::sandbox::stale::{StaleInfra, Swept};
+use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, backends, install_signal_handlers, interrupted};
 
 /// The prefix of every gate sandbox's name; the sweep at the start of a job removes the stale ones.
 pub const GATE_PREFIX: &str = "kiln-gate-";
@@ -185,14 +186,17 @@ pub struct GateSweep {
     pub removed: Vec<String>,
     /// The sandboxes that could not be removed, with why.
     pub failed: Vec<(String, String)>,
+    /// The networks and database roles swept after the sandboxes.
+    pub infra: Swept,
 }
 
 /// Removes the gate sandboxes a dead run left: older than the longest a job can take, or of an unknown name. A younger
 /// one may be another job's, running now, and is left alone (as the model stations' sweep does). Only names with
 /// [`GATE_PREFIX`] are ever touched. `this_timeout` is the timeout of the job that asks (zero at start-up): the age is the
-/// longest any job may run, not this one's, since another job, with a longer timeout, may be running now. `Err` is a listing
+/// longest any job may run, not this one's, since another job, with a longer timeout, may be running now. Then `infra` sweeps
+/// the work-item networks no sandbox is on and the database roles of work items Kiln no longer has. `Err` is a listing
 /// that failed: nothing was removed.
-pub fn sweep_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, this_timeout: Duration) -> Result<GateSweep, String> {
+pub fn sweep_stale(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, now: i64, cfg: &GateSandboxConfig, this_timeout: Duration) -> Result<GateSweep, String> {
     let configured = [cfg.red_timeout_min, cfg.green_timeout_min, cfg.app_timeout_min].into_iter().map(|m| Duration::from_secs(u64::from(m) * 60));
     let longest = configured.fold(this_timeout, Duration::max);
     let max_age = lease_for(longest).as_secs();
@@ -207,11 +211,12 @@ pub fn sweep_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, thi
             }
         }
     }
+    sweep.infra = infra.sweep();
     Ok(sweep)
 }
 
-fn remove_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, job: &GateSandboxJob) {
-    let _ = sweep_stale(sandbox, now, cfg, job.timeout);
+fn remove_stale(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, now: i64, cfg: &GateSandboxConfig, job: &GateSandboxJob) {
+    let _ = sweep_stale(sandbox, infra, now, cfg, job.timeout);
 }
 
 /// Removes the sandbox when it goes out of scope, a panic or an early return included.
@@ -387,13 +392,14 @@ pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32) ->
     Ok(())
 }
 
-/// Runs one job. Every step is a call of `sandbox`; see the module's text for the order.
-pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandboxJob, now: &dyn Fn() -> i64) -> JobResult {
+/// Runs one job. Every step is a call of `sandbox`; see the module's text for the order. `infra` is the stale sweep's part
+/// beside the sandboxes.
+pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxConfig, job: &GateSandboxJob, now: &dyn Fn() -> i64) -> JobResult {
     if let Err(why) = valid_job(job) {
         return refused(&why);
     }
     let started = now();
-    remove_stale(sandbox, started, cfg, job);
+    remove_stale(sandbox, infra, started, cfg, job);
     // Everything read from the host is read before the sandbox exists.
     let provision = match std::fs::read(&cfg.provision_script) {
         Ok(bytes) => bytes,
@@ -622,15 +628,15 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-/// The job and the settings it runs with, from the command line. Any problem is a refusal.
-fn prepare(args: &[String]) -> Result<(GateSandboxJob, GateSandboxConfig), String> {
+/// The job, the settings it runs with and the whole configuration, from the command line. Any problem is a refusal.
+fn prepare(args: &[String]) -> Result<(GateSandboxJob, GateSandboxConfig, Config), String> {
     let parsed = parse_cli(args)?;
     let text = std::fs::read_to_string(&parsed.job).map_err(|e| format!("{} cannot be read: {e}", parsed.job.display()))?;
     let job: GateSandboxJob = serde_json::from_str(&text).map_err(|e| format!("the job file is not a job: {e}"))?;
     let root = std::fs::canonicalize(&parsed.root).map_err(|e| format!("{} cannot be found: {e}", parsed.root.display()))?;
     let cfg = load(&root, &parsed.config).map_err(|problems| problems.join("; "))?;
     let gate = cfg.implement().map_err(|p| p.join("; "))?.gate_sandbox.clone().ok_or("[implement.gate_sandbox] is not configured")?;
-    Ok((job, gate))
+    Ok((job, gate, cfg))
 }
 
 /// What the command prints: the verdict text, the dropped outputs (for standard error) and the exit status. The files are
@@ -650,7 +656,11 @@ fn finish(result: JobResult, out_dir: &Path) -> (String, Vec<String>, i32) {
 /// blocking `sbx exec` is not cut short (a station's `exec` is not either), so the stop takes effect when the running command
 /// ends or at its timeout; a second signal ends the process at once and leaves the sandbox to the next job's stale sweep.
 pub fn run_cli(args: &[String]) -> Result<bool, String> {
-    let (job, gate) = match prepare(args) {
+    let prepared = prepare(args).and_then(|(job, gate, cfg)| {
+        let (sandbox, stale) = backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
+        Ok((job, gate, sandbox, stale))
+    });
+    let (job, gate, sandbox, stale) = match prepared {
         Ok(prepared) => prepared,
         Err(why) => {
             print!("{}", refused(&why).out);
@@ -659,7 +669,7 @@ pub fn run_cli(args: &[String]) -> Result<bool, String> {
     };
     install_signal_handlers();
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    let result = run_job(&Sbx::new(Process), &gate, &job, &now);
+    let result = run_job(&sandbox, &stale, &gate, &job, &now);
     let (stdout, stderr, exit) = finish(result, &job.out_dir);
     print!("{stdout}");
     for line in &stderr {
@@ -687,10 +697,17 @@ mod tests {
         List(String),
         Create(SandboxSpec),
         SetNetwork(Network),
-        Exec { user: ExecUser, env: Vec<(String, String)>, workdir: Option<String>, argv: Vec<String> },
+        Exec {
+            user: ExecUser,
+            env: Vec<(String, String)>,
+            workdir: Option<String>,
+            argv: Vec<String>,
+        },
         Put(String),
         Get(String),
         Remove(String),
+        /// The stale sweep of the networks and database roles.
+        SweepInfra,
     }
 
     struct Fake {
@@ -823,8 +840,15 @@ mod tests {
         GateSandboxJob { faults_file: Some(env.dir.path().join("faults.json")), outputs: vec![report.clone()], report: Some(report), ..job("tests") }
     }
 
+    impl StaleInfra for Fake {
+        fn sweep(&self) -> Swept {
+            self.calls.borrow_mut().push(Call::SweepInfra);
+            Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec![] }
+        }
+    }
+
     fn run(fake: &Fake, env: &Env, job: &GateSandboxJob) -> JobResult {
-        run_job(fake, &env.cfg, job, &|| 1_800_000_000)
+        run_job(fake, fake, &env.cfg, job, &|| 1_800_000_000)
     }
 
     fn index_of(calls: &[Call], pred: impl Fn(&Call) -> bool) -> usize {
@@ -1068,6 +1092,23 @@ mod tests {
         assert_eq!(calls[0], Call::List(GATE_PREFIX.into()));
         let removed_early: Vec<&Call> = calls.iter().take_while(|c| !matches!(c, Call::Create(_))).filter(|c| matches!(c, Call::Remove(_))).collect();
         assert_eq!(removed_early, [&Call::Remove(format!("{GATE_PREFIX}{}-aaaaaaaa", now - 100_000)), &Call::Remove(format!("{GATE_PREFIX}odd"))]);
+    }
+
+    #[test]
+    fn the_stale_sweep_also_sweeps_networks_and_roles_after_the_sandboxes_and_before_the_create() {
+        let (mut fake, env) = (Fake::new(), env());
+        let now = 1_800_000_000_i64;
+        let dead = format!("{GATE_PREFIX}{}-aaaaaaaa", now - 100_000);
+        fake.listing = vec![dead.clone()];
+        run(&fake, &env, &job("red"));
+        let calls = fake.calls();
+        let swept = index_of(&calls, |c| *c == Call::SweepInfra);
+        assert!(index_of(&calls, |c| *c == Call::Remove(dead.clone())) < swept);
+        assert!(swept < index_of(&calls, |c| matches!(c, Call::Create(_))));
+        assert_eq!(calls.iter().filter(|c| **c == Call::SweepInfra).count(), 1);
+        let sweep = sweep_stale(&fake, &fake, now, &env.cfg, Duration::ZERO).unwrap();
+        assert_eq!(sweep.removed, [dead]);
+        assert_eq!(sweep.infra.removed, ["kiln-net-wi-9-0123456789"]);
     }
 
     #[test]

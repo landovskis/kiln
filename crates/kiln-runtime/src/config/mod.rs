@@ -208,7 +208,6 @@ impl Config {
     }
 
     /// The `[sandbox]` settings (`Ok(None)` when not configured and not needed), or one problem per bad or missing key.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the infrastructure tasks that start the proxy read it; remove this when the first does"))]
     pub fn sandbox(&self) -> Result<Option<&SandboxConfig>, &[String]> {
         self.sandbox.as_ref().map(Option::as_ref).map_err(Vec::as_slice)
     }

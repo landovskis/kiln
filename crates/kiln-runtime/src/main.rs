@@ -332,7 +332,7 @@ fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, St
     cfg.runner().map_err(|problems| (intake::triage_cmd::EXIT_REFUSED, problems.join("\n")))
 }
 
-/// Runs a triage command against the real Linear, `sbx`, git and clock. Returns the exit code.
+/// Runs a triage command against the real Linear, Docker sandboxes, git and clock. Returns the exit code.
 fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8, String> {
     let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
     let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
@@ -344,7 +344,7 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
     let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
     // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
     sandbox::install_signal_handlers();
-    let sbx = sandbox::Sbx::new(sandbox::Process);
+    let (sbx, stale) = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     let env = intake::triage_cmd::Env {
         cfg: &cfg,
@@ -352,6 +352,7 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
         root: &root,
         issues: &linear,
         sandbox: &sbx,
+        infra: &stale,
         git: &sandbox::Process,
         store: &store,
         now: &now,

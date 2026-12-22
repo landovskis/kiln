@@ -19,7 +19,6 @@ use super::{
 use kiln_core::sandbox::{Caller, CallerRole};
 
 /// The network side of a container: the network it is created on, its registration with the proxy and what it may reach.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 switches the commands over"))]
 pub(crate) trait NetworkControl {
     /// Called before `docker create`: makes sure the container's network exists and returns its name.
     fn prepare(&self, name: &str, caller: &Caller, needs_db: bool) -> Result<String, SandboxError>;
@@ -36,8 +35,9 @@ const CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "S
 const PIDS_LIMIT: &str = "4096";
 /// Nothing answers there, so no name outside resolves; Docker's embedded DNS still answers container names.
 const DNS: &str = "127.0.0.1";
+/// The keys `git config --get-regexp` lists of a source repository: each remote's URL and push URL.
+const REMOTE_URL_KEYS: &str = r"^remote\..*\.(url|pushurl)$";
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 switches the commands over"))]
 pub struct Docker<R: CommandRunner> {
     runner: R,
     net: Box<dyn NetworkControl>,
@@ -57,7 +57,6 @@ struct Layout {
     image: String,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 switches the commands over"))]
 impl<R: CommandRunner> Docker<R> {
     pub(crate) fn new(runner: R, net: Box<dyn NetworkControl>, image: String) -> Docker<R> {
         Docker { runner, net, image }
@@ -199,6 +198,33 @@ impl<R: CommandRunner> Docker<R> {
         Ok(output)
     }
 
+    /// Refuses a source repository with a remote URL that carries a user name or password (`carries_credentials`): the
+    /// source is mounted into the container, its git config with it, where branch code can read it. Fail closed: a git
+    /// that cannot answer refuses too. The error names the key, never the URL. `source` is absolute (`layout`).
+    fn check_remotes(&self, source: &std::path::Path) -> Result<(), SandboxError> {
+        let unread = |why: String| SandboxError::Failed(format!("the remote URLs of {} could not be read: {why}", source.display()));
+        let args = vec!["-C".to_string(), source.to_string_lossy().into_owned(), "config".into(), "-z".into(), "--get-regexp".into(), REMOTE_URL_KEYS.into()];
+        let output = self.runner.run("git", &args, None, QUICK_TIMEOUT).map_err(|e| unread(format!("{e:?}")))?;
+        match output.status {
+            0 => {}
+            // No key matched: no remote.
+            1 if output.stdout.is_empty() => return Ok(()),
+            status => return Err(unread(format!("git config exited {status}"))),
+        }
+        // `-z`: each entry is the key, a newline and the value, ended by a NUL.
+        for entry in output.stdout.split('\0').filter(|e| !e.is_empty()) {
+            let (key, url) = entry.split_once('\n').unwrap_or((entry, ""));
+            if carries_credentials(url) {
+                return Err(SandboxError::Failed(format!(
+                    "the source repository {} has a user name or password in a remote URL ({key}), which its sandbox could read; \
+                     take it out of the URL (use a credential helper or SSH) and Kiln makes the sandbox",
+                    source.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// `docker rm --force`; a container that is not there is removed.
     fn rm(&self, name: &str) -> Result<(), SandboxError> {
         let output = self.docker(&strings(&["rm", "--force", name]), QUICK_TIMEOUT, false)?;
@@ -209,6 +235,7 @@ impl<R: CommandRunner> Docker<R> {
 impl<R: CommandRunner> Sandbox for Docker<R> {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
         let layout = layout(spec, &self.image)?;
+        self.check_remotes(&spec.source_repo)?;
         let network = match self.net.prepare(&spec.name, &spec.caller, spec.database) {
             Ok(network) => network,
             Err(e) => {
@@ -425,7 +452,6 @@ pub(super) fn label_value(what: &str, value: &str) -> Result<String, SandboxErro
 }
 
 /// Checks the spec and works out what `docker create` takes for it.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 switches the commands over"))]
 fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxError> {
     check_name(&spec.name)?;
     let role = match spec.caller.role {
@@ -480,6 +506,16 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
         mounts.push((host, inside.clone()));
     }
     Ok(Layout { labels, memory: spec.memory.clone(), cpus: spec.cpus.to_string(), mounts, clone_to, image })
+}
+
+/// Whether a remote URL holds a user name or password: anything before an `@` in the authority of `scheme://...` (a
+/// token is often put there as the user name), and a password in the scp-like `user:password@host:path`. A plain
+/// `user@host:path` (`git@host:`, SSH) and a local path carry none.
+fn carries_credentials(url: &str) -> bool {
+    if let Some((_, rest)) = url.split_once("://") {
+        return rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@');
+    }
+    url.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
 }
 
 /// A path a `--mount` value can hold: `valid_mount_path`, and none of the `,` and `"` that separate and quote its fields.
@@ -563,6 +599,10 @@ mod tests {
         files: RefCell<std::collections::HashMap<String, Vec<u8>>>,
         /// What the staged file of an upload held when `docker cp` ran: its mode and bytes.
         uploads: RefCell<Vec<(PathBuf, u32, Vec<u8>)>>,
+        /// The argument vector of each `git` call (the source's remote URLs), kept out of `calls` and the log.
+        git_calls: RefCell<Vec<Vec<String>>>,
+        /// What `git config --get-regexp` answers: no remote at all unless a test says otherwise.
+        remotes: RefCell<Result<ExecOutput, SandboxError>>,
     }
 
     impl Fake {
@@ -575,6 +615,8 @@ mod tests {
                 env_files: RefCell::default(),
                 files: RefCell::default(),
                 uploads: RefCell::default(),
+                git_calls: RefCell::default(),
+                remotes: RefCell::new(out(1, "", "")),
             }
         }
     }
@@ -585,6 +627,10 @@ mod tests {
             self.run(program, args, stdin, timeout)
         }
         fn run(&self, program: &str, args: &[String], stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
+            if program == "git" {
+                self.git_calls.borrow_mut().push(args.to_vec());
+                return self.remotes.borrow().clone();
+            }
             assert_eq!((program, stdin), ("docker", None));
             self.calls.borrow_mut().push(args.to_vec());
             self.log.borrow_mut().push(format!("docker {}", args.join(" ")));
@@ -791,6 +837,71 @@ mod tests {
         // Nothing is cloned here: the setup steps clone the mount (`clone_worktree`).
         assert_eq!(*fake.calls.borrow(), [create, strings(&["start", "kiln-gate-1-a"])]);
         assert_eq!(log.borrow().last().unwrap(), r#"net set kiln-gate-1-a Registries(["registry.npmjs.org"])"#);
+    }
+
+    fn remote_listing(entries: &[(&str, &str)]) -> Result<ExecOutput, SandboxError> {
+        out(0, &entries.iter().map(|(key, url)| format!("{key}\n{url}\0")).collect::<String>(), "")
+    }
+
+    #[test]
+    fn a_source_whose_remote_url_carries_credentials_is_refused_before_anything_is_made() {
+        for url in [
+            "https://someone:made-up-token@example.test/o/r.git",
+            "https://made-up-token@example.test/o/r.git",
+            "ssh://git@example.test/o/r.git",
+            "someone:made-up-token@example.test:o/r.git",
+        ] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![]);
+            *fake.remotes.borrow_mut() = remote_listing(&[("remote.origin.url", "https://example.test/o/r.git"), ("remote.mirror.pushurl", url)]);
+            let Err(SandboxError::Failed(why)) = docker(&fake, &log).create(&spec(Path::new("/srv/repo"))) else { panic!("{url} was not refused") };
+            assert!(why.contains("remote.mirror.pushurl") && why.contains("/srv/repo"), "{why}");
+            assert!(!why.contains("made-up-token") && !why.contains(url), "the error never repeats the URL: {why}");
+            assert!(log.borrow().is_empty(), "no network, no container: {:?}", log.borrow());
+            assert_eq!(*fake.git_calls.borrow(), [strings(&["-C", "/srv/repo", "config", "-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"])]);
+        }
+    }
+
+    #[test]
+    fn a_source_with_plain_remote_urls_or_none_is_used_and_one_git_cannot_read_is_refused() {
+        let plain = remote_listing(&[
+            ("remote.origin.url", "git@example.test:o/r.git"),
+            ("remote.upstream.url", "https://example.test/o/r.git"),
+            ("remote.local.url", "/srv/other@copy"),
+            ("remote.file.url", "file:///srv/other"),
+        ]);
+        for remotes in [out(1, "", ""), plain] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
+            *fake.remotes.borrow_mut() = remotes;
+            docker(&fake, &log).create(&spec(Path::new("/srv/repo"))).unwrap();
+        }
+        for remotes in [out(128, "", "fatal: not a git repository"), out(1, "remote.x.url\n", ""), Err(SandboxError::TimedOut)] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![]);
+            *fake.remotes.borrow_mut() = remotes;
+            let Err(SandboxError::Failed(why)) = docker(&fake, &log).create(&spec(Path::new("/srv/repo"))) else { panic!("not refused") };
+            assert!(why.contains("remote URLs of /srv/repo could not be read"), "{why}");
+            assert!(log.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn credentials_are_looked_for_in_a_urls_user_part() {
+        for url in [
+            "https://u:p@example.test/r",
+            "https://token@example.test",
+            "http://u@example.test:8080/r",
+            "ssh://git@example.test/r",
+            "git+ssh://u:p@example.test/r",
+            "u:p@example.test:r",
+        ] {
+            assert!(carries_credentials(url), "{url}");
+        }
+        for url in ["git@example.test:o/r.git", "https://example.test/o/r.git", "https://example.test/a@b", "/srv/a@b", "file:///srv/a@b", "example.test:r", ""]
+        {
+            assert!(!carries_credentials(url), "{url}");
+        }
     }
 
     #[test]

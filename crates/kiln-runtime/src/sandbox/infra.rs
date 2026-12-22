@@ -17,7 +17,6 @@
 //!
 //! No secret is ever in an argument vector: the proxy reads the key and the admin token from files mounted read-only, and
 //! Postgres its superuser's password from a file (`POSTGRES_PASSWORD_FILE`).
-#![cfg_attr(not(test), expect(dead_code, reason = "Task 13 calls ensure from the daemon"))]
 
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder};
@@ -30,7 +29,7 @@ use sha2::{Digest, Sha256};
 
 use super::db::{Db, superuser_password};
 use super::docker::{daemon_says, failure, strings};
-use super::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
+use super::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER};
 use super::{CREATE_TIMEOUT, CommandRunner, ExecOutput, Process, QUICK_TIMEOUT};
 use crate::config::SandboxConfig;
 use crate::proxy::PROXY_VERSION;
@@ -81,6 +80,7 @@ const CONTAINER_FORMAT: &str =
 /// What `ensure` hands the daemon: the proxy's admin API and the database's administrator.
 pub(crate) struct Infra {
     pub proxy: ProxyClient,
+    #[cfg_attr(not(test), expect(dead_code, reason = "Task 14 hands it to the Docker backend"))]
     pub db: Db<Process>,
 }
 
@@ -220,6 +220,12 @@ enum Done {
     Created,
 }
 
+/// The proxy's admin API as `[sandbox]` describes it: its port on the host's loopback, and the admin token.
+pub(crate) fn proxy_client(cfg: &SandboxConfig) -> Result<ProxyClient, String> {
+    let token = SecretString::from_owner_only_file(&cfg.admin_token_file)?;
+    Ok(ProxyClient::new(&format!("http://127.0.0.1:{}", cfg.admin_port), token))
+}
+
 /// Makes sure the proxy, OPA and Postgres run, at the version this Kiln expects, and gives the clients the daemon drives
 /// them with. Any doubt is an error: no sandbox is made without them.
 pub(crate) fn ensure(runner: &dyn CommandRunner, cfg: &SandboxConfig) -> Result<Infra, String> {
@@ -229,7 +235,7 @@ pub(crate) fn ensure(runner: &dyn CommandRunner, cfg: &SandboxConfig) -> Result<
 fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, health: &dyn Fn(&ProxyClient) -> Result<String, String>) -> Result<Infra, String> {
     // Every secret file is checked (owner only, not empty) before anything changes: the proxy would refuse them anyway.
     SecretString::from_owner_only_file(&cfg.api_key_file)?;
-    let token = SecretString::from_owner_only_file(&cfg.admin_token_file)?;
+    let client = proxy_client(cfg)?;
     let db = Db::from_config(Process, cfg)?.in_container(&plan.names.postgres);
     let db_secret = SecretString::from_owner_only_file(&cfg.db_secret_file)?;
 
@@ -247,13 +253,32 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     infra.ensure_container(&infra.opa_spec()?)?;
     infra.ensure_container(&infra.postgres_spec(&password)?)?;
     infra.await_postgres()?;
-    let client = ProxyClient::new(&format!("http://127.0.0.1:{}", cfg.admin_port), token);
     infra.ensure_proxy(&infra.proxy_spec(&usage, &subnet)?, &client)?;
     // OPA has no shell or client to ask it with (its image is distroless), and the proxy's health does not ask it. By now
     // it has had Postgres's start-up to load the policy: one that does not compile has made it exit, and Docker shows
     // it restarting.
     infra.check_running(&plan.names.opa)?;
     Ok(Infra { proxy: client, db })
+}
+
+/// After `ensure`, which may have made the proxy or the database again (the proxy keeps its registrations in memory only):
+/// puts both back on the networks of the running sandboxes and registers again, in state `None`, each one the proxy does
+/// not list (`DockerNetworks::reregister_all`). Gives how many were registered.
+pub(crate) fn reregister(infra: &Infra, runner: &dyn CommandRunner) -> Result<usize, String> {
+    DockerNetworks::new(runner, &infra.proxy).reregister_all()
+}
+
+/// What the daemon does at start-up and before each pass that makes sandboxes: `ensure`, then `reregister`. A sandbox
+/// that could not be registered again is told on standard error and does not stop the pass: unregistered, every request
+/// it makes is refused. `Err` is an `ensure` that failed.
+pub(crate) fn ensure_and_reregister(cfg: &SandboxConfig) -> Result<(), String> {
+    let infra = ensure(&Process, cfg)?;
+    match reregister(&infra, &Process) {
+        Ok(0) => {}
+        Ok(registered) => eprintln!("kiln: {registered} running sandbox(es) registered with the proxy again, in state None"),
+        Err(e) => eprintln!("kiln: the running sandboxes were not all registered with the proxy again: {e}"),
+    }
+    Ok(())
 }
 
 /// `ensure`'s view of Docker and its settings.
@@ -343,7 +368,9 @@ impl Infrastructure<'_> {
         let mut options = hardened(&names.egress);
         options.extend(strings(&["--read-only", "--tmpfs", "/tmp", "-v", &format!("{policy}:/policy:ro")]));
         let addr = format!(":{OPA_PORT}");
-        let command = strings(&["run", "--server", "--addr", &addr, "--log-level", "info", "--set", "decision_logs.console=true", "/policy"]);
+        // OPA otherwise calls out to check for a newer version.
+        let command =
+            strings(&["run", "--server", "--disable-telemetry", "--addr", &addr, "--log-level", "info", "--set", "decision_logs.console=true", "/policy"]);
         Ok(Spec { name: names.opa.clone(), image: OPA_IMAGE.into(), options, command })
     }
 
@@ -805,7 +832,7 @@ mod tests {
         assert_eq!(values(&opa, "-v"), [policy.as_str()]);
         assert!(opa.contains(&"--read-only".to_string()));
         let at = opa.iter().position(|a| a == "openpolicyagent/opa:1.23.3").unwrap();
-        assert_eq!(opa[at + 1..].join(" "), "run --server --addr :8181 --log-level info --set decision_logs.console=true /policy");
+        assert_eq!(opa[at + 1..].join(" "), "run --server --disable-telemetry --addr :8181 --log-level info --set decision_logs.console=true /policy");
 
         let postgres = run_args(&fake, "kiln-postgres");
         assert_eq!(values(&postgres, "--network"), ["kiln-db"]);

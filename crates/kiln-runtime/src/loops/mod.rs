@@ -12,6 +12,8 @@ use crate::config::Config;
 use crate::deploy::github::{DeployReads, LocalGit};
 use crate::deploy::pass::{Action, LocalWorktrees, Reads, Writes, deploy_once};
 use crate::deploy::site::Site;
+use crate::sandbox::Process;
+use crate::sandbox::db::{Db, WorkItemDatabases};
 use crate::shared::source::SecretString;
 use crate::{
     MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox,
@@ -513,7 +515,13 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     let prs = github::GitHub::new(cfg.repo.clone(), github::Gh);
     let deploys = DeployReads::new(cfg.repo.clone(), github::Gh, LocalGit::new(cfg.main_checkout.clone()));
     let site = Site::new(site_url);
-    let worktrees = LocalWorktrees { main_checkout: cfg.main_checkout.clone(), worktrees: cfg.worktrees.clone() };
+    // A dry run removes no worktree.
+    let databases = if dry_run { None } else { worktree_databases(&cfg) };
+    let worktrees = LocalWorktrees {
+        main_checkout: cfg.main_checkout.clone(),
+        worktrees: cfg.worktrees.clone(),
+        databases: databases.as_ref().map(|db| db as &dyn WorkItemDatabases),
+    };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let now = i64::try_from(now).map_err(|e| e.to_string())?;
     let reads = Reads { cfg: &cfg, issues: &linear, prs: &prs, deploys: &deploys, site: &site };
@@ -522,6 +530,14 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     let (text, ok) = render_pass(&report, dry_run);
     let _ = write!(out, "{text}");
     Ok(DeployEnd::Done { ok, changed: deploy_changed(&report, dry_run) })
+}
+
+/// The shared Postgres's administrator, which drops a finished work item's databases and role with its worktree; `None`
+/// without `[sandbox]`. One that cannot be made is told on standard error and the worktree goes without it: the stale
+/// sweep drops the role later.
+fn worktree_databases(cfg: &Config) -> Option<Db<Process>> {
+    let sandbox = cfg.sandbox().ok().flatten()?;
+    Db::from_config(Process, sandbox).map_err(|e| eprintln!("kiln: the work items' databases cannot be dropped with their worktrees: {e}")).ok()
 }
 
 /// How a deploy pass ended, when it was not refused.

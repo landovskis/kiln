@@ -20,6 +20,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::docker::{NetworkControl, check_name, daemon_says, failure, label_value, strings};
+use super::stale::Swept;
 use super::{CommandRunner, ExecOutput, Network, QUICK_TIMEOUT, SandboxError};
 use crate::proxy::client::ProxyClient;
 use crate::proxy::registry::{Registration, State};
@@ -41,6 +42,8 @@ const MAX_NETWORK_NAME: usize = 63;
 /// The most of a work item's network name its slug takes; the hash of the work item follows it.
 const MAX_SLUG: usize = 40;
 const HASH_DIGITS: usize = 10;
+/// How old a network must be before the sweep removes it.
+const SWEEP_MIN_AGE_SECS: i64 = 3600;
 
 /// What `docker network inspect` reads of a network: whether it is internal, has IPv6, and its labels.
 const NETWORK_FORMAT: &str = r#"{"internal":{{json .Internal}},"ipv6":{{json .EnableIPv6}},"labels":{{json .Labels}}}"#;
@@ -111,6 +114,22 @@ pub(crate) trait ProxyAdmin {
     fn register(&self, registration: &Registration) -> Result<(), String>;
     fn set_state(&self, container: &str, state: State) -> Result<(), String>;
     fn unregister(&self, container: &str) -> Result<(), String>;
+    fn list(&self) -> Result<Vec<Registration>, String>;
+}
+
+impl<P: ProxyAdmin + ?Sized> ProxyAdmin for &P {
+    fn register(&self, registration: &Registration) -> Result<(), String> {
+        (**self).register(registration)
+    }
+    fn set_state(&self, container: &str, state: State) -> Result<(), String> {
+        (**self).set_state(container, state)
+    }
+    fn unregister(&self, container: &str) -> Result<(), String> {
+        (**self).unregister(container)
+    }
+    fn list(&self) -> Result<Vec<Registration>, String> {
+        (**self).list()
+    }
 }
 
 impl ProxyAdmin for ProxyClient {
@@ -123,10 +142,12 @@ impl ProxyAdmin for ProxyClient {
     fn unregister(&self, container: &str) -> Result<(), String> {
         ProxyClient::unregister(self, container)
     }
+    fn list(&self) -> Result<Vec<Registration>, String> {
+        ProxyClient::list(self)
+    }
 }
 
 /// `NetworkControl` over Docker networks and the proxy's admin API.
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 builds it"))]
 pub(crate) struct DockerNetworks<R: CommandRunner, P: ProxyAdmin = ProxyClient> {
     runner: R,
     proxy: P,
@@ -166,7 +187,6 @@ enum Reply {
     Other(String),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Task 13 builds it and sweeps networks"))]
 impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
     pub(crate) fn new(runner: R, proxy: P) -> DockerNetworks<R, P> {
         DockerNetworks { runner, proxy }
@@ -191,6 +211,65 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         }
         let output = self.docker(&strings(&["network", "rm", network]))?;
         if output.status == 0 || daemon_says(&output, &["not found"]) { Ok(true) } else { Err(SandboxError::Failed(failure("network rm", &output))) }
+    }
+
+    /// Removes every network of Kiln's that nothing but the proxy and the database is on (`remove_if_idle`) and that is at
+    /// least an hour old: a younger one may be another process's, prepared a moment ago for a container it is about to
+    /// create. `now` is in seconds since the epoch. `Err` is a listing that failed: nothing was removed.
+    pub(crate) fn sweep_idle(&self, now: i64) -> Result<Swept, SandboxError> {
+        let listed = self.docker(&strings(&["network", "ls", "--filter", &format!("name={NETWORK_PREFIX}"), "--format", "{{.Name}}"]))?;
+        if listed.status != 0 {
+            return Err(SandboxError::Failed(failure("network ls", &listed)));
+        }
+        let mut swept = Swept::default();
+        // Docker's filter also matches inside a name.
+        for network in listed.stdout.lines().map(str::trim).filter(|n| n.starts_with(NETWORK_PREFIX)) {
+            match self.network_age(network, now) {
+                Ok(Some(age)) if age >= SWEEP_MIN_AGE_SECS => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    swept.problems.push(format!("the age of the network {network} is not known, so it is kept: {}", describe(&e)));
+                    continue;
+                }
+            }
+            match self.remove_if_idle(network) {
+                Ok(true) => swept.removed.push(network.to_string()),
+                Ok(false) => {}
+                Err(e) => swept.problems.push(format!("the network {network} was not removed: {}", describe(&e))),
+            }
+        }
+        Ok(swept)
+    }
+
+    /// After `ensure`, which may have made the proxy or the database again (the proxy keeps its registrations in memory
+    /// only): puts the proxy back on the network of every running sandbox, and the database where the sandbox needs it,
+    /// then registers again, in state `None`, each sandbox on its network that the proxy does not list. Never in a wider
+    /// state: a sandbox gets one only through `set`, with its proof. A sandbox off its network (in `None`, without a
+    /// database) has no address to register; `set` registers it when it joins again. Gives how many were registered; a
+    /// sandbox that could not be dealt with is named in the error, after the others were.
+    ///
+    /// The containers are listed before the registrations, so one registered in between is listed and left alone. What
+    /// remains is a sandbox created and started before the containers were listed that registers and widens its state
+    /// between the proxy's listing and this registration: it is put back in `None`, which refuses, never widens.
+    pub(crate) fn reregister_all(&self) -> Result<usize, String> {
+        let output = self.docker(&strings(&["ps", "--filter", "label=kiln.role", "--format", "{{.Names}}"])).map_err(|e| describe(&e))?;
+        if output.status != 0 {
+            return Err(failure("ps", &output));
+        }
+        let listed: Vec<String> = self.proxy.list()?.into_iter().map(|r| r.container).collect();
+        let (mut registered, mut errors) = (0, Vec::new());
+        for name in output.stdout.lines().map(str::trim).filter(|n| !n.is_empty()) {
+            match self.reattach(name, listed.iter().any(|l| l == name)) {
+                Ok(true) => registered += 1,
+                Ok(false) => {}
+                Err(e) => errors.push(format!("{name}: {}", describe(&e))),
+            }
+        }
+        if errors.is_empty() {
+            Ok(registered)
+        } else {
+            Err(format!("{registered} sandbox(es) were registered again, but these were not dealt with: {}", errors.join("; ")))
+        }
     }
 }
 
@@ -237,6 +316,36 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
             _ if daemon_says(&output, &["not found"]) => Ok(None),
             _ => Err(SandboxError::Failed(failure("network inspect", &output))),
         }
+    }
+
+    /// How many seconds before `now` the network was made, or `None` when there is no such network.
+    fn network_age(&self, network: &str, now: i64) -> Result<Option<i64>, SandboxError> {
+        let output = self.docker(&strings(&["network", "inspect", "--format", "{{.Created.Unix}}", network]))?;
+        match output.status {
+            0 => output
+                .stdout
+                .trim()
+                .parse::<i64>()
+                .map(|created| Some(now.saturating_sub(created)))
+                .map_err(|_| SandboxError::Failed(format!("docker network inspect of {network} gave no time: {:?}", output.stdout.trim()))),
+            _ if daemon_says(&output, &["not found"]) => Ok(None),
+            _ => Err(SandboxError::Failed(failure("network inspect", &output))),
+        }
+    }
+
+    /// `reregister_all` for one container: the proxy (and the database, if it needs it) back on its network, and its
+    /// registration in state `None` if the proxy does not list it and it has an address there. Whether it was registered.
+    fn reattach(&self, name: &str, listed: bool) -> Result<bool, SandboxError> {
+        let container = self.container(name)?;
+        self.join(&container.network, PROXY_CONTAINER)?;
+        if container.needs_db {
+            self.join(&container.network, POSTGRES_CONTAINER)?;
+        }
+        if listed || container.address.is_none() {
+            return Ok(false);
+        }
+        self.register_address(name, &container)?;
+        Ok(true)
     }
 
     /// The names of the containers on `network`, or `None` when there is no such network.
@@ -601,6 +710,8 @@ mod tests {
         race_create: bool,
         /// Every proof command fails as if curl were missing.
         no_curl: bool,
+        /// Network name → what `{{.Created.Unix}}` prints for it; `0` (long ago) when not set.
+        created: HashMap<String, String>,
     }
 
     type Shared = Rc<RefCell<World>>;
@@ -715,6 +826,18 @@ mod tests {
             let ok = |stdout: String| ExecOutput { status: 0, stdout, stderr: String::new() };
             let err = |stderr: String| ExecOutput { status: 1, stdout: String::new(), stderr };
             match a.as_slice() {
+                ["network", "ls", "--filter", "name=kiln-net-", "--format", "{{.Name}}"] => {
+                    ok(self.networks.keys().filter(|n| n.contains("kiln-net-")).map(|n| format!("{n}\n")).collect())
+                }
+                ["network", "inspect", "--format", "{{.Created.Unix}}", net] => match self.networks.get(*net) {
+                    None => err(format!("Error response from daemon: network {net} not found")),
+                    Some(_) => ok(format!("{}\n", self.created.get(*net).map_or("0", String::as_str))),
+                },
+                ["ps", "--filter", "label=kiln.role", "--format", "{{.Names}}"] => {
+                    let mut names: Vec<&String> = self.containers.iter().filter(|(_, (_, l))| l.contains_key("kiln.role")).map(|(n, _)| n).collect();
+                    names.sort();
+                    ok(names.iter().map(|n| format!("{n}\n")).collect())
+                }
                 ["network", "inspect", "--format", format, net] => match self.networks.get(*net) {
                     None => err(format!("Error response from daemon: network {net} not found")),
                     Some((internal, labels, _)) if format.contains("Internal") => {
@@ -834,6 +957,13 @@ mod tests {
             w.log.push(format!("proxy unregister {container}"));
             w.registered.remove(container);
             Ok(())
+        }
+        fn list(&self) -> Result<Vec<Registration>, String> {
+            let mut w = self.0.borrow_mut();
+            w.log.push("proxy list".to_string());
+            let mut all: Vec<Registration> = w.registered.values().cloned().collect();
+            all.sort_by(|a, b| a.container.cmp(&b.container));
+            Ok(all)
         }
     }
 
@@ -1258,6 +1388,115 @@ mod tests {
         assert_eq!(nets.remove_if_idle("kiln-net-x"), Ok(false));
         assert_eq!(nets.remove_if_idle("other"), Ok(false));
         assert_eq!(world.borrow().networks.len(), 2);
+    }
+
+    /// What `ensure` leaves after it made the proxy and the database again: no registration, and neither of them on any
+    /// work item's network.
+    fn infrastructure_made_again(world: &Shared) {
+        let mut w = world.borrow_mut();
+        w.registered.clear();
+        for (_, _, members) in w.networks.values_mut() {
+            members.retain(|m| m != PROXY_CONTAINER && m != POSTGRES_CONTAINER);
+        }
+        w.ips.retain(|(_, c), _| c != PROXY_CONTAINER && c != POSTGRES_CONTAINER);
+    }
+
+    #[test]
+    fn reregister_restores_missing_registrations_in_state_none() {
+        let world = World::new();
+        let gate = create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), true);
+        networks(&world).set("kiln-gate-1-a", &registries()).unwrap();
+        let station = create(&world, "kiln-ideate-1-b", &Caller::station(None, "ideate"), false);
+        // In state None without a database: off its network, so it has no address to register.
+        let off = create(&world, "kiln-triage-1-c", &Caller::station(Some("WI-13"), "triage"), false);
+        networks(&world).set("kiln-triage-1-c", &Network::None).unwrap();
+        infrastructure_made_again(&world);
+        log_of(&world);
+
+        assert_eq!(networks(&world).reregister_all(), Ok(2));
+        let log = log_of(&world);
+        assert!(!log.iter().any(|l| l.starts_with("proxy state")), "no state is ever set, least of all a wider one: {log:?}");
+        let w = world.borrow();
+        assert_eq!(w.members(&gate), ["kiln-gate-1-a", "kiln-proxy", "kiln-postgres"], "the database is back where a sandbox needs it");
+        assert_eq!(w.members(&station), ["kiln-ideate-1-b", "kiln-proxy"]);
+        assert_eq!(w.members(&off), ["kiln-proxy"]);
+        for (name, net, caller) in [("kiln-gate-1-a", &gate, Caller::gate("WI-12", "red")), ("kiln-ideate-1-b", &station, Caller::station(None, "ideate"))] {
+            let r = &w.registered[name];
+            assert_eq!((r.state, &r.caller, &r.addresses), (State::None, &caller, &vec![w.ips[&(net.clone(), name.to_string())]]), "{name}");
+        }
+        assert!(!w.registered.contains_key("kiln-triage-1-c"));
+        drop(w);
+
+        // A labelled container that is not a sandbox of Kiln's is named in the error; the others are still done.
+        infrastructure_made_again(&world);
+        world.borrow_mut().containers.insert("kiln-stray".into(), ("bridge".into(), labels(&[("kiln.role", "gate")])));
+        let err = networks(&world).reregister_all().unwrap_err();
+        assert!(err.contains("kiln-stray") && err.contains("not a sandbox of Kiln's"), "{err}");
+        assert_eq!(world.borrow().registered.len(), 2);
+    }
+
+    #[test]
+    fn reregister_leaves_registered_containers_alone() {
+        let world = World::new();
+        let gate = create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), true);
+        networks(&world).set("kiln-gate-1-a", &registries()).unwrap();
+        let before = world.borrow().registered["kiln-gate-1-a"].clone();
+        log_of(&world);
+        assert_eq!(networks(&world).reregister_all(), Ok(0));
+        let log = log_of(&world);
+        assert_eq!(log.iter().filter(|l| l.starts_with("proxy")).collect::<Vec<_>>(), ["proxy list"], "{log:?}");
+        assert_eq!(world.borrow().registered["kiln-gate-1-a"], before);
+        assert_eq!(world.borrow().registered["kiln-gate-1-a"].state, State::Registries);
+        assert_eq!(world.borrow().members(&gate), ["kiln-proxy", "kiln-postgres", "kiln-gate-1-a"]);
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn the_sweep_removes_networks_without_sandboxes() {
+        let world = World::new();
+        let busy = create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), true);
+        let idle = create(&world, "kiln-gate-1-b", &Caller::gate("WI-13", "red"), true);
+        world.borrow_mut().remove_container("kiln-gate-1-b");
+        let own = create(&world, "kiln-ideate-1-c", &Caller::station(None, "ideate"), false);
+        world.borrow_mut().remove_container("kiln-ideate-1-c");
+        // Named like ours without our labels, and ours by label without our prefix: kept.
+        world.borrow_mut().networks.insert("kiln-net-x".into(), (true, labels(&[]), vec![]));
+        world.borrow_mut().networks.insert("my-kiln-net-y".into(), (true, labels(&[("kiln.work_item", "WI-14")]), vec![]));
+        log_of(&world);
+
+        let swept = networks(&world).sweep_idle(NOW).unwrap();
+        let mut removed = vec![idle.clone(), own.clone()];
+        removed.sort();
+        assert_eq!(swept.removed, removed);
+        assert!(swept.problems.is_empty(), "{:?}", swept.problems);
+        let left: Vec<String> = world.borrow().networks.keys().cloned().collect();
+        assert_eq!(left, [busy.clone(), "kiln-net-x".to_string(), "my-kiln-net-y".to_string()]);
+        assert!(log_of(&world).contains(&format!("docker network disconnect {idle} kiln-postgres")));
+    }
+
+    #[test]
+    fn the_sweep_keeps_networks_younger_than_an_hour() {
+        let world = World::new();
+        let young = create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
+        let old = create(&world, "kiln-gate-1-b", &Caller::gate("WI-13", "red"), false);
+        let unknown = create(&world, "kiln-gate-1-c", &Caller::gate("WI-14", "red"), false);
+        for name in ["kiln-gate-1-a", "kiln-gate-1-b", "kiln-gate-1-c"] {
+            world.borrow_mut().remove_container(name);
+        }
+        {
+            let mut w = world.borrow_mut();
+            w.created.insert(young.clone(), (NOW - 3599).to_string());
+            w.created.insert(old.clone(), (NOW - 3600).to_string());
+            w.created.insert(unknown.clone(), "<no value>".into());
+        }
+        let swept = networks(&world).sweep_idle(NOW).unwrap();
+        assert_eq!(swept.removed, [old]);
+        assert_eq!(swept.problems.len(), 1, "{:?}", swept.problems);
+        assert!(swept.problems[0].contains(&unknown), "{:?}", swept.problems);
+        let w = world.borrow();
+        assert!(w.networks.contains_key(&young) && w.networks.contains_key(&unknown));
+        assert_eq!(w.members(&young), ["kiln-proxy"], "a young network is not touched at all");
     }
 
     #[test]

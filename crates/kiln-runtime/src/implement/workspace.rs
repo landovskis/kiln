@@ -64,6 +64,13 @@ pub(crate) fn issue_number(key: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The issue of a worktree folder: `clm-<n>`, as `ensure_workspace` names it, is `CLM-<n>`; any other name is none.
+pub(crate) fn worktree_issue(dir_name: &str) -> Option<String> {
+    let number: u32 = dir_name.strip_prefix("clm-")?.parse().ok()?;
+    // Only the name `ensure_workspace` gives: no sign, no leading zero.
+    (format!("clm-{number}") == dir_name).then(|| format!("CLM-{number}"))
+}
+
 /// Whether a variable of the parent's environment reaches host commands (Ruling 3): the search path and home, the
 /// language, the temporary folder, the toolchains' own settings, the issue's database and port. No token of any
 /// service is on the list.

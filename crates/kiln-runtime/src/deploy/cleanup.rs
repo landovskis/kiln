@@ -13,9 +13,16 @@ use crate::shared::source::{SourceError, with_retries};
 /// Removes the issue's worktree (`<worktrees>/<lowercase identifier>`) and its
 /// local branch, never forcing either: a dirty or locked worktree is an error
 /// for the caller. An absent worktree or branch is not an error. No remote
-/// branch is touched.
-pub fn remove_worktree(main_checkout: &Path, worktrees: &Path, identifier: &str, branch: &str) -> Result<(), SourceError> {
-    remove_worktree_with(worktrees, identifier, branch, Duration::from_secs(1), &mut |args| run_git(main_checkout, args), None)
+/// branch is touched. Once the worktree is gone, the work item's databases and
+/// role are dropped through `databases`, when given.
+pub fn remove_worktree(
+    main_checkout: &Path,
+    worktrees: &Path,
+    identifier: &str,
+    branch: &str,
+    databases: Option<&dyn WorkItemDatabases>,
+) -> Result<(), SourceError> {
+    remove_worktree_with(worktrees, identifier, branch, Duration::from_secs(1), &mut |args| run_git(main_checkout, args), databases)
 }
 
 /// `remove_worktree` with the git runner and the pause between tries given.
@@ -127,7 +134,7 @@ mod tests {
     #[test]
     fn the_worktree_and_local_branch_are_removed() {
         let (_tmp, main, worktrees) = setup();
-        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12").unwrap();
+        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap();
         assert!(!worktrees.join("clm-12").exists());
         assert_eq!(branches(&main), "");
         assert!(!git(&main, &["worktree", "list"]).contains("clm-12"));
@@ -137,14 +144,14 @@ mod tests {
     fn an_absent_worktree_is_not_an_error() {
         let (_tmp, main, worktrees) = setup();
         // Nothing to remove, and no such branch either.
-        remove_worktree(&main, &worktrees, "CLM-99", "factory/clm-99").unwrap();
+        remove_worktree(&main, &worktrees, "CLM-99", "factory/clm-99", None).unwrap();
         // The directory is gone but the branch is still deleted.
         git(&main, &["worktree", "remove", worktrees.join("clm-12").to_str().unwrap()]);
         assert_eq!(branches(&main), "factory/clm-12");
-        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12").unwrap();
+        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap();
         assert_eq!(branches(&main), "");
         // And again: the branch is absent now.
-        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12").unwrap();
+        remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap();
     }
 
     #[test]
@@ -154,7 +161,7 @@ mod tests {
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, worktrees.join("clm-13")).unwrap();
         for id in ["CLM-13", "..", "../outside", "a/b", ""] {
-            let err = remove_worktree(&main, &worktrees, id, "factory/clm-12").unwrap_err();
+            let err = remove_worktree(&main, &worktrees, id, "factory/clm-12", None).unwrap_err();
             assert!(matches!(err, SourceError::Malformed(_)), "{id}: {err:?}");
         }
         assert!(outside.is_dir());
@@ -165,7 +172,7 @@ mod tests {
     fn a_symlink_to_another_worktree_is_refused() {
         let (_tmp, main, worktrees) = setup();
         std::os::unix::fs::symlink(worktrees.join("clm-12"), worktrees.join("clm-13")).unwrap();
-        let err = remove_worktree(&main, &worktrees, "CLM-13", "factory/clm-13").unwrap_err();
+        let err = remove_worktree(&main, &worktrees, "CLM-13", "factory/clm-13", None).unwrap_err();
         assert!(matches!(err, SourceError::Malformed(_)), "{err:?}");
         assert!(worktrees.join("clm-12").is_dir(), "the other issue's worktree is untouched");
         assert_eq!(branches(&main), "factory/clm-12");
@@ -175,7 +182,7 @@ mod tests {
     fn a_dirty_worktree_is_an_error_and_is_not_forced() {
         let (_tmp, main, worktrees) = setup();
         std::fs::write(worktrees.join("clm-12/untracked"), "x").unwrap();
-        let err = remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12").unwrap_err();
+        let err = remove_worktree(&main, &worktrees, "CLM-12", "factory/clm-12", None).unwrap_err();
         assert!(matches!(err, SourceError::Command(_)), "{err:?}");
         assert!(worktrees.join("clm-12").is_dir());
         assert_eq!(branches(&main), "factory/clm-12");
@@ -289,5 +296,16 @@ mod tests {
         assert!(remove_worktree_with(&worktrees, "CLM-12", "factory/clm-12", Duration::ZERO, run, Some(&databases)).is_err());
         assert!(remove_worktree_with(&worktrees, "../x", "factory/clm-12", Duration::ZERO, run, Some(&databases)).is_err());
         assert!(databases.dropped.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_deploy_loops_worktrees_drop_the_work_items_databases_when_given_them() {
+        use crate::deploy::pass::{LocalWorktrees, Worktrees};
+        let (_tmp, main, worktrees) = setup();
+        let databases = Databases::default();
+        let local = LocalWorktrees { main_checkout: main.clone(), worktrees: worktrees.clone(), databases: Some(&databases) };
+        local.remove("CLM-12", "factory/clm-12").unwrap();
+        assert!(!worktrees.join("clm-12").exists());
+        assert_eq!(*databases.dropped.borrow(), ["CLM-12"]);
     }
 }

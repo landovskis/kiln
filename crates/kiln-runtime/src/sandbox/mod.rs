@@ -15,6 +15,7 @@ pub(crate) mod runner_scan;
 pub(crate) mod runner_testkit;
 pub(crate) mod selfcheck;
 pub(crate) mod source_repo;
+pub(crate) mod stale;
 
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -25,7 +26,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::config::{Config, SandboxConfig};
+use crate::proxy::client::ProxyClient;
 use crate::shared::shell::kill_leftovers;
+use docker::Docker;
+use docker_net::DockerNetworks;
+use stale::DockerStale;
 
 mod net;
 pub use kiln_core::sandbox::Caller;
@@ -88,6 +94,39 @@ pub trait CommandRunner {
     fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         self.run(program, args, stdin, timeout)
     }
+}
+
+impl CommandRunner for &dyn CommandRunner {
+    fn run(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
+        (**self).run(program, args, stdin, timeout)
+    }
+    fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
+        (**self).run_interruptible(program, args, stdin, timeout)
+    }
+}
+
+/// The `[sandbox]` settings, which every command that makes sandboxes needs.
+pub(crate) fn sandbox_config(cfg: &Config) -> Result<&SandboxConfig, String> {
+    match cfg.sandbox() {
+        Ok(Some(sandbox)) => Ok(sandbox),
+        Ok(None) => Err("[sandbox] is not configured: the sandboxes need it".to_string()),
+        Err(problems) => Err(format!("the [sandbox] section has problems: {}", problems.join("; "))),
+    }
+}
+
+/// The sandboxes every command and every pass of the daemon makes: Docker containers on their work items' networks behind
+/// the proxy, once `infra::ensure` has made sure the proxy, OPA and Postgres run. Called once per command or pass; an
+/// error is why no sandbox can be made.
+pub fn backend(cfg: &SandboxConfig) -> Result<Docker<Process>, String> {
+    let infra = infra::ensure(&Process, cfg)?;
+    Ok(Docker::new(Process, Box::new(DockerNetworks::new(Process, infra.proxy)), cfg.image.clone()))
+}
+
+/// `backend` for `cfg`'s `[sandbox]`, and the stale sweep's part beside the sandboxes (`DockerStale`) for its worktrees:
+/// what every command that makes sandboxes is given.
+pub(crate) fn backends(cfg: &Config) -> Result<(Docker<Process>, DockerStale<Process, ProxyClient>), String> {
+    let sandbox = sandbox_config(cfg)?;
+    Ok((backend(sandbox)?, DockerStale::from_config(sandbox, &cfg.worktrees)?))
 }
 
 /// The real runner: spawns the program and kills it (and its process group) at the timeout, and, for
@@ -220,10 +259,12 @@ pub(crate) const CREATE_TIMEOUT: Duration = Duration::from_secs(600);
 pub(crate) const QUICK_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `sbx` exits 125 when it could not run the command, for example no such sandbox.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 const SBX_COULD_NOT_RUN: i32 = 125;
 
 /// What a failed `sbx` verb says: the verb, its status and (trimmed) stderr. Logs show only the first line, so `sbx`'s
 /// `info:` notices are dropped and an `error:` line comes first.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn failure(verb: &str, output: &ExecOutput) -> String {
     let mut lines: Vec<&str> = output.stderr.trim().lines().filter(|l| !l.starts_with("info:")).collect();
     if let Some(at) = lines.iter().position(|l| l.starts_with("error:")) {
@@ -236,12 +277,14 @@ fn failure(verb: &str, output: &ExecOutput) -> String {
     if stderr.is_empty() { format!("sbx {verb} exited {}", output.status) } else { format!("sbx {verb} exited {}: {stderr}", output.status) }
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 pub struct Sbx<R: CommandRunner> {
     runner: R,
     /// Which sandboxes this process created with `Network::Registries`, and the hosts allowed to them (RULING 12).
     registries: Mutex<net::RegistryState>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 impl<R: CommandRunner> Sbx<R> {
     pub fn new(runner: R) -> Sbx<R> {
         Sbx { runner, registries: Mutex::default() }
@@ -266,6 +309,7 @@ impl<R: CommandRunner> Sbx<R> {
 }
 
 /// The `sbx exec` argument vector.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn exec_args(name: &str, user: ExecUser, env: &[(String, String)], workdir: Option<&str>, argv: &[String]) -> Vec<String> {
     let mut args = vec![
         "exec".to_string(),
@@ -289,6 +333,7 @@ fn exec_args(name: &str, user: ExecUser, env: &[(String, String)], workdir: Opti
 }
 
 /// `sbx exec` exits 125 when it could not run the command: that is not the command's own status.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn exec_answer(output: ExecOutput) -> Result<ExecOutput, SandboxError> {
     if output.status == SBX_COULD_NOT_RUN { Err(SandboxError::NotFound) } else { Ok(output) }
 }
@@ -440,6 +485,7 @@ fn check_transfer(name: &str, path: &str) -> Result<(), SandboxError> {
     Ok(())
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 impl<R: CommandRunner> Sbx<R> {
     /// `sbx cp from to`, where one side is `SANDBOX:PATH`. A non-zero status is returned as data for the caller to judge.
     fn copy(&self, from: &str, to: &str) -> Result<ExecOutput, SandboxError> {

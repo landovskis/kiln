@@ -15,9 +15,11 @@ use kiln_core::triage::TRIAGE_SCHEMA;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
+use crate::implement::cmd::report_infra_sweep;
 use crate::sandbox::runner::{StationJob, StationRun, remove_stale, run_station, sweep_age_secs};
 use crate::sandbox::selfcheck::{selfcheck, stations_enabled};
 use crate::sandbox::source_repo;
+use crate::sandbox::stale::StaleInfra;
 use crate::sandbox::{CommandRunner, Sandbox};
 use crate::shadow::status::utc_time;
 use crate::shared::source::{IssueReader, IssueText};
@@ -63,6 +65,8 @@ pub struct Env<'a> {
     pub root: &'a Path,
     pub issues: &'a dyn IssueReader,
     pub sandbox: &'a dyn Sandbox,
+    /// The stale sweep's part beside the sandboxes.
+    pub infra: &'a dyn StaleInfra,
     /// Runs `git` for the source clone.
     pub git: &'a dyn CommandRunner,
     pub store: &'a Store,
@@ -155,14 +159,16 @@ pub(crate) fn run_result(run: StationRun) -> Result<Value, String> {
 /// Everything a station run needs that is checked once: the sandbox host is ready and stations may run.
 /// `Err` is the reason the command is refused.
 fn prepare(env: &Env, err: &mut dyn Write) -> Result<(), String> {
-    prepare_host(env.runner, env.sandbox, env.git, env.now, err)
+    prepare_host(env.runner, env.sandbox, env.infra, env.git, env.now, err)
 }
 
-/// The refresh of the source clone, the sandbox self-check and the sweep of stale sandboxes, shared by every command
-/// that runs stations. `Err` is the reason the command is refused.
+/// The refresh of the source clone, the sandbox self-check and the sweep of stale sandboxes (then of the networks and
+/// database roles nothing uses, `infra`), shared by every command that runs stations. `Err` is the reason the command is
+/// refused.
 pub(crate) fn prepare_host(
     runner: &RunnerConfig,
     sandbox: &dyn Sandbox,
+    infra: &dyn StaleInfra,
     git: &dyn CommandRunner,
     now: &dyn Fn() -> i64,
     err: &mut dyn Write,
@@ -175,6 +181,7 @@ pub(crate) fn prepare_host(
     }
     let sweep = remove_stale(sandbox, now(), sweep_age_secs(runner));
     let _ = writeln!(err, "stale sandboxes: {} removed, {} skipped", sweep.removed.len(), sweep.skipped.len());
+    report_infra_sweep(&infra.sweep(), err);
     Ok(())
 }
 
@@ -508,6 +515,15 @@ mod tests {
         err: String,
     }
 
+    /// The stale sweep's part beside the sandboxes: it removed one network.
+    struct SweptInfra;
+
+    impl StaleInfra for SweptInfra {
+        fn sweep(&self) -> crate::sandbox::stale::Swept {
+            crate::sandbox::stale::Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec![] }
+        }
+    }
+
     fn with_env(
         f: &Fixture,
         issues: &dyn IssueReader,
@@ -534,6 +550,7 @@ mod tests {
             root: f.dir.path(),
             issues,
             sandbox,
+            infra: &SweptInfra,
             git,
             store: &f.store,
             now: &now,
@@ -568,6 +585,9 @@ mod tests {
         let sandbox = FakeSandbox::always("feasible");
         let ran = run_triage(&f, &linear, &sandbox, "CLM-12");
         assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
+        // The shared sweep also sweeps the networks and database roles, after the sandboxes.
+        let swept = ran.err.find("stale networks and database roles removed: kiln-net-wi-9-0123456789").expect(&ran.err);
+        assert!(ran.err.find("stale sandboxes:").is_some_and(|at| at < swept), "{}", ran.err);
         let first = ran.out.lines().next().unwrap();
         assert_eq!(serde_json::from_str::<Value>(first).unwrap()["verdict"], "feasible");
         assert!(ran.out.contains("attempt: 1"), "{}", ran.out);

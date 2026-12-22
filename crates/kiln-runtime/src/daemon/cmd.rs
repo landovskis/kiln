@@ -238,6 +238,13 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
             repos.push(c.repo.clone());
         }
     }
+    // A dry run makes no sandbox.
+    let infra = if dry_run { None } else { infra_prepare(cfg) };
+    let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL });
+    let real = match &infra {
+        Some(prepare) => Arc::new(InfraFirst { inner: real, prepare: prepare.clone() }),
+        None => real,
+    };
     let opts = AssembleOpts {
         db_path: cfg.db_path.clone(),
         kinds: eligibility.run,
@@ -246,14 +253,8 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         // The loops expand the original arguments per repository themselves.
         runner: Arc::new(IdeateInterval {
             inner: Arc::new(
-                RecordingRunner::new(
-                    Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL }),
-                    LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() },
-                    mode,
-                    record_decisions,
-                    real_now,
-                )
-                .for_repositories(paired_count(config, root)),
+                RecordingRunner::new(real, LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, record_decisions, real_now)
+                    .for_repositories(paired_count(config, root)),
             ),
             db_path: cfg.db_path.clone(),
             interval_hours: cfgs.iter().find_map(|c| c.ideate().ok().filter(|i| i.enabled).map(|i| i.interval_hours)).unwrap_or(24),
@@ -267,6 +268,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
         log: Arc::new(|line| eprintln!("kiln-runtime daemon: {line}")),
+        infra,
     };
     match assemble(opts) {
         Err(StartError::AnotherDaemon) => {
@@ -346,6 +348,55 @@ impl Runner for RealRunner {
             eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
         }
         outcome
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The sandboxes' infrastructure
+
+/// Makes sure of the sandboxes' infrastructure (`infra::ensure_and_reregister` for the configured `[sandbox]`); `Err` is
+/// why it is not there.
+pub type Prepare = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Whether a pass of the loop makes sandboxes (its stations', its gates', the self-check's).
+fn makes_sandboxes(kind: LoopKind) -> bool {
+    matches!(kind, LoopKind::Intake | LoopKind::Plan | LoopKind::Implement | LoopKind::Ideate)
+}
+
+/// Wraps a runner: before a pass that makes sandboxes, makes sure of their infrastructure, since the proxy or the database
+/// may have gone or been made again (losing the proxy's registrations) since the last. A pass whose infrastructure cannot
+/// be made sure of is refused before it starts, as a pass is refused when its sandbox self-check fails.
+struct InfraFirst {
+    inner: Arc<dyn Runner>,
+    prepare: Prepare,
+}
+
+impl Runner for InfraFirst {
+    fn run(&self, kind: LoopKind, wake: &Wake) -> LoopOutcome {
+        if makes_sandboxes(kind)
+            && let Err(why) = (self.prepare)()
+        {
+            let message = format!("the sandboxes' infrastructure is not ready, so no sandbox was made: {why}");
+            eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
+            return LoopOutcome::Refused(message);
+        }
+        self.inner.run(kind, wake)
+    }
+}
+
+/// What makes sure of the infrastructure for `cfg`'s `[sandbox]`, or `None` when it is not configured (no loop that
+/// makes sandboxes is enabled then). A `[sandbox]` with problems refuses every pass that makes sandboxes.
+fn infra_prepare(cfg: &Config) -> Option<Prepare> {
+    match cfg.sandbox() {
+        Ok(None) => None,
+        Ok(Some(sandbox)) => {
+            let sandbox = sandbox.clone();
+            Some(Arc::new(move || crate::sandbox::infra::ensure_and_reregister(&sandbox)))
+        }
+        Err(problems) => {
+            let why = format!("the [sandbox] section has problems: {}", problems.join("; "));
+            Some(Arc::new(move || Err(why.clone())))
+        }
     }
 }
 
@@ -529,6 +580,9 @@ pub struct AssembleOpts {
     pub version: String,
     pub pid: u32,
     pub log: Log,
+    /// Called once at start-up, after the lock is taken and before any loop runs, when a loop that makes sandboxes is
+    /// run; `None` for a dry run or without `[sandbox]`.
+    pub infra: Option<Prepare>,
 }
 
 #[derive(Debug)]
@@ -597,10 +651,12 @@ fn read_secrets(h: &HooksConfig) -> Result<Secrets, String> {
 
 /// Starts the daemon, in this order: the daemon lock (a second daemon is refused before anything else is touched),
 /// the store, the start-up requeue and purge (BEFORE the scheduler, so a dead predecessor's taken rows are requeued
-/// once ahead of the start sweep), the start record, the held-lock warning, the secrets, the receiver, the scheduler,
-/// the workers, the watchdog and the supervisor. A secret that cannot be used stops the receiver only: the loops run.
+/// once ahead of the start sweep), the start record, the held-lock warning, the sandboxes' infrastructure (`infra`, when a
+/// loop that makes sandboxes runs; a failure is logged and each such pass tries again), the secrets, the receiver, the
+/// scheduler, the workers, the watchdog and the supervisor. A secret that cannot be used stops the receiver only: the
+/// loops run.
 pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
-    let AssembleOpts { db_path, kinds, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log } = opts;
+    let AssembleOpts { db_path, kinds, daemon: cfg, hooks, runner, clock, now, mono, exit, signals, version, pid, log, infra } = opts;
     if let Some(parent) = db_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| StartError::Other(format!("{} cannot be created: {e}", parent.display())))?;
     }
@@ -625,6 +681,12 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     let held = start::warn_held_locks(&db_path, &kinds).map_err(StartError::Other)?;
     for kind in held {
         log(&format!("the {} loop's lock is held by another process; its first runs are put back until it is free", kind.name()));
+    }
+    if let Some(prepare) = infra.filter(|_| kinds.iter().any(|k| makes_sandboxes(*k))) {
+        match prepare() {
+            Ok(()) => log("the sandboxes' infrastructure is ready"),
+            Err(why) => log(&format!("the sandboxes' infrastructure is not ready: {why}; each pass that makes sandboxes tries again")),
+        }
     }
 
     let window = Window { delay: i64::try_from(cfg.merge_window_secs).unwrap_or(i64::MAX), cap: i64::try_from(cfg.merge_window_cap_secs).unwrap_or(i64::MAX) };
@@ -953,6 +1015,7 @@ mod tests {
                 version: "9.9.9".to_string(),
                 pid: 4242,
                 log: Arc::new(move |l| lines.lock().unwrap().push(l.to_string())),
+                infra: None,
             }
         }
         fn log(&self) -> String {
@@ -1069,6 +1132,64 @@ mod tests {
         assert!(ok && text.contains("pid 4242") && text.contains("version 9.9.9"), "{text}");
         daemon.stop_and_join();
         assert!(rig.exits.lock().unwrap().is_empty(), "stopping is not an exit");
+    }
+
+    #[test]
+    fn the_daemon_ensures_infrastructure_before_a_pass() {
+        let events: Lines = Arc::default();
+        let healthy = Arc::new(AtomicBool::new(true));
+        let (seen, up) = (events.clone(), healthy.clone());
+        let prepare: Prepare = Arc::new(move || {
+            seen.lock().unwrap().push("ensure".to_string());
+            if up.load(Ordering::SeqCst) { Ok(()) } else { Err("kiln-proxy does not answer".to_string()) }
+        });
+        let seen = events.clone();
+        let inner = Recorder::new(move |kind, _| {
+            seen.lock().unwrap().push(format!("run {}", kind.name()));
+            LoopOutcome::Ok { changed: false }
+        });
+        let runner = Arc::new(InfraFirst { inner: inner.clone(), prepare: prepare.clone() });
+
+        let rig = Rig::new();
+        let mut opts = rig.opts(&[LoopKind::Implement], runner.clone());
+        opts.infra = Some(prepare.clone());
+        let daemon = assemble(opts).unwrap();
+        wait_until("the start sweep to run the implement loop", || inner.count(LoopKind::Implement) == 1);
+        daemon.stop_and_join();
+        // Once at start-up, before any pass; then again right before the pass, which makes sandboxes.
+        assert_eq!(*events.lock().unwrap(), ["ensure", "ensure", "run implement"]);
+
+        // A loop that makes no sandbox runs without it.
+        events.lock().unwrap().clear();
+        let wake = |kind| Wake { kind, project: None, issue: None, reason: Reason::Manual };
+        runner.run(LoopKind::Merge, &wake(LoopKind::Merge));
+        runner.run(LoopKind::Deploy, &wake(LoopKind::Deploy));
+        assert_eq!(*events.lock().unwrap(), ["run merge", "run deploy"]);
+
+        // Infrastructure that cannot be made sure of: the pass is refused before it starts.
+        healthy.store(false, Ordering::SeqCst);
+        events.lock().unwrap().clear();
+        for kind in [LoopKind::Intake, LoopKind::Plan, LoopKind::Implement, LoopKind::Ideate] {
+            let outcome = runner.run(kind, &wake(kind));
+            assert!(matches!(&outcome, LoopOutcome::Refused(m) if m.contains("kiln-proxy does not answer")), "{kind:?}: {outcome:?}");
+        }
+        assert_eq!(events.lock().unwrap().iter().filter(|e| e.starts_with("run")).count(), 0);
+
+        // At start-up it is only told: the loops still start, and each pass tries again.
+        let rig = Rig::new();
+        let mut opts = rig.opts(&[LoopKind::Implement], runner.clone());
+        opts.infra = Some(prepare.clone());
+        let daemon = assemble(opts).unwrap();
+        wait_until("the start sweep's refusal", || events.lock().unwrap().iter().filter(|e| *e == "ensure").count() >= 6);
+        daemon.stop_and_join();
+        assert!(rig.log().contains("the sandboxes' infrastructure is not ready: kiln-proxy does not answer"), "{}", rig.log());
+        // A daemon that runs no loop that makes sandboxes does not ask at all.
+        events.lock().unwrap().clear();
+        let rig = Rig::new();
+        let mut opts = rig.opts(&[LoopKind::Merge], Recorder::ok());
+        opts.infra = Some(prepare);
+        assemble(opts).unwrap().stop_and_join();
+        assert!(events.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! The administrator's SQL runs as `postgres` inside the container (`docker exec -i -u postgres kiln-postgres psql`), with
 //! the SQL on standard input, never in the argument vector. Every name is checked against `^[a-z0-9_]+$` before it reaches
 //! any SQL, and is quoted anyway.
-#![cfg_attr(not(test), expect(dead_code, reason = "Tasks 13 and 14 make the administrator from [sandbox] and call it"))]
+#![cfg_attr(not(test), expect(dead_code, reason = "Task 14 makes each sandbox's role and database"))]
 
 use std::fmt;
 use std::time::Duration;
@@ -85,6 +85,7 @@ impl TryFrom<&SandboxConfig> for DbLimits {
 
 /// The work items Kiln still has, for the sweep. Only a lookup that succeeded may build one: an empty list from a
 /// lookup that failed would have every role dropped.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct LiveWorkItems(Vec<String>);
 
 impl LiveWorkItems {

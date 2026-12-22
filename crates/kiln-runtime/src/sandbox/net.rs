@@ -20,14 +20,19 @@ use std::path::{Path, PathBuf};
 use super::{CommandRunner, ExecOutput, Network, QUICK_TIMEOUT, SandboxError, SandboxSpec, Sbx, failure};
 
 /// A host nothing allows: a Registries sandbox must be denied it, and a None sandbox a registry.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 const CANARY_UNLISTED: &str = "kiln-canary.invalid";
 /// The model provider, which a deny of everything must also cut.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 const PROVIDER_HOST: &str = "api.anthropic.com:443";
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 const CANARY_REGISTRY: &str = "registry.npmjs.org";
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 const ALL_HOSTS: &str = "**";
 
 /// A host `sbx policy allow network` takes, as `host` or `host:port`: dot-separated labels of letters, digits and
 /// `-` (at least two, none empty, none starting or ending with `-`), nothing that widens the rule or splits the argument.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn valid_host(host: &str) -> bool {
     let (name, port) = match host.split_once(':') {
         Some((name, port)) => (name, Some(port)),
@@ -60,6 +65,7 @@ pub(crate) const SOURCE_MOUNT: &str = "/opt/kiln/source";
 /// The empty host directory that a worktree's sandbox gets as its workspace, since `sbx` mounts its workspace read-write
 /// and the worktree may not be that. `Sbx::create` makes it and `Sbx::remove` deletes it, with whatever was left in it;
 /// the prefix keeps it apart from anything else in the temporary directory.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 pub(crate) fn workspace_stub(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("kiln-sandbox-workspace-{name}"))
 }
@@ -91,6 +97,7 @@ fn clone_steps(source: &str, target: &str) -> Vec<Vec<String>> {
 /// would the repository's git directory, which its `.git` file points to): the worktree is mounted read-only at
 /// `SOURCE_MOUNT` and the git directory read-only at its own path, the workspace is an empty directory of the sandbox's
 /// own, and the sandbox's clone is made from the mount (`clone_worktree`).
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxError> {
     let mut args: Vec<String> = ["create", "claude"].iter().map(|s| s.to_string()).collect();
     let common = worktree_common_dir(&spec.source_repo);
@@ -137,6 +144,7 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
 /// `sbx` exits 0 for an allowed host and 1 for a denied one, with the same JSON either way. Exit 1 counts only as the
 /// answer "denied" (JSON `allowed: false`); any other status, or an exit 1 whose JSON says allowed, is an error, so a
 /// failing `sbx` is never read as a denial.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
     if !matches!(output.status, 0 | 1) {
         return Err(SandboxError::Failed(failure("policy check", output)));
@@ -152,6 +160,7 @@ fn allowed(output: &ExecOutput) -> Result<bool, SandboxError> {
 
 /// The hosts to prove denied: those of the non-editable allow rules (a wildcard's label replaced by a canary name; an
 /// entry that is still a pattern is skipped), `PROVIDER_HOST` and the registry canary. In order, without repeats.
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 fn surviving_targets(rules: &[serde_json::Value]) -> Vec<String> {
     let mut targets: Vec<String> = Vec::new();
     let kit = rules.iter().filter(|r| r["decision"] == "allow" && r["editable"] != true);
@@ -173,6 +182,7 @@ fn surviving_targets(rules: &[serde_json::Value]) -> Vec<String> {
 /// What this process knows about the sandboxes it made with registries (the state RULING 12's transition needs; it is
 /// never inferred from what `sbx` lists).
 #[derive(Debug, Default)]
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 pub(super) struct RegistryState {
     /// Created with `Network::Registries`, and not yet moved on to the provider.
     created: std::collections::HashSet<String>,
@@ -180,6 +190,7 @@ pub(super) struct RegistryState {
     allowed: std::collections::HashMap<String, Vec<String>>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Task 15 removes sbx"))]
 impl<R: CommandRunner> Sbx<R> {
     fn state(&self) -> std::sync::MutexGuard<'_, RegistryState> {
         self.registries.lock().unwrap_or_else(|e| e.into_inner())

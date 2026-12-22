@@ -13,8 +13,6 @@ use crate::shared::source::SecretString;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-// Used by the Docker backend's networks (Task 10) and the daemon's infrastructure (Task 13); until then only by tests.
-#[allow(dead_code)]
 pub(crate) struct ProxyClient {
     /// Scheme and authority of the admin port, no trailing slash, e.g. `http://127.0.0.1:3130`.
     base: String,
@@ -22,7 +20,6 @@ pub(crate) struct ProxyClient {
     agent: ureq::Agent,
 }
 
-#[allow(dead_code)]
 impl ProxyClient {
     pub fn new(base: &str, token: SecretString) -> ProxyClient {
         let agent: ureq::Agent =
