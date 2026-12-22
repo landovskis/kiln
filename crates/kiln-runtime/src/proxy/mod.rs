@@ -4,4 +4,5 @@
 
 pub(crate) mod decide;
 pub(crate) mod registry;
+pub(crate) mod tunnel;
 pub(crate) mod usage;

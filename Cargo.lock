@@ -1180,6 +1180,7 @@ name = "kiln-runtime"
 version = "0.1.0"
 dependencies = [
  "hmac",
+ "httparse",
  "kiln-core",
  "kiln-gui-server",
  "libc",
