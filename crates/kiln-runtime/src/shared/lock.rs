@@ -31,7 +31,7 @@ pub struct PassLock {
 /// `Ok(None)` means another process holds it, and only that: any other failure
 /// (a missing directory, no permission) is an `Err`, never "someone else has it".
 pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
-    // std opens with O_CLOEXEC, so a child spawned during a pass (sbx, gh, git)
+    // std opens with O_CLOEXEC, so a child spawned during a pass (docker, gh, git)
     // does not inherit the descriptor and cannot keep the lock after the pass dies.
     let file = OpenOptions::new()
         .create(true)

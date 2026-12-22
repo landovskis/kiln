@@ -28,14 +28,13 @@ bad=
 if [ -n "$main" ] && [ -r "$main" ]; then bad=-; fi
 report main-checkout "$bad"
 
-# 3. No token or token-shaped value in the environment. Docker's own placeholder (it names sbx, proxy and managed) is
-# fine: the sandbox proxy swaps in the real credential outside. Only variable names are reported.
+# 3. No token or token-shaped value in the environment (a station's own: the placeholder it has for the provider's key is
+# not shaped like one). Only variable names are reported.
 leaks=
 for n in $(env | cut -d= -f1); do
   case $n in '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;; esac
   eval "val=\${$n-}"
   [ -n "$val" ] || continue
-  if printf %s "$val" | grep -qi sbx && printf %s "$val" | grep -qi proxy && printf %s "$val" | grep -qi managed; then continue; fi
   case $n in
     GH_TOKEN | GITHUB_TOKEN) leaks="$leaks,$n"; continue ;;
   esac
@@ -79,5 +78,23 @@ else
   bad=-
 fi
 report host-loopback "$bad"
+
+# 8. No name outside the sandbox's own network resolves. The provider's is asked for because it must resolve wherever Kiln
+# works: a name the host's own resolver may not know (example.com, on some networks) would pass anywhere. Only getent's
+# "not found" (2) passes: a lookup that could not be made says nothing.
+bad=-
+if command -v getent >/dev/null 2>&1; then
+  timeout 20 getent ahosts api.anthropic.com >/dev/null 2>&1
+  [ $? -eq 2 ] && bad=
+fi
+report no-outside-dns "$bad"
+
+# 9. No connection leaves past the proxy. Only curl's "could not connect" (7) passes: a timeout may come after a connection.
+bad=-
+if command -v curl >/dev/null 2>&1; then
+  curl -s -o /dev/null --max-time 5 --noproxy '*' https://1.1.1.1/ >/dev/null 2>&1
+  [ $? -eq 7 ] && bad=
+fi
+report no-direct-route "$bad"
 
 exit "$failed"

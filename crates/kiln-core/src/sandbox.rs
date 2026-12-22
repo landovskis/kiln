@@ -1,6 +1,6 @@
 //! The sandbox a station or a gate runs in: what it is created with, what it may reach, and what Kiln asks of it.
 //!
-//! Only the interface lives here. The `kiln` crate implements it over `sbx`, and its tests use recording fakes.
+//! Only the interface lives here. The `kiln-runtime` crate implements it over Docker, and its tests use recording fakes.
 //! Every branch and every station output is untrusted, so the contract fails closed: a sandbox that cannot change its
 //! network refuses to, and the caller then runs no branch code in it.
 
@@ -54,9 +54,9 @@ pub struct SandboxSpec {
     pub cpus: u32,
     pub memory: String,
     pub network: Network,
-    /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
+    /// Host path -> in-sandbox path, mounted read-only beside the sandbox's own clone of `source_repo`.
     pub read_only_mounts: Vec<(PathBuf, String)>,
-    /// A local image with the toolchain in it, for a provisioned sandbox (the Sbx backend passes it as `sbx create --template <tag> --pull never`).
+    /// A local image to use instead of the backend's own (`[sandbox].image`); it is never pulled.
     pub image: Option<String>,
     /// Who the sandbox is for.
     pub caller: Caller,
@@ -71,8 +71,8 @@ pub struct ExecOutput {
     pub stderr: String,
 }
 
-/// Who a command runs as. `Uid` is passed as the decimal number: `sbx exec -u`
-/// does not find a user created at run time by name.
+/// Who a command runs as. `Uid` is passed as the decimal number, so the user
+/// need not be in the image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecUser {
     Root,
@@ -97,10 +97,9 @@ pub trait Sandbox {
     fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
         Err(SandboxError::Failed("this sandbox cannot change its network".into()))
     }
-    /// Runs `argv` in the sandbox. `env` values are visible in the host process
-    /// list for the lifetime of the `sbx` process; that is acceptable only
-    /// because callers pass non-secret variables (such as `HOME`). A secret must never
-    /// be put here. `workdir` is the directory inside the sandbox.
+    /// Runs `argv` in the sandbox. `env` is passed in a file only Kiln's user can read, never
+    /// in an argument, but everything in the sandbox can read it: nothing may be put here that the
+    /// sandbox must not know (a host's credential). `workdir` is the directory inside the sandbox.
     fn exec(
         &self,
         name: &str,

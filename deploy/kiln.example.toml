@@ -147,8 +147,8 @@ paused = false
 
 # The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
-# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with its own
-# throwaway Postgres; a pass removes the stale ones of that name when it starts.
+# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with a
+# database of its own on the shared Postgres; a pass removes the stale ones of that name when it starts.
 # [implement.gate_sandbox]
 # CPUs and memory (a whole number and m or g) the sandbox gets.
 # cpus = 4
@@ -165,13 +165,14 @@ paused = false
 # dependencies, and only then; it has no network afterwards.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
-# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement] or [intake]
-# is enabled; a missing table is reported when something starts a sandbox. The three secret files must be regular, not empty and
+# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
+# or [ideate] is enabled; a missing table is reported when something starts a sandbox. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
-# The toolchain image every sandbox runs. Default "kiln-toolchain:2".
+# The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:2".
 # image = "kiln-toolchain:2"
-# The file holding the real API key. Only the credential proxy reads it; no sandbox ever sees it. No default.
+# The file holding the provider's API key. The credential proxy sends it, and Kiln looks for it in what leaves a sandbox; no
+# sandbox ever sees it. No default.
 # api_key_file = "/etc/kiln/api-key"
 # The file holding the proxy's admin token. No default.
 # admin_token_file = "/etc/kiln/proxy-admin-token"
@@ -185,7 +186,8 @@ paused = false
 # admin_port = 47830
 # How many connections one sandbox's database role may hold. Default 20.
 # db_connection_limit = 20
-# How long a statement may run in a sandbox's database, in seconds. Default 600.
+# How long a statement may run in a sandbox's database, in seconds. Default 600. Code in the sandbox can lift it for its own
+# role; the connection limit is the one that holds.
 # db_statement_timeout_secs = 600
 
 # The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key

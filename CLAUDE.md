@@ -4,7 +4,7 @@ Kiln is the software factory's coordinator, a Rust workspace with the factory's 
 repository (CityLoom): paths such as `.claude/factory/...`, `.claude/skills/...` and `/opt/kiln/main/...` name files there,
 not here.
 
-Layout: every crate is in `crates/` (`kiln`, the person's command for setting Kiln up (`kiln login claude`); `kiln-runtime`, the loops' command and daemon; `kiln-core`, the pure decisions; `kiln-api`, the types
+Layout: every crate is in `crates/` (`kiln-runtime`, the loops' command and daemon; `kiln-core`, the pure decisions; `kiln-api`, the types
 the GUI and its server share; `kiln-gui`, the Leptos front end; `kiln-gui-server`, its read-only API; `kiln-gui-bin`, the
 `kiln-gui` command). The root `Cargo.toml` is only the workspace. `scripts/factory/` holds the Python gates and the
 factory's settings; they expect to sit in the served repository's `.claude/factory/` and do not run on their own here.

@@ -247,11 +247,11 @@ fn ideate_pass_once(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut d
     let mut backends = None;
     let mut station: Option<IdeateRunner> = None;
     if let (Some(runner), Some(store)) = (runner_cfg, &store) {
-        let (sbx, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
+        let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, sbx, stale, &sandbox::Process, &now, err)?;
-        station = Some(IdeateRunner { repo: &cfg.repo, runner, sandbox: sbx, store, now: &now, secrets: &secrets });
+        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        station = Some(IdeateRunner { repo: &cfg.repo, runner, sandbox: docker, store, now: &now, secrets: &secrets });
     }
     let idle = NoStation;
     let station: &dyn IdeateStation = station.as_ref().map_or(&idle, |s| s);

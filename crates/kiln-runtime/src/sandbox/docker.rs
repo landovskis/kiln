@@ -12,7 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Duration;
 
 use super::db::{DatabaseUrl, Db};
-use super::net::{SOURCE_MOUNT, valid_mount_path, worktree_common_dir};
+use super::worktree::{SOURCE_MOUNT, worktree_common_dir};
 use super::{
     CREATE_TIMEOUT, CommandRunner, ExecOutput, ExecUser, HOST_FILE, Network, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
     check_transfer, private_dir, read_regular,
@@ -90,7 +90,7 @@ impl<R: CommandRunner> Docker<R> {
         self.succeeds(&create_args(name, network, layout), CREATE_TIMEOUT, true)?;
         self.succeeds(&strings(&["start", name]), QUICK_TIMEOUT, true)?;
         if let Some(path) = &layout.clone_to {
-            // A clone, as `sbx --clone` made: the repository's objects and refs (its local branches as `origin/*`), its HEAD
+            // The clone: the repository's objects and refs (its local branches as `origin/*`), its HEAD
             // checked out, and none of its config (remote URLs, credential helpers), hooks or untracked files. Root's until the
             // setup steps give it away. Its origin is the read-only mount, not the host's remote URL.
             let clone = strings(&["git", "clone", "--quiet", "--no-local", SOURCE_MOUNT, path]);
@@ -122,7 +122,7 @@ impl<R: CommandRunner> Docker<R> {
         }
     }
 
-    /// A root command of a file transfer: not interruptible, as `sbx cp` was not. A container that is not there makes the
+    /// A root command of a file transfer: not interruptible, so that cleanup can copy too. A container that is not there makes the
     /// transfer fail; it says nothing about the file.
     fn root_step(&self, name: &str, argv: &[String]) -> Result<ExecOutput, SandboxError> {
         match self.exec_as(false, name, ExecUser::Root, &[], None, argv, TRANSFER_TIMEOUT) {
@@ -399,7 +399,7 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         let host = host_dir.path().join(HOST_FILE);
         let staged = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&host).and_then(|mut file| {
             file.write_all(bytes)?;
-            // The mode the file has in the container, whatever the umask: the one `sbx cp` left.
+            // The mode the file has in the container, whatever the umask.
             file.set_permissions(std::fs::Permissions::from_mode(0o644))
         });
         staged.map_err(|e| SandboxError::Failed(format!("cannot stage the file for the sandbox: {e}")))?;
@@ -576,8 +576,7 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
             mounts.extend([(work, SOURCE_MOUNT.to_string()), (common.clone(), common)]);
             None
         }
-        // A plain repository is mounted read-only at the same place and cloned from there to its own path, where `sbx`
-        // cloned it.
+        // A plain repository is mounted read-only at the same place and cloned from there to its own path.
         None => {
             let repo = path("the repository", &spec.source_repo)?;
             mounts.push((repo.clone(), SOURCE_MOUNT.to_string()));
@@ -604,9 +603,10 @@ fn is_work_tree(path: &std::path::Path) -> bool {
     }
 }
 
-/// A path a `--mount` value can hold: `valid_mount_path`, and none of the `,` and `"` that separate and quote its fields.
+/// A path a `--mount` value can hold: absolute, without `..` or a control character that splits it, and none of the `,` and `"`
+/// that separate and quote its fields (nor `:`, which separates them in Docker's short form).
 fn bind_path(path: &str) -> bool {
-    valid_mount_path(path) && !path.contains([',', '"'])
+    path.starts_with('/') && !path.contains([':', '\n', '\0', ',', '"']) && !path.split('/').any(|part| part == "..")
 }
 
 /// The `docker create` argument vector. No port is published.
@@ -660,7 +660,6 @@ fn env_file(env: &[(String, String)]) -> Result<(tempfile::TempDir, String), San
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::net::SOURCE_MOUNT;
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::os::unix::fs::PermissionsExt;
@@ -1665,8 +1664,8 @@ mod tests {
             out
         };
         let at = repo.to_string_lossy().into_owned();
-        // The clone is at its own path, root's, at the host's commit, with the host's local branches as `origin/*` (as `sbx
-        // --clone` left it), its origin the read-only mount, and none of the host's config or untracked files.
+        // The clone is at its own path, root's, at the host's commit, with the host's local branches as `origin/*`, its
+        // origin the read-only mount, and none of the host's config or untracked files.
         assert_eq!(run(ExecUser::Root, &[], &["id", "-u"]).stdout.trim(), "0");
         assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%u:%g", &at, &format!("{at}/a.txt"), &format!("{at}/.git/HEAD")]).stdout, "0:0\n0:0\n0:0\n");
         assert_eq!(run(ExecUser::Root, &[], &["git", "-C", &at, "rev-parse", "HEAD"]).stdout.trim(), head);

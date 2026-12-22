@@ -124,7 +124,7 @@ pub struct Config {
     /// `[hooks]`, `None` when the section is absent (no receiver).
     pub hooks: Result<Option<HooksConfig>, Vec<String>>,
     /// The optional `[sandbox]` table, held like `merge`: only what starts the proxy and the sandboxes asks for it. `Ok(None)`
-    /// when absent and neither `[implement]` nor `[intake]` is enabled; absent while either is enabled is a problem.
+    /// when absent and no loop that makes sandboxes (`[implement]`, `[intake]`, `[ideate]`) is enabled; absent while one is enabled is a problem.
     pub sandbox: Result<Option<SandboxConfig>, Vec<String>>,
 }
 
@@ -273,7 +273,7 @@ pub struct ImplementConfig {
 pub struct GateSandboxConfig {
     /// CPUs the gate sandbox gets.
     pub cpus: u32,
-    /// Its memory, as `sbx --memory` takes it (`8g`).
+    /// Its memory, as `docker --memory` takes it (`8g`).
     pub memory: String,
     /// How long the red gate may run, in minutes.
     pub red_timeout_min: u32,
@@ -287,9 +287,6 @@ pub struct GateSandboxConfig {
     pub tiles_dir: PathBuf,
     /// The registry hosts (`index.crates.io`, no scheme or path) the sandbox may reach over https while it fetches, and only then.
     pub registries: Vec<String>,
-    /// A local sbx template image (`sbx template load`) holding the toolchain, such as `kiln-toolchain:1`. Without it the
-    /// provisioned sandbox is made from sbx's own image, which has none of it.
-    pub template: Option<String>,
 }
 
 /// Where the implement loop reads SonarCloud (`[implement.sonar]`).
@@ -355,7 +352,7 @@ pub struct RunnerConfig {
     pub model: String,
     /// CPUs for a station's sandbox.
     pub cpus: u32,
-    /// Memory for a station's sandbox, as `sbx --memory` takes it (for example `4g`).
+    /// Memory for a station's sandbox, as `docker --memory` takes it (for example `4g`).
     pub memory: String,
     /// How long a station may run before it is killed.
     pub timeout_seconds: u64,
@@ -429,7 +426,7 @@ pub fn station_key(station: Station) -> &'static str {
     }
 }
 
-/// `4g`, `512m`: a whole number above 0 and a unit, as `sbx --memory` takes it.
+/// `4g`, `512m`: a whole number above 0 and a unit, as `docker --memory` takes it.
 fn valid_memory(m: &str) -> bool {
     m.len() > 1 && m[..m.len() - 1].bytes().all(|b| b.is_ascii_digit()) && m.ends_with(['m', 'g']) && !m.starts_with('0')
 }
@@ -967,14 +964,9 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
     };
-    let template = match t.get("template") {
-        None => None,
-        Some(toml::Value::String(s)) if valid_template(s) => Some(s.clone()),
-        Some(_) => {
-            problems.push("implement.gate_sandbox.template must be an image name such as kiln-toolchain:1".to_string());
-            None
-        }
-    };
+    if t.contains_key("template") {
+        problems.push("implement.gate_sandbox.template is no longer a setting: every sandbox is made from [sandbox].image".to_string());
+    }
     if problems.len() > before {
         return None;
     }
@@ -987,12 +979,11 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
         provision_script: provision_script?,
         tiles_dir: tiles_dir?,
         registries: registries?,
-        template,
     })
 }
 
-/// An image name for `sbx create --template`: letters, digits and `. _ - : /`, not starting with `-`.
-fn valid_template(name: &str) -> bool {
+/// An image name: letters, digits and `. _ - : /`, not starting with `-`.
+fn valid_image(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('-')
@@ -1248,13 +1239,11 @@ pub(crate) fn worktrees_dir(root: &Path, worktrees: &str) -> PathBuf {
     }
 }
 
-/// Reads the factory's configuration under `root` and Kiln's own TOML.
-/// Returns every problem found, not the first.
 /// Reads `[sandbox]`: one problem per missing or bad key. `home` expands a leading `~/` and the default `state_dir`;
-/// `required` makes an absent table a problem (`implement` or `intake` is enabled).
+/// `required` makes an absent table a problem (a loop that makes sandboxes is enabled).
 fn parse_sandbox(section: Option<&toml::Value>, home: Option<&Path>, required: bool) -> Result<Option<SandboxConfig>, Vec<String>> {
     let table = match section {
-        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement] or [intake] is enabled".to_string()]),
+        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake] or [ideate] is enabled".to_string()]),
         None => return Ok(None),
         Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["sandbox must be a table".to_string()]),
@@ -1293,7 +1282,7 @@ fn parse_sandbox(section: Option<&toml::Value>, home: Option<&Path>, required: b
     };
     let image = match table.get("image") {
         None => Some("kiln-toolchain:2".to_string()),
-        Some(toml::Value::String(s)) if valid_template(s) => Some(s.clone()),
+        Some(toml::Value::String(s)) if valid_image(s) => Some(s.clone()),
         Some(_) => {
             problems.push("sandbox.image must be an image name such as kiln-toolchain:2".to_string());
             None
@@ -1389,6 +1378,8 @@ fn check_secret_file(key: &str, path: &Path, problems: &mut Vec<String>) {
     }
 }
 
+/// Reads the factory's configuration under `root` and Kiln's own TOML.
+/// Returns every problem found, not the first.
 pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut problems = Vec::new();
 
@@ -1495,8 +1486,10 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         };
         daemon = parse_daemon(raw.daemon.as_ref());
         hooks = parse_hooks(raw.hooks.as_ref(), root);
-        // Needed while the implement or intake loop is on. A section that failed to read says nothing about being on: its own problem shows.
-        let needed = implement_section.as_ref().is_ok_and(|i| i.enabled) || intake_section.as_ref().is_ok_and(|i| i.enabled);
+        // Needed while a loop that makes sandboxes is on. A section that failed to read says nothing about being on: its own problem shows.
+        let needed = implement_section.as_ref().is_ok_and(|i| i.enabled)
+            || intake_section.as_ref().is_ok_and(|i| i.enabled)
+            || ideate_section.as_ref().is_ok_and(|i| i.enabled);
         sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed);
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one tracker user id".to_string()),
@@ -1661,12 +1654,12 @@ mod tests {
     }
 
     #[test]
-    fn a_template_name_is_an_image_name() {
+    fn an_image_name_is_plain() {
         for good in ["kiln-toolchain:1", "kiln/toolchain:2026.12", "a"] {
-            assert!(valid_template(good), "{good}");
+            assert!(valid_image(good), "{good}");
         }
         for bad in ["", "-x", "a b", "a;b", "a$b", "a\nb"] {
-            assert!(!valid_template(bad), "{bad:?}");
+            assert!(!valid_image(bad), "{bad:?}");
         }
     }
 
@@ -2447,6 +2440,16 @@ mod tests {
     }
 
     #[test]
+    fn a_template_is_refused_and_the_message_names_the_sandbox_image() {
+        for value in ["\"kiln-toolchain:1\"", "3"] {
+            assert_eq!(
+                implement_of(&format!("{GOOD_SANDBOX}template = {value}\n")).unwrap_err(),
+                ["implement.gate_sandbox.template is no longer a setting: every sandbox is made from [sandbox].image"]
+            );
+        }
+    }
+
+    #[test]
     fn an_absent_gate_sandbox_is_none_and_each_bad_key_is_one_named_problem() {
         assert_eq!(implement_of("").expect("good").gate_sandbox, None);
         let p = |key: &str, value: &str| {
@@ -2762,12 +2765,12 @@ mod tests {
     }
 
     #[test]
-    fn the_sandbox_is_required_only_while_implement_or_intake_is_enabled() {
+    fn the_sandbox_is_required_only_while_a_loop_that_makes_sandboxes_is_enabled() {
         let (dir, token) = setup();
         let sandbox = |cfg: &Config| cfg.sandbox().map(|s| s.is_some()).map_err(<[String]>::to_vec);
         let off = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
         assert_eq!(sandbox(&off), Ok(false), "nothing enabled: no table, no problem");
-        for section in ["[implement]\nenabled = true\n", "[intake]\nenabled = true\n"] {
+        for section in ["[implement]\nenabled = true\n", "[intake]\nenabled = true\n", "[ideate]\nenabled = true\n"] {
             let body = format!("{}\n{section}", good_toml(&token));
             let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("a missing [sandbox] never stops another command loading");
             let problems = cfg.sandbox().unwrap_err();

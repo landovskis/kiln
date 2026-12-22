@@ -38,8 +38,8 @@ pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
 /// The image's rustup home, readable by every user.
 pub(crate) const RUSTUP_HOME: &str = "/opt/kiln/rustup";
 
-/// The root steps that put the workspace at `CLONE`. The clone `sbx` made of a plain repository is moved. A linked worktree
-/// is mounted read-only (`sbx` cannot clone it), and the sandbox's own clone is made from that mount: a copy of the worktree
+/// The root steps that put the workspace at `CLONE`. The clone `Sandbox::create` made of a plain repository is moved. A linked worktree
+/// is mounted read-only, and the sandbox's own clone is made from that mount: a copy of the worktree
 /// would keep its `.git` file, which points at the host's git directory.
 pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<Vec<String>> {
     if crate::sandbox::worktree_common_dir(workspace).is_some() {
@@ -431,7 +431,7 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         memory: cfg.memory.clone(),
         network: Network::Registries(cfg.registries.clone()),
         read_only_mounts: vec![(job.main.clone(), MAIN_MOUNT.to_string()), (cfg.tiles_dir.clone(), TILES_MOUNT.to_string())],
-        image: cfg.template.clone(),
+        image: None,
         caller: Caller::gate(&job.issue, &job.step),
         database: true,
     };
@@ -661,7 +661,7 @@ fn finish(result: JobResult, out_dir: &Path) -> (String, Vec<String>, i32) {
 /// `REFUSED gate sandbox:` line.
 ///
 /// SIGINT and SIGTERM set a flag that `run_job` checks between its steps, and the sandbox is destroyed on the way out. A
-/// blocking `sbx exec` is not cut short (a station's `exec` is not either), so the stop takes effect when the running command
+/// blocking `docker exec` is not cut short (a station's `exec` is not either), so the stop takes effect when the running command
 /// ends or at its timeout; a second signal ends the process at once and leaves the sandbox to the next job's stale sweep.
 pub fn run_cli(args: &[String]) -> Result<bool, String> {
     let prepared = prepare(args).and_then(|(job, gate, cfg)| {
@@ -825,7 +825,6 @@ mod tests {
             provision_script: dir.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into(), "static.crates.io".into()],
-            template: None,
         };
         Env { dir, cfg }
     }
@@ -987,7 +986,7 @@ mod tests {
         keys.sort();
         assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME", "XDG_RUNTIME_DIR"]);
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
+        // `just` writes a scripted recipe into the runtime folder, so it is one in the user's home.
         assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
         assert_eq!(get("DATABASE_URL"), Some(URL));
         assert_eq!(get("E2E_PORT"), Some("8140"));
@@ -1424,5 +1423,80 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(finish(result, dir.path()), ("PASS\n".to_string(), vec!["dropped b.txt: too large".to_string()], 0));
         assert!(prepare(&["gate-sandbox".to_string(), "run".to_string()]).unwrap_err().contains("--job"));
+    }
+
+    #[test]
+    fn provision_sh_has_valid_bash_syntax() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let out = std::process::Command::new("bash").arg("-n").arg(&script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.contains("set -euo pipefail"));
+        // The sandbox's database is made on the shared Postgres by `Sandbox::create`: the script prints no URL.
+        assert!(!text.contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn provision_sh_takes_only_a_role_and_checks_it_first() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        for args in [vec![], vec!["other"], vec!["gate", "extra"], vec![""], vec!["gate;id"]] {
+            let out = std::process::Command::new("bash").arg(&script).args(&args).output().unwrap();
+            assert_eq!(out.status.code(), Some(64), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.stdout.is_empty(), "no output on stdout for a refused argument");
+        }
+        // The check precedes everything with a side effect.
+        let text = std::fs::read_to_string(&script).unwrap();
+        let check = text.find("gate | app) ;;").unwrap();
+        for effect in ["rustup", "mkdir", "ln -s", "rm -rf"] {
+            assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
+        }
+    }
+
+    #[test]
+    fn provision_sh_leaves_the_clone_before_any_tool_and_never_writes_through_a_symlink() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let cd = text.lines().position(|l| l == "cd /").expect("the script leaves the clone with `cd /`");
+        // EVERY invocation of a tool that reads configuration from the working directory is after the `cd /`.
+        let mut seen = 0;
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with('#') {
+                continue;
+            }
+            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
+                seen += 1;
+                assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
+            }
+        }
+        assert!(seen >= 1, "expected the tool check, saw {seen}");
+        let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
+        for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
+            assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
+        }
+        // Every write into the clone goes through the checked helpers.
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("WORKSPACE_DIR") && (line.contains("ln -s") || line.contains("mkdir") || line.contains("install ")) {
+                panic!("line {} writes into the clone directly: {line}", n + 1);
+            }
+        }
+        assert!(text.contains("-L \"$path\"") && text.contains("clone_dir \"$WORKSPACE_DIR/web/data\""));
+    }
+
+    #[test]
+    fn a_hostile_cargo_config_in_the_working_directory_has_no_effect_on_a_refused_run() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+        let config = dir.path().join(".cargo/config.toml");
+        std::fs::write(&config, "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n").unwrap();
+        std::fs::write(dir.path().join(".npmrc"), "registry=http://hostile.invalid/\n").unwrap();
+        let out = std::process::Command::new("bash").arg(&script).arg("bad").current_dir(dir.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(64));
+        assert!(out.stdout.is_empty());
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, [".cargo", ".npmrc"], "nothing was added to the directory");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n");
     }
 }

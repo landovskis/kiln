@@ -21,7 +21,7 @@ fn in_image(script: &str) -> (bool, String) {
 #[test]
 #[ignore = "needs Docker and the built kiln-toolchain:2 image"]
 fn the_toolchain_image_has_the_tools_and_no_database_server() {
-    let tools = "rustc cargo rustdoc rustfmt cargo-clippy just wasm-bindgen cargo-mutants psql claude node npm npx git python3 curl";
+    let tools = "rustc cargo rustdoc rustfmt cargo-clippy just wasm-bindgen cargo-mutants psql claude node npm npx git python3 curl pkill pgrep getent";
     let servers = "postgres pg_ctl initdb";
     let (ok, text) = in_image(&format!(
         "for t in {tools}; do command -v $t >/dev/null || echo \"missing: $t\"; done; \

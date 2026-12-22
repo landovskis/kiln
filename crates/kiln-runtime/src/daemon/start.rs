@@ -144,7 +144,6 @@ mod tests {
                 provision_script: "p".into(),
                 tiles_dir: "t".into(),
                 registries: vec![],
-                template: None,
             }),
         });
         if s.runner {

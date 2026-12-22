@@ -215,8 +215,8 @@ administrator password in a 0600 secret file and never passes it into a sandbox.
   prints one today. A station and a gate of the same work item that run at the same time each have their own database.
 - **Kept apart by ownership.** Any role may connect to any database by default, and databases made later by
   `#[sqlx::test]` cannot be excluded in advance. Other roles can see a database exists and connect to it, but cannot read or
-  change its objects. One work item can still use up connections, disk or CPU; the connection limit and the statement
-  timeout bound that.
+  change its objects. One work item can still use up connections, disk or CPU; the connection limit bounds
+  that. The statement timeout does not: it is only a default, which a role can lift.
 - **When the work item is done** *(builder's call, settled in review)*: when its PR is merged, or its issue is closed or
   cancelled, or Kiln removes its worktree, Kiln drops every database the role still owns (a sandbox's database that was not
   dropped, leftover `_sqlx_test_...` databases), then the role. A work item that is handed back keeps its role, since it may

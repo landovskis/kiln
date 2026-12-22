@@ -826,7 +826,6 @@ mod tests {
                 provision_script: tmp.join("provision.sh"),
                 tiles_dir: tmp.join("tiles"),
                 registries: vec!["index.crates.io".into()],
-                template: None,
             }),
         }
     }

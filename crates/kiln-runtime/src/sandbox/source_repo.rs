@@ -48,8 +48,8 @@ fn refresh_inner(path: &Path, remote: &str, runner: &dyn CommandRunner) -> Resul
     }
     let tip = commit(&git(runner, &["-C", &shown, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], GIT_TIMEOUT)?)?;
     // Make the clone deterministic: whatever branch or edits it held, its files are now `origin/main`'s. The clone is
-    // disposable and owned by the coordinator, so `--force` loses nothing that matters. Whether `sbx create --clone`
-    // copies HEAD or the remote's main, both are now this commit.
+    // disposable and owned by the coordinator, so `--force` loses nothing that matters. A sandbox's clone
+    // takes HEAD, which is now this commit.
     git(runner, &["-C", &shown, "checkout", "--detach", "--force", "refs/remotes/origin/main", "--"], GIT_TIMEOUT)?;
     let head = commit(&git(runner, &["-C", &shown, "rev-parse", "--verify", "HEAD^{commit}"], GIT_TIMEOUT)?)?;
     if head != tip {

@@ -1,71 +1,90 @@
-//! The credential scan of a provisioned station (the user's decision: the credential stays readable by the model's own user, and
-//! what leaves the sandbox is scanned for it). Before the station runs, a root command lists the secret values of the sign-in files
-//! (and their base64, hex and reversed forms) into a root-only file outside the clone. When the station has answered, and before
-//! anything leaves the sandbox, root scans the answer text and the full diff of the commits about to be exported for any of them.
-//! A hit or any failure of the scan refuses the run, saying only where (`list`, `answer` or `bundle`), never what.
+//! The credential scan of a provisioned station: a second check, since no sandbox holds the provider's API key (the proxy adds it,
+//! outside). What the station answered, the commits about to be exported and the files read out are looked through for the key's value
+//! and its reversed, hex and base64 forms. The key is read from its file on the host, before the station runs and again after it (it
+//! may have been replaced meanwhile), and the looking is done on the host: a list of the values in the sandbox would put the key
+//! where no container may have it. Root in the sandbox only writes the objects out raw, and the host reads them. A hit, or any
+//! failure of the scan, refuses the run, saying only where (`list`, `answer` or `bundle`), never what.
 //!
-//! Known limit: branch code the station runs can still read the file and spend quota, and a value can leave in a form that this
-//! scan cannot see (split across lines, encrypted, base64 at another alignment, in a binary file's compressed data).
+//! Known limit: a value can leave in a form that this scan cannot see (split across lines, encrypted, base64 at another alignment, in
+//! a binary file's compressed data).
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::gates::sandbox::CLONE;
+use crate::sandbox::db::{base64, hex};
 use crate::sandbox::runner::BUNDLE_PATH;
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
+use crate::shared::source::SecretString;
 
+/// Root's own directory in the sandbox (mode 0700), where the scripts work.
 pub(crate) const SCAN_DIR: &str = "/opt/kiln/scan";
-pub(crate) const LIST_PATH: &str = "/opt/kiln/scan/secrets";
-pub(crate) const LIST_AFTER_PATH: &str = "/opt/kiln/scan/secrets-after";
-pub(crate) const ANSWER_PATH: &str = "/opt/kiln/scan/answer.txt";
-pub(crate) const CREDENTIAL_FILES: [&str; 2] = ["/home/station/.claude/.credentials.json", "/home/station/.claude.json"];
+/// The raw objects of the commits about to be exported, and those of the finished bundle's pack: what the host reads and scans.
+pub(crate) const OBJECTS_PATH: &str = "/opt/kiln/scan/objects.txt";
+pub(crate) const BUNDLE_OBJECTS_PATH: &str = "/opt/kiln/scan/bundle-objects.txt";
+/// The most the raw objects of one export may be: they are read into memory. More refuses the run.
+pub(crate) const MAX_OBJECTS: u64 = 256 * 1024 * 1024;
+/// The shortest form looked for. A shorter one could be in anything, and no API key is that short.
+const MIN_FORM: usize = 16;
 
-/// Python run as root (`python3 -I -c`) with the two sign-in files and the list's path as arguments. It takes no input from the clone.
-/// The values: every string of 16 or more characters under a key that names a token, secret, key, credential, password or auth, and
-/// every `sk-` token anywhere in the files; each also reversed, as hex and as base64 (standard and url-safe, with and without
-/// padding). The list is one value per line in a file of mode 0600 in a root-only directory; nothing is printed. No value at all is
-/// an error (exit 3): an empty list would scan for nothing.
-pub(crate) const LIST_SNIPPET: &str = r#"import base64, json, os, re, sys
-files, out = sys.argv[1:-1], sys.argv[-1]
-named = re.compile(r"token|secret|key|credential|password|auth", re.I)
-found = set()
-def walk(node, name):
-    if isinstance(node, dict):
-        for key, value in node.items():
-            walk(value, str(key))
-    elif isinstance(node, list):
-        for value in node:
-            walk(value, name)
-    elif isinstance(node, str) and len(node) >= 16 and named.search(name) and "\n" not in node and "\r" not in node:
-        found.add(node)
-for path in files:
-    with open(path, encoding="utf-8") as handle:
-        text = handle.read()
-    walk(json.loads(text), "")
-    found.update(re.findall(r"sk-[A-Za-z0-9_-]{8,}", text))
-if not found:
-    sys.exit(3)
-forms = set()
-for value in found:
-    raw = value.encode("utf-8")
-    forms.update([value, value[::-1], raw.hex()])
-    for encode in (base64.b64encode, base64.urlsafe_b64encode):
-        text = encode(raw).decode("ascii")
-        forms.update([text, text.rstrip("=")])
-directory = os.path.dirname(out)
-os.makedirs(directory, mode=0o700, exist_ok=True)
-os.chmod(directory, 0o700)
-descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.fchmod(descriptor, 0o600)
-with os.fdopen(descriptor, "w") as handle:
-    handle.write("\n".join(sorted(f for f in forms if len(f) >= 16)) + "\n")
-"#;
+/// The forms of the provider's API key the scan looks for. Never printed: its `Debug` shows only the file.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct KeyForms {
+    file: PathBuf,
+    forms: Vec<String>,
+}
 
-/// The start of every root script: `$1` the base, `$2` the repository (its `.git` is the git directory), `$3` and `$5` the two lists,
-/// `$4` the scan directory; every `GIT_*` variable dropped and the system and global configuration off; `g` is git against the
-/// clone with the replace refs off and every option that could name a program to run set to nothing.
+impl std::fmt::Debug for KeyForms {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyForms").field("file", &self.file).field("forms", &"<redacted>").finish()
+    }
+}
+
+impl KeyForms {
+    /// Reads the key from its file, which only its owner may reach. A file that cannot be read, or a value too short to look for,
+    /// refuses: the scan would look for nothing.
+    pub(crate) fn read(file: &Path) -> Result<KeyForms, Refusal> {
+        let mut keys = KeyForms { file: file.to_path_buf(), forms: Vec::new() };
+        keys.read_again()?;
+        Ok(keys)
+    }
+
+    /// Reads the file again and looks for what it holds now as well as for what it held before.
+    fn read_again(&mut self) -> Result<(), Refusal> {
+        let key = SecretString::from_owner_only_file(&self.file).map_err(|_| Refusal::At("list"))?;
+        let value = key.expose();
+        if value.len() < MIN_FORM {
+            return Err(Refusal::At("list"));
+        }
+        let standard = base64(value.as_bytes());
+        let url_safe = standard.replace('+', "-").replace('/', "_");
+        let unpadded = [&standard, &url_safe].map(|text| text.trim_end_matches('=').to_string());
+        // The unpadded forms are the start of the padded ones, so they find those too.
+        for form in [value.to_string(), value.chars().rev().collect(), hex(value.as_bytes())].into_iter().chain(unpadded) {
+            if !self.forms.contains(&form) {
+                self.forms.push(form);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether any form is in `bytes`.
+    pub(crate) fn found_in(&self, bytes: &[u8]) -> bool {
+        // One pass, looking closer only where a form could start: the objects can be hundreds of megabytes.
+        let mut starts = [false; 256];
+        for form in &self.forms {
+            starts[usize::from(form.as_bytes()[0])] = true;
+        }
+        bytes.iter().enumerate().any(|(at, byte)| starts[usize::from(*byte)] && self.forms.iter().any(|form| bytes[at..].starts_with(form.as_bytes())))
+    }
+}
+
+/// The start of every root script: `$1` the base, `$2` the repository (its `.git` is the git directory), `$3` the scan directory;
+/// every `GIT_*` variable dropped and the system and global configuration off; `g` is git against the clone with the replace refs off
+/// and every option that could name a program to run set to nothing.
 macro_rules! prelude {
     () => {
-        r#"base="$1"; repo="$2"; list="$3"; dir="$4"; list_after="$5"
+        r#"base="$1"; repo="$2"; dir="$3"
 for name in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent
 g() {
@@ -77,40 +96,39 @@ g() {
 }
 
 /// `sh -c` script run as root: the object scan. With the replace refs off (`--no-replace-objects`: `refs/replace/*` would otherwise make the scan walk other commits than the
-/// export holds). On a clean result it prints the commit it scanned, which the export bundles.
+/// export holds). It leaves the raw objects in `$3/objects.txt` for the host to scan and prints the commit they are of, which the
+/// export bundles.
 ///
 /// An OBJECT scan, not a diff: it runs no diff, textconv, attribute, filter or hook machinery. `rev-list --objects HEAD ^BASE` names
 /// every commit, tree and blob the export adds (a merge's own objects included, which a diff of a merge does not show), and
 /// `cat-file --batch` prints each object raw: a commit's every header (committer, extra headers) and message, a tree's file names,
-/// a blob's bytes (binary too, `grep -a`). The commands run against the clone's git directory with the system and global
+/// a blob's bytes (binary too). The commands run against the clone's git directory with the system and global
 /// configuration off, every `GIT_*` variable dropped, and the options that could run a program named empty (`-c` beats the repository's
 /// own `.git/config`, the one file this cannot switch off; see RULING 13 in the report for why no key left in it runs anything for
-/// `rev-parse`, `rev-list` and `cat-file`). Exit 0: a value is in it; 1: none; 2: grep failed; 3: a git step failed.
+/// `rev-parse`, `rev-list` and `cat-file`). Exit 0: written; 3: a step failed, and nothing is left.
 pub(crate) const OBJECT_SCRIPT: &str = concat!(
     prelude!(),
     r#"ids="$dir/ids.txt"; names="$dir/names.txt"; dump="$dir/objects.txt"
 clean() { rm -f "$ids" "$names" "$dump"; }
+mkdir -p "$dir" && chmod 0700 "$dir" || exit 3
 head=$(g rev-parse --verify --end-of-options "HEAD^{commit}") || { clean; exit 3; }
 g rev-list --objects --end-of-options "$head" "^$base" > "$names" || { clean; exit 3; }
 sed 's/ .*//' "$names" > "$ids" || { clean; exit 3; }
 g cat-file --batch < "$ids" > "$dump" || { clean; exit 3; }
-grep -aFq -f "$list" -f "$list_after" "$dump"
-status=$?
-clean
-# Clean: the commit that was scanned, for the export to bundle exactly it.
-if [ "$status" -eq 1 ]; then printf '%s\n' "$head"; fi
-exit $status"#
+rm -f "$ids" "$names"
+# The commit whose objects these are, for the export to bundle exactly it.
+printf '%s\n' "$head""#
 );
 
-/// `sh -c` script run as root, after a clean object scan: `$1`..`$5` as above and `$6` the scanned commit (full hex). Pins `HEAD` to
-/// it (root git, hooks off, replace refs off: no program of the repository runs) and bundles `BASE..HEAD` into `$4/out.bundle`, a
+/// `sh -c` script run as root, after a clean object scan: `$1`..`$3` as above and `$4` the scanned commit (full hex). Pins `HEAD` to
+/// it (root git, hooks off, replace refs off: no program of the repository runs) and bundles `BASE..HEAD` into `$3/out.bundle`, a
 /// directory only root can enter. Exit 0: bundled; 4: no commits in the range (nothing to export); anything else: failure.
 pub(crate) const BUNDLE_SCRIPT: &str = concat!(
     prelude!(),
-    r#"head="$6"; out="$dir/out.bundle"
+    r#"head="$4"; out="$dir/out.bundle"
 case "$head" in ""|*[!0-9a-f]*) exit 3;; esac
 if [ "${#head}" -ne 40 ] && [ "${#head}" -ne 64 ]; then exit 3; fi
-rm -f "$out"
+rm -f "$out" "$dir/objects.txt"
 g update-ref --no-deref HEAD "$head" || exit 3
 count=$(g rev-list --count --end-of-options "$head" "^$base") || exit 3
 case "$count" in ""|*[!0-9]*) exit 3;; esac
@@ -118,13 +136,13 @@ case "$count" in ""|*[!0-9]*) exit 3;; esac
 g bundle create "$out" "$base..HEAD" > /dev/null 2>&1 || { rm -f "$out"; exit 3; }"#
 );
 
-/// `sh -c` script run as root on the FINISHED bundle (`$4/out.bundle`; arguments as for the bundle script): the bundle must have
+/// `sh -c` script run as root on the FINISHED bundle (`$3/out.bundle`; arguments as for the bundle script): the bundle must have
 /// exactly one head, `<scanned> HEAD`; it is unbundled into a fresh scratch repository (which borrows the clone's objects for the
-/// prerequisites only) and every object of the bundle's own pack, reachable or not, is scanned with both lists. Exit 0: verified;
-/// 5: the head is not the scanned commit; 6: a value is in the bundle; anything else: failure.
+/// prerequisites only) and every object of the bundle's own pack, reachable or not, is left raw in `$3/bundle-objects.txt` for the
+/// host to scan. Exit 0: written; 5: the head is not the scanned commit; anything else: failure.
 pub(crate) const VERIFY_SCRIPT: &str = concat!(
     prelude!(),
-    r#"head="$6"; out="$dir/out.bundle"; scratch="$dir/scratch.git"; idx="$dir/bundle-idx.txt"; ids="$dir/bundle-ids.txt"; dump="$dir/bundle-objects.txt"
+    r#"head="$4"; out="$dir/out.bundle"; scratch="$dir/scratch.git"; idx="$dir/bundle-idx.txt"; ids="$dir/bundle-ids.txt"; dump="$dir/bundle-objects.txt"
 clean() { rm -rf "$scratch" "$idx" "$ids" "$dump"; }
 case "$head" in ""|*[!0-9a-f]*) exit 3;; esac
 rm -rf "$scratch"
@@ -142,10 +160,7 @@ for pack in "$scratch"/objects/pack/pack-*.idx; do
 done
 [ -s "$ids" ] || { clean; exit 3; }
 s cat-file --batch < "$ids" > "$dump" || { clean; exit 3; }
-grep -aFq -f "$list" -f "$list_after" "$dump"
-status=$?
-clean
-case "$status" in 0) exit 6;; 1) exit 0;; *) exit 2;; esac"#
+rm -rf "$scratch" "$idx" "$ids""#
 );
 
 /// `sh -c` script run as root last: `$1` the scan directory, `$2` where the host reads the bundle. Copies the verified bundle to a
@@ -181,16 +196,12 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One root command of the scan: its exit status, or why it did not run.
 fn root(sandbox: &dyn Sandbox, name: &str, argv: &[String], place: &'static str) -> Result<i32, Refusal> {
-    match sandbox.exec(name, ExecUser::Root, &[], None, argv, SCAN_TIMEOUT) {
-        Ok(output) => Ok(output.status),
-        Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
-        Err(_) => Err(Refusal::At(place)),
-    }
+    run_as(sandbox, name, ExecUser::Root, argv, place).map(|(status, _)| status)
 }
 
-/// `root` for a command whose standard output is read too.
-fn root_output(sandbox: &dyn Sandbox, name: &str, argv: &[String], place: &'static str) -> Result<(i32, String), Refusal> {
-    match sandbox.exec(name, ExecUser::Root, &[], None, argv, SCAN_TIMEOUT) {
+/// A command of the scan as `user`: its exit status and standard output.
+fn run_as(sandbox: &dyn Sandbox, name: &str, user: ExecUser, argv: &[String], place: &'static str) -> Result<(i32, String), Refusal> {
+    match sandbox.exec(name, user, &[], None, argv, SCAN_TIMEOUT) {
         Ok(output) => Ok((output.status, output.stdout)),
         Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
         Err(_) => Err(Refusal::At(place)),
@@ -207,13 +218,12 @@ fn args(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| p.to_string()).collect()
 }
 
-/// Lists the credential's values (before the station runs). Only the exit status is read; the command prints nothing.
-pub(crate) fn build_list(sandbox: &dyn Sandbox, name: &str, out: &str) -> Result<(), Refusal> {
-    let mut argv = args(&["python3", "-I", "-c", LIST_SNIPPET]);
-    argv.extend(CREDENTIAL_FILES.iter().chain([&out]).map(|p| p.to_string()));
-    match root(sandbox, name, &argv, "list")? {
-        0 => Ok(()),
-        _ => Err(Refusal::At("list")),
+/// Reads what a script left for the host and looks through it.
+fn scan_objects(sandbox: &dyn Sandbox, name: &str, path: &str, keys: &KeyForms) -> Result<(), Refusal> {
+    match sandbox.get_file(name, path, MAX_OBJECTS) {
+        Ok(bytes) if !keys.found_in(&bytes) => Ok(()),
+        Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
+        _ => Err(Refusal::At("bundle")),
     }
 }
 
@@ -221,15 +231,23 @@ pub(crate) fn build_list(sandbox: &dyn Sandbox, name: &str, out: &str) -> Result
 const KILL_TRIES: u32 = 20;
 
 /// After the station answered and before anything leaves: kills every process of the model's user until none is left (a process that
-/// forks as fast as it is killed, or is stuck, refuses the run), makes the list of the credential's values again (a token the CLI
-/// refreshed during the run is in the files now; the first list stays too, in case the files were changed), then scans the answer
-/// and, when `export_base` is given, the objects of the commits about to be exported.
-pub(crate) fn scan_run(sandbox: &dyn Sandbox, uid: u32, name: &str, answer: &str, export_base: Option<&str>) -> Result<ScanResult, Refusal> {
+/// forks as fast as it is killed, or is stuck, refuses the run), reads the key's file again, then scans the answer and, when
+/// `export_base` is given, the objects of the commits about to be exported.
+pub(crate) fn scan_run(
+    sandbox: &dyn Sandbox,
+    uid: u32,
+    name: &str,
+    keys: &mut KeyForms,
+    answer: &str,
+    export_base: Option<&str>,
+) -> Result<ScanResult, Refusal> {
+    let user = ExecUser::Uid(uid);
     let uid = uid.to_string();
     let mut none_left = false;
     for _ in 0..KILL_TRIES {
-        // pkill exits 1 when nothing matched; pgrep exits 1 when nobody is left.
-        if !matches!(root(sandbox, name, &args(&["pkill", "-KILL", "-u", &uid]), "answer")?, 0 | 1) {
+        // The user's own kill: root in the container has no capability to signal another user's processes. Whatever they do to it,
+        // only root's pgrep says that nobody is left. pkill exits 1 when nothing matched; pgrep exits 1 when nobody is left.
+        if !matches!(run_as(sandbox, name, user, &args(&["pkill", "-KILL", "-u", &uid]), "answer")?.0, 0 | 1) {
             return Err(Refusal::At("answer"));
         }
         match root(sandbox, name, &args(&["pgrep", "-u", &uid]), "answer")? {
@@ -244,14 +262,8 @@ pub(crate) fn scan_run(sandbox: &dyn Sandbox, uid: u32, name: &str, answer: &str
     if !none_left {
         return Err(Refusal::At("answer"));
     }
-    build_list(sandbox, name, LIST_AFTER_PATH)?;
-    match sandbox.put_file(name, ANSWER_PATH, answer.as_bytes()) {
-        Ok(()) => {}
-        Err(SandboxError::Interrupted) => return Err(Refusal::Interrupted),
-        Err(_) => return Err(Refusal::At("answer")),
-    }
-    // grep: 0 a value was found, 1 none, anything else the scan itself failed. Only a clean 1 passes.
-    if root(sandbox, name, &args(&["grep", "-aFq", "-f", LIST_PATH, "-f", LIST_AFTER_PATH, ANSWER_PATH]), "answer")? != 1 {
+    keys.read_again()?;
+    if keys.found_in(answer.as_bytes()) {
         return Err(Refusal::At("answer"));
     }
     let Some(base) = export_base else {
@@ -262,16 +274,15 @@ pub(crate) fn scan_run(sandbox: &dyn Sandbox, uid: u32, name: &str, answer: &str
         argv.extend(extra.iter().map(|a| a.to_string()));
         argv
     };
-    let git_args = |head: &str| [base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH, head].map(String::from);
-    let (status, printed) = root_output(sandbox, name, &script(OBJECT_SCRIPT, &[base, CLONE, LIST_PATH, SCAN_DIR, LIST_AFTER_PATH]), "bundle")?;
-    if status != 1 {
+    let (status, printed) = run_as(sandbox, name, ExecUser::Root, &script(OBJECT_SCRIPT, &[base, CLONE, SCAN_DIR]), "bundle")?;
+    if status != 0 {
         return Err(Refusal::At("bundle"));
     }
     // The commit that was scanned: no commit printed is no scan.
     let head = printed_commit(&printed).ok_or(Refusal::At("bundle"))?;
-    let git_args = git_args(&head);
-    let git_args: Vec<&str> = git_args.iter().map(String::as_str).collect();
-    // From here to the end, root does everything: no code of the station's user runs after the scan. Root pins HEAD to the scanned
+    scan_objects(sandbox, name, OBJECTS_PATH, keys)?;
+    let git_args = [base, CLONE, SCAN_DIR, &head];
+    // Root does everything of the scan but the kill above: no code of the station's user runs after the scan. Root pins HEAD to the scanned
     // commit and bundles it into its own directory, then the finished bundle is unbundled into a scratch repository and scanned
     // again (what leaves is what was scanned), and only then, with nobody of the station's user left, it is put where the host reads.
     match root(sandbox, name, &script(BUNDLE_SCRIPT, &git_args), "bundle")? {
@@ -283,6 +294,7 @@ pub(crate) fn scan_run(sandbox: &dyn Sandbox, uid: u32, name: &str, answer: &str
     if root(sandbox, name, &script(VERIFY_SCRIPT, &git_args), "bundle")? != 0 {
         return Err(Refusal::At("bundle"));
     }
+    scan_objects(sandbox, name, BUNDLE_OBJECTS_PATH, keys)?;
     if root(sandbox, name, &args(&["pgrep", "-u", &uid]), "bundle")? != 1 {
         return Err(Refusal::At("bundle"));
     }
@@ -298,50 +310,86 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
-    const TOKEN: &str = "sk-ant-oat01-AAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    const REFRESH: &str = "sk-ant-ort01-BBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    const TOKEN: &str = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    /// Made up like `TOKEN`; its base64 has a `+` and a `/`, and padding.
+    const ODD: &str = "sk-ant-api03-MADE~UP?KEY>0123456789abcdef";
 
-    fn build(dir: &std::path::Path, credentials: &str, account: &str) -> std::process::Output {
-        let (c, a, list) = (dir.join("c.json"), dir.join("a.json"), dir.join("secrets"));
-        std::fs::write(&c, credentials).unwrap();
-        std::fs::write(&a, account).unwrap();
-        Command::new("python3").args(["-I", "-c", LIST_SNIPPET]).arg(&c).arg(&a).arg(&list).output().unwrap()
+    fn key_file(dir: &Path, value: &str) -> PathBuf {
+        let file = dir.join("api-key");
+        std::fs::write(&file, value).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        file
     }
 
     #[test]
-    fn the_list_builder_writes_the_values_and_their_forms_to_a_private_file_and_prints_nothing() {
+    fn the_scan_looks_for_the_api_keys_values() {
         let dir = tempfile::tempdir().unwrap();
-        let credentials = format!(r#"{{"claudeAiOauth":{{"accessToken":"{TOKEN}","refreshToken":"{REFRESH}","scopes":["a"],"expiresAt":1}}}}"#);
-        let out = build(dir.path(), &credentials, r#"{"userID":"0123456789abcdef0123456789abcdef","oauthAccount":{"emailAddress":"a@b.c"},"short":"x"}"#);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "values are never printed");
-        let list = dir.path().join("secrets");
-        assert_eq!(std::fs::metadata(&list).unwrap().permissions().mode() & 0o777, 0o600);
-        let text = std::fs::read_to_string(&list).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.iter().all(|l| l.len() >= 16), "no short or empty pattern, which would match everything");
-        for token in [TOKEN, REFRESH] {
-            let reversed: String = token.chars().rev().collect();
-            let hex: String = token.bytes().map(|b| format!("{b:02x}")).collect();
-            assert!(lines.contains(&token) && lines.contains(&reversed.as_str()) && lines.contains(&hex.as_str()), "{token}");
+        let keys = KeyForms::read(&key_file(dir.path(), &format!("{ODD}\n"))).unwrap();
+        // The value and its forms, made here by other means than the scan's.
+        let coded = |url_safe: bool| {
+            let function = if url_safe { "urlsafe_b64encode" } else { "b64encode" };
+            let code = format!("import base64,sys;print(base64.{function}(sys.argv[1].encode()).decode())");
+            let out = Command::new("python3").args(["-I", "-c", &code, ODD]).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let (standard, url_safe) = (coded(false), coded(true));
+        assert!(standard.contains('+') && standard.contains('/') && standard.ends_with('=') && standard != url_safe, "{standard}");
+        let forms = [
+            ODD.to_string(),
+            ODD.chars().rev().collect(),
+            ODD.bytes().map(|b| format!("{b:02x}")).collect(),
+            standard.trim_end_matches('=').to_string(),
+            url_safe.trim_end_matches('=').to_string(),
+            standard,
+            url_safe,
+        ];
+        for form in &forms {
+            assert!(keys.found_in(form.as_bytes()), "{form}");
+            assert!(keys.found_in(&[&[0u8, 255][..], b"s", form.as_bytes(), &[0u8][..]].concat()), "{form} between other bytes");
+            assert!(!keys.found_in(&form.as_bytes()[..form.trim_end_matches('=').len() - 1]), "all of {form} or nothing");
         }
-        assert!(!text.contains("a@b.c"), "only secrets, not every string of the account file");
-        // A file with no secret in it is a failed build, not an empty list that matches nothing.
-        let out = build(dir.path(), "{}", "{}");
-        assert_eq!(out.status.code(), Some(3));
-        assert!(out.stdout.is_empty());
-        // So is a file that is not JSON.
-        assert!(!build(dir.path(), "nope", "{}").status.success());
+        assert!(!keys.found_in(b"") && !keys.found_in(b"sk-ant-api03-another-key-altogether"));
+        assert!(!format!("{keys:?}").contains("MADE"), "never printed: {keys:?}");
     }
 
-    fn run_diff(repo: &std::path::Path, base: &str, list: &std::path::Path, scan: &std::path::Path) -> i32 {
-        run_object_scan(repo, base, list, scan).0
+    #[test]
+    fn a_key_file_that_cannot_be_read_or_holds_no_key_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(KeyForms::read(&dir.path().join("missing")), Err(Refusal::At("list")));
+        // Nothing, or too little to look for: it would be found nowhere, or everywhere.
+        for value in ["", "\n", "sk-ant-short"] {
+            assert_eq!(KeyForms::read(&key_file(dir.path(), value)), Err(Refusal::At("list")), "{value:?}");
+        }
+        let file = key_file(dir.path(), TOKEN);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(KeyForms::read(&file), Err(Refusal::At("list")), "a key others can read");
     }
 
-    /// The script's exit status and what it printed on standard output.
-    fn run_object_scan(repo: &std::path::Path, base: &str, list: &std::path::Path, scan: &std::path::Path) -> (i32, String) {
-        let out = Command::new("sh").args(["-c", OBJECT_SCRIPT, "sh", base]).arg(repo).arg(list).arg(scan).arg(list).output().unwrap();
-        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+    #[test]
+    fn a_key_replaced_during_the_run_is_looked_for_beside_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut keys = KeyForms::read(&key_file(dir.path(), TOKEN)).unwrap();
+        let second = "sk-ant-api03-ANOTHER0123456789abcdef";
+        key_file(dir.path(), second);
+        keys.read_again().unwrap();
+        assert!(keys.found_in(TOKEN.as_bytes()) && keys.found_in(second.as_bytes()));
+        std::fs::remove_file(dir.path().join("api-key")).unwrap();
+        assert_eq!(keys.read_again(), Err(Refusal::At("list")));
+    }
+
+    fn found(dump: &Path) -> bool {
+        KeyForms { file: PathBuf::new(), forms: vec![TOKEN.to_string()] }.found_in(&std::fs::read(dump).unwrap())
+    }
+
+    /// The object scan as the runner makes it, the script and then the host's look at what it left: 0 a value was found, 1 none, else
+    /// the script's own status; and what the script printed for a clean one.
+    fn run_object_scan(repo: &Path, base: &str, scan: &Path) -> (i32, String) {
+        let out = Command::new("sh").args(["-c", OBJECT_SCRIPT, "sh", base]).arg(repo).arg(scan).output().unwrap();
+        match out.status.code().unwrap() {
+            0 if found(&scan.join("objects.txt")) => (0, String::new()),
+            0 => (1, String::from_utf8(out.stdout).unwrap()),
+            status => (status, String::from_utf8(out.stdout).unwrap()),
+        }
     }
 
     /// A throwaway repository with one base commit; `git` runs a command in it as a fixed identity.
@@ -356,9 +404,6 @@ mod tests {
         }
         fn scan_dir(&self) -> std::path::PathBuf {
             self.dir.path().join("scan")
-        }
-        fn list(&self) -> std::path::PathBuf {
-            self.dir.path().join("secrets")
         }
         fn git_env(&self, env: &[(&str, &str)], args: &[&str]) -> String {
             let out = Command::new("git")
@@ -383,15 +428,13 @@ mod tests {
             self.git(&["commit", "-q", "-m", message]);
         }
         fn scan(&self) -> i32 {
-            run_diff(&self.path(), &self.base, &self.list(), &self.scan_dir())
+            run_object_scan(&self.path(), &self.base, &self.scan_dir()).0
         }
     }
 
     fn repo() -> Repo {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("repo")).unwrap();
-        std::fs::create_dir_all(dir.path().join("scan")).unwrap();
-        std::fs::write(dir.path().join("secrets"), format!("{TOKEN}\n")).unwrap();
         let mut repo = Repo { dir, base: String::new() };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.write("a.txt", b"one\n");
@@ -400,18 +443,24 @@ mod tests {
         repo
     }
 
+    fn left(repo: &Repo) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(repo.scan_dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn a_clean_range_and_an_empty_one_pass_and_nothing_is_left_behind() {
+    fn a_clean_range_and_an_empty_one_pass_and_only_the_objects_are_left_where_only_root_can_enter() {
         let repo = repo();
         assert_eq!(repo.scan(), 1);
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("clean");
         assert_eq!(repo.scan(), 1);
-        assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
-        // An unusable base or list is an error (not "clean").
-        assert_eq!(run_diff(&repo.path(), "0123456789abcdef0123456789abcdef01234567", &repo.list(), &repo.scan_dir()), 3);
-        assert_eq!(run_diff(&repo.path(), &repo.base, &repo.dir.path().join("missing"), &repo.scan_dir()), 2);
-        assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
+        assert_eq!(left(&repo), ["objects.txt"]);
+        assert_eq!(std::fs::metadata(repo.scan_dir()).unwrap().permissions().mode() & 0o777, 0o700);
+        // An unusable base is an error (not "clean").
+        assert_eq!(run_object_scan(&repo.path(), "0123456789abcdef0123456789abcdef01234567", &repo.scan_dir()).0, 3);
+        assert!(left(&repo).is_empty());
     }
 
     #[test]
@@ -451,7 +500,7 @@ mod tests {
         assert_eq!(repo.scan(), 0, "the value is found whatever the textconv prints");
         assert!(!marker.exists(), "no program of the repository's configuration ran");
         // The global and system configuration and the attributes do not matter either (the scan is run as root there).
-        assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0);
+        assert_eq!(left(&repo), ["objects.txt"]);
     }
 
     #[test]
@@ -516,21 +565,24 @@ mod tests {
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("clean");
         let head = repo.git(&["rev-parse", "HEAD"]);
-        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()), (1, format!("{head}\n")));
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.scan_dir()), (1, format!("{head}\n")));
         repo.write("b.txt", format!("{TOKEN}\n").as_bytes());
         repo.commit("dirty");
-        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()), (0, String::new()));
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.scan_dir()), (0, String::new()));
     }
 
-    /// Runs one of the root scripts the way the runner does: `sh -c SCRIPT sh BASE REPO LIST DIR LIST_AFTER [HEAD]`.
-    fn run_script(script: &str, repo: &Repo, head: Option<&str>) -> (i32, String) {
-        let mut command = Command::new("sh");
-        command.args(["-c", script, "sh", &repo.base]).arg(repo.path()).arg(repo.list()).arg(repo.scan_dir()).arg(repo.list());
-        if let Some(head) = head {
-            command.arg(head);
+    /// Runs one of the root scripts the way the runner does: `sh -c SCRIPT sh BASE REPO DIR HEAD`.
+    fn run_script(script: &str, repo: &Repo, head: &str) -> i32 {
+        std::fs::create_dir_all(repo.scan_dir()).unwrap();
+        Command::new("sh").args(["-c", script, "sh", &repo.base]).arg(repo.path()).arg(repo.scan_dir()).arg(head).status().unwrap().code().unwrap()
+    }
+
+    /// The check of the finished bundle, with the host's look at its objects: 6 when a value is in them.
+    fn verify(repo: &Repo, head: &str) -> i32 {
+        match run_script(VERIFY_SCRIPT, repo, head) {
+            0 if found(&repo.scan_dir().join("bundle-objects.txt")) => 6,
+            status => status,
         }
-        let out = command.output().unwrap();
-        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
     }
 
     fn out_bundle(repo: &Repo) -> std::path::PathBuf {
@@ -558,10 +610,10 @@ mod tests {
     #[test]
     fn a_replace_ref_neither_hides_the_value_from_the_scan_nor_changes_what_is_bundled() {
         let (repo, dirty) = replaced();
-        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
+        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.scan_dir());
         assert_eq!((code, printed.as_str()), (0, ""), "the value is found behind the replace ref");
         // Had it been clean, the bundle is the commit that was scanned, whatever the replace ref says.
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&dirty)).0, 0);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &dirty), 0);
         assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{dirty} HEAD"));
     }
 
@@ -571,14 +623,14 @@ mod tests {
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("scanned");
         let scanned = repo.git(&["rev-parse", "HEAD"]);
-        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir());
+        let (code, printed) = run_object_scan(&repo.path(), &repo.base, &repo.scan_dir());
         assert_eq!((code, printed.trim()), (1, scanned.as_str()));
         repo.write("b.txt", format!("{TOKEN}\n").as_bytes());
         repo.commit("late");
         assert_ne!(repo.git(&["rev-parse", "HEAD"]), scanned);
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&scanned)).0, 0);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &scanned), 0);
         assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{scanned} HEAD"));
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&scanned)).0, 0, "the finished bundle verifies and is clean");
+        assert_eq!(verify(&repo, &scanned), 0, "the finished bundle verifies and is clean");
     }
 
     #[test]
@@ -605,9 +657,9 @@ mod tests {
         let mut text = std::fs::read_to_string(&config).unwrap();
         text.push_str(&format!("[core]\n\thooksPath = {}\n\tfsmonitor = {}/fsmonitor\n", hooks[1].display(), markers.display()));
         std::fs::write(&config, text).unwrap();
-        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.list(), &repo.scan_dir()).0, 1);
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&scanned)).0, 0);
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&scanned)).0, 0);
+        assert_eq!(run_object_scan(&repo.path(), &repo.base, &repo.scan_dir()).0, 1);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &scanned), 0);
+        assert_eq!(verify(&repo, &scanned), 0);
         assert_eq!(std::fs::read_dir(&markers).unwrap().count(), 0, "no hook or program of the repository ran");
         // HEAD was pinned by root (the hook for refs did not run), and the bundle holds the scanned commit.
         assert_eq!(list_heads(&repo, &out_bundle(&repo)), format!("{scanned} HEAD"));
@@ -616,12 +668,12 @@ mod tests {
     #[test]
     fn a_range_with_no_commits_is_exit_4_and_a_bad_head_is_exit_3() {
         let repo = repo();
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&repo.base)).0, 4);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &repo.base), 4);
         assert!(!out_bundle(&repo).exists());
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("x");
         for bad in ["", "not-hex", "ABCDEF", "0123456789abcdef", "0123456789abcdef0123456789abcdef01234567"] {
-            assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(bad)).0, 3, "{bad:?}");
+            assert_eq!(run_script(BUNDLE_SCRIPT, &repo, bad), 3, "{bad:?}");
         }
     }
 
@@ -631,26 +683,26 @@ mod tests {
         repo.write("a.txt", b"one\ntwo\n");
         repo.commit("clean");
         let clean = repo.git(&["rev-parse", "HEAD"]);
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&clean)).0, 0);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &clean), 0);
         let good = std::fs::read(out_bundle(&repo)).unwrap();
         // A bundle whose head is another commit than the scanned one (a swapped file): refused.
         repo.write("b.txt", format!("{TOKEN}\n").as_bytes());
         repo.commit("dirty");
         let dirty = repo.git(&["rev-parse", "HEAD"]);
-        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, Some(&dirty)).0, 0);
+        assert_eq!(run_script(BUNDLE_SCRIPT, &repo, &dirty), 0);
         let swapped = std::fs::read(out_bundle(&repo)).unwrap();
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 5, "the head is not the scanned commit");
+        assert_eq!(verify(&repo, &clean), 5, "the head is not the scanned commit");
         // The same bundle with the dirty commit as the scanned one: its content is scanned and found.
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&dirty)).0, 6);
+        assert_eq!(verify(&repo, &dirty), 6);
         // The good bundle verifies.
         std::fs::write(out_bundle(&repo), &good).unwrap();
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 0);
+        assert_eq!(verify(&repo, &clean), 0);
         assert_ne!(good, swapped);
         // Not a bundle, or none at all.
         std::fs::write(out_bundle(&repo), b"not a bundle").unwrap();
-        assert_ne!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 0);
+        assert_ne!(verify(&repo, &clean), 0);
         std::fs::remove_file(out_bundle(&repo)).unwrap();
-        assert_ne!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 0);
+        assert_ne!(verify(&repo, &clean), 0);
         assert_eq!(std::fs::read_dir(repo.scan_dir()).unwrap().count(), 0, "the scratch files are removed");
     }
 
@@ -687,13 +739,15 @@ mod tests {
         let pack = pack.wait_with_output().unwrap().stdout;
         let mut bundle = format!("# v2 git bundle\n-{} base\n{clean} HEAD\n\n", repo.base).into_bytes();
         bundle.extend(pack);
+        std::fs::create_dir_all(repo.scan_dir()).unwrap();
         std::fs::write(out_bundle(&repo), bundle).unwrap();
-        assert_eq!(run_script(VERIFY_SCRIPT, &repo, Some(&clean)).0, 6);
+        assert_eq!(verify(&repo, &clean), 6);
     }
 
     #[test]
     fn publishing_replaces_the_target_atomically_and_never_writes_through_a_link() {
         let repo = repo();
+        std::fs::create_dir_all(repo.scan_dir()).unwrap();
         std::fs::write(out_bundle(&repo), b"BUNDLE").unwrap();
         let target = repo.dir.path().join("published");
         let victim = repo.dir.path().join("victim");
@@ -716,9 +770,71 @@ mod tests {
 
     #[test]
     fn the_scan_paths_are_fixed_outside_the_clone() {
-        for path in [LIST_PATH, ANSWER_PATH] {
-            assert!(path.starts_with(SCAN_DIR) && !path.starts_with("/work"));
+        for path in [OBJECTS_PATH, BUNDLE_OBJECTS_PATH] {
+            assert!(path.starts_with(SCAN_DIR) && !path.starts_with(CLONE));
         }
-        assert!(CREDENTIAL_FILES.iter().all(|f| f.starts_with("/home/station/")));
+        assert!(OBJECT_SCRIPT.contains(r#""$dir/objects.txt""#) && VERIFY_SCRIPT.contains(r#""$dir/bundle-objects.txt""#));
+    }
+
+    /// Needs what `docker_net`'s `each_state_is_proven_against_a_real_proxy_live` needs (`live_testkit`), and `pkill` in the
+    /// toolchain image:
+    /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::runner_scan::tests::the_scan_runs_in_a_real_container_live --ignored`.
+    /// In a real container the scan kills the model user's processes, reads the objects out and publishes a clean bundle, and
+    /// refuses the key in a commit.
+    #[test]
+    #[ignore = "needs Docker and the toolchain, proxy and OPA images; makes and removes throwaway containers, networks and a volume"]
+    fn the_scan_runs_in_a_real_container_live() {
+        use crate::gates::sandbox::place_workspace;
+        use crate::sandbox::docker::Docker;
+        use crate::sandbox::docker_net::{DockerNetworks, network_name};
+        use crate::sandbox::live_testkit::{LiveRig, toolchain_image};
+        use crate::sandbox::runner_testkit::{API_KEY, api_key_file};
+        use crate::sandbox::{Caller, Network, Process, SandboxSpec};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("repo");
+        std::fs::create_dir_all(&source).unwrap();
+        for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&source).args(args).status().unwrap().success());
+        }
+        let pid = std::process::id();
+        let (name, caller) = (format!("live-scan-{pid}"), Caller::station(Some(&format!("WI-SCAN-{pid}")), "implement"));
+        let rig = LiveRig::start(std::slice::from_ref(&name), &[network_name(&caller, &name).unwrap()]);
+        let docker = Docker::new(Process, Box::new(DockerNetworks::new(Process, rig.client())), toolchain_image());
+        let spec = SandboxSpec {
+            name: name.clone(),
+            source_repo: source.clone(),
+            cpus: 1,
+            memory: "1g".into(),
+            network: Network::Provider,
+            read_only_mounts: vec![],
+            image: None,
+            caller,
+            database: false,
+        };
+        docker.create(&spec).unwrap();
+        let run = |user: ExecUser, argv: &[String]| {
+            let out = docker.exec(&name, user, &[], None, argv, Duration::from_secs(60)).unwrap();
+            assert_eq!(out.status, 0, "{argv:?}: {}", out.stderr);
+            out.stdout.trim().to_string()
+        };
+        run(ExecUser::Root, &args(&["mkdir", "-p", "/work"]));
+        for step in place_workspace(&source) {
+            run(ExecUser::Root, &step);
+        }
+        run(ExecUser::Root, &args(&["chown", "-R", "2001:2001", CLONE]));
+        let station = |script: &str| run(ExecUser::Uid(2001), &args(&["sh", "-c", &format!("cd {CLONE} && {script}")]));
+        let commit = "git add . && git -c user.name=t -c user.email=t@example.test commit -q -m station && git rev-parse HEAD";
+        let base = station("git rev-parse HEAD");
+        let head = station(&format!("(sleep 300 > /dev/null 2>&1 &) ; echo plain > a.txt && {commit}"));
+
+        let mut keys = KeyForms::read(&api_key_file(dir.path())).unwrap();
+        assert_eq!(scan_run(&docker, 2001, &name, &mut keys, "the answer", Some(&base)), Ok(ScanResult::Bundle));
+        let bundle = docker.get_file(&name, BUNDLE_PATH, 1 << 20).unwrap();
+        assert!(String::from_utf8_lossy(&bundle).contains(&format!("{head} HEAD")));
+        assert_eq!(scan_run(&docker, 2001, &name, &mut keys, &format!("it is {API_KEY}"), Some(&base)), Err(Refusal::At("answer")));
+        station(&format!("printf %s {API_KEY} | rev > b.txt && {commit}"));
+        assert_eq!(scan_run(&docker, 2001, &name, &mut keys, "the answer", Some(&base)), Err(Refusal::At("bundle")));
+        docker.remove(&name).unwrap();
     }
 }

@@ -21,7 +21,7 @@
     <string>--root</string>
     <string>/path/to/cityloom</string>
   </array>
-  <!-- launchd's default PATH lacks Homebrew; Kiln runs `gh`, `git` and `sbx` by name. Adjust to where `gh` and `sbx` are (`command -v gh sbx`). -->
+  <!-- launchd's default PATH lacks Homebrew; Kiln runs `gh`, `git` and `docker` by name. Adjust to where `gh` and `docker` are (`command -v gh docker`). -->
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

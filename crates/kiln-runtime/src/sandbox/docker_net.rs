@@ -1527,39 +1527,6 @@ mod tests {
         assert!(matches!(nets.prepare("kiln-gate-1-a", &Caller::gate("WI-12", "red"), false), Err(SandboxError::Failed(m)) if m.contains("boom")));
     }
 
-    /// Runs `docker` on the host; the status, stdout and stderr.
-    fn host_docker(args: &[&str]) -> (i32, String, String) {
-        let out = std::process::Command::new("docker").args(args).stdin(std::process::Stdio::null()).output().unwrap();
-        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
-
-    fn must(args: &[&str]) -> String {
-        let (status, stdout, stderr) = host_docker(args);
-        assert_eq!(status, 0, "docker {args:?}: {stderr}");
-        stdout
-    }
-
-    /// Everything the live test starts, removed however it ends.
-    struct LiveRig {
-        egress: String,
-        opa: String,
-        volume: String,
-        item_network: String,
-        sandboxes: [String; 2],
-    }
-
-    impl Drop for LiveRig {
-        fn drop(&mut self) {
-            for container in [self.sandboxes[0].as_str(), self.sandboxes[1].as_str(), PROXY_CONTAINER, POSTGRES_CONTAINER, self.opa.as_str()] {
-                host_docker(&["rm", "--force", container]);
-            }
-            for network in [self.item_network.as_str(), self.egress.as_str()] {
-                host_docker(&["network", "rm", network]);
-            }
-            host_docker(&["volume", "rm", &self.volume]);
-        }
-    }
-
     /// Needs Docker, network access, `kiln-toolchain:2`, `openpolicyagent/opa:1.23.3` and a proxy image (`KILN_LIVE_PROXY_IMAGE`,
     /// default `kiln-proxy:<this commit>` from `build-proxy-image.sh`), and no containers named `kiln-proxy` or `kiln-postgres`:
     /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker_net::tests::each_state_is_proven_against_a_real_proxy_live --ignored --nocapture`.
@@ -1569,97 +1536,26 @@ mod tests {
     #[test]
     #[ignore]
     fn each_state_is_proven_against_a_real_proxy_live() {
-        use crate::proxy::PROXY_VERSION;
         use crate::sandbox::docker::Docker;
+        use crate::sandbox::live_testkit::{LiveRig, host_docker, must};
         use crate::sandbox::{Process, Sandbox, SandboxSpec};
-        use crate::shared::source::SecretString;
 
-        for infra in [PROXY_CONTAINER, POSTGRES_CONTAINER] {
-            assert_ne!(host_docker(&["inspect", infra]).0, 0, "a container named {infra} exists already; this test would replace it");
-        }
-        let image = std::env::var("KILN_LIVE_PROXY_IMAGE").unwrap_or_else(|_| format!("kiln-proxy:{PROXY_VERSION}"));
         let pid = std::process::id();
         let work_item = format!("WI-LIVE-{pid}");
         let station = Caller::station(Some(&work_item), "implement");
-        let rig = LiveRig {
-            egress: format!("live-egress-{pid}"),
-            opa: format!("live-opa-{pid}"),
-            volume: format!("live-proxy-{pid}"),
-            item_network: network_name(&station, "unused").unwrap(),
-            sandboxes: [format!("live-net-{pid}"), format!("live-net-db-{pid}")],
-        };
-        const TOKEN: &str = "made-up-live-admin-token-0123456789";
-        must(&["network", "create", &rig.egress]);
-        let subnet = must(&["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", &rig.egress]);
-        let policy = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy");
-        must(&[
-            "run",
-            "-d",
-            "--name",
-            &rig.opa,
-            "--network",
-            &rig.egress,
-            "-v",
-            &format!("{policy}:/policy:ro"),
-            "openpolicyagent/opa:1.23.3",
-            "run",
-            "--server",
-            "--addr",
-            ":8181",
-            "/policy",
-        ]);
-        // A stand-in for the database: only its network membership matters here.
-        must(&["run", "-d", "--name", POSTGRES_CONTAINER, "--network", &rig.egress, "kiln-toolchain:2", "sleep", "infinity"]);
-        // The proxy's secrets, 0600 and its own, in a volume.
-        let secrets =
-            format!("printf %s made-up-provider-key > /s/key && printf %s {TOKEN} > /s/token && chown -R 10001:10001 /s && chmod 600 /s/key /s/token");
-        must(&["run", "--rm", "--user", "0", "-v", &format!("{}:/s", rig.volume), "kiln-toolchain:2", "sh", "-c", &secrets]);
-        must(&[
-            "run",
-            "-d",
-            "--name",
-            PROXY_CONTAINER,
-            "--network",
-            &rig.egress,
-            "-p",
-            "127.0.0.1::3130",
-            "-v",
-            &format!("{}:/s", rig.volume),
-            &image,
-            "proxy",
-            "--key-file",
-            "/s/key",
-            "--admin-token-file",
-            "/s/token",
-            "--opa",
-            &format!("http://{}:8181", rig.opa),
-            "--usage-file",
-            "/s/usage.json",
-            "--admin-from",
-            &subnet,
-        ]);
-        let admin = must(&["port", PROXY_CONTAINER, "3130"]);
-        let admin = format!("http://{}", admin.lines().next().unwrap());
-        let client = || ProxyClient::new(&admin, SecretString::new(TOKEN.into()));
-        let started = std::time::Instant::now();
-        while client().list().is_err() {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the proxy did not come up: {:?} {:?}",
-                client().list(),
-                host_docker(&["logs", PROXY_CONTAINER])
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        let item_network = network_name(&station, "unused").unwrap();
+        let names = [format!("live-net-{pid}"), format!("live-net-db-{pid}")];
+        let rig = LiveRig::start(&names, std::slice::from_ref(&item_network));
+        let client = || rig.client();
         let state = |name: &str| client().list().unwrap().into_iter().find(|r| r.container == name).map(|r| r.state);
-        let members = || must(&["network", "inspect", "--format", MEMBERS_FORMAT, &rig.item_network]);
+        let members = || must(&["network", "inspect", "--format", MEMBERS_FORMAT, &item_network]);
 
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
         // Each a process of its own as far as the networks know: nothing is shared but Docker and the proxy.
-        let docker = || Docker::new(Process, Box::new(DockerNetworks::new(Process, client())), "kiln-toolchain:2".into());
+        let docker = || Docker::new(Process, Box::new(DockerNetworks::new(Process, client())), crate::sandbox::live_testkit::toolchain_image());
         let spec = |name: &str, database: bool| SandboxSpec {
             name: name.to_string(),
             source_repo: repo.clone(),
@@ -1671,15 +1567,12 @@ mod tests {
             caller: station.clone(),
             database,
         };
-        let [plain, with_db] = &rig.sandboxes;
+        let [plain, with_db] = &names;
         // Created in Registries, proven by `create`.
         docker().create(&spec(plain, false)).unwrap();
         docker().create(&spec(with_db, true)).unwrap();
         assert_eq!(state(plain), Some(State::Registries));
-        assert_eq!(
-            must(&["network", "inspect", "--format", "{{.Internal}} {{index .Labels \"kiln.work_item\"}}", &rig.item_network]),
-            format!("true {work_item}")
-        );
+        assert_eq!(must(&["network", "inspect", "--format", "{{.Internal}} {{index .Labels \"kiln.work_item\"}}", &item_network]), format!("true {work_item}"));
         assert!(members().contains(POSTGRES_CONTAINER));
         for name in [plain, with_db] {
             for network in [Network::Provider, Network::None, Network::Registries(vec!["registry.npmjs.org".into()]), Network::None, Network::Provider] {
@@ -1706,8 +1599,8 @@ mod tests {
         assert_eq!(state(plain), None);
         // The sweep's helper removes it now that only the proxy is on it.
         assert_eq!(members(), PROXY_CONTAINER);
-        assert_eq!(DockerNetworks::new(Process, client()).remove_if_idle(&rig.item_network), Ok(true));
-        assert_ne!(host_docker(&["network", "inspect", &rig.item_network]).0, 0, "the network is removed");
+        assert_eq!(DockerNetworks::new(Process, client()).remove_if_idle(&item_network), Ok(true));
+        assert_ne!(host_docker(&["network", "inspect", &item_network]).0, 0, "the network is removed");
         drop(rig);
     }
 }

@@ -75,6 +75,7 @@ fn implement_job<'a>(
     brief: &'a Brief,
     gate: &'a GateSandboxConfig,
     main: &'a Path,
+    api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],
 ) -> StationJob<'a> {
@@ -86,7 +87,7 @@ fn implement_job<'a>(
         schema: Some(code_answers::IMPLEMENT_SCHEMA),
         mode: StationMode::Default,
         provision: WRITERS_PROVISION,
-        provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
+        provisioning: Some(Provisioning { gate, main, api_key_file, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
         export_from: Some(brief.head.to_string()),
@@ -105,6 +106,7 @@ fn red_job<'a>(
     brief: &'a Brief,
     gate: &'a GateSandboxConfig,
     main: &'a Path,
+    api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],
 ) -> StationJob<'a> {
@@ -116,7 +118,7 @@ fn red_job<'a>(
         schema: Some(code_answers::RED_TEST_WRITER_SCHEMA),
         mode: StationMode::Red,
         provision: WRITERS_PROVISION,
-        provisioning: Some(Provisioning { gate, main, port: brief.port, out_dir: None }),
+        provisioning: Some(Provisioning { gate, main, api_key_file, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
         export_from: Some(brief.head.to_string()),
@@ -142,9 +144,13 @@ impl ClaudeImplementStations<'_> {
         let Some(gate) = implement.gate_sandbox.as_ref() else {
             return Ran::Failed("[implement.gate_sandbox] is required: the red test-writer runs the branch's code in a gate sandbox".to_string());
         };
+        let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return Ran::Failed(why),
+        };
         let block = red_block(brief, &self.base_ref(), problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
-        let job = red_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
+        let job = red_job(&key, &block, &agent_file, brief, gate, self.root, &sandbox.api_key_file, implement.max_import_bytes, self.secrets);
         ran(self.exec(&job), code_answers::parse_red)
     }
 
@@ -164,9 +170,13 @@ impl ClaudeImplementStations<'_> {
         let Some(gate) = implement.gate_sandbox.as_ref() else {
             return Ran::Failed("[implement.gate_sandbox] is required: the implementer runs the branch's code in a gate sandbox".to_string());
         };
+        let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return Ran::Failed(why),
+        };
         let block = implement_block(brief, &self.base_ref(), red, problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
-        let job = implement_job(&key, &block, &agent_file, brief, gate, self.root, implement.max_import_bytes, self.secrets);
+        let job = implement_job(&key, &block, &agent_file, brief, gate, self.root, &sandbox.api_key_file, implement.max_import_bytes, self.secrets);
         ran(self.exec(&job), code_answers::parse_implement)
     }
 }
@@ -181,7 +191,7 @@ mod tests {
     use crate::config::{ImplementConfig, SonarConfig};
     use crate::gates::sandbox::CLONE;
     use crate::implement::pass::ImplementStations;
-    use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
+    use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, sandbox_settings, stream};
     use crate::sandbox::{ExecUser, Network, SandboxError};
     use crate::shared::source::IssueText;
     use crate::shared::testutil::{config, project};
@@ -200,7 +210,6 @@ mod tests {
             provision_script: dir.join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
-            template: None,
         }
     }
 
@@ -224,10 +233,10 @@ mod tests {
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let block = red_block(&brief, "origin/main", None);
         let secrets = vec!["s3cret".to_string()];
-        let job = red_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
+        let job = red_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), Path::new("/srv/api-key"), 4096, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::TestWriter, StationMode::Red, Some(Role::Gate)));
         let provisioning = job.provisioning.expect("the settings provisioning needs");
-        assert_eq!((provisioning.main, provisioning.port), (Path::new("/srv/main"), 20012));
+        assert_eq!((provisioning.main, provisioning.api_key_file, provisioning.port), (Path::new("/srv/main"), Path::new("/srv/api-key"), 20012));
         assert_eq!(provisioning.gate.registries, ["index.crates.io"]);
         assert_eq!(job.schema, Some(code_answers::RED_TEST_WRITER_SCHEMA));
         assert_eq!(job.workspace, Some(work.as_path()), "the issue's worktree is cloned into the sandbox, never the source repo");
@@ -254,8 +263,8 @@ mod tests {
         let main = Path::new("/srv/main");
         // Each block is paired with its own job: the job's sandbox is provisioned, so its clone is at CLONE.
         let jobs = [
-            (red_job(&key, &red_text, "AGENT", &brief, &gate, main, 4096, &[]).provision, &red_text),
-            (implement_job(&key, &implement_text, "AGENT", &brief, &gate, main, 4096, &[]).provision, &implement_text),
+            (red_job(&key, &red_text, "AGENT", &brief, &gate, main, Path::new("/srv/api-key"), 4096, &[]).provision, &red_text),
+            (implement_job(&key, &implement_text, "AGENT", &brief, &gate, main, Path::new("/srv/api-key"), 4096, &[]).provision, &implement_text),
         ];
         for (provision, block) in jobs {
             assert!(provision.is_some(), "{block}");
@@ -275,6 +284,7 @@ mod tests {
         std::fs::write(root.join(".claude/agents/reviewer.md"), "---\nname: reviewer\n---\nReview the change.\n").unwrap();
         std::fs::write(root.join(".claude/agents/implement.md"), "---\nname: implement\n---\nFill in the stubs.\n").unwrap();
         let mut config = config(vec![project("p1", false)]);
+        config.sandbox = Ok(Some(sandbox_settings(tmp)));
         config.implement = Ok(ImplementConfig {
             enabled: true,
             scratch_dir: tmp.join("scratch"),
@@ -345,10 +355,10 @@ mod tests {
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
         let block = implement_block(&brief, "origin/main", &red, None);
         let secrets = vec!["s3cret".to_string()];
-        let job = implement_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), 4096, &secrets);
+        let job = implement_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), Path::new("/srv/api-key"), 4096, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::Implement, StationMode::Default, Some(Role::Gate)));
         let provisioning = job.provisioning.expect("the settings provisioning needs");
-        assert_eq!((provisioning.main, provisioning.port), (Path::new("/srv/main"), 20012));
+        assert_eq!((provisioning.main, provisioning.api_key_file, provisioning.port), (Path::new("/srv/main"), Path::new("/srv/api-key"), 20012));
         assert_eq!(job.schema, Some(code_answers::IMPLEMENT_SCHEMA));
         assert_eq!(job.workspace, Some(work.as_path()));
         assert_eq!((job.export_from.as_deref(), job.max_bundle_bytes), (Some(BASE), 4096));
@@ -431,6 +441,25 @@ mod tests {
         let docs = Brief { flow: Flow::Docs, ..brief };
         assert!(!reviewer_block(&docs, BASE, 1, "r").contains("Red commit"));
         assert!(!reviewer_block(&Brief { flow: Flow::Tests, ..brief }, BASE, 1, "r").contains("Slice dependencies"));
+    }
+
+    #[test]
+    fn a_provisioned_station_without_the_sandbox_table_runs_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut config, root) = setup(tmp.path(), true);
+        config.sandbox = Ok(None);
+        let (_dir, store) = new_store();
+        let fake = Fake::answering(done(stream("{}", "[]", false, "ok")));
+        let runner = cfg();
+        let text = issue();
+        let work = PathBuf::from("/work/clm-12");
+        let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
+        let clock = || 100;
+        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let (red, green) = (stations.red(&brief, None), stations.green(&brief, &RedCtx { sha: RED, report: "r" }, None));
+        assert!(matches!(&red, Ran::Failed(why) if why.contains("[sandbox] is not configured")), "{red:?}");
+        assert!(matches!(&green, Ran::Failed(why) if why.contains("[sandbox] is not configured")), "{green:?}");
+        assert!(fake.calls().is_empty());
     }
 
     #[test]

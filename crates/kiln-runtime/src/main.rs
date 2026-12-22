@@ -344,14 +344,14 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
     let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
     // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
     sandbox::install_signal_handlers();
-    let (sbx, stale) = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
+    let (docker, stale) = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     let env = intake::triage_cmd::Env {
         cfg: &cfg,
         runner,
         root: &root,
         issues: &linear,
-        sandbox: &sbx,
+        sandbox: &docker,
         infra: &stale,
         git: &sandbox::Process,
         store: &store,

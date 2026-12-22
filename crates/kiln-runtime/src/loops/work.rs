@@ -149,11 +149,11 @@ fn intake_pass_once(
     if let Some(store) = &store {
         let runner = crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
-        let (sbx, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
+        let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, sbx, stale, &sandbox::Process, &now, err)?;
-        claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: sbx, store, now: &now, secrets: &secrets });
+        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: docker, store, now: &now, secrets: &secrets });
         gate = Some(faults::GateFaults { runner: &sandbox::Process, clone: runner.source_repo.clone(), scratch: cfg.db_path.with_file_name("intake-plans") });
     }
     let idle = crate::NoStation;
@@ -246,12 +246,12 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
         interrupted: Box::new(sandbox::interrupted),
         now: Box::new(now),
         prepare_host: Box::new(|runner, err| {
-            let (sbx, stale) = backends()?;
-            triage_cmd::prepare_host(runner, sbx, stale, &sandbox::Process, &now, err)
+            let (docker, stale) = backends()?;
+            triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)
         }),
         live: Box::new(|live| {
-            let (sbx, stale) = backends()?;
-            cmd::live_pass(live, &config_file, sbx, stale)
+            let (docker, stale) = backends()?;
+            cmd::live_pass(live, &config_file, docker, stale)
         }),
     };
     cmd::run_end(&cfg, &root, opts, &deps, out, err)

@@ -3,7 +3,6 @@
 Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, in a repository of its own.
 
 - `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
-- `kiln`: the person's command for setting Kiln up on a machine, `kiln` (today only `kiln login claude`).
 - `kiln-runtime`: the loops' command and daemon, `kiln-runtime`.
 
 Phase 1 is shadow mode only. Kiln reads what the factory reads and says where it thinks every issue is, so that its
@@ -39,26 +38,62 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
    must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Kiln reads too.
-4. Sign Claude in for Kiln's sandboxes with `kiln login claude` (see below). Run it again whenever a pass stops on
-   `Claude login failed`.
+4. Build the sandbox images, make the secret files and fill in `[sandbox]` (see below).
 5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 .claude/factory/factory.py token)` (run from the
    repository root; the token lasts about an hour).
 
-### Signing Claude in
+### Setting up the sandboxes
 
-Kiln's stations run Claude inside `sbx` sandboxes, which take the sign-in from sbx's `claude` kit; Kiln holds no Claude
-credential of its own. `kiln login claude` makes that sign-in:
+Kiln's stations and gates run in Docker containers. A container is on an internal Docker network of its own work item, with no
+route out: it reaches the package registries and the model provider only through Kiln's proxy, which asks a policy (OPA) about
+every request. Kiln starts the proxy, OPA and a shared Postgres itself (`kiln-proxy`, `kiln-opa`, `kiln-postgres`) and keeps
+them running. No sandbox holds a model credential: a station's Claude gets `http://kiln-proxy:3129` as its base URL and a
+placeholder for the key, and the proxy puts the real key in.
 
-1. It creates a throwaway sandbox (`kiln-login-<pid>`) from an empty scratch repository, with the flags Kiln's own sandboxes
-   use, and starts Claude in it on your terminal. Sign in with `/login`, then leave with `/exit`.
-2. It removes that sandbox, creates a second, new one (`kiln-login-check-<pid>`), asks Claude one short question there and
-   reads how the run ended, as Kiln reads a station's run. That shows whether the sign-in reaches a new sandbox, which is
-   what the loops need.
-3. It removes the second sandbox and exits 0 when Claude answered, 1 when the new sandbox is still not signed in (also
-   when the sign-in had expired) or the check could not tell, with the reason on stderr; 2 for a wrong command line.
+1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads the `wasm-bindgen`
+   version there). Build it again after the `Dockerfile` changes:
 
-It reads and writes nothing outside sbx and the scratch repository. It relies on sbx keeping the kit's sign-in for later
-sandboxes; the check in step 2 says whether it did.
+   ```
+   crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:2
+   ```
+
+2. Build the proxy's image from the commit the `kiln-runtime` you run was built from. It is tagged `kiln-proxy:<commit>`, which
+   is the version that `kiln-runtime` looks for, so build it again with each new build:
+
+   ```
+   crates/kiln-runtime/sandbox/build-proxy-image.sh
+   ```
+
+3. Make three secret files, each on one line and usable only by you (mode 0600 or 0400; Kiln refuses others). The first is the
+   provider's API key: paste it into the file with an editor, never on a command line. The other two are random values that
+   only Kiln uses:
+
+   ```
+   install -d -m 700 ~/.config/kiln/secrets
+   install -m 600 /dev/null ~/.config/kiln/secrets/api-key          # then paste the key with an editor
+   (umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/proxy-admin-token)
+   (umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/db-secret)
+   ```
+
+4. Fill in `[sandbox]` in `kiln.toml` with those paths and `policy_dir` (`crates/kiln-runtime/sandbox/policy`, or a copy of it that
+   you edit). The table is required while `[implement]`, `[intake]` or `[ideate]` is enabled, and any command that makes a
+   sandbox refuses without it.
+
+Before stations run, Kiln checks the isolation of a sandbox made like theirs: no credential folder, main checkout, token, SSH
+agent, `sudo` or Docker socket in it, and no way to the host, to an outside name or to an outside address.
+
+What to know:
+
+- **The source repository's git config must hold no credentials.** The repository is mounted read-only, so a sandbox can read
+  its `.git/config`. Kiln refuses a remote URL with a user name or password in it. It does not look at `url.*.insteadOf` or
+  `pushInsteadOf`, `http.*.extraHeader` or `credential.*`: keep credentials out of those yourself.
+- **One Kiln daemon per Docker host.** Two daemons would treat each other's service containers, networks and database roles as their own.
+- **A sandbox's `DATABASE_URL` can show up in its output**, password included. The password works only on Kiln's internal
+  Docker networks, and only for that work item's databases.
+- **The statement timeout is only a default.** Code in a sandbox can lift it for its own role. The limit that holds is the
+  role's number of connections (`db_connection_limit`).
+- **Quotas.** The policy limits each work item's provider tokens per day and each container's requests per hour
+  (`data.json`). When Kiln opens the registries to a sandbox, it proves that they answer, and those requests count too.
 
 ## Run
 
@@ -174,7 +209,7 @@ verdict (its labels and its `**Factory · ...**` comments) is never shown to the
 artefacts of the hidden context.
 
 - Both need the `[runner]` section of `kiln.toml` (every key, including `source_remote`, the git remote of the
-  coordinator's disposable clone at `source_repo`), `sbx`, and the person's Claude sign-in. Each run first refreshes
+  coordinator's disposable clone at `source_repo`), the `[sandbox]` section, and Docker. Each run first refreshes
   that clone, runs the sandbox self-check (a failed check exits 2 before any station sandbox is made) and removes stale
   `kiln-` sandboxes.
 - Exit codes: 0 the verdict was printed (for `compare`, every run finished), 1 a run failed, 2 refused (configuration,
@@ -240,7 +275,7 @@ to Linear. A feasible issue gets the feasible label and moves to the working sta
 - `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left half triaged are finished first and do not count).
 - `--dry-run` does not need `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
   no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. The live pass also needs the `[runner]` section, `sbx` and the person's Claude sign-in, as the station commands do.
+- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. The live pass also needs the `[runner]` and `[sandbox]` sections and Docker, as the station commands do.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running` and exits 0. Each live pass records a row in the database's `intake_passes` table.
 - Exit codes: 0 the pass finished (or another pass holds the lock), 1 an error stopped part of the pass (the report is
@@ -281,9 +316,9 @@ state only and takes no new issue.
   issue it planned, handed back, failed to plan or stopped on, its one task `plan` or `hand back`; a pass with no such
   issue records one finished run of item `pass`. The GUI's Plan column shows the newest. An intake pass records its
   runs the same way, phase `intake`, its task `triage` or `hand back`.
-- It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` section, `sbx`,
-  the Claude sign-in). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude sign-out or
-  limit stops it the same way.
+- It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` and
+  `[sandbox]` sections, Docker). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude login
+  error or limit stops it the same way.
 - The daemon runs it when `[plan] enabled` is true. Linear's issue and comment deliveries wake it with intake and
   implement; `[daemon] deadline_plan_secs` (default 3600) is its deadline.
 
@@ -296,10 +331,8 @@ Schedule it with launchd (`deploy/kiln.intake.plist.example`, every 1800 seconds
 Unproven until the first live pass (2b's live acceptance was skipped, and this is the first phase to run a model for
 real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C removing the sandbox; `timeout` in the
 sandbox image; `claude --json-schema` accepting the triage schema and the planner's output shape; deny-glob and
-compound-command behaviour; the Linear GraphQL fields for children and inverse relations; `sbx exec` passing argv
-intact; `sbx create --clone` cloning HEAD; `selfcheck.sh`; `sbx cp` moving a file in and out of a sandbox
-(`Sandbox::put_file` and `get_file`; the fake-runner tests pass, and `KILN_LIVE_SANDBOX=<name> cargo test sbx_file_round_trip_live
--- --ignored` is the live check, not yet run; the `sbx cp` stderr wording that makes a missing file `NotFound` is unproven until then). The planner may also be denied `cargo mutants` in the tests
+compound-command behaviour; the Linear GraphQL fields for children and inverse relations;
+Claude reaching the provider through the proxy with the real key (proven with a stand-in for the provider). The planner may also be denied `cargo mutants` in the tests
 flow. A denied call never runs and is noted in the run's `station_attempts` row; the run is judged by its answer.
 
 ## Running the ideate loop
@@ -321,8 +354,8 @@ a cancelled proposal stays in the duplicate check, so the loop does not propose 
 - The station's prompt is the served repository's `.claude/agents/ideate.md`; copy `deploy/ideate.agent.example.md`
   there and edit it. The command refuses without it.
 - It is **live by default** and refuses (exit 2) unless `[ideate] enabled = true`, `linear.proposed` is set and
-  names a state of the team, the agent file exists, and the `[runner]` section, `sbx` and the Claude sign-in pass the
-  sandbox self-check. `--dry-run` needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes
+  names a state of the team, the agent file exists, and the `[runner]` and `[sandbox]` sections are there and a
+  sandbox passes the self-check. `--dry-run` needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes
   no lock and runs no station, and prints how many proposals are open and whether a pass would run.
 - A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`,
   exit 0). Each live pass records a row per product in the `ideate_passes` table.
@@ -495,22 +528,21 @@ test-writer first when a finding needs a new test, then the implementer, green g
 `rounds.accept`; a third rejection is a deferral to a person. The records are in the skill's shapes, so the merge and
 deploy loops read them unchanged.
 
-- **Sandboxes.** Each gate job and each evidence capture gets its own `sbx` sandbox, `kiln-gate-<epoch>-<id>`, with its own
-  throwaway Postgres (a non-superuser role on a socket), provisioned by `crates/kiln-runtime/sandbox/provision.sh` (a fixed script a
+- **Sandboxes.** Each gate job and each evidence capture gets its own container, `kiln-gate-<epoch>-<id>`, with a new
+  database of its own on the shared Postgres (owned by its work item's role, not a superuser; dropped with the sandbox), provisioned by `crates/kiln-runtime/sandbox/provision.sh` (a fixed script a
   station cannot change) while the network allows only `[implement.gate_sandbox] registries`; the branch's dependencies
   are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
-  holds no GitHub or Linear credential and, for the gates, no provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
+  holds no GitHub, Linear or provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
   code or the app for the code flow, and a test proves the host gate path is closed to it. The sandboxes are counted
   against `heavy_limit` (gates and the app capture; a station's model run is not a heavy step and runs alone under the pass
   lock). The product owner's app run is not one of these: it happens in the model station's sandbox (below).
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
-  sandbox with the gate or app role provisioned (offline inputs, a database) after the provider credential is copied in.
-  **Accept and scan:** one uid holds the credential and the branch's code, so before anything leaves the sandbox Kiln
-  scans the exported bundle and the answer for the credential's token values (and their reversed, hex and aligned base64
-  forms) and the run fails if one is there. The limit is real: a plain or simply encoded copy is caught; a split,
-  encrypted or re-aligned value, one inside compressed data, or a token the branch renders into the app that the product
-  owner then screenshots (the screenshots are published to the evidence branch) is not. Branch code can also still read the
-  file inside the sandbox and spend the provider's quota. The user accepted this over a split judge and app sandbox.
+  sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
+  provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
+  **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value (and its
+  reversed, hex and aligned base64 forms) in the exported commits, the answer and the product owner's files, and the run
+  fails if one is there. It also fails if the key's file cannot be read. Branch code can still spend the provider's quota
+  through the proxy, up to the policy's limits.
 - **Start-up sweep.** A live pass first removes the stale `kiln-gate-*` sandboxes a crashed pass left (older than the longest
   job can run, or of an unreadable name; a younger one may be another pass's gate, still running). Only names with that
   prefix are touched; a failed listing or removal is logged and never aborts the pass. The model stations' sweep leaves
@@ -597,14 +629,14 @@ Schedule it with launchd (`deploy/kiln.implement.plist.example`, every 600 secon
 ```
 
 **Unproven until the first live pass.** The real adapters were only tested through fakes. In particular: the bundle
-import under a real `sbx` (`sbx cp` in and out, and a bundle fetched out of a sandbox); a writing station under the guard
+import from a real sandbox; a writing station under the guard
 inside the sandbox; `gate.py docs` and `gate.py tests` run from a launchd or cron environment (database, Node, Chromium,
 `cargo-mutants`); Docusaurus serve and Playwright screenshots under Kiln; the App-token push from a credential helper;
 PR-body parity with the skill's; five issues at once with the heavy-step limit; killing a pass mid-gate; and `gh`
 reaching its credential (keychain) under launchd.
 
 **Unproven until the first live code-flow pass.** Everything above, plus, from the design: Postgres, Cargo, Playwright and
-Chromium inside an `sbx` sandbox with no network after the fetch step; the non-superuser database role; `gate.py
+Chromium inside a sandbox with no network after the fetch step; the non-superuser database role; `gate.py
 red|green|tests` from inside a sandbox (paths, `cargo-mutants`); the product owner driving the app in its sandbox;
 screenshots coming out as data; two or more gate sandboxes in parallel under the heavy-step limit; killing a pass mid-gate
 leaving no sandbox or database behind. And these known gaps:
@@ -613,10 +645,8 @@ leaving no sandbox or database behind. And these known gaps:
   capture before it is on `main`.
 - The capture is a cold initial load. A page that needs a project (map, street, intersection) may be the redirect page
   `index.html?missing=1`; the named spec or a seeded project is not exercised.
-- Sandbox commands only exercised by scripted fakes: `mkdir -m 0700` and `chown`, `grep -raFq` with list files, the output
-  format of `find`, the `get_file` size cap, `/usr/bin/node` and the Playwright browsers for the restricted uid, the app and
-  Postgres on the port, `sbx cp` into and out of the sandbox, `--clone` with read-only mounts, the shape of `sbx policy`
-  output, and `provision.sh` itself.
+- Sandbox commands only exercised by scripted fakes: `mkdir -m 0700` and `chown`, the output format of `find`, `/usr/bin/node` and the Playwright browsers for the restricted uid, the app and
+  Postgres on the port, and `provision.sh` itself.
 - The product owner sees comments only from `allowed_authors`.
 - After a rebase the START hand-back of a rejection round may mis-place the newest green commit; a `git cherry` fallback is
   a follow-up before the first live batch. Carried `Fixes rejection:` lines dropped after a rebase are cosmetic.

@@ -1,13 +1,13 @@
 //! What the product owner leaves in its sandbox and what comes out of it. The scratch folder is made before the model runs (owned by
-//! its user, mode 0700). When the model has answered and `runner_scan` has killed its processes and scanned its answer, root scans
-//! the folder for the credential's values too, lists the regular files directly in it (a link, a subfolder or a device is never
-//! followed or read), and reads out the plain `.png` ones, each within a size cap and with the picture's magic bytes. Nothing else
-//! leaves: the host gets bytes as data and never runs them.
+//! its user, mode 0700). When the model has answered and `runner_scan` has killed its processes and scanned its answer, root lists the
+//! regular files directly in the folder (a link, a subfolder or a device is never followed or read) and the host reads out the plain
+//! `.png` and `.cjs` ones, each within a size cap, a picture with its magic bytes, and scans each name and content for the API key
+//! before any is kept. Nothing else leaves: the host gets bytes as data and never runs them.
 
 use std::time::Duration;
 
 use crate::gates::sandbox::{MAX_FILE, MAX_TOTAL};
-use crate::sandbox::runner_scan::{LIST_AFTER_PATH, LIST_PATH};
+use crate::sandbox::runner_scan::KeyForms;
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
 
 /// The most pictures one judgment may return.
@@ -70,22 +70,12 @@ pub(crate) fn plain_output(name: &str) -> bool {
         && !name.contains("..")
 }
 
-/// The credential scan of the folder (after `runner_scan::scan_run` killed the model's processes and made the lists): any value
-/// found, or a scan that could not run, refuses.
-pub(crate) fn scan_dir(sandbox: &dyn Sandbox, name: &str, dir: &str) -> Result<(), Refused> {
-    // grep: 0 a value was found, 1 none, anything else the scan itself failed. Only a clean 1 passes. `-r` follows no link below the folder.
-    match root(sandbox, name, &["grep", "-raFq", "-f", LIST_PATH, "-f", LIST_AFTER_PATH, "--", dir], "outputs")?.status {
-        1 => Ok(()),
-        _ => Err(Refused::At("outputs")),
-    }
-}
-
-/// The pictures of the folder, read out: only regular files directly in it with a plain `.png` name, others are left where they are.
-pub(crate) fn take(sandbox: &dyn Sandbox, name: &str, dir: &str) -> Result<Vec<(String, Vec<u8>)>, Refused> {
+/// The outputs of the folder, read out and scanned (after `runner_scan::scan_run` killed the model's processes): only regular files
+/// directly in it with a plain name, others are left where they are. A value of the key in any of them refuses them all.
+pub(crate) fn take(sandbox: &dyn Sandbox, name: &str, dir: &str, keys: &KeyForms) -> Result<Vec<(String, Vec<u8>)>, Refused> {
     if !valid_dir(dir) {
         return Err(Refused::At("scratch folder name"));
     }
-    scan_dir(sandbox, name, dir)?;
     let listed = root(sandbox, name, &["find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "f"], "listing")?;
     if listed.status != 0 {
         return Err(Refused::At("listing"));
@@ -104,6 +94,9 @@ pub(crate) fn take(sandbox: &dyn Sandbox, name: &str, dir: &str) -> Result<Vec<(
             Err(SandboxError::Interrupted) => return Err(Refused::Interrupted),
             Err(_) => return Err(Refused::At("reading a file")),
         };
+        if keys.found_in(file.as_bytes()) || keys.found_in(&bytes) {
+            return Err(Refused::At("outputs"));
+        }
         total += bytes.len() as u64;
         if (file.ends_with(".png") && !bytes.starts_with(&PNG_MAGIC)) || total > MAX_TOTAL {
             return Err(Refused::At("a file that is not a picture within the caps"));
@@ -125,7 +118,7 @@ mod tests {
     use crate::config::GateSandboxConfig;
     use crate::sandbox::runner::{StationJob, StationRun, run_station};
     use crate::sandbox::runner_provision::{Provisioning, Role};
-    use crate::sandbox::runner_testkit::{Call, Fake, NONE, WORKSPACE, cfg, done, job as base_job, key, new_store, reason, stream};
+    use crate::sandbox::runner_testkit::{API_KEY, Call, Fake, NONE, WORKSPACE, api_key_file, cfg, done, job as base_job, key, new_store, reason, stream};
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const DIR: &str = "/tmp/owner-1";
@@ -159,8 +152,8 @@ mod tests {
             provision_script: tmp.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
-            template: None,
         };
+        let api_key = api_key_file(tmp.path());
         let (_db, store) = new_store();
         let issue = key();
         let job = StationJob {
@@ -168,7 +161,7 @@ mod tests {
             schema: Some(OWNER_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             provision: Some(Role::App),
-            provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), port: 20007, out_dir: Some(DIR) }),
+            provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: &api_key, port: 20007, out_dir: Some(DIR) }),
             ..base_job(&issue, NONE)
         };
         run_station(fake, &store, &cfg(), &job, &|| 100)
@@ -193,11 +186,11 @@ mod tests {
         assert!(made < claude, "the folder is made before the model runs");
         assert_eq!(root[at("mkdir -m 0700")], format!("mkdir -m 0700 -- {DIR}"));
         assert_eq!(root[at("chown -h 2001:2001 --")], format!("chown -h 2001:2001 -- {DIR}"));
-        // The folder is scanned for the credential and listed AFTER the model ran, and every file is read after both.
-        let scan = calls.iter().rposition(|c| matches!(c, Call::Exec { argv, .. } if argv[0] == "grep" && argv.contains(&DIR.to_string()))).expect("scanned");
+        // The folder is listed AFTER the model ran and its processes are gone, and every file is read after that.
+        let gone = calls.iter().rposition(|c| matches!(c, Call::Exec { argv, .. } if argv[0] == "pgrep")).expect("nobody left");
         let list = calls.iter().position(|c| matches!(c, Call::Exec { argv, .. } if argv[0] == "find" && argv[1] == DIR)).expect("listed");
         let first_get = calls.iter().position(|c| matches!(c, Call::Get { .. })).expect("read");
-        assert!(claude < scan && scan < list && list < first_get, "{claude} {scan} {list} {first_get}");
+        assert!(claude < gone && gone < list && list < first_get, "{claude} {gone} {list} {first_get}");
         // Only the two pictures were read, by their full path, within the cap.
         let gets: Vec<&Call> = calls.iter().filter(|c| matches!(c, Call::Get { .. })).collect();
         assert_eq!(gets.len(), 3, "{gets:?}");
@@ -220,22 +213,24 @@ mod tests {
 
     #[test]
     fn a_credential_in_the_outputs_refuses_the_whole_run() {
-        let fake = fake();
-        // The answer's scan finds nothing, the folder's finds a value.
-        fake.grep_script.borrow_mut().extend([1, 0]);
-        let run = judge(&fake);
-        assert!(reason(&run).starts_with("REFUSED credential scan: the outputs"), "{}", reason(&run));
-        assert!(run.files.is_empty() && run.reply.is_none() && run.result.is_none());
-        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Get { .. })), "nothing was read out");
-        // A scan that cannot run refuses as well.
-        let fake = fake_with_scan_error();
-        assert!(reason(&judge(&fake)).starts_with("REFUSED credential scan: the outputs"));
-    }
-
-    fn fake_with_scan_error() -> Fake {
-        let fake = fake();
-        fake.grep_script.borrow_mut().extend([1, 2]);
-        fake
+        // In a picture's bytes, in a script, or as a file's name.
+        let hex: String = API_KEY.bytes().map(|b| format!("{b:02x}")).collect();
+        let picture = |fake: &mut Fake| fake.files[1].1 = png(API_KEY.as_bytes());
+        let script = |fake: &mut Fake| fake.files[2].1 = format!("run('{hex}')").into_bytes();
+        let named = |fake: &mut Fake| {
+            fake.find_stdout = format!("{DIR}/{API_KEY}.png\n");
+            fake.files = vec![(format!("{DIR}/{API_KEY}.png"), png(b"a"))];
+        };
+        type Leak<'a> = (&'a str, &'a dyn Fn(&mut Fake));
+        let leaks: [Leak; 3] = [("picture", &picture), ("script", &script), ("name", &named)];
+        for (what, leak) in leaks {
+            let mut fake = fake();
+            leak(&mut fake);
+            let run = judge(&fake);
+            assert_eq!(reason(&run), "REFUSED credential scan: the outputs (outputs)", "{what}");
+            assert!(run.files.is_empty() && run.reply.is_none() && run.result.is_none(), "{what}");
+            assert!(!format!("{run:?}").contains(API_KEY), "{what}");
+        }
     }
 
     #[test]

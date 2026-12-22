@@ -99,7 +99,11 @@ impl ClaudeImplementStations<'_> {
         };
         let block = owner_block(inputs, head, port, scratch);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: inputs.key().to_string() };
-        let provisioning = Provisioning { gate, main: self.root, port, out_dir: Some(scratch) };
+        let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
+            Ok(sandbox) => sandbox,
+            Err(why) => return Ran::Failed(why),
+        };
+        let provisioning = Provisioning { gate, main: self.root, api_key_file: &sandbox.api_key_file, port, out_dir: Some(scratch) };
         let job = owner_job(&key, &block, &agent_file, dir, provisioning, self.secrets);
         owner_ran(run_station(self.sandbox, self.store, self.runner, &job, self.now))
     }
@@ -161,13 +165,13 @@ mod tests {
             provision_script: tmp.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
-            template: None,
         };
         let key = IssueKey { repo: "o/r".into(), identifier: "CLM-7".into() };
         let block = owner_block(&inputs(), HEAD, 20007, "/tmp/owner-1");
         let dir = Path::new("/work/clm-7");
         let secrets = vec!["s3cret".to_string()];
-        let provisioning = Provisioning { gate: &gate, main: Path::new("/srv/main"), port: 20007, out_dir: Some("/tmp/owner-1") };
+        let provisioning =
+            Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: Path::new("/srv/api-key"), port: 20007, out_dir: Some("/tmp/owner-1") };
         let job = owner_job(&key, &block, "AGENT", dir, provisioning, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::ProductOwner, StationMode::Default, Some(Role::App)));
         assert_eq!(job.issue_block, block);

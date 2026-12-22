@@ -1,5 +1,5 @@
 # The toolchain image of every Kiln sandbox container (stations and gates): Debian plus the Rust toolchain, the tools the
-# gates run, Claude Code, Node and Chromium. It holds no database server (the shared Postgres is its own container) and no
+# gates run, Claude Code, Node and Chromium (and procps, whose pkill and pgrep Kiln stops a station's processes with). It holds no database server (the shared Postgres is its own container) and no
 # user: Kiln creates uid 2001 at run time and picks the user per `docker exec --user`, so the default user stays root.
 # Built by build-image.sh; the tag is the default of [sandbox] image.
 #
@@ -15,7 +15,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN test -n "$WASM_BINDGEN_VERSION" \
  && apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends nodejs npm postgresql-client ca-certificates curl git python3 lsof build-essential pkg-config libssl-dev \
+ && apt-get install -y -qq --no-install-recommends nodejs npm postgresql-client ca-certificates curl git python3 lsof procps build-essential pkg-config libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # Rust: the stable toolchain with what the gates use, at a place every user can read.

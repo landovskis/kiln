@@ -148,7 +148,7 @@ pub(crate) fn run_result(run: StationRun) -> Result<Value, String> {
     match run.outcome {
         Outcome::Succeeded => run.result.ok_or_else(|| "the station gave no result".to_string()),
         Outcome::Failed { reason } => Err(reason),
-        Outcome::LoginError => Err("Claude is not signed in; sign in with `claude` as the user the sandbox copies from".to_string()),
+        Outcome::LoginError => Err("the provider refused the API key; check the file [sandbox].api_key_file names".to_string()),
         Outcome::LimitReached { reset_at } => Err(match reset_at {
             Some(t) => format!("the Claude usage limit was reached; it resets at {}", utc_time(t)),
             None => "the Claude usage limit was reached".to_string(),
@@ -400,13 +400,7 @@ mod tests {
             let ok = |stdout: String, status: i32| Ok(ExecOutput { status, stdout, stderr: String::new() });
             match (user, argv[0].as_str()) {
                 (ExecUser::Root, _) => ok(String::new(), 0),
-                (ExecUser::Uid(_), "sh") if self.selfcheck_clean => ok(
-                    ["host-credential-folders", "main-checkout", "no-token-env", "no-ssh-agent", "no-sudo", "no-docker-socket", "host-loopback"]
-                        .iter()
-                        .map(|n| format!("PASS {n}\n"))
-                        .collect(),
-                    0,
-                ),
+                (ExecUser::Uid(_), "sh") if self.selfcheck_clean => ok(crate::sandbox::selfcheck::EXPECTED.iter().map(|n| format!("PASS {n}\n")).collect(), 0),
                 (ExecUser::Uid(_), "sh") => ok("FAIL no-sudo\n".to_string(), 1),
                 (ExecUser::Uid(_), _) => {
                     let prompt = argv.iter().find(|a| a.contains("## The issue")).cloned().unwrap_or_default();

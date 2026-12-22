@@ -20,7 +20,7 @@ const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 /// Kiln's commit identity, used by the evidence commits here and by a station's commits in its sandbox
 /// (`sandbox::runner::setup_commands`). The `-c` forms below must spell the same values; a test holds them together.
 /// Not every commit Kiln makes uses it: the merge pass's version and batch merge commits (`merge::integrate`,
-/// `batch.py`) take the host's git identity, and `kiln login`'s throwaway repository commits as `kiln@localhost`.
+/// `batch.py`) take the host's git identity.
 pub(crate) const COMMIT_NAME: &str = "Kiln";
 pub(crate) const COMMIT_EMAIL: &str = "kiln@users.noreply.github.com";
 /// The identity of the evidence commits, fixed and exact: an unattended pass has no person's `user.name`, and a
