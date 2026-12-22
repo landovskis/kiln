@@ -127,7 +127,7 @@ impl<R: CommandRunner> Docker<R> {
         if output.status != 0 {
             return Err(SandboxError::Failed(failure("cp", &output)));
         }
-        let why = match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "put", dir, dest]))?.status {
+        let why = match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "put", dir, HOST_FILE, dest]))?.status {
             0 => return Ok(()),
             3 => "a directory on the way is a link or not root's alone".to_string(),
             4 => "its directory does not exist".to_string(),
@@ -140,11 +140,16 @@ impl<R: CommandRunner> Docker<R> {
     /// `get_file` once the staging directory exists: the checked read into it, then the copy out.
     fn get_staged(&self, name: &str, src: &str, max: u64, dir: &str, host: &std::path::Path) -> Result<Vec<u8>, SandboxError> {
         let limit = max.saturating_add(1).to_string();
-        match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "get", dir, src, &limit]))?.status {
+        match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "get", dir, HOST_FILE, src, &limit]))?.status {
             0 => {}
             4 => return Err(SandboxError::NotFound),
             3 => return Err(SandboxError::Failed(format!("a directory on the way to {src} is a link"))),
             5 => return Err(SandboxError::Failed(format!("{src} is not a regular file"))),
+            6 => {
+                return Err(SandboxError::Failed(format!(
+                    "{src} is not read: it has other hard links or is root's, not readable by all, in a directory others can write"
+                )));
+            }
             status => return Err(SandboxError::Failed(format!("reading {src} exited {status}"))),
         }
         let output = self.docker(&strings(&["cp", &format!("{name}:{dir}/{HOST_FILE}"), &host.to_string_lossy()]), TRANSFER_TIMEOUT, false)?;
@@ -314,18 +319,21 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
     }
 }
 
-/// The root script that checks the way to a path in the container and moves a staged file there (`put TMP PATH`) or reads
-/// the file into the staging directory (`get TMP PATH MAX`). A planted link or a directory someone else can change must
-/// not let Kiln's root write or read anywhere the restricted user could not:
+/// The root script that checks the way to a path in the container and moves a staged file there (`put DIR FILE PATH`) or
+/// reads the file into the staging directory (`get DIR FILE PATH MAX`). A planted link, hard link or a directory someone
+/// else can change must not let Kiln's root write or read anywhere the restricted user could not:
 /// - every directory on the way must be a real directory (exit 3 if one is a link, 4 if one is missing);
 /// - the first directory on the way that is not root's alone (owned by another user, or writable by others without the
-///   sticky bit) decides who may be redirected: a `put` there is refused (3); a `get` reads as its owner (or `nobody`),
-///   as does a `get` of a file root does not own, so whatever is swapped in later is read with that user's rights only;
-/// - `put` replaces the name itself (`mv -T`, which never follows a link at the destination); `get` refuses a link or
-///   anything but a regular file (5) and reads at most MAX bytes.
+///   sticky bit) decides who may be redirected: a `put` there is refused (3); a `get` reads as its owner (or `nobody`) with
+///   the owner's primary group, so whatever is swapped in later is read with that user's rights only;
+/// - `put` replaces the name itself (`mv -T`, which never follows a link at the destination);
+/// - `get` refuses a link or anything but a regular file (5) and reads at most MAX bytes. When root reads, it opens the file
+///   first (no link followed, never blocking on a FIFO) and judges the open file, so a swap after the check changes nothing:
+///   a file with another hard link, or root's own file in a sticky shared directory (which the user could have moved there)
+///   that not everyone may read, is refused (6). Root's world-readable file there (the published bundle) is read.
 const TRANSFER_SCRIPT: &str = r#"set -eu
-mode=$1 tmp=$2 path=$3 max=${4:-0}
-who=0 d=
+mode=$1 tmp=$2 file=$3 path=$4 max=${5:-0}
+who=0 shared=0 d=
 set -f
 IFS=/
 for c in ${path%/*}; do
@@ -336,8 +344,10 @@ for c in ${path%/*}; do
   if [ "$who" != 0 ]; then continue; fi
   u=$(stat -c %u -- "$d")
   a=$(stat -c %a -- "$d")
+  shared=0
   if [ "$u" != 0 ]; then who=$u
-  elif [ $((0$a & 022)) -ne 0 ] && [ $((0$a & 01000)) -eq 0 ]; then who=65534
+  elif [ $((0$a & 022)) -ne 0 ]; then
+    if [ $((0$a & 01000)) -eq 0 ]; then who=65534; else shared=1; fi
   fi
 done
 IFS=' '
@@ -345,20 +355,35 @@ case $mode in
 put)
   if [ "$who" != 0 ]; then exit 3; fi
   if [ -d "$path" ] && [ ! -L "$path" ]; then exit 5; fi
-  chown 0:0 "$tmp/payload"
-  chmod 644 "$tmp/payload"
-  mv -T -f -- "$tmp/payload" "$path"
+  chown 0:0 "$tmp/$file"
+  chmod 644 "$tmp/$file"
+  mv -T -f -- "$tmp/$file" "$path"
   rmdir -- "$tmp"
   ;;
 get)
   if [ -L "$path" ]; then exit 5; fi
   if [ ! -e "$path" ]; then exit 4; fi
-  if [ ! -f "$path" ]; then exit 5; fi
-  if [ "$who" = 0 ] && [ "$(stat -c %u -- "$path")" != 0 ]; then who=$(stat -c %u -- "$path"); fi
   if [ "$who" = 0 ]; then
-    head -c "$max" -- "$path" > "$tmp/payload"
+    perl -e '
+      use Fcntl; my ($p, $max, $shared) = @ARGV;
+      sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit($!{ENOENT} ? 4 : $!{ELOOP} ? 5 : 1);
+      my @s = stat($f) or exit 1;
+      -f _ or exit 5;
+      exit 6 if $s[3] != 1 || ($shared && $s[4] == 0 && !($s[2] & 4));
+      fcntl($f, F_SETFL, fcntl($f, F_GETFL, 0) & ~O_NONBLOCK) or exit 1;
+      binmode $f; binmode STDOUT;
+      while ($max > 0) {
+        my $n = sysread($f, my $chunk, $max < 65536 ? $max : 65536);
+        defined $n or exit 1; last if $n == 0;
+        print $chunk or exit 1; $max -= $n;
+      }
+      close STDOUT or exit 1;
+    ' "$path" "$max" "$shared" > "$tmp/$file"
   else
-    setpriv --reuid="$who" --regid="$who" --clear-groups -- head -c "$max" -- "$path" > "$tmp/payload"
+    if [ ! -f "$path" ]; then exit 5; fi
+    gid=$(getent passwd "$who" | cut -d: -f4)
+    [ -n "$gid" ] || gid=65534
+    setpriv --reuid="$who" --regid="$gid" --clear-groups -- head -c "$max" -- "$path" > "$tmp/$file"
   fi
   ;;
 *) exit 2 ;;
@@ -992,7 +1017,7 @@ mod tests {
         let (host, mode, bytes) = &uploads[0];
         assert_eq!(calls[0], strings(&["exec", "--user", "0", "n", "mktemp", "-d", "/tmp/kiln-xfer.XXXXXXXX"]));
         assert_eq!(calls[1], vec!["cp".to_string(), host.to_string_lossy().into_owned(), format!("n:{TMP}/payload")]);
-        assert_eq!(calls[2], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "put", TMP, "/tmp/gate-in/faults.json"]));
+        assert_eq!(calls[2], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "put", TMP, "payload", "/tmp/gate-in/faults.json"]));
         assert_eq!((*mode, bytes.as_slice()), (0o644, &secret[..]));
         assert!(!host.exists() && !host.parent().unwrap().exists());
         // The staging name is fixed, never the caller's; a failed copy is Failed, without the content, and the directory goes.
@@ -1040,7 +1065,7 @@ mod tests {
         let calls = fake.calls.borrow();
         assert_eq!(calls[0], strings(&["exec", "--user", "0", "n", "mktemp", "-d", "/tmp/kiln-xfer.XXXXXXXX"]));
         // Read in the container as whoever controls the way to the file, at most one byte over the limit.
-        assert_eq!(calls[1], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "get", TMP, "/work/out.bundle", "11"]));
+        assert_eq!(calls[1], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "get", TMP, "payload", "/work/out.bundle", "11"]));
         assert_eq!(calls[2][..2], strings(&["cp", &format!("n:{TMP}/payload")]));
         assert_eq!(calls[3], strings(&["exec", "--user", "0", "n", "rm", "-rf", "--", TMP]));
         assert_eq!(calls[5].last().unwrap(), "10");
@@ -1062,7 +1087,8 @@ mod tests {
         let (got, calls) = run(vec![mktemp(), out(4, "", ""), ok()]);
         assert_eq!(got, Err(SandboxError::NotFound));
         assert_eq!(calls.last().unwrap(), &rm);
-        for (status, says) in [(3, "link"), (5, "not a regular file"), (1, "exited 1")] {
+        // 6: root would be reading a file the user could have planted (another hard link, or root's in a shared directory).
+        for (status, says) in [(3, "link"), (5, "not a regular file"), (6, "other hard links or is root's"), (1, "exited 1")] {
             let (got, calls) = run(vec![mktemp(), out(status, "", ""), ok()]);
             assert!(matches!(&got, Err(SandboxError::Failed(m)) if m.contains(says)), "{status}: {got:?}");
             assert_eq!(calls.last().unwrap(), &rm);
@@ -1211,6 +1237,21 @@ mod tests {
         assert!(matches!(docker.get_file(&name, "/tmp/x/s", 100), Err(SandboxError::Failed(m)) if m.contains("not a regular file")));
         // What the user may read, Kiln reads: its own 0600 file in its own directory, read with its rights.
         assert_eq!(docker.get_file(&name, "/tmp/x/own", 100).unwrap(), b"mine\n");
+        // A hard link to a root-only file in the sticky /tmp (root makes it here, so `protected_hardlinks` does not matter), and a
+        // root file there that the user could have moved in, are not read as root.
+        let link =
+            "echo ROOT-ONLY-2 > /root/secret2 && chmod 600 /root/secret2 && ln /root/secret2 /tmp/hl && echo r > /tmp/rootfile && chmod 600 /tmp/rootfile";
+        assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", link]).status, 0);
+        for src in ["/tmp/hl", "/tmp/rootfile"] {
+            let refused = docker.get_file(&name, src, 100);
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("other hard links or is root's")), "{src}: {refused:?}");
+        }
+        // A directory of a uid with no account is read as that uid with the group `nobody`.
+        assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", "mkdir /tmp/y && echo z > /tmp/y/f && chown -R 3001:3001 /tmp/y"]).status, 0);
+        assert_eq!(docker.get_file(&name, "/tmp/y/f", 100).unwrap(), b"z\n");
+        // A FIFO is refused without waiting for a writer.
+        assert_eq!(run(ExecUser::Uid(2001), &[], &["mkfifo", "/tmp/x/fifo"]).status, 0);
+        assert!(matches!(docker.get_file(&name, "/tmp/x/fifo", 100), Err(SandboxError::Failed(m)) if m.contains("not a regular file")));
         // A directory root made in the sticky /tmp is root's alone.
         assert_eq!(run(ExecUser::Root, &[], &["mkdir", "-p", "/tmp/gate-in"]).status, 0);
         docker.put_file(&name, "/tmp/gate-in/faults.json", b"{}").unwrap();
@@ -1219,6 +1260,7 @@ mod tests {
         let bytes: Vec<u8> = (0..=255u8).collect();
         docker.put_file(&name, "/tmp/kiln-live.bin", &bytes).unwrap();
         assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%u:%g %a", "/tmp/kiln-live.bin"]).stdout.trim(), "0:0 644");
+        // Root's world-readable file in the sticky /tmp (as the provisioned station's published bundle is) is read.
         assert_eq!(docker.get_file(&name, "/tmp/kiln-live.bin", 1024).unwrap(), bytes);
         assert!(matches!(docker.get_file(&name, "/tmp/kiln-live.bin", 10), Err(SandboxError::Failed(_))));
         assert_eq!(docker.get_file(&name, "/tmp/kiln-none", 10), Err(SandboxError::NotFound));
