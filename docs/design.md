@@ -314,9 +314,10 @@ a station outputs, is untrusted.
   restricted user. A test proves the host's gate path is closed to the code flow.
 - **A sandbox has no route out.** Its Docker network is internal, belongs to one work item, and has no address on the Docker
   host. Kiln refuses a Docker Engine older than 28: 26 and older ignore the option that keeps the host off the network. Each
-  time it changes what a sandbox may reach, it also looks from inside the sandbox for the host. The proxy is the only way to
-  the registries and the provider, and it asks the policy (OPA) about each request: who is asking, for what, and how much
-  they have used. A container the proxy does not know gets nothing.
+  time it changes what a sandbox may reach, it also checks that the address the host would have there belongs to a container
+  (usually the proxy), or, seen from inside the sandbox, that no machine answers at it. The proxy is the only way to the
+  registries and the provider, and it asks the policy (OPA) about each request: who is asking, for what, and how much they
+  have used. A container the proxy does not know gets nothing.
 - **Credentials stay out of the sandboxes.** A sandbox holds no code host, tracker or model-provider credential. A
   station's Claude has a placeholder key, which the proxy replaces with the real one. Every child process gets an
   allow-listed environment, so no tracker key or code host token reaches a gate or a hook. The source repository is mounted

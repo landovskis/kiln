@@ -48,8 +48,9 @@ const SWEEP_MIN_AGE_SECS: i64 = 3600;
 /// The bridge driver's option, and its value, that leaves the network's bridge without an address on the Docker host. An
 /// internal network's bridge has one otherwise, and a container reaches there whatever the host serves on every address
 /// (on Docker Desktop, its VM's own services). Docker Engine 28 or newer: 27 refuses the create, and 26 and older ignore
-/// the option but repeat it in `docker network inspect`. So `infra::ensure` refuses an older engine, and every proof looks
-/// from inside for a machine at the address (`bridge_answer`).
+/// the option but repeat it in `docker network inspect`. So `infra::ensure` refuses an older engine, and every proof
+/// checks that the address belongs to a container by Docker's own list (usually the proxy, and then nothing is probed), or
+/// else, from inside, that no machine answers there (`bridge_answer`).
 const GATEWAY_MODE: (&str, &str) = ("com.docker.network.bridge.gateway_mode_ipv4", "isolated");
 
 /// What `docker network inspect` reads of a network: whether it is internal, has IPv6, its labels and its driver's options.

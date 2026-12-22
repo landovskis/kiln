@@ -21,11 +21,13 @@ Allow about two hours, most of it waiting for the image build, the gate and the 
 - Docker Desktop with Docker Engine 28 or newer. Kiln makes no sandbox on an older one, which cannot keep the host off a
   sandbox's network (26 and older do not even say so).
 - One Kiln daemon per Docker host. Two would treat each other's containers, networks and database roles as their own.
-- 30 GB of free disk for the images and builds.
+- Docker healthy: it can write, and the containers you use are up.
+- At least 25 GB free on the Mac's disk before you build anything, and nothing else filling it meanwhile. Docker keeps its own
+  disk in a file there. When the Mac's disk is full, Docker's disk can turn read-only, and that takes down every container on
+  the machine, other projects' databases included, until Docker Desktop is restarted.
 - A provider API key for the stations. It is not the Claude sign-in that sbx used.
 - No container named `kiln-proxy`, `kiln-opa` or `kiln-postgres`, and port 47830 free.
 - The served repository's git remotes hold no user name or password.
-
 - The new version in a checkout of its own. The old daemon's gates read files from the checkout it was set up from (the
   provision script), and this move changed that script in a way the old build cannot use. So never update that checkout
   while the old build may still run. A second worktree will do:
@@ -48,17 +50,21 @@ Check:
 ```
 docker version --format '{{.Server.Version}}'
 df -h /System/Volumes/Data
+docker volume create kiln-write-check && docker volume rm kiln-write-check
+docker ps --format '{{.Names}} {{.Status}}'
 docker ps -a --filter name=kiln- --format '{{.Names}}'
 lsof -nP -iTCP:47830 -sTCP:LISTEN
 git -C "$MAIN" remote -v
 ```
 
-Expected: `28` or higher; 30 GB or more available; nothing from the third and fourth commands; URLs with no `user:password@`.
+Expected: `28` or higher; 25 GB or more available; `kiln-write-check` twice (an error such as `read-only file system` means that
+Docker is not healthy: stop here); the containers you use, up; nothing from the next two commands; URLs with no
+`user:password@`.
 
 Where the old daemon's binary and provision script are:
 
 ```
-grep -A1 ProgramArguments "$PLIST"
+plutil -extract ProgramArguments.0 raw "$PLIST"
 export OLD_SCRIPT=$(sed -n 's/^[[:space:]]*provision_script[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$KILN_TOML")
 echo "$OLD_SCRIPT"
 grep -c '^echo "DATABASE_URL=' "$OLD_SCRIPT"
@@ -66,21 +72,21 @@ grep -c '^echo "DATABASE_URL=' "$OLD_SCRIPT"
 
 Expected:
 
-- The plist's path is `$KILN_BIN`. It must be a copy, not a file in some checkout's `target/release`, which the next build there
+- The first line, the binary the plist runs, is `$KILN_BIN`. It must be a copy, not a file in some checkout's `target/release`, which the next build there
   replaces. If it is one, copy it to a place of its own, name that in the plist and load the job again before you go on.
 - One absolute path, outside `$KILN_SRC`.
 - `1`. A `0` means the script is already the new one, and the old build's gates fail with it. Put the old one back before you go
   on: `git show <commit the old daemon runs>:crates/kiln-runtime/sandbox/provision.sh`.
 
-Keep the old build, configuration and script, which a rollback puts back together. `-n` keeps what an earlier run of this block
-saved:
+Keep the old build, configuration and script, which a rollback puts back together. The block keeps what an earlier run of it
+saved. Do not run it again once stage 5 has printed `swapped`: the live files are then no longer the old ones.
 
 ```
 install -d -m 700 "$KILN_SAVED"
 cp -pn "$KILN_BIN" "$KILN_SAVED/kiln-runtime"
 cp -pn "$KILN_TOML" "$KILN_SAVED/kiln.toml"
 cp -pn "$OLD_SCRIPT" "$KILN_SAVED/provision.sh"
-printf '%s\n' "$OLD_SCRIPT" > "$KILN_SAVED/provision.path"
+[ -e "$KILN_SAVED/provision.path" ] || printf '%s\n' "$OLD_SCRIPT" > "$KILN_SAVED/provision.path"
 cmp "$KILN_BIN" "$KILN_SAVED/kiln-runtime" && cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml" && cmp "$OLD_SCRIPT" "$KILN_SAVED/provision.sh" && echo saved
 ```
 
@@ -173,7 +179,7 @@ stays as it is until the daemon is stopped (stage 5).
 
 ```
 export NEW_TOML="$KILN_TOML.docker"
-cp -p "$KILN_TOML" "$NEW_TOML"
+[ -e "$NEW_TOML" ] || cp -p "$KILN_TOML" "$NEW_TOML"
 ```
 
 In `$NEW_TOML`:
@@ -218,21 +224,28 @@ Let running work finish first: a pass that is cut off starts again from its reco
 ```
 "$KILN_BIN" daemon status --config "$KILN_TOML" --root "$MAIN"
 launchctl bootout gui/$(id -u)/app.cityloom.kiln.daemon
-pgrep -fl 'kiln-runtime (daemon|gate-sandbox)'
+pgrep -fl 'kiln-runtime (daemon|gate-sandbox|implement)'
 sbx ls
 ```
 
-Expected: `bootout` returns within two minutes; `pgrep` prints nothing; `sbx ls` shows no running `kiln-` sandbox. If a gate is
-still running in `pgrep`, wait for it: it still uses the old configuration and script.
+Expected: `bootout` returns within two minutes; `pgrep` prints nothing; `sbx ls` shows no running `kiln-` sandbox. If a gate
+or a pass is still running in `pgrep`, wait for it: it still uses the old configuration and script.
 
 Only when `pgrep` prints nothing:
 
 ```
-cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml" && cp -p "$NEW_TOML" "$KILN_TOML" && echo swapped
+if cmp -s "$KILN_TOML" "$NEW_TOML"; then
+    echo "already swapped: nothing done"
+elif cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml"; then
+    cp -p "$NEW_TOML" "$KILN_TOML" && echo swapped
+fi
 ```
 
-Expected: `swapped`. If `cmp` finds a difference, the live file was edited since stage 0: carry the edit into `$NEW_TOML` and
-into `$KILN_SAVED/kiln.toml`, and run the line again.
+Expected: `swapped`. From here on, do not run this block or stage 0's saving again, unless you have rolled back.
+
+If `cmp` finds a difference and the block has never printed `swapped`, the live file was edited since stage 0: carry the edit
+into `$NEW_TOML` and into `$KILN_SAVED/kiln.toml`, and run the block again. If it has printed `swapped`, leave
+`$KILN_SAVED/kiln.toml` alone: it is the old build's configuration.
 
 **Rollback:** as in stage 7.
 
@@ -299,7 +312,8 @@ A line that starts `REFUSED gate sandbox:` says what is wrong, with exit status 
 The gate then fails with `signal: 9, SIGKILL` from the compiler or linker. Change one thing at a time, and run the gate again:
 
 1. Raise the container's ceiling: `memory` in `[implement.gate_sandbox]`, for example `"12g"`. It must stay below Docker's own
-   limit (stage 1) by at least 2 GB.
+   limit (stage 1) by at least 2 GB. Make the change in both `$KILN_TOML` and `$KILN_TOML.docker`: a rollback replaces the first,
+   and the next cut-over starts from the second.
 2. If it is still killed, compile fewer crates at once. In the served repository's `.cargo/config.toml`: `[build]` with
    `jobs = 2`. `CARGO_BUILD_JOBS` in the daemon's environment does not reach a sandbox.
 3. If it is still killed, make the test build lighter, in the served repository's `Cargo.toml`: `[profile.dev]` with
