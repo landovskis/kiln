@@ -97,29 +97,98 @@ test_container_over_its_hourly_requests_refused if {
 
 test_caller_without_work_item_checked_against_the_container_only if {
 	base := provider("station", "POST", "/v1/messages")
-	no_wi := object.remove(base, ["usage"])
-	i := object.union(no_wi, {
-		"caller": {"work_item": null},
-		"usage": {"container": {"requests_hour": 1, "tokens_day": 9}},
+	over_wi := {"usage": {"work_item": {"tokens_day": 99000000}}}
+	empty := object.union(object.union(base, over_wi), {"caller": {"work_item": ""}})
+	null_wi := object.union(object.union(base, over_wi), {"caller": {"work_item": null}})
+	gone := object.union({"caller": object.remove(base.caller, ["work_item"])}, {
+		"request": base.request,
+		"usage": {"container": {"requests_hour": 1, "tokens_day": 9}, "work_item": {"tokens_day": 99000000}},
 	})
-	d := kiln.decision with input as i
-	d.allow
-	over := object.union(i, {"usage": {"container": {"requests_hour": 100000}}})
+	every i in [empty, null_wi, gone] {
+		d := kiln.decision with input as i
+		d == {"allow": true, "reason": "allowed"}
+	}
+	over := object.union(gone, {"usage": {"container": {"requests_hour": 100000}}})
 	e := kiln.decision with input as over
 	e.reason == "container over its hourly requests"
 }
 
-test_every_refusal_has_a_reason if {
-	inputs := [
-		fetch("example.invalid"),
-		provider("gate", "POST", "/v1/messages"),
-		provider("station", "GET", "/nope"),
-		{},
+test_no_usage_is_refused if {
+	i := object.remove(provider("station", "POST", "/v1/messages"), ["usage"])
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "usage unavailable"}
+}
+
+test_null_count_is_refused if {
+	i := object.union(provider("station", "POST", "/v1/messages"), {"usage": {"container": {"requests_hour": null}}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "usage unavailable"}
+}
+
+test_work_item_set_but_its_usage_missing_is_refused if {
+	base := provider("station", "POST", "/v1/messages")
+	i := object.union(base, {"usage": {"work_item": null}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "usage unavailable"}
+	j := object.remove(base, ["usage"])
+	k := object.union(j, {"usage": {"container": {"requests_hour": 1}}})
+	e := kiln.decision with input as k
+	e == {"allow": false, "reason": "usage unavailable"}
+}
+
+test_gate_allowed_in_registries if {
+	i := object.union(fetch("github.com"), {"caller": {"role": "gate"}})
+	d := kiln.decision with input as i
+	d.allow
+	j := object.union(fetch("github.com"), {"caller": {"role": "station"}})
+	e := kiln.decision with input as j
+	e.allow
+}
+
+test_wrong_port_refused if {
+	i := object.union(fetch("index.crates.io"), {"request": {"port": 80}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "registry request must be a CONNECT to port 443"}
+	j := object.union(provider("station", "POST", "/v1/messages"), {"request": {"port": 80}})
+	e := kiln.decision with input as j
+	e == {"allow": false, "reason": "provider request not allowed"}
+}
+
+test_case_variants_refused if {
+	a := kiln.decision with input as fetch("Index.Crates.io")
+	a == {"allow": false, "reason": "host not in registries"}
+	b := object.union(fetch("index.crates.io"), {"request": {"method": "connect"}})
+	d := kiln.decision with input as b
+	d == {"allow": false, "reason": "registry request must be a CONNECT to port 443"}
+	e := kiln.decision with input as provider("station", "post", "/v1/messages")
+	e == {"allow": false, "reason": "provider request not allowed"}
+	f := object.union(provider("station", "POST", "/v1/messages"), {"request": {"host": "API.anthropic.com"}})
+	g := kiln.decision with input as f
+	g == {"allow": false, "reason": "host not allowed for the provider state"}
+	h := kiln.decision with input as provider("Station", "POST", "/v1/messages")
+	not h.allow
+}
+
+test_unknown_state_refused if {
+	i := object.union(fetch("index.crates.io"), {"request": {"state": "Bogus"}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "not allowed"}
+}
+
+test_path_with_a_query_string_refused if {
+	d := kiln.decision with input as provider("station", "POST", "/v1/messages?beta=true")
+	d == {"allow": false, "reason": "provider request not allowed"}
+}
+
+test_every_refusal_has_its_reason if {
+	cases := [
+		[fetch("example.invalid"), "host not in registries"],
+		[provider("gate", "POST", "/v1/messages"), "provider not allowed for a gate"],
+		[provider("station", "GET", "/nope"), "provider request not allowed"],
+		[{}, "usage unavailable"],
 	]
-	every i in inputs {
-		d := kiln.decision with input as i
-		not d.allow
-		is_string(d.reason)
-		d.reason != ""
+	every c in cases {
+		d := kiln.decision with input as c[0]
+		d == {"allow": false, "reason": c[1]}
 	}
 }
