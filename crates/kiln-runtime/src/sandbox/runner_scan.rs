@@ -4,7 +4,7 @@
 //! may have been replaced meanwhile), and the looking is done on the host: a list of the values in the sandbox would put the key
 //! where no container may have it. Root in the sandbox only writes the objects out raw, and the host reads them. A hit, or any
 //! failure of the scan, refuses the run and lets nothing out. A hit says only where (`answer` or `bundle`), never what; a key file that
-//! cannot be used and a tool of the sandbox that is missing or fails say so instead ([`Refusal`]).
+//! cannot be used and a tool that is not in the sandbox say so instead ([`Refusal`]).
 //!
 //! What the scan cannot see:
 //! - a value split up: over lines, files, commits or pieces of an answer, or with other characters between its own;
@@ -199,7 +199,8 @@ pub(crate) enum Refusal {
     At(&'static str),
     /// The key's file cannot be used, so there is nothing to look for: why, with the file's path.
     Key(String),
-    /// A tool the scan needs is missing from the sandbox or fails: which, and how. The station's work has no part in it.
+    /// Root found that a tool the scan needs is not in the sandbox: which. The station cannot bring that about; a tool that is there
+    /// and fails is `At`, since it can bring that about.
     Fault(String),
 }
 
@@ -259,17 +260,31 @@ fn scan_objects(sandbox: &dyn Sandbox, name: &str, path: &str, keys: &KeyForms) 
     }
 }
 
-/// `pkill` or `pgrep` (`argv[0]`), which both say 0 for a match and 1 for none: whether something matched. Anything else, a tool that is
-/// not there included, is the sandbox's fault. One that hangs may be held up by the processes of the station, so it is not.
+/// `sh -c` script run as root when `pkill` or `pgrep` did not work: prints `missing <tool>` for each that is not there. Only the shell
+/// itself runs, no other process.
+pub(crate) const TOOLS_SCRIPT: &str = r#"for tool in pkill pgrep; do command -v "$tool" > /dev/null || echo "missing $tool"; done"#;
+
+/// `pkill` or `pgrep`, which both say 0 for a match and 1 for none: whether something matched. Anything else is [`tool_failed`]'s.
 fn matched(sandbox: &dyn Sandbox, name: &str, user: ExecUser, argv: &[String], place: &'static str) -> Result<bool, Refusal> {
-    let tool = &argv[0];
     match sandbox.exec(name, user, &[], None, argv, SCAN_TIMEOUT) {
         Ok(output) if output.status == 0 => Ok(true),
         Ok(output) if output.status == 1 => Ok(false),
-        Ok(output) => Err(Refusal::Fault(format!("{tool} exited {}", output.status))),
         Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
-        Err(SandboxError::TimedOut) => Err(Refusal::At(place)),
-        Err(SandboxError::NotFound | SandboxError::Failed(_)) => Err(Refusal::Fault(format!("{tool} could not be run"))),
+        _ => Err(tool_failed(sandbox, name, place)),
+    }
+}
+
+/// Why `pkill` or `pgrep` did not work. How it ended says nothing: a process of the station can kill the station's own `pkill`, and can
+/// take every process the sandbox may have, so that no command starts, root's included. So root looks whether the tools are there, and
+/// only a look that finished and found one missing is the sandbox's fault. Everything else counts as the station's doing.
+fn tool_failed(sandbox: &dyn Sandbox, name: &str, place: &'static str) -> Refusal {
+    match run_as(sandbox, name, ExecUser::Root, &args(&["sh", "-c", TOOLS_SCRIPT]), place) {
+        Ok((0, printed)) => {
+            let missing: Vec<&str> = printed.lines().filter_map(|line| line.strip_prefix("missing ")).collect();
+            if missing.is_empty() { Refusal::At(place) } else { Refusal::Fault(format!("not in the sandbox: {}", missing.join(", "))) }
+        }
+        Ok(_) => Refusal::At(place),
+        Err(refusal) => refusal,
     }
 }
 
@@ -889,6 +904,14 @@ mod tests {
         assert_eq!(scan_run(&docker, 2001, &name, &mut keys, &format!("it is {API_KEY}"), Some(&base)), Err(Refusal::At("answer")));
         station(&format!("printf %s {API_KEY} | rev > b.txt && {commit}"));
         assert_eq!(scan_run(&docker, 2001, &name, &mut keys, "the answer", Some(&base)), Err(Refusal::At("bundle")));
+        // A process of the station that kills all others of its user, the scan's pkill included: the station's doing.
+        station("(python3 -c 'import os,time; time.sleep(2)\nwhile True:\n try: os.kill(-1, 9)\n except OSError: pass' > /dev/null 2>&1 &)");
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(scan_run(&docker, 2001, &name, &mut keys, "the answer", Some(&base)), Err(Refusal::At("answer")));
+        // Without the tool it is the sandbox's fault, whatever that process does.
+        run(ExecUser::Root, &args(&["sh", "-c", "rm \"$(command -v pkill)\""]));
+        let fault = Refusal::Fault("not in the sandbox: pkill".to_string());
+        assert_eq!(scan_run(&docker, 2001, &name, &mut keys, "the answer", Some(&base)), Err(fault));
         docker.remove(&name).unwrap();
     }
 }

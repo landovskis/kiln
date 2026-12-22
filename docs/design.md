@@ -322,8 +322,9 @@ a station outputs, is untrusted.
   does not inspect `url.*.insteadOf`, `url.*.pushInsteadOf`, `http.*.extraHeader` or `credential.*`.
 - **What comes out of a sandbox is checked.** A station's commits come back as a git bundle and pass the import checks
   and the after guards. Before anything leaves the sandbox, Kiln looks for the API key's value in the bundle, the
-  station's answer and the product owner's files, including its reversed, hex and base64 forms. A key that cannot be read
-  for this fails the run.
+  station's answer and the product owner's files: as it is, reversed, in hex (upper or lower case) and in base64 at any
+  alignment. It cannot see a value that is split up, encrypted, encoded another way, or inside compressed data such as a
+  picture or an archive. A key that cannot be read for this fails the run.
 - **What runs on the host is merged code.** Pre-implement hooks are read from the main checkout, never from a worktree.
 - **Writes have separate identities.**
   - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
@@ -348,6 +349,8 @@ branch's code under one user, so branch code can do what the station can:
 - It can use its work item's databases as it likes. The statement timeout is only a default that a role can lift; the limit
   that holds is the role's number of connections. The password in a sandbox's `DATABASE_URL` can appear in its output, but it
   works only on Kiln's internal networks.
+- It can write to Claude's output through `/proc/<pid>/fd/1` and so forge the result Kiln reads. A forged answer still
+  meets the same checks as a real one, but a forged sign-in failure stops the pass.
 
 Two Kiln daemons that share one Docker host are unsupported: each would treat the other's service containers, networks
 and database roles as its own.

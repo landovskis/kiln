@@ -836,30 +836,50 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_failing_tool_is_the_sandboxes_fault_and_no_wasted_run() {
+    fn a_missing_tool_is_the_sandboxes_fault_and_one_that_fails_counts_against_the_station() {
         let (_dir, store) = new_store();
-        let missing = |tool: &'static str| move |f: &mut Fake| f.exec_error = Some((tool.into(), SandboxError::NotFound));
+        let unrunnable = |tool: &'static str| move |f: &mut Fake| f.exec_error = Some((tool.into(), SandboxError::NotFound));
         type Breaks = Box<dyn Fn(&mut Fake)>;
-        let cases: Vec<(&str, Breaks)> = vec![
-            ("pkill could not be run", Box::new(missing("pkill"))),
-            ("pgrep could not be run", Box::new(missing("pgrep"))),
-            ("pkill exited 127", Box::new(|f| f.pkill_status = 127)),
-            ("pkill exited 2", Box::new(|f| f.pkill_status = 2)),
-            ("pgrep exited 2", Box::new(|f| f.pgrep_status = 2)),
+        let cases: Vec<(&str, &str, Breaks)> = vec![
+            // A process of the station can kill the station's own pkill, or leave no process free for any command.
+            ("pkill is killed", "answer", Box::new(|f| f.pkill_status = 137)),
+            ("pkill fails", "answer", Box::new(|f| f.pkill_status = 2)),
+            ("pkill says it is not there", "answer", Box::new(|f| f.pkill_status = 127)),
+            ("pkill cannot be run", "answer", Box::new(unrunnable("pkill"))),
+            ("pgrep fails", "answer", Box::new(|f| f.pgrep_status = 2)),
+            ("pgrep cannot be run", "answer", Box::new(unrunnable("pgrep"))),
             // At the look before the bundle is published.
-            ("pgrep exited 3", Box::new(|f| *f.pgrep_script.borrow_mut() = vec![1, 3])),
+            ("pgrep fails later", "bundle", Box::new(|f| *f.pgrep_script.borrow_mut() = vec![1, 126])),
         ];
-        for (what, set) in cases {
-            let mut fake = implementer_fake();
-            set(&mut fake);
-            let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
-            assert_eq!(reason(&run), format!("sandbox fault: the credential scan could not run: {what}"));
-            assert!(!run.wasted, "{what}: the model did nothing wrong");
-            // It still lets nothing out.
-            assert!(run.bundle.is_none() && run.result.is_none() && run.files.is_empty(), "{what}");
-            let list = labels(&fake);
-            assert!(!list.contains(&"get".to_string()) && !list.contains(&"root sh publish".to_string()), "{what}: {list:#?}");
+        for (what, place, set) in cases {
+            for (missing, looked) in [(vec![], 0), (vec![], 126), (vec!["pkill"], 0), (vec!["pkill", "pgrep"], 0), (vec!["pkill"], 137)] {
+                let mut fake = implementer_fake();
+                set(&mut fake);
+                fake.tools_missing = missing.clone();
+                fake.script_status = vec![("tools", looked)];
+                let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+                // Only root's finished look, which nothing of the station's can touch, makes it the sandbox's fault.
+                let fault = !missing.is_empty() && looked == 0;
+                let expected = if fault {
+                    format!("sandbox fault: the credential scan could not run: not in the sandbox: {}", missing.join(", "))
+                } else {
+                    format!("REFUSED credential scan: {place}")
+                };
+                assert_eq!(reason(&run), expected, "{what}");
+                assert_eq!(run.wasted, !fault, "{what}, {missing:?}, {looked}");
+                // Either way nothing is let out.
+                assert!(run.bundle.is_none() && run.result.is_none() && run.files.is_empty(), "{what}");
+                let list = labels(&fake);
+                assert!(!list.contains(&"get".to_string()) && !list.contains(&"root sh publish".to_string()), "{what}: {list:#?}");
+            }
         }
+        // An interrupt of the look is an interrupt, not a finding.
+        let mut fake = implementer_fake();
+        fake.pkill_status = 137;
+        fake.exec_error = Some(("sh".into(), SandboxError::Interrupted));
+        let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        assert_eq!(reason(&run), crate::sandbox::runner::INTERRUPTED_REASON);
+        assert!(!run.wasted && labels(&fake).contains(&"root sh tools".to_string()), "{:#?}", labels(&fake));
         // A key that was found is the model's doing, and counts.
         let mut fake = implementer_fake();
         fake.files = vec![("/opt/kiln/scan/objects.txt".into(), API_KEY.into())];

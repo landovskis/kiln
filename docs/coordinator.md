@@ -540,9 +540,11 @@ deploy loops read them unchanged.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
-  **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value (and its
-  reversed, hex and aligned base64 forms) in the exported commits, the answer and the product owner's files, and the run
-  fails if one is there. It also fails if the key's file cannot be read. Branch code can still spend the provider's quota
+  **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value in
+  the exported commits, the answer and the product owner's files, and the run fails if it is there. It finds the value as it
+  is, reversed, in hex (upper or lower case) and in base64 at any alignment. It cannot see a value that is split up,
+  encrypted, encoded another way, or inside compressed data such as a picture or an archive. The run also fails if the
+  key's file cannot be read. Branch code can still spend the provider's quota
   through the proxy, up to the policy's limits.
 - **Start-up sweep.** A live pass first removes the stale `kiln-gate-*` sandboxes a crashed pass left (older than the longest
   job can run, or of an unreadable name; a younger one may be another pass's gate, still running). Only names with that

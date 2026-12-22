@@ -43,6 +43,8 @@ pub(crate) struct Fake {
     pub(crate) pkill_status: i32,
     /// What `pgrep -u` exits with: 1 finds nobody, 0 finds a survivor.
     pub(crate) pgrep_status: i32,
+    /// What root's look for the scan's tools prints as missing.
+    pub(crate) tools_missing: Vec<&'static str>,
     /// The commit the credential scan of a clean range prints.
     pub(crate) scan_head: String,
     /// What the export scripts exit with, by name (`object`, `bundle`, `verify`, `publish`); 0 when not listed.
@@ -90,6 +92,7 @@ impl Fake {
             lists_what_is_asked: false,
             pkill_status: 0,
             pgrep_status: 1,
+            tools_missing: Vec::new(),
             script_status: Vec::new(),
             pgrep_script: RefCell::default(),
             scan_head: "89abcdef0123456789abcdef0123456789abcdef".to_string(),
@@ -181,7 +184,9 @@ impl Sandbox for Fake {
             }
             (ExecUser::Root, "sh") if script_name(&argv[2]) != "unknown" => {
                 let status = self.script_status.iter().find(|(n, _)| *n == script_name(&argv[2])).map_or(0, |(_, s)| *s);
-                Ok(ExecOutput { status, stdout: String::new(), stderr: String::new() })
+                let stdout =
+                    if script_name(&argv[2]) == "tools" { self.tools_missing.iter().map(|t| format!("missing {t}\n")).collect() } else { String::new() };
+                Ok(ExecOutput { status, stdout, stderr: String::new() })
             }
             (ExecUser::Root, "find") => Ok(ExecOutput { status: 0, stdout: self.find_stdout.clone(), stderr: String::new() }),
             (ExecUser::Root, "pgrep") => Ok(ExecOutput {
@@ -350,8 +355,8 @@ fn git_command(argv: &[String]) -> &str {
 
 /// Which of the scan's root scripts an `sh -c` argument is.
 pub(crate) fn script_name(script: &str) -> &'static str {
-    use crate::sandbox::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT};
-    [("object", OBJECT_SCRIPT), ("bundle", BUNDLE_SCRIPT), ("verify", VERIFY_SCRIPT), ("publish", PUBLISH_SCRIPT)]
+    use crate::sandbox::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, TOOLS_SCRIPT, VERIFY_SCRIPT};
+    [("tools", TOOLS_SCRIPT), ("object", OBJECT_SCRIPT), ("bundle", BUNDLE_SCRIPT), ("verify", VERIFY_SCRIPT), ("publish", PUBLISH_SCRIPT)]
         .into_iter()
         .find(|(_, text)| *text == script)
         .map_or("unknown", |(name, _)| name)
