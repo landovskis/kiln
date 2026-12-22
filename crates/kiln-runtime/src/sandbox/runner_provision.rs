@@ -15,7 +15,8 @@ use std::time::Duration;
 use crate::config::station_key;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, fetch_dependencies, must, must_provision, place_workspace,
+    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, fetch_dependencies, must, must_provision, must_reach_database,
+    place_workspace,
 };
 use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::Caller;
@@ -160,6 +161,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
             crate::sandbox::runner_owner::Refused::At(place) => refuse("the scratch folder", place, secrets),
         })?;
     }
+    must_reach_database(sandbox, name).map_err(|why| stopped_or_refused("the database", why, secrets))?;
     Ok(Provisioned { clone: CLONE.to_string(), env, keys })
 }
 
@@ -321,6 +323,7 @@ mod tests {
             "user cargo".into(),
             "user npm".into(),
             "network provider".into(),
+            "root pg_isready".into(),
             "user claude".into(),
         ];
         // An ordered subsequence: each step is found after the one before it.
@@ -395,6 +398,7 @@ mod tests {
             ("cargo fetch", Box::new(|f| f.exec_fails = Some(("cargo".into(), 101)))),
             ("npm ci", Box::new(|f| f.exec_fails = Some(("npm".into(), 1)))),
             ("the provider-only network", Box::new(|f| f.network_fails = vec![Network::Provider])),
+            ("the database is not reached", Box::new(|f| f.exec_fails = Some(("pg_isready".into(), 2)))),
         ];
         for (what, set) in failures {
             let mut fake = implementer_fake();

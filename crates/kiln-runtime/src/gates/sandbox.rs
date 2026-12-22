@@ -24,6 +24,7 @@ use crate::gates::cmd::{GateVerdict, verdict};
 use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::db::POSTGRES_PORT;
 use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
 use crate::sandbox::stale::{StaleInfra, Swept};
@@ -69,7 +70,10 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(1800);
 const NETWORK_SLACK: Duration = Duration::from_secs(300);
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 32 * 1024 * 1024;
-const REASON_CHARS: usize = 200;
+/// How much of a refusal is shown: enough for the longest reason with its remedy at the end, and bounded all the same.
+const REASON_CHARS: usize = 1000;
+/// How long the sandbox's database may take to answer, in seconds.
+const DATABASE_WAIT: &str = "10";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateSandboxJob {
@@ -350,6 +354,18 @@ pub(crate) fn must(
     }
 }
 
+/// Checks, once the sandbox is in its last network state, that the database's server answers it: another process that lets
+/// the database go from the work item's network (`docker_net::release_database`) could do so just as this sandbox joined.
+/// Without it every test that needs the database fails, which would read as the code's fault. It asks for no more than an
+/// answer, so it takes no password.
+pub(crate) fn must_reach_database(sandbox: &dyn Sandbox, name: &str) -> Result<(), Stop> {
+    let ask = argv(&["pg_isready", "-q", "-h", POSTGRES_CONTAINER, "-p", &POSTGRES_PORT.to_string(), "-t", DATABASE_WAIT]);
+    must(sandbox, name, ExecUser::Root, &[], None, &ask, SETUP_TIMEOUT).map(drop).map_err(|why| match why {
+        Stop::Failed(why) => Stop::Failed(format!("the sandbox's database cannot be reached: {why}")),
+        interrupted => interrupted,
+    })
+}
+
 /// `must` for `provision.sh`, as root. The script is Kiln's own and runs before any branch code or model, so a failure repeats
 /// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it. Its
 /// standard output is only its progress: it makes no database (`Sandbox::create` does).
@@ -520,6 +536,9 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
     {
         return refused(&format!("the faults could not be placed: {}", describe(&e)));
+    }
+    if let Err(why) = must_reach_database(sandbox, name) {
+        return refused(&why.to_string());
     }
 
     if interrupted() {
@@ -732,6 +751,8 @@ mod tests {
         files: HashMap<String, Vec<u8>>,
         /// The status and stderr of a failing `provision.sh`.
         provision_fails: Option<(i32, String)>,
+        /// What `pg_isready` answers.
+        database_ready: Result<i32, SandboxError>,
     }
 
     impl Fake {
@@ -745,6 +766,7 @@ mod tests {
                 gate: Ok(ExecOutput { status: 0, stdout: "PASS\n".into(), stderr: String::new() }),
                 files: HashMap::new(),
                 provision_fails: None,
+                database_ready: Ok(0),
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -780,6 +802,7 @@ mod tests {
                 "git" if argv.get(1).map(String::as_str) == Some("rev-parse") && argv.get(2).map(String::as_str) == Some("HEAD") => {
                     ok(&format!("{}\n", self.head))
                 }
+                "pg_isready" => self.database_ready.clone().map(|status| ExecOutput { status, stdout: String::new(), stderr: String::new() }),
                 "python3" => self.gate.clone(),
                 "echo" => self.gate.clone(),
                 _ => ok(""),
@@ -974,6 +997,47 @@ mod tests {
     }
 
     #[test]
+    fn a_database_that_cannot_be_reached_once_the_network_is_closed_is_a_refusal_never_a_verdict() {
+        let env = env();
+        let app = GateSandboxJob { command: Some(vec!["echo".into()]), ..job("app") };
+        for job in [job("green"), app] {
+            let program = if job.command.is_some() { "echo" } else { "python3" };
+            let fake = Fake::new();
+            run(&fake, &env, &job);
+            let calls = fake.calls();
+            let ready = index_of(&calls, |c| is_exec(c, "pg_isready"));
+            assert!(index_of(&calls, |c| *c == Call::SetNetwork(Network::None)) < ready && ready < index_of(&calls, |c| is_exec(c, program)), "{calls:?}");
+            let Call::Exec { env: ready_env, argv, .. } = &calls[ready] else { unreachable!() };
+            assert!(ready_env.is_empty() && argv.contains(&"kiln-postgres".to_string()) && !argv.iter().any(|a| a.contains("postgres://")), "{argv:?}");
+            for (answer, says) in [
+                (Ok(2), "the sandbox's database cannot be reached: pg_isready exited 2"),
+                (Err(SandboxError::TimedOut), "the sandbox's database cannot be reached: pg_isready: the command timed out"),
+                (Err(SandboxError::Interrupted), "interrupted"),
+            ] {
+                let fake = Fake { database_ready: answer, ..Fake::new() };
+                let result = run(&fake, &env, &job);
+                assert_eq!((result.exit, result.out), (2, format!("REFUSED gate sandbox: {says}\n")));
+                assert!(!fake.calls().iter().any(|c| is_exec(c, program)), "the gate never ran");
+                assert!(matches!(fake.calls().last(), Some(Call::Remove(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_remedy_at_its_end() {
+        // The longest one Kiln has: a network made before `GATEWAY_MODE`, which says how to remove it.
+        let (mut fake, env) = (Fake::new(), env());
+        let why = format!("the network {} exists but has an address: {}(docker network rm it)", "n".repeat(63), "take the containers off it, then ".repeat(15));
+        assert!(why.len() > 500);
+        fake.database = Err(SandboxError::Failed(why));
+        let result = run(&fake, &env, &job("green"));
+        assert!(result.out.ends_with("(docker network rm it)\n"), "{}", result.out);
+        // Still bounded.
+        fake.database = Err(SandboxError::Failed("x".repeat(100_000)));
+        assert!(run(&fake, &env, &job("green")).out.len() < 1100);
+    }
+
+    #[test]
     fn the_gate_runs_as_the_restricted_user_with_only_the_gate_environment() {
         let (fake, env) = (Fake::new(), env());
         let mut j = job("green");
@@ -997,7 +1061,7 @@ mod tests {
         // Root runs only the setup, provision and the chown; every fetch and git command is the restricted user's.
         for c in &calls {
             if let Call::Exec { user: ExecUser::Root, argv, .. } = c {
-                assert!(["mkdir", "mv", "useradd", "git", "chown", "bash", "find"].contains(&argv[0].as_str()), "{argv:?}");
+                assert!(["mkdir", "mv", "useradd", "git", "chown", "bash", "find", "pg_isready"].contains(&argv[0].as_str()), "{argv:?}");
                 assert!(argv[0] != "git" || argv.contains(&"--file".to_string()), "root git only writes the user's gitconfig: {argv:?}");
             }
         }

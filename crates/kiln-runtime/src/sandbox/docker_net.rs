@@ -1847,8 +1847,9 @@ mod tests {
         let work_item = format!("WI-LIVE-{pid}");
         let station = Caller::station(Some(&work_item), "implement");
         let item_network = network_name(&station, "unused").unwrap();
-        let names = [format!("live-net-{pid}"), format!("live-net-db-{pid}")];
-        let rig = LiveRig::start(&names, std::slice::from_ref(&item_network));
+        let names = [format!("live-net-{pid}"), format!("live-net-db-{pid}"), format!("live-net-own-{pid}")];
+        let own_network = network_name(&Caller::station(None, "selfcheck"), &names[2]).unwrap();
+        let rig = LiveRig::start(&names, &[item_network.clone(), own_network.clone()]);
         let client = || rig.client();
         let state = |name: &str| client().list().unwrap().into_iter().find(|r| r.container == name).map(|r| r.state);
         let members = || must(&["network", "inspect", "--format", MEMBERS_FORMAT, &item_network]);
@@ -1872,7 +1873,7 @@ mod tests {
             caller: station.clone(),
             database,
         };
-        let [plain, with_db] = &names;
+        let [plain, with_db, own] = &names;
         // Created in Registries, proven by `create`.
         docker().create(&spec(plain, false)).unwrap();
         docker().create(&spec(with_db, true)).unwrap();
@@ -1893,11 +1894,23 @@ mod tests {
         for name in [plain, with_db] {
             let refused = docker().set_network(name, &Network::Registries(vec!["example.org".into()]));
             println!("{name} Registries([example.org]): {refused:?}");
-            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("example.org")), "{refused:?}");
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("example.org") && m.ends_with(TUNNEL_POLICY_REFUSAL)), "{refused:?}");
             assert_eq!(state(name), Some(State::None));
         }
         assert!(!members().contains(plain.as_str()) && members().contains(with_db.as_str()), "{}", members());
         docker().set_network(plain, &Network::Provider).unwrap();
+        // The check before a gate or a model runs: the database answers, and not once it is off the network.
+        use crate::gates::sandbox::must_reach_database;
+        assert_eq!(must_reach_database(&docker(), with_db), Ok(()));
+        must(&["network", "disconnect", &item_network, POSTGRES_CONTAINER]);
+        let gone = must_reach_database(&docker(), with_db).unwrap_err().to_string();
+        assert_eq!(gone, "the sandbox's database cannot be reached: pg_isready exited 2");
+        must(&["network", "connect", &item_network, POSTGRES_CONTAINER]);
+        // A sandbox without a work item takes its own network with it.
+        docker().create(&SandboxSpec { caller: Caller::station(None, "selfcheck"), ..spec(own, false) }).unwrap();
+        assert_eq!(host_docker(&["network", "inspect", &own_network]).0, 0);
+        docker().remove(own).unwrap();
+        assert_ne!(host_docker(&["network", "inspect", &own_network]).0, 0, "its own network is removed with it");
         // The sandbox with the database goes: so do its registration and the database; the network stays.
         docker().remove(with_db).unwrap();
         assert_eq!(state(with_db), None);

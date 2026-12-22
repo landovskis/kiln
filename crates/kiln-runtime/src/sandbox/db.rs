@@ -23,7 +23,7 @@ use crate::config::SandboxConfig;
 use crate::shared::source::SecretString;
 
 /// The port the sandboxes reach Postgres on.
-const POSTGRES_PORT: u16 = 5432;
+pub(crate) const POSTGRES_PORT: u16 = 5432;
 /// The prefix of every work item's role; the sweep touches no other role.
 const ROLE_PREFIX: &str = "kiln_wi_";
 /// The prefix of every sandbox's database.
@@ -152,8 +152,10 @@ impl<R: CommandRunner> Db<R> {
     }
 
     /// Makes the work item's role, or brings one already there back to what it should be: its password, `LOGIN CREATEDB`,
-    /// no other powers, the connection limit and the statement timeout. Safe to call from two processes at once. Postgres
-    /// gets only the password's SCRAM-SHA-256 verifier, never the password.
+    /// no other powers, the connection limit, and no setting but the statement timeout: a role may change its own settings
+    /// (`ALTER ROLE self SET`), and those of one gate's code must not reach the item's next gate. (A setting it made for one
+    /// database holds in that database alone, and is dropped with it.) Safe to call from two processes at once. Postgres gets
+    /// only the password's SCRAM-SHA-256 verifier, never the password.
     pub fn ensure_role(&self, work_item: &str) -> Result<(), String> {
         let role = role_name(work_item)?;
         let verifier = scram_verifier(&self.secret, work_item);
@@ -166,6 +168,7 @@ impl<R: CommandRunner> Db<R> {
              SELECT pg_advisory_xact_lock(hashtext({literal}));\n\
              DO $kiln$ BEGIN\n  CREATE ROLE {ident};\nEXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;\nEND $kiln$;\n\
              ALTER ROLE {ident} WITH LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {connection_limit} PASSWORD {};\n\
+             ALTER ROLE {ident} RESET ALL;\n\
              ALTER ROLE {ident} SET statement_timeout = '{statement_timeout_secs}s';\n\
              COMMIT;\n",
             quote_literal(&verifier)
@@ -576,7 +579,7 @@ mod tests {
             )),
             "{sql}"
         );
-        assert!(sql.contains(&format!("ALTER ROLE {quoted} SET statement_timeout = '600s';")), "{sql}");
+        assert!(sql.contains(&format!("ALTER ROLE {quoted} RESET ALL;\nALTER ROLE {quoted} SET statement_timeout = '600s';")), "{sql}");
     }
 
     #[test]
@@ -955,9 +958,32 @@ mod tests {
         let own_13 = as_role(&container, dir.path(), &url_13, "SELECT 1;\n");
         assert_eq!((own_13.status, own_13.stdout.trim()), (0, "1"), "{}", own_13.stderr);
 
+        // What a sandbox's code sets on its role, for every database or for its own, does not reach the item's next sandbox.
+        let db_12 = database_name("kiln-gate-1-a").unwrap();
+        let sets = format!(
+            "ALTER ROLE CURRENT_USER SET search_path = 'planted';\nALTER ROLE CURRENT_USER SET statement_timeout = 0;\n\
+             ALTER ROLE CURRENT_USER IN DATABASE {db_12} SET work_mem = '1MB';\n"
+        );
+        let set = as_role(&container, dir.path(), &url_12, &sets);
+        assert_eq!(set.status, 0, "{}", set.stderr);
+        let show = "SHOW search_path;\nSHOW statement_timeout;\nSHOW work_mem;\n";
+        assert_eq!(as_role(&container, dir.path(), &url_12, show).stdout, "planted\n0\n1MB\n", "they hold until the role is ensured again");
+        db.ensure_role("WI-12").unwrap();
+        let next = db.create_database("WI-12", "kiln-gate-3-a").unwrap();
+        assert_eq!(as_role(&container, dir.path(), &next, show).stdout, "\"$user\", public\n20s\n4MB\n");
+        // A setting for one database is kept by that database's own id, so it can reach no other, and goes with it.
+        let settings = |what: &str| {
+            let sql = format!("SELECT count(*) FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE rolname = '{role_12}' AND {what};\n");
+            db.psql(&sql, &[]).unwrap().trim().to_string()
+        };
+        assert_eq!(settings("setdatabase <> 0"), "1");
+        db.drop_database("kiln-gate-1-a").unwrap();
+        assert_eq!(settings("setdatabase <> 0"), "0");
+        assert_eq!(db.create_database("WI-12", "kiln-gate-1-a").unwrap(), url_12);
+        assert_eq!(as_role(&container, dir.path(), &url_12, show).stdout, "\"$user\", public\n20s\n4MB\n");
+
         // A session still open in the work item's database does not stop the drop.
         let sleeper_env = env_file(dir.path(), "sleeper.env", &format!("PGPASSWORD={password_12}\n"));
-        let db_12 = database_name("kiln-gate-1-a").unwrap();
         let sleeper = std::process::Command::new("docker")
             .args([
                 "exec",

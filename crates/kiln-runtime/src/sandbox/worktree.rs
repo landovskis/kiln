@@ -85,7 +85,7 @@ mod tests {
         git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
         git(&repo, &["tag", "v1", &base]);
         let work = dir.path().join("worktrees").join("wi-12");
-        git(&repo, &["worktree", "add", "-q", "-b", "alex/wi-12", &work.to_string_lossy(), &base]);
+        git(&repo, &["worktree", "add", "-q", "-b", "work/wi-12", &work.to_string_lossy(), &base]);
         std::fs::write(work.join("b.txt"), "two\n").unwrap();
         git(&work, &["add", "b.txt"]);
         git(&work, &["commit", "-q", "-m", "work"]);
@@ -97,7 +97,7 @@ mod tests {
             run_step(&step);
         }
         assert_eq!(refs(&clone), host_refs, "every ref of the host, as it is");
-        assert_eq!(git(&clone, &["symbolic-ref", "HEAD"]), "refs/heads/alex/wi-12");
+        assert_eq!(git(&clone, &["symbolic-ref", "HEAD"]), "refs/heads/work/wi-12");
         assert_eq!(git(&clone, &["rev-parse", "HEAD"]), host_head);
         assert_eq!(git(&clone, &["status", "--porcelain"]), "", "the worktree's files, checked out and clean");
         assert_eq!(std::fs::read_to_string(clone.join("b.txt")).unwrap(), "two\n");
