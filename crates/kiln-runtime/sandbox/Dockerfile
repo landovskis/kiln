@@ -3,7 +3,8 @@
 # user: Kiln creates uid 2001 at run time and picks the user per `docker exec --user`, so the default user stays root.
 # Built by build-image.sh; the tag is the default of [sandbox] image.
 #
-#   docker build --build-arg WASM_BINDGEN_VERSION=<the main checkout's Cargo.lock> -t kiln-toolchain:<n> .
+#   docker build --build-arg WASM_BINDGEN_VERSION=<the main checkout's Cargo.lock> \
+#     --build-arg PLAYWRIGHT_VERSION=<its tests/e2e/package-lock.json> -t kiln-toolchain:<n> .
 FROM debian:trixie-slim
 
 ARG WASM_BINDGEN_VERSION
@@ -33,8 +34,11 @@ RUN mkdir -p /opt/kiln/tools \
  && chmod -R a+rX /opt/kiln/tools \
  && rm -rf /opt/kiln/rustup-cargo/registry /opt/kiln/rustup-cargo/git
 
-# Chromium for Playwright.
-RUN npx --yes playwright@latest install --with-deps chromium && chmod -R a+rX /opt/kiln/browsers \
+# Chromium for Playwright, of the version the main checkout pins: each Playwright starts only its own build of the browser.
+ARG PLAYWRIGHT_VERSION
+RUN test -n "$PLAYWRIGHT_VERSION" \
+ && npx --yes "playwright@$PLAYWRIGHT_VERSION" install --with-deps chromium && chmod -R a+rX /opt/kiln/browsers \
+ && echo "$PLAYWRIGHT_VERSION" > /opt/kiln/playwright-version \
  && rm -rf /var/lib/apt/lists/* /root/.npm
 
 # Claude Code, for the stations.

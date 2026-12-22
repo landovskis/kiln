@@ -1435,9 +1435,15 @@ mod tests {
             assert!(!script.contains(install), "{install} in provision.sh");
         }
         assert!(script.contains("build-image.sh"), "a stale image says how to rebuild it");
-        for tool in ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@latest install"] {
+        for tool in
+            ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@$PLAYWRIGHT_VERSION\" install"]
+        {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
+        // The browser is the one the served repository's Playwright starts: any other, and every browser test fails.
+        let build = include_str!("../../sandbox/build-image.sh");
+        assert!(build.contains("tests/e2e/package-lock.json") && build.contains("PLAYWRIGHT_VERSION=$playwright"), "in build-image.sh");
+        assert!(script.contains("$MAIN_MOUNT/tests/e2e/package-lock.json") && script.contains("/opt/kiln/playwright-version"), "in provision.sh");
         let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
         for tool in ["just", "git", "python3", "lsof", "pkill", "pgrep"] {
             assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");

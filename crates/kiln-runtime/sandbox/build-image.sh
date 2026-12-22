@@ -3,7 +3,8 @@
 #
 #   build-image.sh <main-checkout> <tag>      e.g. build-image.sh ~/src/cityloom/main kiln-toolchain:2
 #
-# The wasm-bindgen version is read from the main checkout's Cargo.lock, as provision.sh checks it.
+# The wasm-bindgen version is read from the main checkout's Cargo.lock and Playwright's from its tests/e2e/package-lock.json, as
+# provision.sh checks them.
 set -euo pipefail
 if [ "$#" -ne 2 ]; then
     echo "usage: build-image.sh <main-checkout> <tag>" >&2
@@ -20,5 +21,13 @@ case "$version" in
         exit 65
         ;;
 esac
-docker build --build-arg "WASM_BINDGEN_VERSION=$version" -t "$tag" "$here"
+playwright="$(awk '/^ *"node_modules\/playwright-core": \{$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$main/tests/e2e/package-lock.json")"
+case "$playwright" in
+    [0-9]*.[0-9]*.[0-9]*) ;;
+    *)
+        echo "build-image.sh: no Playwright version in $main/tests/e2e/package-lock.json" >&2
+        exit 65
+        ;;
+esac
+docker build --build-arg "WASM_BINDGEN_VERSION=$version" --build-arg "PLAYWRIGHT_VERSION=$playwright" -t "$tag" "$here"
 echo "built $tag"
