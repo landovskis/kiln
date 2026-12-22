@@ -645,6 +645,34 @@ fn execute(
         }
         source.to_string_lossy().into_owned()
     };
+    // `put_file` places a file only in a directory that exists and is root's alone, so root makes each file's folder first
+    // (0755: the station's user reads the files, and cannot change what is in it). `check_destination` made every
+    // destination an absolute file path, so its folder is the part before the last `/`.
+    let mut folders: Vec<&str> = Vec::new();
+    for (dest, _) in job.files {
+        if let Some((folder, _)) = dest.rsplit_once('/')
+            && !folder.is_empty()
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        let mkdir: Vec<String> = ["mkdir", "-p", "-m", "0755", "--", folder].map(String::from).to_vec();
+        let failed = match sandbox.exec(name, ExecUser::Root, &[], None, &mkdir, STEP_TIMEOUT) {
+            Ok(output) if output.status == 0 => continue,
+            Ok(output) => format!("mkdir exited {}", output.status),
+            Err(SandboxError::Interrupted) => {
+                let (reason, detail) = interrupted_run();
+                return Body::failed(reason, detail);
+            }
+            Err(e) => describe(&e),
+        };
+        return Body::failed(
+            format!("a file could not be placed in the sandbox: its folder {folder} could not be made: {}", clip(&failed, job.secrets)),
+            "a file could not be placed in the sandbox",
+        );
+    }
     for (dest, bytes) in job.files {
         match sandbox.put_file(name, dest, bytes) {
             Ok(()) => {}
@@ -1889,6 +1917,53 @@ mod tests {
         assert!(matches!(run.outcome, Outcome::Failed { .. }) && !reason(&run).contains("PNG"));
         assert!(execs_of(&fake, ExecUser::Uid(2001)).is_empty());
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
+    }
+
+    #[test]
+    fn the_folders_of_the_files_are_made_as_roots_before_the_files_are_put() {
+        // `Docker::put_file` places a file only in a directory that exists and is root's alone; nothing else makes
+        // `/tmp/evidence`, where the evidence check finds its pictures.
+        let (_dir, store) = new_store();
+        let issue = key();
+        let files = vec![
+            ("/tmp/evidence/1.png".to_string(), b"PNG".to_vec()),
+            ("/tmp/evidence/2.png".to_string(), b"PNG".to_vec()),
+            ("/tmp/other/a.txt".to_string(), b"x".to_vec()),
+        ];
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
+        assert_eq!(run.outcome, Outcome::Succeeded);
+        let calls = fake.calls();
+        let mkdirs: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] == "mkdir" && argv.contains(&"0755".to_string())))
+            .map(|(i, _)| i)
+            .collect();
+        let made: Vec<&Call> = mkdirs.iter().map(|&i| &calls[i]).collect();
+        let mkdir = |dir: &str| Call::Exec {
+            name: run.sandbox.clone(),
+            user: ExecUser::Root,
+            env: vec![],
+            workdir: None,
+            argv: ["mkdir", "-p", "-m", "0755", "--", dir].map(String::from).to_vec(),
+        };
+        // Once per folder, as root (root's alone, readable by the station's user), before the first file is put.
+        assert_eq!(made, [&mkdir("/tmp/evidence"), &mkdir("/tmp/other")]);
+        let first_put = calls.iter().position(|c| matches!(c, Call::Put { .. })).unwrap();
+        assert!(mkdirs.iter().all(|&i| i < first_put), "{calls:?}");
+        // The index of the first folder's `mkdir` among the root commands, for the failing run below.
+        let at = calls[..mkdirs[0]].iter().filter(|c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] != "pkill")).count();
+        // No files, no folder.
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Exec { argv, .. } if argv.contains(&"0755".to_string()))));
+        // A folder that cannot be made fails the run before any file is put.
+        let mut fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        fake.setup_fails_at = Some((at, 1));
+        let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
+        assert!(reason(&run).contains("could not be placed"), "{}", reason(&run));
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Put { .. })));
     }
 
     #[test]

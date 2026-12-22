@@ -6,7 +6,9 @@
 //! Fail closed: any failure before the gate run destroys the sandbox and answers `REFUSED gate sandbox: <why>` with
 //! exit 2; a failed `set_network(None)` means nothing from the branch runs at all. No secret is ever put in an
 //! argument vector, an environment or a log: the sandbox holds no credential (the restricted user is made here, without
-//! the model's), and the only environment of the run is the throwaway database's URL, the port and two fixed paths.
+//! the model's), and the only environment of the run is the throwaway database's URL, the port and fixed paths. The
+//! database is the sandbox's own on the shared Postgres, made by `Sandbox::create` and dropped by `Sandbox::remove`; its
+//! URL reaches the run through the exec's private environment file, never an argument vector.
 //!
 //! The hidden command `kiln gate-sandbox run --job <json> --config <toml>` runs one job with the real Docker sandbox and
 //! prints the gate's output on standard output, so `bgstep` writes the `.out` and `.exit` files around it; the files the
@@ -19,8 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
+use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
 use crate::sandbox::stale::{StaleInfra, Swept};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, backends, install_signal_handlers, interrupted};
@@ -236,8 +240,20 @@ impl Drop for Destroy<'_> {
 /// `[env]` and `[alias]` tables (a fetch uses no alias and builds nothing), and `rust-toolchain.toml` is overridden by
 /// `RUSTUP_TOOLCHAIN` only when `cargo` is a rustup proxy. The spelling of the cargo variables is from the cargo reference; not
 /// yet proven against a real cargo in a sandbox.
+///
+/// The fetch reaches the registries only through the proxy's tunnel (`HTTPS_PROXY`), and the database directly
+/// (`NO_PROXY`). cargo reads `HTTPS_PROXY` or `https_proxy`, npm's agent reads either spelling, and git (cargo's git
+/// dependencies with `CARGO_NET_GIT_FETCH_WITH_CLI`, npm's) goes through libcurl, which reads `https_proxy`/`HTTPS_PROXY`
+/// and `no_proxy`/`NO_PROXY`; curl reads only the lowercase `http_proxy`, so both spellings are set.
 fn fetch_env() -> Vec<(String, String)> {
     let mut env = base_env();
+    let proxy = format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}");
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        env.push((key.to_string(), proxy.clone()));
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        env.push((key.to_string(), POSTGRES_CONTAINER.to_string()));
+    }
     for (key, value) in [
         ("CARGO_BUILD_RUSTC", "rustc"),
         ("CARGO_BUILD_RUSTC_WRAPPER", ""),
@@ -267,16 +283,6 @@ pub(crate) fn base_env() -> Vec<(String, String)> {
         ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
         ("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()),
     ]
-}
-
-/// The last line of provision's output, strictly `DATABASE_URL=postgres://...` with no space, quote or control character.
-pub(crate) fn database_url(stdout: &str) -> Option<String> {
-    let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
-    let url = line.strip_prefix("DATABASE_URL=")?;
-    (url.starts_with("postgres://")
-        && url.len() > "postgres://".len()
-        && url.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\'' && b != b'\\' && b != b'`' && b != b'$'))
-    .then(|| url.to_string())
 }
 
 fn has_magic(name: &str, bytes: &[u8]) -> bool {
@@ -345,11 +351,12 @@ pub(crate) fn must(
 }
 
 /// `must` for `provision.sh`, as root. The script is Kiln's own and runs before any branch code or model, so a failure repeats
-/// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it.
-pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<String, Stop> {
+/// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it. Its
+/// standard output is only its progress: it makes no database (`Sandbox::create` does).
+pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<(), Stop> {
     let command = ["bash".to_string(), PROVISION_PATH.to_string(), role.to_string()];
     match sandbox.exec(name, ExecUser::Root, &[], None, &command, PROVISION_TIMEOUT) {
-        Ok(output) if output.status == 0 => Ok(output.stdout),
+        Ok(output) if output.status == 0 => Ok(()),
         Ok(output) => {
             let last = output.stderr.lines().rev().map(|l| l.replace(char::is_control, "")).find(|l| !l.trim().is_empty());
             let why = last.map(|l| format!(": {}", l.trim())).unwrap_or_default();
@@ -433,7 +440,12 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         let _ = sandbox.remove(&name);
         return refused(&format!("the sandbox could not be created: {}", describe(&e)));
     }
+    // Removing the sandbox drops its database too.
     let _destroy = Destroy { sandbox, name: name.clone() };
+    let url = match sandbox.database_url(&name) {
+        Ok(url) => url,
+        Err(e) => return refused(&format!("the sandbox's database cannot be had: {}", describe(&e))),
+    };
     let name = name.as_str();
     let uid = job.restricted_uid;
     let restricted = ExecUser::Uid(uid);
@@ -469,13 +481,9 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         return refused("interrupted");
     }
     let role = if job.step == "app" { "app" } else { "gate" };
-    let url = match must_provision(sandbox, name, role) {
-        Ok(stdout) => match database_url(&stdout) {
-            Some(url) => url,
-            None => return refused("provisioning gave no DATABASE_URL line"),
-        },
-        Err(why) => return refused(&format!("provisioning failed: {why}")),
-    };
+    if let Err(why) = must_provision(sandbox, name, role) {
+        return refused(&format!("provisioning failed: {why}"));
+    }
     // The clone belongs to the restricted user from here (links are not followed).
     if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner, CLONE.into()], SETUP_TIMEOUT) {
         return refused(&format!("setup failed: {why}"));
@@ -689,7 +697,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    const URL: &str = "DATABASE_URL=postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg";
+    /// What the fake's `database_url` gives: the shape `Docker` makes on the shared Postgres (made-up role and password).
+    const URL: &str = "postgres://kiln_wi_x:pw@kiln-postgres:5432/kiln_db_y";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[derive(Debug, Clone, PartialEq)]
@@ -708,13 +717,16 @@ mod tests {
         Remove(String),
         /// The stale sweep of the work-item networks.
         SweepInfra,
+        /// The sandbox's database URL was asked for.
+        DatabaseUrl(String),
     }
 
     struct Fake {
         calls: RefCell<Vec<Call>>,
         listing: Vec<String>,
         deny: Result<(), SandboxError>,
-        provision_stdout: String,
+        /// What `database_url` answers.
+        database: Result<String, SandboxError>,
         head: String,
         gate: Result<ExecOutput, SandboxError>,
         files: HashMap<String, Vec<u8>>,
@@ -728,7 +740,7 @@ mod tests {
                 calls: RefCell::new(vec![]),
                 listing: vec![],
                 deny: Ok(()),
-                provision_stdout: format!("noise\n{URL}\n"),
+                database: Ok(URL.to_string()),
                 head: HEAD.to_string(),
                 gate: Ok(ExecOutput { status: 0, stdout: "PASS\n".into(), stderr: String::new() }),
                 files: HashMap::new(),
@@ -763,7 +775,7 @@ mod tests {
             match argv.first().map(String::as_str).unwrap_or("") {
                 "bash" => match &self.provision_fails {
                     Some((status, stderr)) => Ok(ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() }),
-                    None => ok(&self.provision_stdout),
+                    None => ok("provision: noise\n"),
                 },
                 "git" if argv.get(1).map(String::as_str) == Some("rev-parse") && argv.get(2).map(String::as_str) == Some("HEAD") => {
                     ok(&format!("{}\n", self.head))
@@ -788,6 +800,10 @@ mod tests {
         fn get_file(&self, _: &str, src: &str, _: u64) -> Result<Vec<u8>, SandboxError> {
             self.calls.borrow_mut().push(Call::Get(src.into()));
             self.files.get(src).cloned().ok_or(SandboxError::NotFound)
+        }
+        fn database_url(&self, name: &str) -> Result<String, SandboxError> {
+            self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
+            self.database.clone()
         }
     }
 
@@ -973,7 +989,7 @@ mod tests {
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
         // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
         assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
-        assert_eq!(get("DATABASE_URL"), Some(&URL["DATABASE_URL=".len()..]));
+        assert_eq!(get("DATABASE_URL"), Some(URL));
         assert_eq!(get("E2E_PORT"), Some("8140"));
         assert_eq!(argv[..3], ["python3", GATE_PY, "green"]);
         assert!(argv.windows(2).any(|w| w == ["--red", "abcdef0"]) && argv.windows(2).any(|w| w == ["--base", "origin/main"]));
@@ -1131,25 +1147,101 @@ mod tests {
     }
 
     #[test]
-    fn provision_output_without_a_database_url_line_refuses() {
-        let env = env();
-        for stdout in [
-            "",
-            "all done\n",
-            "DATABASE_URL=mysql://x\n",
-            "DATABASE_URL=postgres://a b\n",
-            "DATABASE_URL=postgres://u@h/d\nmore\n",
-            " DATABASE_URL=postgres://u@h/d\n",
-        ] {
-            let mut fake = Fake::new();
-            fake.provision_stdout = stdout.into();
-            let result = run(&fake, &env, &job("red"));
-            assert_eq!(result.exit, 2, "{stdout:?}");
-            assert!(result.out.starts_with("REFUSED gate sandbox: provisioning gave no DATABASE_URL line"), "{}", result.out);
-            let calls = fake.calls();
-            assert!(!calls.iter().any(|c| is_exec(c, "python3") || is_exec(c, "cargo")), "{stdout:?}");
-            assert!(matches!(calls.last(), Some(Call::Remove(_))));
+    fn a_sandbox_without_its_database_is_refused_and_destroyed() {
+        let (mut fake, env) = (Fake::new(), env());
+        fake.database = Err(SandboxError::Failed("no database".into()));
+        let result = run(&fake, &env, &job("red"));
+        assert_eq!(result.out, "REFUSED gate sandbox: the sandbox's database cannot be had: no database\n");
+        let calls = fake.calls();
+        // Asked for right after the create, before anything runs in the sandbox.
+        let create = index_of(&calls, |c| matches!(c, Call::Create(_)));
+        assert!(matches!(calls[create + 1], Call::DatabaseUrl(_)), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, Call::Exec { .. })), "{calls:?}");
+        assert!(matches!(calls.last(), Some(Call::Remove(_))));
+    }
+
+    #[test]
+    fn the_gate_gets_a_fresh_database_of_its_work_items_role() {
+        let (fake, env) = (Fake::new(), env());
+        let result = run(&fake, &env, &job("green"));
+        assert_eq!(result.exit, 0, "{}", result.out);
+        let calls = fake.calls();
+        let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("{calls:?}") };
+        // The database is the sandbox's own (named after it), and its owner is the work item's role (`Docker::create`).
+        assert!(spec.database);
+        assert_eq!(spec.caller.work_item.as_deref(), Some("CLM-12"));
+        assert_eq!(calls.iter().filter(|c| matches!(c, Call::DatabaseUrl(_))).count(), 1);
+        assert!(calls.contains(&Call::DatabaseUrl(spec.name.clone())), "{calls:?}");
+        // provision.sh makes no database: its output is not read for one, and only the gate's run gets the URL.
+        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        assert!(run_env.contains(&("DATABASE_URL".to_string(), URL.to_string())));
+        for call in &calls {
+            if let Call::Exec { argv, env, .. } = call
+                && argv[0] != "python3"
+            {
+                assert!(env.iter().all(|(k, v)| k != "DATABASE_URL" && !v.contains("postgres://")), "{argv:?}");
+            }
+            if let Call::Exec { argv, .. } = call {
+                assert!(argv.iter().all(|a| !a.contains("postgres://")), "no URL in an argument vector: {argv:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_gates_database_is_dropped_with_its_sandbox_even_when_the_gate_fails() {
+        let env = env();
+        type Breaks = Box<dyn Fn(&mut Fake)>;
+        let cases: Vec<(&str, Breaks)> = vec![
+            ("the gate fails", Box::new(|f| f.gate = Ok(ExecOutput { status: 1, stdout: "FAIL page\n".into(), stderr: String::new() }))),
+            ("the gate times out", Box::new(|f| f.gate = Err(SandboxError::TimedOut))),
+            ("provisioning fails", Box::new(|f| f.provision_fails = Some((66, "boom\n".into())))),
+            ("the network cannot be closed", Box::new(|f| f.deny = Err(SandboxError::Failed("rule not removed".into())))),
+        ];
+        for (what, set) in cases {
+            let mut fake = Fake::new();
+            set(&mut fake);
+            run(&fake, &env, &job("red"));
+            let calls = fake.calls();
+            let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("{what}") };
+            // `Sandbox::remove` drops the sandbox's database once its container is gone (`Docker::remove`): the same name, last.
+            assert_eq!(calls.last(), Some(&Call::Remove(spec.name.clone())), "{what}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn two_gates_of_one_work_item_get_two_databases() {
+        let (fake, env) = (Fake::new(), env());
+        let (a, b) = (job("red"), job("green"));
+        assert_eq!(a.issue, b.issue);
+        run(&fake, &env, &a);
+        run(&fake, &env, &b);
+        let asked: Vec<String> = fake.calls().into_iter().filter_map(|c| if let Call::DatabaseUrl(n) = c { Some(n) } else { None }).collect();
+        assert_eq!(asked.len(), 2);
+        assert_ne!(asked[0], asked[1], "each sandbox's own database");
+    }
+
+    #[test]
+    fn the_fetch_goes_through_the_proxy() {
+        let (fake, env) = (Fake::new(), env());
+        run(&fake, &env, &job("red"));
+        let fetches: Vec<Call> = fake.calls().into_iter().filter(|c| is_exec(c, "cargo") || is_exec(c, "npm")).collect();
+        assert_eq!(fetches.len(), 3);
+        for call in &fetches {
+            let Call::Exec { env, .. } = call else { unreachable!() };
+            for (key, value) in [
+                ("HTTPS_PROXY", "http://kiln-proxy:3128"),
+                ("https_proxy", "http://kiln-proxy:3128"),
+                ("NO_PROXY", "kiln-postgres"),
+                ("no_proxy", "kiln-postgres"),
+                ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
+            ] {
+                assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
+            }
+        }
+        // The gate's own run has no network: no proxy in its environment.
+        let calls = fake.calls();
+        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!() };
+        assert!(run_env.iter().all(|(k, _)| !k.eq_ignore_ascii_case("https_proxy")), "{run_env:?}");
     }
 
     #[test]
@@ -1283,8 +1375,11 @@ mod tests {
         for tool in ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@latest install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        let check = script.rfind("for tool in just git python3 lsof").expect("a presence check");
-        assert!(check > script.find("PG_DATABASE} OWNER").unwrap(), "checked last, before the URL is printed");
+        assert!(script.contains("for tool in just git python3 lsof"), "a presence check");
+        // The database is the shared Postgres's (`Docker::create`): provision.sh starts none and prints no URL.
+        for gone in ["PG_", "pg_ctl", "initdb", "DATABASE_URL", "psql"] {
+            assert!(!script.contains(gone), "{gone} in provision.sh");
+        }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
     }
 

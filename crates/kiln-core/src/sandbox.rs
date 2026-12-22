@@ -131,6 +131,12 @@ pub trait Sandbox {
     fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError>;
     /// Reads the file at the absolute path `src` inside the sandbox; one larger than `max` bytes is refused.
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError>;
+    /// The `DATABASE_URL` of the database `create` made for a sandbox whose spec asked for one (`SandboxSpec::database`). It
+    /// holds the password of the work item's role: it goes only into the sandbox's environment, never into an argument
+    /// vector, a log or an error text. The default has none.
+    fn database_url(&self, _name: &str) -> Result<String, SandboxError> {
+        Err(SandboxError::Failed("no database".into()))
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +187,11 @@ mod tests {
         for network in [Network::None, Network::Provider, Network::Registries(vec!["registry.npmjs.org".into()])] {
             assert!(matches!(fake.set_network("s", &network), Err(SandboxError::Failed(_))), "{network:?}");
         }
+    }
+
+    #[test]
+    fn a_sandbox_that_makes_no_database_has_no_database_url() {
+        assert_eq!(Fake::default().database_url("s"), Err(SandboxError::Failed("no database".into())));
     }
 
     #[test]

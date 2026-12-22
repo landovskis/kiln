@@ -1,5 +1,6 @@
 //! The provisioned model sandbox: the implementer's, the red test-writer's and the product owner's. They run the project's own
-//! tools (cargo, node, just) and need a database, so their sandbox is made the way a gate's is: created with the package
+//! tools (cargo, node, just) and need a database (the sandbox's own on the shared Postgres, which `Sandbox::create` makes), so
+//! their sandbox is made the way a gate's is: created with the package
 //! registries, provisioned (`provision.sh <role>`), the locked dependencies fetched by the restricted user, and then the registries
 //! taken away again so that the provider is the only site left (RULING 12 of the task 12 report: `set_network(Provider)` from a
 //! sandbox created with registries). Only then does the model run.
@@ -16,7 +17,7 @@ use std::time::Duration;
 use crate::config::station_key;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, must_provision, place_workspace,
+    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, fetch_dependencies, must, must_provision, place_workspace,
 };
 use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::Caller;
@@ -24,7 +25,7 @@ use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, 
 use crate::sandbox::runner_scan::{Refusal, build_list};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
 
-/// The role `provision.sh` is given: which throwaway database role and which tools the sandbox gets.
+/// The role `provision.sh` is given: which tools the sandbox gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     /// The implementer and the red test-writer: the gate's tools (including `cargo-mutants`).
@@ -108,6 +109,8 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     if let Err(e) = sandbox.create(&spec) {
         return Err(stopped(&e).unwrap_or_else(|| refuse("create", &format!("the sandbox could not be created: {}", describe(&e)), secrets)));
     }
+    // The sandbox's own database on the shared Postgres, made by `create` and dropped when the caller removes the sandbox.
+    let url = sandbox.database_url(name).map_err(|e| refuse("the database", &format!("the sandbox's database cannot be had: {}", describe(&e)), secrets))?;
     // Only the registries, while the tools and the locked dependencies are fetched.
     if let Err(e) = sandbox.set_network(name, &spec.network) {
         return Err(stopped(&e).unwrap_or_else(|| refuse("the registries", &format!("the registries could not be allowed: {}", describe(&e)), secrets)));
@@ -133,8 +136,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     if interrupted() {
         return Err(interrupted_run());
     }
-    let output = must_provision(sandbox, name, role.arg()).map_err(|why| stopped_or_refused("provision.sh", why, secrets))?;
-    let url = database_url(&output).ok_or_else(|| refuse("provision.sh", "provisioning gave no DATABASE_URL line", secrets))?;
+    must_provision(sandbox, name, role.arg()).map_err(|why| stopped_or_refused("provision.sh", why, secrets))?;
     // The clone belongs to the restricted user from here (links are not followed).
     root("the clone's owner", &["chown".to_string(), "-R".into(), "-h".into(), owner, CLONE.to_string()], SETUP_TIMEOUT)?;
     fetch_dependencies(sandbox, name, uid).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
@@ -178,7 +180,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
 mod tests {
     use super::*;
     use crate::sandbox::runner::{StationRun, run_station};
-    use crate::sandbox::runner_testkit::{Call, Fake, NONE, WORKSPACE, cfg, done, job as base_job, key, new_store, reason, stream};
+    use crate::sandbox::runner_testkit::{Call, DATABASE_URL, Fake, NONE, WORKSPACE, cfg, done, job as base_job, key, new_store, reason, stream};
     use crate::store::Store;
     use kiln_core::accept_verdict::OWNER_SCHEMA;
     use kiln_core::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
@@ -187,7 +189,6 @@ mod tests {
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
-    const URL: &str = "postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg";
     const SCRIPT: &[u8] = b"#!/bin/bash\n# the trusted script\n";
     const REGISTRIES: [&str; 2] = ["index.crates.io", "registry.npmjs.org"];
 
@@ -274,6 +275,7 @@ mod tests {
             Call::Remove(_) => "remove".into(),
             Call::List(_) => "list".into(),
             Call::Get { .. } => "get".into(),
+            Call::DatabaseUrl(_) => "database".into(),
         }
     }
 
@@ -392,8 +394,7 @@ mod tests {
             ("useradd", Box::new(|f| f.exec_fails = Some(("useradd".into(), 9)))),
             ("the script cannot be placed", Box::new(|f| f.put = Err(SandboxError::Failed("full".into())))),
             ("provision.sh", Box::new(|f| f.exec_fails = Some(("bash".into(), 3)))),
-            ("no database url", Box::new(|f| f.provision_stdout = "installed\n".into())),
-            ("a database url with a quote", Box::new(|f| f.provision_stdout = "DATABASE_URL=postgres://u@h/d\"x\n".into())),
+            ("no database", Box::new(|f| f.database = Err(SandboxError::Failed("no database".into())))),
             ("chown", Box::new(|f| f.exec_fails = Some(("chown".into(), 1)))),
             ("find", Box::new(|f| f.exec_fails = Some(("find".into(), 1)))),
             ("cargo fetch", Box::new(|f| f.exec_fails = Some(("cargo".into(), 101)))),
@@ -418,6 +419,41 @@ mod tests {
                 assert!(copied.is_none_or(|c| provider.is_some_and(|p| c > p)), "{what}");
             }
         }
+    }
+
+    #[test]
+    fn the_station_gets_its_sandboxs_database_and_fetches_through_the_proxy() {
+        let (_dir, store) = new_store();
+        let fake = implementer_fake();
+        run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        let calls = fake.calls();
+        let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create") };
+        // The database is asked for right after the create, before anything runs in the sandbox, and by the sandbox's name.
+        let create = calls.iter().position(|c| matches!(c, Call::Create(_))).unwrap();
+        assert_eq!(calls[create + 1], Call::DatabaseUrl(spec.name.clone()));
+        assert_eq!(calls.iter().filter(|c| matches!(c, Call::DatabaseUrl(_))).count(), 1);
+        // The fetch goes through the proxy's tunnel; the database is reached directly.
+        let fetches: Vec<&Call> = calls.iter().filter(|c| matches!(c, Call::Exec { argv, .. } if matches!(argv[0].as_str(), "cargo" | "npm"))).collect();
+        assert_eq!(fetches.len(), 3);
+        for call in fetches {
+            let Call::Exec { env, .. } = call else { unreachable!() };
+            for (key, value) in [
+                ("HTTPS_PROXY", "http://kiln-proxy:3128"),
+                ("https_proxy", "http://kiln-proxy:3128"),
+                ("NO_PROXY", "kiln-postgres"),
+                ("no_proxy", "kiln-postgres"),
+                ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
+            ] {
+                assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
+            }
+        }
+        // A database that cannot be had refuses before anything runs, and the sandbox goes (and its database with it).
+        let mut fake = implementer_fake();
+        fake.database = Err(SandboxError::Failed("no database".into()));
+        let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        assert_eq!(reason(&run), "REFUSED provisioning: the sandbox's database cannot be had: no database");
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Exec { .. })));
+        assert_eq!(labels(&fake).last().map(String::as_str), Some("remove"));
     }
 
     #[test]
@@ -538,7 +574,7 @@ mod tests {
         };
         let (with, without) = (env_of(&provisioned), env_of(&plain));
         let get = |env: &[(String, String)], key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
-        assert_eq!(get(&with, "DATABASE_URL").as_deref(), Some(URL));
+        assert_eq!(get(&with, "DATABASE_URL").as_deref(), Some(DATABASE_URL));
         assert_eq!(get(&with, "E2E_PORT").as_deref(), Some("20007"));
         // Exactly what the station got today, plus the database, the port and the browsers' fixed path.
         let extra: Vec<&str> = with.iter().map(|(k, _)| k.as_str()).filter(|k| !without.iter().any(|(w, _)| w == k)).collect();

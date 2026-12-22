@@ -686,7 +686,8 @@ mod tests {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let text = std::fs::read_to_string(&script).unwrap();
         assert!(text.contains("set -euo pipefail"));
-        assert!(text.lines().last().unwrap().starts_with("echo \"DATABASE_URL="));
+        // The sandbox's database is made on the shared Postgres by `Sandbox::create`: the script prints no URL.
+        assert!(!text.contains("DATABASE_URL"));
     }
 
     #[test]
@@ -700,7 +701,7 @@ mod tests {
         // The check precedes everything with a side effect.
         let text = std::fs::read_to_string(&script).unwrap();
         let check = text.find("gate | app) ;;").unwrap();
-        for effect in ["rustup", "mkdir", "ln -s", "pg_ctl", "rm -rf"] {
+        for effect in ["rustup", "mkdir", "ln -s", "rm -rf"] {
             assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
         }
     }

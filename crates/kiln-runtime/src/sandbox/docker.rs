@@ -11,6 +11,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::time::Duration;
 
+use super::db::{DatabaseUrl, Db};
 use super::net::{SOURCE_MOUNT, valid_mount_path, worktree_common_dir};
 use super::{
     CREATE_TIMEOUT, CommandRunner, ExecOutput, ExecUser, HOST_FILE, Network, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
@@ -44,6 +45,10 @@ pub struct Docker<R: CommandRunner> {
     net: Box<dyn NetworkControl>,
     /// The image of a spec that names none (`[sandbox].image`).
     image: String,
+    /// The shared Postgres's administrator: a spec with `database` gets a database of its own there.
+    db: Option<Db<R>>,
+    /// The URL of each database this process made, by sandbox name. Only in memory: never written anywhere, never logged.
+    urls: std::sync::Mutex<std::collections::HashMap<String, DatabaseUrl>>,
 }
 
 /// What `docker create` takes besides the name and the network, checked before anything is made.
@@ -60,7 +65,13 @@ struct Layout {
 
 impl<R: CommandRunner> Docker<R> {
     pub(crate) fn new(runner: R, net: Box<dyn NetworkControl>, image: String) -> Docker<R> {
-        Docker { runner, net, image }
+        Docker { runner, net, image, db: None, urls: std::sync::Mutex::default() }
+    }
+
+    /// The same, making each database a spec asks for with `db`.
+    pub(crate) fn with_db(mut self, db: Db<R>) -> Docker<R> {
+        self.db = Some(db);
+        self
     }
 
     fn docker(&self, args: &[String], timeout: Duration, interruptible: bool) -> Result<ExecOutput, SandboxError> {
@@ -236,6 +247,40 @@ impl<R: CommandRunner> Docker<R> {
         Ok(())
     }
 
+    /// The work item whose role owns the database of `spec`, or `None` for a spec without one. A spec that asks for a database
+    /// and names no work item, or a `Docker` without the shared Postgres's administrator, is refused: nothing is made.
+    fn database_owner<'s>(&self, spec: &'s SandboxSpec) -> Result<Option<&'s str>, SandboxError> {
+        if !spec.database {
+            return Ok(None);
+        }
+        let Some(work_item) = spec.caller.work_item.as_deref() else {
+            return Err(SandboxError::Failed("a sandbox with a database needs a work item: its role owns the database".into()));
+        };
+        if self.db.is_none() {
+            return Err(SandboxError::Failed("the sandbox needs a database, and the shared Postgres's administrator is not set up".into()));
+        }
+        Ok(Some(work_item))
+    }
+
+    /// Makes the work item's role (or brings it back to what it should be) and the sandbox's database, owned by it.
+    fn make_database(&self, work_item: &str, name: &str) -> Result<DatabaseUrl, SandboxError> {
+        let db = self.db.as_ref().ok_or_else(|| SandboxError::Failed("the shared Postgres's administrator is not set up".into()))?;
+        db.ensure_role(work_item)
+            .and_then(|()| db.create_database(work_item, name))
+            .map_err(|e| SandboxError::Failed(format!("the sandbox's database could not be made: {e}")))
+    }
+
+    /// Drops the sandbox's database (one that is not there is not an error) and forgets its URL. A failure is told on
+    /// standard error, never with the URL; the role's sweep drops what is left when the work item is done.
+    fn drop_database(&self, name: &str) {
+        self.urls.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        if let Some(db) = &self.db
+            && let Err(e) = db.drop_database(name)
+        {
+            eprintln!("kiln: the database of sandbox {name} was not dropped: {e}");
+        }
+    }
+
     /// `docker rm --force`; a container that is not there is removed.
     fn rm(&self, name: &str) -> Result<(), SandboxError> {
         let output = self.docker(&strings(&["rm", "--force", name]), QUICK_TIMEOUT, false)?;
@@ -245,6 +290,7 @@ impl<R: CommandRunner> Docker<R> {
 
 impl<R: CommandRunner> Sandbox for Docker<R> {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
+        let owner = self.database_owner(spec)?;
         let layout = layout(spec, &self.image)?;
         self.check_remotes(&spec.source_repo)?;
         // A read-only mount that is a git work tree (the main checkout of a gate or a provisioned station) brings its
@@ -252,10 +298,20 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         for (host, _) in spec.read_only_mounts.iter().filter(|(host, _)| is_work_tree(host)) {
             self.check_remotes(host)?;
         }
+        // The database first, so the container never runs without it. A database that was not made is not dropped: its
+        // name may be another's (`create_database` refuses one it does not own), and a half-made one is the role's,
+        // dropped with it.
+        let url = owner.map(|work_item| self.make_database(work_item, &spec.name)).transpose()?;
+        let undo_database = || {
+            if url.is_some() {
+                self.drop_database(&spec.name);
+            }
+        };
         let network = match self.net.prepare(&spec.name, &spec.caller, spec.database) {
             Ok(network) => network,
             Err(e) => {
                 self.net.forget(&spec.name);
+                undo_database();
                 return Err(e);
             }
         };
@@ -265,7 +321,11 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
                 eprintln!("kiln: the container {} of a failed create was not removed: {rm:?}", spec.name);
             }
             self.net.forget(&spec.name);
+            undo_database();
             return Err(e);
+        }
+        if let Some(url) = url {
+            self.urls.lock().unwrap_or_else(|e| e.into_inner()).insert(spec.name.clone(), url);
         }
         Ok(())
     }
@@ -311,6 +371,11 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
             Err(other) => Err(other),
         };
         self.net.forget(name);
+        // Once the container is gone its database goes too: always asked (`IF EXISTS`), so a sandbox a dead process made
+        // and a sweep removes loses its database as well. A drop that fails is told; the removal still counts.
+        if removed.is_ok() {
+            self.drop_database(name);
+        }
         removed
     }
 
@@ -346,6 +411,11 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
             self.drop_stage(name, &dir);
         }
         placed
+    }
+
+    fn database_url(&self, name: &str) -> Result<String, SandboxError> {
+        let urls = self.urls.lock().unwrap_or_else(|e| e.into_inner());
+        urls.get(name).map(|url| url.expose().to_string()).ok_or_else(|| SandboxError::Failed("no database".into()))
     }
 
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
@@ -621,6 +691,8 @@ mod tests {
         remotes: RefCell<Result<ExecOutput, SandboxError>>,
         /// What it answers for a repository named here (its `-C` path), instead of `remotes`.
         remotes_of: RefCell<std::collections::HashMap<String, Result<ExecOutput, SandboxError>>>,
+        /// The SQL each `psql` call was given on standard input, in order.
+        sql: RefCell<Vec<String>>,
     }
 
     impl Fake {
@@ -636,6 +708,7 @@ mod tests {
                 git_calls: RefCell::default(),
                 remotes: RefCell::new(out(1, "", "")),
                 remotes_of: RefCell::default(),
+                sql: RefCell::default(),
             }
         }
     }
@@ -654,7 +727,12 @@ mod tests {
                 }
                 return self.remotes.borrow().clone();
             }
-            assert_eq!((program, stdin), ("docker", None));
+            assert_eq!(program, "docker");
+            // Only the administrator's `psql` (`Db`) takes standard input: its SQL.
+            if let Some(sql) = stdin {
+                assert_eq!(args[..6], strings(&["exec", "-i", "-u", "postgres", "kiln-postgres", "psql"]), "{args:?}");
+                self.sql.borrow_mut().push(sql.to_string());
+            }
             self.calls.borrow_mut().push(args.to_vec());
             self.log.borrow_mut().push(format!("docker {}", args.join(" ")));
             if let Some(at) = args.iter().position(|a| a == "--env-file") {
@@ -712,6 +790,19 @@ mod tests {
         Docker::new(fake, Box::new(net), "kiln-toolchain:2".into())
     }
 
+    /// The made-up database secret of the tests with a database.
+    const DB_SECRET: &str = "made-up-db-secret";
+
+    /// `docker` with the shared Postgres's administrator, over the same fake runner.
+    fn db_docker<'a>(fake: &'a Fake, log: &Log) -> Docker<&'a Fake> {
+        let db =
+            crate::sandbox::db::Db::new(fake, crate::shared::source::SecretString::new(DB_SECRET.into()), crate::sandbox::db::DbLimits::new(20, 600).unwrap());
+        docker(fake, log).with_db(db)
+    }
+
+    /// The log line of a `psql` call of the administrator.
+    const PSQL: &str = "docker exec -i -u postgres kiln-postgres psql -X -q -At -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -d postgres";
+
     fn out(status: i32, stdout: &str, stderr: &str) -> Result<ExecOutput, SandboxError> {
         Ok(ExecOutput { status, stdout: stdout.into(), stderr: stderr.into() })
     }
@@ -734,8 +825,13 @@ mod tests {
             read_only_mounts: vec![("/srv/main".into(), "/opt/kiln/main".into())],
             image: None,
             caller: Caller::gate("WI-12", "red"),
-            database: true,
+            database: false,
         }
+    }
+
+    /// `spec` of a sandbox that asks for a database.
+    fn db_spec(source: &Path) -> SandboxSpec {
+        SandboxSpec { database: true, ..spec(source) }
     }
 
     const HARDENING: &[&str] = &[
@@ -794,7 +890,7 @@ mod tests {
         let log = Log::default();
         let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
         docker(&fake, &log).create(&spec(Path::new("/srv/repo"))).unwrap();
-        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", true);
+        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", false);
         create.extend(bind("/srv/repo", SOURCE_MOUNT));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
         create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
@@ -807,7 +903,7 @@ mod tests {
         assert_eq!(calls.len(), 3);
         // The network is prepared before the container exists; once it runs it is registered and given the spec's network.
         let log = log.borrow();
-        assert_eq!(log[0], "net prepare kiln-gate-1-a red db=true");
+        assert_eq!(log[0], "net prepare kiln-gate-1-a red db=false");
         assert!(log[1].starts_with("docker create "));
         assert_eq!(log[4..], ["net register kiln-gate-1-a red", r#"net set kiln-gate-1-a Registries(["registry.npmjs.org"])"#]);
         assert_eq!(log.len(), 6);
@@ -852,7 +948,7 @@ mod tests {
         let fake = Fake::new(&log, vec![ok(), ok()]);
         docker(&fake, &log).create(&spec(&work)).unwrap();
         let (work, common) = (work.to_string_lossy().into_owned(), format!("{}/main/.git", dir.path().display()));
-        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", true);
+        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", false);
         create.extend(bind(&work, SOURCE_MOUNT));
         create.extend(bind(&common, &common));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
@@ -1097,7 +1193,7 @@ mod tests {
         let fake = Fake::new(&log, vec![]);
         let net = Net { log: Rc::clone(&log), fail_prepare: true, fail_register: false, fail_set: false };
         assert_eq!(net_docker(&fake, net).create(&spec(Path::new("/srv/repo"))), Err(SandboxError::Failed("no network".into())));
-        assert_eq!(*log.borrow(), ["net prepare kiln-gate-1-a red db=true", "net forget kiln-gate-1-a"]);
+        assert_eq!(*log.borrow(), ["net prepare kiln-gate-1-a red db=false", "net forget kiln-gate-1-a"]);
         // create, start or the clone fails, or the run is interrupted: the container goes, and so does its network's state.
         for at in 0..3 {
             for failure in [out(1, "", "boom"), Err(SandboxError::Interrupted)] {
@@ -1125,6 +1221,103 @@ mod tests {
             assert_eq!(log[log.len() - 2..], tail, "{why}");
             assert_eq!(log.iter().any(|l| l.starts_with("net set")), fail_set, "{why}");
         }
+    }
+
+    #[test]
+    fn docker_create_makes_and_remove_drops_the_database() {
+        use crate::sandbox::db::{database_name, role_name, role_password};
+        let (role, database) = (role_name("WI-12").unwrap(), database_name("kiln-gate-1-a").unwrap());
+        let log = Log::default();
+        // The role, the database, then the container (create, start, clone); then its removal and the drop.
+        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok(), ok(), ok(), ok()]);
+        let docker = db_docker(&fake, &log);
+        docker.create(&db_spec(Path::new("/srv/repo"))).unwrap();
+        {
+            let log = log.borrow();
+            // The database exists before the container: the role first, then the database it owns, then the network.
+            assert_eq!(log[..3], [PSQL.to_string(), PSQL.to_string(), "net prepare kiln-gate-1-a red db=true".to_string()]);
+            let sql = fake.sql.borrow();
+            assert!(sql[0].contains(&format!("CREATE ROLE \"{role}\"")), "{}", sql[0]);
+            assert!(sql[1].starts_with(&format!("CREATE DATABASE \"{database}\" OWNER \"{role}\"")), "{}", sql[1]);
+            // The container says so, for the network control in any process: it keeps its network in state None.
+            assert!(log[3].starts_with("docker create ") && log[3].contains(" --label kiln.database=true "), "{}", log[3]);
+        }
+        let password = role_password(&crate::shared::source::SecretString::new(DB_SECRET.into()), "WI-12");
+        let url = format!("postgres://{role}:{password}@kiln-postgres:5432/{database}");
+        assert_eq!(docker.database_url("kiln-gate-1-a"), Ok(url));
+        assert_eq!(docker.database_url("kiln-gate-2-b"), Err(SandboxError::Failed("no database".into())), "only a sandbox it made has one");
+        // The password and the secret are never in an argument vector, and only the verifier goes to Postgres.
+        for line in log.borrow().iter().chain(fake.sql.borrow().iter()) {
+            assert!(!line.contains(&password) && !line.contains(DB_SECRET), "{line}");
+        }
+
+        docker.remove("kiln-gate-1-a").unwrap();
+        let log = log.borrow();
+        // The container goes first, then the database.
+        assert_eq!(log[log.len() - 3..], ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string()]);
+        assert_eq!(fake.sql.borrow().last().unwrap(), &format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);\n"));
+        assert_eq!(docker.database_url("kiln-gate-1-a"), Err(SandboxError::Failed("no database".into())));
+    }
+
+    #[test]
+    fn a_failed_create_drops_the_database_it_made_and_a_failed_drop_still_removes() {
+        // The container cannot start: it goes, its network's state goes, then its database.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), ok(), ok(), out(1, "", "boom"), ok(), ok()]);
+        let docker = db_docker(&fake, &log);
+        assert!(docker.create(&db_spec(Path::new("/srv/repo"))).is_err());
+        let tail = ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string()];
+        assert_eq!(log.borrow()[log.borrow().len() - 3..], tail);
+        assert!(fake.sql.borrow().last().unwrap().starts_with("DROP DATABASE IF EXISTS"));
+        assert!(docker.database_url("kiln-gate-1-a").is_err());
+        // The database cannot be made: no network, no container.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), out(1, "", "psql:<stdin>:1: ERROR:  53100: could not extend file\n")]);
+        let refused = db_docker(&fake, &log).create(&db_spec(Path::new("/srv/repo")));
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("database") && m.contains("53100")), "{refused:?}");
+        assert_eq!(*log.borrow(), [PSQL, PSQL]);
+        // A drop that fails is told, and the container's removal still counts.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
+        assert_eq!(db_docker(&fake, &log).remove("kiln-gate-1-a"), Ok(()));
+        assert_eq!(*log.borrow(), ["docker rm --force kiln-gate-1-a", "net forget kiln-gate-1-a", PSQL]);
+    }
+
+    #[test]
+    fn a_database_spec_without_a_work_item_is_refused() {
+        let no_work_item = SandboxSpec { caller: Caller::station(None, "implement"), ..db_spec(Path::new("/srv/repo")) };
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![]);
+        let refused = db_docker(&fake, &log).create(&no_work_item);
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("work item")), "{refused:?}");
+        assert!(log.borrow().is_empty() && fake.git_calls.borrow().is_empty(), "nothing is made or asked: {:?}", log.borrow());
+        // Nor is one made without the shared Postgres's administrator: fail closed.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![]);
+        let refused = docker(&fake, &log).create(&db_spec(Path::new("/srv/repo")));
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("database")), "{refused:?}");
+        assert!(log.borrow().is_empty());
+        // A sandbox without a database touches no database, made or removed.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
+        let plain = SandboxSpec { database: false, caller: Caller::station(None, "ideate"), ..db_spec(Path::new("/srv/repo")) };
+        docker(&fake, &log).create(&plain).unwrap();
+        assert!(!log.borrow().iter().any(|l| l.contains("psql")));
+    }
+
+    #[test]
+    fn two_sandboxes_of_one_work_item_get_two_databases_of_its_role() {
+        use crate::sandbox::db::{database_name, role_name};
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(); 10]);
+        let docker = db_docker(&fake, &log);
+        docker.create(&db_spec(Path::new("/srv/repo"))).unwrap();
+        docker.create(&SandboxSpec { name: "kiln-gate-2-b".into(), caller: Caller::gate("WI-12", "green"), ..db_spec(Path::new("/srv/repo")) }).unwrap();
+        let (a, b) = (docker.database_url("kiln-gate-1-a").unwrap(), docker.database_url("kiln-gate-2-b").unwrap());
+        let role = role_name("WI-12").unwrap();
+        assert!(a.starts_with(&format!("postgres://{role}:")) && b.starts_with(&format!("postgres://{role}:")));
+        assert!(a.ends_with(&database_name("kiln-gate-1-a").unwrap()) && b.ends_with(&database_name("kiln-gate-2-b").unwrap()));
+        assert_ne!(a, b);
     }
 
     #[test]
@@ -1527,6 +1720,125 @@ mod tests {
         assert_eq!(docker.exec(&name, ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(30)), Err(SandboxError::NotFound));
         assert_eq!(docker.remove(&name), Ok(()), "gone already");
         assert!(!docker.list_named("live-docker-").unwrap().contains(&name));
+    }
+
+    /// A throwaway internal network that a throwaway Postgres joins as the container is prepared, for the live database test.
+    struct LiveDbNet {
+        network: String,
+        postgres: String,
+    }
+
+    impl NetworkControl for LiveDbNet {
+        fn prepare(&self, _name: &str, _caller: &Caller, _needs_db: bool) -> Result<String, SandboxError> {
+            for args in [vec!["network", "create", "--internal", &self.network], vec!["network", "connect", &self.network, &self.postgres]] {
+                let done = crate::sandbox::Process.run("docker", &strings(&args), None, Duration::from_secs(60))?;
+                if done.status != 0 {
+                    return Err(SandboxError::Failed(done.stderr));
+                }
+            }
+            Ok(self.network.clone())
+        }
+        fn register(&self, _name: &str, _caller: &Caller) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn set(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
+            Ok(())
+        }
+        fn forget(&self, _name: &str) {
+            let _ = crate::sandbox::Process.run(
+                "docker",
+                &strings(&["network", "disconnect", "--force", &self.network, &self.postgres]),
+                None,
+                Duration::from_secs(60),
+            );
+            let _ = crate::sandbox::Process.run("docker", &strings(&["network", "rm", &self.network]), None, Duration::from_secs(60));
+        }
+    }
+
+    /// Removes the live test's containers and network however it ends.
+    struct LiveCleanup(Vec<String>, String);
+
+    impl Drop for LiveCleanup {
+        fn drop(&mut self) {
+            for container in &self.0 {
+                let _ = std::process::Command::new("docker").args(["rm", "--force", "--volumes", container]).output();
+            }
+            let _ = std::process::Command::new("docker").args(["network", "rm", &self.1]).output();
+        }
+    }
+
+    /// Needs Docker, `kiln-toolchain:2` and `postgres:18.7`; makes and removes a throwaway Postgres, network and sandbox:
+    /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker::tests::a_sandbox_reaches_its_own_database_as_the_restricted_user_live --ignored`.
+    /// A sandbox made with `database: true` gets a database of its work item's role, which the restricted user reaches with
+    /// the `DATABASE_URL` from the exec's environment file (never an argument); removing the sandbox drops the database.
+    #[test]
+    #[ignore]
+    fn a_sandbox_reaches_its_own_database_as_the_restricted_user_live() {
+        let pid = std::process::id();
+        let (name, postgres, network) = (format!("live-docker-db-{pid}"), format!("live-docker-db-{pid}-pg"), format!("live-docker-db-{pid}-net"));
+        let _cleanup = LiveCleanup(vec![name.clone(), postgres.clone()], network.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let admin_env = dir.path().join("admin.env");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&admin_env)
+            .and_then(|mut f| f.write_all(b"POSTGRES_PASSWORD=made-up-admin-password\n"))
+            .unwrap();
+        let started = std::process::Command::new("docker")
+            .args(["run", "--detach", "--name", &postgres, "--env-file", &admin_env.to_string_lossy(), "postgres:18.7"])
+            .output()
+            .unwrap();
+        assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        while !std::process::Command::new("docker")
+            .args(["exec", &postgres, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+        {
+            assert!(std::time::Instant::now() < deadline, "postgres never became ready");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let db = crate::sandbox::db::Db::new(
+            crate::sandbox::Process,
+            crate::shared::source::SecretString::new(DB_SECRET.into()),
+            crate::sandbox::db::DbLimits::new(5, 60).unwrap(),
+        )
+        .in_container(&postgres);
+        let docker =
+            Docker::new(crate::sandbox::Process, Box::new(LiveDbNet { network: network.clone(), postgres: postgres.clone() }), "kiln-toolchain:2".into())
+                .with_db(db);
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        host_git(&repo, &["init", "-q", "-b", "main"]);
+        docker.create(&SandboxSpec { database: true, ..live_spec(&name, &repo, vec![]) }).unwrap();
+        let url = docker.database_url(&name).unwrap();
+        let database = crate::sandbox::db::database_name(&name).unwrap();
+        assert!(url.starts_with(&format!("postgres://{}:", crate::sandbox::db::role_name("WI-12").unwrap())) && url.ends_with(&database));
+        let run =
+            |user: ExecUser, env: &[(String, String)], argv: &[&str]| docker.exec(&name, user, env, None, &strings(argv), Duration::from_secs(60)).unwrap();
+        assert_eq!(run(ExecUser::Root, &[], &["useradd", "-u", "2001", "-M", "station"]).status, 0);
+        let env = [("DATABASE_URL".to_string(), url.clone())];
+        let own = run(ExecUser::Uid(2001), &env, &["sh", "-c", "psql \"$DATABASE_URL\" -X -At -c 'select current_user, current_database()'"]);
+        assert_eq!(own.status, 0, "{}", own.stderr);
+        assert_eq!(own.stdout.trim(), format!("{}|{database}", crate::sandbox::db::role_name("WI-12").unwrap()));
+        // Without the URL's password, the database is not reached.
+        let bare = run(ExecUser::Uid(2001), &[], &["sh", "-c", &format!("PGCONNECT_TIMEOUT=5 psql -w -h {postgres} -U kiln_wi_x -d {database} -c 'select 1'")]);
+        assert_ne!(bare.status, 0);
+        let exists = || {
+            let out = std::process::Command::new("docker")
+                .args(["exec", "-u", "postgres", &postgres, "psql", "-At", "-c", &format!("SELECT count(*) FROM pg_database WHERE datname = '{database}'")])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        assert_eq!(exists(), "1");
+        docker.remove(&name).unwrap();
+        assert_eq!(exists(), "0", "the database went with the sandbox");
+        assert!(docker.database_url(&name).is_err());
     }
 
     /// Needs Docker and `kiln-toolchain:2`: a bind mount whose source is missing fails the create (with `-v` it would have

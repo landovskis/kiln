@@ -13,6 +13,9 @@ use crate::sandbox::runner::{StationJob, StationMode, StationRun};
 use crate::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 use crate::store::Store;
 
+/// What the fake's `database_url` gives: the shape `Docker` makes on the shared Postgres (made-up role and password).
+pub(crate) const DATABASE_URL: &str = "postgres://kiln_wi_x:pw@kiln-postgres:5432/kiln_db_y";
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Call {
     Create(SandboxSpec),
@@ -22,6 +25,7 @@ pub(crate) enum Call {
     List(String),
     Put { name: String, dest: String, bytes: Vec<u8> },
     Get { name: String, src: String, max: u64 },
+    DatabaseUrl(String),
 }
 
 /// A scripted sandbox: setup commands succeed, `claude` and `pkill` answer what the test set, and every call is
@@ -61,8 +65,8 @@ pub(crate) struct Fake {
     pub(crate) commits: String,
     /// What `put_file` answers.
     pub(crate) put: Result<(), SandboxError>,
-    /// What `provision.sh` prints.
-    pub(crate) provision_stdout: String,
+    /// What `database_url` answers.
+    pub(crate) database: Result<String, SandboxError>,
     /// The status and stderr of a failing `provision.sh`.
     pub(crate) provision_fails: Option<(i32, String)>,
     /// The networks `set_network` refuses.
@@ -97,7 +101,7 @@ impl Fake {
             grep_script: RefCell::default(),
             commits: "2".to_string(),
             put: Ok(()),
-            provision_stdout: "installing\nDATABASE_URL=postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg\n".to_string(),
+            database: Ok(DATABASE_URL.to_string()),
             network_fails: Vec::new(),
             put_fails_at: None,
             provision_fails: None,
@@ -159,7 +163,7 @@ impl Sandbox for Fake {
         match (user, argv[0].as_str()) {
             (ExecUser::Root, "bash") => Ok(match &self.provision_fails {
                 Some((status, stderr)) => ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() },
-                None => ExecOutput { status: 0, stdout: self.provision_stdout.clone(), stderr: String::new() },
+                None => ExecOutput { status: 0, stdout: "provision: installing\n".to_string(), stderr: String::new() },
             }),
             (ExecUser::Uid(_), "cargo" | "npm") => ok,
             (ExecUser::Uid(_), "timeout") => self.claude.clone(),
@@ -222,6 +226,11 @@ impl Sandbox for Fake {
             Some((_, bytes)) => Ok(bytes.clone()),
             None => self.bundle.clone(),
         }
+    }
+
+    fn database_url(&self, name: &str) -> Result<String, SandboxError> {
+        self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
+        self.database.clone()
     }
 }
 
