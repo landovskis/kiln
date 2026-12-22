@@ -20,7 +20,7 @@ use crate::gates::sandbox::{
 use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::Caller;
 use crate::sandbox::runner::{StationJob, clip, describe, interrupted_run, setup_commands, work_item};
-use crate::sandbox::runner_scan::{KeyForms, Refusal};
+use crate::sandbox::runner_scan::{KeyForms, refused_run};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
 
 /// The role `provision.sh` is given: which tools the sandbox gets.
@@ -91,10 +91,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     // Everything read from the host is read before the sandbox exists.
     let script =
         std::fs::read(&provisioning.gate.provision_script).map_err(|e| refuse("the script", &format!("the provision script cannot be read: {e}"), secrets))?;
-    let keys = KeyForms::read(provisioning.api_key_file).map_err(|r| match r {
-        Refusal::Interrupted => interrupted_run(),
-        Refusal::At(place) => (format!("REFUSED credential scan: {place}"), format!("credential scan failed at {place}")),
-    })?;
+    let keys = KeyForms::read(provisioning.api_key_file).map_err(|refusal| refused_run(&refusal))?;
     let spec = SandboxSpec {
         name: name.to_string(),
         source_repo: workspace.to_path_buf(),
@@ -779,15 +776,25 @@ mod tests {
         let run_with = |fake: &Fake, file: &Path| run_provisioned_with(fake, &store, Station::Implement, Role::Gate, Path::new(WORKSPACE), file);
         let fake = implementer_fake();
         let run = run_with(&fake, &dir.path().join("missing"));
-        assert_eq!(reason(&run), "REFUSED credential scan: list");
+        let missing = format!("the API key cannot be looked for: secret file {} is missing", dir.path().join("missing").display());
+        assert_eq!(reason(&run), missing);
+        assert!(!run.wasted);
         assert!(!fake.calls().iter().any(|c| matches!(c, Call::Create(_) | Call::Exec { .. })), "{:#?}", labels(&fake));
         // Gone while the station ran: nothing leaves.
+        let file = api_key_file(dir.path());
+        // Readable by others: the message names the file and its mode, never the value.
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let run = run_with(&implementer_fake(), &file);
+        let text = reason(&run);
+        assert!(text.contains(file.to_str().unwrap()) && text.contains("0644") && !text.contains("REFUSED"), "{text}");
+        assert!(!format!("{run:?}{:?}", store.attempts()).contains(API_KEY));
         let file = api_key_file(dir.path());
         let mut fake = implementer_fake();
         let gone = file.clone();
         fake.meanwhile = Box::new(move || std::fs::remove_file(&gone).unwrap());
         let run = run_with(&fake, &file);
-        assert_eq!(reason(&run), "REFUSED credential scan: list");
+        assert_eq!(reason(&run), format!("the API key cannot be looked for: secret file {} is missing", file.display()));
+        assert!(!run.wasted);
         assert!(run.bundle.is_none() && run.result.is_none() && !labels(&fake).contains(&"get".to_string()));
         // Replaced while the station ran: the new key is looked for too.
         let second = "sk-ant-api03-ANOTHERVALUE0123456789abcdef";
@@ -807,8 +814,6 @@ mod tests {
         let cases: Vec<(&str, Breaks, &str)> = vec![
             ("object 3", Box::new(|f| f.script_status = vec![("object", 3)]), "bundle"),
             ("the objects cannot be read", Box::new(|f| f.bundle = Err(SandboxError::Failed("too large".into()))), "bundle"),
-            ("pkill", Box::new(|f| f.pkill_status = 2), "answer"),
-            ("pgrep fails", Box::new(|f| f.pgrep_status = 2), "answer"),
             ("error", Box::new(|f| f.exec_error = Some(("pkill".into(), SandboxError::TimedOut))), "answer"),
         ];
         for (what, set, place) in cases {
@@ -828,6 +833,37 @@ mod tests {
             let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
             assert_eq!(reason(&run), crate::sandbox::runner::INTERRUPTED_REASON);
         }
+    }
+
+    #[test]
+    fn a_missing_or_failing_tool_is_the_sandboxes_fault_and_no_wasted_run() {
+        let (_dir, store) = new_store();
+        let missing = |tool: &'static str| move |f: &mut Fake| f.exec_error = Some((tool.into(), SandboxError::NotFound));
+        type Breaks = Box<dyn Fn(&mut Fake)>;
+        let cases: Vec<(&str, Breaks)> = vec![
+            ("pkill could not be run", Box::new(missing("pkill"))),
+            ("pgrep could not be run", Box::new(missing("pgrep"))),
+            ("pkill exited 127", Box::new(|f| f.pkill_status = 127)),
+            ("pkill exited 2", Box::new(|f| f.pkill_status = 2)),
+            ("pgrep exited 2", Box::new(|f| f.pgrep_status = 2)),
+            // At the look before the bundle is published.
+            ("pgrep exited 3", Box::new(|f| *f.pgrep_script.borrow_mut() = vec![1, 3])),
+        ];
+        for (what, set) in cases {
+            let mut fake = implementer_fake();
+            set(&mut fake);
+            let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+            assert_eq!(reason(&run), format!("sandbox fault: the credential scan could not run: {what}"));
+            assert!(!run.wasted, "{what}: the model did nothing wrong");
+            // It still lets nothing out.
+            assert!(run.bundle.is_none() && run.result.is_none() && run.files.is_empty(), "{what}");
+            let list = labels(&fake);
+            assert!(!list.contains(&"get".to_string()) && !list.contains(&"root sh publish".to_string()), "{what}: {list:#?}");
+        }
+        // A key that was found is the model's doing, and counts.
+        let mut fake = implementer_fake();
+        fake.files = vec![("/opt/kiln/scan/objects.txt".into(), API_KEY.into())];
+        assert!(run_provisioned(&fake, &store, Station::Implement, Role::Gate).wasted);
     }
 
     #[test]
@@ -873,7 +909,6 @@ mod tests {
             ("the bundle's head is not the scanned commit", Box::new(|f| f.script_status = vec![("verify", 5)])),
             ("verify fails", Box::new(|f| f.script_status = vec![("verify", 3)])),
             ("a process of the station's user is left", Box::new(|f| *f.pgrep_script.borrow_mut() = vec![1, 0])),
-            ("pgrep fails", Box::new(|f| *f.pgrep_script.borrow_mut() = vec![1, 2])),
             ("publish fails", Box::new(|f| f.script_status = vec![("publish", 3)])),
         ];
         for (what, set) in cases {
@@ -884,7 +919,7 @@ mod tests {
             assert!(run.bundle.is_none() && run.result.is_none(), "{what}");
             let list = labels(&fake);
             assert!(!list.contains(&"get".to_string()), "{what}");
-            if what == "a process of the station's user is left" || what == "pgrep fails" {
+            if what == "a process of the station's user is left" {
                 assert!(!list.contains(&"root sh publish".to_string()), "{what}: nothing is published");
             }
         }

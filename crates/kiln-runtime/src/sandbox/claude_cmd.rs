@@ -2,7 +2,7 @@
 //!
 //! The flags are the ones phase 0 verified (`probes/headless.sh`, `probes/restricted-claude.sh`): `-p`, stream-json
 //! with `--verbose`, `--json-schema` without `$schema`, `--setting-sources project`, `--strict-mcp-config`, and never
-//! `--bare`. `--settings` names the station's own file, which `--setting-sources project` leaves out.
+//! `--bare`. `--settings` carries the station's own settings, since `--setting-sources project` reads no file of its user.
 
 use kiln_core::provider::Station;
 
@@ -201,7 +201,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
         argv.push("--json-schema".to_string());
         argv.push(schema.to_string());
     }
-    argv.extend(["--setting-sources", "project", "--settings", SETTINGS_PATH, "--strict-mcp-config", "--model"].map(String::from));
+    argv.extend(["--setting-sources", "project", "--settings", SETTINGS, "--strict-mcp-config", "--model"].map(String::from));
     argv.push(cfg.model.clone());
     argv.push("--allowedTools".to_string());
     argv.extend(allowed_tools(station, cfg));
@@ -216,11 +216,10 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     Ok(StationCommand { argv, env: station_env(), marker })
 }
 
-/// The station's own Claude settings, written when its user is made (`runner::setup_commands`) and named to Claude by `build`.
-pub const SETTINGS_PATH: &str = "/home/station/.claude/settings.json";
-/// Before WebFetch reads a page, Claude Code asks api.anthropic.com itself (not the base URL) whether the page's domain is safe. A
+/// The station's own Claude settings, given in the command itself: a file in the station's home could be changed by what its user runs
+/// before Claude starts (the fetch of the dependencies). Before WebFetch reads a page, Claude Code asks api.anthropic.com itself (not the base URL) whether the page's domain is safe. A
 /// station has no route there, so without this every WebFetch would fail on the question.
-pub const SETTINGS: &str = r#"{"skipWebFetchPreflight":true}"#;
+const SETTINGS: &str = r#"{"skipWebFetchPreflight":true}"#;
 
 /// What a station's Claude is started with to reach the provider: the proxy's provider port as its base URL, and a placeholder for
 /// the key, which the proxy replaces with the real one. The rest keeps Claude from calling other hosts, which it could not reach.
@@ -363,7 +362,7 @@ mod tests {
             s("--setting-sources"),
             s("project"),
             s("--settings"),
-            s("/home/station/.claude/settings.json"),
+            s(r#"{"skipWebFetchPreflight":true}"#),
             s("--strict-mcp-config"),
             s("--model"),
             s("claude-sonnet-5-5"),

@@ -1,19 +1,24 @@
 //! The credential scan of a provisioned station: a second check, since no sandbox holds the provider's API key (the proxy adds it,
 //! outside). What the station answered, the commits about to be exported and the files read out are looked through for the key's value
-//! and its reversed, hex and base64 forms. The key is read from its file on the host, before the station runs and again after it (it
+//! and its reversed, hex (either case) and base64 forms (at any alignment). The key is read from its file on the host, before the station runs and again after it (it
 //! may have been replaced meanwhile), and the looking is done on the host: a list of the values in the sandbox would put the key
 //! where no container may have it. Root in the sandbox only writes the objects out raw, and the host reads them. A hit, or any
-//! failure of the scan, refuses the run, saying only where (`list`, `answer` or `bundle`), never what.
+//! failure of the scan, refuses the run and lets nothing out. A hit says only where (`answer` or `bundle`), never what; a key file that
+//! cannot be used and a tool of the sandbox that is missing or fails say so instead ([`Refusal`]).
 //!
-//! Known limit: a value can leave in a form that this scan cannot see (split across lines, encrypted, base64 at another alignment, in
-//! a binary file's compressed data).
+//! What the scan cannot see:
+//! - a value split up: over lines, files, commits or pieces of an answer, or with other characters between its own;
+//! - a value encrypted, or changed in any way but the forms above (another encoding, base64 of its reverse, hex with separators);
+//! - a value in compressed data: a picture, an archive, a compressed file in a commit.
+//!
+//! That is why no sandbox holds the key in the first place.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::gates::sandbox::CLONE;
 use crate::sandbox::db::{base64, hex};
-use crate::sandbox::runner::BUNDLE_PATH;
+use crate::sandbox::runner::{BUNDLE_PATH, interrupted_run};
 use crate::sandbox::{ExecUser, Sandbox, SandboxError};
 use crate::shared::source::SecretString;
 
@@ -51,16 +56,20 @@ impl KeyForms {
 
     /// Reads the file again and looks for what it holds now as well as for what it held before.
     fn read_again(&mut self) -> Result<(), Refusal> {
-        let key = SecretString::from_owner_only_file(&self.file).map_err(|_| Refusal::At("list"))?;
+        // The errors name the file and never hold its value.
+        let key = SecretString::from_owner_only_file(&self.file).map_err(Refusal::Key)?;
         let value = key.expose();
         if value.len() < MIN_FORM {
-            return Err(Refusal::At("list"));
+            return Err(Refusal::Key(format!("secret file {} holds fewer than {MIN_FORM} characters, which is no API key", self.file.display())));
         }
-        let standard = base64(value.as_bytes());
-        let url_safe = standard.replace('+', "-").replace('/', "_");
-        let unpadded = [&standard, &url_safe].map(|text| text.trim_end_matches('=').to_string());
-        // The unpadded forms are the start of the padded ones, so they find those too.
-        for form in [value.to_string(), value.chars().rev().collect(), hex(value.as_bytes())].into_iter().chain(unpadded) {
+        let lower_hex = hex(value.as_bytes());
+        let mut forms = vec![value.to_string(), value.chars().rev().collect(), lower_hex.to_uppercase(), lower_hex];
+        for offset in 0..3 {
+            let standard = base64_at(value.as_bytes(), offset);
+            forms.push(standard.replace('+', "-").replace('/', "_"));
+            forms.push(standard);
+        }
+        for form in forms {
             if !self.forms.contains(&form) {
                 self.forms.push(form);
             }
@@ -77,6 +86,15 @@ impl KeyForms {
         }
         bytes.iter().enumerate().any(|(at, byte)| starts[usize::from(*byte)] && self.forms.iter().any(|form| bytes[at..].starts_with(form.as_bytes())))
     }
+}
+
+/// The base64 (standard alphabet) of `value` where `offset` (0 to 2) bytes come before it in its group of three: only the characters
+/// that `value` alone decides, so it is in the base64 of anything that holds `value` at that alignment, padded or not.
+fn base64_at(value: &[u8], offset: usize) -> String {
+    let shifted = [&[0u8; 2][..offset], value].concat();
+    let coded = base64(&shifted);
+    // A character is 6 bits: those before the first whole one, and the last when it also holds bits of what follows, are left out.
+    coded[(offset * 8).div_ceil(6)..shifted.len() * 8 / 6].to_string()
 }
 
 /// The start of every root script: `$1` the base, `$2` the repository (its `.git` is the git directory), `$3` the scan directory;
@@ -174,11 +192,25 @@ rm -f "$tmp"
 exit 3"#;
 
 /// Why a scan step stopped the run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Interrupted,
-    /// Where: `list`, `answer` or `bundle`.
+    /// The key was found, or the station's work could not be scanned: `answer` or `bundle`.
     At(&'static str),
+    /// The key's file cannot be used, so there is nothing to look for: why, with the file's path.
+    Key(String),
+    /// A tool the scan needs is missing from the sandbox or fails: which, and how. The station's work has no part in it.
+    Fault(String),
+}
+
+/// The reason and the attempt row's detail of a run that `refusal` stopped.
+pub(crate) fn refused_run(refusal: &Refusal) -> (String, String) {
+    match refusal {
+        Refusal::Interrupted => interrupted_run(),
+        Refusal::At(place) => (format!("REFUSED credential scan: {place}"), format!("credential scan refused the {place}")),
+        Refusal::Key(why) => (format!("the API key cannot be looked for: {why}"), "the API key file cannot be used".to_string()),
+        Refusal::Fault(what) => (format!("sandbox fault: the credential scan could not run: {what}"), format!("credential scan could not run: {what}")),
+    }
 }
 
 /// What the scan left for the export.
@@ -227,6 +259,20 @@ fn scan_objects(sandbox: &dyn Sandbox, name: &str, path: &str, keys: &KeyForms) 
     }
 }
 
+/// `pkill` or `pgrep` (`argv[0]`), which both say 0 for a match and 1 for none: whether something matched. Anything else, a tool that is
+/// not there included, is the sandbox's fault. One that hangs may be held up by the processes of the station, so it is not.
+fn matched(sandbox: &dyn Sandbox, name: &str, user: ExecUser, argv: &[String], place: &'static str) -> Result<bool, Refusal> {
+    let tool = &argv[0];
+    match sandbox.exec(name, user, &[], None, argv, SCAN_TIMEOUT) {
+        Ok(output) if output.status == 0 => Ok(true),
+        Ok(output) if output.status == 1 => Ok(false),
+        Ok(output) => Err(Refusal::Fault(format!("{tool} exited {}", output.status))),
+        Err(SandboxError::Interrupted) => Err(Refusal::Interrupted),
+        Err(SandboxError::TimedOut) => Err(Refusal::At(place)),
+        Err(SandboxError::NotFound | SandboxError::Failed(_)) => Err(Refusal::Fault(format!("{tool} could not be run"))),
+    }
+}
+
 /// How often the model's processes are killed before the scan gives up on there being none left.
 const KILL_TRIES: u32 = 20;
 
@@ -246,17 +292,11 @@ pub(crate) fn scan_run(
     let mut none_left = false;
     for _ in 0..KILL_TRIES {
         // The user's own kill: root in the container has no capability to signal another user's processes. Whatever they do to it,
-        // only root's pgrep says that nobody is left. pkill exits 1 when nothing matched; pgrep exits 1 when nobody is left.
-        if !matches!(run_as(sandbox, name, user, &args(&["pkill", "-KILL", "-u", &uid]), "answer")?.0, 0 | 1) {
-            return Err(Refusal::At("answer"));
-        }
-        match root(sandbox, name, &args(&["pgrep", "-u", &uid]), "answer")? {
-            1 => {
-                none_left = true;
-                break;
-            }
-            0 => {}
-            _ => return Err(Refusal::At("answer")),
+        // only root's pgrep says that nobody is left.
+        matched(sandbox, name, user, &args(&["pkill", "-KILL", "-u", &uid]), "answer")?;
+        if !matched(sandbox, name, ExecUser::Root, &args(&["pgrep", "-u", &uid]), "answer")? {
+            none_left = true;
+            break;
         }
     }
     if !none_left {
@@ -295,7 +335,7 @@ pub(crate) fn scan_run(
         return Err(Refusal::At("bundle"));
     }
     scan_objects(sandbox, name, BUNDLE_OBJECTS_PATH, keys)?;
-    if root(sandbox, name, &args(&["pgrep", "-u", &uid]), "bundle")? != 1 {
+    if matched(sandbox, name, ExecUser::Root, &args(&["pgrep", "-u", &uid]), "bundle")? {
         return Err(Refusal::At("bundle"));
     }
     if root(sandbox, name, &script(PUBLISH_SCRIPT, &[SCAN_DIR, BUNDLE_PATH]), "bundle")? != 0 {
@@ -325,44 +365,58 @@ mod tests {
     fn the_scan_looks_for_the_api_keys_values() {
         let dir = tempfile::tempdir().unwrap();
         let keys = KeyForms::read(&key_file(dir.path(), &format!("{ODD}\n"))).unwrap();
-        // The value and its forms, made here by other means than the scan's.
-        let coded = |url_safe: bool| {
-            let function = if url_safe { "urlsafe_b64encode" } else { "b64encode" };
-            let code = format!("import base64,sys;print(base64.{function}(sys.argv[1].encode()).decode())");
-            let out = Command::new("python3").args(["-I", "-c", &code, ODD]).output().unwrap();
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        let (standard, url_safe) = (coded(false), coded(true));
-        assert!(standard.contains('+') && standard.contains('/') && standard.ends_with('=') && standard != url_safe, "{standard}");
         let forms = [
             ODD.to_string(),
             ODD.chars().rev().collect(),
             ODD.bytes().map(|b| format!("{b:02x}")).collect(),
-            standard.trim_end_matches('=').to_string(),
-            url_safe.trim_end_matches('=').to_string(),
-            standard,
-            url_safe,
+            ODD.bytes().map(|b| format!("{b:02X}")).collect(),
         ];
         for form in &forms {
             assert!(keys.found_in(form.as_bytes()), "{form}");
             assert!(keys.found_in(&[&[0u8, 255][..], b"s", form.as_bytes(), &[0u8][..]].concat()), "{form} between other bytes");
-            assert!(!keys.found_in(&form.as_bytes()[..form.trim_end_matches('=').len() - 1]), "all of {form} or nothing");
+            assert!(!keys.found_in(&form.as_bytes()[..form.len() - 1]), "all of {form} or nothing");
         }
         assert!(!keys.found_in(b"") && !keys.found_in(b"sk-ant-api03-another-key-altogether"));
         assert!(!format!("{keys:?}").contains("MADE"), "never printed: {keys:?}");
     }
 
     #[test]
+    fn base64_is_found_at_every_alignment_whatever_stands_around_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        // Values of every length modulo three.
+        for cut in 0..3 {
+            let value = &ODD[..ODD.len() - cut];
+            let keys = KeyForms::read(&key_file(dir.path(), value)).unwrap();
+            // Encoded here by other means than the scan's: what stands before and after the value changes the edge characters only.
+            let code = "import base64,sys\nfor before in ('','a','ab','abc','\\xff\\xfe'):\n for after in ('','\\n','zz','\\xff'):\n  text=(before+sys.argv[1]+after).encode('latin-1')\n  print(base64.b64encode(text).decode());print(base64.urlsafe_b64encode(text).decode())";
+            let out = Command::new("python3").args(["-I", "-c", code, value]).output().unwrap();
+            let coded = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(coded.lines().count(), 40, "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(coded.contains('+') && coded.contains('/') && coded.contains('-') && coded.contains('_') && coded.contains('='));
+            for text in coded.lines() {
+                assert!(keys.found_in(text.as_bytes()), "{value}: {text}");
+                assert!(!keys.found_in(&text.as_bytes()[..text.len() / 2]), "all of the value or nothing: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn a_key_file_that_cannot_be_read_or_holds_no_key_refuses() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(KeyForms::read(&dir.path().join("missing")), Err(Refusal::At("list")));
+        // Each says what is wrong with which file, and never what is in it.
+        let refused = |file: &Path, why: &str| {
+            let Err(Refusal::Key(text)) = KeyForms::read(file) else { panic!("{why}: not refused for the file") };
+            assert!(text.contains(file.to_str().unwrap()) && text.contains(why), "{text}");
+            text
+        };
+        refused(&dir.path().join("missing"), "is missing");
         // Nothing, or too little to look for: it would be found nowhere, or everywhere.
-        for value in ["", "\n", "sk-ant-short"] {
-            assert_eq!(KeyForms::read(&key_file(dir.path(), value)), Err(Refusal::At("list")), "{value:?}");
+        for (value, why) in [("", "is empty"), ("\n", "is empty"), ("sk-ant-short", "fewer than 16 characters")] {
+            assert!(!refused(&key_file(dir.path(), value), why).contains("sk-ant"));
         }
         let file = key_file(dir.path(), TOKEN);
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(KeyForms::read(&file), Err(Refusal::At("list")), "a key others can read");
+        assert!(!refused(&file, "0644").contains(TOKEN), "a key others can read");
     }
 
     #[test]
@@ -374,7 +428,7 @@ mod tests {
         keys.read_again().unwrap();
         assert!(keys.found_in(TOKEN.as_bytes()) && keys.found_in(second.as_bytes()));
         std::fs::remove_file(dir.path().join("api-key")).unwrap();
-        assert_eq!(keys.read_again(), Err(Refusal::At("list")));
+        assert!(matches!(keys.read_again(), Err(Refusal::Key(why)) if why.contains("is missing")));
     }
 
     fn found(dump: &Path) -> bool {

@@ -2666,6 +2666,34 @@ mod tests {
         let out = ClaudeStations { cfg: &cfg, runner: &runner, root: dir.path(), sandbox: &signed_out, store: &store, now: &now, secrets: &[] };
         let Ran::Stop(stop) = out.plan(&i, &texts(), Flow::Code, None) else { panic!("a login error must stop the pass") };
         assert_eq!(stop.phrase, "Claude login failed");
+        // A key the provider refuses, through a whole pass over two issues: it stops at the first.
+        let refused = PlannerSandbox {
+            answer: String::new(),
+            raw: Some(include_str!("../../../kiln-core/tests/fixtures/claude-key-refused.jsonl").to_string()),
+            prompts: RefCell::default(),
+        };
+        let out = ClaudeStations { cfg: &cfg, runner: &runner, root: dir.path(), sandbox: &refused, store: &store, now: &now, secrets: &[] };
+        let recorded = |n| named(n, &["S-feasible"], vec![feasible_record(Flow::Code)]);
+        let mut queue = FakeQueue::new(vec![vec![]]);
+        queue.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"])];
+        let (mut queue_cfg, trust) = (config(vec![crate::shared::testutil::project("p", false)]), Trust::new([TRUSTED.to_string()]));
+        queue_cfg.caps_in_flight = 5;
+        let (reader, writer) = (SeqReader::new(vec![vec![recorded(1)], vec![recorded(2)]]), FakeWriter::default());
+        let env = IntakeEnv {
+            cfg: &queue_cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &out,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets: &[],
+            dry_run: false,
+        };
+        let report = plan_once(&env, &queue, &IntakeOpts::default());
+        assert_eq!(report.stopped.as_deref(), Some("Claude login failed"), "{report:?}");
+        assert_eq!(refused.prompts.borrow().len(), 1, "the second issue is never tried");
+        assert!(writer.calls.borrow().is_empty(), "{:?}", writer.calls.borrow());
         // The whole path: the text it answered is checked and posted by `plan_issue`.
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::one(issue(vec![]));

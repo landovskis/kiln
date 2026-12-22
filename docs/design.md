@@ -331,8 +331,9 @@ a station outputs, is untrusted.
   - Pushes are made as the factory's own identity on the code host.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
   - A comment counts as a person's only if its author is in `allowed_authors`.
-- **Secret files.** Token and secret files must have mode 0600 (`[sandbox]`'s may also have 0400) and are refused otherwise. No secret, address or payload
-  is ever written to the log.
+- **Secret files.** Token and secret files must have mode 0600 (`[sandbox]`'s may also have 0400) and are refused otherwise.
+  `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
+  source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
 - **The GUI.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
   with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.

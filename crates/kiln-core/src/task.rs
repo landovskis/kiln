@@ -37,7 +37,7 @@ pub enum Ran {
         guard: &'static str,
         why: String,
     },
-    /// The whole pass ends (signed out, limit reached).
+    /// The whole pass ends (API key refused, limit reached).
     Stop(Stop),
 }
 

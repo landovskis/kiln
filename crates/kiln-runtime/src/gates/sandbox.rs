@@ -1374,7 +1374,11 @@ mod tests {
         for tool in ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@latest install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        assert!(script.contains("for tool in just git python3 lsof"), "a presence check");
+        let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
+        for tool in ["just", "git", "python3", "lsof", "pkill", "pgrep"] {
+            assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
+        }
+        assert!(image.contains("procps"), "pkill and pgrep");
         // The database is the shared Postgres's (`Docker::create`): provision.sh starts none and prints no URL.
         for gone in ["PG_", "pg_ctl", "initdb", "DATABASE_URL", "psql"] {
             assert!(!script.contains(gone), "{gone} in provision.sh");

@@ -18,7 +18,7 @@ use crate::sandbox::{ExecOutput, ExecUser, Sandbox, SandboxError};
 const SCRIPT: &str = include_str!("../../scripts/selfcheck.sh");
 
 /// The checks the script must report, once each.
-pub(crate) const EXPECTED: [&str; 9] = [
+pub(crate) const EXPECTED: [&str; 10] = [
     "host-credential-folders",
     "main-checkout",
     "no-token-env",
@@ -28,8 +28,9 @@ pub(crate) const EXPECTED: [&str; 9] = [
     "host-loopback",
     "no-outside-dns",
     "no-direct-route",
+    "process-tools",
 ];
-/// The script makes up to seven 5-second connection tries and a 20-second name lookup.
+/// The script makes up to seven 5-second connection tries and two 20-second name lookups.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a sandbox error is kept in a problem.
 const DETAIL_MAX_CHARS: usize = 200;
@@ -432,6 +433,18 @@ mod tests {
 
     /// Runs the script on the host with only the programs in `tools` (name, shell body) on its PATH, beside the shell's own needs.
     fn script_with(tools: &[(&str, &str)]) -> String {
+        script_on(tools, Some(NO_WAY_OUT), Some(NO_WAY_OUT_6))
+    }
+
+    /// The routes of a container on an internal network, as captured: its own network, and IPv6 on the loopback alone.
+    const NO_WAY_OUT: &str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT      \n\
+        eth0\t000016AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0      \n";
+    const NO_WAY_OUT_6: &str = "\
+        00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n\
+        00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000004 00000000 80200001       lo\n";
+
+    /// As `script_with`, reading `routes` and `routes6` in place of the kernel's tables (`None`: there is no such file).
+    fn script_on(tools: &[(&str, &str)], routes: Option<&str>, routes6: Option<&str>) -> String {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         for tool in ["env", "cut", "grep"] {
@@ -443,9 +456,17 @@ mod tests {
             std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        let mut script = SCRIPT.to_string();
+        for (table, content) in [("/proc/net/route", routes), ("/proc/net/ipv6_route", routes6)] {
+            let file = dir.path().join(table.replace('/', "-"));
+            if let Some(content) = content {
+                std::fs::write(&file, content).unwrap();
+            }
+            script = script.replace(table, file.to_str().unwrap());
+        }
         // Through a shell of its own: a file just written and still open in a sibling test's child could not be run directly.
         let out = std::process::Command::new("/bin/sh")
-            .args(["-c", SCRIPT, "selfcheck", "1", ""])
+            .args(["-c", &script, "selfcheck", "1", ""])
             .env_clear()
             .env("PATH", dir.path())
             .env("ANTHROPIC_API_KEY", "kiln-proxy")
@@ -456,13 +477,14 @@ mod tests {
 
     #[test]
     fn only_a_name_not_found_and_a_connection_refused_prove_the_way_out_is_closed() {
-        const TIMEOUT: (&str, &str) = ("timeout", "shift; exec \"$@\"");
-        let closed = script_with(&[TIMEOUT, ("getent", "[ $2 = api.anthropic.com ] && exit 2"), ("curl", "exit 7")]);
+        let closed = script_with(&[TIMEOUT, ("getent", INSIDE_ONLY), ("curl", "exit 7")]);
         assert!(closed.contains("PASS no-outside-dns\n") && closed.contains("PASS no-direct-route\n"), "{closed}");
-        // The proxy's placeholder is no token.
+        // The name the script asks for first is the proxy's, and its placeholder is no token.
+        assert!(SCRIPT.contains(&format!("getent ahosts {} ", crate::sandbox::docker_net::PROXY_CONTAINER)));
         assert!(closed.contains("PASS no-token-env\n"), "{closed}");
-        // A name that resolves, a lookup that failed otherwise, and no way to ask.
-        for getent in [Some("exit 0"), Some("exit 1"), Some("exit 124"), None] {
+        // A name that resolves, a lookup that failed otherwise, a resolver that finds nothing at all (getent says 2 for that too, so
+        // it proves nothing), and no way to ask.
+        for getent in [Some("exit 0"), Some("[ $2 = kiln-proxy ] || exit 1"), Some("[ $2 = kiln-proxy ] || exit 124"), Some("exit 2"), None] {
             let mut tools = vec![TIMEOUT, ("curl", "exit 7")];
             tools.extend(getent.map(|body| ("getent", body)));
             let out = script_with(&tools);
@@ -470,11 +492,50 @@ mod tests {
         }
         // An answer, a timeout (which may come after the connection was made), and no way to ask.
         for curl in [Some("exit 0"), Some("exit 28"), Some("exit 60"), None] {
-            let mut tools = vec![TIMEOUT, ("getent", "exit 2")];
+            let mut tools = vec![TIMEOUT, ("getent", INSIDE_ONLY)];
             tools.extend(curl.map(|body| ("curl", body)));
             let out = script_with(&tools);
             assert!(out.contains("FAIL no-direct-route\n"), "{curl:?}: {out}");
         }
+    }
+
+    const TIMEOUT: (&str, &str) = ("timeout", "shift; exec \"$@\"");
+    /// A `getent` that knows the proxy's name and no other.
+    const INSIDE_ONLY: &str = "[ \"$1 $2\" = 'ahosts kiln-proxy' ] || exit 2";
+
+    #[test]
+    fn a_route_out_fails_the_check_though_the_connection_is_refused() {
+        // curl's 7 is also what a host that refuses the port gives, which there is a route to.
+        let verdict = |routes: Option<&str>, routes6: Option<&str>| {
+            let out = script_on(&[TIMEOUT, ("getent", INSIDE_ONLY), ("curl", "exit 7")], routes, routes6);
+            let line = out.lines().find(|l| l.ends_with(" no-direct-route")).unwrap_or_else(|| panic!("{out}")).to_string();
+            line.starts_with("PASS")
+        };
+        assert!(verdict(Some(NO_WAY_OUT), Some(NO_WAY_OUT_6)));
+        // A kernel without IPv6 has no table for it.
+        assert!(verdict(Some(NO_WAY_OUT), None));
+        let with = |table: &str, line: &str| format!("{table}{line}\n");
+        let zeros = "0".repeat(32);
+        for line in ["eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0", "eth0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0"] {
+            assert!(!verdict(Some(&with(NO_WAY_OUT, line)), Some(NO_WAY_OUT_6)), "{line}");
+            // A last line the kernel would end is read without its end too.
+            assert!(!verdict(Some(&format!("{NO_WAY_OUT}{line}")), Some(NO_WAY_OUT_6)), "{line}");
+        }
+        let line = format!("{zeros} 00 {zeros} 00 fd000000000000000000000000000001 00000400 00000001 00000000 00000003     eth0");
+        assert!(!verdict(Some(NO_WAY_OUT), Some(&with(NO_WAY_OUT_6, &line))));
+        // No table to read is no proof.
+        assert!(!verdict(None, Some(NO_WAY_OUT_6)));
+        assert!(!verdict(Some(""), Some(NO_WAY_OUT_6)));
+    }
+
+    #[test]
+    fn a_missing_pkill_or_pgrep_fails_the_check() {
+        let both = [("pkill", "exit 0"), ("pgrep", "exit 0")];
+        assert!(script_with(&both).contains("PASS process-tools\n"));
+        for only in both {
+            assert!(script_with(&[only]).contains("FAIL process-tools\n"), "{only:?} alone");
+        }
+        assert!(EXPECTED.contains(&"process-tools"));
     }
 
     fn port_of(argv: &[String]) -> Option<u16> {

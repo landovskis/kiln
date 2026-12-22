@@ -1649,8 +1649,9 @@ mod tests {
         host_git(&repo, &["add", "a.txt"]);
         host_git(&repo, &["commit", "-q", "-m", "base"]);
         let head = host_git(&repo, &["rev-parse", "HEAD"]);
-        // What a clone must not bring: a remote URL with a token, a credential helper, untracked and ignored files.
-        host_git(&repo, &["remote", "add", "origin", "https://kiln:tok-0451@example.invalid/o/r.git"]);
+        // What a clone must not bring: the remote's address, a credential helper, untracked and ignored files. (An address that carries
+        // a credential is refused before anything is made: `a_source_whose_remote_url_carries_credentials_is_refused_before_anything_is_made`.)
+        host_git(&repo, &["remote", "add", "origin", "https://example.invalid/o/r.git"]);
         host_git(&repo, &["config", "credential.helper", "store"]);
         host_git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         host_git(&repo, &["branch", "side"]);
@@ -1673,7 +1674,7 @@ mod tests {
         assert_eq!(refs, "refs/heads/main\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/side\n");
         assert_eq!(run(ExecUser::Root, &[], &["git", "-C", &at, "remote", "get-url", "origin"]).stdout.trim(), SOURCE_MOUNT);
         let config = run(ExecUser::Root, &[], &["git", "-C", &at, "config", "--local", "--list"]).stdout;
-        assert!(!config.contains("tok-0451") && !config.contains("credential"), "{config}");
+        assert!(!config.contains("example.invalid") && !config.contains("credential"), "{config}");
         assert_ne!(run(ExecUser::Root, &[], &["test", "-e", &format!("{at}/untracked.env")]).status, 0);
         assert_ne!(run(ExecUser::Root, &[], &["touch", "/opt/kiln/main/probe"]).status, 0, "the mount is read-only");
         // Root has the five capabilities and no more; the restricted user has none.

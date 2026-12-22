@@ -23,9 +23,9 @@ use serde_json::Value;
 use crate::config::RunnerConfig;
 use crate::config::station_key;
 use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
-use crate::sandbox::claude_cmd::{SETTINGS, SETTINGS_PATH, StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
+use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
-use crate::sandbox::runner_scan::{KeyForms, Refusal, ScanResult, scan_run};
+use crate::sandbox::runner_scan::{KeyForms, Refusal, ScanResult, refused_run, scan_run};
 use crate::sandbox::{CREATE_TIMEOUT, Caller, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
 use crate::store::{StationAttempt, Store};
 
@@ -196,8 +196,8 @@ pub fn test_writer_job(
 }
 
 /// The ordered root commands that make the restricted user, as argument vectors. `uid` is what every command of the user is run as
-/// (`ExecUser::Uid`); `clone` is the sandbox's clone path. `~/.claude` starts empty but for the station's settings: no sign-in is
-/// copied, since the proxy holds the credential. Run before anything of the station's user, so root writes through no link of its.
+/// (`ExecUser::Uid`); `clone` is the sandbox's clone path. `~/.claude` starts empty: no sign-in is copied, since the proxy
+/// holds the credential.
 pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
     let owner = format!("{uid}:{uid}");
     let claude_dir = format!("{HOME}/.claude");
@@ -206,8 +206,6 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
     let steps: Vec<Vec<&str>> = vec![
         vec!["useradd", "-u", &uid_text, "-m", "-d", HOME, "-s", "/bin/sh", "station"],
         vec!["mkdir", "-p", &claude_dir],
-        // The one step with a shell, whose script is fixed: only a redirection writes a file.
-        vec!["sh", "-c", r#"printf '%s\n' "$1" > "$2""#, "sh", SETTINGS, SETTINGS_PATH],
         vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
         // The identity of a station's commits, Kiln's own (`git::host`): a writing station may not set one itself.
         vec!["git", "config", "--file", &gitconfig, "user.name", COMMIT_NAME],
@@ -713,13 +711,11 @@ fn execute(
                 let base = job.export_from.as_deref().filter(|_| result.get("question").is_none());
                 match scan_run(sandbox, cfg.restricted_uid, name, &mut keys, &answer, base) {
                     Ok(tip) => scanned = tip,
-                    Err(Refusal::Interrupted) => {
-                        let (reason, detail) = interrupted_run();
+                    Err(refusal) => {
+                        let (reason, detail) = refused_run(&refusal);
                         body.fail(reason, detail);
-                        return body;
-                    }
-                    Err(Refusal::At(place)) => {
-                        body.fail(format!("REFUSED credential scan: {place}"), format!("credential scan refused the {place}"));
+                        // Only what the station's own work brought about counts against its issue.
+                        body.wasted = matches!(refusal, Refusal::At(_));
                         return body;
                     }
                 }
@@ -1131,16 +1127,15 @@ mod tests {
     fn the_setup_is_this_exact_ordered_list_of_root_commands() {
         let steps = setup_commands(2001, "/srv/repo");
         let line = |i: usize| steps[i].join(" ");
-        assert_eq!(steps.len(), 8);
+        assert_eq!(steps.len(), 7);
         assert_eq!(line(0), "useradd -u 2001 -m -d /home/station -s /bin/sh station");
         assert_eq!(line(1), "mkdir -p /home/station/.claude");
-        assert_eq!(steps[2], ["sh", "-c", r#"printf '%s\n' "$1" > "$2""#, "sh", r#"{"skipWebFetchPreflight":true}"#, "/home/station/.claude/settings.json"]);
-        assert_eq!(line(3), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
+        assert_eq!(line(2), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
         // A station commits, and may not set an identity itself (`git -c` is denied, `git config` is not allowed).
-        assert_eq!(line(4), "git config --file /home/station/.gitconfig user.name Kiln");
-        assert_eq!(line(5), "git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com");
-        assert_eq!(line(6), "chown -R 2001:2001 /home/station");
-        assert_eq!(line(7), "chmod 700 /home/station /home/station/.claude");
+        assert_eq!(line(3), "git config --file /home/station/.gitconfig user.name Kiln");
+        assert_eq!(line(4), "git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com");
+        assert_eq!(line(5), "chown -R 2001:2001 /home/station");
+        assert_eq!(line(6), "chmod 700 /home/station /home/station/.claude");
     }
 
     #[test]
@@ -1169,8 +1164,8 @@ mod tests {
         // The placeholder is not taken out again on the way to Claude; the code host's tokens still are.
         let claude = argv.iter().position(|a| a == "claude").unwrap();
         assert_eq!(argv[..claude], ["timeout", "960", "env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME"]);
-        // Claude reads only the project's settings (`--setting-sources project`), so the station's own file is named.
-        assert!(argv.windows(2).any(|w| w == ["--settings", "/home/station/.claude/settings.json"]), "{argv:?}");
+        // The settings are in the command itself: a file in the station's home could be changed by what its user runs before Claude.
+        assert!(argv.windows(2).any(|w| w == ["--settings", r#"{"skipWebFetchPreflight":true}"#]), "{argv:?}");
     }
 
     #[test]
@@ -1180,10 +1175,8 @@ mod tests {
             assert!(!arg.contains(".credentials") && !arg.contains(".claude.json") && !arg.contains("/home/agent"), "{arg}");
         }
         assert!(steps.iter().all(|s| s[0] != "cp"), "{steps:?}");
-        // The one file in `~/.claude` switches off the check of a page's domain, which asks api.anthropic.com itself.
-        let written: Vec<_> = steps.iter().filter(|s| s.iter().any(|a| a.contains("/.claude/"))).collect();
-        assert_eq!(written.len(), 1, "{written:?}");
-        assert_eq!(written[0][3..], ["sh", r#"{"skipWebFetchPreflight":true}"#, "/home/station/.claude/settings.json"]);
+        // `~/.claude` starts empty.
+        assert!(steps.iter().flatten().all(|a| !a.contains("/.claude/")), "{steps:?}");
     }
 
     #[test]
@@ -1292,7 +1285,7 @@ mod tests {
         fake.setup_fails_at = Some((2, 1));
         let run = run(&fake, &store, &[]);
         let text = reason(&run);
-        assert!(text.contains("setup") && text.contains("step 2") && text.contains("sh"), "{text}");
+        assert!(text.contains("setup") && text.contains("step 2") && text.contains("(git config)"), "{text}");
         assert!(!text.contains("boom"));
         assert!(execs_of(&fake, ExecUser::Uid(2001)).is_empty());
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
@@ -1567,7 +1560,7 @@ mod tests {
             + TRANSFER_TIMEOUT.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 12 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];

@@ -1527,7 +1527,7 @@ mod tests {
         assert!(matches!(nets.prepare("kiln-gate-1-a", &Caller::gate("WI-12", "red"), false), Err(SandboxError::Failed(m)) if m.contains("boom")));
     }
 
-    /// Needs Docker, network access, `kiln-toolchain:2`, `openpolicyagent/opa:1.23.3` and a proxy image (`KILN_LIVE_PROXY_IMAGE`,
+    /// Needs Docker, network access, `kiln-toolchain:2`, `openpolicyagent/opa:1.23.3`, `postgres:18.7` and a proxy image (`KILN_LIVE_PROXY_IMAGE`,
     /// default `kiln-proxy:<this commit>` from `build-proxy-image.sh`), and no containers named `kiln-proxy` or `kiln-postgres`:
     /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker_net::tests::each_state_is_proven_against_a_real_proxy_live --ignored --nocapture`.
     /// A real proxy with the default policy, sandboxes made by `Docker::create` through `DockerNetworks`, each state set and
@@ -1555,7 +1555,9 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
         // Each a process of its own as far as the networks know: nothing is shared but Docker and the proxy.
-        let docker = || Docker::new(Process, Box::new(DockerNetworks::new(Process, client())), crate::sandbox::live_testkit::toolchain_image());
+        let docker =
+            || Docker::new(Process, Box::new(DockerNetworks::new(Process, client())), crate::sandbox::live_testkit::toolchain_image()).with_db(rig.db());
+        let databases = || must(&["exec", "-u", "postgres", POSTGRES_CONTAINER, "psql", "-X", "-At", "-c", "SELECT datname FROM pg_database"]);
         let spec = |name: &str, database: bool| SandboxSpec {
             name: name.to_string(),
             source_repo: repo.clone(),
@@ -1574,6 +1576,8 @@ mod tests {
         assert_eq!(state(plain), Some(State::Registries));
         assert_eq!(must(&["network", "inspect", "--format", "{{.Internal}} {{index .Labels \"kiln.work_item\"}}", &item_network]), format!("true {work_item}"));
         assert!(members().contains(POSTGRES_CONTAINER));
+        let database = crate::sandbox::db::database_name(with_db).unwrap();
+        assert!(databases().lines().any(|d| d == database), "{}", databases());
         for name in [plain, with_db] {
             for network in [Network::Provider, Network::None, Network::Registries(vec!["registry.npmjs.org".into()]), Network::None, Network::Provider] {
                 let result = docker().set_network(name, &network);
@@ -1594,6 +1598,7 @@ mod tests {
         // The sandbox with the database goes: so do its registration and the database; the network stays.
         docker().remove(with_db).unwrap();
         assert_eq!(state(with_db), None);
+        assert!(!databases().lines().any(|d| d == database), "{}", databases());
         assert!(!members().contains(POSTGRES_CONTAINER), "{}", members());
         docker().remove(plain).unwrap();
         assert_eq!(state(plain), None);

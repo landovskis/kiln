@@ -116,8 +116,10 @@ fn max_utilization(event: &Value) -> Option<f64> {
 /// `api_error` "no_credential" (captures/claude-signed-out-*.json), and an
 /// expired sign-in one with `is_error`, `terminal_reason` "api_error", no
 /// `api_error`, and a `result` starting "Failed to authenticate: "
-/// (tests/fixtures/claude-oauth-expired.jsonl). No usage
-/// or rate-limit error has been captured, so `LimitReached` is never returned
+/// (tests/fixtures/claude-oauth-expired.jsonl). A key the provider refuses is
+/// one with `is_error`, `terminal_reason` "api_error" and `api_error_status` 401
+/// (tests/fixtures/claude-key-refused.jsonl). Not 403: that is also the proxy's
+/// answer to a request its policy refuses. No usage or rate-limit error has been captured, so `LimitReached` is never returned
 /// and text that merely mentions a limit is a plain `Failed`.
 ///
 /// `Succeeded` does NOT mean there were no permission denials: a denied write
@@ -135,7 +137,7 @@ pub fn classify_redacting(exit_code: i32, output: &str, secrets: &[String]) -> O
             return failed(format!("{e} (exit {exit_code}): {}", first_line(output)), secrets);
         }
     };
-    if parsed.is_error && (result_event_api_error(output).as_deref() == Some("no_credential") || is_expired_sign_in(output)) {
+    if parsed.is_error && (result_event_api_error(output).as_deref() == Some("no_credential") || is_expired_sign_in(output) || is_refused_key(output)) {
         return Outcome::LoginError;
     }
     if parsed.is_error {
@@ -164,6 +166,13 @@ fn is_expired_sign_in(output: &str) -> bool {
     string_at(&event, "terminal_reason").as_deref() == Some("api_error")
         && string_at(&event, "api_error").is_none()
         && string_at(&event, "result").is_some_and(|r| r.starts_with("Failed to authenticate: "))
+}
+
+/// The captured shape of a refused API key: the result ended on an API error whose status is 401.
+fn is_refused_key(output: &str) -> bool {
+    last_result_event(output).is_some_and(|event| {
+        string_at(&event, "terminal_reason").as_deref() == Some("api_error") && event.get("api_error_status").and_then(Value::as_u64) == Some(401)
+    })
 }
 
 fn result_event_text(output: &str) -> String {
@@ -250,6 +259,9 @@ mod tests {
     const SIGNED_OUT: &str = include_str!("../tests/fixtures/claude-signed-out.jsonl");
     /// Only the result event of the stream was captured.
     const OAUTH_EXPIRED: &str = include_str!("../tests/fixtures/claude-oauth-expired.jsonl");
+
+    /// The image's Claude against a stub that answers every request 401, with the proxy's placeholder for a key.
+    const KEY_REFUSED: &str = include_str!("../tests/fixtures/claude-key-refused.jsonl");
 
     fn failed_reason(o: Outcome) -> String {
         match o {
@@ -354,6 +366,23 @@ mod tests {
         assert!(matches!(classify(1, &other), Outcome::Failed { .. }));
         let other = OAUTH_EXPIRED.replace("Failed to authenticate: ", "Failed to read: ");
         assert!(matches!(classify(1, &other), Outcome::Failed { .. }));
+    }
+
+    #[test]
+    fn a_captured_refused_key_is_a_login_error_and_no_other_api_error_is() {
+        assert_eq!(classify(1, KEY_REFUSED), Outcome::LoginError);
+        // 403 is also what the proxy answers when its policy refuses a request, which says nothing about the key.
+        for (from, to) in [
+            (r#""api_error_status":401"#, r#""api_error_status":403"#),
+            (r#""api_error_status":401"#, r#""api_error_status":"401""#),
+            (r#""api_error_status":401"#, r#""api_error_status":null"#),
+            (r#""terminal_reason":"api_error""#, r#""terminal_reason":"completed""#),
+            (r#""is_error":true"#, r#""is_error":false"#),
+        ] {
+            let other = KEY_REFUSED.replace(from, to);
+            assert_ne!(other, KEY_REFUSED, "{from}");
+            assert!(matches!(classify(1, &other), Outcome::Failed { .. }), "{to}");
+        }
     }
 
     #[test]

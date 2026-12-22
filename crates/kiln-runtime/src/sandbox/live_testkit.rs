@@ -1,10 +1,12 @@
-//! What the live tests of the sandboxes' network share: a real proxy with the default policy, OPA, and a stand-in for the
-//! database, all throwaway. Test-only.
+//! What the live tests of the sandboxes' network share: a real proxy with the default policy, OPA, and a real Postgres, all
+//! throwaway. Test-only.
 
 use std::time::{Duration, Instant};
 
 use crate::proxy::PROXY_VERSION;
 use crate::proxy::client::ProxyClient;
+use crate::sandbox::Process;
+use crate::sandbox::db::{Db, DbLimits};
 use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
 use crate::shared::source::SecretString;
 
@@ -41,7 +43,7 @@ pub(crate) struct LiveRig {
 impl Drop for LiveRig {
     fn drop(&mut self) {
         for container in self.sandboxes.iter().map(String::as_str).chain([PROXY_CONTAINER, POSTGRES_CONTAINER, &self.opa]) {
-            host_docker(&["rm", "--force", container]);
+            host_docker(&["rm", "--force", "--volumes", container]);
         }
         for network in self.networks.iter().chain([&self.egress]) {
             host_docker(&["network", "rm", network]);
@@ -73,8 +75,9 @@ impl LiveRig {
         let policy = format!("{}:/policy:ro", concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy"));
         let opa = ["openpolicyagent/opa:1.23.3", "run", "--server", "--addr", ":8181", "/policy"];
         must(&[&["run", "-d", "--name", &rig.opa, "--network", &rig.egress, "-v", &policy][..], &opa].concat());
-        // A stand-in for the database: only its network membership matters here.
-        must(&["run", "-d", "--name", POSTGRES_CONTAINER, "--network", &rig.egress, &toolchain, "sleep", "infinity"]);
+        // Kiln reaches it with `docker exec` as its own superuser, so nothing uses this password.
+        let password = ["--env", "POSTGRES_PASSWORD=made-up-admin-password", "postgres:18.7"];
+        must(&[&["run", "-d", "--name", POSTGRES_CONTAINER, "--network", &rig.egress][..], &password].concat());
         // The proxy's secrets, 0600 and its own, in a volume.
         let secrets =
             format!("printf %s made-up-provider-key > /s/key && printf %s {TOKEN} > /s/token && chown -R 10001:10001 /s && chmod 600 /s/key /s/token");
@@ -91,7 +94,17 @@ impl LiveRig {
             assert!(started.elapsed() < Duration::from_secs(30), "the proxy did not come up: {e:?} {:?}", host_docker(&["logs", PROXY_CONTAINER]));
             std::thread::sleep(Duration::from_millis(250));
         }
+        // Ready once it answers over TCP: the server the image starts to initialise listens on its socket only.
+        while host_docker(&["exec", POSTGRES_CONTAINER, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]).0 != 0 {
+            assert!(started.elapsed() < Duration::from_secs(90), "Postgres did not come up: {:?}", host_docker(&["logs", POSTGRES_CONTAINER]));
+            std::thread::sleep(Duration::from_millis(250));
+        }
         rig
+    }
+
+    /// The administrator of this rig's Postgres.
+    pub(crate) fn db(&self) -> Db<Process> {
+        Db::new(Process, SecretString::new("made-up-live-db-secret".into()), DbLimits::new(5, 60).unwrap())
     }
 
     pub(crate) fn client(&self) -> ProxyClient {

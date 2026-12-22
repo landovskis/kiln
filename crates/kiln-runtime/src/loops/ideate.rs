@@ -146,7 +146,7 @@ pub(crate) fn finish_ideate(
     ok
 }
 
-/// How one product's pass ended; `stopped` when Claude is signed out or its limit is spent, which no later product can fix.
+/// How one product's pass ended; `stopped` when the API key is refused or the limit is spent, which no later product can fix.
 pub(crate) struct ProductEnd {
     pub outcome: LoopOutcome,
     pub stopped: bool,

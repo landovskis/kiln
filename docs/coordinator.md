@@ -289,8 +289,9 @@ and one the skill wrote at that stage fails "the feasible record cannot be read"
 is written for that issue), but the pass exits 1 each time until a person plans the issue or removes the record. Let the
 skill finish those issues first.
 
-A pass that finds Claude signed out or its usage limit reached stops at that issue (nothing is written for it, the
-rest of the pass is skipped) and exits 1; its row says `Claude login failed` or `Claude limit reached`.
+A pass whose API key the provider refuses, or that reaches Claude's usage limit, stops at that issue (nothing is written
+for it, the rest of the pass is skipped) and exits 1; its row says `Claude login failed` or `Claude limit reached`. For a
+refused key, check the file `[sandbox] api_key_file` names.
 
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
@@ -359,7 +360,7 @@ a cancelled proposal stays in the duplicate check, so the loop does not propose 
   no lock and runs no station, and prints how many proposals are open and whether a pass would run.
 - A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`,
   exit 0). Each live pass records a row per product in the `ideate_passes` table.
-- Exit codes: 0 finished (or the lock is held), 1 an error or a Claude stop (signed out, limit reached; the remaining
+- Exit codes: 0 finished (or the lock is held), 1 an error or a Claude stop (API key refused, limit reached; the remaining
   products are skipped), 2 refused, 130 interrupted.
 - In the daemon the loop runs on the sweep when `[ideate] enabled` and `interval_hours` have passed since a pass last
   ended. Webhooks never wake it, and the daemon has no manual wake: run `kiln-runtime ideate once` to propose now (the lock
@@ -602,11 +603,11 @@ deploy loops read them unchanged.
   waiting`).
 - A station run that fails is an error of the pass, and the next pass runs it again. A run in which Claude worked and nothing usable
   came out (a timeout, commits that were refused or could not be read) is counted: the third in a row hands the issue back; an answer
-  ends the row, and so does a person's "continue". A sandbox that cannot be made and Claude's own errors are not counted, as every
-  issue meets them. The planner's revision of the faults is bounded by `rounds.green` instead, and the product owner and the merge
+  ends the row, and so does a person's "continue". A sandbox that cannot be made or lacks a tool, an API key file
+  that cannot be read and Claude's own errors are not counted, as every issue meets them. The planner's revision of the faults is bounded by `rounds.green` instead, and the product owner and the merge
   station hand back on their first failed run.
 - Exit codes (`implement once`): 0 the pass finished (waiting issues included) or another pass holds the lock; 1 an error,
-  or a stop (a Claude login, limit or interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
+  or a stop (a refused API key, a limit or an interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
   `[implement.sonar]`, `[runner]`, the configuration, a linked worktree as `--root`, a missing host tool, usage); 130
   stopped by Ctrl-C or SIGTERM, between issues or before the next irreversible step.
 - A pass killed at any step is resumable: every end state is a record, a PR, a branch or a store row the next pass

@@ -1240,8 +1240,14 @@ pub(crate) fn worktrees_dir(root: &Path, worktrees: &str) -> PathBuf {
 }
 
 /// Reads `[sandbox]`: one problem per missing or bad key. `home` expands a leading `~/` and the default `state_dir`;
-/// `required` makes an absent table a problem (a loop that makes sandboxes is enabled).
-fn parse_sandbox(section: Option<&toml::Value>, home: Option<&Path>, required: bool) -> Result<Option<SandboxConfig>, Vec<String>> {
+/// `required` makes an absent table a problem (a loop that makes sandboxes is enabled). `mounted` are the host's folders that
+/// sandboxes mount, each with what it is: no secret, nor the state directory (which holds copies), may be in one.
+fn parse_sandbox(
+    section: Option<&toml::Value>,
+    home: Option<&Path>,
+    required: bool,
+    mounted: &[(&str, PathBuf)],
+) -> Result<Option<SandboxConfig>, Vec<String>> {
     let table = match section {
         None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake] or [ideate] is enabled".to_string()]),
         None => return Ok(None),
@@ -1296,6 +1302,18 @@ fn parse_sandbox(section: Option<&toml::Value>, home: Option<&Path>, required: b
     for (key, file) in [("api_key_file", &api_key_file), ("admin_token_file", &admin_token_file), ("db_secret_file", &db_secret_file)] {
         if let Some(file) = file {
             check_secret_file(key, file, &mut problems);
+        }
+    }
+    for (key, path) in
+        [("api_key_file", &api_key_file), ("admin_token_file", &admin_token_file), ("db_secret_file", &db_secret_file), ("state_dir", &state_dir)]
+    {
+        let Some(path) = path else { continue };
+        if let Some((what, folder)) = mounted.iter().find(|(_, folder)| resolved(path).starts_with(resolved(folder))) {
+            problems.push(format!(
+                "sandbox.{key} {} is inside {what} ({}), which sandboxes mount and can read: keep it elsewhere",
+                path.display(),
+                folder.display()
+            ));
         }
     }
     if let Some(dir) = &policy_dir {
@@ -1359,6 +1377,12 @@ fn parse_sandbox(section: Option<&toml::Value>, home: Option<&Path>, required: b
         })),
         _ => Err(problems),
     }
+}
+
+/// Where `path` leads: its links resolved as far as it exists, and what does not exist yet taken by name.
+fn resolved(path: &Path) -> PathBuf {
+    let real = path.ancestors().find_map(|start| Some((std::fs::canonicalize(start).ok()?, path.strip_prefix(start).ok()?)));
+    crate::loops::lexically_normal(&real.map_or_else(|| path.to_path_buf(), |(start, rest)| start.join(rest)))
 }
 
 /// Checks that a `[sandbox]` secret file is a regular, non-empty file that only its owner can use (0600 or 0400).
@@ -1490,7 +1514,15 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         let needed = implement_section.as_ref().is_ok_and(|i| i.enabled)
             || intake_section.as_ref().is_ok_and(|i| i.enabled)
             || ideate_section.as_ref().is_ok_and(|i| i.enabled);
-        sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed);
+        // The folders a station's or a gate's sandbox mounts, read-only but readable by what runs there.
+        let mut mounted = vec![("the main checkout", root.to_path_buf()), ("the worktrees", worktrees_dir(root, BESIDE_MAIN))];
+        if !worktrees.is_empty() {
+            mounted.push(("the worktrees", worktrees_dir(root, &worktrees)));
+        }
+        mounted.extend(runner.as_ref().ok().map(|r| ("runner.source_repo", r.source_repo.clone())));
+        let gate = implement_section.as_ref().ok().and_then(|i| i.gate_sandbox.as_ref());
+        mounted.extend(gate.map(|g| ("implement.gate_sandbox.tiles_dir", g.tiles_dir.clone())));
+        sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed, &mounted);
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one tracker user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
@@ -2660,7 +2692,74 @@ mod tests {
 
     fn sandbox_of(body: &str, home: Option<&str>, required: bool) -> Result<Option<SandboxConfig>, Vec<String>> {
         let table: toml::Value = toml::from_str(&format!("[sandbox]\n{body}")).unwrap();
-        parse_sandbox(table.get("sandbox"), home.map(Path::new), required)
+        parse_sandbox(table.get("sandbox"), home.map(Path::new), required, &[])
+    }
+
+    #[test]
+    fn a_secret_file_or_the_state_dir_inside_a_folder_sandboxes_mount_is_refused() {
+        let files = sandbox_files();
+        let d = files.path();
+        let inside = |body: &str, folder: &Path| {
+            let table: toml::Value = toml::from_str(&format!("[sandbox]\n{body}")).unwrap();
+            parse_sandbox(table.get("sandbox"), None, true, &[("the main checkout", folder.to_path_buf())])
+        };
+        let body = sandbox_body(d, "state_dir = \"/nonexistent/state\"\n");
+        // The folder that holds the three files: one problem each, naming the setting, the path and the folder, and never a value.
+        let problems = inside(&body, d).unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        for (problem, (key, file)) in problems.iter().zip([("api_key_file", "api-key"), ("admin_token_file", "admin-token"), ("db_secret_file", "db-secret")]) {
+            let start = format!("sandbox.{key} {} is inside the main checkout ({})", d.join(file).display(), d.display());
+            assert!(problem.starts_with(&start) && !problem.contains("s3cret"), "{problem}");
+        }
+        // A folder beside them, one whose name only starts the same, and one that is not there, hold none of them.
+        fs::create_dir(d.join("repo")).unwrap();
+        fs::create_dir(d.join("api")).unwrap();
+        for folder in ["repo", "api", "nowhere"] {
+            assert!(inside(&body, &d.join(folder)).is_ok(), "{folder}");
+        }
+        // What counts is where a path leads: through a link of the setting's, through one of the folder's, and `..`.
+        fs::rename(d.join("api-key"), d.join("repo/api-key")).unwrap();
+        std::os::unix::fs::symlink(d.join("repo/api-key"), d.join("api-key")).unwrap();
+        std::os::unix::fs::symlink(d.join("repo"), d.join("link")).unwrap();
+        for folder in ["repo", "link", "policy/../repo"] {
+            let problems = inside(&body, &d.join(folder)).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].starts_with("sandbox.api_key_file "), "{folder}: {problems:?}");
+        }
+        // The state directory need not exist yet: the part that does says where it will be.
+        fs::remove_file(d.join("api-key")).unwrap();
+        fs::rename(d.join("repo/api-key"), d.join("api-key")).unwrap();
+        for state in ["repo", "repo/new/state", "link/state", "policy/../link/new/../state"] {
+            let body = sandbox_body(d, &format!("state_dir = \"{}\"\n", d.join(state).display()));
+            let problems = inside(&body, &d.join("repo")).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].starts_with("sandbox.state_dir "), "{state}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn the_folders_sandboxes_mount_are_the_checkout_the_worktrees_the_source_repository_and_the_tiles() {
+        let (dir, token) = setup();
+        let outside = sandbox_files();
+        let beside = tempfile::tempdir().unwrap();
+        let (source, tiles) = (beside.path().join("source"), beside.path().join("tiles"));
+        let gate = GOOD_SANDBOX.replace("/srv/cityloom/tiles", tiles.to_str().unwrap());
+        let runner = GOOD_RUNNER.replace("/srv/cityloom", source.to_str().unwrap());
+        let problems_with = |state: &Path| {
+            let sandbox = sandbox_body(outside.path(), &format!("state_dir = \"{}\"\n", state.display()));
+            let body = format!("{}\n{gate}\n[sandbox]\n{sandbox}", runner_toml(&token, &runner));
+            let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("a bad [sandbox] never stops another command loading");
+            cfg.implement().expect("[implement] reads");
+            cfg.sandbox().map(|_| ()).map_err(<[String]>::to_vec)
+        };
+        assert_eq!(problems_with(&outside.path().join("state")), Ok(()));
+        for (folder, what) in [
+            (dir.path().to_path_buf(), "the main checkout"),
+            (worktrees_dir(dir.path(), BESIDE_MAIN), "the worktrees"),
+            (source, "runner.source_repo"),
+            (tiles, "implement.gate_sandbox.tiles_dir"),
+        ] {
+            let problems = problems_with(&folder.join("state")).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].contains(&format!("is inside {what} (")), "{what}: {problems:?}");
+        }
     }
 
     #[test]
@@ -2761,7 +2860,7 @@ mod tests {
                 "sandbox.colour is not a setting",
             ]
         );
-        assert_eq!(parse_sandbox(Some(&toml::Value::Integer(3)), None, true).unwrap_err(), ["sandbox must be a table"]);
+        assert_eq!(parse_sandbox(Some(&toml::Value::Integer(3)), None, true, &[]).unwrap_err(), ["sandbox must be a table"]);
     }
 
     #[test]
