@@ -12,7 +12,8 @@ pub use kiln_core::tracker::{
     SourceError, TeamLister, TeamWorkItem as TeamIssue, WorkItemReader as IssueReader, WorkItemSource as IssueSource, WorkItemText as IssueText,
 };
 
-/// A credential. It has no `Display`, and its `Debug` never shows the value.
+/// A credential. It has no `Display`, and its `Debug` never shows the value. Read from a file it is known to be a
+/// valid HTTP header value.
 #[derive(Clone)]
 pub struct SecretString(String);
 
@@ -25,9 +26,26 @@ impl SecretString {
     /// error never holds the file's content.
     pub fn from_file(path: &Path) -> Result<SecretString, SourceError> {
         let text = std::fs::read_to_string(path).map_err(|e| SourceError::Command(format!("{} cannot be read: {e}", path.display())))?;
+        SecretString::checked(path, &text).map_err(SourceError::Command)
+    }
+
+    /// As [`SecretString::from_file`], for a file only its owner may reach (mode 0600 or 0400): the handle opened is
+    /// the one judged and read (`read_secret_0600`). The error never holds the file's content.
+    pub fn from_owner_only_file(path: &Path) -> Result<SecretString, String> {
+        let bytes = crate::config::daemon::read_secret_0600(path)?;
+        let text = String::from_utf8(bytes).map_err(|_| format!("secret file {} is not UTF-8 text", path.display()))?;
+        SecretString::checked(path, &text)
+    }
+
+    /// `text` without its surrounding white space, refused when empty or when it is no HTTP header value.
+    fn checked(path: &Path, text: &str) -> Result<SecretString, String> {
         let value = text.trim().to_string();
         if value.is_empty() {
-            return Err(SourceError::Command(format!("{} is empty", path.display())));
+            return Err(format!("{} is empty", path.display()));
+        }
+        // Every credential is sent as an HTTP header value, which may not hold control characters other than tab.
+        if value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+            return Err(format!("{} holds a control character", path.display()));
         }
         Ok(SecretString(value))
     }
@@ -131,6 +149,17 @@ mod tests {
         assert_eq!(facts.records.len(), 1);
         assert!(facts.merged_pr);
         assert_eq!(facts.state, "Todo");
+    }
+
+    #[test]
+    fn a_secret_file_with_a_control_character_is_refused_without_showing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        std::fs::write(&path, "sk-made-up\u{1}key\n").unwrap();
+        let err = SecretString::from_file(&path).unwrap_err().to_string();
+        assert!(!err.contains("sk-made-up"), "{err}");
+        std::fs::write(&path, "sk-made-up\tkey\n").unwrap();
+        assert_eq!(SecretString::from_file(&path).unwrap().expose(), "sk-made-up\tkey");
     }
 
     #[test]

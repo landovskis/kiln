@@ -13,6 +13,9 @@ use crate::sandbox::runner::{StationJob, StationMode, StationRun};
 use crate::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 use crate::store::Store;
 
+/// What the fake's `database_url` gives: the shape `Docker` makes on the shared Postgres (made-up role and password).
+pub(crate) const DATABASE_URL: &str = "postgres://kiln_wi_x:pw@kiln-postgres:5432/kiln_db_y";
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Call {
     Create(SandboxSpec),
@@ -22,6 +25,7 @@ pub(crate) enum Call {
     List(String),
     Put { name: String, dest: String, bytes: Vec<u8> },
     Get { name: String, src: String, max: u64 },
+    DatabaseUrl(String),
 }
 
 /// A scripted sandbox: setup commands succeed, `claude` and `pkill` answer what the test set, and every call is
@@ -29,6 +33,8 @@ pub(crate) enum Call {
 pub(crate) struct Fake {
     pub(crate) calls: RefCell<Vec<Call>>,
     pub(crate) claude: Result<ExecOutput, SandboxError>,
+    /// What happens on the host while `claude` runs.
+    pub(crate) meanwhile: Box<dyn Fn()>,
     pub(crate) remove: Result<(), SandboxError>,
     pub(crate) listing: Vec<String>,
     /// `list_named` answers with the name it was asked about, as a sandbox that exists would.
@@ -37,9 +43,11 @@ pub(crate) struct Fake {
     pub(crate) pkill_status: i32,
     /// What `pgrep -u` exits with: 1 finds nobody, 0 finds a survivor.
     pub(crate) pgrep_status: i32,
+    /// What root's look for the scan's tools prints as missing.
+    pub(crate) tools_missing: Vec<&'static str>,
     /// The commit the credential scan of a clean range prints.
     pub(crate) scan_head: String,
-    /// What the export scripts exit with, by name (`bundle`, `verify`, `publish`); 0 when not listed.
+    /// What the export scripts exit with, by name (`object`, `bundle`, `verify`, `publish`); 0 when not listed.
     pub(crate) script_status: Vec<(&'static str, i32)>,
     /// The next answers of `pgrep -u`, before `pgrep_status` is used.
     pub(crate) pgrep_script: RefCell<Vec<i32>>,
@@ -55,14 +63,12 @@ pub(crate) struct Fake {
     pub(crate) files: Vec<(String, Vec<u8>)>,
     /// What `find` (the listing of a scratch folder) prints.
     pub(crate) find_stdout: String,
-    /// The next answers of `grep`, before 1 (no match) is used: the answer's scan first, then the outputs'.
-    pub(crate) grep_script: RefCell<Vec<i32>>,
     /// What `git rev-list --count` prints.
     pub(crate) commits: String,
     /// What `put_file` answers.
     pub(crate) put: Result<(), SandboxError>,
-    /// What `provision.sh` prints.
-    pub(crate) provision_stdout: String,
+    /// What `database_url` answers.
+    pub(crate) database: Result<String, SandboxError>,
     /// The status and stderr of a failing `provision.sh`.
     pub(crate) provision_fails: Option<(i32, String)>,
     /// The networks `set_network` refuses.
@@ -80,11 +86,13 @@ impl Fake {
         Fake {
             calls: RefCell::default(),
             claude: output,
+            meanwhile: Box::new(|| {}),
             remove: Ok(()),
             listing: Vec::new(),
             lists_what_is_asked: false,
             pkill_status: 0,
             pgrep_status: 1,
+            tools_missing: Vec::new(),
             script_status: Vec::new(),
             pgrep_script: RefCell::default(),
             scan_head: "89abcdef0123456789abcdef0123456789abcdef".to_string(),
@@ -94,10 +102,9 @@ impl Fake {
             bundle: Ok(b"BUNDLE".to_vec()),
             files: Vec::new(),
             find_stdout: String::new(),
-            grep_script: RefCell::default(),
             commits: "2".to_string(),
             put: Ok(()),
-            provision_stdout: "installing\nDATABASE_URL=postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg\n".to_string(),
+            database: Ok(DATABASE_URL.to_string()),
             network_fails: Vec::new(),
             put_fails_at: None,
             provision_fails: None,
@@ -120,7 +127,7 @@ impl Sandbox for Fake {
     }
     fn set_network(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
         self.calls.borrow_mut().push(Call::SetNetwork(name.into(), network.clone()));
-        if self.network_fails.contains(network) { Err(SandboxError::Failed("sbx said no".into())) } else { Ok(()) }
+        if self.network_fails.contains(network) { Err(SandboxError::Failed("the network said no".into())) } else { Ok(()) }
     }
     fn exec_shielded(
         &self,
@@ -159,25 +166,27 @@ impl Sandbox for Fake {
         match (user, argv[0].as_str()) {
             (ExecUser::Root, "bash") => Ok(match &self.provision_fails {
                 Some((status, stderr)) => ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() },
-                None => ExecOutput { status: 0, stdout: self.provision_stdout.clone(), stderr: String::new() },
+                None => ExecOutput { status: 0, stdout: "provision: installing\n".to_string(), stderr: String::new() },
             }),
             (ExecUser::Uid(_), "cargo" | "npm") => ok,
-            (ExecUser::Uid(_), "timeout") => self.claude.clone(),
+            (ExecUser::Uid(_), "timeout") => {
+                (self.meanwhile)();
+                self.claude.clone()
+            }
             (ExecUser::Uid(_), "git") if git_command(argv) == "rev-list" => {
                 Ok(ExecOutput { status: 0, stdout: format!("{}\n", self.commits), stderr: String::new() })
             }
             (ExecUser::Uid(_), "git") if matches!(git_command(argv), "bundle" | "update-ref") => ok,
-            // The credential scan: grep exits 1 for no match, and so does the `sh` script that ends in it.
+            // The credential scan's first script prints the commit whose objects it wrote out.
             (ExecUser::Root, "sh") if script_name(&argv[2]) == "object" => {
-                Ok(ExecOutput { status: 1, stdout: format!("{}\n", self.scan_head), stderr: String::new() })
+                let status = self.script_status.iter().find(|(n, _)| *n == "object").map_or(0, |(_, s)| *s);
+                Ok(ExecOutput { status, stdout: format!("{}\n", self.scan_head), stderr: String::new() })
             }
-            (ExecUser::Root, "sh") => {
+            (ExecUser::Root, "sh") if script_name(&argv[2]) != "unknown" => {
                 let status = self.script_status.iter().find(|(n, _)| *n == script_name(&argv[2])).map_or(0, |(_, s)| *s);
-                Ok(ExecOutput { status, stdout: String::new(), stderr: String::new() })
-            }
-            (ExecUser::Root, "grep") => {
-                let mut script = self.grep_script.borrow_mut();
-                Ok(ExecOutput { status: if script.is_empty() { 1 } else { script.remove(0) }, stdout: String::new(), stderr: String::new() })
+                let stdout =
+                    if script_name(&argv[2]) == "tools" { self.tools_missing.iter().map(|t| format!("missing {t}\n")).collect() } else { String::new() };
+                Ok(ExecOutput { status, stdout, stderr: String::new() })
             }
             (ExecUser::Root, "find") => Ok(ExecOutput { status: 0, stdout: self.find_stdout.clone(), stderr: String::new() }),
             (ExecUser::Root, "pgrep") => Ok(ExecOutput {
@@ -188,7 +197,8 @@ impl Sandbox for Fake {
                 stdout: String::new(),
                 stderr: String::new(),
             }),
-            (ExecUser::Root, "pkill") => Ok(ExecOutput { status: self.pkill_status, stdout: String::new(), stderr: String::new() }),
+            (ExecUser::Root, "pkill") => Ok(ExecOutput { status: 1, stdout: String::new(), stderr: "Operation not permitted".into() }),
+            (ExecUser::Uid(_), "pkill") => Ok(ExecOutput { status: self.pkill_status, stdout: String::new(), stderr: String::new() }),
             (ExecUser::Root, _) => match self.setup_fails_at {
                 Some((i, status)) if i == setup_index => Ok(ExecOutput { status, stdout: String::new(), stderr: "boom".into() }),
                 _ => ok,
@@ -223,6 +233,11 @@ impl Sandbox for Fake {
             None => self.bundle.clone(),
         }
     }
+
+    fn database_url(&self, name: &str) -> Result<String, SandboxError> {
+        self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
+        self.database.clone()
+    }
 }
 
 pub(crate) fn cfg() -> RunnerConfig {
@@ -236,6 +251,33 @@ pub(crate) fn cfg() -> RunnerConfig {
         restricted_uid: 2001,
         claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
         per_station: Default::default(),
+    }
+}
+
+/// The made-up provider key of the provisioned stations' tests.
+pub(crate) const API_KEY: &str = "sk-ant-api03-LEAKEDVALUE0123456789abcdef";
+
+/// A file holding `API_KEY` that only its owner may read.
+pub(crate) fn api_key_file(dir: &std::path::Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.join("api-key");
+    std::fs::write(&file, format!("{API_KEY}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    file
+}
+
+/// `[sandbox]` settings whose key file is `api_key_file`'s; the other paths are only names.
+pub(crate) fn sandbox_settings(dir: &std::path::Path) -> crate::config::SandboxConfig {
+    crate::config::SandboxConfig {
+        image: "kiln-toolchain:2".into(),
+        api_key_file: api_key_file(dir),
+        admin_token_file: dir.join("admin-token"),
+        db_secret_file: dir.join("db-secret"),
+        policy_dir: dir.join("policy"),
+        state_dir: dir.join("state"),
+        admin_port: 47830,
+        db_connection_limit: 20,
+        db_statement_timeout_secs: 600,
     }
 }
 
@@ -313,8 +355,8 @@ fn git_command(argv: &[String]) -> &str {
 
 /// Which of the scan's root scripts an `sh -c` argument is.
 pub(crate) fn script_name(script: &str) -> &'static str {
-    use crate::sandbox::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, VERIFY_SCRIPT};
-    [("object", OBJECT_SCRIPT), ("bundle", BUNDLE_SCRIPT), ("verify", VERIFY_SCRIPT), ("publish", PUBLISH_SCRIPT)]
+    use crate::sandbox::runner_scan::{BUNDLE_SCRIPT, OBJECT_SCRIPT, PUBLISH_SCRIPT, TOOLS_SCRIPT, VERIFY_SCRIPT};
+    [("tools", TOOLS_SCRIPT), ("object", OBJECT_SCRIPT), ("bundle", BUNDLE_SCRIPT), ("verify", VERIFY_SCRIPT), ("publish", PUBLISH_SCRIPT)]
         .into_iter()
         .find(|(_, text)| *text == script)
         .map_or("unknown", |(name, _)| name)

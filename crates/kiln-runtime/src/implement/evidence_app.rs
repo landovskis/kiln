@@ -30,6 +30,7 @@ use crate::implement::evidence::{
 };
 use crate::implement::pass::{CaptureError, CaptureReq, Captured, Capturer, Shot};
 use crate::sandbox::Sandbox;
+use crate::sandbox::stale::StaleInfra;
 use crate::store::{Step as Lease, Store};
 
 /// The trusted capture script, run in place from the read-only main checkout (as `gate.py` is).
@@ -286,13 +287,15 @@ pub trait AppRunner {
 /// `gates::sandbox::run_job` with the real (or a fake) sandbox.
 pub struct SandboxRunner<'a> {
     pub sandbox: &'a dyn Sandbox,
+    /// The stale sweep's part beside the sandboxes, as each job's sweep runs it.
+    pub infra: &'a dyn StaleInfra,
     pub cfg: &'a GateSandboxConfig,
     pub now: &'a dyn Fn() -> i64,
 }
 
 impl AppRunner for SandboxRunner<'_> {
     fn run(&self, job: &GateSandboxJob) -> JobResult {
-        run_job(self.sandbox, self.cfg, job, self.now)
+        run_job(self.sandbox, self.infra, self.cfg, job, self.now)
     }
 }
 

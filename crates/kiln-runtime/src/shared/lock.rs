@@ -22,16 +22,26 @@ pub fn daemon_lock_path(db_path: &Path) -> std::path::PathBuf {
     db_path.with_file_name("daemon.lock")
 }
 
-/// Holds the lock while it lives; dropping it closes the file, which frees it.
+/// Holds the lock while it lives; dropping it frees it.
 pub struct PassLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for PassLock {
+    /// Unlocks, rather than leave it to the file's closing: a `flock` belongs to the open file, and a child that another
+    /// thread is starting has a copy of every descriptor until its `exec` closes them. Closing this one would leave the
+    /// lock held for that moment, and the next pass would find "another pass" running.
+    fn drop(&mut self) {
+        // It cannot fail on a descriptor that is locked; closing the file is what is left if it did.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Takes the lock on `path`, creating the file (mode 0600) when it is missing.
 /// `Ok(None)` means another process holds it, and only that: any other failure
 /// (a missing directory, no permission) is an `Err`, never "someone else has it".
 pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
-    // std opens with O_CLOEXEC, so a child spawned during a pass (sbx, gh, git)
+    // std opens with O_CLOEXEC, so a child spawned during a pass (docker, gh, git)
     // does not inherit the descriptor and cannot keep the lock after the pass dies.
     let file = OpenOptions::new()
         .create(true)
@@ -41,27 +51,10 @@ pub fn try_lock(path: &Path) -> Result<Option<PassLock>, String> {
         .open(path)
         .map_err(|e| format!("the pass lock {} cannot be opened: {e}", path.display()))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Some(PassLock { _file: file }));
+        return Ok(Some(PassLock { file }));
     }
     let err = std::io::Error::last_os_error();
     if err.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(None) } else { Err(format!("the pass lock {} cannot be taken: {err}", path.display())) }
-}
-
-/// For tests that take the lock again after it was dropped: whether it is free within two seconds.
-///
-/// A dropped lock is not always free at once. `flock` belongs to the open file description, and a thread of the
-/// test process that forks to spawn a program (another test's `git`, `sh`, ...) hands the child a copy of every open
-/// descriptor until its `exec` closes them (`O_CLOEXEC`). A lock dropped in that instant stays held by the child for
-/// a moment, so a test that asserts "free" the instant after the drop fails now and then, whatever the code does.
-#[cfg(test)]
-pub fn is_free_soon(path: &Path) -> bool {
-    for _ in 0..400 {
-        if try_lock(path).unwrap().is_some() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    false
 }
 
 #[cfg(test)]
@@ -85,7 +78,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pass.lock");
         drop(try_lock(&path).unwrap().unwrap());
-        assert!(is_free_soon(&path));
+        assert!(try_lock(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_at_once_though_a_child_being_started_has_a_copy_of_the_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pass.lock");
+        let lock = try_lock(&path).unwrap().unwrap();
+        // What a fork in another thread makes, until its exec closes it: another descriptor of the same open file.
+        let _copy = lock.file.try_clone().unwrap();
+        drop(lock);
+        assert!(try_lock(&path).unwrap().is_some(), "the copy keeps the lock");
     }
 
     #[test]

@@ -110,12 +110,11 @@ Kiln was built in phases, each one switched on separately:
 
 ### Shape
 
-The workspace has seven crates:
+The workspace has six crates:
 
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | The pure decisions: where a work item is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
-| `kiln` | The person's command for setting Kiln up on a machine: `kiln login claude` signs Claude in for the sandboxes. |
 | `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
@@ -282,8 +281,8 @@ These are the things that are hard to change:
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
 | **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
-| **`sbx`** | The sandboxes stations and gates run in, behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
-| **`claude -p`** | Running each station, with the person's Claude sign-in. |
+| **Docker** | The sandboxes stations and gates run in (containers of the toolchain image), and what serves them: the credential proxy, OPA and a shared Postgres. It is behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
+| **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
 | **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and GUI server), `toml`, `serde_json`, Leptos 0.8 (the GUI). |
@@ -302,7 +301,7 @@ What in Kiln is still tied to them:
 | --- | --- |
 | Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. |
 | GitHub | The three adapters (`GitHub<R>`, `MergeReads<R>`, `AppGh`) and the `gh` commands behind them; the App's token and the `pushInsteadOf` rewrite to `https://github.com/`; clones from `https://github.com/<repo>.git`; the webhook route and kiln-core's payload map (`hooks_map`); the PR body's layout (`pr_text`) and the shapes of checks and reviews kiln-core judges; the `github.*` keys Kiln reads from the factory's `config.json`. |
-| CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Postgres, Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
+| CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
 
@@ -310,15 +309,25 @@ The **trust boundary** runs between code a person merged and code a model wrote.
 a station outputs, is untrusted.
 
 - **Branch code runs only in sandboxes.** Each gate job and each evidence capture gets its own sandbox,
-  `kiln-gate-<epoch>-<id>`, with its own throwaway Postgres. The network allows only the package registries while the
-  branch's dependencies are fetched. Then the network is closed for good, and the branch runs as a restricted user. A
-  test proves the host's gate path is closed to the code flow.
-- **Credentials stay out of the sandboxes.** A sandbox holds no code host or tracker credential, and the gate sandboxes
-  hold no model-provider credential either. Every child process gets an allow-listed environment, so no tracker key,
-  code host token reaches a gate or a hook.
+  `kiln-gate-<epoch>-<id>`, with a new database of its own on the shared Postgres. The network allows only the package
+  registries while the branch's dependencies are fetched. Then the network is closed for good, and the branch runs as a
+  restricted user. A test proves the host's gate path is closed to the code flow.
+- **A sandbox has no route out.** Its Docker network is internal, belongs to one work item, and has no address on the Docker
+  host. Kiln refuses a Docker Engine older than 28: 26 and older ignore the option that keeps the host off the network. Each
+  time it changes what a sandbox may reach, it also checks that the address the host would have there belongs to a container
+  (usually the proxy), or, seen from inside the sandbox, that no machine answers at it. The proxy is the only way to the
+  registries and the provider, and it asks the policy (OPA) about each request: who is asking, for what, and how much they
+  have used. A container the proxy does not know gets nothing.
+- **Credentials stay out of the sandboxes.** A sandbox holds no code host, tracker or model-provider credential. A
+  station's Claude has a placeholder key, which the proxy replaces with the real one. Every child process gets an
+  allow-listed environment, so no tracker key or code host token reaches a gate or a hook. The source repository is mounted
+  read-only with its git config, so that config must hold no credentials. Kiln refuses a remote URL that carries one, but
+  does not inspect `url.*.insteadOf`, `url.*.pushInsteadOf`, `http.*.extraHeader` or `credential.*`.
 - **What comes out of a sandbox is checked.** A station's commits come back as a git bundle and pass the import checks
-  and the after guards. Before anything leaves the sandbox, Kiln scans the bundle and the station's answer for the
-  provider credential's values, including their reversed, hex and base64 forms.
+  and the after guards. Before anything leaves the sandbox, Kiln looks for the API key's value in the bundle, the
+  station's answer and the product owner's files: as it is, reversed, in hex (upper or lower case) and in base64 at any
+  alignment. It cannot see a value that is split up, encrypted, encoded another way, or inside compressed data such as a
+  picture or an archive. A key that cannot be read for this fails the run.
 - **What runs on the host is merged code.** Pre-implement hooks are read from the main checkout, never from a worktree.
 - **Writes have separate identities.**
   - The tracker: shadow mode and the station and triage commands need only a read-only key. The loops that post
@@ -326,8 +335,9 @@ a station outputs, is untrusted.
   - Pushes are made as the factory's own identity on the code host.
   - The merge is made as the person, with `--match-head-commit`, and only while `origin/main` is where the batch started.
   - A comment counts as a person's only if its author is in `allowed_authors`.
-- **Secret files.** Token and secret files must have mode 0600 and are refused otherwise. No secret, address or payload
-  is ever written to the log.
+- **Secret files.** Token and secret files must have mode 0600 (`[sandbox]`'s may also have 0400) and are refused otherwise.
+  `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
+  source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
 - **The GUI.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
   with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
@@ -335,15 +345,18 @@ a station outputs, is untrusted.
 - **TLS.** Kiln's HTTPS clients trust the Mozilla roots. If `SSL_CERT_FILE` names a PEM bundle, its certificates replace
   that list, for use behind a proxy that re-signs HTTPS.
 
-**Known residual risk, accepted by the owner.** The code flow's provisioned stations (test-writer, implementer and
-product owner) run with the provider credential and the branch's code under one user. The credential scan catches a
-plain or simply encoded copy. It does not catch:
+**Known residual risk.** The code flow's provisioned stations (test-writer, implementer and product owner) run Claude and the
+branch's code under one user, so branch code can do what the station can:
 
-- a value that has been split, encrypted, re-aligned or compressed;
-- a token the branch renders into the app, which then shows up in the product owner's published screenshots.
+- It can call the provider through the proxy and spend the quota, up to the policy's limits. It cannot read the key.
+- It can use its work item's databases as it likes. The statement timeout is only a default that a role can lift; the limit
+  that holds is the role's number of connections. The password in a sandbox's `DATABASE_URL` can appear in its output, but it
+  works only on Kiln's internal networks.
+- It can write to Claude's output through `/proc/<pid>/fd/1` and so forge the result Kiln reads. A forged answer still
+  meets the same checks as a real one, but a forged sign-in failure stops the pass.
 
-Branch code can also read the credential inside the sandbox and spend the provider's quota. The owner chose this over
-splitting the judge and the app into separate sandboxes.
+Two Kiln daemons that share one Docker host are unsupported: each would treat the other's service containers, networks
+and database roles as its own.
 
 ## Privacy
 
@@ -407,8 +420,8 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 - **A second product.** The host checks and `provision.sh` assume today's product's toolchain, and the deploy probe has
   a built-in default site. *Options:* name the host tools and the provisioning script in the served repository's factory
   settings, and make `site` required. *Next step:* the same decision as above.
-- **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes, `sbx cp`,
-  the bundle import under a real sandbox, Postgres and Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
+- **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes,
+  the bundle import from a real sandbox, Claude through the proxy with the real key, Chromium in an offline sandbox, the code host's command-line client reaching the keychain under
   launchd, the merge loop's Resume path, and `capture-app.sh`. `docs/coordinator.md` lists each one under "Unproven".
   *Next step:* a watched first live pass of each loop.
 - **The product owner in the sandbox.** The served repository's `product-owner.md` still describes running on the host

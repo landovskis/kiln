@@ -3,11 +3,8 @@
 //!
 //! The restricted-user recipe is the one phase 0 proved (`probes/restricted-claude.sh`, task 1): the sandbox is a
 //! clone of `runner.source_repo` at the same absolute path, and Claude runs as a numeric uid that has no sudo and no
-//! docker access. No credential value is read here: the sign-in files are copied inside the sandbox by `cp` as root.
-//!
-//! `sbx exec [flags] SANDBOX COMMAND [ARG...]` stops reading flags at the sandbox name (checked with a sandbox that
-//! does not exist: `claude -p ... --model x` after the name reached "sandbox not found", not "unknown flag"), so
-//! Claude's own `-p` and `--` flags pass through untouched and no `--` is added.
+//! docker access. No model credential is in the sandbox: Claude is given the proxy as its base URL and a placeholder
+//! for the key (`claude_cmd::station_env`), and the proxy adds the real one.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -24,11 +21,13 @@ use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
+use crate::config::station_key;
 use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
+use crate::sandbox::infra::KEY_REFUSED;
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
-use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
-use crate::sandbox::{CREATE_TIMEOUT, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
+use crate::sandbox::runner_scan::{KeyForms, Refusal, ScanResult, refused_run, scan_run};
+use crate::sandbox::{CREATE_TIMEOUT, Caller, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
 use crate::store::{StationAttempt, Store};
 
 /// What a stale sweep removes: every sandbox this program made. Others (`p0-claude`) are left alone.
@@ -36,13 +35,13 @@ pub(crate) const SANDBOX_PREFIX: &str = "kiln-";
 const PROVIDER: &str = "claude";
 /// The restricted user's home inside the sandbox.
 pub(crate) const HOME: &str = "/home/station";
-/// The restricted user's runtime folder (`XDG_RUNTIME_DIR`), in its home. sbx sets one that belongs to the image's own user, where
-/// the restricted user cannot write, and `just` writes every scripted recipe there before it runs it.
+/// The restricted user's runtime folder (`XDG_RUNTIME_DIR`), in its home, where it can write: `just` writes every scripted recipe
+/// there before it runs it.
 pub(crate) const RUNTIME_DIR: &str = "/home/station/.run";
 /// Each setup command is quick; this stops one from hanging the run.
 const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Claude runs under coreutils `timeout` for the run's timeout plus this, so a `claude` that outlives a lost `sbx exec`
+/// Claude runs under coreutils `timeout` for the run's timeout plus this, so a `claude` that outlives a lost `docker exec`
 /// ends itself.
 const CLAUDE_BACKSTOP_SLACK_SECS: u64 = 60;
 /// How much of a reason, an error or a note is kept in the attempt row.
@@ -103,7 +102,7 @@ pub struct StationJob<'a> {
     pub provisioning: Option<Provisioning<'a>>,
     /// Values the run knows it handed to Claude; each is redacted from a failure reason.
     pub secrets: &'a [String],
-    /// The issue's worktree on the host. The sandbox gets its own clone of it at the same path: `sbx create --clone` makes one of
+    /// The issue's worktree on the host. The sandbox gets its own clone of it at the same path: `Sandbox::create` makes one of
     /// a plain repository, and a linked worktree is mounted read-only and cloned inside the sandbox (`clone_worktree`). The host
     /// directory is never mutated. A station that writes needs one and never falls back to `cfg.source_repo`; the others
     /// default to `cfg.source_repo`.
@@ -197,27 +196,23 @@ pub fn test_writer_job(
     })
 }
 
-/// The ordered root commands that make the restricted user, as argument vectors (no shell). `uid` is numeric because
-/// `sbx exec -u` does not find a user created at run time by name; `clone` is the sandbox's clone path.
+/// The ordered root commands that make the restricted user, as argument vectors. `uid` is what every command of the user is run as
+/// (`ExecUser::Uid`); `clone` is the sandbox's clone path. `~/.claude` starts empty: no sign-in is copied, since the proxy
+/// holds the credential.
 pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
     let owner = format!("{uid}:{uid}");
     let claude_dir = format!("{HOME}/.claude");
-    let credentials = format!("{claude_dir}/.credentials.json");
-    let account = format!("{HOME}/.claude.json");
     let gitconfig = format!("{HOME}/.gitconfig");
     let uid_text = uid.to_string();
     let steps: Vec<Vec<&str>> = vec![
         vec!["useradd", "-u", &uid_text, "-m", "-d", HOME, "-s", "/bin/sh", "station"],
         vec!["mkdir", "-p", &claude_dir],
-        vec!["cp", "/home/agent/.claude/.credentials.json", &credentials],
-        vec!["cp", "/home/agent/.claude.json", &account],
         vec!["git", "config", "--file", &gitconfig, "safe.directory", clone],
         // The identity of a station's commits, Kiln's own (`git::host`): a writing station may not set one itself.
         vec!["git", "config", "--file", &gitconfig, "user.name", COMMIT_NAME],
         vec!["git", "config", "--file", &gitconfig, "user.email", COMMIT_EMAIL],
         vec!["chown", "-R", &owner, HOME],
         vec!["chmod", "700", HOME, &claude_dir],
-        vec!["chmod", "600", &credentials, &account],
     ];
     steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
 }
@@ -548,8 +543,8 @@ fn check_destination(dest: &str) -> Result<(), String> {
 }
 
 /// The run's argument vector: `build`'s, behind `timeout <timeout_seconds + 60> env -u NAME ...` (a `-u` for each of
-/// [`UNSET_ENV`]). The `-u`s remove those variables even if the sandbox's environment holds them (the subscription
-/// sign-in must be what is used). `timeout` is the backstop: a `claude` that outlives a lost `sbx exec` ends itself.
+/// [`UNSET_ENV`]). The `-u`s remove those variables even if the sandbox's environment holds them.
+/// `timeout` is the backstop: a `claude` that outlives a lost `docker exec` ends itself.
 /// `env` replaces itself with `claude`, so `pkill -f 'claude -p .*<marker>'` still matches the process's command line
 /// (the marker is the prompt's first bytes, well inside the 4096 that `pkill` reads).
 fn claude_argv(command: &StationCommand, timeout_seconds: u64) -> Vec<String> {
@@ -569,12 +564,17 @@ pub(crate) fn interrupted_run() -> (String, String) {
     (INTERRUPTED_REASON.to_string(), "interrupted".to_string())
 }
 
+/// The work item a station's sandbox is for: its issue, except for ideation, whose "issue" is only the run's own name.
+pub(crate) fn work_item<'a>(job: &'a StationJob) -> Option<&'a str> {
+    (job.station != Station::Ideate).then_some(job.issue.identifier.as_str())
+}
+
 pub(crate) fn provision(sandbox: &dyn Sandbox, cfg: &RunnerConfig, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
-    provision_from(sandbox, cfg, &cfg.source_repo, name, secrets)
+    provision_from(sandbox, cfg, &cfg.source_repo, Caller::station(None, "selfcheck"), name, secrets)
 }
 
 /// `provision` for a sandbox cloned from `source`: its own copy of that directory, at the same path.
-fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
+fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, caller: Caller, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
     let spec = SandboxSpec {
         name: name.to_string(),
         source_repo: source.to_path_buf(),
@@ -582,7 +582,9 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         memory: cfg.memory.clone(),
         network: Default::default(),
         read_only_mounts: vec![],
-        template: None,
+        image: None,
+        caller,
+        database: false,
     };
     if let Err(e) = sandbox.create(&spec) {
         if e == SandboxError::Interrupted {
@@ -591,7 +593,7 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         return Err((format!("the sandbox could not be created: {}", clip(&describe(&e), secrets)), "the sandbox could not be created".to_string()));
     }
     let clone = source.to_string_lossy();
-    // `sbx` clones a plain repository at its path itself; a linked worktree's clone is made here.
+    // `Sandbox::create` clones a plain repository at its path itself; a linked worktree's clone is made here.
     let mut steps = if crate::sandbox::worktree_common_dir(source).is_some() { worktree_steps(cfg.restricted_uid, &clone) } else { Vec::new() };
     steps.extend(setup_commands(cfg.restricted_uid, &clone));
     for (index, step) in steps.iter().enumerate() {
@@ -623,20 +625,51 @@ fn execute(
     // A provisioned station gets a different sandbox (registries, fetch, database, then the provider alone) and the clone's place
     // that `provision.sh` expects; every other station is made as always.
     let mut extra_env: Vec<(String, String)> = Vec::new();
+    // What the scan of a provisioned station looks for.
+    let mut keys: Option<KeyForms> = None;
     let clone = if job.provision.is_some() {
         match provision_model_sandbox(sandbox, cfg, job, name) {
             Ok(provisioned) => {
                 extra_env = provisioned.env;
+                keys = Some(provisioned.keys);
                 provisioned.clone
             }
             Err((reason, detail)) => return Body::failed(reason, detail),
         }
     } else {
-        if let Err((reason, detail)) = provision_from(sandbox, cfg, source, name, job.secrets) {
+        if let Err((reason, detail)) = provision_from(sandbox, cfg, source, Caller::station(work_item(job), station_key(job.station)), name, job.secrets) {
             return Body::failed(reason, detail);
         }
         source.to_string_lossy().into_owned()
     };
+    // `put_file` places a file only in a directory that exists and is root's alone, so root makes each file's folder first
+    // (0755: the station's user reads the files, and cannot change what is in it). `check_destination` made every
+    // destination an absolute file path, so its folder is the part before the last `/`.
+    let mut folders: Vec<&str> = Vec::new();
+    for (dest, _) in job.files {
+        if let Some((folder, _)) = dest.rsplit_once('/')
+            && !folder.is_empty()
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+    for folder in folders {
+        let mkdir: Vec<String> = ["mkdir", "-p", "-m", "0755", "--", folder].map(String::from).to_vec();
+        let failed = match sandbox.exec(name, ExecUser::Root, &[], None, &mkdir, STEP_TIMEOUT) {
+            Ok(output) if output.status == 0 => continue,
+            Ok(output) => format!("mkdir exited {}", output.status),
+            Err(SandboxError::Interrupted) => {
+                let (reason, detail) = interrupted_run();
+                return Body::failed(reason, detail);
+            }
+            Err(e) => describe(&e),
+        };
+        return Body::failed(
+            format!("a file could not be placed in the sandbox: its folder {folder} could not be made: {}", clip(&failed, job.secrets)),
+            "a file could not be placed in the sandbox",
+        );
+    }
     for (dest, bytes) in job.files {
         match sandbox.put_file(name, dest, bytes) {
             Ok(()) => {}
@@ -662,47 +695,44 @@ fn execute(
     match sandbox.exec(name, ExecUser::Uid(cfg.restricted_uid), &env, Some(clone.as_str()), &claude_argv(command, cfg.timeout_seconds), timeout) {
         Ok(output) => {
             let mut body = interpret(job, check, output.status, &output.stdout, parse);
-            // A provisioned station's answer and commits are scanned for the model's credential before anything leaves; the commit
+            let Some(mut keys) = keys else {
+                return match &job.export_from {
+                    Some(base) => export_bundle(sandbox, cfg, job, name, &clone, &env, base, body),
+                    None => body,
+                };
+            };
+            // A provisioned station's answer and commits are scanned for the provider's API key before anything leaves; the commit
             // that was scanned is the one that is exported.
             let mut scanned = ScanResult::NoExport;
-            if job.provision.is_some()
-                && let Some(result) = &body.result
-            {
+            if let Some(result) = &body.result {
                 let answer = match result {
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
                 let base = job.export_from.as_deref().filter(|_| result.get("question").is_none());
-                match scan_run(sandbox, cfg.restricted_uid, name, &answer, base) {
+                match scan_run(sandbox, cfg.restricted_uid, name, &mut keys, &answer, base) {
                     Ok(tip) => scanned = tip,
-                    Err(Refusal::Interrupted) => {
-                        let (reason, detail) = interrupted_run();
+                    Err(refusal) => {
+                        let (reason, detail) = refused_run(&refusal);
                         body.fail(reason, detail);
-                        return body;
-                    }
-                    Err(Refusal::At(place)) => {
-                        body.fail(format!("REFUSED credential scan: {place}"), format!("credential scan refused the {place}"));
+                        // Only what the station's own work brought about counts against its issue.
+                        body.wasted = matches!(refusal, Refusal::At(_));
                         return body;
                     }
                 }
             }
-            if job.provision.is_some() {
-                // The scan made the bundle itself (as root) and verified it; here it is only read out.
-                let body = match scanned {
-                    ScanResult::Bundle => read_bundle(sandbox, job, name, body),
-                    ScanResult::NoExport | ScanResult::NoCommits => body,
-                };
-                return take_outputs(sandbox, job, name, body);
-            }
-            match &job.export_from {
-                Some(base) => export_bundle(sandbox, cfg, job, name, &clone, &env, base, body),
-                None => body,
-            }
+            // The scan made the bundle itself (as root) and verified it; here it is only read out.
+            let body = match scanned {
+                ScanResult::Bundle => read_bundle(sandbox, job, name, body),
+                ScanResult::NoExport | ScanResult::NoCommits => body,
+            };
+            take_outputs(sandbox, job, name, &keys, body)
         }
         Err(stopped @ (SandboxError::TimedOut | SandboxError::Interrupted)) => {
-            // The host-side `sbx exec` is already killed; this stops Claude itself, which would otherwise outlive it
-            // until the sandbox is removed. Shielded: an interrupt must not cut the cleanup short.
-            let note = match sandbox.exec_shielded(name, ExecUser::Root, &[], None, &stop_command(&command.marker), STOP_TIMEOUT) {
+            // The host-side `docker exec` is already killed; this stops Claude itself, which would otherwise outlive it
+            // until the sandbox is removed. As Claude's own user: root in the container may not signal another user's processes.
+            // Shielded: an interrupt must not cut the cleanup short.
+            let note = match sandbox.exec_shielded(name, ExecUser::Uid(cfg.restricted_uid), &[], None, &stop_command(&command.marker), STOP_TIMEOUT) {
                 Ok(output) => match output.status {
                     0 => "stop signal sent to claude".to_string(),
                     1 => "stop signal matched nothing".to_string(),
@@ -718,13 +748,13 @@ fn execute(
             Body { notes: vec![note], wasted: stopped == SandboxError::TimedOut, ..Body::failed(reason, detail) }
         }
         Err(SandboxError::NotFound) => {
-            // `sbx exec` exits 125 for "could not run the command", which is not always a missing sandbox.
+            // The backend says "not found" for a command that could not be started; the listing says whether the sandbox is gone.
             let (reason, detail) = match sandbox.list_named(name) {
                 Ok(names) if names.iter().any(|n| n == name) => {
-                    ("sbx could not run the command (exit 125) though the sandbox exists", "sbx exited 125 though the sandbox exists")
+                    ("the command could not be run though the sandbox exists", "the command could not be run though the sandbox exists")
                 }
                 Ok(_) => ("the sandbox is gone", "the sandbox is gone"),
-                Err(_) => ("sbx exited 125 and the sandbox list failed", "sbx exited 125 and the sandbox list failed"),
+                Err(_) => ("the command could not be run and the sandbox list failed", "the command could not be run and the sandbox list failed"),
             };
             Body::failed(reason, detail)
         }
@@ -779,16 +809,16 @@ fn export_bundle(
     body
 }
 
-/// After the scan of a provisioned station that returns pictures: the scratch folder is scanned for the credential and its plain
-/// `.png` files are read out as data. Any failure refuses the whole run: nothing of it leaves.
-fn take_outputs(sandbox: &dyn Sandbox, job: &StationJob, name: &str, mut body: Body) -> Body {
+/// After the scan of a provisioned station that returns pictures: its scratch folder's plain files are read out as data and scanned for
+/// the API key. Any failure refuses the whole run: nothing of it leaves.
+fn take_outputs(sandbox: &dyn Sandbox, job: &StationJob, name: &str, keys: &KeyForms, mut body: Body) -> Body {
     let Some(dir) = job.provisioning.and_then(|p| p.out_dir) else {
         return body;
     };
     if body.outcome != Outcome::Succeeded || body.result.is_none() {
         return body;
     }
-    match crate::sandbox::runner_owner::take(sandbox, name, dir) {
+    match crate::sandbox::runner_owner::take(sandbox, name, dir, keys) {
         Ok(files) => body.files = files,
         Err(crate::sandbox::runner_owner::Refused::Interrupted) => {
             let (reason, detail) = interrupted_run();
@@ -920,7 +950,7 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
         (Outcome::Failed { .. }, None) => "claude gave no result event".to_string(),
         (Outcome::Failed { .. }, Some(p)) if p.is_error => "claude reported an error".to_string(),
         (Outcome::Failed { .. }, Some(_)) => format!("claude exited with status {status}"),
-        (Outcome::LoginError, _) => "claude is not signed in".to_string(),
+        (Outcome::LoginError, _) => KEY_REFUSED.to_string(),
         (Outcome::LimitReached { reset_at }, _) => reset_at.map_or("limit reached".to_string(), |t| format!("limit reached; resets at {t}")),
         (Outcome::Succeeded, _) => String::new(),
     };
@@ -1098,20 +1128,56 @@ mod tests {
     fn the_setup_is_this_exact_ordered_list_of_root_commands() {
         let steps = setup_commands(2001, "/srv/repo");
         let line = |i: usize| steps[i].join(" ");
-        assert_eq!(steps.len(), 10);
+        assert_eq!(steps.len(), 7);
         assert_eq!(line(0), "useradd -u 2001 -m -d /home/station -s /bin/sh station");
         assert_eq!(line(1), "mkdir -p /home/station/.claude");
-        assert_eq!(line(2), "cp /home/agent/.claude/.credentials.json /home/station/.claude/.credentials.json");
-        assert_eq!(line(3), "cp /home/agent/.claude.json /home/station/.claude.json");
-        assert_eq!(line(4), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
+        assert_eq!(line(2), "git config --file /home/station/.gitconfig safe.directory /srv/repo");
         // A station commits, and may not set an identity itself (`git -c` is denied, `git config` is not allowed).
-        assert_eq!(line(5), "git config --file /home/station/.gitconfig user.name Kiln");
-        assert_eq!(line(6), "git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com");
-        assert_eq!(line(7), "chown -R 2001:2001 /home/station");
-        assert_eq!(line(8), "chmod 700 /home/station /home/station/.claude");
-        assert_eq!(line(9), "chmod 600 /home/station/.claude/.credentials.json /home/station/.claude.json");
-        // No shell anywhere.
-        assert!(steps.iter().all(|s| s[0] != "sh" && s[0] != "bash"));
+        assert_eq!(line(3), "git config --file /home/station/.gitconfig user.name Kiln");
+        assert_eq!(line(4), "git config --file /home/station/.gitconfig user.email kiln@users.noreply.github.com");
+        assert_eq!(line(5), "chown -R 2001:2001 /home/station");
+        assert_eq!(line(6), "chmod 700 /home/station /home/station/.claude");
+    }
+
+    #[test]
+    fn a_station_reaches_the_provider_through_the_proxy_with_a_placeholder_key() {
+        let (_dir, store) = new_store();
+        let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+        run(&fake, &store, &[]);
+        let (env, argv) = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| if let Call::Exec { user: ExecUser::Uid(_), env, argv, .. } = c { Some((env, argv)) } else { None })
+            .expect("claude ran");
+        assert_eq!(
+            env,
+            [
+                ("ANTHROPIC_BASE_URL", "http://kiln-proxy:3129"),
+                ("ANTHROPIC_API_KEY", "kiln-proxy"),
+                ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+                ("DISABLE_TELEMETRY", "1"),
+                ("DISABLE_ERROR_REPORTING", "1"),
+                ("HOME", "/home/station"),
+                ("XDG_RUNTIME_DIR", "/home/station/.run"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+        // The placeholder is not taken out again on the way to Claude; the code host's tokens still are.
+        let claude = argv.iter().position(|a| a == "claude").unwrap();
+        assert_eq!(argv[..claude], ["timeout", "960", "env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME"]);
+        // The settings are in the command itself: a file in the station's home could be changed by what its user runs before Claude.
+        assert!(argv.windows(2).any(|w| w == ["--settings", r#"{"skipWebFetchPreflight":true}"#]), "{argv:?}");
+    }
+
+    #[test]
+    fn no_sign_in_file_is_copied_into_a_station() {
+        let steps = setup_commands(2001, "/srv/repo");
+        for arg in steps.iter().flatten() {
+            assert!(!arg.contains(".credentials") && !arg.contains(".claude.json") && !arg.contains("/home/agent"), "{arg}");
+        }
+        assert!(steps.iter().all(|s| s[0] != "cp"), "{steps:?}");
+        // `~/.claude` starts empty.
+        assert!(steps.iter().flatten().all(|a| !a.contains("/.claude/")), "{steps:?}");
     }
 
     #[test]
@@ -1140,15 +1206,14 @@ mod tests {
             _ => None,
         });
         let (env, workdir, argv, name) = claude.unwrap();
-        // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
-        assert_eq!(env, vec![("HOME".to_string(), "/home/station".to_string()), ("XDG_RUNTIME_DIR".to_string(), "/home/station/.run".to_string())]);
+        // `just` writes a scripted recipe into the runtime folder, so it is one in the user's home.
+        for (name, value) in [("HOME", "/home/station"), ("XDG_RUNTIME_DIR", "/home/station/.run")] {
+            assert!(env.contains(&(name.to_string(), value.to_string())), "{env:?}");
+        }
         assert_eq!(workdir.as_deref(), Some("/srv/repo"));
         assert_eq!(name, run.sandbox);
-        assert_eq!(
-            &argv[..13],
-            ["timeout", "960", "env", "-u", "ANTHROPIC_API_KEY", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude", "-p"]
-        );
-        assert!(argv[13].contains(PROMPT_TEXT) && argv[13].contains("Judge the issue.") && !argv[13].contains("name: triage"));
+        assert_eq!(&argv[..11], ["timeout", "960", "env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude", "-p"]);
+        assert!(argv[11].contains(PROMPT_TEXT) && argv[11].contains("Judge the issue.") && !argv[11].contains("name: triage"));
     }
 
     #[test]
@@ -1160,28 +1225,28 @@ mod tests {
         let calls = fake.calls();
         let n = calls.len();
         let Call::Exec { user, argv, name, .. } = &calls[n - 2] else { panic!("{calls:?}") };
-        assert_eq!((*user, name), (ExecUser::Root, &run.sandbox));
+        assert_eq!((*user, name), (ExecUser::Uid(2001), &run.sandbox));
         assert_eq!(&argv[..3], ["pkill", "-TERM", "-f"]);
         assert!(argv[3].starts_with("claude -p .*kiln-run:CLM-12:") && argv[3].ends_with(":end"));
         // The marker in the pattern is the one in Claude's prompt.
-        let prompt = execs_of(&fake, ExecUser::Uid(2001)).remove(0)[13].clone();
+        let prompt = execs_of(&fake, ExecUser::Uid(2001)).remove(0)[11].clone();
         assert!(prompt.contains(argv[3].strip_prefix("claude -p .*").unwrap()));
         assert_eq!(calls[n - 1], Call::Remove(run.sandbox.clone()));
         // Nothing else waited on the sandbox after the timeout.
-        assert_eq!(execs_of(&fake, ExecUser::Uid(2001)).len(), 1);
+        assert_eq!(execs_of(&fake, ExecUser::Uid(2001)).len(), 2, "claude and the stop signal");
     }
 
     #[test]
     fn an_exec_failure_still_removes_the_sandbox() {
         let (_dir, store) = new_store();
-        let fake = Fake::answering(Err(SandboxError::Failed("sbx cannot be run: gone".into())));
+        let fake = Fake::answering(Err(SandboxError::Failed("docker cannot be run: gone".into())));
         let run = run(&fake, &store, &[]);
-        assert!(reason(&run).contains("sbx cannot be run"));
+        assert!(reason(&run).contains("docker cannot be run"));
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
     }
 
     #[test]
-    fn exit_125_is_the_sandbox_gone_only_when_the_listing_agrees() {
+    fn not_found_is_the_sandbox_gone_only_when_the_listing_agrees() {
         let (_dir, store) = new_store();
         // Not listed: it is gone.
         let gone = Fake::answering(Err(SandboxError::NotFound));
@@ -1190,14 +1255,14 @@ mod tests {
         assert!(gone.calls().contains(&Call::List(run1.sandbox.clone())));
         assert_eq!(gone.removed(), vec![run1.sandbox.clone()]);
 
-        // Listed: the sandbox exists, so 125 was the command's own answer; no stop signal is sent.
+        // Listed: the sandbox exists, so only the command could not be run; no stop signal is sent.
         let (_dir2, store2) = new_store();
         let mut here = Fake::answering(Err(SandboxError::NotFound));
         here.lists_what_is_asked = true;
         let run2 = run(&here, &store2, &[]);
         let text = reason(&run2);
-        assert!(text.contains("125") && !text.contains("gone"), "{text}");
-        assert!(execs_of(&here, ExecUser::Root).iter().all(|a| a[0] != "pkill"));
+        assert!(text.contains("could not be run") && !text.contains("gone"), "{text}");
+        assert!(execs_of(&here, ExecUser::Uid(2001)).iter().all(|a| a[0] != "pkill"));
         assert_eq!(here.removed(), vec![run2.sandbox.clone()]);
     }
 
@@ -1221,7 +1286,7 @@ mod tests {
         fake.setup_fails_at = Some((2, 1));
         let run = run(&fake, &store, &[]);
         let text = reason(&run);
-        assert!(text.contains("setup") && text.contains("step 2") && text.contains("cp"), "{text}");
+        assert!(text.contains("setup") && text.contains("step 2") && text.contains("(git config)"), "{text}");
         assert!(!text.contains("boom"));
         assert!(execs_of(&fake, ExecUser::Uid(2001)).is_empty());
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
@@ -1230,7 +1295,7 @@ mod tests {
     #[test]
     fn a_removal_error_is_recorded_and_never_turns_a_failure_into_success() {
         let (_dir, store) = new_store();
-        let mut fake = Fake::answering(Err(SandboxError::Failed("sbx cannot be run: gone".into())));
+        let mut fake = Fake::answering(Err(SandboxError::Failed("docker cannot be run: gone".into())));
         fake.remove = Err(SandboxError::Failed("rm hung".into()));
         let failed = run(&fake, &store, &[]);
         assert!(matches!(failed.outcome, Outcome::Failed { .. }));
@@ -1413,6 +1478,9 @@ mod tests {
         let (_dir, store) = new_store();
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
         assert_eq!(run(&Fake::answering(done(signed_out)), &store, &[]).outcome, Outcome::LoginError);
+        // The row says what to do: the proxy reads the key only when it starts.
+        let detail = store.attempts()[0].detail.clone();
+        assert!(detail.contains("the provider refused the API key") && detail.ends_with("docker restart kiln-proxy"), "{detail}");
         let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
         assert!(reason(&run(&Fake::answering(nonzero), &store, &[])).contains("code 3"));
     }
@@ -1496,7 +1564,7 @@ mod tests {
             + TRANSFER_TIMEOUT.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 14 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];
@@ -1529,7 +1597,7 @@ mod tests {
         assert_ne!(a.sandbox, b.sandbox);
         assert!(a.sandbox.starts_with("kiln-triage-500-") && b.sandbox.starts_with("kiln-triage-500-"));
         // The fragment is its own draw: the marker nonce is not in the name.
-        let prompt_marker = |fake: &Fake| execs_of(fake, ExecUser::Uid(2001))[0][13].rsplit_once("kiln-run:").unwrap().1.to_string();
+        let prompt_marker = |fake: &Fake| execs_of(fake, ExecUser::Uid(2001))[0][11].rsplit_once("kiln-run:").unwrap().1.to_string();
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         let c = one(&fake);
         let nonce = prompt_marker(&fake).split(':').nth(1).unwrap().to_string();
@@ -1542,20 +1610,17 @@ mod tests {
         let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
         run(&fake, &store, NONE);
         let argv = execs_of(&fake, ExecUser::Uid(2001)).remove(0);
-        assert_eq!(
-            &argv[..12],
-            ["timeout", "960", "env", "-u", "ANTHROPIC_API_KEY", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude"]
-        );
+        assert_eq!(&argv[..10], ["timeout", "960", "env", "-u", "GH_TOKEN", "-u", "GITHUB_TOKEN", "-u", "MCP_SENTINEL_TOKEN_NAME", "claude"]);
         // `env` execs claude, so the process's command line is `claude -p <prompt> ... ` (the kernel joins argv with
         // spaces). The pattern `claude -p .*<marker>` is a regex: literal text, any characters, literal text.
-        let cmdline = argv[11..].join(" ");
+        let cmdline = argv[9..].join(" ");
         let marker = cmdline.split("kiln-run:").nth(1).and_then(|m| m.split_whitespace().next()).map(|m| format!("kiln-run:{m}")).unwrap();
         let stop = stop_command(&marker);
         let (head, tail) = stop[3].split_once(".*").unwrap();
         let start = cmdline.find(head).expect("the cmdline starts with the pattern's head");
         assert!(cmdline[start + head.len()..].contains(tail), "the marker follows the head");
         // The wrapper's own line, which `env` replaces, would also match: no extra process matches differently.
-        assert!(!argv[..11].join(" ").contains(head));
+        assert!(!argv[..9].join(" ").contains(head));
         // Whole-line match as procps sees it: the line starts `timeout 960 env ...` and holds the pattern well inside 4096 bytes.
         assert!(argv.join(" ").find(head).unwrap() < 200 && argv.join(" ").find(tail).unwrap() < 4096);
     }
@@ -1569,7 +1634,7 @@ mod tests {
         let calls = fake.calls();
         let n = calls.len();
         let Call::Exec { user, argv, .. } = &calls[n - 2] else { panic!("{calls:?}") };
-        assert_eq!((*user, &argv[..3]), (ExecUser::Root, &["pkill".to_string(), "-TERM".to_string(), "-f".to_string()][..]));
+        assert_eq!((*user, &argv[..3]), (ExecUser::Uid(2001), &["pkill".to_string(), "-TERM".to_string(), "-f".to_string()][..]));
         assert_eq!(calls[n - 1], Call::Remove(run.sandbox.clone()));
         // The stop signal went through the shielded path, so an interrupt could not have cut it short.
         assert_eq!(*fake.shielded.borrow(), ["pkill"]);
@@ -1764,7 +1829,7 @@ mod tests {
         let issue = key();
         let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
         assert_eq!(run.outcome, Outcome::Succeeded);
-        // `sbx create --clone` makes the sandbox's own copy at the workspace's path: every write-station command runs in
+        // `Sandbox::create` makes the sandbox's own copy at the workspace's path: every write-station command runs in
         // that sandbox, in that copy, and none in the coordinator's source clone.
         let mut ran = 0;
         for call in fake.calls() {
@@ -1881,6 +1946,53 @@ mod tests {
         assert!(matches!(run.outcome, Outcome::Failed { .. }) && !reason(&run).contains("PNG"));
         assert!(execs_of(&fake, ExecUser::Uid(2001)).is_empty());
         assert_eq!(fake.removed(), vec![run.sandbox.clone()]);
+    }
+
+    #[test]
+    fn the_folders_of_the_files_are_made_as_roots_before_the_files_are_put() {
+        // `Docker::put_file` places a file only in a directory that exists and is root's alone; nothing else makes
+        // `/tmp/evidence`, where the evidence check finds its pictures.
+        let (_dir, store) = new_store();
+        let issue = key();
+        let files = vec![
+            ("/tmp/evidence/1.png".to_string(), b"PNG".to_vec()),
+            ("/tmp/evidence/2.png".to_string(), b"PNG".to_vec()),
+            ("/tmp/other/a.txt".to_string(), b"x".to_vec()),
+        ];
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
+        assert_eq!(run.outcome, Outcome::Succeeded);
+        let calls = fake.calls();
+        let mkdirs: Vec<usize> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] == "mkdir" && argv.contains(&"0755".to_string())))
+            .map(|(i, _)| i)
+            .collect();
+        let made: Vec<&Call> = mkdirs.iter().map(|&i| &calls[i]).collect();
+        let mkdir = |dir: &str| Call::Exec {
+            name: run.sandbox.clone(),
+            user: ExecUser::Root,
+            env: vec![],
+            workdir: None,
+            argv: ["mkdir", "-p", "-m", "0755", "--", dir].map(String::from).to_vec(),
+        };
+        // Once per folder, as root (root's alone, readable by the station's user), before the first file is put.
+        assert_eq!(made, [&mkdir("/tmp/evidence"), &mkdir("/tmp/other")]);
+        let first_put = calls.iter().position(|c| matches!(c, Call::Put { .. })).unwrap();
+        assert!(mkdirs.iter().all(|&i| i < first_put), "{calls:?}");
+        // The index of the first folder's `mkdir` among the root commands, for the failing run below.
+        let at = calls[..mkdirs[0]].iter().filter(|c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] != "pkill")).count();
+        // No files, no folder.
+        let fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        run_job(&fake, &store, &cfg(), &writer_job(&issue, &[]));
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Exec { argv, .. } if argv.contains(&"0755".to_string()))));
+        // A folder that cannot be made fails the run before any file is put.
+        let mut fake = Fake::answering(done(stream(&writer_done(), "[]", false, "ok")));
+        fake.setup_fails_at = Some((at, 1));
+        let run = run_job(&fake, &store, &cfg(), &writer_job(&issue, &files));
+        assert!(reason(&run).contains("could not be placed"), "{}", reason(&run));
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Put { .. })));
     }
 
     #[test]

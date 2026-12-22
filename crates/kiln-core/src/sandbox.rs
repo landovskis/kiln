@@ -1,6 +1,6 @@
 //! The sandbox a station or a gate runs in: what it is created with, what it may reach, and what Kiln asks of it.
 //!
-//! Only the interface lives here. The `kiln` crate implements it over `sbx`, and its tests use recording fakes.
+//! Only the interface lives here. The `kiln-runtime` crate implements it over Docker, and its tests use recording fakes.
 //! Every branch and every station output is untrusted, so the contract fails closed: a sandbox that cannot change its
 //! network refuses to, and the caller then runs no branch code in it.
 
@@ -20,6 +20,32 @@ pub enum Network {
     Provider,
 }
 
+/// What kind of run asks for a sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerRole {
+    Gate,
+    Station,
+}
+
+/// Who a sandbox is for: the work item (none for a run that has none, such as ideation), the kind of run and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub work_item: Option<String>,
+    pub role: CallerRole,
+    /// The gate step (`red`, `green`, `app`) or the station key as `[runner.stations.<key>]` names it.
+    pub name: String,
+}
+
+impl Caller {
+    pub fn gate(work_item: &str, step: &str) -> Caller {
+        Caller { work_item: Some(work_item.to_string()), role: CallerRole::Gate, name: step.to_string() }
+    }
+
+    pub fn station(work_item: Option<&str>, station: &str) -> Caller {
+        Caller { work_item: work_item.map(str::to_string), role: CallerRole::Station, name: station.to_string() }
+    }
+}
+
 /// What a sandbox is created from and with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSpec {
@@ -28,10 +54,14 @@ pub struct SandboxSpec {
     pub cpus: u32,
     pub memory: String,
     pub network: Network,
-    /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
+    /// Host path -> in-sandbox path, mounted read-only beside the sandbox's own clone of `source_repo`.
     pub read_only_mounts: Vec<(PathBuf, String)>,
-    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
-    pub template: Option<String>,
+    /// A local image to use instead of the backend's own (`[sandbox].image`); it is never pulled.
+    pub image: Option<String>,
+    /// Who the sandbox is for.
+    pub caller: Caller,
+    /// Whether the sandbox gets a throwaway database: gates and provisioned stations.
+    pub database: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,8 +71,8 @@ pub struct ExecOutput {
     pub stderr: String,
 }
 
-/// Who a command runs as. `Uid` is passed as the decimal number: `sbx exec -u`
-/// does not find a user created at run time by name.
+/// Who a command runs as. `Uid` is passed as the decimal number, so the user
+/// need not be in the image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecUser {
     Root,
@@ -67,10 +97,9 @@ pub trait Sandbox {
     fn set_network(&self, _name: &str, _network: &Network) -> Result<(), SandboxError> {
         Err(SandboxError::Failed("this sandbox cannot change its network".into()))
     }
-    /// Runs `argv` in the sandbox. `env` values are visible in the host process
-    /// list for the lifetime of the `sbx` process; that is acceptable only
-    /// because callers pass non-secret variables (such as `HOME`). A secret must never
-    /// be put here. `workdir` is the directory inside the sandbox.
+    /// Runs `argv` in the sandbox. `env` is passed in a file only Kiln's user can read, never
+    /// in an argument, but everything in the sandbox can read it: nothing may be put here that the
+    /// sandbox must not know (a host's credential). `workdir` is the directory inside the sandbox.
     fn exec(
         &self,
         name: &str,
@@ -101,6 +130,12 @@ pub trait Sandbox {
     fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError>;
     /// Reads the file at the absolute path `src` inside the sandbox; one larger than `max` bytes is refused.
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError>;
+    /// The `DATABASE_URL` of the database `create` made for a sandbox whose spec asked for one (`SandboxSpec::database`). It
+    /// holds the password of the work item's role: it goes only into the sandbox's environment, never into an argument
+    /// vector, a log or an error text. The default has none.
+    fn database_url(&self, _name: &str) -> Result<String, SandboxError> {
+        Err(SandboxError::Failed("no database".into()))
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +189,11 @@ mod tests {
     }
 
     #[test]
+    fn a_sandbox_that_makes_no_database_has_no_database_url() {
+        assert_eq!(Fake::default().database_url("s"), Err(SandboxError::Failed("no database".into())));
+    }
+
+    #[test]
     fn a_shielded_exec_is_a_plain_exec_unless_the_sandbox_says_otherwise() {
         let fake = Fake::default();
         let argv = vec!["pkill".to_string(), "claude".to_string()];
@@ -172,9 +212,21 @@ mod tests {
             memory: "4g".into(),
             network: Network::None,
             read_only_mounts: vec![("/srv/tiles".into(), "/tiles".into())],
-            template: None,
+            image: None,
+            caller: Caller::gate("WI-12", "red"),
+            database: true,
         };
         assert_eq!(spec.clone(), spec);
+    }
+
+    #[test]
+    fn a_caller_names_its_work_item_role_and_name() {
+        assert_eq!(Caller::gate("WI-12", "red"), Caller { work_item: Some("WI-12".into()), role: CallerRole::Gate, name: "red".into() });
+        assert_eq!(
+            Caller::station(Some("WI-12"), "implement"),
+            Caller { work_item: Some("WI-12".into()), role: CallerRole::Station, name: "implement".into() }
+        );
+        assert_eq!(Caller::station(None, "ideate").work_item, None);
     }
 
     #[test]

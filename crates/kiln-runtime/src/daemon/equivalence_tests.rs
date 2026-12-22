@@ -231,6 +231,7 @@ fn base_opts(
         version: "9.9.9".to_string(),
         pid: 4242,
         log: Arc::new(move |l| sink.lock().unwrap().push(l.to_string())),
+        infra: None,
     }
 }
 

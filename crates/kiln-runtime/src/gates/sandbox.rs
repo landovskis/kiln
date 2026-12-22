@@ -1,14 +1,16 @@
 //! The gate and app sandbox runner: the one place branch code runs for a code-flow issue. A job is a copy of the issue's
-//! workspace in a fresh `sbx` sandbox that first has the registries and a trusted provisioning script, then fetches the
+//! workspace in a fresh Docker sandbox that first has the registries and a trusted provisioning script, then fetches the
 //! locked dependencies as the restricted user, then loses its network for good, and only then runs the trusted `gate.py`
 //! (or, for the app step, the job's command). Whatever happens, the sandbox is removed.
 //!
 //! Fail closed: any failure before the gate run destroys the sandbox and answers `REFUSED gate sandbox: <why>` with
 //! exit 2; a failed `set_network(None)` means nothing from the branch runs at all. No secret is ever put in an
 //! argument vector, an environment or a log: the sandbox holds no credential (the restricted user is made here, without
-//! the model's), and the only environment of the run is the throwaway database's URL, the port and two fixed paths.
+//! the model's), and the only environment of the run is the throwaway database's URL, the port and fixed paths. The
+//! database is the sandbox's own on the shared Postgres, made by `Sandbox::create` and dropped by `Sandbox::remove`; its
+//! URL reaches the run through the exec's private environment file, never an argument vector.
 //!
-//! The hidden command `kiln gate-sandbox run --job <json> --config <toml>` runs one job with the real `sbx` and
+//! The hidden command `kiln gate-sandbox run --job <json> --config <toml>` runs one job with the real Docker sandbox and
 //! prints the gate's output on standard output, so `bgstep` writes the `.out` and `.exit` files around it; the files the
 //! job names are written into the job's `out_dir`, and what was dropped is told on standard error.
 
@@ -17,11 +19,16 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{GateSandboxConfig, load};
+use crate::config::{Config, GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
+use crate::proxy::DEFAULT_TUNNEL_PORT;
+use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::db::POSTGRES_PORT;
+use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
-use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxSpec, Sbx, install_signal_handlers, interrupted};
+use crate::sandbox::stale::{StaleInfra, Swept};
+use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, backends, install_signal_handlers, interrupted};
 
 /// The prefix of every gate sandbox's name; the sweep at the start of a job removes the stale ones.
 pub const GATE_PREFIX: &str = "kiln-gate-";
@@ -32,8 +39,8 @@ pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
 /// The image's rustup home, readable by every user.
 pub(crate) const RUSTUP_HOME: &str = "/opt/kiln/rustup";
 
-/// The root steps that put the workspace at `CLONE`. The clone `sbx` made of a plain repository is moved. A linked worktree
-/// is mounted read-only (`sbx` cannot clone it), and the sandbox's own clone is made from that mount: a copy of the worktree
+/// The root steps that put the workspace at `CLONE`. The clone `Sandbox::create` made of a plain repository is moved. A linked worktree
+/// is mounted read-only, and the sandbox's own clone is made from that mount: a copy of the worktree
 /// would keep its `.git` file, which points at the host's git directory.
 pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<Vec<String>> {
     if crate::sandbox::worktree_common_dir(workspace).is_some() {
@@ -63,7 +70,10 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(1800);
 const NETWORK_SLACK: Duration = Duration::from_secs(300);
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 32 * 1024 * 1024;
-const REASON_CHARS: usize = 200;
+/// How much of a refusal is shown: enough for the longest reason with its remedy at the end, and bounded all the same.
+const REASON_CHARS: usize = 1000;
+/// How long the sandbox's database may take to answer, in seconds.
+const DATABASE_WAIT: &str = "10";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateSandboxJob {
@@ -184,14 +194,17 @@ pub struct GateSweep {
     pub removed: Vec<String>,
     /// The sandboxes that could not be removed, with why.
     pub failed: Vec<(String, String)>,
+    /// The work-item networks swept after the sandboxes.
+    pub infra: Swept,
 }
 
 /// Removes the gate sandboxes a dead run left: older than the longest a job can take, or of an unknown name. A younger
 /// one may be another job's, running now, and is left alone (as the model stations' sweep does). Only names with
 /// [`GATE_PREFIX`] are ever touched. `this_timeout` is the timeout of the job that asks (zero at start-up): the age is the
-/// longest any job may run, not this one's, since another job, with a longer timeout, may be running now. `Err` is a listing
-/// that failed: nothing was removed.
-pub fn sweep_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, this_timeout: Duration) -> Result<GateSweep, String> {
+/// longest any job may run, not this one's, since another job, with a longer timeout, may be running now. Then `infra` sweeps
+/// the work-item networks no sandbox is on (never the database roles: only the daemon knows every repository's work
+/// items, see `sandbox::stale`). `Err` is a listing that failed: nothing was removed.
+pub fn sweep_stale(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, now: i64, cfg: &GateSandboxConfig, this_timeout: Duration) -> Result<GateSweep, String> {
     let configured = [cfg.red_timeout_min, cfg.green_timeout_min, cfg.app_timeout_min].into_iter().map(|m| Duration::from_secs(u64::from(m) * 60));
     let longest = configured.fold(this_timeout, Duration::max);
     let max_age = lease_for(longest).as_secs();
@@ -206,11 +219,12 @@ pub fn sweep_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, thi
             }
         }
     }
+    sweep.infra = infra.sweep();
     Ok(sweep)
 }
 
-fn remove_stale(sandbox: &dyn Sandbox, now: i64, cfg: &GateSandboxConfig, job: &GateSandboxJob) {
-    let _ = sweep_stale(sandbox, now, cfg, job.timeout);
+fn remove_stale(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, now: i64, cfg: &GateSandboxConfig, job: &GateSandboxJob) {
+    let _ = sweep_stale(sandbox, infra, now, cfg, job.timeout);
 }
 
 /// Removes the sandbox when it goes out of scope, a panic or an early return included.
@@ -230,8 +244,20 @@ impl Drop for Destroy<'_> {
 /// `[env]` and `[alias]` tables (a fetch uses no alias and builds nothing), and `rust-toolchain.toml` is overridden by
 /// `RUSTUP_TOOLCHAIN` only when `cargo` is a rustup proxy. The spelling of the cargo variables is from the cargo reference; not
 /// yet proven against a real cargo in a sandbox.
-fn fetch_env() -> Vec<(String, String)> {
+///
+/// The fetch reaches the registries only through the proxy's tunnel (`HTTPS_PROXY`), and the database directly
+/// (`NO_PROXY`). cargo reads `HTTPS_PROXY` or `https_proxy`, npm's agent reads either spelling, and git (cargo's git
+/// dependencies with `CARGO_NET_GIT_FETCH_WITH_CLI`, npm's) goes through libcurl, which reads `https_proxy`/`HTTPS_PROXY`
+/// and `no_proxy`/`NO_PROXY`; curl reads only the lowercase `http_proxy`, so both spellings are set.
+pub(crate) fn fetch_env() -> Vec<(String, String)> {
     let mut env = base_env();
+    let proxy = format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}");
+    for key in ["HTTPS_PROXY", "https_proxy"] {
+        env.push((key.to_string(), proxy.clone()));
+    }
+    for key in ["NO_PROXY", "no_proxy"] {
+        env.push((key.to_string(), POSTGRES_CONTAINER.to_string()));
+    }
     for (key, value) in [
         ("CARGO_BUILD_RUSTC", "rustc"),
         ("CARGO_BUILD_RUSTC_WRAPPER", ""),
@@ -261,16 +287,6 @@ pub(crate) fn base_env() -> Vec<(String, String)> {
         ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
         ("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()),
     ]
-}
-
-/// The last line of provision's output, strictly `DATABASE_URL=postgres://...` with no space, quote or control character.
-pub(crate) fn database_url(stdout: &str) -> Option<String> {
-    let line = stdout.lines().rev().find(|l| !l.trim().is_empty())?;
-    let url = line.strip_prefix("DATABASE_URL=")?;
-    (url.starts_with("postgres://")
-        && url.len() > "postgres://".len()
-        && url.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\'' && b != b'\\' && b != b'`' && b != b'$'))
-    .then(|| url.to_string())
 }
 
 fn has_magic(name: &str, bytes: &[u8]) -> bool {
@@ -338,12 +354,25 @@ pub(crate) fn must(
     }
 }
 
+/// Checks, once the sandbox is in its last network state, that the database's server answers it: another process that lets
+/// the database go from the work item's network (`docker_net::release_database`) could do so just as this sandbox joined.
+/// Without it every test that needs the database fails, which would read as the code's fault. It asks for no more than an
+/// answer, so it takes no password.
+pub(crate) fn must_reach_database(sandbox: &dyn Sandbox, name: &str) -> Result<(), Stop> {
+    let ask = argv(&["pg_isready", "-q", "-h", POSTGRES_CONTAINER, "-p", &POSTGRES_PORT.to_string(), "-t", DATABASE_WAIT]);
+    must(sandbox, name, ExecUser::Root, &[], None, &ask, SETUP_TIMEOUT).map(drop).map_err(|why| match why {
+        Stop::Failed(why) => Stop::Failed(format!("the sandbox's database cannot be reached: {why}")),
+        interrupted => interrupted,
+    })
+}
+
 /// `must` for `provision.sh`, as root. The script is Kiln's own and runs before any branch code or model, so a failure repeats
-/// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it.
-pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<String, Stop> {
+/// the last line of its stderr, without control characters: that line says why. A caller with secrets redacts it. Its
+/// standard output is only its progress: it makes no database (`Sandbox::create` does).
+pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> Result<(), Stop> {
     let command = ["bash".to_string(), PROVISION_PATH.to_string(), role.to_string()];
     match sandbox.exec(name, ExecUser::Root, &[], None, &command, PROVISION_TIMEOUT) {
-        Ok(output) if output.status == 0 => Ok(output.stdout),
+        Ok(output) if output.status == 0 => Ok(()),
         Ok(output) => {
             let last = output.stderr.lines().rev().map(|l| l.replace(char::is_control, "")).find(|l| !l.trim().is_empty());
             let why = last.map(|l| format!(": {}", l.trim())).unwrap_or_default();
@@ -386,13 +415,14 @@ pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32) ->
     Ok(())
 }
 
-/// Runs one job. Every step is a call of `sandbox`; see the module's text for the order.
-pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandboxJob, now: &dyn Fn() -> i64) -> JobResult {
+/// Runs one job. Every step is a call of `sandbox`; see the module's text for the order. `infra` is the stale sweep's part
+/// beside the sandboxes.
+pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxConfig, job: &GateSandboxJob, now: &dyn Fn() -> i64) -> JobResult {
     if let Err(why) = valid_job(job) {
         return refused(&why);
     }
     let started = now();
-    remove_stale(sandbox, started, cfg, job);
+    remove_stale(sandbox, infra, started, cfg, job);
     // Everything read from the host is read before the sandbox exists.
     let provision = match std::fs::read(&cfg.provision_script) {
         Ok(bytes) => bytes,
@@ -417,14 +447,21 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         memory: cfg.memory.clone(),
         network: Network::Registries(cfg.registries.clone()),
         read_only_mounts: vec![(job.main.clone(), MAIN_MOUNT.to_string()), (cfg.tiles_dir.clone(), TILES_MOUNT.to_string())],
-        template: cfg.template.clone(),
+        image: None,
+        caller: Caller::gate(&job.issue, &job.step),
+        database: true,
     };
     if let Err(e) = sandbox.create(&spec) {
         // A failed create may still have left something behind.
         let _ = sandbox.remove(&name);
         return refused(&format!("the sandbox could not be created: {}", describe(&e)));
     }
+    // Removing the sandbox drops its database too.
     let _destroy = Destroy { sandbox, name: name.clone() };
+    let url = match sandbox.database_url(&name) {
+        Ok(url) => url,
+        Err(e) => return refused(&format!("the sandbox's database cannot be had: {}", describe(&e))),
+    };
     let name = name.as_str();
     let uid = job.restricted_uid;
     let restricted = ExecUser::Uid(uid);
@@ -460,13 +497,9 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         return refused("interrupted");
     }
     let role = if job.step == "app" { "app" } else { "gate" };
-    let url = match must_provision(sandbox, name, role) {
-        Ok(stdout) => match database_url(&stdout) {
-            Some(url) => url,
-            None => return refused("provisioning gave no DATABASE_URL line"),
-        },
-        Err(why) => return refused(&format!("provisioning failed: {why}")),
-    };
+    if let Err(why) = must_provision(sandbox, name, role) {
+        return refused(&format!("provisioning failed: {why}"));
+    }
     // The clone belongs to the restricted user from here (links are not followed).
     if let Err(why) = root(&["chown".into(), "-R".into(), "-h".into(), owner, CLONE.into()], SETUP_TIMEOUT) {
         return refused(&format!("setup failed: {why}"));
@@ -503,6 +536,9 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
     {
         return refused(&format!("the faults could not be placed: {}", describe(&e)));
+    }
+    if let Err(why) = must_reach_database(sandbox, name) {
+        return refused(&why.to_string());
     }
 
     if interrupted() {
@@ -619,15 +655,15 @@ fn write_files(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
-/// The job and the settings it runs with, from the command line. Any problem is a refusal.
-fn prepare(args: &[String]) -> Result<(GateSandboxJob, GateSandboxConfig), String> {
+/// The job, the settings it runs with and the whole configuration, from the command line. Any problem is a refusal.
+fn prepare(args: &[String]) -> Result<(GateSandboxJob, GateSandboxConfig, Config), String> {
     let parsed = parse_cli(args)?;
     let text = std::fs::read_to_string(&parsed.job).map_err(|e| format!("{} cannot be read: {e}", parsed.job.display()))?;
     let job: GateSandboxJob = serde_json::from_str(&text).map_err(|e| format!("the job file is not a job: {e}"))?;
     let root = std::fs::canonicalize(&parsed.root).map_err(|e| format!("{} cannot be found: {e}", parsed.root.display()))?;
     let cfg = load(&root, &parsed.config).map_err(|problems| problems.join("; "))?;
     let gate = cfg.implement().map_err(|p| p.join("; "))?.gate_sandbox.clone().ok_or("[implement.gate_sandbox] is not configured")?;
-    Ok((job, gate))
+    Ok((job, gate, cfg))
 }
 
 /// What the command prints: the verdict text, the dropped outputs (for standard error) and the exit status. The files are
@@ -644,10 +680,14 @@ fn finish(result: JobResult, out_dir: &Path) -> (String, Vec<String>, i32) {
 /// `REFUSED gate sandbox:` line.
 ///
 /// SIGINT and SIGTERM set a flag that `run_job` checks between its steps, and the sandbox is destroyed on the way out. A
-/// blocking `sbx exec` is not cut short (a station's `exec` is not either), so the stop takes effect when the running command
+/// blocking `docker exec` is not cut short (a station's `exec` is not either), so the stop takes effect when the running command
 /// ends or at its timeout; a second signal ends the process at once and leaves the sandbox to the next job's stale sweep.
 pub fn run_cli(args: &[String]) -> Result<bool, String> {
-    let (job, gate) = match prepare(args) {
+    let prepared = prepare(args).and_then(|(job, gate, cfg)| {
+        let (sandbox, stale) = backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
+        Ok((job, gate, sandbox, stale))
+    });
+    let (job, gate, sandbox, stale) = match prepared {
         Ok(prepared) => prepared,
         Err(why) => {
             print!("{}", refused(&why).out);
@@ -656,7 +696,7 @@ pub fn run_cli(args: &[String]) -> Result<bool, String> {
     };
     install_signal_handlers();
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    let result = run_job(&Sbx::new(Process), &gate, &job, &now);
+    let result = run_job(&sandbox, &stale, &gate, &job, &now);
     let (stdout, stderr, exit) = finish(result, &job.out_dir);
     print!("{stdout}");
     for line in &stderr {
@@ -676,7 +716,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
 
-    const URL: &str = "DATABASE_URL=postgres://kiln_gate@localhost/cityloom?host=/run/kiln-pg";
+    /// What the fake's `database_url` gives: the shape `Docker` makes on the shared Postgres (made-up role and password).
+    const URL: &str = "postgres://kiln_wi_x:pw@kiln-postgres:5432/kiln_db_y";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[derive(Debug, Clone, PartialEq)]
@@ -684,22 +725,34 @@ mod tests {
         List(String),
         Create(SandboxSpec),
         SetNetwork(Network),
-        Exec { user: ExecUser, env: Vec<(String, String)>, workdir: Option<String>, argv: Vec<String> },
+        Exec {
+            user: ExecUser,
+            env: Vec<(String, String)>,
+            workdir: Option<String>,
+            argv: Vec<String>,
+        },
         Put(String),
         Get(String),
         Remove(String),
+        /// The stale sweep of the work-item networks.
+        SweepInfra,
+        /// The sandbox's database URL was asked for.
+        DatabaseUrl(String),
     }
 
     struct Fake {
         calls: RefCell<Vec<Call>>,
         listing: Vec<String>,
         deny: Result<(), SandboxError>,
-        provision_stdout: String,
+        /// What `database_url` answers.
+        database: Result<String, SandboxError>,
         head: String,
         gate: Result<ExecOutput, SandboxError>,
         files: HashMap<String, Vec<u8>>,
         /// The status and stderr of a failing `provision.sh`.
         provision_fails: Option<(i32, String)>,
+        /// What `pg_isready` answers.
+        database_ready: Result<i32, SandboxError>,
     }
 
     impl Fake {
@@ -708,11 +761,12 @@ mod tests {
                 calls: RefCell::new(vec![]),
                 listing: vec![],
                 deny: Ok(()),
-                provision_stdout: format!("noise\n{URL}\n"),
+                database: Ok(URL.to_string()),
                 head: HEAD.to_string(),
                 gate: Ok(ExecOutput { status: 0, stdout: "PASS\n".into(), stderr: String::new() }),
                 files: HashMap::new(),
                 provision_fails: None,
+                database_ready: Ok(0),
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -743,11 +797,12 @@ mod tests {
             match argv.first().map(String::as_str).unwrap_or("") {
                 "bash" => match &self.provision_fails {
                     Some((status, stderr)) => Ok(ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() }),
-                    None => ok(&self.provision_stdout),
+                    None => ok("provision: noise\n"),
                 },
                 "git" if argv.get(1).map(String::as_str) == Some("rev-parse") && argv.get(2).map(String::as_str) == Some("HEAD") => {
                     ok(&format!("{}\n", self.head))
                 }
+                "pg_isready" => self.database_ready.clone().map(|status| ExecOutput { status, stdout: String::new(), stderr: String::new() }),
                 "python3" => self.gate.clone(),
                 "echo" => self.gate.clone(),
                 _ => ok(""),
@@ -769,6 +824,10 @@ mod tests {
             self.calls.borrow_mut().push(Call::Get(src.into()));
             self.files.get(src).cloned().ok_or(SandboxError::NotFound)
         }
+        fn database_url(&self, name: &str) -> Result<String, SandboxError> {
+            self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
+            self.database.clone()
+        }
     }
 
     struct Env {
@@ -789,7 +848,6 @@ mod tests {
             provision_script: dir.path().join("provision.sh"),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into(), "static.crates.io".into()],
-            template: None,
         };
         Env { dir, cfg }
     }
@@ -820,8 +878,15 @@ mod tests {
         GateSandboxJob { faults_file: Some(env.dir.path().join("faults.json")), outputs: vec![report.clone()], report: Some(report), ..job("tests") }
     }
 
+    impl StaleInfra for Fake {
+        fn sweep(&self) -> Swept {
+            self.calls.borrow_mut().push(Call::SweepInfra);
+            Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec![] }
+        }
+    }
+
     fn run(fake: &Fake, env: &Env, job: &GateSandboxJob) -> JobResult {
-        run_job(fake, &env.cfg, job, &|| 1_800_000_000)
+        run_job(fake, fake, &env.cfg, job, &|| 1_800_000_000)
     }
 
     fn index_of(calls: &[Call], pred: impl Fn(&Call) -> bool) -> usize {
@@ -860,6 +925,20 @@ mod tests {
         std::fs::write(work.join(".git"), "gitdir: /r/main/.git/worktrees/w\n").unwrap();
         // Never a copy of the worktree itself: its `.git` file would point the copy at the host's git directory.
         assert_eq!(place_workspace(&work), crate::sandbox::clone_worktree(CLONE));
+    }
+
+    #[test]
+    fn the_gate_sandbox_names_its_work_item_and_step() {
+        let env = env();
+        // A gate job's issue must be a `CLM-<n>` identifier, so the made-up work item is one.
+        let app = GateSandboxJob { command: Some(vec!["true".into()]), ..job("app") };
+        for job in [job("red"), job("green"), app] {
+            let fake = Fake::new();
+            run(&fake, &env, &job);
+            let Some(Call::Create(spec)) = fake.calls().into_iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create: {}", job.step) };
+            assert_eq!(spec.caller, Caller::gate("CLM-12", &job.step));
+            assert!(spec.database, "a gate sandbox gets a database");
+        }
     }
 
     #[test]
@@ -918,6 +997,47 @@ mod tests {
     }
 
     #[test]
+    fn a_database_that_cannot_be_reached_once_the_network_is_closed_is_a_refusal_never_a_verdict() {
+        let env = env();
+        let app = GateSandboxJob { command: Some(vec!["echo".into()]), ..job("app") };
+        for job in [job("green"), app] {
+            let program = if job.command.is_some() { "echo" } else { "python3" };
+            let fake = Fake::new();
+            run(&fake, &env, &job);
+            let calls = fake.calls();
+            let ready = index_of(&calls, |c| is_exec(c, "pg_isready"));
+            assert!(index_of(&calls, |c| *c == Call::SetNetwork(Network::None)) < ready && ready < index_of(&calls, |c| is_exec(c, program)), "{calls:?}");
+            let Call::Exec { env: ready_env, argv, .. } = &calls[ready] else { unreachable!() };
+            assert!(ready_env.is_empty() && argv.contains(&"kiln-postgres".to_string()) && !argv.iter().any(|a| a.contains("postgres://")), "{argv:?}");
+            for (answer, says) in [
+                (Ok(2), "the sandbox's database cannot be reached: pg_isready exited 2"),
+                (Err(SandboxError::TimedOut), "the sandbox's database cannot be reached: pg_isready: the command timed out"),
+                (Err(SandboxError::Interrupted), "interrupted"),
+            ] {
+                let fake = Fake { database_ready: answer, ..Fake::new() };
+                let result = run(&fake, &env, &job);
+                assert_eq!((result.exit, result.out), (2, format!("REFUSED gate sandbox: {says}\n")));
+                assert!(!fake.calls().iter().any(|c| is_exec(c, program)), "the gate never ran");
+                assert!(matches!(fake.calls().last(), Some(Call::Remove(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_keeps_the_remedy_at_its_end() {
+        // The longest one Kiln has: a network made before `GATEWAY_MODE`, which says how to remove it.
+        let (mut fake, env) = (Fake::new(), env());
+        let why = format!("the network {} exists but has an address: {}(docker network rm it)", "n".repeat(63), "take the containers off it, then ".repeat(15));
+        assert!(why.len() > 500);
+        fake.database = Err(SandboxError::Failed(why));
+        let result = run(&fake, &env, &job("green"));
+        assert!(result.out.ends_with("(docker network rm it)\n"), "{}", result.out);
+        // Still bounded.
+        fake.database = Err(SandboxError::Failed("x".repeat(100_000)));
+        assert!(run(&fake, &env, &job("green")).out.len() < 1100);
+    }
+
+    #[test]
     fn the_gate_runs_as_the_restricted_user_with_only_the_gate_environment() {
         let (fake, env) = (Fake::new(), env());
         let mut j = job("green");
@@ -930,9 +1050,9 @@ mod tests {
         keys.sort();
         assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME", "XDG_RUNTIME_DIR"]);
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        // sbx's own runtime folder belongs to another user: `just` writes a scripted recipe into this one, in the user's home.
+        // `just` writes a scripted recipe into the runtime folder, so it is one in the user's home.
         assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
-        assert_eq!(get("DATABASE_URL"), Some(&URL["DATABASE_URL=".len()..]));
+        assert_eq!(get("DATABASE_URL"), Some(URL));
         assert_eq!(get("E2E_PORT"), Some("8140"));
         assert_eq!(argv[..3], ["python3", GATE_PY, "green"]);
         assert!(argv.windows(2).any(|w| w == ["--red", "abcdef0"]) && argv.windows(2).any(|w| w == ["--base", "origin/main"]));
@@ -941,7 +1061,7 @@ mod tests {
         // Root runs only the setup, provision and the chown; every fetch and git command is the restricted user's.
         for c in &calls {
             if let Call::Exec { user: ExecUser::Root, argv, .. } = c {
-                assert!(["mkdir", "mv", "useradd", "git", "chown", "bash", "find"].contains(&argv[0].as_str()), "{argv:?}");
+                assert!(["mkdir", "mv", "useradd", "git", "chown", "bash", "find", "pg_isready"].contains(&argv[0].as_str()), "{argv:?}");
                 assert!(argv[0] != "git" || argv.contains(&"--file".to_string()), "root git only writes the user's gitconfig: {argv:?}");
             }
         }
@@ -1054,6 +1174,23 @@ mod tests {
     }
 
     #[test]
+    fn the_stale_sweep_also_sweeps_networks_and_roles_after_the_sandboxes_and_before_the_create() {
+        let (mut fake, env) = (Fake::new(), env());
+        let now = 1_800_000_000_i64;
+        let dead = format!("{GATE_PREFIX}{}-aaaaaaaa", now - 100_000);
+        fake.listing = vec![dead.clone()];
+        run(&fake, &env, &job("red"));
+        let calls = fake.calls();
+        let swept = index_of(&calls, |c| *c == Call::SweepInfra);
+        assert!(index_of(&calls, |c| *c == Call::Remove(dead.clone())) < swept);
+        assert!(swept < index_of(&calls, |c| matches!(c, Call::Create(_))));
+        assert_eq!(calls.iter().filter(|c| **c == Call::SweepInfra).count(), 1);
+        let sweep = sweep_stale(&fake, &fake, now, &env.cfg, Duration::ZERO).unwrap();
+        assert_eq!(sweep.removed, [dead]);
+        assert_eq!(sweep.infra.removed, ["kiln-net-wi-9-0123456789"]);
+    }
+
+    #[test]
     fn the_app_step_runs_the_given_command_not_gate_py() {
         let (fake, env) = (Fake::new(), env());
         let mut j = job("app");
@@ -1073,25 +1210,101 @@ mod tests {
     }
 
     #[test]
-    fn provision_output_without_a_database_url_line_refuses() {
-        let env = env();
-        for stdout in [
-            "",
-            "all done\n",
-            "DATABASE_URL=mysql://x\n",
-            "DATABASE_URL=postgres://a b\n",
-            "DATABASE_URL=postgres://u@h/d\nmore\n",
-            " DATABASE_URL=postgres://u@h/d\n",
-        ] {
-            let mut fake = Fake::new();
-            fake.provision_stdout = stdout.into();
-            let result = run(&fake, &env, &job("red"));
-            assert_eq!(result.exit, 2, "{stdout:?}");
-            assert!(result.out.starts_with("REFUSED gate sandbox: provisioning gave no DATABASE_URL line"), "{}", result.out);
-            let calls = fake.calls();
-            assert!(!calls.iter().any(|c| is_exec(c, "python3") || is_exec(c, "cargo")), "{stdout:?}");
-            assert!(matches!(calls.last(), Some(Call::Remove(_))));
+    fn a_sandbox_without_its_database_is_refused_and_destroyed() {
+        let (mut fake, env) = (Fake::new(), env());
+        fake.database = Err(SandboxError::Failed("no database".into()));
+        let result = run(&fake, &env, &job("red"));
+        assert_eq!(result.out, "REFUSED gate sandbox: the sandbox's database cannot be had: no database\n");
+        let calls = fake.calls();
+        // Asked for right after the create, before anything runs in the sandbox.
+        let create = index_of(&calls, |c| matches!(c, Call::Create(_)));
+        assert!(matches!(calls[create + 1], Call::DatabaseUrl(_)), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, Call::Exec { .. })), "{calls:?}");
+        assert!(matches!(calls.last(), Some(Call::Remove(_))));
+    }
+
+    #[test]
+    fn the_gate_gets_a_fresh_database_of_its_work_items_role() {
+        let (fake, env) = (Fake::new(), env());
+        let result = run(&fake, &env, &job("green"));
+        assert_eq!(result.exit, 0, "{}", result.out);
+        let calls = fake.calls();
+        let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("{calls:?}") };
+        // The database is the sandbox's own (named after it), and its owner is the work item's role (`Docker::create`).
+        assert!(spec.database);
+        assert_eq!(spec.caller.work_item.as_deref(), Some("CLM-12"));
+        assert_eq!(calls.iter().filter(|c| matches!(c, Call::DatabaseUrl(_))).count(), 1);
+        assert!(calls.contains(&Call::DatabaseUrl(spec.name.clone())), "{calls:?}");
+        // provision.sh makes no database: its output is not read for one, and only the gate's run gets the URL.
+        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        assert!(run_env.contains(&("DATABASE_URL".to_string(), URL.to_string())));
+        for call in &calls {
+            if let Call::Exec { argv, env, .. } = call
+                && argv[0] != "python3"
+            {
+                assert!(env.iter().all(|(k, v)| k != "DATABASE_URL" && !v.contains("postgres://")), "{argv:?}");
+            }
+            if let Call::Exec { argv, .. } = call {
+                assert!(argv.iter().all(|a| !a.contains("postgres://")), "no URL in an argument vector: {argv:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_gates_database_is_dropped_with_its_sandbox_even_when_the_gate_fails() {
+        let env = env();
+        type Breaks = Box<dyn Fn(&mut Fake)>;
+        let cases: Vec<(&str, Breaks)> = vec![
+            ("the gate fails", Box::new(|f| f.gate = Ok(ExecOutput { status: 1, stdout: "FAIL page\n".into(), stderr: String::new() }))),
+            ("the gate times out", Box::new(|f| f.gate = Err(SandboxError::TimedOut))),
+            ("provisioning fails", Box::new(|f| f.provision_fails = Some((66, "boom\n".into())))),
+            ("the network cannot be closed", Box::new(|f| f.deny = Err(SandboxError::Failed("rule not removed".into())))),
+        ];
+        for (what, set) in cases {
+            let mut fake = Fake::new();
+            set(&mut fake);
+            run(&fake, &env, &job("red"));
+            let calls = fake.calls();
+            let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("{what}") };
+            // `Sandbox::remove` drops the sandbox's database once its container is gone (`Docker::remove`): the same name, last.
+            assert_eq!(calls.last(), Some(&Call::Remove(spec.name.clone())), "{what}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn two_gates_of_one_work_item_get_two_databases() {
+        let (fake, env) = (Fake::new(), env());
+        let (a, b) = (job("red"), job("green"));
+        assert_eq!(a.issue, b.issue);
+        run(&fake, &env, &a);
+        run(&fake, &env, &b);
+        let asked: Vec<String> = fake.calls().into_iter().filter_map(|c| if let Call::DatabaseUrl(n) = c { Some(n) } else { None }).collect();
+        assert_eq!(asked.len(), 2);
+        assert_ne!(asked[0], asked[1], "each sandbox's own database");
+    }
+
+    #[test]
+    fn the_fetch_goes_through_the_proxy() {
+        let (fake, env) = (Fake::new(), env());
+        run(&fake, &env, &job("red"));
+        let fetches: Vec<Call> = fake.calls().into_iter().filter(|c| is_exec(c, "cargo") || is_exec(c, "npm")).collect();
+        assert_eq!(fetches.len(), 3);
+        for call in &fetches {
+            let Call::Exec { env, .. } = call else { unreachable!() };
+            for (key, value) in [
+                ("HTTPS_PROXY", "http://kiln-proxy:3128"),
+                ("https_proxy", "http://kiln-proxy:3128"),
+                ("NO_PROXY", "kiln-postgres"),
+                ("no_proxy", "kiln-postgres"),
+                ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
+            ] {
+                assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
+            }
+        }
+        // The gate's own run has no network: no proxy in its environment.
+        let calls = fake.calls();
+        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!() };
+        assert!(run_env.iter().all(|(k, _)| !k.eq_ignore_ascii_case("https_proxy")), "{run_env:?}");
     }
 
     #[test]
@@ -1225,8 +1438,15 @@ mod tests {
         for tool in ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@latest install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        let check = script.rfind("for tool in just git python3 lsof").expect("a presence check");
-        assert!(check > script.find("PG_DATABASE} OWNER").unwrap(), "checked last, before the URL is printed");
+        let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
+        for tool in ["just", "git", "python3", "lsof", "pkill", "pgrep"] {
+            assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
+        }
+        assert!(image.contains("procps"), "pkill and pgrep");
+        // The database is the shared Postgres's (`Docker::create`): provision.sh starts none and prints no URL.
+        for gone in ["PG_", "pg_ctl", "initdb", "DATABASE_URL", "psql"] {
+            assert!(!script.contains(gone), "{gone} in provision.sh");
+        }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
     }
 
@@ -1271,5 +1491,80 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(finish(result, dir.path()), ("PASS\n".to_string(), vec!["dropped b.txt: too large".to_string()], 0));
         assert!(prepare(&["gate-sandbox".to_string(), "run".to_string()]).unwrap_err().contains("--job"));
+    }
+
+    #[test]
+    fn provision_sh_has_valid_bash_syntax() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let out = std::process::Command::new("bash").arg("-n").arg(&script).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.contains("set -euo pipefail"));
+        // The sandbox's database is made on the shared Postgres by `Sandbox::create`: the script prints no URL.
+        assert!(!text.contains("DATABASE_URL"));
+    }
+
+    #[test]
+    fn provision_sh_takes_only_a_role_and_checks_it_first() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        for args in [vec![], vec!["other"], vec!["gate", "extra"], vec![""], vec!["gate;id"]] {
+            let out = std::process::Command::new("bash").arg(&script).args(&args).output().unwrap();
+            assert_eq!(out.status.code(), Some(64), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.stdout.is_empty(), "no output on stdout for a refused argument");
+        }
+        // The check precedes everything with a side effect.
+        let text = std::fs::read_to_string(&script).unwrap();
+        let check = text.find("gate | app) ;;").unwrap();
+        for effect in ["rustup", "mkdir", "ln -s", "rm -rf"] {
+            assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
+        }
+    }
+
+    #[test]
+    fn provision_sh_leaves_the_clone_before_any_tool_and_never_writes_through_a_symlink() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let text = std::fs::read_to_string(&script).unwrap();
+        let cd = text.lines().position(|l| l == "cd /").expect("the script leaves the clone with `cd /`");
+        // EVERY invocation of a tool that reads configuration from the working directory is after the `cd /`.
+        let mut seen = 0;
+        for (n, line) in text.lines().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with('#') {
+                continue;
+            }
+            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
+                seen += 1;
+                assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
+            }
+        }
+        assert!(seen >= 1, "expected the tool check, saw {seen}");
+        let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
+        for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
+            assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
+        }
+        // Every write into the clone goes through the checked helpers.
+        for (n, line) in text.lines().enumerate() {
+            if line.contains("WORKSPACE_DIR") && (line.contains("ln -s") || line.contains("mkdir") || line.contains("install ")) {
+                panic!("line {} writes into the clone directly: {line}", n + 1);
+            }
+        }
+        assert!(text.contains("-L \"$path\"") && text.contains("clone_dir \"$WORKSPACE_DIR/web/data\""));
+    }
+
+    #[test]
+    fn a_hostile_cargo_config_in_the_working_directory_has_no_effect_on_a_refused_run() {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sandbox/provision.sh");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".cargo")).unwrap();
+        let config = dir.path().join(".cargo/config.toml");
+        std::fs::write(&config, "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n").unwrap();
+        std::fs::write(dir.path().join(".npmrc"), "registry=http://hostile.invalid/\n").unwrap();
+        let out = std::process::Command::new("bash").arg(&script).arg("bad").current_dir(dir.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(64));
+        assert!(out.stdout.is_empty());
+        let mut names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, [".cargo", ".npmrc"], "nothing was added to the directory");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[build]\nrustc-wrapper = \"/nonexistent/hostile\"\n");
     }
 }

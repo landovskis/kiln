@@ -17,6 +17,7 @@ use crate::deploy::tasks;
 use crate::git::github::GhRunner;
 use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
+use crate::sandbox::db::WorkItemDatabases;
 use crate::shared::source::{BranchPrs, IssueSource, PrSource, SourceError, to_facts};
 use crate::store::{DeployAction, Store};
 
@@ -46,15 +47,17 @@ pub trait Worktrees {
     fn remove(&self, identifier: &str, branch: &str) -> Result<(), SourceError>;
 }
 
-/// The real worktrees, removed from the main checkout.
-pub struct LocalWorktrees {
+/// The real worktrees, removed from the main checkout; with them, the work item's databases and role, through
+/// `databases` (the shared Postgres's administrator) when the sandboxes are configured.
+pub struct LocalWorktrees<'a> {
     pub main_checkout: PathBuf,
     pub worktrees: PathBuf,
+    pub databases: Option<&'a dyn WorkItemDatabases>,
 }
 
-impl Worktrees for LocalWorktrees {
+impl Worktrees for LocalWorktrees<'_> {
     fn remove(&self, identifier: &str, branch: &str) -> Result<(), SourceError> {
-        crate::deploy::cleanup::remove_worktree(&self.main_checkout, &self.worktrees, identifier, branch)
+        crate::deploy::cleanup::remove_worktree(&self.main_checkout, &self.worktrees, identifier, branch, self.databases)
     }
 }
 

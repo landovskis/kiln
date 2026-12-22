@@ -147,8 +147,8 @@ paused = false
 
 # The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
-# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with its own
-# throwaway Postgres; a pass removes the stale ones of that name when it starts.
+# code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with a
+# database of its own on the shared Postgres; a pass removes the stale ones of that name when it starts.
 # [implement.gate_sandbox]
 # CPUs and memory (a whole number and m or g) the sandbox gets.
 # cpus = 4
@@ -161,9 +161,36 @@ paused = false
 # provision_script = "/srv/kiln/crates/kiln-runtime/sandbox/provision.sh"
 # The network tiles the app's tests read.
 # tiles_dir = "/srv/cityloom/web/data/metro"
-# The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
-# dependencies, and only then; it has no network afterwards.
+# Registry hosts (bare host names: no scheme, port or path) the sandbox needs while it fetches dependencies; it has no network
+# afterwards. This list allows nothing: the policy's data.json ([sandbox] policy_dir) decides which hosts may be reached,
+# github.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
+
+# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
+# or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
+# usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
+# [sandbox]
+# The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:2".
+# image = "kiln-toolchain:2"
+# The file holding the provider's API key. The credential proxy sends it, and Kiln looks for it in what leaves a sandbox; no
+# sandbox ever sees it. No default.
+# api_key_file = "/etc/kiln/api-key"
+# The file holding the proxy's admin token. No default.
+# admin_token_file = "/etc/kiln/proxy-admin-token"
+# The file holding the secret that protects the sandboxes' Postgres. No default.
+# db_secret_file = "/etc/kiln/db-secret"
+# The directory holding the OPA policy: it must contain kiln.rego (and data.json, which lists the hosts a sandbox may
+# reach). Kiln's next pass or gate takes up a change. No default.
+# policy_dir = "/srv/kiln/policy"
+# Where the proxy keeps its usage file; it need not exist yet. Default "~/.local/share/kiln/proxy".
+# state_dir = "~/.local/share/kiln/proxy"
+# The proxy's admin port on this host. Default 47830.
+# admin_port = 47830
+# How many connections one sandbox's database role may hold. Default 20.
+# db_connection_limit = 20
+# How long a statement may run in a sandbox's database, in seconds. Default 600. Code in the sandbox can lift it for its own
+# role; the connection limit is the one that holds.
+# db_statement_timeout_secs = 600
 
 # The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.

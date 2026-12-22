@@ -2,6 +2,7 @@
 //! `kiln-runtime implement once` and the daemon call the same ones, so they cannot diverge. Each may be restricted to one
 //! project and/or one issue (`Restrict`); `Restrict::default()` is the whole loop, as the commands always ran it.
 
+use std::cell::OnceCell;
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,10 @@ use crate::implement::pass::ImplementOpts;
 use crate::intake::pass::{self, IntakeOpts, IntakeReport};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
+use crate::proxy::client::ProxyClient;
+use crate::sandbox::Process;
+use crate::sandbox::docker::Docker;
+use crate::sandbox::stale::DockerStale;
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
 use crate::{gates::faults, git::github, intake::triage_cmd, sandbox};
@@ -50,7 +55,7 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
     !dry_run && (report.taken > 0 || report.planned > 0 || report.handed_back > 0)
 }
 
-/// One intake pass against the real Linear, GitHub, `sbx`, git and clock, written to `out` and `err`. `Mode::DryRun`
+/// One intake pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
 /// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
 /// the issues taken from the queue.
 ///
@@ -138,15 +143,17 @@ fn intake_pass_once(
         }
     }
 
-    let sbx = sandbox::Sbx::new(sandbox::Process);
+    // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
+    let mut backends = None;
     let (mut claude, mut gate) = (None, None);
     if let Some(store) = &store {
         let runner = crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
+        let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)?;
-        claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: &sbx, store, now: &now, secrets: &secrets });
+        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: docker, store, now: &now, secrets: &secrets });
         gate = Some(faults::GateFaults { runner: &sandbox::Process, clone: runner.source_repo.clone(), scratch: cfg.db_path.with_file_name("intake-plans") });
     }
     let idle = crate::NoStation;
@@ -191,7 +198,7 @@ fn intake_pass_once(
     Ok(IntakeEnd::Done { ok, changed: intake_changed(&report, opts.dry_run) })
 }
 
-/// One implement pass against the real Linear, GitHub, `sbx`, git and clock, written to `out` and `err`. `Mode::DryRun`
+/// One implement pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
 /// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
 /// the issues worked.
 ///
@@ -221,7 +228,16 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     // Every command goes through the one shell, so each has a time limit and an interrupt ends it.
     let real_shell = RealShell { interrupted: sandbox::interrupted };
-    let sbx = sandbox::Sbx::new(sandbox::Process);
+    // Made once, when the live pass first needs it (the host's preparation, then the pass itself): a dry run makes no
+    // sandbox and needs no `[sandbox]`.
+    let backends = OnceCell::new();
+    let backends = || -> Result<&(Docker<Process>, DockerStale<Process, ProxyClient>), String> {
+        if let Some(made) = backends.get() {
+            return Ok(made);
+        }
+        let made = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
+        Ok(backends.get_or_init(|| made))
+    };
     let deps = ImplementDeps {
         linear_url: LINEAR_URL,
         gh: Box::new(|| ShellGh { shell: &real_shell }),
@@ -229,8 +245,14 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
         install_handlers: Box::new(sandbox::install_signal_handlers),
         interrupted: Box::new(sandbox::interrupted),
         now: Box::new(now),
-        prepare_host: Box::new(|runner, err| triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)),
-        live: Box::new(|live| cmd::live_pass(live, &config_file)),
+        prepare_host: Box::new(|runner, err| {
+            let (docker, stale) = backends()?;
+            triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)
+        }),
+        live: Box::new(|live| {
+            let (docker, stale) = backends()?;
+            cmd::live_pass(live, &config_file, docker, stale)
+        }),
     };
     cmd::run_end(&cfg, &root, opts, &deps, out, err)
 }

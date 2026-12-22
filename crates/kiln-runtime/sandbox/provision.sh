@@ -6,7 +6,8 @@
 #
 #   provision.sh gate|app
 #
-# The last line printed on success is `DATABASE_URL=...` (a Unix socket, a non-superuser role, no password).
+# It makes no database: each sandbox that needs one gets its own on the shared Postgres (kiln-postgres), made by Kiln
+# before the sandbox starts and handed to the restricted user's commands in their environment.
 set -euo pipefail
 
 # Validate the argument before doing anything at all.
@@ -28,10 +29,6 @@ MAIN_MOUNT=/opt/kiln/main     # read-only mount of the main checkout: Cargo.lock
 TILES_MOUNT=/opt/kiln/tiles   # read-only mount of the metro tiles
 WORKSPACE_DIR=/work/repo         # the clone of the branch under test
 TOOLS_DIR=/opt/kiln/tools     # cargo-mutants and wasm-bindgen are installed here
-PG_SOCKET_DIR=/run/kiln-pg
-PG_DATA_DIR=/var/lib/kiln-pg
-PG_DATABASE=cityloom
-PG_ROLE="kiln_${ROLE}"
 MUTANTS_VERSION=27.1.0           # as gate.py pins it (MUTANTS_VERSION)
 
 # The clone is branch-controlled and the registries are open while this runs: nothing below may read configuration
@@ -96,7 +93,7 @@ clone_link() {
 # The toolchain is in the image (Dockerfile, build-image.sh): the registries are reachable now only for the fetch that follows,
 # so nothing is installed here. A missing tool is a stale image, and the script says so.
 log "the image's toolchain"
-for tool in rustup cargo rustc just wasm-bindgen node npm npx python3 git lsof; do
+for tool in rustup cargo rustc just wasm-bindgen node npm npx python3 git lsof pkill pgrep; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "provision.sh: $tool is not in the image; build it again (build-image.sh)" >&2
         exit 69
@@ -130,25 +127,6 @@ log "trusted inputs: the tiles (gate.py runs in place from $MAIN_MOUNT, next to 
 clone_dir "$WORKSPACE_DIR/web/data"
 clone_link "$TILES_MOUNT" "$WORKSPACE_DIR/web/data/metro"
 
-log "Postgres on a Unix socket"
-PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
-install -d -m 0755 -o postgres -g postgres "$PG_DATA_DIR"
-install -d -m 0777 -o postgres -g postgres "$PG_SOCKET_DIR"
-if [ ! -s "$PG_DATA_DIR/PG_VERSION" ]; then
-    runuser -u postgres -- "$PG_BIN/initdb" -D "$PG_DATA_DIR" --auth-local=peer >&2
-fi
-{
-    echo "local all postgres peer"
-    echo "local all ${PG_ROLE} trust"
-} >"$PG_DATA_DIR/pg_hba.conf"
-runuser -u postgres -- "$PG_BIN/pg_ctl" -D "$PG_DATA_DIR" -w -l "$PG_DATA_DIR/log" \
-    -o "-c listen_addresses='' -c unix_socket_directories=$PG_SOCKET_DIR -c unix_socket_permissions=0777" start >&2
-psql_admin() { runuser -u postgres -- "$PG_BIN/psql" -h "$PG_SOCKET_DIR" -v ON_ERROR_STOP=1 -q -d postgres "$@"; }
-psql_admin -c "DROP DATABASE IF EXISTS ${PG_DATABASE}" >&2
-psql_admin -c "DROP ROLE IF EXISTS ${PG_ROLE}" >&2
-psql_admin -c "CREATE ROLE ${PG_ROLE} LOGIN NOSUPERUSER NOCREATEROLE CREATEDB" >&2
-psql_admin -c "CREATE DATABASE ${PG_DATABASE} OWNER ${PG_ROLE}" >&2
-
 # The gates need these on PATH for the restricted user; a missing one fails here, not in the middle of a gate.
 log "checking the tools the gates run"
 for tool in just git python3 lsof node npm; do
@@ -161,5 +139,3 @@ if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)';
     echo "provision.sh: python3 is older than 3.11 ($(python3 --version 2>&1)); gate.py needs 3.11 or newer" >&2
     exit 69
 fi
-
-echo "DATABASE_URL=postgres://${PG_ROLE}@localhost/${PG_DATABASE}?host=${PG_SOCKET_DIR}"

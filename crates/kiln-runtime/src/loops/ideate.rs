@@ -146,7 +146,7 @@ pub(crate) fn finish_ideate(
     ok
 }
 
-/// How one product's pass ended; `stopped` when Claude is signed out or its limit is spent, which no later product can fix.
+/// How one product's pass ended; `stopped` when the API key is refused or the limit is spent, which no later product can fix.
 pub(crate) struct ProductEnd {
     pub outcome: LoopOutcome,
     pub stopped: bool,
@@ -179,7 +179,7 @@ pub(crate) fn ideate_each_product(
     })
 }
 
-/// One ideate pass over every product against the real Linear, `sbx`, git and clock, written to `out` and `err`.
+/// One ideate pass over every product against the real Linear, Docker sandboxes, git and clock, written to `out` and `err`.
 /// `Mode::DryRun` takes no lock, opens no database and needs no `enabled`; `max` lowers the room for proposals.
 ///
 /// `changed` is true when a live pass created an issue.
@@ -243,13 +243,15 @@ fn ideate_pass_once(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut d
             None => return Ok(End::LockBusy),
         }
     }
-    let sbx = sandbox::Sbx::new(sandbox::Process);
+    // Only a live pass makes sandboxes: a dry run needs no `[sandbox]` and touches no container.
+    let mut backends = None;
     let mut station: Option<IdeateRunner> = None;
     if let (Some(runner), Some(store)) = (runner_cfg, &store) {
+        let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, &sbx, &sandbox::Process, &now, err)?;
-        station = Some(IdeateRunner { repo: &cfg.repo, runner, sandbox: &sbx, store, now: &now, secrets: &secrets });
+        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        station = Some(IdeateRunner { repo: &cfg.repo, runner, sandbox: docker, store, now: &now, secrets: &secrets });
     }
     let idle = NoStation;
     let station: &dyn IdeateStation = station.as_ref().map_or(&idle, |s| s);

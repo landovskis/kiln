@@ -11,15 +11,26 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::config::RunnerConfig;
-use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::claude_cmd::{new_nonce, station_env};
 use crate::sandbox::runner::{Guard, HOME, describe, named, provision};
 use crate::sandbox::{ExecOutput, ExecUser, Sandbox, SandboxError};
 
 const SCRIPT: &str = include_str!("../../scripts/selfcheck.sh");
 
 /// The checks the script must report, once each.
-const EXPECTED: [&str; 7] = ["host-credential-folders", "main-checkout", "no-token-env", "no-ssh-agent", "no-sudo", "no-docker-socket", "host-loopback"];
-/// The script makes up to six 5-second connection tries and a `docker info`.
+pub(crate) const EXPECTED: [&str; 10] = [
+    "host-credential-folders",
+    "main-checkout",
+    "no-token-env",
+    "no-ssh-agent",
+    "no-sudo",
+    "no-docker-socket",
+    "host-loopback",
+    "no-outside-dns",
+    "no-direct-route",
+    "process-tools",
+];
+/// The script makes up to seven 5-second connection tries and two 20-second name lookups.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(120);
 /// How much of a sandbox error is kept in a problem.
 const DETAIL_MAX_CHARS: usize = 200;
@@ -171,7 +182,9 @@ pub fn selfcheck(sb: &dyn Sandbox, cfg: &RunnerConfig, now: i64) -> Vec<String> 
             Err(e) => problems.push(e),
             Ok(listener) => {
                 let argv = script_argv(listener.port, &main_argument, &credentials);
-                let env = [("HOME".to_string(), HOME.to_string())];
+                // The environment a station's Claude gets, so that what the script finds in it is what a station would have.
+                let mut env = station_env();
+                env.push(("HOME".to_string(), HOME.to_string()));
                 match sb.exec(&name, ExecUser::Uid(cfg.restricted_uid), &env, None, &argv, SCRIPT_TIMEOUT) {
                     Ok(output) => problems.extend(parse(&output)),
                     Err(e) => problems.push(format!("the selfcheck script could not be run: {}", clipped(&e))),
@@ -209,7 +222,7 @@ mod tests {
     #[derive(Debug, Clone, PartialEq)]
     enum Call {
         Create(String),
-        Exec { name: String, user: ExecUser, argv: Vec<String> },
+        Exec { name: String, user: ExecUser, env: Vec<(String, String)>, argv: Vec<String> },
         Remove(String),
     }
 
@@ -256,12 +269,12 @@ mod tests {
             &self,
             name: &str,
             user: ExecUser,
-            _env: &[(String, String)],
+            env: &[(String, String)],
             _workdir: Option<&str>,
             argv: &[String],
             _t: Duration,
         ) -> Result<ExecOutput, SandboxError> {
-            self.calls.borrow_mut().push(Call::Exec { name: name.into(), user, argv: argv.to_vec() });
+            self.calls.borrow_mut().push(Call::Exec { name: name.into(), user, env: env.to_vec(), argv: argv.to_vec() });
             match user {
                 ExecUser::Root if self.setup_fails => out(1, ""),
                 ExecUser::Root => out(0, ""),
@@ -366,7 +379,7 @@ mod tests {
         let port = *seen.lock().unwrap();
         assert_ne!(port, 0);
         // A child that another test is spawning at this instant holds a copy of the closed socket until its `exec`
-        // (see `lock::is_free_soon`), so the port may stay taken for a moment. A leaked listener would never free it.
+        // closes it, so the port may stay taken for a moment. A leaked listener would never free it.
         let freed = (0..400).any(|_| {
             TcpListener::bind(("127.0.0.1", port)).is_ok() || {
                 std::thread::sleep(Duration::from_millis(5));
@@ -408,6 +421,121 @@ mod tests {
         let problems = selfcheck(&fake, &config, 1);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].starts_with("main-checkout"), "{problems:?}");
+    }
+
+    #[test]
+    fn the_script_sees_the_environment_a_station_gets() {
+        let fake = Fake::answering(clean_output(), 0);
+        run(&fake);
+        let env = fake.calls().into_iter().find_map(|c| if let Call::Exec { user: ExecUser::Uid(_), env, .. } = c { Some(env) } else { None }).unwrap();
+        assert!(station_env().iter().all(|v| env.contains(v)), "{env:?}");
+    }
+
+    /// Runs the script on the host with only the programs in `tools` (name, shell body) on its PATH, beside the shell's own needs.
+    fn script_with(tools: &[(&str, &str)]) -> String {
+        script_on(tools, Some(NO_WAY_OUT), Some(NO_WAY_OUT_6))
+    }
+
+    /// The routes of a container on an internal network, as captured: its own network, and IPv6 on the loopback alone.
+    const NO_WAY_OUT: &str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT      \n\
+        eth0\t000016AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0      \n";
+    const NO_WAY_OUT_6: &str = "\
+        00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n\
+        00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000004 00000000 80200001       lo\n";
+
+    /// As `script_with`, reading `routes` and `routes6` in place of the kernel's tables (`None`: there is no such file).
+    fn script_on(tools: &[(&str, &str)], routes: Option<&str>, routes6: Option<&str>) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for tool in ["env", "cut", "grep"] {
+            let path = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.exists()).unwrap();
+            std::os::unix::fs::symlink(path, dir.path().join(tool)).unwrap();
+        }
+        for (name, body) in tools {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut script = SCRIPT.to_string();
+        for (table, content) in [("/proc/net/route", routes), ("/proc/net/ipv6_route", routes6)] {
+            let file = dir.path().join(table.replace('/', "-"));
+            if let Some(content) = content {
+                std::fs::write(&file, content).unwrap();
+            }
+            script = script.replace(table, file.to_str().unwrap());
+        }
+        // Through a shell of its own: a file just written and still open in a sibling test's child could not be run directly.
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "selfcheck", "1", ""])
+            .env_clear()
+            .env("PATH", dir.path())
+            .env("ANTHROPIC_API_KEY", "kiln-proxy")
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn only_a_name_not_found_and_a_connection_refused_prove_the_way_out_is_closed() {
+        let closed = script_with(&[TIMEOUT, ("getent", INSIDE_ONLY), ("curl", "exit 7")]);
+        assert!(closed.contains("PASS no-outside-dns\n") && closed.contains("PASS no-direct-route\n"), "{closed}");
+        // The name the script asks for first is the proxy's, and its placeholder is no token.
+        assert!(SCRIPT.contains(&format!("getent ahosts {} ", crate::sandbox::docker_net::PROXY_CONTAINER)));
+        assert!(closed.contains("PASS no-token-env\n"), "{closed}");
+        // A name that resolves, a lookup that failed otherwise, a resolver that finds nothing at all (getent says 2 for that too, so
+        // it proves nothing), and no way to ask.
+        for getent in [Some("exit 0"), Some("[ $2 = kiln-proxy ] || exit 1"), Some("[ $2 = kiln-proxy ] || exit 124"), Some("exit 2"), None] {
+            let mut tools = vec![TIMEOUT, ("curl", "exit 7")];
+            tools.extend(getent.map(|body| ("getent", body)));
+            let out = script_with(&tools);
+            assert!(out.contains("FAIL no-outside-dns\n"), "{getent:?}: {out}");
+        }
+        // An answer, a timeout (which may come after the connection was made), and no way to ask.
+        for curl in [Some("exit 0"), Some("exit 28"), Some("exit 60"), None] {
+            let mut tools = vec![TIMEOUT, ("getent", INSIDE_ONLY)];
+            tools.extend(curl.map(|body| ("curl", body)));
+            let out = script_with(&tools);
+            assert!(out.contains("FAIL no-direct-route\n"), "{curl:?}: {out}");
+        }
+    }
+
+    const TIMEOUT: (&str, &str) = ("timeout", "shift; exec \"$@\"");
+    /// A `getent` that knows the proxy's name and no other.
+    const INSIDE_ONLY: &str = "[ \"$1 $2\" = 'ahosts kiln-proxy' ] || exit 2";
+
+    #[test]
+    fn a_route_out_fails_the_check_though_the_connection_is_refused() {
+        // curl's 7 is also what a host that refuses the port gives, which there is a route to.
+        let verdict = |routes: Option<&str>, routes6: Option<&str>| {
+            let out = script_on(&[TIMEOUT, ("getent", INSIDE_ONLY), ("curl", "exit 7")], routes, routes6);
+            let line = out.lines().find(|l| l.ends_with(" no-direct-route")).unwrap_or_else(|| panic!("{out}")).to_string();
+            line.starts_with("PASS")
+        };
+        assert!(verdict(Some(NO_WAY_OUT), Some(NO_WAY_OUT_6)));
+        // A kernel without IPv6 has no table for it.
+        assert!(verdict(Some(NO_WAY_OUT), None));
+        let with = |table: &str, line: &str| format!("{table}{line}\n");
+        let zeros = "0".repeat(32);
+        for line in ["eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0", "eth0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0"] {
+            assert!(!verdict(Some(&with(NO_WAY_OUT, line)), Some(NO_WAY_OUT_6)), "{line}");
+            // A last line the kernel would end is read without its end too.
+            assert!(!verdict(Some(&format!("{NO_WAY_OUT}{line}")), Some(NO_WAY_OUT_6)), "{line}");
+        }
+        let line = format!("{zeros} 00 {zeros} 00 fd000000000000000000000000000001 00000400 00000001 00000000 00000003     eth0");
+        assert!(!verdict(Some(NO_WAY_OUT), Some(&with(NO_WAY_OUT_6, &line))));
+        // No table to read is no proof.
+        assert!(!verdict(None, Some(NO_WAY_OUT_6)));
+        assert!(!verdict(Some(""), Some(NO_WAY_OUT_6)));
+    }
+
+    #[test]
+    fn a_missing_pkill_or_pgrep_fails_the_check() {
+        let both = [("pkill", "exit 0"), ("pgrep", "exit 0")];
+        assert!(script_with(&both).contains("PASS process-tools\n"));
+        for only in both {
+            assert!(script_with(&[only]).contains("FAIL process-tools\n"), "{only:?} alone");
+        }
+        assert!(EXPECTED.contains(&"process-tools"));
     }
 
     fn port_of(argv: &[String]) -> Option<u16> {
@@ -459,6 +587,17 @@ mod tests {
         for name in ["no-sudo", "no-docker-socket"] {
             let output = clean_output().replace(&format!("PASS {name}"), &format!("FAIL {name}"));
             assert_eq!(run(&Fake::answering(output, 1)), vec![name.to_string()]);
+        }
+    }
+
+    #[test]
+    fn the_selfcheck_expects_no_outside_dns_and_no_direct_route() {
+        for name in ["no-outside-dns", "no-direct-route"] {
+            assert!(EXPECTED.contains(&name), "{name}");
+            let output = clean_output().replace(&format!("PASS {name}"), &format!("FAIL {name}"));
+            assert_eq!(run(&Fake::answering(output, 1)), vec![name.to_string()]);
+            let silent = clean_output().replace(&format!("PASS {name}\n"), "");
+            assert_eq!(run(&Fake::answering(silent, 0)), vec![format!("{name} was not reported")]);
         }
     }
 
@@ -561,5 +700,51 @@ mod tests {
     fn the_script_is_valid_shell() {
         let status = std::process::Command::new("sh").arg("-n").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/selfcheck.sh")).status().unwrap();
         assert!(status.success());
+    }
+
+    /// Needs what `docker_net`'s `each_state_is_proven_against_a_real_proxy_live` needs (`live_testkit`), and `pkill` in the
+    /// toolchain image (`KILN_TEST_IMAGE` names another one):
+    /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::selfcheck::tests::a_docker_station_passes_the_selfcheck_live --ignored --nocapture`.
+    /// The self-check of a station's sandbox on a real container behind a real proxy passes, and the same checks fail in a
+    /// container with a way out, so that a pass means something.
+    #[test]
+    #[ignore = "needs Docker and the toolchain, proxy and OPA images; makes and removes throwaway containers, networks and a volume"]
+    fn a_docker_station_passes_the_selfcheck_live() {
+        use crate::sandbox::Process;
+        use crate::sandbox::docker::Docker;
+        use crate::sandbox::docker_net::DockerNetworks;
+        use crate::sandbox::live_testkit::{LiveRig, host_docker, must, toolchain_image};
+
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-q", "--allow-empty", "-m", "one"]] {
+            assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(args).status().unwrap().success());
+        }
+        let rig = LiveRig::start(&[], &[]);
+        let docker = Docker::new(Process, Box::new(DockerNetworks::new(Process, rig.client())), toolchain_image());
+        let cfg = RunnerConfig { source_repo: repo, ..cfg() };
+        // The sandbox's own network is named after it and outlives it until a sweep: remove the one this run made.
+        let ours = || must(&["network", "ls", "--filter", "name=kiln-net-c-kiln-selfcheck-", "--format", "{{.Name}}"]);
+        let before = ours();
+        let problems = selfcheck(&docker, &cfg, 1_800_000_000);
+        for network in ours().lines().filter(|n| !before.lines().any(|b| b == *n)) {
+            DockerNetworks::new(Process, rig.client()).remove_if_idle(network).unwrap();
+            println!("removed {network}: {}", host_docker(&["network", "inspect", network]).0 != 0);
+        }
+        assert_eq!(problems, Vec::<String>::new());
+
+        // The same script in a plain container, on Docker's default network and with a token in its environment.
+        let argv = script_argv(1, "", &[]);
+        let mut args: Vec<&str> = vec!["run", "--rm", "--user", "2001", "--env", "GH_TOKEN=made-up", "--entrypoint", "sh"];
+        let image = toolchain_image();
+        args.push(&image);
+        args.extend(argv[1..].iter().map(String::as_str));
+        let (status, stdout, _) = host_docker(&args);
+        println!("{stdout}");
+        assert_eq!(status, 1);
+        for open in ["no-token-env GH_TOKEN", "no-outside-dns", "no-direct-route"] {
+            assert!(stdout.lines().any(|l| l == format!("FAIL {open}")), "{open}: {stdout}");
+        }
     }
 }

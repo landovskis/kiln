@@ -2,17 +2,19 @@
 //!
 //! The flags are the ones phase 0 verified (`probes/headless.sh`, `probes/restricted-claude.sh`): `-p`, stream-json
 //! with `--verbose`, `--json-schema` without `$schema`, `--setting-sources project`, `--strict-mcp-config`, and never
-//! `--bare` (it ignores the subscription token).
+//! `--bare`. `--settings` carries the station's own settings, since `--setting-sources project` reads no file of its user.
 
 use kiln_core::provider::Station;
 
 use crate::config::RunnerConfig;
+use crate::proxy::DEFAULT_PROVIDER_PORT;
+use crate::sandbox::docker_net::PROXY_CONTAINER;
 
 /// A station's process: what to run, with which environment, and the text that finds it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StationCommand {
     pub argv: Vec<String>,
-    /// Always empty: `build` places no variable in the environment, so none can be a secret. See [`UNSET_ENV`].
+    /// [`station_env`]: how Claude reaches the provider. No secret is in it.
     pub env: Vec<(String, String)>,
     /// Starts the prompt argument, so `pkill -f <marker>` matches this run's `claude` and nothing else.
     pub marker: String,
@@ -199,7 +201,7 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
         argv.push("--json-schema".to_string());
         argv.push(schema.to_string());
     }
-    argv.extend(["--setting-sources", "project", "--strict-mcp-config", "--model"].map(String::from));
+    argv.extend(["--setting-sources", "project", "--settings", SETTINGS, "--strict-mcp-config", "--model"].map(String::from));
     argv.push(cfg.model.clone());
     argv.push("--allowedTools".to_string());
     argv.extend(allowed_tools(station, cfg));
@@ -211,17 +213,32 @@ pub fn build(station: Station, prompt: &str, schema: Option<&str>, cfg: &RunnerC
     } else {
         argv.extend(READ_ONLY_DENIED.map(String::from));
     }
-    Ok(StationCommand { argv, env: Vec::new(), marker })
+    Ok(StationCommand { argv, env: station_env(), marker })
 }
 
-/// Variables removed from Claude's environment with `env -u`, before it starts. The constraint is "no host secret
-/// reaches Claude": the sandbox's environment is the sandbox's own, not the host's, and holds the placeholders `sbx`
-/// sets (a `GH_TOKEN` and `MCP_SENTINEL_TOKEN_NAME` that name no credential, plus proxy variables); the real
-/// credentials are injected by sbx's proxy outside the VM. Those placeholders are accepted. The names below are
-/// dropped anyway so a real key placed in the sandbox could never reach Claude, and the subscription sign-in is what
-/// is used. Not `env -i`: that would also drop the proxy variables, and which variables a station needs is unknown
-/// until the live environment listing (plan task 9, item 14) is read.
-pub const UNSET_ENV: [&str; 4] = ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "MCP_SENTINEL_TOKEN_NAME"];
+/// The station's own Claude settings, given in the command itself: a file in the station's home could be changed by what its user runs
+/// before Claude starts (the fetch of the dependencies). Before WebFetch reads a page, Claude Code asks api.anthropic.com itself (not the base URL) whether the page's domain is safe. A
+/// station has no route there, so without this every WebFetch would fail on the question.
+const SETTINGS: &str = r#"{"skipWebFetchPreflight":true}"#;
+
+/// What a station's Claude is started with to reach the provider: the proxy's provider port as its base URL, and a placeholder for
+/// the key, which the proxy replaces with the real one. The rest keeps Claude from calling other hosts, which it could not reach.
+pub fn station_env() -> Vec<(String, String)> {
+    [
+        ("ANTHROPIC_BASE_URL", format!("http://{PROXY_CONTAINER}:{DEFAULT_PROVIDER_PORT}")),
+        ("ANTHROPIC_API_KEY", "kiln-proxy".to_string()),
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".to_string()),
+        ("DISABLE_TELEMETRY", "1".to_string()),
+        ("DISABLE_ERROR_REPORTING", "1".to_string()),
+    ]
+    .map(|(name, value)| (name.to_string(), value))
+    .to_vec()
+}
+
+/// Variables removed from Claude's environment with `env -u`, before it starts. A sandbox's environment is its image's and what Kiln
+/// gives the command, never the host's, so none of these should be there; a code host's token that got into an image must still not
+/// reach Claude.
+pub const UNSET_ENV: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "MCP_SENTINEL_TOKEN_NAME"];
 
 /// The station's prompt: the agent file without its YAML front matter, then the issue as data in a fenced block, then
 /// a fixed paragraph naming the tools this run allows (generated from `allowed_tools`, the configured list). The
@@ -344,6 +361,8 @@ mod tests {
             s(schema),
             s("--setting-sources"),
             s("project"),
+            s("--settings"),
+            s(r#"{"skipWebFetchPreflight":true}"#),
             s("--strict-mcp-config"),
             s("--model"),
             s("claude-sonnet-5-5"),
@@ -464,20 +483,20 @@ mod tests {
     }
 
     #[test]
-    fn build_never_places_a_secret_named_variable_in_the_environment() {
+    fn build_places_no_secret_in_the_environment_only_the_proxys_placeholder() {
         for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck, Station::ProductOwner] {
             let env = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().env;
-            for (key, _) in &env {
-                let upper = key.to_uppercase();
-                assert!(!["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| upper.contains(w)), "{key}");
+            for (key, value) in &env {
+                let named_secret = ["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|w| key.to_uppercase().contains(w));
+                assert!(!named_secret || (key.as_str(), value.as_str()) == ("ANTHROPIC_API_KEY", "kiln-proxy"), "{key}");
             }
-            assert!(env.is_empty(), "{env:?}");
+            assert_eq!(env, station_env());
         }
     }
 
     #[test]
     fn the_unset_list_names_every_host_credential_variable_claude_could_inherit() {
-        assert_eq!(UNSET_ENV, ["ANTHROPIC_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "MCP_SENTINEL_TOKEN_NAME"]);
+        assert_eq!(UNSET_ENV, ["GH_TOKEN", "GITHUB_TOKEN", "MCP_SENTINEL_TOKEN_NAME"]);
     }
 
     #[test]

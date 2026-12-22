@@ -500,7 +500,7 @@ fn a_code_issue_never_touches_the_host_gate_path() {
             assert_eq!(cmd.cwd.as_deref(), Some(rig.w.dir.as_path()), "{name}");
             let env: Vec<&str> = cmd.env_only.as_ref().expect("an allow-listed environment").iter().map(|(k, _)| k.as_str()).collect();
             assert_eq!(env.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["HOME", "PATH"], "{name}");
-            for banned in ["just", "cargo", "npm", "npx", "node", "bash", "sh", "make", "git", "gh", "docker", "sbx"] {
+            for banned in ["just", "cargo", "npm", "npx", "node", "bash", "sh", "make", "git", "gh", "docker"] {
                 assert!(
                     cmd.program != banned && !cmd.args.iter().any(|a| a == banned || a.ends_with(&format!("/{banned}"))),
                     "{name}: {banned} in {:?}",
@@ -604,7 +604,6 @@ fn pass_through_real_gates(rig: &Rig) -> Through {
         provision_script: "/opt/provision.sh".into(),
         tiles_dir: "/srv/tiles".into(),
         registries: vec!["index.crates.io".into()],
-        template: None,
     };
     let spawner = Spawns { store: &rig.store, now, started: RefCell::default(), heavy_at_start: RefCell::default() };
     let invocation = Invocation { exe: "/opt/kiln/bin/kiln".into(), config_file: "/etc/kiln.toml".into(), root: root.join("main") };

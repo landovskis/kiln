@@ -123,6 +123,9 @@ pub struct Config {
     pub daemon: Result<DaemonConfig, Vec<String>>,
     /// `[hooks]`, `None` when the section is absent (no receiver).
     pub hooks: Result<Option<HooksConfig>, Vec<String>>,
+    /// The optional `[sandbox]` table, held like `merge`: only what starts the proxy and the sandboxes asks for it. `Ok(None)`
+    /// when absent and no loop that makes sandboxes (`[implement]`, `[intake]`, `[ideate]`) is enabled; absent while one is enabled is a problem.
+    pub sandbox: Result<Option<SandboxConfig>, Vec<String>>,
 }
 
 /// The Linear state names the implement loop moves issues between.
@@ -204,10 +207,38 @@ impl Config {
         self.merge.as_ref().map_err(Vec::as_slice)
     }
 
+    /// The `[sandbox]` settings (`Ok(None)` when not configured and not needed), or one problem per bad or missing key.
+    pub fn sandbox(&self) -> Result<Option<&SandboxConfig>, &[String]> {
+        self.sandbox.as_ref().map(Option::as_ref).map_err(Vec::as_slice)
+    }
+
     /// The `[implement]` settings and the factory keys the loop needs, or one problem per bad or missing key.
     pub fn implement(&self) -> Result<&ImplementConfig, &[String]> {
         self.implement.as_ref().map_err(Vec::as_slice)
     }
+}
+
+/// The Docker sandboxes and the services behind them (`[sandbox]` in Kiln's TOML).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxConfig {
+    /// The toolchain image every sandbox runs. Default `kiln-toolchain:2`.
+    pub image: String,
+    /// The file holding the real API key, which only the credential proxy reads.
+    pub api_key_file: PathBuf,
+    /// The file holding the proxy's admin token.
+    pub admin_token_file: PathBuf,
+    /// The file holding the secret that protects the sandboxes' Postgres.
+    pub db_secret_file: PathBuf,
+    /// The directory holding the OPA policy (`kiln.rego`, `data.json`).
+    pub policy_dir: PathBuf,
+    /// Where the proxy keeps its usage file. Default `~/.local/share/kiln/proxy`; created by the infrastructure, not checked here.
+    pub state_dir: PathBuf,
+    /// The proxy's admin port on the host. Default 47830.
+    pub admin_port: u16,
+    /// The connections one sandbox's database role may hold. Default 20.
+    pub db_connection_limit: u32,
+    /// How long a statement may run in a sandbox's database, in seconds. Default 600.
+    pub db_statement_timeout_secs: u32,
 }
 
 /// The implement loop's settings (`[implement]` in Kiln's TOML).
@@ -242,7 +273,7 @@ pub struct ImplementConfig {
 pub struct GateSandboxConfig {
     /// CPUs the gate sandbox gets.
     pub cpus: u32,
-    /// Its memory, as `sbx --memory` takes it (`8g`).
+    /// Its memory, as `docker --memory` takes it (`8g`).
     pub memory: String,
     /// How long the red gate may run, in minutes.
     pub red_timeout_min: u32,
@@ -256,9 +287,6 @@ pub struct GateSandboxConfig {
     pub tiles_dir: PathBuf,
     /// The registry hosts (`index.crates.io`, no scheme or path) the sandbox may reach over https while it fetches, and only then.
     pub registries: Vec<String>,
-    /// A local sbx template image (`sbx template load`) holding the toolchain, such as `kiln-toolchain:1`. Without it the
-    /// provisioned sandbox is made from sbx's own image, which has none of it.
-    pub template: Option<String>,
 }
 
 /// Where the implement loop reads SonarCloud (`[implement.sonar]`).
@@ -324,7 +352,7 @@ pub struct RunnerConfig {
     pub model: String,
     /// CPUs for a station's sandbox.
     pub cpus: u32,
-    /// Memory for a station's sandbox, as `sbx --memory` takes it (for example `4g`).
+    /// Memory for a station's sandbox, as `docker --memory` takes it (for example `4g`).
     pub memory: String,
     /// How long a station may run before it is killed.
     pub timeout_seconds: u64,
@@ -398,7 +426,7 @@ pub fn station_key(station: Station) -> &'static str {
     }
 }
 
-/// `4g`, `512m`: a whole number above 0 and a unit, as `sbx --memory` takes it.
+/// `4g`, `512m`: a whole number above 0 and a unit, as `docker --memory` takes it.
 fn valid_memory(m: &str) -> bool {
     m.len() > 1 && m[..m.len() - 1].bytes().all(|b| b.is_ascii_digit()) && m.ends_with(['m', 'g']) && !m.starts_with('0')
 }
@@ -485,6 +513,7 @@ struct RawToml {
     implement: Option<toml::Value>,
     daemon: Option<toml::Value>,
     hooks: Option<toml::Value>,
+    sandbox: Option<toml::Value>,
     #[serde(default)]
     projects: Vec<RawProject>,
     #[serde(default)]
@@ -538,15 +567,37 @@ pub(crate) fn renamed<T>(new: Option<T>, old: Option<T>, prefix: &str, new_name:
     }
 }
 
-/// Whether an `http://` or `https://` address has a user name or password: an `@` before the first `/` after `://`.
-/// An scp-like `git@host:path` has no secret in it and is not what this asks about.
-fn http_userinfo(address: &str) -> bool {
-    let lower = address.to_ascii_lowercase();
-    let Some(rest) = ["http://", "https://"].iter().find(|scheme| lower.starts_with(**scheme)).map(|scheme| &address[scheme.len()..]) else {
-        return false;
-    };
-    rest.split('/').next().is_some_and(|authority| authority.contains('@'))
+/// Whether a git remote address carries a credential, which anyone who can read the repository's `.git/config` would
+/// then have. The one rule for `runner.source_remote` and for the remotes of every repository a sandbox mounts:
+/// - `scheme://userinfo@host/...`: any userinfo at all, even a user name alone, since a token is often put there as the
+///   user name (`https://<token>@host`, `https://:<token>@host`). The exception is `ssh://`, `git+ssh://` and
+///   `ssh+git://`, where a user name without a password (`ssh://git@host/...`, with no `:` or `%` in it) is how the
+///   address names the SSH user. Only a valid scheme before `://` makes the address a URL.
+/// - scp-like `user@host:path`: a password (`user:password@host:path`); `git@host:path` carries none.
+/// - A local path carries none. An `@` after the authority (in the path) is not userinfo.
+pub(crate) fn remote_carries_credentials(address: &str) -> bool {
+    if let Some((scheme, rest)) = address.split_once("://").filter(|(scheme, _)| is_url_scheme(scheme)) {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let Some((userinfo, _host)) = authority.rsplit_once('@') else {
+            return false;
+        };
+        let ssh = ["ssh", "git+ssh", "ssh+git"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+        // `%` may encode a `:` (`git%3Atoken`): an SSH user name with one is refused as a password.
+        return !ssh || userinfo.contains([':', '%']);
+    }
+    address.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
 }
+
+/// A URL scheme (RFC 3986): a letter, then letters, digits, `+`, `-` and `.`. Anything else before `://` (`u:p@host:a`)
+/// makes the address scp-like or a path, not a URL.
+fn is_url_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// What to do about an address `remote_carries_credentials` refuses.
+pub(crate) const REMOTE_CREDENTIALS_REMEDY: &str =
+    "take the user name and password out of the address and use a credential helper, or an SSH address (git@host:path or ssh://git@host/path)";
 
 fn get<'a>(config: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(config, |v, key| v.get(key))
@@ -632,11 +683,8 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             return false;
         }
         // The address lands in the clone's `.git/config`, which the sandbox mounts and Claude can read.
-        if http_userinfo(r) {
-            problems.push(
-                "runner.source_remote must not carry a user name or password (https://user:token@host/...); use a credential helper, or an ssh address"
-                    .to_string(),
-            );
+        if remote_carries_credentials(r) {
+            problems.push(format!("runner.source_remote must not carry a password, or a user name outside an SSH address; {REMOTE_CREDENTIALS_REMEDY}"));
             return false;
         }
         true
@@ -916,14 +964,9 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
             None
         }
     };
-    let template = match t.get("template") {
-        None => None,
-        Some(toml::Value::String(s)) if valid_template(s) => Some(s.clone()),
-        Some(_) => {
-            problems.push("implement.gate_sandbox.template must be an image name such as kiln-toolchain:1".to_string());
-            None
-        }
-    };
+    if t.contains_key("template") {
+        problems.push("implement.gate_sandbox.template is no longer a setting: every sandbox is made from [sandbox].image".to_string());
+    }
     if problems.len() > before {
         return None;
     }
@@ -936,12 +979,11 @@ fn parse_gate_sandbox(t: &toml::Table, problems: &mut Vec<String>) -> Option<Gat
         provision_script: provision_script?,
         tiles_dir: tiles_dir?,
         registries: registries?,
-        template,
     })
 }
 
-/// An image name for `sbx create --template`: letters, digits and `. _ - : /`, not starting with `-`.
-fn valid_template(name: &str) -> bool {
+/// An image name: letters, digits and `. _ - : /`, not starting with `-`.
+fn valid_image(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && !name.starts_with('-')
@@ -1197,6 +1239,171 @@ pub(crate) fn worktrees_dir(root: &Path, worktrees: &str) -> PathBuf {
     }
 }
 
+/// Reads `[sandbox]`: one problem per missing or bad key. `home` expands a leading `~/` and the default `state_dir`;
+/// `required` makes an absent table a problem (a loop that makes sandboxes is enabled). `mounted` are the host's folders that
+/// sandboxes mount, each with what it is: no secret, nor the state directory (which holds copies), may be in one.
+fn parse_sandbox(
+    section: Option<&toml::Value>,
+    home: Option<&Path>,
+    required: bool,
+    mounted: &[(&str, PathBuf)],
+) -> Result<Option<SandboxConfig>, Vec<String>> {
+    let table = match section {
+        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake] or [ideate] is enabled".to_string()]),
+        None => return Ok(None),
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["sandbox must be a table".to_string()]),
+    };
+    let mut problems = Vec::new();
+    // An empty or relative HOME would make `~/x` a path relative to wherever Kiln was started.
+    let home = home.filter(|h| h.is_absolute());
+    // An absolute path, or one under `~/`; `None` (with a problem) otherwise.
+    let expand = |text: &str, key: &str, problems: &mut Vec<String>| -> Option<PathBuf> {
+        if let Some(rest) = text.strip_prefix("~/") {
+            return match home {
+                Some(home) => Some(home.join(rest)),
+                None => {
+                    problems.push(format!("sandbox.{key} needs the home directory, and HOME is not set to an absolute path"));
+                    None
+                }
+            };
+        }
+        if Path::new(text).is_absolute() {
+            return Some(PathBuf::from(text));
+        }
+        problems.push(format!("sandbox.{key} must be an absolute path, or start with ~/"));
+        None
+    };
+    let path = |key: &str, default: Option<&str>, problems: &mut Vec<String>| match table.get(key) {
+        None => match default {
+            Some(d) => expand(d, key, problems),
+            None => {
+                problems.push(format!("sandbox.{key} is missing"));
+                None
+            }
+        },
+        Some(toml::Value::String(s)) if !s.trim().is_empty() => expand(s, key, problems),
+        Some(_) => {
+            problems.push(format!("sandbox.{key} must be a text that is not blank"));
+            None
+        }
+    };
+    let image = match table.get("image") {
+        None => Some("kiln-toolchain:2".to_string()),
+        Some(toml::Value::String(s)) if valid_image(s) => Some(s.clone()),
+        Some(_) => {
+            problems.push("sandbox.image must be an image name such as kiln-toolchain:2".to_string());
+            None
+        }
+    };
+    let api_key_file = path("api_key_file", None, &mut problems);
+    let admin_token_file = path("admin_token_file", None, &mut problems);
+    let db_secret_file = path("db_secret_file", None, &mut problems);
+    let policy_dir = path("policy_dir", None, &mut problems);
+    let state_dir = path("state_dir", Some("~/.local/share/kiln/proxy"), &mut problems);
+    for (key, file) in [("api_key_file", &api_key_file), ("admin_token_file", &admin_token_file), ("db_secret_file", &db_secret_file)] {
+        if let Some(file) = file {
+            check_secret_file(key, file, &mut problems);
+        }
+    }
+    for (key, path) in
+        [("api_key_file", &api_key_file), ("admin_token_file", &admin_token_file), ("db_secret_file", &db_secret_file), ("state_dir", &state_dir)]
+    {
+        let Some(path) = path else { continue };
+        if let Some((what, folder)) = mounted.iter().find(|(_, folder)| resolved(path).starts_with(resolved(folder))) {
+            problems.push(format!(
+                "sandbox.{key} {} is inside {what} ({}), which sandboxes mount and can read: keep it elsewhere",
+                path.display(),
+                folder.display()
+            ));
+        }
+    }
+    if let Some(dir) = &policy_dir {
+        if !dir.is_dir() {
+            problems.push(format!("sandbox.policy_dir {} is not a directory", dir.display()));
+        } else if !dir.join("kiln.rego").is_file() {
+            problems.push(format!("sandbox.policy_dir {} does not hold kiln.rego", dir.display()));
+        }
+    }
+    // A whole number from 1 to `max`, or the default when the key is absent.
+    let number = |key: &str, default: u32, max: u32, problems: &mut Vec<String>| match table.get(key) {
+        None => Some(default),
+        Some(toml::Value::Integer(n)) if *n > 0 && *n <= i64::from(max) => u32::try_from(*n).ok(),
+        Some(_) => {
+            problems.push(if max == u32::MAX {
+                format!("sandbox.{key} must be a whole number above 0")
+            } else {
+                format!("sandbox.{key} must be a whole number from 1 to {max}")
+            });
+            None
+        }
+    };
+    let admin_port = number("admin_port", 47830, u16::MAX.into(), &mut problems).and_then(|n| u16::try_from(n).ok());
+    let db_connection_limit = number("db_connection_limit", 20, u32::MAX, &mut problems);
+    let db_statement_timeout_secs = number("db_statement_timeout_secs", 600, u32::MAX, &mut problems);
+    const KEYS: [&str; 9] = [
+        "image",
+        "api_key_file",
+        "admin_token_file",
+        "db_secret_file",
+        "policy_dir",
+        "state_dir",
+        "admin_port",
+        "db_connection_limit",
+        "db_statement_timeout_secs",
+    ];
+    let mut unknown: Vec<&String> = table.keys().filter(|k| !KEYS.contains(&k.as_str())).collect();
+    unknown.sort();
+    problems.extend(unknown.into_iter().map(|k| format!("sandbox.{k} is not a setting")));
+    match (image, api_key_file, admin_token_file, db_secret_file, policy_dir, state_dir, admin_port, db_connection_limit, db_statement_timeout_secs) {
+        (
+            Some(image),
+            Some(api_key_file),
+            Some(admin_token_file),
+            Some(db_secret_file),
+            Some(policy_dir),
+            Some(state_dir),
+            Some(admin_port),
+            Some(db_connection_limit),
+            Some(db_statement_timeout_secs),
+        ) if problems.is_empty() => Ok(Some(SandboxConfig {
+            image,
+            api_key_file,
+            admin_token_file,
+            db_secret_file,
+            policy_dir,
+            state_dir,
+            admin_port,
+            db_connection_limit,
+            db_statement_timeout_secs,
+        })),
+        _ => Err(problems),
+    }
+}
+
+/// Where `path` leads: its links resolved as far as it exists, and what does not exist yet taken by name.
+fn resolved(path: &Path) -> PathBuf {
+    let real = path.ancestors().find_map(|start| Some((std::fs::canonicalize(start).ok()?, path.strip_prefix(start).ok()?)));
+    crate::loops::lexically_normal(&real.map_or_else(|| path.to_path_buf(), |(start, rest)| start.join(rest)))
+}
+
+/// Checks that a `[sandbox]` secret file is a regular, non-empty file that only its owner can use (0600 or 0400).
+/// The secret itself is never read here, and never appears in a problem.
+fn check_secret_file(key: &str, path: &Path, problems: &mut Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(path) {
+        Err(e) => problems.push(format!("sandbox.{key} {} cannot be read: {e}", path.display())),
+        Ok(m) if !m.is_file() => problems.push(format!("sandbox.{key} {} is not a regular file", path.display())),
+        Ok(m) if m.len() == 0 => problems.push(format!("sandbox.{key} {} is empty", path.display())),
+        Ok(m) if m.permissions().mode() & 0o077 != 0 => problems.push(format!(
+            "sandbox.{key} {} must be usable by its owner only (mode 0600 or 0400), not {:04o}",
+            path.display(),
+            m.permissions().mode() & 0o777
+        )),
+        Ok(_) => {}
+    }
+}
+
 /// Reads the factory's configuration under `root` and Kiln's own TOML.
 /// Returns every problem found, not the first.
 pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
@@ -1287,6 +1494,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut implement_section = Err(Vec::new());
     let mut daemon = Err(Vec::new());
     let mut hooks = Err(Vec::new());
+    let mut sandbox = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
         deploy_section = parse_deploy(raw.deploy.as_ref());
@@ -1304,6 +1512,19 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         };
         daemon = parse_daemon(raw.daemon.as_ref());
         hooks = parse_hooks(raw.hooks.as_ref(), root);
+        // Needed while a loop that makes sandboxes is on. A section that failed to read says nothing about being on: its own problem shows.
+        let needed = implement_section.as_ref().is_ok_and(|i| i.enabled)
+            || intake_section.as_ref().is_ok_and(|i| i.enabled)
+            || ideate_section.as_ref().is_ok_and(|i| i.enabled);
+        // The folders a station's or a gate's sandbox mounts, read-only but readable by what runs there.
+        let mut mounted = vec![("the main checkout", root.to_path_buf()), ("the worktrees", worktrees_dir(root, BESIDE_MAIN))];
+        if !worktrees.is_empty() {
+            mounted.push(("the worktrees", worktrees_dir(root, &worktrees)));
+        }
+        mounted.extend(runner.as_ref().ok().map(|r| ("runner.source_repo", r.source_repo.clone())));
+        let gate = implement_section.as_ref().ok().and_then(|i| i.gate_sandbox.as_ref());
+        mounted.extend(gate.map(|g| ("implement.gate_sandbox.tiles_dir", g.tiles_dir.clone())));
+        sandbox = parse_sandbox(raw.sandbox.as_ref(), std::env::var_os("HOME").map(PathBuf::from).as_deref(), needed, &mounted);
         match raw.allowed_authors {
             Some(a) if a.is_empty() => problems.push("allowed_authors must list at least one tracker user id".to_string()),
             Some(a) if a.iter().any(|x| x.trim().is_empty()) => problems.push("allowed_authors must be a list of texts that are not blank".to_string()),
@@ -1391,6 +1612,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         implement: implement_section,
         daemon,
         hooks,
+        sandbox,
     })
 }
 
@@ -1466,12 +1688,12 @@ mod tests {
     }
 
     #[test]
-    fn a_template_name_is_an_image_name() {
+    fn an_image_name_is_plain() {
         for good in ["kiln-toolchain:1", "kiln/toolchain:2026.12", "a"] {
-            assert!(valid_template(good), "{good}");
+            assert!(valid_image(good), "{good}");
         }
         for bad in ["", "-x", "a b", "a;b", "a$b", "a\nb"] {
-            assert!(!valid_template(bad), "{bad:?}");
+            assert!(!valid_image(bad), "{bad:?}");
         }
     }
 
@@ -2061,12 +2283,20 @@ mod tests {
     #[test]
     fn a_source_remote_with_a_user_name_or_password_is_one_named_problem() {
         let (dir, token) = setup();
-        for remote in ["https://user:tok@example.com/o/r.git", "http://tok@example.com/o/r.git", "HTTPS://u:p@example.com", "https://u:p@example.com?x=/y"] {
+        for remote in [
+            "https://user:tok@example.com/o/r.git",
+            "http://tok@example.com/o/r.git",
+            "HTTPS://u:p@example.com",
+            "https://u:p@example.com?x=/y",
+            "https://:tok@example.com/o/r.git",
+            "ssh://u:tok@example.com/o/r.git",
+            "u:tok@example.com:o/r.git",
+        ] {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
             let problems = load(dir.path(), &toml).expect("loads").runner().unwrap_err().to_vec();
             assert_eq!(problems.len(), 1, "{remote}: {problems:?}");
-            assert!(problems[0].starts_with("runner.source_remote must not carry a user name or password"), "{problems:?}");
+            assert!(problems[0].starts_with("runner.source_remote must not carry a password"), "{problems:?}");
             assert!(!problems[0].contains("tok") || problems[0].contains("token@host"), "the problem never repeats the address: {problems:?}");
         }
     }
@@ -2074,9 +2304,14 @@ mod tests {
     #[test]
     fn scp_like_ssh_and_plain_addresses_are_fine_and_an_at_sign_in_the_path_is_not_userinfo() {
         let (dir, token) = setup();
-        for remote in
-            ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "https://example.com/o/r.git", "https://example.com/users/@me/r.git", "/srv/local/r.git"]
-        {
+        for remote in [
+            "git@github.com:o/r.git",
+            "ssh://git@github.com/o/r.git",
+            "git+ssh://git@github.com/o/r.git",
+            "https://example.com/o/r.git",
+            "https://example.com/users/@me/r.git",
+            "/srv/local/r.git",
+        ] {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
             let cfg = load(dir.path(), &toml).expect("loads");
@@ -2239,6 +2474,16 @@ mod tests {
     }
 
     #[test]
+    fn a_template_is_refused_and_the_message_names_the_sandbox_image() {
+        for value in ["\"kiln-toolchain:1\"", "3"] {
+            assert_eq!(
+                implement_of(&format!("{GOOD_SANDBOX}template = {value}\n")).unwrap_err(),
+                ["implement.gate_sandbox.template is no longer a setting: every sandbox is made from [sandbox].image"]
+            );
+        }
+    }
+
+    #[test]
     fn an_absent_gate_sandbox_is_none_and_each_bad_key_is_one_named_problem() {
         assert_eq!(implement_of("").expect("good").gate_sandbox, None);
         let p = |key: &str, value: &str| {
@@ -2364,9 +2609,21 @@ mod tests {
     #[test]
     fn the_shipped_example_loads_with_its_commented_settings_switched_on() {
         let (dir, token) = setup();
-        let example = example_uncommented().replace("/etc/kiln/tracker-token", &token.display().to_string());
+        let files = sandbox_files();
+        let f = files.path().display().to_string();
+        let example = example_uncommented()
+            .replace("/etc/kiln/tracker-token", &token.display().to_string())
+            .replace("/etc/kiln/api-key", &format!("{f}/api-key"))
+            .replace("/etc/kiln/proxy-admin-token", &format!("{f}/admin-token"))
+            .replace("/etc/kiln/db-secret", &format!("{f}/db-secret"))
+            .replace("/srv/kiln/policy", &format!("{f}/policy"));
         let toml = toml_for(dir.path(), &example);
         let cfg = load(dir.path(), &toml).expect("the example loads");
+        let sandbox = cfg.sandbox().expect("sandbox").expect("the example sets [sandbox]");
+        assert_eq!(
+            (sandbox.image.as_str(), sandbox.admin_port, sandbox.db_connection_limit, sandbox.db_statement_timeout_secs),
+            ("kiln-toolchain:2", 47830, 20, 600)
+        );
         assert_eq!(cfg.workspace.as_ref().map(|w| w.dir.as_path()), Some(Path::new("/srv/kiln/workspace")));
         assert_eq!(cfg.products[0].primary(), "alandovskis/cityloom");
         let i = cfg.implement().expect("implement");
@@ -2412,5 +2669,226 @@ mod tests {
         let problems = cfg.hooks().unwrap_err();
         assert!(problems.iter().any(|p| p.contains("hooks.listen")) && problems.contains(&"hooks.public_host is missing".to_string()), "{problems:?}");
         assert!(cfg.daemon().is_ok());
+    }
+
+    /// A directory holding the three secret files (mode 0600, not empty) and a policy directory with `kiln.rego`.
+    fn sandbox_files() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["api-key", "admin-token", "db-secret"] {
+            let path = dir.path().join(name);
+            fs::write(&path, "s3cret\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::create_dir(dir.path().join("policy")).unwrap();
+        fs::write(dir.path().join("policy/kiln.rego"), "package kiln\n").unwrap();
+        dir
+    }
+
+    /// The `[sandbox]` body naming the files of `sandbox_files`, plus `extra`.
+    fn sandbox_body(dir: &Path, extra: &str) -> String {
+        format!(
+            "api_key_file = \"{d}/api-key\"\nadmin_token_file = \"{d}/admin-token\"\ndb_secret_file = \"{d}/db-secret\"\npolicy_dir = \"{d}/policy\"\n{extra}",
+            d = dir.display()
+        )
+    }
+
+    fn sandbox_of(body: &str, home: Option<&str>, required: bool) -> Result<Option<SandboxConfig>, Vec<String>> {
+        let table: toml::Value = toml::from_str(&format!("[sandbox]\n{body}")).unwrap();
+        parse_sandbox(table.get("sandbox"), home.map(Path::new), required, &[])
+    }
+
+    #[test]
+    fn a_secret_file_or_the_state_dir_inside_a_folder_sandboxes_mount_is_refused() {
+        let files = sandbox_files();
+        let d = files.path();
+        let inside = |body: &str, folder: &Path| {
+            let table: toml::Value = toml::from_str(&format!("[sandbox]\n{body}")).unwrap();
+            parse_sandbox(table.get("sandbox"), None, true, &[("the main checkout", folder.to_path_buf())])
+        };
+        let body = sandbox_body(d, "state_dir = \"/nonexistent/state\"\n");
+        // The folder that holds the three files: one problem each, naming the setting, the path and the folder, and never a value.
+        let problems = inside(&body, d).unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        for (problem, (key, file)) in problems.iter().zip([("api_key_file", "api-key"), ("admin_token_file", "admin-token"), ("db_secret_file", "db-secret")]) {
+            let start = format!("sandbox.{key} {} is inside the main checkout ({})", d.join(file).display(), d.display());
+            assert!(problem.starts_with(&start) && !problem.contains("s3cret"), "{problem}");
+        }
+        // A folder beside them, one whose name only starts the same, and one that is not there, hold none of them.
+        fs::create_dir(d.join("repo")).unwrap();
+        fs::create_dir(d.join("api")).unwrap();
+        for folder in ["repo", "api", "nowhere"] {
+            assert!(inside(&body, &d.join(folder)).is_ok(), "{folder}");
+        }
+        // What counts is where a path leads: through a link of the setting's, through one of the folder's, and `..`.
+        fs::rename(d.join("api-key"), d.join("repo/api-key")).unwrap();
+        std::os::unix::fs::symlink(d.join("repo/api-key"), d.join("api-key")).unwrap();
+        std::os::unix::fs::symlink(d.join("repo"), d.join("link")).unwrap();
+        for folder in ["repo", "link", "policy/../repo"] {
+            let problems = inside(&body, &d.join(folder)).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].starts_with("sandbox.api_key_file "), "{folder}: {problems:?}");
+        }
+        // The state directory need not exist yet: the part that does says where it will be.
+        fs::remove_file(d.join("api-key")).unwrap();
+        fs::rename(d.join("repo/api-key"), d.join("api-key")).unwrap();
+        for state in ["repo", "repo/new/state", "link/state", "policy/../link/new/../state"] {
+            let body = sandbox_body(d, &format!("state_dir = \"{}\"\n", d.join(state).display()));
+            let problems = inside(&body, &d.join("repo")).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].starts_with("sandbox.state_dir "), "{state}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn the_folders_sandboxes_mount_are_the_checkout_the_worktrees_the_source_repository_and_the_tiles() {
+        let (dir, token) = setup();
+        let outside = sandbox_files();
+        let beside = tempfile::tempdir().unwrap();
+        let (source, tiles) = (beside.path().join("source"), beside.path().join("tiles"));
+        let gate = GOOD_SANDBOX.replace("/srv/cityloom/tiles", tiles.to_str().unwrap());
+        let runner = GOOD_RUNNER.replace("/srv/cityloom", source.to_str().unwrap());
+        let problems_with = |state: &Path| {
+            let sandbox = sandbox_body(outside.path(), &format!("state_dir = \"{}\"\n", state.display()));
+            let body = format!("{}\n{gate}\n[sandbox]\n{sandbox}", runner_toml(&token, &runner));
+            let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("a bad [sandbox] never stops another command loading");
+            cfg.implement().expect("[implement] reads");
+            cfg.sandbox().map(|_| ()).map_err(<[String]>::to_vec)
+        };
+        assert_eq!(problems_with(&outside.path().join("state")), Ok(()));
+        for (folder, what) in [
+            (dir.path().to_path_buf(), "the main checkout"),
+            (worktrees_dir(dir.path(), BESIDE_MAIN), "the worktrees"),
+            (source, "runner.source_repo"),
+            (tiles, "implement.gate_sandbox.tiles_dir"),
+        ] {
+            let problems = problems_with(&folder.join("state")).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].contains(&format!("is inside {what} (")), "{what}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn the_sandbox_table_reads_with_its_defaults() {
+        let files = sandbox_files();
+        let d = files.path();
+        let sandbox = sandbox_of(&sandbox_body(d, ""), Some("/home/kiln"), true).expect("reads").expect("present");
+        assert_eq!(
+            sandbox,
+            SandboxConfig {
+                image: "kiln-toolchain:2".into(),
+                api_key_file: d.join("api-key"),
+                admin_token_file: d.join("admin-token"),
+                db_secret_file: d.join("db-secret"),
+                policy_dir: d.join("policy"),
+                state_dir: PathBuf::from("/home/kiln/.local/share/kiln/proxy"),
+                admin_port: 47830,
+                db_connection_limit: 20,
+                db_statement_timeout_secs: 600,
+            }
+        );
+        let extra = "image = \"kiln-toolchain:3\"\nstate_dir = \"~/proxy-state\"\nadmin_port = 4000\ndb_connection_limit = 5\ndb_statement_timeout_secs = 30\n";
+        let set = sandbox_of(&sandbox_body(d, extra), Some("/home/kiln"), true).unwrap().unwrap();
+        assert_eq!(
+            (set.image.as_str(), set.state_dir, set.admin_port, set.db_connection_limit, set.db_statement_timeout_secs),
+            ("kiln-toolchain:3", PathBuf::from("/home/kiln/proxy-state"), 4000, 5, 30)
+        );
+    }
+
+    #[test]
+    fn a_secret_file_path_is_required() {
+        let files = sandbox_files();
+        let d = files.path();
+        let problems = sandbox_of(&format!("policy_dir = \"{}/policy\"\n", d.display()), Some("/home/kiln"), true).unwrap_err();
+        assert_eq!(problems, ["sandbox.api_key_file is missing", "sandbox.admin_token_file is missing", "sandbox.db_secret_file is missing"]);
+    }
+
+    #[test]
+    fn a_secret_file_must_be_a_non_empty_regular_file_only_its_owner_can_use() {
+        let files = sandbox_files();
+        let d = files.path();
+        let mode = |name: &str, mode: u32| fs::set_permissions(d.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        mode("api-key", 0o400);
+        assert!(sandbox_of(&sandbox_body(d, ""), Some("/h"), true).is_ok(), "0400 is owner-only");
+        mode("api-key", 0o640);
+        mode("admin-token", 0o604);
+        fs::write(d.join("db-secret"), "").unwrap();
+        let problems = sandbox_of(&sandbox_body(d, ""), Some("/h"), true).unwrap_err();
+        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert!(problems[0].starts_with("sandbox.api_key_file ") && problems[0].contains("0640"), "{problems:?}");
+        assert!(problems[1].starts_with("sandbox.admin_token_file ") && problems[1].contains("0604"), "{problems:?}");
+        assert!(problems[2].starts_with("sandbox.db_secret_file ") && problems[2].contains("is empty"), "{problems:?}");
+        assert!(problems.iter().all(|p| !p.contains("s3cret")), "no secret in a problem");
+        fs::remove_file(d.join("admin-token")).unwrap();
+        fs::create_dir(d.join("api-key-dir")).unwrap();
+        let body = sandbox_body(d, "").replace("/api-key\"", "/api-key-dir\"");
+        let problems = sandbox_of(&body, Some("/h"), true).unwrap_err();
+        assert!(problems.iter().any(|p| p.starts_with("sandbox.api_key_file ") && p.contains("not a regular file")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.starts_with("sandbox.admin_token_file ") && p.contains("cannot be read")), "{problems:?}");
+    }
+
+    #[test]
+    fn the_policy_dir_must_hold_kiln_rego() {
+        let files = sandbox_files();
+        let d = files.path();
+        fs::remove_file(d.join("policy/kiln.rego")).unwrap();
+        let problems = sandbox_of(&sandbox_body(d, ""), Some("/h"), true).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("sandbox.policy_dir ") && problems[0].contains("kiln.rego"), "{problems:?}");
+        let body = sandbox_body(d, "").replace("/policy\"", "/nowhere\"");
+        assert!(sandbox_of(&body, Some("/h"), true).unwrap_err()[0].contains("is not a directory"));
+    }
+
+    #[test]
+    fn the_state_dir_need_not_exist_but_paths_must_be_absolute() {
+        let files = sandbox_files();
+        let d = files.path();
+        let ok = sandbox_of(&sandbox_body(d, "state_dir = \"/nonexistent/state\"\n"), None, true);
+        assert_eq!(ok.unwrap().unwrap().state_dir, PathBuf::from("/nonexistent/state"));
+        let problems = sandbox_of(&sandbox_body(d, "state_dir = \"relative\"\n"), None, true).unwrap_err();
+        assert_eq!(problems, ["sandbox.state_dir must be an absolute path, or start with ~/"]);
+        let problems = sandbox_of(&sandbox_body(d, ""), None, true).unwrap_err();
+        assert_eq!(problems, ["sandbox.state_dir needs the home directory, and HOME is not set to an absolute path"]);
+        // An empty or relative HOME would make a path relative to wherever Kiln was started.
+        for home in ["", "home/kiln"] {
+            let problems = sandbox_of(&sandbox_body(d, ""), Some(home), true).unwrap_err();
+            assert_eq!(problems, ["sandbox.state_dir needs the home directory, and HOME is not set to an absolute path"], "{home:?}");
+        }
+    }
+
+    #[test]
+    fn bad_sandbox_keys_are_one_problem_each() {
+        let files = sandbox_files();
+        let extra = "image = \"-x\"\nadmin_port = 70000\ndb_connection_limit = 0\ndb_statement_timeout_secs = \"1\"\ncolour = 1\n";
+        let problems = sandbox_of(&sandbox_body(files.path(), &format!("state_dir = \"/s\"\n{extra}")), None, true).unwrap_err();
+        assert_eq!(
+            problems,
+            [
+                "sandbox.image must be an image name such as kiln-toolchain:2",
+                "sandbox.admin_port must be a whole number from 1 to 65535",
+                "sandbox.db_connection_limit must be a whole number above 0",
+                "sandbox.db_statement_timeout_secs must be a whole number above 0",
+                "sandbox.colour is not a setting",
+            ]
+        );
+        assert_eq!(parse_sandbox(Some(&toml::Value::Integer(3)), None, true, &[]).unwrap_err(), ["sandbox must be a table"]);
+    }
+
+    #[test]
+    fn the_sandbox_is_required_only_while_a_loop_that_makes_sandboxes_is_enabled() {
+        let (dir, token) = setup();
+        let sandbox = |cfg: &Config| cfg.sandbox().map(|s| s.is_some()).map_err(<[String]>::to_vec);
+        let off = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
+        assert_eq!(sandbox(&off), Ok(false), "nothing enabled: no table, no problem");
+        for section in ["[implement]\nenabled = true\n", "[intake]\nenabled = true\n", "[ideate]\nenabled = true\n"] {
+            let body = format!("{}\n{section}", good_toml(&token));
+            let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("a missing [sandbox] never stops another command loading");
+            let problems = cfg.sandbox().unwrap_err();
+            assert_eq!(problems.len(), 1, "{section}: {problems:?}");
+            assert!(problems[0].starts_with("[sandbox] is missing") && problems[0].contains("implement"), "{problems:?}");
+            let files = sandbox_files();
+            let body = format!("{body}\n[sandbox]\n{}", sandbox_body(files.path(), "state_dir = \"/s\"\n"));
+            let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
+            assert_eq!(sandbox(&cfg), Ok(true), "{section}");
+        }
+        let files = sandbox_files();
+        let body = format!("{}\n[sandbox]\n{}", good_toml(&token), sandbox_body(files.path(), "state_dir = \"/s\"\n"));
+        assert_eq!(sandbox(&load(dir.path(), &toml_for(dir.path(), &body)).unwrap()), Ok(true), "given while off, it is still read");
     }
 }

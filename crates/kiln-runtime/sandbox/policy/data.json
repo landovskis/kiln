@@ -1,0 +1,16 @@
+{
+  "registries": [
+    "index.crates.io",
+    "static.crates.io",
+    "registry.npmjs.org",
+    "github.com"
+  ],
+  "provider_host": "api.anthropic.com",
+  "provider_paths": [
+    "POST /v1/messages",
+    "POST /v1/messages/count_tokens",
+    "HEAD /api/hello"
+  ],
+  "tokens_day_per_work_item": 50000000,
+  "requests_hour_per_container": 100000
+}

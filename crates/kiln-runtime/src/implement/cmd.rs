@@ -48,7 +48,8 @@ use crate::merge::batch_cmd::BatchPy;
 use crate::merge::real::RealPreparer;
 use crate::merge::sonar::SonarReads;
 use crate::merge::station::PrepOutcome;
-use crate::sandbox::{Process, Sandbox, Sbx};
+use crate::sandbox::stale::{StaleInfra, Swept};
+use crate::sandbox::{Process, Sandbox};
 use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
@@ -436,13 +437,14 @@ fn assemble_gates<'a>(
 
 /// Removes the gate sandboxes a crashed pass left (those of the Kiln prefix and old enough to be dead, as at the start of
 /// every gate job). A failure is written to `err` and goes no further: the next gate job sweeps again.
-fn start_up_sweep(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, now: i64, err: &mut dyn Write) {
-    match sweep_stale(sandbox, now, cfg, Duration::ZERO) {
+fn start_up_sweep(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxConfig, now: i64, err: &mut dyn Write) {
+    match sweep_stale(sandbox, infra, now, cfg, Duration::ZERO) {
         Ok(sweep) => {
             for (name, why) in &sweep.failed {
                 let _ = writeln!(err, "kiln: stale gate sandbox {name} was not removed: {why}");
             }
             let _ = writeln!(err, "stale gate sandboxes: {} removed, {} not removed", sweep.removed.len(), sweep.failed.len());
+            report_infra_sweep(&sweep.infra, err);
         }
         Err(why) => {
             let _ = writeln!(err, "kiln: the gate sandboxes could not be listed, so none was swept: {why}");
@@ -450,11 +452,22 @@ fn start_up_sweep(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, now: i64, err:
     }
 }
 
+/// What the stale sweep did beside the sandboxes, on `err`.
+pub(crate) fn report_infra_sweep(swept: &Swept, err: &mut dyn Write) {
+    for problem in &swept.problems {
+        let _ = writeln!(err, "kiln: {problem}");
+    }
+    if !swept.removed.is_empty() {
+        let _ = writeln!(err, "stale networks removed: {}", swept.removed.join(", "));
+    }
+}
+
 // ------------------------------------------------------------------------------------------------------- the live parts
 
-/// The real parts of the pass, assembled: stations in the sandbox, gates as detached host processes, the worktree, the
-/// captures, the App's pushes and PR writes, the merge station and its GitHub reads, Sonar and the faults gate.
-pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, String> {
+/// The real parts of the pass, assembled: stations in `sandbox`, gates as detached host processes, the worktree, the
+/// captures, the App's pushes and PR writes, the merge station and its GitHub reads, Sonar and the faults gate. `infra` is
+/// the stale sweep's part beside the sandboxes.
+pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: &dyn StaleInfra) -> Result<ImplementReport, String> {
     let cfg = live.cfg;
     let shell = live.shell;
     let implement = cfg.implement().map_err(|problems| problems.join("; "))?;
@@ -475,13 +488,12 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
     let token = || batch.app_token();
     let main_git = || GitHost { shell, repo: live.root.to_path_buf() };
 
-    let sandbox = Sbx::new(Process);
-    let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox: &sandbox, store: live.store, now: live.now, secrets: live.secrets };
+    let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox, store: live.store, now: live.now, secrets: live.secrets };
     let just_db = JustDb { shell, dir: live.root, url: RefCell::new(None) };
     let database = |issue: &str, port: u16| just_db.url(issue, port);
     // Branch code runs only in the gate sandbox: its gates cannot be had without its settings, and the docs gate stays on the host.
     let sandbox_cfg = implement.gate_sandbox.as_ref().ok_or("[implement.gate_sandbox] is required")?;
-    start_up_sweep(&sandbox, sandbox_cfg, (live.now)(), &mut std::io::stderr());
+    start_up_sweep(sandbox, infra, sandbox_cfg, (live.now)(), &mut std::io::stderr());
     let invocation = Invocation {
         exe: std::env::current_exe().map_err(|e| format!("Kiln's own executable cannot be found: {e}"))?,
         config_file: config_file.to_path_buf(),
@@ -508,7 +520,7 @@ pub fn live_pass(live: &Live, config_file: &Path) -> Result<ImplementReport, Str
     };
     let host_capture = HostCapturer { gate: &gate, env: &evidence_env, store: live.store, heavy_limit: implement.heavy_limit };
     // The code flow's evidence is the running app, captured in the app sandbox: the host never runs the branch's code or the app.
-    let app_runner = SandboxRunner { sandbox: &sandbox, cfg: sandbox_cfg, now: live.now };
+    let app_runner = SandboxRunner { sandbox, infra, cfg: sandbox_cfg, now: live.now };
     let app_capture = AppCapturer {
         gate: &gate,
         runner: &app_runner,
@@ -814,7 +826,6 @@ mod tests {
                 provision_script: tmp.join("provision.sh"),
                 tiles_dir: tmp.join("tiles"),
                 registries: vec!["index.crates.io".into()],
-                template: None,
             }),
         }
     }
@@ -1082,15 +1093,23 @@ mod tests {
             "kiln-triage-1-cccccccc".into(),
             "p0-claude".into(),
         ];
+        struct Infra;
+        impl StaleInfra for Infra {
+            fn sweep(&self) -> Swept {
+                Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec!["the work item networks were not swept: busy".into()] }
+            }
+        }
         let mut err = Vec::new();
-        start_up_sweep(&fake, &cfg, now, &mut err);
+        start_up_sweep(&fake, &Infra, &cfg, now, &mut err);
         assert_eq!(fake.removed(), [format!("kiln-gate-{}-aaaaaaaa", now - 100_000), "kiln-gate-odd".to_string()]);
+        let text = String::from_utf8(err).unwrap();
+        assert!(text.contains("removed: kiln-net-wi-9-0123456789") && text.contains("kiln: the work item networks were not swept: busy"), "{text}");
         // A removal that fails is logged and the sweep goes on; a listing that fails aborts nothing.
         let mut failing = Fake::answering(ok());
         failing.remove = Err(SandboxError::Failed("busy".into()));
         failing.listing = vec!["kiln-gate-1-aaaaaaaa".into(), "kiln-gate-2-bbbbbbbb".into()];
         let mut err = Vec::new();
-        start_up_sweep(&failing, &cfg, now, &mut err);
+        start_up_sweep(&failing, &Infra, &cfg, now, &mut err);
         assert_eq!(failing.removed().len(), 2, "the second is tried after the first failed");
         assert!(String::from_utf8(err).unwrap().contains("not removed"));
     }
@@ -1279,7 +1298,7 @@ mod tests {
         let row = Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap().unwrap();
         assert_eq!((row.advanced, row.handed_back, row.stopped_on), (2, 1, None));
         // The lock was let go with the pass.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
     }
 
     // -------------------------------------------------------------------------------------------- report, row, exit codes
@@ -1355,15 +1374,14 @@ mod tests {
         let finished = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(crate::exit_code(&finished, false), 0);
 
-        // A dropped lock may stay held a moment by another test's forked child (see `lock::is_free_soon`).
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() = ImplementReport { errors: vec!["CLM-7: the push failed".into()], ..Default::default() };
         let errors = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(errors, Ok(false));
         assert_eq!(crate::exit_code(&errors, false), 1);
 
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() =
             ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: limit".into()], ..Default::default() };
@@ -1375,7 +1393,7 @@ mod tests {
         assert_eq!(crate::exit_code(&run(&refused, &probe, &linear("u-1"), &opts(false)).0, false), 2);
 
         // An interrupt ends the pass between two issues; whatever the pass answered, the exit is 130, and the row says so.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         probe.stop.set(true);
         let interrupted = run(&f, &probe, &linear("u-1"), &opts(false)).0;

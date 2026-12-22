@@ -9,6 +9,7 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod proxy;
 mod sandbox;
 mod shadow;
 mod shared;
@@ -46,7 +47,8 @@ const USAGE: &str = "usage:
   kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln-runtime daemon [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime daemon status --config <kiln.toml> [--root <repository>]
-  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]";
+  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]
+  kiln-runtime proxy --key-file <file> --admin-token-file <file> --opa <url> --usage-file <file> --admin-from <cidr> (--help for more)";
 
 /// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -330,7 +332,7 @@ fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, St
     cfg.runner().map_err(|problems| (intake::triage_cmd::EXIT_REFUSED, problems.join("\n")))
 }
 
-/// Runs a triage command against the real Linear, `sbx`, git and clock. Returns the exit code.
+/// Runs a triage command against the real Linear, Docker sandboxes, git and clock. Returns the exit code.
 fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8, String> {
     let root = single_root(&args.config, &args.root, args.repo.as_deref())?;
     let cfg = linear::team_projects::load_resolved(&root, &args.config)?;
@@ -342,14 +344,15 @@ fn run_triage(args: &Args, command: &intake::triage_cmd::TriageCmd) -> Result<u8
     let store = store::Store::open(&cfg.db_path).map_err(|e| e.to_string())?;
     // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
     sandbox::install_signal_handlers();
-    let sbx = sandbox::Sbx::new(sandbox::Process);
+    let (docker, stale) = sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
     let now = || SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
     let env = intake::triage_cmd::Env {
         cfg: &cfg,
         runner,
         root: &root,
         issues: &linear,
-        sandbox: &sbx,
+        sandbox: &docker,
+        infra: &stale,
         git: &sandbox::Process,
         store: &store,
         now: &now,
@@ -668,6 +671,10 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("ideate") {
         return run_ideate(args);
+    }
+    if args.first().map(String::as_str) == Some("proxy") {
+        // The credential proxy, run in its own container; it serves until killed.
+        return proxy::server::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("gate-sandbox") {
         // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
@@ -1245,15 +1252,7 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), "another pass is running\n");
         assert!(!db.exists(), "a pass that finds the lock held must not open the database");
         drop(first_lock);
-        // A dropped lock may stay held for a moment by a child another test is spawning (see `shared::lock::is_free_soon`).
-        let (_lock, _store) = (0..400)
-            .find_map(|_| {
-                begin_live_pass(&db, &mut Vec::new()).unwrap().or_else(|| {
-                    std::thread::sleep(Duration::from_millis(5));
-                    None
-                })
-            })
-            .expect("the lock is released");
+        let (_lock, _store) = begin_live_pass(&db, &mut Vec::new()).unwrap().expect("the lock is released");
         assert!(db.exists());
     }
 
@@ -1429,7 +1428,7 @@ mod tests {
         }
         // A live pass would hold the lock: it is free now.
         std::fs::create_dir_all(w.state()).unwrap();
-        assert!(shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)));
+        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some());
     }
 
     #[test]
@@ -1446,7 +1445,7 @@ mod tests {
         assert!(ran.out.contains("kiln-runtime merge once\n") && ran.out.contains("errors:"), "{}", ran.out);
         assert!(ran.out.trim_end().lines().last().unwrap().starts_with("merge: "), "{}", ran.out);
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
-        assert!(shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)), "the lock is released");
+        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
         assert!(ran.shell.iter().all(|c| c.contains("worktree list")), "{:?}", ran.shell);
     }
 
@@ -1517,7 +1516,7 @@ mod tests {
         );
         assert_eq!(store.open_stop().unwrap(), None);
         assert_eq!((ran.handlers, ran.gh.len(), ran.shell.len()), (0, 0, 0));
-        assert!(shared::lock::is_free_soon(&merge_lock_path(&w.cfg.db_path)), "the lock is released");
+        assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
     }
 
     #[test]
@@ -1786,6 +1785,13 @@ mod tests {
         for result in [Ok(true), Ok(false), Err("x".to_string())] {
             assert_eq!(exit_code(&result, true), 130);
         }
+    }
+
+    #[test]
+    fn proxy_is_its_own_command() {
+        let err = run(&v(&["proxy", "--bogus"])).unwrap_err();
+        assert!(err.contains("unexpected argument --bogus") && err.contains("kiln-runtime proxy --key-file"), "{err}");
+        assert!(USAGE.contains("kiln-runtime proxy "));
     }
 
     #[test]

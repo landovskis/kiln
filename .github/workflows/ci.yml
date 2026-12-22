@@ -39,4 +39,6 @@ jobs:
       - run: just format-check
       - run: just lint
       - run: just test
+      # Docker is on the runner; OPA runs in a container.
+      - run: just policy-test
       - run: just build-wasm

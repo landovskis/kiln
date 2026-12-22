@@ -395,7 +395,6 @@ mod tests {
             provision_script: "/opt/provision.sh".into(),
             tiles_dir: "/srv/tiles".into(),
             registries: vec!["index.crates.io".into()],
-            template: None,
         };
         Rig { _tmp: tmp, root, cfg, gate, store, wt, fork, sandbox }
     }

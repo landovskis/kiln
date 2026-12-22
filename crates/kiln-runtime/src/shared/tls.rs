@@ -30,11 +30,11 @@ fn trusted_from(builder: ConfigBuilder<AgentScope>, pem: Option<&[u8]>) -> Confi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A self-signed test root, made for these tests only.
-    const ROOT: &str = r"-----BEGIN CERTIFICATE-----
+    pub(crate) const ROOT: &str = r"-----BEGIN CERTIFICATE-----
 MIIBiTCCAS+gAwIBAgIUCTyIfiymHK8EcQv2zzEf8wprUmYwCgYIKoZIzj0EAwIw
 GTEXMBUGA1UEAwwOa2lsbiB0ZXN0IHJvb3QwIBcNMjYxMjE4MjA0MTU4WhgPMjEy
 NjExMjQyMDQxNThaMBkxFzAVBgNVBAMMDmtpbG4gdGVzdCByb290MFkwEwYHKoZI
