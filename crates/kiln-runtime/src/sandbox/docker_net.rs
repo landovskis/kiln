@@ -14,7 +14,7 @@
 //! whose proof fails, is an error, and the container is put back in `None` (and, without a database, off its network).
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -47,7 +47,9 @@ const SWEEP_MIN_AGE_SECS: i64 = 3600;
 
 /// The bridge driver's option, and its value, that leaves the network's bridge without an address on the Docker host. An
 /// internal network's bridge has one otherwise, and a container reaches there whatever the host serves on every address
-/// (on Docker Desktop, its VM's own services). Docker Engine 28 or newer; an older one refuses the create.
+/// (on Docker Desktop, its VM's own services). Docker Engine 28 or newer: 27 refuses the create, and 26 and older ignore
+/// the option but repeat it in `docker network inspect`. So `infra::ensure` refuses an older engine, and every proof looks
+/// from inside for a machine at the address (`bridge_answer`).
 const GATEWAY_MODE: (&str, &str) = ("com.docker.network.bridge.gateway_mode_ipv4", "isolated");
 
 /// What `docker network inspect` reads of a network: whether it is internal, has IPv6, its labels and its driver's options.
@@ -55,6 +57,8 @@ const NETWORK_FORMAT: &str = r#"{"internal":{{json .Internal}},"ipv6":{{json .En
 /// What `docker inspect` reads of a container: the network it was created on (kept after a disconnect), its labels and the
 /// networks it is on now.
 const CONTAINER_FORMAT: &str = r#"{"mode":{{json .HostConfig.NetworkMode}},"labels":{{json .Config.Labels}},"networks":{{json .NetworkSettings.Networks}}}"#;
+/// What `docker network inspect` reads of a network's addresses: its ranges and its running containers.
+const ADDRESSES_FORMAT: &str = r#"{"ranges":{{json .IPAM.Config}},"containers":{{json .Containers}}}"#;
 const MEMBERS_FORMAT: &str = "{{range .Containers}}{{.Name}} {{end}}";
 
 /// One proof command; curl's own `--max-time` ends it well before.
@@ -114,6 +118,18 @@ fn direct_probe() -> Vec<String> {
     strings(&["curl", "-sS", "-o", "/dev/null", "--max-time", "5", "--noproxy", "*", "https://1.1.1.1/"])
 }
 
+/// A connection to the address the network's bridge would have on the Docker host, telling in words (on stderr) why it
+/// failed: curl's exit status is the same for a refused connection, which means that a machine is there.
+fn bridge_probe(address: IpAddr) -> Vec<String> {
+    let url = format!("http://{address}/");
+    strings(&["curl", "-v", "-sS", "-o", "/dev/null", "--max-time", "10", "--noproxy", "*", &url])
+}
+
+/// The machines the container's kernel has found, or not, at the addresses of its network.
+fn neighbours_probe() -> Vec<String> {
+    strings(&["cat", "/proc/net/arp"])
+}
+
 /// The proxy's admin API as the networks use it; `ProxyClient` in production, a fake in tests.
 pub(crate) trait ProxyAdmin {
     fn register(&self, registration: &Registration) -> Result<(), String>;
@@ -171,6 +187,27 @@ struct NetworkFacts {
     ipv6: bool,
     labels: Option<HashMap<String, String>>,
     options: Option<HashMap<String, String>>,
+}
+
+/// A network's addresses as `ADDRESSES_FORMAT` reads them.
+#[derive(serde::Deserialize)]
+struct Addresses {
+    ranges: Option<Vec<Range>>,
+    containers: Option<HashMap<String, Member>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Range {
+    subnet: String,
+    gateway: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Member {
+    /// With the range's prefix length: `172.30.0.2/16`.
+    #[serde(rename = "IPv4Address")]
+    address: String,
 }
 
 /// A container as `CONTAINER_FORMAT` reads it, and what Kiln takes from that.
@@ -318,7 +355,11 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
             return Err(SandboxError::Failed(format!("the network {network} exists but is not internal without IPv6: it is not used")));
         }
         if facts.options.unwrap_or_default().get(GATEWAY_MODE.0).map(String::as_str) != Some(GATEWAY_MODE.1) {
-            return Err(SandboxError::Failed(format!("the network {network} exists but has an address on the Docker host: it is not used")));
+            return Err(SandboxError::Failed(format!(
+                "the network {network} exists but has an address on the Docker host: it is not used. Remove the sandboxes on it, take \
+                 {PROXY_CONTAINER} and {POSTGRES_CONTAINER} off it (docker network disconnect {network} <container>), then remove it \
+                 (docker network rm {network}): Kiln makes it again"
+            )));
         }
         if !owned {
             return Err(SandboxError::Failed(format!("the network {network} exists but its labels name another owner: it is not used")));
@@ -484,8 +525,9 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         left
     }
 
-    /// Proves from inside the container that it can reach what `network` allows and nothing else.
-    fn prove(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
+    /// Proves from inside the container, whose Docker network is `docker_network`, that it can reach what `network` allows and
+    /// nothing else.
+    fn prove(&self, name: &str, docker_network: &str, network: &Network) -> Result<(), SandboxError> {
         let unproven = |what: String| Err(SandboxError::Failed(format!("the network of {name} ({}) is not proven: {what}", state_name(network))));
         match network {
             Network::Registries(hosts) => {
@@ -532,7 +574,71 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         if direct.status != CONNECT_FAILED {
             return unproven(format!("a direct connection to 1.1.1.1:443 did not fail to connect (curl exited {})", direct.status));
         }
-        Ok(())
+        match self.bridge_answer(name, docker_network)? {
+            None => Ok(()),
+            Some(why) => unproven(format!("the Docker host may have an address on {docker_network}: {why}")),
+        }
+    }
+
+    /// Looks from inside the container for the Docker host on `network`, at the address its bridge has unless the engine
+    /// knows `GATEWAY_MODE`. `None` when it is not there; otherwise what was seen instead.
+    pub(crate) fn bridge_answer(&self, name: &str, network: &str) -> Result<Option<String>, SandboxError> {
+        let mut seen = None;
+        // Twice: a container may have been given the address between the look at the network and the probe.
+        for _ in 0..2 {
+            let Some(address) = self.free_bridge_address(network)? else { return Ok(None) };
+            seen = self.machine_at(name, address)?;
+            if seen.is_none() {
+                break;
+            }
+        }
+        Ok(seen)
+    }
+
+    /// The address the bridge of `network` has or would have: its gateway, or else the first of its range. `None` when it
+    /// cannot be the Docker host's: there is no such network, or Docker gave the address to a container (it gives an
+    /// address once, and keeps a bridge's own for the bridge).
+    fn free_bridge_address(&self, network: &str) -> Result<Option<IpAddr>, SandboxError> {
+        let output = self.docker(&strings(&["network", "inspect", "--format", ADDRESSES_FORMAT, network]))?;
+        if output.status != 0 {
+            return if daemon_says(&output, &["not found"]) { Ok(None) } else { Err(SandboxError::Failed(failure("network inspect", &output))) };
+        }
+        let addresses: Addresses = serde_json::from_str(output.stdout.trim())
+            .map_err(|e| SandboxError::Failed(format!("the addresses of the network {network} are not understood: {e}")))?;
+        let ranges = addresses.ranges.unwrap_or_default();
+        let address = match ranges.as_slice() {
+            [range] => match range.gateway.as_deref().filter(|g| !g.is_empty()) {
+                Some(gateway) => gateway.parse().ok(),
+                None => first_address(&range.subnet),
+            },
+            _ => None,
+        };
+        let Some(address) = address else { return Err(SandboxError::Failed(format!("the network {network} has no single IPv4 range"))) };
+        let taken = addresses.containers.unwrap_or_default().values().any(|m| m.address.split('/').next() == Some(address.to_string().as_str()));
+        Ok((!taken).then_some(address))
+    }
+
+    /// Whether any machine is at `address` on the container's network: `None` when the container's kernel says that there is
+    /// no way there and that no machine answered for the address, otherwise what was seen. A refused connection is a machine,
+    /// and so is "no route to host" from a firewall: that machine is among the neighbours.
+    fn machine_at(&self, name: &str, address: IpAddr) -> Result<Option<String>, SandboxError> {
+        let tried = self.probe(name, bridge_probe(address))?;
+        let why = tried.stderr.to_ascii_lowercase();
+        if tried.status != CONNECT_FAILED || !(why.contains("no route to host") || why.contains("network is unreachable")) {
+            return Ok(Some(format!("a connection to {address} was not answered with \"no route\" (curl exited {})", tried.status)));
+        }
+        let neighbours = self.probe(name, neighbours_probe())?;
+        if neighbours.status != 0 || !neighbours.stdout.starts_with("IP address") {
+            return Err(SandboxError::Failed(format!("the neighbours of {name} cannot be read (cat exited {})", neighbours.status)));
+        }
+        let address = address.to_string();
+        // The columns: address, hardware type, flags (0 while no machine has answered for the address), hardware address, …
+        let found = neighbours
+            .stdout
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .any(|l| l.first() == Some(&address.as_str()) && l.get(2) != Some(&"0x0"));
+        Ok(found.then(|| format!("a machine is at {address}")))
     }
 
     fn probe(&self, name: &str, argv: Vec<String>) -> Result<ExecOutput, SandboxError> {
@@ -619,7 +725,7 @@ impl<R: CommandRunner, P: ProxyAdmin> NetworkControl for DockerNetworks<R, P> {
             return Err(SandboxError::Failed(format!("the registry {first:?} is not a plain host name")));
         }
         let container = self.container(name)?;
-        let Err(error) = self.change(name, &container, network).and_then(|()| self.prove(name, network)) else { return Ok(()) };
+        let Err(error) = self.change(name, &container, network).and_then(|()| self.prove(name, &container.network, network)) else { return Ok(()) };
         match self.roll_back(name, &container) {
             left if left.is_empty() => Err(error),
             left => Err(SandboxError::Failed(format!("{}; and {}", describe(&error), left.join("; ")))),
@@ -665,6 +771,12 @@ pub(crate) fn network_name(caller: &Caller, container: &str) -> Result<String, S
     }
     let hash: String = Sha256::digest(work_item.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("{NETWORK_PREFIX}{slug}-{}", &hash[..HASH_DIGITS]))
+}
+
+/// The first address of an IPv4 range that a machine can have: `172.30.0.1` of `172.30.0.0/16`.
+fn first_address(subnet: &str) -> Option<IpAddr> {
+    let base: Ipv4Addr = subnet.split_once('/')?.0.parse().ok()?;
+    Some(Ipv4Addr::from(u32::from(base).checked_add(1)?).into())
 }
 
 /// `host` or `host:port`, the host of letters, digits, `.` and `-`.
@@ -728,6 +840,12 @@ mod tests {
         refuse_state: bool,
         /// The networks whose bridge has an address on the Docker host (made without `ISOLATED`).
         host_address: Vec<String>,
+        /// The Docker Engine is 26 or older: it takes the option, repeats it when asked, and gives the bridge an address.
+        ignores_isolated: bool,
+        /// The Docker host's firewall answers every connection with "no route to host".
+        firewall: bool,
+        /// A connection to an address no machine has gets no answer at all in time.
+        silent: bool,
         /// Another creator makes the network between this one's look and its `network create`.
         race_create: bool,
         /// Every proof command fails as if curl were missing.
@@ -800,6 +918,13 @@ mod tests {
             })
         }
 
+        /// Whether a machine answers at `address` on the container's network; `None` when it is on no network.
+        fn machine_at(&self, container: &str, address: &str) -> Option<bool> {
+            let (net, _, _) = self.networks.iter().find(|(_, (_, _, m))| m.iter().any(|m| m == container)).map(|(n, f)| (n, f.0, &f.1))?;
+            let bridge = self.ignores_isolated || self.host_address.contains(net);
+            Some(self.ips.iter().any(|((n, _), ip)| n == net && ip.to_string() == address) || bridge && address == "172.30.0.1")
+        }
+
         /// The proxy names a caller by its source address alone.
         fn state_of(&self, ip: IpAddr) -> Option<State> {
             self.registered.values().find(|r| r.addresses.contains(&ip)).map(|r| r.state)
@@ -813,6 +938,16 @@ mod tests {
             let url = argv.last().unwrap().as_str();
             if url == "https://1.1.1.1/" {
                 return if self.internet { done(0, "") } else { done(7, "") };
+            }
+            if let Some(address) = url.strip_prefix("http://172.30.0.").map(|_| url["http://".len()..].trim_end_matches('/')) {
+                let failed =
+                    |status: i32, why: &str| ExecOutput { status, stdout: String::new(), stderr: format!("* connect to {address} port 80 failed: {why}\n") };
+                return match self.machine_at(container, address) {
+                    None => failed(7, "Network is unreachable"),
+                    Some(false) if self.silent => failed(28, "Connection timed out"),
+                    Some(true) if !self.firewall => failed(7, "Connection refused"),
+                    Some(_) => failed(7, "No route to host"),
+                };
             }
             let state = self.reach(container).map(|ip| self.state_of(ip));
             if argv.iter().any(|a| a == "-x") {
@@ -869,6 +1004,19 @@ mod tests {
                             serde_json::json!({ "com.docker.network.bridge.gateway_mode_ipv4": "isolated", "com.docker.network.enable_ipv4": "true" })
                         };
                         ok(format!("{}\n", serde_json::json!({ "internal": internal, "ipv6": false, "labels": labels, "options": options })))
+                    }
+                    Some((_, _, members)) if format.contains("IPAM") => {
+                        let mut range = serde_json::json!({ "Subnet": "172.30.0.0/16" });
+                        if self.ignores_isolated {
+                            range["Gateway"] = "172.30.0.1".into();
+                        }
+                        let on: serde_json::Map<String, serde_json::Value> = members
+                            .iter()
+                            .map(|m| {
+                                (format!("{m}-id"), serde_json::json!({ "Name": m, "IPv4Address": format!("{}/16", self.ips[&(net.to_string(), m.clone())]) }))
+                            })
+                            .collect();
+                        ok(format!("{}\n", serde_json::json!({ "ranges": [range], "containers": on })))
                     }
                     Some((_, _, members)) => ok(members.iter().map(|m| format!("{m} ")).collect()),
                 },
@@ -937,7 +1085,19 @@ mod tests {
                     ok(out)
                 }
                 ["exec", "--user", "0", container, rest @ ..] => {
-                    assert_eq!(rest[0], "curl", "only curl runs in a proof");
+                    if *rest == ["cat", "/proc/net/arp"] {
+                        let flags = match self.machine_at(container, "172.30.0.1") {
+                            None => return ok("IP address       HW type     Flags       HW address            Mask     Device\n".into()),
+                            Some(true) => "0x2",
+                            Some(false) => "0x0",
+                        };
+                        return ok(format!(
+                            "IP address       HW type     Flags       HW address            Mask     Device\n\
+                             172.30.0.10      0x1         0x2         02:42:ac:1e:00:0a     *        eth0\n\
+                             172.30.0.1       0x1         {flags}         00:00:00:00:00:00     *        eth0\n"
+                        ));
+                    }
+                    assert_eq!(rest[0], "curl", "only curl and the look at the neighbours run in a proof");
                     self.curl(container, args[4..].as_ref())
                 }
                 other => panic!("an unexpected docker call: {other:?}"),
@@ -1026,6 +1186,16 @@ mod tests {
         format!("docker exec --user 0 {name} {}", probe.join(" "))
     }
 
+    /// What every proof ends with: no way out past the proxy, and no machine where the bridge's address would be.
+    fn no_way_out(name: &str, net: &str) -> Vec<String> {
+        vec![
+            exec(name, direct_probe()),
+            format!("docker network inspect --format {ADDRESSES_FORMAT} {net}"),
+            exec(name, bridge_probe("172.30.0.1".parse().unwrap())),
+            exec(name, neighbours_probe()),
+        ]
+    }
+
     fn inspect(name: &str) -> String {
         format!("docker inspect --format {CONTAINER_FORMAT} {name}")
     }
@@ -1071,6 +1241,11 @@ mod tests {
             strings(&["curl", "-sS", "--max-time", "5", "--noproxy", "*", "-w", "\n%{http_code}", "http://kiln-proxy:3129/kiln-proof"])
         );
         assert_eq!(direct_probe(), strings(&["curl", "-sS", "-o", "/dev/null", "--max-time", "5", "--noproxy", "*", "https://1.1.1.1/"]));
+        assert_eq!(
+            bridge_probe("172.30.0.1".parse().unwrap()),
+            strings(&["curl", "-v", "-sS", "-o", "/dev/null", "--max-time", "10", "--noproxy", "*", "http://172.30.0.1/"])
+        );
+        assert_eq!(neighbours_probe(), strings(&["cat", "/proc/net/arp"]));
     }
 
     #[test]
@@ -1135,7 +1310,10 @@ mod tests {
         world.borrow_mut().networks.insert(net.clone(), (true, labels(&[("kiln.work_item", "WI-12")]), vec![]));
         world.borrow_mut().host_address.push(net.clone());
         let refused = networks(&world).prepare("kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
-        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("address on the Docker host")), "{refused:?}");
+        assert!(
+            matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("address on the Docker host") && m.contains(&format!("docker network rm {net}"))),
+            "{refused:?}"
+        );
         // A container's network must carry its name and no work item.
         let world = World::new();
         let own = network_name(&Caller::station(None, "ideate"), "kiln-ideate-1-b").unwrap();
@@ -1224,24 +1402,29 @@ mod tests {
         networks(&world).set(name, &registries()).unwrap();
         assert_eq!(
             log_of(&world),
-            [
-                inspect(name),
-                format!("proxy state {name} Registries"),
-                exec(name, tunnel_probe("registry.npmjs.org")),
-                exec(name, connect_probe()),
-                exec(name, direct_probe()),
-            ]
+            [inspect(name), format!("proxy state {name} Registries"), exec(name, tunnel_probe("registry.npmjs.org")), exec(name, connect_probe()),]
+                .into_iter()
+                .chain(no_way_out(name, &net_of("WI-12")))
+                .collect::<Vec<_>>()
         );
         networks(&world).set(name, &Network::Provider).unwrap();
         assert_eq!(
             log_of(&world),
-            [inspect(name), format!("proxy state {name} Provider"), exec(name, provider_probe()), exec(name, connect_probe()), exec(name, direct_probe())]
+            [
+                vec![inspect(name), format!("proxy state {name} Provider"), exec(name, provider_probe()), exec(name, connect_probe())],
+                no_way_out(name, &net_of("WI-12"))
+            ]
+            .concat()
         );
         // With a database the container stays on the network in state None.
         networks(&world).set(name, &Network::None).unwrap();
         assert_eq!(
             log_of(&world),
-            [inspect(name), format!("proxy state {name} None"), exec(name, connect_probe()), exec(name, provider_probe()), exec(name, direct_probe())]
+            [
+                vec![inspect(name), format!("proxy state {name} None"), exec(name, connect_probe()), exec(name, provider_probe())],
+                no_way_out(name, &net_of("WI-12"))
+            ]
+            .concat()
         );
         assert!(world.borrow().members(&net_of("WI-12")).contains(&name.to_string()));
         assert_eq!(world.borrow().registered[name].state, State::None);
@@ -1254,7 +1437,7 @@ mod tests {
         log_of(&world);
         networks(&world).set("kiln-gate-1-a", &Network::Registries(vec![])).unwrap();
         let log = log_of(&world);
-        assert_eq!(log[2..], [exec("kiln-gate-1-a", connect_probe()), exec("kiln-gate-1-a", direct_probe())]);
+        assert_eq!(log[2..], [vec![exec("kiln-gate-1-a", connect_probe())], no_way_out("kiln-gate-1-a", &net_of("WI-12"))].concat());
     }
 
     #[test]
@@ -1284,7 +1467,7 @@ mod tests {
         let log = log_of(&world);
         assert_eq!(log[..3], [inspect(name), format!("proxy state {name} None"), format!("docker network disconnect {net} {name}")]);
         // Disconnected, nothing answers: the proxy's name does not even resolve.
-        assert_eq!(log[3..], [exec(name, connect_probe()), exec(name, provider_probe()), exec(name, direct_probe())]);
+        assert_eq!(log[3..], [vec![exec(name, connect_probe()), exec(name, provider_probe())], no_way_out(name, &net)].concat());
         assert!(!world.borrow().members(&net).contains(&name.to_string()));
         // A second None does not disconnect again.
         networks(&world).set(name, &Network::None).unwrap();
@@ -1308,13 +1491,16 @@ mod tests {
     #[test]
     fn a_failed_proof_is_an_error_and_leaves_the_container_in_none_and_off_its_network() {
         type Spoil = fn(&mut World);
-        let cases: [(&str, Network, Spoil); 6] = [
+        let cases: [(&str, Network, Spoil); 9] = [
             ("the way out is open", Network::None, |w| w.internet = true),
             ("the proxy keeps the old state", Network::Provider, |w| w.ignore_state = true),
             ("the registry is not reached", registries(), |w| w.allowed.clear()),
             ("the canary gets through", registries(), |w| w.allowed.push("kiln-canary.invalid".into())),
             ("curl is missing", Network::Provider, |w| w.no_curl = true),
             ("the open way out in Registries", registries(), |w| w.internet = true),
+            ("the Docker host is at the bridge's address", registries(), |w| w.ignores_isolated = true),
+            ("the Docker host is there behind a firewall", Network::Provider, |w| (w.ignores_isolated, w.firewall) = (true, true)),
+            ("nobody says that no machine is there", Network::Provider, |w| w.silent = true),
         ];
         for db in [false, true] {
             for (case, network, spoil) in cases.clone() {
@@ -1344,6 +1530,21 @@ mod tests {
         let log = log_of(&world);
         assert!(!log.iter().any(|l| l.contains("exec")), "{log:?}");
         assert!(!world.borrow().members(&net).contains(&"kiln-gate-1-a".to_string()), "still taken off its network");
+    }
+
+    #[test]
+    fn the_bridges_address_given_to_a_container_is_not_the_docker_hosts() {
+        // Without an address of its own on the bridge, Docker may give the first one of the range to any container: here the
+        // proxy (`next_ip` 1), then the sandbox itself (0, the proxy having come before it).
+        for next_ip in [1, 0] {
+            let world = World::new();
+            world.borrow_mut().next_ip = next_ip;
+            let name = "kiln-gate-1-a";
+            let net = create(&world, name, &Caller::gate("WI-12", "red"), false);
+            let holder = if next_ip == 1 { PROXY_CONTAINER } else { name };
+            assert_eq!(world.borrow().ips[&(net, holder.to_string())].to_string(), "172.30.0.1");
+            networks(&world).set(name, &Network::Provider).unwrap();
+        }
     }
 
     #[test]

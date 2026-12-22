@@ -846,6 +846,11 @@ pub fn check_report(cfg: &Config) -> (String, bool) {
         Ok(_) => line(&mut out, true, "[daemon] settings are valid".to_string()),
         Err(problems) => line(&mut out, false, format!("[daemon] has problems: {}", problems.join("; "))),
     }
+    match cfg.sandbox() {
+        Ok(Some(_)) => line(&mut out, true, "[sandbox] settings are valid".to_string()),
+        Ok(None) => out.push_str("note [sandbox] is not configured: it is required while [implement], [intake] or [ideate] is enabled\n"),
+        Err(problems) => line(&mut out, false, format!("[sandbox] has problems: {}", problems.join("; "))),
+    }
     match cfg.hooks() {
         Err(problems) => line(&mut out, false, format!("[hooks] has problems: {}", problems.join("; "))),
         Ok(None) => out.push_str("note [hooks] is not configured: no receiver; the loops run on the sweep alone\n"),
@@ -1874,6 +1879,19 @@ mod tests {
         let (text, ok) = check_report(&cfg);
         assert!(!ok && text.contains("daemon.colour is not a setting") && text.contains("hooks.public_host is missing"), "{text}");
         assert!(sections(&cfg).unwrap_err().contains("[daemon] has problems"));
+    }
+
+    #[test]
+    fn check_reports_the_sandbox_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = check_cfg(dir.path(), None);
+        cfg.sandbox = Ok(None);
+        let (text, ok) = check_report(&cfg);
+        assert!(ok && text.contains("note [sandbox] is not configured"), "{text}");
+        // As the configuration is read: missing while a loop needs it, or with a bad key.
+        cfg.sandbox = Err(vec!["[sandbox] is missing: it is required".into(), "sandbox.colour is not a setting".into()]);
+        let (text, ok) = check_report(&cfg);
+        assert!(!ok && text.contains("FAIL [sandbox] has problems: [sandbox] is missing: it is required; sandbox.colour is not a setting"), "{text}");
     }
 
     #[test]

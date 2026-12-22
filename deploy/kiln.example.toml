@@ -166,7 +166,7 @@ paused = false
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
-# or [ideate] is enabled; a missing table is reported when something starts a sandbox. The three secret files must be regular, not empty and
+# or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
 # The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:2".

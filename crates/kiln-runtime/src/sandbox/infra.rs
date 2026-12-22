@@ -259,6 +259,9 @@ enum Done {
     Created,
 }
 
+/// The first Docker Engine that makes a bridge without an address on the Docker host.
+const OLDEST_ENGINE: u32 = 28;
+
 /// The proxy's admin API as `[sandbox]` describes it: its port on the host's loopback, and the admin token.
 pub(crate) fn proxy_client(cfg: &SandboxConfig) -> Result<ProxyClient, String> {
     let token = SecretString::from_owner_only_file(&cfg.admin_token_file)?;
@@ -277,6 +280,7 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     let client = proxy_client(cfg)?;
     let db = Db::from_config(Process, cfg)?.in_container(&plan.names.postgres);
     let db_secret = SecretString::from_owner_only_file(&cfg.db_secret_file)?;
+    check_engine(runner)?;
 
     private_dir(&cfg.state_dir, false)?;
     let _lock = wait_for_lock(&cfg.state_dir.join("infra.lock"))?;
@@ -298,6 +302,24 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     // it restarting.
     infra.check_running(&plan.names.opa)?;
     Ok(Infra { proxy: client, db, changed: infra.changed.get() })
+}
+
+/// Refuses a Docker Engine that cannot keep a sandbox's network off the Docker host (`docker_net::GATEWAY_MODE`), or that does
+/// not say which it is. It must be asked: 26 and older take the option that does it and ignore it.
+fn check_engine(runner: &dyn CommandRunner) -> Result<(), String> {
+    let needs = format!("the sandboxes need Docker Engine {OLDEST_ENGINE} or newer");
+    let output = runner
+        .run("docker", &strings(&["version", "--format", "{{.Server.Version}}"]), None, QUICK_TIMEOUT)
+        .map_err(|e| format!("{needs}, and its version could not be read: {e:?}"))?;
+    if output.status != 0 {
+        return Err(format!("{needs}, and its version could not be read: {}", failure("version", &output)));
+    }
+    let version = output.stdout.trim();
+    match version.split_once('.').and_then(|(major, _)| major.parse::<u32>().ok()) {
+        Some(major) if major >= OLDEST_ENGINE => Ok(()),
+        Some(_) => Err(format!("{needs}: this one is {version}")),
+        None => Err(format!("{needs}, and its version {version:?} is not understood")),
+    }
 }
 
 /// After `ensure`, which may have made the proxy or the database again (the proxy keeps its registrations in memory only):
@@ -720,6 +742,8 @@ mod tests {
         networks: BTreeMap<String, FakeNetwork>,
         containers: BTreeMap<String, FakeContainer>,
         volumes: BTreeSet<String>,
+        /// What `docker version` prints for the server.
+        version: String,
         log: Vec<Vec<String>>,
     }
 
@@ -737,6 +761,10 @@ mod tests {
         fn docker(&mut self, args: &[String]) -> ExecOutput {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             match a.as_slice() {
+                ["version", "--format", "{{.Server.Version}}"] => match self.version.as_str() {
+                    "" => ExecOutput { status: 1, stdout: String::new(), stderr: "Cannot connect to the Docker daemon\n".into() },
+                    version => ok(&format!("{version}\n")),
+                },
                 ["image", "inspect", "--format", _, image] => {
                     if self.images.contains(*image) {
                         ok("sha256:0123\n")
@@ -815,7 +843,7 @@ mod tests {
     }
 
     fn fake() -> Fake {
-        let mut world = World::default();
+        let mut world = World { version: "29.10.2".into(), ..World::default() };
         for image in [format!("kiln-proxy:{PROXY_VERSION}"), "openpolicyagent/opa:1.23.3".into(), "postgres:18.7".into()] {
             world.images.insert(image);
         }
@@ -859,7 +887,10 @@ mod tests {
     /// The commands of the log that change something.
     fn changes(fake: &Fake) -> Vec<String> {
         let log = &fake.0.borrow().log;
-        log.iter().filter(|a| !a.contains(&"inspect".to_string()) && a[0] != "exec").map(|a| a[..a.len().min(4)].join(" ")).collect()
+        log.iter()
+            .filter(|a| !a.contains(&"inspect".to_string()) && !["exec", "version"].contains(&a[0].as_str()))
+            .map(|a| a[..a.len().min(4)].join(" "))
+            .collect()
     }
 
     fn run_args(fake: &Fake, name: &str) -> Vec<String> {
@@ -1117,6 +1148,25 @@ mod tests {
         let err = ensure_in(&fake, &cfg).err().unwrap();
         assert!(err.contains("owner only"), "{err}");
         assert!(fake.0.borrow().log.is_empty());
+    }
+
+    #[test]
+    fn a_docker_engine_older_than_28_or_of_no_known_version_is_refused_before_anything_is_made() {
+        for (version, good) in
+            [("26.1.4", false), ("27.5.1", false), ("28.0.0", true), ("29.10.2", true), ("garbage", false), ("29garbage", false), ("29", false), ("", false)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = config(dir.path());
+            let fake = fake();
+            fake.0.borrow_mut().version = version.into();
+            let done = ensure_in(&fake, &cfg);
+            assert_eq!(done.is_ok(), good, "{version}: {:?}", done.err());
+            if let Err(why) = done {
+                assert!(why.contains("Docker Engine 28"), "{version}: {why}");
+                assert_eq!(fake.0.borrow().log.len(), 1, "{version}: only the version is asked");
+                assert!(!cfg.state_dir.exists(), "{version}: nothing is made");
+            }
+        }
     }
 
     /// Runs `docker` on the host; the status and stdout (trimmed).

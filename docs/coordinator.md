@@ -44,7 +44,7 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
 
 ### Setting up the sandboxes
 
-Kiln's stations and gates run in Docker containers (Docker Engine 28 or newer). A container is on an internal Docker network
+Kiln's stations and gates run in Docker containers (Docker Engine 28 or newer; Kiln refuses an older one). A container is on an internal Docker network
 of its own work item, with no route out: it reaches the package registries and the model provider only through Kiln's proxy,
 which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a shared Postgres itself (`kiln-proxy`,
 `kiln-opa`, `kiln-postgres`) and keeps them running. No sandbox holds a model credential: a station's Claude gets
@@ -66,13 +66,15 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 
 3. Make three secret files, each on one line and usable only by you (mode 0600 or 0400; Kiln refuses others). The first is the
    provider's API key: paste it into the file with an editor, never on a command line. The other two are random values that
-   only Kiln uses:
+   only Kiln uses. Make `db-secret` once and keep it: the database's passwords are derived from it. These commands make only
+   the files that are missing:
 
    ```
-   install -d -m 700 ~/.config/kiln/secrets
-   install -m 600 /dev/null ~/.config/kiln/secrets/api-key          # then paste the key with an editor
-   (umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/proxy-admin-token)
-   (umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/db-secret)
+   S=~/.config/kiln/secrets
+   install -d -m 700 "$S"
+   [ -e "$S/api-key" ] || install -m 600 /dev/null "$S/api-key"          # then paste the key with an editor
+   [ -e "$S/proxy-admin-token" ] || (umask 077; openssl rand -hex 32 > "$S/proxy-admin-token")
+   [ -e "$S/db-secret" ] || (umask 077; openssl rand -hex 32 > "$S/db-secret")
    ```
 
 4. Fill in `[sandbox]` in `kiln.toml` with those paths and `policy_dir` (`crates/kiln-runtime/sandbox/policy`, or a copy of it that

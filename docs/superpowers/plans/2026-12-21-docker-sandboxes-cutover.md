@@ -18,23 +18,29 @@ Allow about two hours, most of it waiting for the image build, the gate and the 
 
 ## 0. Before you start
 
-- Docker Desktop with Docker Engine 28 or newer. Older engines cannot make a network the host has no address on, and Kiln
-  refuses to run without it.
+- Docker Desktop with Docker Engine 28 or newer. Kiln makes no sandbox on an older one, which cannot keep the host off a
+  sandbox's network (26 and older do not even say so).
 - One Kiln daemon per Docker host. Two would treat each other's containers, networks and database roles as their own.
 - 30 GB of free disk for the images and builds.
 - A provider API key for the stations. It is not the Claude sign-in that sbx used.
 - No container named `kiln-proxy`, `kiln-opa` or `kiln-postgres`, and port 47830 free.
 - The served repository's git remotes hold no user name or password.
 
+- The new version in a checkout of its own. The old daemon's gates read files from the checkout it was set up from (the
+  provision script), and this move changed that script in a way the old build cannot use. So never update that checkout
+  while the old build may still run. A second worktree will do:
+  `git -C /path/to/old/kiln worktree add --detach /path/to/kiln-docker <commit to cut over to>`.
+
 Set these once in the terminal you will use. The rest of the run-book uses them:
 
 ```
-export KILN_SRC=/path/to/kiln                # the checkout you build Kiln from, at the commit to cut over to
+export KILN_SRC=/path/to/kiln-docker         # the new, separate checkout, at the commit to cut over to
 export KILN_BIN=/path/to/kiln-runtime        # the binary the launchd job runs (ProgramArguments in the plist)
 export KILN_TOML=/path/to/kiln.toml          # the configuration the launchd job names
 export MAIN=/path/to/cityloom                # the served repository's main checkout
 export PLIST=~/Library/LaunchAgents/app.cityloom.kiln.daemon.plist
 export KILN_LOG=/path/to/kiln-daemon.log     # StandardOutPath in the plist
+export KILN_SAVED=~/kiln-before-docker       # where the old build, configuration and script are kept
 ```
 
 Check:
@@ -49,14 +55,36 @@ git -C "$MAIN" remote -v
 
 Expected: `28` or higher; 30 GB or more available; nothing from the third and fourth commands; URLs with no `user:password@`.
 
-Keep the old build and configuration, which every rollback needs:
+Where the old daemon's binary and provision script are:
 
 ```
-cp -p "$KILN_BIN" "$KILN_BIN.sbx"
-cp -p "$KILN_TOML" "$KILN_TOML.sbx"
+grep -A1 ProgramArguments "$PLIST"
+export OLD_SCRIPT=$(sed -n 's/^[[:space:]]*provision_script[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$KILN_TOML")
+echo "$OLD_SCRIPT"
+grep -c '^echo "DATABASE_URL=' "$OLD_SCRIPT"
 ```
 
-Expected: no output. **Rollback:** nothing to undo.
+Expected:
+
+- The plist's path is `$KILN_BIN`. It must be a copy, not a file in some checkout's `target/release`, which the next build there
+  replaces. If it is one, copy it to a place of its own, name that in the plist and load the job again before you go on.
+- One absolute path, outside `$KILN_SRC`.
+- `1`. A `0` means the script is already the new one, and the old build's gates fail with it. Put the old one back before you go
+  on: `git show <commit the old daemon runs>:crates/kiln-runtime/sandbox/provision.sh`.
+
+Keep the old build, configuration and script, which a rollback puts back together. `-n` keeps what an earlier run of this block
+saved:
+
+```
+install -d -m 700 "$KILN_SAVED"
+cp -pn "$KILN_BIN" "$KILN_SAVED/kiln-runtime"
+cp -pn "$KILN_TOML" "$KILN_SAVED/kiln.toml"
+cp -pn "$OLD_SCRIPT" "$KILN_SAVED/provision.sh"
+printf '%s\n' "$OLD_SCRIPT" > "$KILN_SAVED/provision.path"
+cmp "$KILN_BIN" "$KILN_SAVED/kiln-runtime" && cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml" && cmp "$OLD_SCRIPT" "$KILN_SAVED/provision.sh" && echo saved
+```
+
+Expected: `saved`. **Rollback:** nothing to undo.
 
 Result: ____________________
 
@@ -81,7 +109,15 @@ Before: ____________________ After: ____________________
 
 ## 2. Build Kiln and the two images
 
-The daemon keeps running on the old build. Nothing here touches it.
+The daemon keeps running on the old build. Nothing here touches it, as long as `$KILN_SRC` is not the checkout it was set up
+from and `$KILN_BIN` is not `$KILN_SRC/target/release/kiln-runtime`:
+
+```
+case "$KILN_BIN" in "$KILN_SRC"/*) echo "STOP: KILN_BIN is inside KILN_SRC";; esac
+case "$OLD_SCRIPT" in "$KILN_SRC"/*) echo "STOP: the old daemon uses KILN_SRC";; esac
+```
+
+Expected: no output. Then:
 
 ```
 cd "$KILN_SRC"
@@ -105,11 +141,15 @@ Result: ____________________
 
 Each holds one line and may be read by you only. Never put the key on a command line, in a chat or in `kiln.toml`.
 
+**Make `db-secret` once and keep it.** The database's passwords are derived from it, so a new one does not match a database that
+is already there. The commands below make only the files that are missing, so they can be run again.
+
 ```
-install -d -m 700 ~/.config/kiln/secrets
-install -m 600 /dev/null ~/.config/kiln/secrets/api-key
-(umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/proxy-admin-token)
-(umask 077; openssl rand -hex 32 > ~/.config/kiln/secrets/db-secret)
+S=~/.config/kiln/secrets
+install -d -m 700 "$S"
+[ -e "$S/api-key" ] || install -m 600 /dev/null "$S/api-key"
+[ -e "$S/proxy-admin-token" ] || (umask 077; openssl rand -hex 32 > "$S/proxy-admin-token")
+[ -e "$S/db-secret" ] || (umask 077; openssl rand -hex 32 > "$S/db-secret")
 ```
 
 Open `~/.config/kiln/secrets/api-key` in an editor, paste the provider's API key and save. Then:
@@ -120,20 +160,26 @@ stat -f '%Sp %z %N' ~/.config/kiln/secrets/*
 
 Expected: three lines, each starting `-rw-------`; the two random files are 65 bytes, and `api-key` is not 0.
 
-Make `db-secret` once and keep it. The database's passwords are derived from it, so a new one later does not match the
-database that is already there.
-
-**Rollback:** `rm -r ~/.config/kiln/secrets`, and revoke the API key at the provider.
+**Rollback:** none needed: the old build does not read them. To give up the move for good, revoke the API key at the provider,
+remove the database's volume (`docker volume rm kiln-postgres-data`, if it is there), and only then
+`rm -r ~/.config/kiln/secrets`.
 
 Result (sizes only, never a value): ____________________
 
 ## 4. The configuration
 
-In `$KILN_TOML`:
+Work on a copy. The old daemon's gates are processes of their own that read `$KILN_TOML` again each time, so the live file
+stays as it is until the daemon is stopped (stage 5).
 
-1. Remove the `template` line from `[implement.gate_sandbox]`, if there is one. The new build refuses it.
-2. Point `provision_script` in `[implement.gate_sandbox]` at `$KILN_SRC/crates/kiln-runtime/sandbox/provision.sh`. The script
-   changed with this move.
+```
+export NEW_TOML="$KILN_TOML.docker"
+cp -p "$KILN_TOML" "$NEW_TOML"
+```
+
+In `$NEW_TOML`:
+
+1. Remove the `template` line from `[implement.gate_sandbox]`, if there is one.
+2. Point `provision_script` in `[implement.gate_sandbox]` at `$KILN_SRC/crates/kiln-runtime/sandbox/provision.sh`.
 3. Add this table, with real paths. They are absolute or start with `~/`; `$KILN_SRC` is not expanded in the file.
 
 ```
@@ -142,42 +188,53 @@ image = "kiln-toolchain:2"
 api_key_file = "~/.config/kiln/secrets/api-key"
 admin_token_file = "~/.config/kiln/secrets/proxy-admin-token"
 db_secret_file = "~/.config/kiln/secrets/db-secret"
-policy_dir = "/path/to/kiln/crates/kiln-runtime/sandbox/policy"
+policy_dir = "/path/to/kiln-docker/crates/kiln-runtime/sandbox/policy"
 ```
 
 On Linux, `policy_dir` and its files must be readable by every user (`chmod -R a+rX`), since OPA runs as a user of its own.
 
 ```
-diff "$KILN_TOML.sbx" "$KILN_TOML"
-"$KILN_SRC/target/release/kiln-runtime" daemon check --config "$KILN_TOML" --root "$MAIN"
+diff "$KILN_TOML" "$NEW_TOML"
+"$KILN_SRC/target/release/kiln-runtime" daemon check --config "$NEW_TOML" --root "$MAIN"; echo "exit $?"
 ```
 
-Expected: the difference is only the lines above. The check loads the configuration and lists the loops it would run. While
-the old daemon runs it reports the port and the locks as taken, and may exit 1 for that alone; exit 2 means the configuration
-is wrong, and it says where.
+Expected: the difference is only the lines above, and the check prints:
 
-The running daemon read its configuration when it started. If it restarts now it meets a table it does not know, so go on to
-stage 5 without a long pause.
+- `ok   [sandbox] settings are valid`. A `FAIL [sandbox] has problems:` line names each missing or wrong setting.
+- `note the <name> loop would run` for every loop the old daemon runs. A bad setting in another section shows only here, as
+  `note the implement loop would not run: ...`: a `template` line you left in does.
 
-**Rollback:** `cp -p "$KILN_TOML.sbx" "$KILN_TOML"`
+While the old daemon runs, the check reports its port as taken (`cannot be bound`) and exits 1; any other `FAIL` line is a
+mistake. Exit 2 means the file could not be read as a configuration, and the message says why.
+
+**Rollback:** `rm "$NEW_TOML"`. The live file has not changed.
 
 Result: ____________________
 
-## 5. Stop the old daemon
+## 5. Stop the old daemon and put the configuration in place
 
 Let running work finish first: a pass that is cut off starts again from its records, but its model tokens are spent.
 
 ```
-"$KILN_BIN" daemon status --config "$KILN_TOML.sbx" --root "$MAIN"
+"$KILN_BIN" daemon status --config "$KILN_TOML" --root "$MAIN"
 launchctl bootout gui/$(id -u)/app.cityloom.kiln.daemon
 pgrep -fl 'kiln-runtime (daemon|gate-sandbox)'
 sbx ls
 ```
 
 Expected: `bootout` returns within two minutes; `pgrep` prints nothing; `sbx ls` shows no running `kiln-` sandbox. If a gate is
-still running in `pgrep`, wait for it.
+still running in `pgrep`, wait for it: it still uses the old configuration and script.
 
-**Rollback:** `cp -p "$KILN_TOML.sbx" "$KILN_TOML" && launchctl bootstrap gui/$(id -u) "$PLIST"`
+Only when `pgrep` prints nothing:
+
+```
+cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml" && cp -p "$NEW_TOML" "$KILN_TOML" && echo swapped
+```
+
+Expected: `swapped`. If `cmp` finds a difference, the live file was edited since stage 0: carry the edit into `$NEW_TOML` and
+into `$KILN_SAVED/kiln.toml`, and run the line again.
+
+**Rollback:** as in stage 7.
 
 Stopped at: ____________________
 
@@ -196,7 +253,7 @@ cat > /tmp/kiln-cutover/red.json <<EOF
   "workspace": "$WT",
   "main": "$MAIN",
   "head": "$(git -C "$WT" rev-parse HEAD)",
-  "base": "origin/main",
+  "base": "$(git -C "$WT" merge-base origin/main HEAD)",
   "red": null,
   "port": 20007,
   "faults_file": null,
@@ -213,7 +270,8 @@ time "$KILN_SRC/target/release/kiln-runtime" gate-sandbox run --job /tmp/kiln-cu
 echo "exit $?"
 ```
 
-`head` must be the commit the red gate judged. If the branch has moved on, make a worktree at that commit
+`base` is the commit the branch started from, as Kiln itself gives it. If the factory's `github.base` is not `main`, put that
+branch in its place. `head` must be the commit the red gate judged. If the branch has moved on, make a worktree at that commit
 (`git -C "$MAIN" worktree add /path/to/worktrees/cutover-red <commit>`), use it as `WT`, and remove it afterwards.
 `restricted_uid` is the one in `[runner]`.
 
@@ -268,7 +326,7 @@ sleep 60
 tail -n 40 "$KILN_LOG"
 ```
 
-Expected: `exit 0`; the status shows a start a minute ago; the log has no `was refused` and no `sandboxes cannot be made`.
+Expected: `exit 0`, with `ok   [sandbox] settings are valid`; the status shows a start a minute ago; the log has no `was refused` and no `sandboxes cannot be made`.
 
 Then the services:
 
@@ -283,19 +341,37 @@ docker logs --tail 5 kiln-opa
 Expected: three containers up; the proxy publishes `3130/tcp -> 127.0.0.1:47830` and nothing else; the other two publish
 nothing; no error in either log.
 
-**Rollback to the old build and sbx.** The two builds use the same Kiln database, so nothing is lost:
+**Rollback to the old build and sbx.** It puts the binary, the configuration and the provision script back together, whatever
+stage you are in. The two builds use the same Kiln database, so nothing is lost. First stop the daemon, and let its gates end:
 
 ```
 launchctl bootout gui/$(id -u)/app.cityloom.kiln.daemon
-install -m 755 "$KILN_BIN.sbx" "$KILN_BIN"
-cp -p "$KILN_TOML.sbx" "$KILN_TOML"
+pgrep -fl 'kiln-runtime (daemon|gate-sandbox|implement)'
+docker ps --filter label=kiln.role --format '{{.Names}} {{.RunningFor}}'
+```
+
+Expected: `bootout` says `No such process` if the daemon was already stopped, which is fine; the other two print nothing. A gate
+or a pass in `pgrep` is still working: wait for it, since the next command **force-removes every sandbox container of Kiln's**,
+running or not, and a gate cut off that way has to run again. A container with no `kiln-runtime` process is a leftover.
+
+```
 docker ps -aq --filter label=kiln.role | xargs docker rm -f
 docker stop kiln-proxy kiln-opa kiln-postgres
+install -m 755 "$KILN_SAVED/kiln-runtime" "$KILN_BIN"
+cp -p "$KILN_SAVED/kiln.toml" "$KILN_TOML"
+cp -p "$KILN_SAVED/provision.sh" "$(cat "$KILN_SAVED/provision.path")"
+cmp "$KILN_SAVED/kiln-runtime" "$KILN_BIN" && cmp "$KILN_SAVED/kiln.toml" "$KILN_TOML" && cmp "$KILN_SAVED/provision.sh" "$(cat "$KILN_SAVED/provision.path")" && echo restored
+```
+
+Expected: `restored`. If there was no container, `docker rm` or `docker stop` says so, which is fine. Only then:
+
+```
 launchctl bootstrap gui/$(id -u) "$PLIST"
 "$KILN_BIN" daemon status --config "$KILN_TOML" --root "$MAIN"
 ```
 
-Expected: the status shows a new start. The three stopped containers do no harm, and the next cut-over starts them again.
+Expected: the status shows a new start. The three stopped containers do no harm, and the next cut-over starts them again. Your
+new configuration is still in `$KILN_TOML.docker`.
 
 Started at: ____________________ Result: ____________________
 
@@ -309,16 +385,19 @@ run one pass by hand with the daemon stopped (never both):
 ```
 
 Before you run it by hand, give `gh` its token as `docs/coordinator.md` says. While it runs,
-`docker ps --filter label=kiln.role` shows one `kiln-implement-…` container. Check that no process in it has the key. The
-comparison is made on the host, so the key does not enter the container, and only counts are printed:
+`docker ps --filter label=kiln.role` shows one `kiln-implement-…` container. Check that no process in it has the key. The look is
+taken as the restricted user (`restricted_uid` in `[runner]`), whose processes Claude and its commands are: the container's root
+may not read their environment. The comparison is made on the host, so the key does not enter the container, and only counts
+are printed:
 
 ```
 C=$(docker ps --filter label=kiln.role --format '{{.Names}}' | head -1)
-docker exec -u 0 "$C" sh -c 'cat /proc/[0-9]*/environ' | tr '\0' '\n' | grep -c '^ANTHROPIC_API_KEY=kiln-proxy$'
-docker exec -u 0 "$C" sh -c 'cat /proc/[0-9]*/environ' | tr '\0' '\n' | grep -cF -f ~/.config/kiln/secrets/api-key
+docker exec -u 2001 "$C" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^ANTHROPIC_API_KEY=kiln-proxy$'
+docker exec -u 2001 "$C" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -cF -f ~/.config/kiln/secrets/api-key
 ```
 
-Expected: `1` or more (Claude has the placeholder, so the search sees its environment), then `0`.
+Expected: `1` or more (Claude has the placeholder, so the search sees its environment), then `0`. If the first is `0`, Claude is
+not running yet, and the second says nothing: run both again.
 
 Afterwards, what the policy decided and what was used:
 
@@ -384,7 +463,8 @@ sbx template ls
 docker image rm kiln-toolchain:1
 docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^kiln-proxy:'
 docker image rm <each kiln-proxy tag but the current one>
-rm "$KILN_BIN.sbx" "$KILN_TOML.sbx"
+rm -r "$KILN_SAVED"
+rm "$KILN_TOML.docker"
 rm -r /tmp/kiln-cutover
 ```
 

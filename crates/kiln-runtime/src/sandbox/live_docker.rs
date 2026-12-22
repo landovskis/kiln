@@ -22,7 +22,7 @@ use crate::gates::sandbox::{CLONE, GateSandboxJob, fetch_dependencies, fetch_env
 use crate::proxy::registry::State;
 use crate::sandbox::db::database_name;
 use crate::sandbox::docker::Docker;
-use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER, network_name};
+use crate::sandbox::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER, network_name};
 use crate::sandbox::infra::reregister;
 use crate::sandbox::live_testkit::{LiveRig, host_docker, host_git, must, toolchain_image};
 use crate::sandbox::runner::{StationJob, remove_stale, run_station, setup_commands};
@@ -182,14 +182,15 @@ fn none_state_reaches_nothing_through_the_proxy_nor_the_gateway() {
     // network that reaches it at the gateway: what the sandboxes must not.
     let pid = std::process::id();
     let (service, control) = (format!("live-service-{pid}"), format!("live-control-{pid}"));
-    struct Gone(Vec<String>, String);
+    let (free, first_in, second_in) = (format!("live-free-{pid}"), format!("live-first-{pid}"), format!("live-second-{pid}"));
+    struct Gone(Vec<String>, Vec<String>);
     impl Drop for Gone {
         fn drop(&mut self) {
             self.0.iter().for_each(|c| _ = host_docker(&["rm", "--force", c]));
-            host_docker(&["network", "rm", &self.1]);
+            self.1.iter().for_each(|n| _ = host_docker(&["network", "rm", n]));
         }
     }
-    let _gone = Gone(vec![service.clone(), control.clone()], control.clone());
+    let _gone = Gone(vec![service.clone(), control.clone(), first_in.clone(), second_in.clone()], vec![control.clone(), free.clone()]);
     let image = toolchain_image();
     let serve = "import http.server as h; s = h.HTTPServer((\"0.0.0.0\", 0), h.SimpleHTTPRequestHandler); print(s.server_port, flush=True); s.serve_forever()";
     must(&["run", "--detach", "--name", &service, "--network", "host", &image, "python3", "-c", serve]);
@@ -207,6 +208,21 @@ fn none_state_reaches_nothing_through_the_proxy_nor_the_gateway() {
     let gateway = must(&["network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", &control]);
     let reach = |host: &str| format!("curl -sS -o /dev/null --max-time 3 --noproxy '*' http://{host}:{port}/");
     must(&["exec", &control, "sh", "-c", &reach(&gateway)]);
+    // Kiln's own proof sees the host there (on a port that refuses, too: it asks for port 80), and not on the sandboxes'
+    // network. An engine that ignores the option that makes the difference would give them the first network's kind.
+    let proof = DockerNetworks::new(Process, live.rig.client());
+    let seen = proof.bridge_answer(&control, &control).unwrap();
+    assert!(seen.is_some(), "the proof does not see the Docker host at {gateway}");
+    assert_eq!(proof.bridge_answer(&with_db, &network).unwrap(), None);
+    // There a container (the proxy) has the first address. Without one, nobody answers at it, and the proof takes that too.
+    must(&["network", "create", "--internal", "--ipv6=false", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated", &free]);
+    for container in [&first_in, &second_in] {
+        must(&["run", "--detach", "--name", container, "--network", &free, &image, "sleep", "600"]);
+    }
+    must(&["rm", "--force", &first_in]);
+    let held = must(&["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}} {{range .Containers}}{{.IPv4Address}}{{end}}", &free]);
+    assert!(!held.contains(".0.1/"), "the first address is free: {held}");
+    assert_eq!(proof.bridge_answer(&second_in, &free).unwrap(), None);
 
     // The first address of the sandboxes' own network (its gateway, if it had one), the default bridge's, Docker Desktop's
     // names for the host, and the addresses it gives them.
@@ -308,7 +324,8 @@ fn provider_state_reaches_the_stub_only_through_the_proxy_and_never_sees_the_key
     assert_eq!(must(&["port", proxy]), format!("3130/tcp -> 127.0.0.1:{}", live.rig.infra().cfg.admin_port));
 
     // The key is nowhere in the container. The search is given it in two halves, and must find what it plants itself: the
-    // file of patterns, and one process with the key in its environment.
+    // file of patterns, and one process with the key in its environment. Once as each user: the container's root has no
+    // SYS_PTRACE, so it cannot read the environment of the restricted user's processes.
     let (a, b) = API_KEY.split_at(API_KEY.len() / 2);
     let search = format!(
         "umask 077; printf '%s%s' {a} {b} > /tmp/pattern
@@ -321,11 +338,13 @@ fn provider_state_reaches_the_stub_only_through_the_proxy_and_never_sees_the_key
          kill $planted; rm /tmp/pattern"
     );
     let argv = ["sh", "-c", &search].map(String::from);
-    let found = live.docker.exec(&name, ExecUser::Root, &[], None, &argv, Duration::from_secs(600)).unwrap().stdout;
-    let lines: Vec<&str> = found.lines().collect();
-    assert_eq!(lines.len(), 4, "{found}");
-    assert_eq!(lines[0].strip_prefix("environ "), lines[1].strip_prefix("planted "), "{found}");
-    assert_eq!((lines[2], lines[3]), ("cmdline ", "/tmp/pattern"), "{found}");
+    for user in [ExecUser::Root, ExecUser::Uid(UID)] {
+        let found = live.docker.exec(&name, user, &[], None, &argv, Duration::from_secs(600)).unwrap().stdout;
+        let lines: Vec<&str> = found.lines().collect();
+        assert_eq!(lines.len(), 4, "{user:?}: {found}");
+        assert_eq!(lines[0].strip_prefix("environ "), lines[1].strip_prefix("planted "), "{user:?}: {found}");
+        assert_eq!((lines[2], lines[3]), ("cmdline ", "/tmp/pattern"), "{user:?}: {found}");
+    }
     assert!(!must(&["inspect", &name]).contains(API_KEY));
     // Nor in the proxy's log or its container's settings.
     let (_, out, err) = host_docker(&["logs", PROXY_CONTAINER]);
