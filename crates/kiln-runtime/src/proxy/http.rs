@@ -1,6 +1,6 @@
 //! The bits of HTTP/1.1 both proxy endpoints share: reading a request header within limits, and answering a refusal.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -75,16 +75,20 @@ pub(crate) fn refuse(stream: TcpStream, code: u16, text: &str, reason: &str) {
     refuse_with(stream, code, text, reason, "")
 }
 
-/// As [`refuse`], with `extra` (whole `Name: value\r\n` lines) added to the header. Whatever the client still sends is
-/// read for a moment so that closing does not reset the connection before the client has read the answer.
-pub(crate) fn refuse_with(mut stream: TcpStream, code: u16, text: &str, reason: &str, extra: &str) {
+/// As [`refuse`], with `extra` (whole `Name: value\r\n` lines) added to the header.
+pub(crate) fn refuse_with(stream: TcpStream, code: u16, text: &str, reason: &str, extra: &str) {
     let reason: String = reason.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    let body = format!("{reason}\n");
-    let response = format!(
-        "HTTP/1.1 {code} {text}\r\n{extra}Connection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    if stream.write_all(response.as_bytes()).is_err() {
+    answer(stream, code, text, extra, "text/plain; charset=utf-8", format!("{reason}\n").as_bytes())
+}
+
+/// Answers with `body` (none for a 204) and closes. Whatever the client still sends is read for a moment so that closing does not reset
+/// the connection before the client has read the answer.
+pub(crate) fn answer(mut stream: TcpStream, code: u16, text: &str, extra: &str, content_type: &str, body: &[u8]) {
+    // A 204 carries neither a body nor its framing.
+    let framing = if code == 204 { String::new() } else { format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len()) };
+    let mut response = format!("HTTP/1.1 {code} {text}\r\n{extra}Connection: close\r\n{framing}\r\n").into_bytes();
+    response.extend_from_slice(body);
+    if stream.write_all(&response).is_err() {
         return;
     }
     let _ = stream.shutdown(Shutdown::Write);
@@ -101,4 +105,60 @@ pub(crate) fn refuse_with(mut stream: TcpStream, code: u16, text: &str, reason: 
             Ok(n) => drained += n,
         }
     }
+}
+
+/// A refusal's status code, status text and reason.
+pub(crate) type Refusal = (u16, &'static str, &'static str);
+
+/// The request body's length: only `Content-Length` frames a body, and a body-bearing method must have one, and it may be at most `max` bytes.
+pub(crate) fn body_length(head: &Head, max: u64, too_large: &'static str) -> Result<u64, Refusal> {
+    if head.values("transfer-encoding").next().is_some() {
+        return Err((411, "Length Required", "a request body must be sent with Content-Length, not chunked"));
+    }
+    let mut length = None;
+    for value in head.values("content-length") {
+        let parsed = std::str::from_utf8(value)
+            .ok()
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or((400, "Bad Request", "the Content-Length is malformed"))?;
+        if length.is_some_and(|l| l != parsed) {
+            return Err((400, "Bad Request", "the Content-Length is given twice, differently"));
+        }
+        length = Some(parsed);
+    }
+    match length {
+        Some(l) if l > max => Err((413, "Content Too Large", too_large)),
+        Some(l) => Ok(l),
+        None if matches!(head.method.as_str(), "POST" | "PUT" | "PATCH") => Err((411, "Length Required", "a request body needs a Content-Length")),
+        None => Ok(0),
+    }
+}
+
+pub(crate) enum BodyError {
+    /// The client went away or the socket failed; nobody to answer.
+    Gone,
+    /// The body was not all there by the deadline.
+    Late,
+}
+
+/// The whole body of `length` bytes (which the caller has bounded): what came behind the header, then the rest from
+/// the socket, all of it before `deadline`.
+pub(crate) fn read_body(stream: &mut TcpStream, early: &[u8], length: u64, deadline: Instant) -> Result<Vec<u8>, BodyError> {
+    let length = usize::try_from(length).map_err(|_| BodyError::Gone)?;
+    let mut body = early[..early.len().min(length)].to_vec();
+    let mut chunk = [0u8; 8192];
+    while body.len() < length {
+        let left = remaining(deadline).ok_or(BodyError::Late)?;
+        stream.set_read_timeout(Some(left)).map_err(|_| BodyError::Gone)?;
+        let want = chunk.len().min(length - body.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return Err(BodyError::Gone),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Err(BodyError::Late),
+            Err(_) => return Err(BodyError::Gone),
+        }
+    }
+    Ok(body)
 }

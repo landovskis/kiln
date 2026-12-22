@@ -47,7 +47,8 @@ const USAGE: &str = "usage:
   kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln-runtime daemon [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime daemon status --config <kiln.toml> [--root <repository>]
-  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]";
+  kiln-runtime daemon check --config <kiln.toml> [--root <repository>]
+  kiln-runtime proxy --key-file <file> --admin-token-file <file> --opa <url> --usage-file <file> --admin-from <cidr> (--help for more)";
 
 /// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -669,6 +670,10 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("ideate") {
         return run_ideate(args);
+    }
+    if args.first().map(String::as_str) == Some("proxy") {
+        // The credential proxy, run in its own container; it serves until killed.
+        return proxy::server::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("gate-sandbox") {
         // Hidden: run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
@@ -1787,6 +1792,13 @@ mod tests {
         for result in [Ok(true), Ok(false), Err("x".to_string())] {
             assert_eq!(exit_code(&result, true), 130);
         }
+    }
+
+    #[test]
+    fn proxy_is_its_own_command() {
+        let err = run(&v(&["proxy", "--bogus"])).unwrap_err();
+        assert!(err.contains("unexpected argument --bogus") && err.contains("kiln-runtime proxy --key-file"), "{err}");
+        assert!(USAGE.contains("kiln-runtime proxy "));
     }
 
     #[test]

@@ -14,7 +14,7 @@ use serde_json::Value;
 use ureq::http::{self, HeaderName, HeaderValue, Method, Response};
 
 use super::decide::{Decider, Request};
-use super::http::{Head, HeadError, read_head, refuse, remaining};
+use super::http::{BodyError, Head, HeadError, body_length, read_body, read_head, refuse, refuse_with};
 use super::registry::{Registry, State};
 use super::usage::Usage;
 use crate::shared::source::SecretString;
@@ -109,6 +109,16 @@ fn serve(
         Err(HeadError::TooLarge) => return refuse(stream, 431, "Request Header Fields Too Large", "the request header is too large"),
         Err(HeadError::Bad) => return refuse(stream, 400, "Bad Request", "the request is malformed"),
     };
+    // A tunnel is asked of the tunnel port; this one only forwards.
+    if head.method == "CONNECT" {
+        return refuse_with(
+            stream,
+            405,
+            "Method Not Allowed",
+            "CONNECT is served on the tunnel port",
+            "Allow: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\r\n",
+        );
+    }
     let Some(reg) = registry.by_address(peer.ip()) else {
         return refuse(stream, 403, "Forbidden", "the caller is not registered");
     };
@@ -118,7 +128,7 @@ fn serve(
     if !head.target.starts_with('/') {
         return refuse(stream, 400, "Bad Request", "the target must be a path");
     }
-    let length = match body_length(&head) {
+    let length = match body_length(&head, MAX_BODY, "the request body is over 32 MiB") {
         Ok(length) => length,
         Err((code, text, reason)) => return refuse(stream, code, text, reason),
     };
@@ -162,61 +172,6 @@ fn serve(
     let tokens = relay(&mut stream, response);
     usage.add(&reg.caller, &reg.container, 1, tokens, now());
     let _ = stream.shutdown(Shutdown::Write);
-}
-
-type Refusal = (u16, &'static str, &'static str);
-
-/// The request body's length: only `Content-Length` frames a body, and a body-bearing method must have one.
-fn body_length(head: &Head) -> Result<u64, Refusal> {
-    if head.values("transfer-encoding").next().is_some() {
-        return Err((411, "Length Required", "a request body must be sent with Content-Length, not chunked"));
-    }
-    let mut length = None;
-    for value in head.values("content-length") {
-        let parsed = std::str::from_utf8(value)
-            .ok()
-            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|v| v.parse::<u64>().ok())
-            .ok_or((400, "Bad Request", "the Content-Length is malformed"))?;
-        if length.is_some_and(|l| l != parsed) {
-            return Err((400, "Bad Request", "the Content-Length is given twice, differently"));
-        }
-        length = Some(parsed);
-    }
-    match length {
-        Some(l) if l > MAX_BODY => Err((413, "Content Too Large", "the request body is over 32 MiB")),
-        Some(l) => Ok(l),
-        None if matches!(head.method.as_str(), "POST" | "PUT" | "PATCH") => Err((411, "Length Required", "a request body needs a Content-Length")),
-        None => Ok(0),
-    }
-}
-
-enum BodyError {
-    /// The client went away or the socket failed; nobody to answer.
-    Gone,
-    /// The body was not all there by the deadline.
-    Late,
-}
-
-/// The whole body: what came behind the header, then the rest from the socket, all of it before `deadline`.
-fn read_body(stream: &mut TcpStream, early: &[u8], length: u64, deadline: Instant) -> Result<Vec<u8>, BodyError> {
-    // `length` is at most `MAX_BODY`, so it fits.
-    let length = length as usize;
-    let mut body = early[..early.len().min(length)].to_vec();
-    let mut chunk = [0u8; 8192];
-    while body.len() < length {
-        let left = remaining(deadline).ok_or(BodyError::Late)?;
-        stream.set_read_timeout(Some(left)).map_err(|_| BodyError::Gone)?;
-        let want = chunk.len().min(length - body.len());
-        match stream.read(&mut chunk[..want]) {
-            Ok(0) => return Err(BodyError::Gone),
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Err(BodyError::Late),
-            Err(_) => return Err(BodyError::Gone),
-        }
-    }
-    Ok(body)
 }
 
 /// Header fields that belong to one connection (RFC 9110 §7.6.1), never passed on in either direction.
@@ -923,6 +878,21 @@ mod tests {
         let request = format!("POST /v1/messages HTTP/1.1\r\nContent-Length: {}\r\n\r\n", 32 * 1024 * 1024 + 1);
         let (answer, _) = ask(&registry(State::Provider), &decider, &upstream(provider.local_addr().unwrap()), request.as_bytes());
         assert_eq!(status_of(&answer), "HTTP/1.1 413 Content Too Large");
+        assert_untouched(&provider);
+    }
+
+    #[test]
+    fn a_connect_is_refused_with_405_before_anything_else() {
+        let provider = untouched();
+        for registry in [Registry::new(), registry(State::Provider)] {
+            let decider = Fake::allowing();
+            let (answer, outcome) = ask(&registry, &decider, &upstream(provider.local_addr().unwrap()), b"CONNECT registry.example.test:443 HTTP/1.1\r\n\r\n");
+            assert_eq!(status_of(&answer), "HTTP/1.1 405 Method Not Allowed");
+            assert!(head_of(&answer).contains("\r\nAllow: "), "{answer}");
+            assert!(!head_of(&answer).contains("CONNECT"), "{answer}");
+            assert!(decider.asked().is_empty());
+            assert_eq!(counts(&outcome.usage, &station()), Counts::default());
+        }
         assert_untouched(&provider);
     }
 

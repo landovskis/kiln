@@ -15,6 +15,7 @@ New code goes in the folder of the feature that owns it.
 | `shadow/` | the shadow pass and its status table |
 | `gates/` | the factory's gates as commands, and the sandbox branch code runs in |
 | `sandbox/` | the model stations' sandbox: runner, provisioning, scan, self-check |
+| `proxy/` | the credential proxy (`kiln-runtime proxy`): registry tunnel, provider forwarder, admin API and its client |
 | `git/` | git and GitHub |
 | `linear/` | Linear and its projects |
 | `store/` | Kiln's SQLite database |
