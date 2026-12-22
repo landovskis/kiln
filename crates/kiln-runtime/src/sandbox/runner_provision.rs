@@ -18,7 +18,7 @@ use crate::gates::sandbox::{
     BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, fetch_dependencies, must, must_provision, must_reach_database,
     place_workspace,
 };
-use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
+use crate::gates::sandbox::{BUILD_ENV, CARGO_HOME, RUSTUP_HOME, Stop};
 use crate::sandbox::Caller;
 use crate::sandbox::runner::{StationJob, clip, describe, interrupted_run, setup_commands, work_item};
 use crate::sandbox::runner_scan::{KeyForms, refused_run};
@@ -147,13 +147,14 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         );
     }
     // The station's environment gets the database and the port, in-sandbox constants and nothing from the host.
-    let env = vec![
+    let mut env = vec![
         ("E2E_PORT".to_string(), provisioning.port.to_string()),
         ("DATABASE_URL".to_string(), url),
         ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
         ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
         ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
     ];
+    env.extend(BUILD_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     // The scratch folder of a station that returns pictures: new, owned by the model's user, before the model runs.
     if let Some(dir) = provisioning.out_dir {
         crate::sandbox::runner_owner::make_dir(sandbox, name, uid, dir).map_err(|r| match r {
@@ -570,7 +571,19 @@ mod tests {
         assert_eq!(get(&with, "E2E_PORT").as_deref(), Some("20007"));
         // Exactly what the station got today, plus the database, the port and the browsers' fixed path.
         let extra: Vec<&str> = with.iter().map(|(k, _)| k.as_str()).filter(|k| !without.iter().any(|(w, _)| w == k)).collect();
-        assert_eq!(extra, ["E2E_PORT", "DATABASE_URL", "PLAYWRIGHT_BROWSERS_PATH", "CARGO_HOME", "RUSTUP_HOME"]);
+        assert_eq!(
+            extra,
+            [
+                "E2E_PORT",
+                "DATABASE_URL",
+                "PLAYWRIGHT_BROWSERS_PATH",
+                "CARGO_HOME",
+                "RUSTUP_HOME",
+                "CARGO_INCREMENTAL",
+                "CARGO_PROFILE_DEV_DEBUG",
+                "CARGO_PROFILE_TEST_DEBUG"
+            ]
+        );
         assert!(without.iter().all(|e| with.contains(e)));
         assert_eq!(get(&with, "PLAYWRIGHT_BROWSERS_PATH").as_deref(), Some(BROWSERS));
         // The provider's key is nowhere the sandbox sees: no environment, argument or file. The database URL is not an argument.
