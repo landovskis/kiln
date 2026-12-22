@@ -47,7 +47,7 @@ pub struct Docker<R: CommandRunner> {
 
 /// What `docker create` takes besides the name and the network, checked before anything is made.
 struct Layout {
-    labels: [String; 3],
+    labels: [String; 4],
     memory: String,
     cpus: String,
     /// Read-only bind mounts: host path, container path.
@@ -399,7 +399,7 @@ pub(super) fn failure(verb: &str, output: &ExecOutput) -> String {
 }
 
 /// Whether the first line of stderr is the Docker daemon's own error, saying one of `what`.
-fn daemon_says(output: &ExecOutput, what: &[&str]) -> bool {
+pub(super) fn daemon_says(output: &ExecOutput, what: &[&str]) -> bool {
     let first = output.stderr.trim_start().lines().next().unwrap_or("");
     first.starts_with("Error response from daemon:") && what.iter().any(|w| first.contains(w))
 }
@@ -433,7 +433,10 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
         CallerRole::Station => "station",
     };
     let work_item = label_value("work item", spec.caller.work_item.as_deref().unwrap_or("none"))?;
-    let labels = [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={}", label_value("caller", &spec.caller.name)?)];
+    let caller = label_value("caller", &spec.caller.name)?;
+    // `kiln.database` tells the network control, in any process, whether the container keeps its network in state None.
+    let labels =
+        [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={caller}"), format!("kiln.database={}", spec.database)];
     // `--memory` reads a number with an optional unit; `--memory 0` and `--cpus 0` would mean no ceiling at all.
     let digits = spec.memory.trim_end_matches(|c: char| c.is_ascii_alphabetic());
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.bytes().all(|b| b == b'0') || !spec.memory.is_ascii() {
@@ -706,9 +709,10 @@ mod tests {
         out(0, &format!("{TMP}\n"), "")
     }
 
-    fn create_head(name: &str, role: &str, work_item: &str, caller: &str) -> Vec<String> {
+    fn create_head(name: &str, role: &str, work_item: &str, caller: &str, database: bool) -> Vec<String> {
         let mut args = strings(&["create", "--name", name]);
-        for label in [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={caller}")] {
+        let labels = [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={caller}"), format!("kiln.database={database}")];
+        for label in labels {
             args.extend(["--label".to_string(), label]);
         }
         args.extend(strings(&["--network", "kiln-net-wi-12"]));
@@ -721,7 +725,7 @@ mod tests {
         let log = Log::default();
         let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
         docker(&fake, &log).create(&spec(Path::new("/srv/repo"))).unwrap();
-        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red");
+        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", true);
         create.extend(bind("/srv/repo", SOURCE_MOUNT));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
         create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
@@ -763,7 +767,7 @@ mod tests {
             ..spec(Path::new("/srv/repo"))
         };
         docker(&fake, &log).create(&spec).unwrap();
-        let mut create = create_head("kiln-ideate-1-b", "station", "none", "ideate");
+        let mut create = create_head("kiln-ideate-1-b", "station", "none", "ideate", false);
         create.extend(bind("/srv/repo", SOURCE_MOUNT));
         create.extend(strings(&["kiln-toolchain:3", "sleep", "infinity"]));
         assert_eq!(fake.calls.borrow()[0], create);
@@ -779,7 +783,7 @@ mod tests {
         let fake = Fake::new(&log, vec![ok(), ok()]);
         docker(&fake, &log).create(&spec(&work)).unwrap();
         let (work, common) = (work.to_string_lossy().into_owned(), format!("{}/main/.git", dir.path().display()));
-        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red");
+        let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", true);
         create.extend(bind(&work, SOURCE_MOUNT));
         create.extend(bind(&common, &common));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
