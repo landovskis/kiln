@@ -135,7 +135,13 @@ impl<'a> Source<'a> {
 
     /// For the start of each line, the bracket directly around it; a line in none has none.
     pub fn enclosing(&self) -> HashMap<usize, Block> {
+        self.brackets().0
+    }
+
+    /// What `enclosing` gives, and each bracket with where it closes.
+    fn brackets(&self) -> (HashMap<usize, Block>, Vec<(Block, usize)>) {
         let mut around = HashMap::new();
+        let mut closed = Vec::new();
         let mut open: Vec<Block> = Vec::new();
         let mut header = vec![0]; // for each open bracket and the file, where the header of a block in it would start
         for i in 0..self.kinds.len() {
@@ -153,10 +159,11 @@ impl<'a> Source<'a> {
                 b @ (b')' | b']' | b'}') => {
                     header.pop();
                     let block = open.pop();
-                    if b == b'}' && block.is_some_and(|block| !self.is_argument(block.open, i)) {
+                    if b == b'}' && block.as_ref().is_some_and(|block| !self.is_argument(block.open, i)) {
                         header.pop();
                         header.push(i + 1);
                     }
+                    closed.extend(block.map(|block| (block, i)));
                 }
                 b';' => {
                     header.pop();
@@ -165,7 +172,82 @@ impl<'a> Source<'a> {
                 _ => {}
             }
         }
-        around
+        (around, closed)
+    }
+
+    /// The file with each field of a struct's value on a line of its own (`S { a, b }` as `S {`, `a,`, `b,`, `}`), as
+    /// rustfmt writes a long one, so that a field added to it is an added line. `is_struct` tells by a block's header
+    /// whether its braces hold a struct's fields. Left as they are: a pattern, a value with a `..` or braces inside it,
+    /// one in a macro, and one with a field over several lines.
+    pub fn one_field_a_line(&self, is_struct: impl Fn(&str) -> bool) -> String {
+        let (_, blocks) = self.brackets();
+        let macros = self.macro_bodies();
+        let mut values: Vec<(Range<usize>, Vec<&str>)> = blocks
+            .iter()
+            .filter(|(block, _)| self.code(block.open) == b'{' && is_struct(&self.header(block)))
+            .filter(|(block, close)| {
+                !self.has_rest(block.open) && !macros.iter().any(|m| m.contains(&block.open)) && !self.is_pattern(*close, &blocks, &is_struct)
+            })
+            .filter_map(|(block, close)| Some((block.open + 1..*close, self.field_lines(block.open + 1..*close)?)))
+            .collect();
+        values.sort_by_key(|(body, _)| body.start);
+        let (mut text, mut at) = (String::new(), 0);
+        for (body, lines) in values {
+            text.push_str(&self.text[at..body.start]);
+            text.push('\n');
+            for line in lines {
+                text.push_str(line);
+                text.push_str(if line.starts_with("//") || line.ends_with(',') { "\n" } else { ",\n" });
+            }
+            at = body.end;
+        }
+        text.push_str(&self.text[at..]);
+        text
+    }
+
+    /// Whether the struct's braces that close at `close` are a pattern or in one: the first code after them, or after
+    /// the brackets and the struct around them, is `=`, `=>`, `|`, `:`, `if` or `in`. (So is `S { a } == b`, which is none.)
+    fn is_pattern(&self, close: usize, blocks: &[(Block, usize)], is_struct: &impl Fn(&str) -> bool) -> bool {
+        let mut at = close;
+        while let Some(next) = self.next_code(at + 1) {
+            match self.code(next) {
+                b'=' | b'|' | b':' => return true,
+                b',' | b')' | b']' | b'}' => {}
+                _ => return matches!(self.word(next), "if" | "in"),
+            }
+            let around = blocks.iter().filter(|(block, end)| block.open < at && at < *end).min_by_key(|(_, end)| *end);
+            match around {
+                Some((block, end)) if self.code(block.open) != b'{' || is_struct(&self.header(block)) => at = *end,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The fields of a struct's `body`, each with its comma, and the `//` comments between them; `None` when it has
+    /// none, or one that holds braces, a line break or a comment.
+    fn field_lines(&self, body: Range<usize>) -> Option<Vec<&'a str>> {
+        let mut lines = Vec::new();
+        let mut at = body.start;
+        loop {
+            at += self.text[at..body.end].len() - self.text[at..body.end].trim_start().len();
+            if at == body.end {
+                break;
+            }
+            let rest = &self.text[at..body.end];
+            let is_comment = rest.starts_with("//");
+            let end = if is_comment {
+                rest.find('\n').map_or(body.end, |n| at + n)
+            } else {
+                self.top_level(at..body.end, |i| self.code(i) == b',').map_or(body.end, |comma| comma + 1)
+            };
+            if !is_comment && ((at..end).any(|i| self.kinds[i] == Kind::Comment || self.code(i) == b'{') || self.text[at..end].trim_end().contains('\n')) {
+                return None;
+            }
+            lines.push(self.text[at..end].trim_end());
+            at = end;
+        }
+        (!lines.is_empty()).then_some(lines)
     }
 
     /// The code before a block's brace, back to the last `;`, `{` or `}` beside it: `match x`, `pub enum E`, `impl T for

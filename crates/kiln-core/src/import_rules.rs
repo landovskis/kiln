@@ -33,7 +33,8 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
 /// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
 /// with a plain value, a variant, or an arm for a new variant (`arm_lines`), in a place where it decides nothing
-/// (`Place`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
+/// (`Place`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
+/// the struct is built on one line (`one_field_a_line`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
 /// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
     adds_only_stubs(old, new).unwrap_or(false)
@@ -43,12 +44,13 @@ pub fn is_stub_diff(old: &str, new: &str) -> bool {
 fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
     let old = Source::read(old)?.without_test_items()?;
     let new = Source::read(new)?.without_test_items()?;
-    let mut lines = align(&old.text, &new.text)?;
+    let (old_text, new_text) = (Source::read(&old.text)?.one_field_a_line(is_struct_value), Source::read(&new.text)?.one_field_a_line(is_struct_value));
+    let mut lines = align(&old_text, &new_text)?;
     keep_first_lines_with_their_items(&mut lines);
     if new.test_items < old.test_items {
         return Some(false);
     }
-    let (old, new) = (Source::read(&old.text)?, Source::read(&new.text)?);
+    let (old, new) = (Source::read(&old_text)?, Source::read(&new_text)?);
     let start_of = |line: &str| line.as_ptr() as usize - new.text.as_ptr() as usize;
     let range_of = |line: &str| start_of(line)..start_of(line) + line.len();
     let is_added = |at: usize| lines[lines.partition_point(|(line, _)| start_of(line) <= at) - 1].1;
@@ -104,6 +106,15 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             Some(b) if is_fields_of_variant(&header) && line_around(b.open).is_some_and(|b| is_enum(&new.header(b))) => Place::Fields,
             Some(b) => Place::of_old(&new, b, &header),
         };
+        if place == Place::Fields && is_serde_word(line) {
+            // It says something of the field below it, which must be new too.
+            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_blank_or_comment(line) && !is_serde_word(line));
+            if !below.is_some_and(|(_, added)| *added) {
+                return Some(false);
+            }
+            i += 1;
+            continue;
+        }
         let is_quoting = !is_placeholder(line) && new.quotes_punctuation(range_of(line));
         // A variant put before an old one renumbers it.
         let is_moving = place == Place::Variants
@@ -161,21 +172,15 @@ enum Place {
 
 impl Place {
     fn of_old(src: &Source, block: &Block, header: &str) -> Place {
-        static KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(?:#\[[^\[\]]*\]\s*)*(?:pub(?:\s*\([^()]*\))?\s+)?(?:(?:unsafe|auto)\s+)*(mod|impl|trait|enum|struct)\b").expect("a fixed pattern")
-        });
-        // A path just before the brace, in no statement that takes a block.
-        static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\w>])(?:[A-Za-z_]\w*::)*[A-Z]\w*$").expect("a fixed pattern"));
-        static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:fn|if|while|match|for|loop|else|union|extern)\b|->").expect("a fixed pattern"));
         if src.text.as_bytes()[block.open] != b'{' {
             return Place::Nothing;
         }
-        match KEYWORD.captures(header).map(|c| c.extract::<1>().1[0]) {
+        match item_keyword(header) {
             Some("mod" | "impl" | "trait") => Place::Items,
             Some("enum") => Place::Variants,
             Some(_) => Place::Fields,
             None if is_import(header) => Place::Imports,
-            None if VALUE.is_match(header) && !BLOCK.is_match(header) => {
+            None if is_struct_value(header) => {
                 if src.has_rest(block.open) {
                     Place::Nothing
                 } else {
@@ -185,6 +190,32 @@ impl Place {
             None => Place::Body,
         }
     }
+}
+
+/// The keyword of the item whose braces have this header.
+fn item_keyword(header: &str) -> Option<&str> {
+    static KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:#\[[^\[\]]*\]\s*)*(?:pub(?:\s*\([^()]*\))?\s+)?(?:(?:unsafe|auto)\s+)*(mod|impl|trait|enum|struct)\b").expect("a fixed pattern")
+    });
+    KEYWORD.captures(header).map(|c| c.extract::<1>().1[0])
+}
+
+/// Whether braces with this header hold the fields of a struct's value or pattern: a path is just before them, in no
+/// item and no statement that takes a block.
+fn is_struct_value(header: &str) -> bool {
+    static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^\w>])(?:[A-Za-z_]\w*::)*[A-Z]\w*$").expect("a fixed pattern"));
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:fn|if|while|match|for|loop|else|union|extern)\b|->").expect("a fixed pattern"));
+    VALUE.is_match(header) && !BLOCK.is_match(header) && item_keyword(header).is_none() && !is_import(header)
+}
+
+fn is_blank_or_comment(line: &str) -> bool {
+    line.trim().is_empty() || line.trim_start().starts_with("//")
+}
+
+/// What serde may be told of a new field: to leave it out, or to take its default where a document has none. Neither
+/// runs code of the change (`default = "f"` does) or touches another field (`flatten` and `rename` can).
+fn is_serde_word(line: &str) -> bool {
+    matches!(line.trim(), "#[serde(skip)]" | "#[serde(default)]")
 }
 
 /// Whether an added line is a stub in its place. `is_quoting`: a literal in it holds a bracket or a semicolon.
@@ -734,22 +765,13 @@ fn is_placeholder(expr: &str) -> bool {
         .strip_prefix("todo!(")
         .and_then(|r| r.strip_suffix(')'))
         .is_some_and(|m| m.is_empty() || (m.starts_with('"') && m.ends_with('"') && m.len() >= 2 && !m[1..m.len() - 1].contains('"')));
-    todo || matches!(
-        e,
-        "Vec::new()"
-            | "String::new()"
-            | "Default::default()"
-            | "None"
-            | "false"
-            | "true"
-            | "()"
-            | "0"
-            | "0.0"
-            | "\"\""
-            | "HashMap::new()"
-            | "BTreeMap::new()"
-            | "HashSet::new()"
-    )
+    // The same as `Default::default()`, with the type named.
+    static DEFAULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[A-Za-z_]\w*::)*[A-Z]\w*::default\(\)$").expect("a fixed pattern"));
+    todo || DEFAULT.is_match(e)
+        || matches!(
+            e,
+            "Vec::new()" | "String::new()" | "None" | "false" | "true" | "()" | "0" | "0.0" | "\"\"" | "HashMap::new()" | "BTreeMap::new()" | "HashSet::new()"
+        )
 }
 
 const ITEM_WORDS: &[&str] = &["fn", "struct", "enum", "trait", "impl", "type", "mod"];
@@ -1659,6 +1681,89 @@ mod tests {
             for lines in refused.split('|') {
                 assert!(!is_stub(lines), "{lines:?} in {old}");
             }
+        }
+    }
+    #[test]
+    fn a_new_field_is_added_where_the_struct_is_built_on_one_line() {
+        let old =
+            "#[derive(Serialize)]\npub struct V {\n    pub a: u8,\n    pub b: u8,\n}\n\nfn f(a: u8, b: u8, vs: &mut Vec<V>) {\n    vs.push(V { a, b });\n}\n";
+        let field = |lines: &str| old.replace("    pub b: u8,\n", &format!("    pub b: u8,\n{lines}"));
+        let with = |built: &str| is_stub_diff(old, &field("    pub c: Option<u8>,\n").replace("V { a, b }", built));
+        assert!(with("V { a, b, c: None }"));
+        assert!(with("V { a, c: None, b }"));
+        assert!(with("V {\n        a,\n        b,\n        c: None,\n    }"), "rustfmt breaks a long line");
+        assert!(with("V {\n        a,\n        b,\n        // Not yet.\n        c: None,\n    }"));
+        for built in [
+            "V { a, b, c: Some(a) }",
+            "V { a, b, c: g() }",
+            "V { a, b, c }",
+            "V { a: 0, b, c: None }",
+            "V { b, a, c: None }",
+            "V { a, c: None }",
+            "V { a, b, ..None }",
+            "V { a, b, c: None }.g()",
+            "W { a, b, c: None }",
+        ] {
+            assert!(!with(built), "{built}");
+        }
+        assert!(!is_stub_diff("fn f() {\n    g(S { a, ..b });\n}\n", "fn f() {\n    g(S { a, c: None, ..b });\n}\n"), "it takes the place of b's");
+        assert!(is_stub_diff("fn f() {\n    g(S { a: T { b } });\n}\n", "fn f() {\n    g(S { a: T { b, c: None } });\n}\n"));
+        assert!(!is_stub_diff("fn f() {\n    m!(S { a });\n}\n", "fn f() {\n    m!(S { a, c: None });\n}\n"), "a macro reads it as it likes");
+    }
+    #[test]
+    fn a_one_line_pattern_takes_no_new_field() {
+        for old in [
+            "fn f(s: S) -> u8 {\n    match s {\n        S { a } => a,\n        _ => 0,\n    }\n}\n",
+            "fn f(s: S) -> u8 {\n    match s {\n        S { a } if a > 1 => a,\n        _ => 0,\n    }\n}\n",
+            "fn f(s: S) -> u8 {\n    match s {\n        S { a }\n        | T(a) => a,\n        _ => 0,\n    }\n}\n",
+            "fn f(s: S) -> u8 {\n    match (s, 1) {\n        (S { a }, 1) => a,\n        _ => 0,\n    }\n}\n",
+            "fn f(s: S) -> u8 {\n    match s {\n        R { s: S { a } } => a,\n        _ => 0,\n    }\n}\n",
+            "fn f(s: S) -> u8 {\n    let S { a } = s;\n    a\n}\n",
+            "fn f(S { a }: S) -> u8 {\n    a\n}\n",
+            "fn f(s: S) -> u8 {\n    g(|S { a }| a)\n}\n",
+            "fn f(v: Vec<S>) {\n    for (i, S { a }) in v.iter().enumerate() {\n        g(i, a);\n    }\n}\n",
+        ] {
+            assert!(is_stub_diff(old, old));
+            assert!(!is_stub_diff(old, &old.replace("S { a }", "S { a, c: false }")), "{old}");
+        }
+    }
+    #[test]
+    fn a_new_field_may_be_left_out_of_what_serde_writes_or_reads() {
+        let old = "#[derive(Serialize)]\nstruct S {\n    a: u8,\n    b: u8,\n}\n";
+        let with = |lines: &str| is_stub_diff(old, &old.replace("    b: u8,\n", &format!("{lines}    b: u8,\n")));
+        for lines in [
+            "    #[serde(skip)]\n    c: u8,\n",
+            "    /// What.\n    #[serde(skip)]\n    pub c: super::m::T,\n",
+            "    #[serde(default)]\n    /// What.\n    c: Option<u8>,\n",
+        ] {
+            assert!(with(lines), "{lines}");
+        }
+        for lines in [
+            "    #[serde(skip)]\n",
+            "    c: u8,\n    #[serde(skip)]\n",
+            "    #[serde(skip)]\n    /// What.\n",
+            "    #[serde(default = \"g\")]\n    c: u8,\n",
+            "    #[serde(flatten)]\n    c: T,\n",
+            "    #[serde(rename = \"a\")]\n    c: u8,\n",
+            "    #[cfg(x)]\n    c: u8,\n",
+        ] {
+            assert!(!with(lines), "{lines}");
+        }
+        assert!(!is_stub_diff("fn f() {\n    g();\n}\n", "fn f() {\n    #[serde(skip)]\n    g();\n}\n"));
+        assert!(
+            !is_stub_diff("struct S {\n    #[serde(skip)]\n    a: u8,\n}\n", "struct S {\n    #[serde(skip)]\n    c: u8,\n    a: u8,\n}\n"),
+            "a's own is taken"
+        );
+    }
+    #[test]
+    fn the_default_of_a_named_type_is_a_placeholder() {
+        let old = "fn f() -> S {\n    S {\n        a: 1,\n    }\n}\n";
+        let with = |value: &str| is_stub_diff(old, &old.replace("a: 1,\n", &format!("a: 1,\n        b: {value},\n")));
+        for value in ["Default::default()", "T::default()", "super::m::T::default()"] {
+            assert!(with(value), "{value}");
+        }
+        for value in ["default()", "t.default()", "m::default()", "T::new()", "T::default().g()", "T::default(a)", "T::of(U::default())"] {
+            assert!(!with(value), "{value}");
         }
     }
     #[test]
