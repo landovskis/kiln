@@ -4,17 +4,15 @@
 //! reaches the network: the caller must be registered in state `Registries`, the target must be a plain host name on
 //! the allowed port, and the policy must say yes.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use super::decide::{Decider, Request};
+use super::http::{HeadError, read_head, refuse, refuse_with};
 use super::registry::{Registry, State};
 use super::usage::Usage;
 
-/// The most a request header may take.
-const MAX_HEAD: usize = 16 * 1024;
-const MAX_HEADERS: usize = 64;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -34,79 +32,6 @@ impl Target for Dns {
 
     fn resolve(&self, host: &str, port: u16) -> io::Result<SocketAddr> {
         (host, port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other("the name has no address"))
-    }
-}
-
-/// What the request line said.
-struct Head {
-    method: String,
-    authority: String,
-    /// Bytes of the header, including the blank line.
-    len: usize,
-}
-
-enum HeadError {
-    /// The client went away or stalled; nobody to answer.
-    Gone,
-    TooLarge,
-    Bad,
-}
-
-fn read_head(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<Head, HeadError> {
-    let mut chunk = [0u8; 4096];
-    loop {
-        let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
-        let mut req = httparse::Request::new(&mut headers);
-        match req.parse(buf) {
-            Ok(httparse::Status::Complete(len)) => {
-                if len > MAX_HEAD {
-                    return Err(HeadError::TooLarge);
-                }
-                return match (req.method, req.path) {
-                    (Some(method), Some(path)) => Ok(Head { method: method.to_string(), authority: path.to_string(), len }),
-                    _ => Err(HeadError::Bad),
-                };
-            }
-            Ok(httparse::Status::Partial) if buf.len() >= MAX_HEAD => return Err(HeadError::TooLarge),
-            Ok(httparse::Status::Partial) => {}
-            Err(httparse::Error::TooManyHeaders) => return Err(HeadError::TooLarge),
-            Err(_) => return Err(HeadError::Bad),
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) if buf.is_empty() => return Err(HeadError::Gone),
-            Ok(0) => return Err(HeadError::Bad),
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(_) => return Err(HeadError::Gone),
-        }
-    }
-}
-
-/// Answers a refusal: the reason as one line, then closes. Whatever the client still sends is read for a moment so
-/// that closing does not reset the connection before the client has read the answer.
-fn refuse(mut stream: TcpStream, code: u16, text: &str, reason: &str) {
-    let reason: String = reason.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    let body = format!("{reason}\n");
-    let allow = if code == 405 { "Allow: CONNECT\r\n" } else { "" };
-    let response = format!(
-        "HTTP/1.1 {code} {text}\r\n{allow}Connection: close\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    if stream.write_all(response.as_bytes()).is_err() {
-        return;
-    }
-    let _ = stream.shutdown(Shutdown::Write);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let mut sink = [0u8; 4096];
-    let mut drained = 0usize;
-    while drained < 64 * 1024 {
-        let Some(left) = deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
-        if stream.set_read_timeout(Some(left)).is_err() {
-            break;
-        }
-        match stream.read(&mut sink) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => drained += n,
-        }
     }
 }
 
@@ -146,11 +71,8 @@ fn parse_authority(authority: &str) -> Result<(String, u16), Authority> {
 
 pub(crate) fn serve_connect(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dyn Decider, target: &dyn Target, now: &dyn Fn() -> i64) {
     let Ok(peer) = stream.peer_addr() else { return };
-    if stream.set_read_timeout(Some(HEAD_TIMEOUT)).is_err() {
-        return;
-    }
     let mut buf = Vec::new();
-    let head = match read_head(&mut stream, &mut buf) {
+    let head = match read_head(&mut stream, &mut buf, Instant::now() + HEAD_TIMEOUT) {
         Ok(head) => head,
         Err(HeadError::Gone) => return,
         Err(HeadError::TooLarge) => return refuse(stream, 431, "Request Header Fields Too Large", "the request header is too large"),
@@ -162,9 +84,9 @@ pub(crate) fn serve_connect(mut stream: TcpStream, registry: &Registry, usage: &
     }
     // Method names are case-sensitive.
     if head.method != "CONNECT" {
-        return refuse(stream, 405, "Method Not Allowed", "only CONNECT is served");
+        return refuse_with(stream, 405, "Method Not Allowed", "only CONNECT is served", "Allow: CONNECT\r\n");
     }
-    let (host, port) = match parse_authority(&head.authority) {
+    let (host, port) = match parse_authority(&head.target) {
         Ok(target) => target,
         Err(Authority::Malformed) => return refuse(stream, 400, "Bad Request", "the target must be host:port"),
         Err(Authority::Refused(why)) => return refuse(stream, 403, "Forbidden", why),

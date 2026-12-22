@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 pub(crate) mod decide;
+pub(crate) mod forward;
+pub(crate) mod http;
 pub(crate) mod registry;
 pub(crate) mod tunnel;
 pub(crate) mod usage;
