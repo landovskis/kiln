@@ -1276,6 +1276,20 @@ mod tests {
         let refused = db_docker(&fake, &log).create(&db_spec(Path::new("/srv/repo")));
         assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("database") && m.contains("53100")), "{refused:?}");
         assert_eq!(*log.borrow(), [PSQL, PSQL]);
+        // The network cannot be prepared: the database made for it goes.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
+        let net = Net { log: Rc::clone(&log), fail_prepare: true, fail_register: false, fail_set: false };
+        let db =
+            crate::sandbox::db::Db::new(&fake, crate::shared::source::SecretString::new(DB_SECRET.into()), crate::sandbox::db::DbLimits::new(20, 600).unwrap());
+        assert!(net_docker(&fake, net).with_db(db).create(&db_spec(Path::new("/srv/repo"))).is_err());
+        assert_eq!(*log.borrow(), [PSQL, PSQL, "net prepare kiln-gate-1-a red db=true", "net forget kiln-gate-1-a", PSQL]);
+        assert!(fake.sql.borrow()[2].starts_with("DROP DATABASE IF EXISTS"));
+        // A container that is still there keeps its database.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![out(1, "", "Error response from daemon: removal in progress"), out(0, "kiln-gate-1-a\n", "")]);
+        assert!(db_docker(&fake, &log).remove("kiln-gate-1-a").is_err());
+        assert!(!log.borrow().iter().any(|l| l.contains("psql")), "{:?}", log.borrow());
         // A drop that fails is told, and the container's removal still counts.
         let log = Log::default();
         let fake = Fake::new(&log, vec![ok(), out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
@@ -1825,9 +1839,23 @@ mod tests {
         let own = run(ExecUser::Uid(2001), &env, &["sh", "-c", "psql \"$DATABASE_URL\" -X -At -c 'select current_user, current_database()'"]);
         assert_eq!(own.status, 0, "{}", own.stderr);
         assert_eq!(own.stdout.trim(), format!("{}|{database}", crate::sandbox::db::role_name("WI-12").unwrap()));
-        // Without the URL's password, the database is not reached.
-        let bare = run(ExecUser::Uid(2001), &[], &["sh", "-c", &format!("PGCONNECT_TIMEOUT=5 psql -w -h {postgres} -U kiln_wi_x -d {database} -c 'select 1'")]);
+        // The role itself, without the URL's password, does not get in.
+        let role = crate::sandbox::db::role_name("WI-12").unwrap();
+        let bare = run(
+            ExecUser::Uid(2001),
+            &[],
+            &["sh", "-c", &format!("PGCONNECT_TIMEOUT=5 PGPASSWORD=made-up-wrong psql -w -h {postgres} -U {role} -d {database} -c 'select 1'")],
+        );
         assert_ne!(bare.status, 0);
+        assert!(bare.stderr.contains("password authentication failed"), "{}", bare.stderr);
+        // A station's files go into a folder root makes first (`runner::execute`), which `put_file` accepts and the
+        // restricted user reads; one the user made itself is refused.
+        assert_eq!(run(ExecUser::Root, &[], &["mkdir", "-p", "-m", "0755", "--", "/tmp/evidence"]).status, 0);
+        docker.put_file(&name, "/tmp/evidence/1.png", b"PNG").unwrap();
+        assert_eq!(run(ExecUser::Uid(2001), &[], &["cat", "/tmp/evidence/1.png"]).stdout, "PNG");
+        assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%U %a", "/tmp/evidence"]).stdout.trim(), "root 755");
+        assert_eq!(run(ExecUser::Uid(2001), &[], &["mkdir", "/tmp/mine"]).status, 0);
+        assert!(docker.put_file(&name, "/tmp/mine/1.png", b"PNG").is_err(), "a folder of the user's is not written into");
         let exists = || {
             let out = std::process::Command::new("docker")
                 .args(["exec", "-u", "postgres", &postgres, "psql", "-At", "-c", &format!("SELECT count(*) FROM pg_database WHERE datname = '{database}'")])
