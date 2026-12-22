@@ -3,7 +3,8 @@
     "index.crates.io",
     "static.crates.io",
     "registry.npmjs.org",
-    "github.com"
+    "github.com",
+    "gitlab.com"
   ],
   "provider_host": "api.anthropic.com",
   "provider_paths": [

@@ -163,7 +163,7 @@ paused = false
 # tiles_dir = "/srv/cityloom/web/data/metro"
 # Registry hosts (bare host names: no scheme, port or path) the sandbox needs while it fetches dependencies; it has no network
 # afterwards. This list allows nothing: the policy's data.json ([sandbox] policy_dir) decides which hosts may be reached,
-# github.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
+# github.com and gitlab.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
