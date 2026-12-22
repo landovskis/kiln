@@ -51,7 +51,8 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 `http://kiln-proxy:3129` as its base URL and a placeholder for the key, and the proxy puts the real key in.
 
 1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads the `wasm-bindgen`
-   version there). Build it again after the `Dockerfile` changes:
+   and Playwright versions there). Build it again after the `Dockerfile` or one of those versions changes; until then, a sandbox
+   refuses to start:
 
    ```
    crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:2

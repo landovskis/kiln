@@ -49,7 +49,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "provision.sh: must run as root" >&2
     exit 77
 fi
-for path in "$MAIN_MOUNT/Cargo.lock" "$MAIN_MOUNT/.claude/factory/gate.py" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
+for path in "$MAIN_MOUNT/Cargo.lock" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$MAIN_MOUNT/.claude/factory/gate.py" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
     if [ ! -e "$path" ]; then
         echo "provision.sh: missing $path" >&2
         exit 66
@@ -108,6 +108,16 @@ done
 WASM_BINDGEN_VERSION="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$MAIN_MOUNT/Cargo.lock")"
 if [ "$("$TOOLS_DIR/bin/wasm-bindgen" --version | awk '{print $2}')" != "$WASM_BINDGEN_VERSION" ]; then
     echo "provision.sh: the image's wasm-bindgen is not the $WASM_BINDGEN_VERSION that Cargo.lock pins; build the image again" >&2
+    exit 69
+fi
+# A Playwright starts only its own build of the browser: with another in the image, every browser test fails.
+PLAYWRIGHT_VERSION="$(awk '/^ *"node_modules\/playwright-core": \{$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$MAIN_MOUNT/tests/e2e/package-lock.json")"
+if [ -z "$PLAYWRIGHT_VERSION" ]; then
+    echo "provision.sh: no Playwright version in $MAIN_MOUNT/tests/e2e/package-lock.json" >&2
+    exit 65
+fi
+if [ "$(cat /opt/kiln/playwright-version 2>/dev/null)" != "$PLAYWRIGHT_VERSION" ]; then
+    echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that tests/e2e/package-lock.json pins; build the image again" >&2
     exit 69
 fi
 if [ "$ROLE" = gate ]; then

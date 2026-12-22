@@ -547,11 +547,15 @@ fn cargo_and_npm_fetch_through_the_proxy_in_registries_and_not_in_none() {
 }
 
 /// `[implement.gate_sandbox]` with the real provisioning script, and the main checkout and tiles it wants, made up but for
-/// the wasm-bindgen version, which is the image's. `gate` is the checkout's `gate.py`.
+/// the wasm-bindgen and Playwright versions, which are the image's. `gate` is the checkout's `gate.py`.
 fn gate_settings(live: &Live, gate: &str) -> (GateSandboxConfig, PathBuf) {
     let version = must(&["run", "--rm", "--network", "none", &toolchain_image(), "/opt/kiln/tools/bin/wasm-bindgen", "--version"]);
     let lock = format!("[[package]]\nname = \"wasm-bindgen\"\nversion = \"{}\"\n", version.split(' ').nth(1).unwrap());
-    let main = live.repository("main", &[("Cargo.lock", lock.as_str()), (".claude/factory/gate.py", gate)]);
+    let playwright = must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", "/opt/kiln/playwright-version"]);
+    let package_lock =
+        format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{}\"\n    }}\n  }}\n}}\n", playwright.trim());
+    let files = [("Cargo.lock", lock.as_str()), ("tests/e2e/package-lock.json", package_lock.as_str()), (".claude/factory/gate.py", gate)];
+    let main = live.repository("main", &files);
     let tiles_dir = live.dir.path().join("tiles");
     std::fs::create_dir_all(&tiles_dir).unwrap();
     let settings = GateSandboxConfig {
