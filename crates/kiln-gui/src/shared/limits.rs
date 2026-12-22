@@ -1,6 +1,7 @@
 //! The shared limits row (Overview): plain strings from the API's `Limits`, and its markup.
 
 use kiln_api::{Counted, Limits};
+use kiln_ui::{FactItem, FactList, StatusTag};
 use leptos::prelude::*;
 
 use crate::shared::text::show;
@@ -39,18 +40,23 @@ pub fn limits_vm(limits: &Limits) -> LimitsVm {
 pub fn LimitsRow(limits: LimitsVm) -> impl IntoView {
     let reason = (!limits.merging_reason.is_empty()).then(|| view! { <span class="detail">{show(&limits.merging_reason)}</span> });
     view! {
-        <dl class="limits card">
-            <dt>"In flight"</dt>
-            <dd class="mono">{limits.in_flight}</dd>
-            <dt>"PRs awaiting"</dt>
-            <dd class="mono">{limits.prs_awaiting}</dd>
-            <dt>"Merging"</dt>
-            <dd>
-                <span class="chip mono">{limits.merging}</span>
-                {reason}
-            </dd>
-            <dt>"Heavy builds"</dt>
-            <dd class="mono">{limits.heavy_builds}</dd>
-        </dl>
+        <div class="card">
+            <FactList>
+                <FactItem label="In flight">
+                    <span class="mono">{limits.in_flight}</span>
+                </FactItem>
+                <FactItem label="PRs awaiting">
+                    <span class="mono">{limits.prs_awaiting}</span>
+                </FactItem>
+                <FactItem label="Merging">
+                    <StatusTag>{limits.merging}</StatusTag>
+                    " "
+                    {reason}
+                </FactItem>
+                <FactItem label="Heavy builds">
+                    <span class="mono">{limits.heavy_builds}</span>
+                </FactItem>
+            </FactList>
+        </div>
     }
 }

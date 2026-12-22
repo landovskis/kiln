@@ -67,9 +67,9 @@ pub struct IssueVm {
     /// Its loop runs, newest first.
     pub runs: Vec<RunLineVm>,
     /// "2024-02-29 13:52 UTC - Build loop - to build", newest first (UTC).
-    pub history: Vec<String>,
+    pub history: Vec<PastEvent>,
     pub attempts: Vec<AttemptRow>,
-    pub deploy: Vec<String>,
+    pub deploy: Vec<PastEvent>,
     pub records_note: String,
 }
 
@@ -116,6 +116,25 @@ pub fn phase_strip(columns: &[Column]) -> Vec<PhaseStep> {
             PhaseStep { name: column_heading(phase), step }
         })
         .collect()
+}
+
+/// Something that happened to the issue, and when (seconds since 1970).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PastEvent {
+    pub at: i64,
+    pub what: String,
+}
+
+impl PastEvent {
+    /// "2024-02-29 13:48 UTC".
+    pub fn at_text(&self) -> String {
+        utc_text(self.at)
+    }
+
+    /// The same for machines: "2024-02-29T13:48Z".
+    pub fn at_machine(&self) -> String {
+        utc_text(self.at).replace(" UTC", "Z").replace(' ', "T")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -191,7 +210,7 @@ impl IssueVm {
             phases: phase_strip(&columns),
             aside: (columns.first() == Some(&Column::HandedBack)).then_some(HANDED_BACK),
             runs: runs.into_iter().map(RunLineVm::from_api).collect(),
-            history: places.iter().map(|p| format!("{} - {} - {}", utc_text(p.at), owner(p.owner), p.place.phrase())).collect(),
+            history: places.iter().map(|p| PastEvent { at: p.at, what: format!("{} - {}", owner(p.owner), p.place.phrase()) }).collect(),
             attempts: issue
                 .attempts
                 .iter()
@@ -208,9 +227,7 @@ impl IssueVm {
             deploy: issue
                 .deploy_actions
                 .iter()
-                .map(|d| {
-                    if d.detail.is_empty() { format!("{} - {}", utc_text(d.at), d.action) } else { format!("{} - {} - {}", utc_text(d.at), d.action, d.detail) }
-                })
+                .map(|d| PastEvent { at: d.at, what: if d.detail.is_empty() { d.action.clone() } else { format!("{} - {}", d.action, d.detail) } })
                 .collect(),
             records_note: issue.records_note.clone(),
         }
@@ -426,11 +443,20 @@ mod tests {
         assert_eq!((vm.state.as_str(), vm.title), ("unknown", None));
     }
 
+    fn said(events: &[PastEvent]) -> Vec<String> {
+        events.iter().map(|e| format!("{} - {}", e.at_text(), e.what)).collect()
+    }
+
+    #[test]
+    fn a_past_event_gives_its_time_to_machines_too() {
+        assert_eq!(PastEvent { at: 1_709_214_480, what: String::new() }.at_machine(), "2024-02-29T13:48Z");
+    }
+
     #[test]
     fn the_place_history_is_newest_first_with_utc_time_owner_and_place() {
         let vm = ready(&sample::issue());
         assert_eq!(
-            vm.history,
+            said(&vm.history),
             [
                 "2024-02-29 13:40 UTC - Build loop - to build",
                 "2024-02-29 13:06 UTC - Intake loop - triaged, to plan",
@@ -484,10 +510,10 @@ mod tests {
     #[test]
     fn deploy_actions_say_time_action_and_detail() {
         let vm = ready(&sample::issue());
-        assert_eq!(vm.deploy, ["2024-02-29 13:48 UTC - watch - deploy to staging"]);
+        assert_eq!(said(&vm.deploy), ["2024-02-29 13:48 UTC - watch - deploy to staging"]);
         let mut i = sample::issue();
         i.deploy_actions[0].detail.clear();
-        assert_eq!(ready(&i).deploy, ["2024-02-29 13:48 UTC - watch"]);
+        assert_eq!(said(&ready(&i).deploy), ["2024-02-29 13:48 UTC - watch"]);
     }
 
     #[test]

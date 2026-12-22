@@ -1,6 +1,7 @@
 //! The Attention markup: thin functions over the view-model.
 
 use kiln_api::Attention;
+use kiln_ui::RecordList;
 use leptos::prelude::*;
 
 use crate::attention::vm::{AttentionPage, AttentionVm, GroupVm, page};
@@ -43,7 +44,7 @@ fn GroupView(group: GroupVm) -> impl IntoView {
     let body = if group.rows.is_empty() {
         view! { <Empty text=group.empty /> }.into_any()
     } else {
-        view! { <ul class="stack">{group.rows.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}</ul> }.into_any()
+        view! { <RecordList>{group.rows.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}</RecordList> }.into_any()
     };
     view! {
         <h2>{group.title}</h2>
@@ -57,7 +58,7 @@ mod tests {
     use crate::attention::sample::{self, HOSTILE};
     use crate::shared::feed::Feed;
     use crate::shared::testing::{attr, html, said, tags};
-    use crate::shared::theme::rule_for;
+    use crate::shared::theme::shared_rule;
 
     fn render(a: &Attention) -> String {
         let mut feed = Feed::<Attention>::default();
@@ -127,14 +128,11 @@ mod tests {
             assert!(tags(&h, tag).is_empty(), "{tag}");
         }
         assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"D".repeat(5_000)));
-        for class in ["title", "detail", "key"] {
-            assert!(rule_for(class).unwrap().replace(' ', "").contains("overflow-wrap:anywhere"), "{class}");
+        for class in ["record__title", "record__detail"] {
+            assert!(shared_rule(class).unwrap().contains("overflow-wrap: anywhere"), "{class}");
         }
-        let classes: Vec<_> = tags(&h, "span").iter().filter_map(|t| attr(t, "class")).collect();
-        assert!(
-            classes.iter().any(|c| c.contains("title")) && classes.iter().any(|c| c.contains("detail")) && classes.iter().any(|c| c.contains("key")),
-            "{classes:?}"
-        );
+        assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("record__detail")), "{h}");
+        assert!(tags(&h, "span").iter().any(|t| attr(t, "class") == Some("record__code")), "{h}");
     }
 
     #[test]

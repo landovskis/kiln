@@ -88,7 +88,7 @@ pub fn end_text(end: &RunEnd) -> String {
     }
 }
 
-/// How a run's end reads at a glance: a class for the chip.
+/// How a run's end reads at a glance: the classes of the shared status tag, for a tag that is a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndTone {
     Done,
@@ -107,9 +107,9 @@ pub fn end_tone(end: &RunEnd) -> EndTone {
 impl EndTone {
     pub fn class(self) -> &'static str {
         match self {
-            EndTone::Done => "chip done",
-            EndTone::Waiting => "chip wait",
-            EndTone::Stopped => "chip stop",
+            EndTone::Done => "status-tag status-tag--good",
+            EndTone::Waiting => "status-tag status-tag--warning",
+            EndTone::Stopped => "status-tag status-tag--stopped",
         }
     }
 }

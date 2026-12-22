@@ -2,6 +2,7 @@
 //! its markup. A link from the server becomes an anchor only when it is exactly a route of this app.
 
 use kiln_api::AttentionRow;
+use kiln_ui::Record;
 use leptos::prelude::*;
 
 use crate::shared::router::Route;
@@ -47,18 +48,15 @@ pub fn row_vm(row: &AttentionRow, key_fallback: bool) -> RowVm {
 
 #[component]
 pub fn RowView(row: RowVm) -> impl IntoView {
-    let key = row.key.as_ref().map(|key| view! { <span class="mono key">{show(key)}</span> });
     let link = match &row.link {
         RowLink::Anchor { label, href } => view! { <a class="issue-link" href=href.clone()>{show(label)}</a> }.into_any(),
         RowLink::Text(label) => view! { <span class="muted">{show(label)}</span> }.into_any(),
     };
-    view! {
-        <kiln_ui::Row>
-            {key}
-            <span class="title">{show(&row.title)}</span>
-            <span class="detail">{show(&row.detail)}</span>
-            {link}
-        </kiln_ui::Row>
+    let RowVm { key, title, detail, .. } = row;
+    let detail = move || show(&detail);
+    match key {
+        Some(key) => view! { <Record code=key title=title detail=detail actions=move || link /> }.into_any(),
+        None => view! { <Record title=title detail=detail actions=move || link /> }.into_any(),
     }
 }
 
