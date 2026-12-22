@@ -16,7 +16,8 @@ RUN test -n "$KILN_COMMIT" \
 FROM debian:trixie-slim
 
 ARG KILN_COMMIT
-LABEL kiln.role=proxy kiln.version=$KILN_COMMIT
+# No kiln.role: that label is how Kiln knows a sandbox.
+LABEL kiln.version=$KILN_COMMIT
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \

@@ -384,7 +384,10 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         if prefix.starts_with('-') || !prefix.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) {
             return Err(SandboxError::Failed(format!("not a container name prefix: {prefix:?}")));
         }
-        let output = self.docker(&strings(&["ps", "-a", "--filter", &format!("name=^{prefix}"), "--format", "{{.Names}}"]), QUICK_TIMEOUT, false)?;
+        // Sandboxes only, by the label `create` gives each: the proxy, OPA and the database (`infra`) have Kiln's prefix too,
+        // and the callers remove what is listed.
+        let name = format!("name=^{prefix}");
+        let output = self.docker(&strings(&["ps", "-a", "--filter", &name, "--filter", "label=kiln.role", "--format", "{{.Names}}"]), QUICK_TIMEOUT, false)?;
         if output.status != 0 {
             return Err(SandboxError::Failed(failure("ps", &output)));
         }
@@ -1460,12 +1463,21 @@ mod tests {
         assert_eq!(docker.list_named("kiln-").unwrap(), strings(&["kiln-gate-1-a", "kiln-clm-12"]));
         assert_eq!(docker.list_named("kiln-").unwrap(), Vec::<String>::new());
         assert!(matches!(docker.list_named("kiln-"), Err(SandboxError::Failed(_))));
-        assert_eq!(fake.calls.borrow()[0], strings(&["ps", "-a", "--filter", "name=^kiln-", "--format", "{{.Names}}"]));
+        // Only what `create` labelled: `kiln-proxy`, `kiln-opa` and `kiln-postgres` have the prefix too, and a sweep removes
+        // what this lists.
+        assert_eq!(fake.calls.borrow()[0], strings(&["ps", "-a", "--filter", "name=^kiln-", "--filter", "label=kiln.role", "--format", "{{.Names}}"]));
         // A prefix the filter would read as more than a prefix is refused.
         for bad in ["kiln-(", "a b", "-x", "k*"] {
             assert!(matches!(docker.list_named(bad), Err(SandboxError::Failed(_))), "{bad}");
         }
         assert_eq!(fake.calls.borrow().len(), 3);
+    }
+
+    #[test]
+    fn the_proxys_image_does_not_carry_the_label_of_a_sandbox() {
+        // A container has its image's labels too: with `kiln.role` the proxy would be listed as a sandbox.
+        let instructions = include_str!("../../sandbox/proxy.Dockerfile").lines().filter(|l| !l.starts_with('#'));
+        assert_eq!(instructions.filter(|l| l.contains("kiln.role")).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
     #[test]
