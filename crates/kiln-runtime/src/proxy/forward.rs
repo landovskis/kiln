@@ -18,6 +18,7 @@ use super::http::{BodyError, Head, HeadError, body_length, read_body, read_head,
 use super::registry::{Registry, State};
 use super::usage::Usage;
 use crate::shared::source::SecretString;
+use crate::shared::tls::trusted;
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most a request body may take, and the most of a JSON answer kept to read its usage.
@@ -62,9 +63,11 @@ static PRODUCTION: LazyLock<Limits> = LazyLock::new(|| Limits::new(Duration::fro
 
 /// The agent for every request: no redirects, no proxy, upstream errors handed back as answers, no compression asked
 /// for (the answer streams through as sent and its usage stays readable), and a read may wait `read` (a long answer
-/// streams slowly). Nothing is added to what the caller sent but the key.
+/// streams slowly). Nothing is added to what the caller sent but the key. It trusts the roots Kiln's other HTTPS clients
+/// trust (`shared::tls`): the built-in ones, unless `SSL_CERT_FILE` names a bundle. No setting of Kiln's puts that
+/// variable in the proxy's container (`sandbox::infra`); only its image can, as the live tests' does.
 fn agent(read: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    trusted(ureq::Agent::config_builder())
         .http_status_as_error(false)
         .max_redirects(0)
         .proxy(None)
@@ -1012,5 +1015,30 @@ mod tests {
         assert_eq!(up.policy_host, PROVIDER);
         assert_eq!(up.base, "https://api.anthropic.com");
         assert!(Upstream::new("not a url").is_err());
+    }
+
+    /// The built-in roots, or the bundle `SSL_CERT_FILE` names, as Kiln's other HTTPS clients. In a process of its own: the
+    /// variable is the whole process's.
+    #[test]
+    fn the_agent_trusts_the_bundle_ssl_cert_file_names() {
+        const CHILD: &str = "KILN_TEST_OWN_PROCESS";
+        let trusts_a_bundle = || matches!(agent(Duration::from_secs(1)).config().tls_config().root_certs(), ureq::tls::RootCerts::Specific(_));
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(trusts_a_bundle(), std::env::var_os("SSL_CERT_FILE").is_some());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("root.pem");
+        std::fs::write(&bundle, crate::shared::tls::tests::ROOT).unwrap();
+        for bundle in [None, Some(&bundle)] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["proxy::forward::tests::the_agent_trusts_the_bundle_ssl_cert_file_names", "--exact"]).env(CHILD, "1").env_remove("SSL_CERT_FILE");
+            if let Some(bundle) = bundle {
+                child.env("SSL_CERT_FILE", bundle);
+            }
+            let out = child.output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && text.contains("1 passed"), "with {bundle:?}:\n{text}");
+        }
     }
 }

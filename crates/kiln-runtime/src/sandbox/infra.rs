@@ -1038,6 +1038,8 @@ mod tests {
         assert_eq!(values(&proxy, "--admin-from"), [subnet.as_str()]);
         let (uid, gid) = plan().user;
         assert_eq!(values(&proxy, "--user"), [format!("{uid}:{gid}").as_str()]);
+        // No variable: `SSL_CERT_FILE` would change which provider the proxy gives the key to.
+        assert!(!proxy.iter().any(|arg| arg == "-e" || arg.starts_with("--env")), "{proxy:?}");
         let _ = infra.proxy;
     }
 
