@@ -62,9 +62,9 @@ pub(crate) const BROWSERS: &str = "/opt/kiln/browsers";
 const IN_DIR: &str = "/tmp/gate-in";
 const OUT_DIR: &str = "/tmp/gate-out";
 const FAULTS_PATH: &str = "/tmp/gate-in/faults.json";
-/// How the gate's builds are made: as CI makes them, without debug info or incremental state. The sandbox is thrown away and no
-/// gate reads either, and with them the compiler needs more memory than the sandbox has.
-const BUILD_ENV: [(&str, &str); 3] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0")];
+/// How the builds of a gate and of a station are made: as CI makes them, without debug info or incremental state. The sandbox is
+/// thrown away and no gate reads either, and with them the compiler needs more memory than the sandbox has.
+pub(crate) const BUILD_ENV: [(&str, &str); 3] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0")];
 
 pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Provisioning installs packages and compiles tools; fetching downloads the locks' crates and packages.
