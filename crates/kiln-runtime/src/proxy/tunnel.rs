@@ -2,24 +2,29 @@
 //!
 //! The caller is named by its connection's source address. Anything doubtful is a refusal, and a refusal never
 //! reaches the network: the caller must be registered in state `Registries`, the target must be a plain host name on
-//! the allowed port, and the policy must say yes.
+//! the allowed port, and the policy must say yes. A tunnel ends as soon as either end is done, or after ten minutes
+//! without a byte either way.
 
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::decide::{Decider, Request};
-use super::http::{HeadError, read_head, refuse, refuse_with};
+use super::http::{HeadError, read_head, refuse, refuse_with, remaining};
 use super::registry::{Registry, State};
 use super::usage::Usage;
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// A tunnel with no bytes either way for this long is closed.
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Where a tunnel may go: which port, and how a host name becomes an address.
 pub(crate) trait Target: Send + Sync {
     fn allowed_port(&self) -> u16;
-    fn resolve(&self, host: &str, port: u16) -> io::Result<SocketAddr>;
+    /// Every address the name has, in the resolver's order.
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>>;
 }
 
 /// Production: names are resolved by DNS on the proxy and only port 443 is allowed.
@@ -30,8 +35,8 @@ impl Target for Dns {
         443
     }
 
-    fn resolve(&self, host: &str, port: u16) -> io::Result<SocketAddr> {
-        (host, port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other("the name has no address"))
+    fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        Ok((host, port).to_socket_addrs()?.collect())
     }
 }
 
@@ -60,6 +65,10 @@ fn parse_authority(authority: &str) -> Result<(String, u16), Authority> {
     if host.len() > 253 || host.split('.').any(str::is_empty) {
         return Err(Authority::Refused("the target host is not a plain name"));
     }
+    // A single label (`localhost`, `kiln-postgres`) names something on the proxy's own networks, never a registry.
+    if !host.contains('.') {
+        return Err(Authority::Refused("the target host is not a full name"));
+    }
     // An address in any spelling: a parsed one, or a last label no name can have (all digits, as in `127.1` and
     // `2130706433`, or `0x…`, which resolvers read as a number).
     let last = host.rsplit('.').next().unwrap_or(host);
@@ -69,7 +78,11 @@ fn parse_authority(authority: &str) -> Result<(String, u16), Authority> {
     Ok((host.to_string(), port))
 }
 
-pub(crate) fn serve_connect(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dyn Decider, target: &dyn Target, now: &dyn Fn() -> i64) {
+pub(crate) fn serve_connect(stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dyn Decider, target: &dyn Target, now: &dyn Fn() -> i64) {
+    serve(stream, registry, usage, decider, target, now, IDLE)
+}
+
+fn serve(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dyn Decider, target: &dyn Target, now: &dyn Fn() -> i64, idle: Duration) {
     let Ok(peer) = stream.peer_addr() else { return };
     let mut buf = Vec::new();
     let head = match read_head(&mut stream, &mut buf, Instant::now() + HEAD_TIMEOUT) {
@@ -106,7 +119,7 @@ pub(crate) fn serve_connect(mut stream: TcpStream, registry: &Registry, usage: &
     if !decision.allow {
         return refuse(stream, 403, "Forbidden", &decision.reason);
     }
-    let upstream = match target.resolve(&host, port).and_then(|addr| TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)) {
+    let upstream = match target.resolve(&host, port).and_then(|addrs| connect_any(&addrs, Instant::now() + CONNECT_TIMEOUT)) {
         Ok(upstream) => upstream,
         Err(_) => return refuse(stream, 502, "Bad Gateway", "the registry could not be reached"),
     };
@@ -114,26 +127,98 @@ pub(crate) fn serve_connect(mut stream: TcpStream, registry: &Registry, usage: &
         return;
     }
     usage.add(&reg.caller, &reg.container, 1, 0, now());
-    relay(stream, upstream, &buf[head.len..]);
+    relay(stream, upstream, &buf[head.len..], idle);
 }
 
-/// Copies both ways until both are done. When one direction ends its peer's write half is shut down, so the other
-/// end sees EOF.
-fn relay(client: TcpStream, mut upstream: TcpStream, early: &[u8]) {
-    let (Ok(mut client_in), Ok(mut upstream_out)) = (client.try_clone(), upstream.try_clone()) else { return };
+/// Connects to the first of `addrs` that answers, trying each in turn until `deadline`.
+fn connect_any(addrs: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream> {
+    let mut last = io::Error::other("the name has no address");
+    for addr in addrs {
+        let Some(left) = remaining(deadline) else { return Err(io::Error::new(io::ErrorKind::TimedOut, "no address answered in time")) };
+        match TcpStream::connect_timeout(addr, left) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Copies both ways. When either direction ends (end of stream, an error, or `idle` without a byte either way), both
+/// sockets are shut down so the other direction ends too: a half-closed tunnel is not kept open.
+fn relay(client: TcpStream, mut upstream: TcpStream, early: &[u8], idle: Duration) {
+    let (Ok(mut client_in), Ok(mut upstream_in)) = (client.try_clone(), upstream.try_clone()) else { return };
     let mut client_out = client;
     // What the client sent behind its header belongs to the registry.
     if !early.is_empty() && upstream.write_all(early).is_err() {
         return;
     }
+    // A read wakes this often to see whether the tunnel has gone idle; a write blocked for `idle` has made no progress.
+    let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
+    for s in [&client_out, &upstream] {
+        if s.set_read_timeout(Some(tick)).is_err() || s.set_write_timeout(Some(idle)).is_err() {
+            return;
+        }
+    }
+    let activity = Activity::new();
+    let close_both = |a: &TcpStream, b: &TcpStream| {
+        let _ = a.shutdown(Shutdown::Both);
+        let _ = b.shutdown(Shutdown::Both);
+    };
     std::thread::scope(|scope| {
+        let activity = &activity;
         scope.spawn(move || {
-            let _ = io::copy(&mut client_in, &mut upstream);
-            let _ = upstream.shutdown(Shutdown::Write);
+            pump(&mut client_in, &mut upstream, activity, idle);
+            close_both(&client_in, &upstream);
         });
-        let _ = io::copy(&mut upstream_out, &mut client_out);
-        let _ = client_out.shutdown(Shutdown::Write);
+        pump(&mut upstream_in, &mut client_out, activity, idle);
+        close_both(&upstream_in, &client_out);
     });
+}
+
+/// When either direction of a tunnel last moved a byte.
+struct Activity {
+    start: Instant,
+    /// Milliseconds since `start`.
+    last: AtomicU64,
+}
+
+impl Activity {
+    fn new() -> Activity {
+        Activity { start: Instant::now(), last: AtomicU64::new(0) }
+    }
+
+    fn touch(&self) {
+        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last.fetch_max(now, Ordering::Relaxed);
+    }
+
+    fn quiet_for(&self) -> Duration {
+        self.start.elapsed().saturating_sub(Duration::from_millis(self.last.load(Ordering::Relaxed)))
+    }
+}
+
+/// Copies `from` to `to` until `from` ends, either fails, or the tunnel has been quiet for `idle`.
+fn pump(from: &mut TcpStream, to: &mut TcpStream, activity: &Activity, idle: Duration) {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                activity.touch();
+                if to.write_all(&buf[..n]).is_err() {
+                    return;
+                }
+                activity.touch();
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                if activity.quiet_for() >= idle {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +236,7 @@ mod tests {
 
     const NOW: i64 = 1_797_849_000;
     const HOST: &str = "registry.example.test";
+    const ESTABLISHED: &str = "HTTP/1.1 200 Connection established\r\n\r\n";
 
     /// Records what it was asked and answers the same every time.
     struct Fake {
@@ -185,9 +271,9 @@ mod tests {
         fn allowed_port(&self) -> u16 {
             443
         }
-        fn resolve(&self, host: &str, _port: u16) -> io::Result<SocketAddr> {
+        fn resolve(&self, host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
             assert_eq!(host, HOST, "the policy and the resolver see the normalized host");
-            Ok(self.0)
+            Ok(vec![self.0])
         }
     }
 
@@ -212,13 +298,19 @@ mod tests {
         let handle = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
-            io::copy(&mut s, &mut w).unwrap();
+            // The proxy closes both ways once the client is done; whatever is still in flight may fail.
+            let _ = io::copy(&mut s, &mut w);
         });
         (addr, handle)
     }
 
     /// Runs `serve_connect` on one accepted connection while `client` talks to it; returns the usage for inspection.
     fn run(registry: &Registry, decider: &Fake, target: &dyn Target, client: impl FnOnce(TcpStream)) -> Usage {
+        run_idle(registry, decider, target, IDLE, client)
+    }
+
+    /// As [`run`], closing a tunnel idle for `idle`.
+    fn run_idle(registry: &Registry, decider: &Fake, target: &dyn Target, idle: Duration, client: impl FnOnce(TcpStream)) -> Usage {
         let dir = tempfile::tempdir().unwrap();
         let usage = Usage::open(&dir.path().join("usage.json"), NOW).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -227,7 +319,7 @@ mod tests {
             let usage = &usage;
             let server = scope.spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
-                serve_connect(stream, registry, usage, decider, target, &|| NOW);
+                serve(stream, registry, usage, decider, target, &|| NOW, idle);
             });
             let stream = TcpStream::connect(addr).unwrap();
             stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
@@ -284,11 +376,9 @@ mod tests {
             assert_eq!(String::from_utf8(head).unwrap(), "HTTP/1.1 200 Connection established\r\n\r\n");
             let mut writer = s.try_clone().unwrap();
             let data = sent.clone();
-            let w = std::thread::spawn(move || {
-                writer.write_all(&data).unwrap();
-                writer.shutdown(std::net::Shutdown::Write).unwrap();
-            });
-            s.read_to_end(&mut received).unwrap();
+            let w = std::thread::spawn(move || writer.write_all(&data).unwrap());
+            received = vec![0u8; sent.len()];
+            s.read_exact(&mut received).unwrap();
             w.join().unwrap();
         });
         echo_thread.join().unwrap();
@@ -305,11 +395,11 @@ mod tests {
         let mut received = Vec::new();
         run(&registry(State::Registries), &decider, &Fixed(echo), |mut s| {
             s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\nhello").as_bytes()).unwrap();
-            s.shutdown(std::net::Shutdown::Write).unwrap();
-            s.read_to_end(&mut received).unwrap();
+            received = vec![0u8; ESTABLISHED.len() + 5];
+            s.read_exact(&mut received).unwrap();
         });
         echo_thread.join().unwrap();
-        assert!(received.ends_with(b"\r\n\r\nhello"), "{:?}", String::from_utf8_lossy(&received));
+        assert_eq!(String::from_utf8_lossy(&received), format!("{ESTABLISHED}hello"));
     }
 
     #[test]
@@ -453,5 +543,134 @@ mod tests {
         let (answer, usage) = ask(&registry(State::Registries), &decider, &unreachable_target(), format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes());
         assert_eq!(status_of(&answer), "HTTP/1.1 502 Bad Gateway");
         assert_eq!(requests(&usage), 0);
+    }
+
+    /// Tries each address in turn, as DNS would give them.
+    struct Several(Vec<SocketAddr>);
+
+    impl Target for Several {
+        fn allowed_port(&self) -> u16 {
+            443
+        }
+        fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// Reads the proxy's answer to a CONNECT, byte by byte so nothing behind it is taken.
+    fn read_established(s: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            if s.read(&mut b).unwrap() == 0 {
+                break;
+            }
+            head.push(b[0]);
+        }
+        String::from_utf8(head).unwrap()
+    }
+
+    #[test]
+    fn a_single_label_host_is_refused() {
+        for authority in ["kiln-postgres:443", "localhost:443", "localhost.:443", "registry:443"] {
+            let decider = Fake::allowing();
+            let (answer, usage) = ask(&registry(State::Registries), &decider, &Dns, format!("CONNECT {authority} HTTP/1.1\r\n\r\n").as_bytes());
+            assert_eq!(status_of(&answer), "HTTP/1.1 403 Forbidden", "{authority}");
+            assert!(decider.asked().is_empty(), "{authority}");
+            assert_eq!(requests(&usage), 0);
+        }
+    }
+
+    #[test]
+    fn every_resolved_address_is_tried_in_turn() {
+        let dead = unreachable_target().0;
+        let (echo, echo_thread) = echo_listener();
+        let decider = Fake::allowing();
+        let mut answer = String::new();
+        run(&registry(State::Registries), &decider, &Several(vec![dead, dead, echo]), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\nping").as_bytes()).unwrap();
+            answer = read_established(&mut s);
+            let mut back = [0u8; 4];
+            s.read_exact(&mut back).unwrap();
+            assert_eq!(&back, b"ping");
+        });
+        echo_thread.join().unwrap();
+        assert_eq!(answer, ESTABLISHED);
+    }
+
+    #[test]
+    fn no_address_at_all_gets_502() {
+        let decider = Fake::allowing();
+        let (answer, usage) = ask(&registry(State::Registries), &decider, &Several(vec![]), format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes());
+        assert_eq!(status_of(&answer), "HTTP/1.1 502 Bad Gateway");
+        assert_eq!(requests(&usage), 0);
+    }
+
+    /// A registry that accepts, then holds its end open (reading, never answering) until told to let go.
+    fn holding_registry() -> (SocketAddr, std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // Reading to the end does not close this end: only letting go does.
+            let _ = io::copy(&mut s, &mut io::sink());
+            let _ = rx.recv_timeout(Duration::from_secs(30));
+            drop(s);
+        });
+        (addr, tx, handle)
+    }
+
+    #[test]
+    fn a_client_that_closes_frees_the_handler_while_the_registry_stays_open() {
+        let (addr, let_go, registry_thread) = holding_registry();
+        let decider = Fake::allowing();
+        let started = Instant::now();
+        run(&registry(State::Registries), &decider, &Fixed(addr), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+            assert_eq!(read_established(&mut s), ESTABLISHED);
+            drop(s);
+        });
+        let took = started.elapsed();
+        let _ = let_go.send(());
+        registry_thread.join().unwrap();
+        assert!(took < Duration::from_secs(5), "the handler took {took:?} after the client left");
+    }
+
+    #[test]
+    fn a_tunnel_idle_in_both_directions_is_closed() {
+        let (addr, let_go, registry_thread) = holding_registry();
+        let decider = Fake::allowing();
+        let started = Instant::now();
+        let mut rest = Vec::new();
+        run_idle(&registry(State::Registries), &decider, &Fixed(addr), Duration::from_millis(300), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+            assert_eq!(read_established(&mut s), ESTABLISHED);
+            // Neither end sends anything; the proxy must close the tunnel on its own.
+            let _ = s.read_to_end(&mut rest);
+        });
+        let took = started.elapsed();
+        let _ = let_go.send(());
+        registry_thread.join().unwrap();
+        assert!(rest.is_empty());
+        assert!(took < Duration::from_secs(5), "an idle tunnel stayed open {took:?}");
+    }
+
+    #[test]
+    fn a_busy_tunnel_is_not_closed_as_idle() {
+        let (echo, echo_thread) = echo_listener();
+        let decider = Fake::allowing();
+        run_idle(&registry(State::Registries), &decider, &Fixed(echo), Duration::from_millis(300), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+            assert_eq!(read_established(&mut s), ESTABLISHED);
+            // Longer than the idle limit in all, but never quiet that long.
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(100));
+                s.write_all(b"x").unwrap();
+                let mut b = [0u8; 1];
+                s.read_exact(&mut b).unwrap();
+            }
+        });
+        echo_thread.join().unwrap();
     }
 }
