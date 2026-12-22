@@ -8,6 +8,8 @@ pub mod docker;
 pub(crate) mod docker_net;
 pub(crate) mod infra;
 #[cfg(test)]
+mod live_docker;
+#[cfg(test)]
 mod live_testkit;
 pub(crate) mod runner;
 pub(crate) mod runner_owner;

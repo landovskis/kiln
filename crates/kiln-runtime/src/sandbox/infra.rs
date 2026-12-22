@@ -126,6 +126,41 @@ impl Names {
     }
 }
 
+/// The infrastructure of the live tests (`live_testkit`): what `ensure` makes, throwaway.
+#[cfg(test)]
+pub(crate) struct LiveInfra {
+    pub cfg: SandboxConfig,
+    plan: Plan,
+}
+
+#[cfg(test)]
+impl LiveInfra {
+    /// The proxy and the database keep Kiln's own names, which are the ones the sandboxes know them by; everything else
+    /// starts with `prefix`. `proxy_version` is what the image's proxy must report.
+    pub(crate) fn new(prefix: &str, cfg: SandboxConfig, proxy_image: String, proxy_version: String) -> LiveInfra {
+        let names = Names { postgres: POSTGRES_CONTAINER.into(), proxy: PROXY_CONTAINER.into(), ..Names::prefixed(prefix) };
+        LiveInfra { cfg, plan: Plan { names, proxy_image, proxy_version, ..Plan::kiln() } }
+    }
+
+    pub(crate) fn ensure(&self) -> Result<Infra, String> {
+        ensure_with(&Process, &self.cfg, &self.plan, &ProxyClient::health)
+    }
+
+    /// The proxy, OPA and Postgres.
+    pub(crate) fn containers(&self) -> [&str; 3] {
+        [&self.plan.names.proxy, &self.plan.names.opa, &self.plan.names.postgres]
+    }
+
+    /// The egress network, then the database's.
+    pub(crate) fn networks(&self) -> [&str; 2] {
+        [&self.plan.names.egress, &self.plan.names.db_network]
+    }
+
+    pub(crate) fn volume(&self) -> &str {
+        &self.plan.names.volume
+    }
+}
+
 /// What `ensure` runs, beyond `[sandbox]`.
 struct Plan {
     names: Names,

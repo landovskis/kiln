@@ -245,7 +245,7 @@ impl Drop for Destroy<'_> {
 /// (`NO_PROXY`). cargo reads `HTTPS_PROXY` or `https_proxy`, npm's agent reads either spelling, and git (cargo's git
 /// dependencies with `CARGO_NET_GIT_FETCH_WITH_CLI`, npm's) goes through libcurl, which reads `https_proxy`/`HTTPS_PROXY`
 /// and `no_proxy`/`NO_PROXY`; curl reads only the lowercase `http_proxy`, so both spellings are set.
-fn fetch_env() -> Vec<(String, String)> {
+pub(crate) fn fetch_env() -> Vec<(String, String)> {
     let mut env = base_env();
     let proxy = format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}");
     for key in ["HTTPS_PROXY", "https_proxy"] {

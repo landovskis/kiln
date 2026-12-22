@@ -1,16 +1,23 @@
-//! What the live tests of the sandboxes' network share: a real proxy with the default policy, OPA, and a real Postgres, all
-//! throwaway. Test-only.
+//! What the live tests of the sandboxes share: the proxy, OPA and Postgres as `infra::ensure` runs them, with the
+//! repository's policy, all throwaway; and, for the tests that need a provider, a stub in its place. Test-only.
 
+use std::cell::RefCell;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::proxy::PROXY_VERSION;
 use crate::proxy::client::ProxyClient;
 use crate::sandbox::Process;
-use crate::sandbox::db::{Db, DbLimits};
-use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
-use crate::shared::source::SecretString;
+use crate::sandbox::db::Db;
+use crate::sandbox::docker::Docker;
+use crate::sandbox::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER};
+use crate::sandbox::infra::{LiveInfra, proxy_client};
+use crate::sandbox::runner_testkit::sandbox_settings;
 
-const TOKEN: &str = "made-up-live-admin-token-0123456789";
+/// The rigs of one test process take turns: there is one `kiln-proxy` on a Docker host.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The toolchain image the live tests run: `KILN_TEST_IMAGE`, or `[sandbox] image`'s default.
 pub(crate) fn toolchain_image() -> String {
@@ -29,85 +36,196 @@ pub(crate) fn must(args: &[&str]) -> String {
     stdout
 }
 
+/// `git` in `repo` on the host, with a made-up identity; its stdout.
+pub(crate) fn host_git(repo: &Path, args: &[&str]) -> String {
+    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+    let out = std::process::Command::new("git").arg("-C").arg(repo).args(identity).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 /// Everything a live test starts, removed however it ends.
 pub(crate) struct LiveRig {
-    egress: String,
-    opa: String,
-    volume: String,
-    admin: String,
-    /// The test's own sandboxes and networks, which go too.
+    /// The secret files, Kiln's state and the stub's files.
+    dir: tempfile::TempDir,
+    live: LiveInfra,
+    /// The stub's container and the proxy image that trusts it.
+    stub: Option<(String, String)>,
+    /// The test's own sandboxes, networks and work items, which go too.
     sandboxes: Vec<String>,
     networks: Vec<String>,
+    work_items: RefCell<Vec<String>>,
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl Drop for LiveRig {
     fn drop(&mut self) {
-        for container in self.sandboxes.iter().map(String::as_str).chain([PROXY_CONTAINER, POSTGRES_CONTAINER, &self.opa]) {
+        let listed = |args: &[&str]| host_docker(args).1.lines().map(String::from).collect::<Vec<_>>();
+        let (mut containers, mut networks) = (self.sandboxes.clone(), self.networks.clone());
+        for item in self.work_items.borrow().iter() {
+            let label = format!("label=kiln.work_item={item}");
+            containers.extend(listed(&["ps", "--all", "--filter", &label, "--format", "{{.Names}}"]));
+            networks.extend(listed(&["network", "ls", "--filter", &label, "--format", "{{.Name}}"]));
+        }
+        containers.extend(self.stub.iter().map(|(container, _)| container.clone()));
+        containers.extend(self.live.containers().map(String::from));
+        for container in &containers {
             host_docker(&["rm", "--force", "--volumes", container]);
         }
-        for network in self.networks.iter().chain([&self.egress]) {
+        networks.extend(self.live.networks().map(String::from));
+        for network in &networks {
             host_docker(&["network", "rm", network]);
         }
-        host_docker(&["volume", "rm", &self.volume]);
+        host_docker(&["volume", "rm", self.live.volume()]);
+        if let Some((_, image)) = &self.stub {
+            host_docker(&["image", "rm", image]);
+        }
     }
 }
 
 impl LiveRig {
-    /// Starts it, and waits until the proxy answers. Fails, touching nothing, if this machine has a `kiln-proxy` or a
-    /// `kiln-postgres` already. The proxy's image is `KILN_LIVE_PROXY_IMAGE`, or `kiln-proxy:<this commit>`.
+    /// Starts the infrastructure with `ensure`. Fails, touching nothing, if this machine has a `kiln-proxy`, a
+    /// `kiln-postgres` or a sandbox of Kiln's already. The proxy's image is `KILN_LIVE_PROXY_IMAGE`, or
+    /// `kiln-proxy:<this commit>`; its tag is the version it must report. The named sandboxes and networks are removed
+    /// with the rig.
     pub(crate) fn start(sandboxes: &[String], networks: &[String]) -> LiveRig {
+        LiveRig::new(sandboxes, networks, false)
+    }
+
+    /// The same, with a stub in the provider's place (`live_stub.py`): on the proxy's egress network it answers to the
+    /// provider's name, with a certificate of a throwaway authority. The proxy runs from an image that adds only that
+    /// authority (`SSL_CERT_FILE`), which no setting of Kiln's can do.
+    pub(crate) fn start_with_stub() -> LiveRig {
+        LiveRig::new(&[], &[], true)
+    }
+
+    fn new(sandboxes: &[String], networks: &[String], stub: bool) -> LiveRig {
+        let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         for infra in [PROXY_CONTAINER, POSTGRES_CONTAINER] {
             assert_ne!(host_docker(&["inspect", infra]).0, 0, "a container named {infra} exists already; this test would replace it");
         }
-        let image = std::env::var("KILN_LIVE_PROXY_IMAGE").unwrap_or_else(|_| format!("kiln-proxy:{PROXY_VERSION}"));
-        let toolchain = toolchain_image();
-        let pid = std::process::id();
-        let mut rig = LiveRig {
-            egress: format!("live-egress-{pid}"),
-            opa: format!("live-opa-{pid}"),
-            volume: format!("live-proxy-{pid}"),
-            admin: String::new(),
+        assert_eq!(must(&["ps", "--all", "--filter", "label=kiln.role", "--format", "{{.Names}}"]), "", "Kiln has sandboxes on this machine");
+        let prefix = format!("kiln-live-{}", std::process::id());
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = sandbox_settings(dir.path());
+        cfg.image = toolchain_image();
+        cfg.policy_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy"));
+        cfg.admin_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        for (file, secret) in [(&cfg.admin_token_file, "made-up-live-admin-token-0123456789"), (&cfg.db_secret_file, "made-up-live-db-secret-0123456789")] {
+            std::fs::write(file, secret).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let base = std::env::var("KILN_LIVE_PROXY_IMAGE").unwrap_or_else(|_| format!("kiln-proxy:{PROXY_VERSION}"));
+        let version = base.rsplit_once(':').expect("the proxy image has a tag").1.to_string();
+        let stub = stub.then(|| (format!("{prefix}-stub"), format!("{prefix}-proxy:stub")));
+        let image = stub.as_ref().map_or(base.clone(), |(_, image)| image.clone());
+        let rig = LiveRig {
+            live: LiveInfra::new(&prefix, cfg, image, version),
+            dir,
+            stub,
             sandboxes: sandboxes.to_vec(),
             networks: networks.to_vec(),
+            work_items: RefCell::default(),
+            _turn: turn,
         };
-        must(&["network", "create", &rig.egress]);
-        let subnet = must(&["network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", &rig.egress]);
-        let policy = format!("{}:/policy:ro", concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy"));
-        let opa = ["openpolicyagent/opa:1.23.3", "run", "--server", "--addr", ":8181", "/policy"];
-        must(&[&["run", "-d", "--name", &rig.opa, "--network", &rig.egress, "-v", &policy][..], &opa].concat());
-        // Kiln reaches it with `docker exec` as its own superuser, so nothing uses this password.
-        let password = ["--env", "POSTGRES_PASSWORD=made-up-admin-password", "postgres:18.7"];
-        must(&[&["run", "-d", "--name", POSTGRES_CONTAINER, "--network", &rig.egress][..], &password].concat());
-        // The proxy's secrets, 0600 and its own, in a volume.
-        let secrets =
-            format!("printf %s made-up-provider-key > /s/key && printf %s {TOKEN} > /s/token && chown -R 10001:10001 /s && chmod 600 /s/key /s/token");
-        let volume = format!("{}:/s", rig.volume);
-        must(&["run", "--rm", "--user", "0", "-v", &volume, &toolchain, "sh", "-c", &secrets]);
-        let opa_url = format!("http://{}:8181", rig.opa);
-        let container = ["run", "-d", "--name", PROXY_CONTAINER, "--network", &rig.egress, "-p", "127.0.0.1::3130", "-v", &volume, &image];
-        let proxy = ["proxy", "--key-file", "/s/key", "--admin-token-file", "/s/token", "--opa", &opa_url, "--usage-file", "/s/usage.json"];
-        must(&[&container[..], &proxy, &["--admin-from", &subnet]].concat());
-        let port = must(&["port", PROXY_CONTAINER, "3130"]);
-        rig.admin = format!("http://{}", port.lines().next().unwrap());
-        let started = Instant::now();
-        while let Err(e) = rig.client().list() {
-            assert!(started.elapsed() < Duration::from_secs(30), "the proxy did not come up: {e:?} {:?}", host_docker(&["logs", PROXY_CONTAINER]));
-            std::thread::sleep(Duration::from_millis(250));
+        if let Some((_, image)) = &rig.stub {
+            rig.build_trusting_image(&base, image);
         }
-        // Ready once it answers over TCP: the server the image starts to initialise listens on its socket only.
-        while host_docker(&["exec", POSTGRES_CONTAINER, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"]).0 != 0 {
-            assert!(started.elapsed() < Duration::from_secs(90), "Postgres did not come up: {:?}", host_docker(&["logs", POSTGRES_CONTAINER]));
-            std::thread::sleep(Duration::from_millis(250));
+        rig.live.ensure().unwrap();
+        if let Some((container, _)) = &rig.stub {
+            rig.start_stub(container);
         }
         rig
     }
 
+    fn stub_dir(&self) -> PathBuf {
+        self.dir.path().join("stub")
+    }
+
+    /// `docker run` options of a container that works in the stub's folder as this user.
+    fn in_stub_dir(&self) -> [String; 4] {
+        // SAFETY: getuid and getgid cannot fail and touch no memory.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        ["--user".into(), format!("{uid}:{gid}"), "-v".into(), format!("{}:/stub", self.stub_dir().display())]
+    }
+
+    /// A throwaway authority, a certificate of it for the provider's name, and the proxy's image with the authority added.
+    fn build_trusting_image(&self, base: &str, image: &str) {
+        let dir = self.stub_dir();
+        std::fs::create_dir(&dir).unwrap();
+        let options = self.in_stub_dir();
+        let script = "set -e; cd /stub
+            key() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out \"$1\"; }
+            key ca.key; key leaf.key
+            openssl req -x509 -new -key ca.key -days 2 -subj '/CN=made-up root' -out ca.pem
+            printf 'subjectAltName=DNS:api.anthropic.com\\nbasicConstraints=CA:FALSE\\n' > leaf.ext
+            openssl req -new -key leaf.key -subj '/CN=stub' | openssl x509 -req -CA ca.pem -CAkey ca.key -days 2 -extfile leaf.ext -out leaf.pem";
+        let toolchain = toolchain_image();
+        let mut args = vec!["run", "--rm", "--network", "none"];
+        args.extend(options.iter().map(String::as_str));
+        args.extend([toolchain.as_str(), "sh", "-c", script]);
+        must(&args);
+        let context = self.dir.path().join("image");
+        std::fs::create_dir(&context).unwrap();
+        std::fs::copy(dir.join("ca.pem"), context.join("ca.pem")).unwrap();
+        std::fs::set_permissions(context.join("ca.pem"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(context.join("Dockerfile"), format!("FROM {base}\nCOPY ca.pem /ca.pem\nENV SSL_CERT_FILE=/ca.pem\n")).unwrap();
+        must(&["build", "--quiet", "--tag", image, context.to_str().unwrap()]);
+    }
+
+    fn start_stub(&self, container: &str) {
+        std::fs::write(self.stub_dir().join("stub.py"), include_str!("live_stub.py")).unwrap();
+        self.script_stub(&serde_json::json!([]));
+        let (options, toolchain) = (self.in_stub_dir(), toolchain_image());
+        let mut args = vec!["run", "--detach", "--name", container, "--network", self.live.networks()[0], "--network-alias", "api.anthropic.com"];
+        args.extend(options.iter().map(String::as_str));
+        args.extend([toolchain.as_str(), "python3", "/stub/stub.py"]);
+        must(&args);
+        let started = Instant::now();
+        while !self.stub_dir().join("ready").exists() {
+            assert!(started.elapsed() < Duration::from_secs(30), "the stub did not come up: {:?}", host_docker(&["logs", container]));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// What the stub answers a station's Claude with, turn by turn: each a list of content blocks (see `live_stub.py`).
+    pub(crate) fn script_stub(&self, turns: &serde_json::Value) {
+        std::fs::write(self.stub_dir().join("turns.json"), turns.to_string()).unwrap();
+    }
+
+    /// Every request the stub was sent, in order: `method`, `path`, `headers` (names in lower case) and `body`.
+    pub(crate) fn stub_requests(&self) -> Vec<serde_json::Value> {
+        let log = std::fs::read_to_string(self.stub_dir().join("requests.jsonl")).unwrap_or_default();
+        log.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    /// The stub's address on the egress network.
+    pub(crate) fn stub_address(&self) -> String {
+        let (container, _) = self.stub.as_ref().expect("a rig with a stub");
+        must(&["inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container])
+    }
+
+    /// The containers and networks of `work_item` (their label) are removed with the rig.
+    pub(crate) fn track(&self, work_item: &str) {
+        self.work_items.borrow_mut().push(work_item.to_string());
+    }
+
+    /// `ensure`'s infrastructure: its settings, its names, and `ensure` itself to run again.
+    pub(crate) fn infra(&self) -> &LiveInfra {
+        &self.live
+    }
+
+    /// The sandboxes as `sandbox::backend` makes them, on this rig.
+    pub(crate) fn docker(&self) -> Docker<Process> {
+        Docker::new(Process, Box::new(DockerNetworks::new(Process, self.client())), toolchain_image()).with_db(self.db())
+    }
+
     /// The administrator of this rig's Postgres.
     pub(crate) fn db(&self) -> Db<Process> {
-        Db::new(Process, SecretString::new("made-up-live-db-secret".into()), DbLimits::new(5, 60).unwrap())
+        Db::from_config(Process, &self.live.cfg).unwrap()
     }
 
     pub(crate) fn client(&self) -> ProxyClient {
-        ProxyClient::new(&self.admin, SecretString::new(TOKEN.into()))
+        proxy_client(&self.live.cfg).unwrap()
     }
 }

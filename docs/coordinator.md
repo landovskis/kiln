@@ -44,11 +44,11 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
 
 ### Setting up the sandboxes
 
-Kiln's stations and gates run in Docker containers. A container is on an internal Docker network of its own work item, with no
-route out: it reaches the package registries and the model provider only through Kiln's proxy, which asks a policy (OPA) about
-every request. Kiln starts the proxy, OPA and a shared Postgres itself (`kiln-proxy`, `kiln-opa`, `kiln-postgres`) and keeps
-them running. No sandbox holds a model credential: a station's Claude gets `http://kiln-proxy:3129` as its base URL and a
-placeholder for the key, and the proxy puts the real key in.
+Kiln's stations and gates run in Docker containers (Docker Engine 28 or newer). A container is on an internal Docker network
+of its own work item, with no route out: it reaches the package registries and the model provider only through Kiln's proxy,
+which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a shared Postgres itself (`kiln-proxy`,
+`kiln-opa`, `kiln-postgres`) and keeps them running. No sandbox holds a model credential: a station's Claude gets
+`http://kiln-proxy:3129` as its base URL and a placeholder for the key, and the proxy puts the real key in.
 
 1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads the `wasm-bindgen`
    version there). Build it again after the `Dockerfile` changes:
@@ -92,6 +92,9 @@ What to know:
   Docker networks, and only for that work item's databases.
 - **The statement timeout is only a default.** Code in a sandbox can lift it for its own role. The limit that holds is the
   role's number of connections (`db_connection_limit`).
+- **The live tests.** `cargo test -p kiln-runtime -- --ignored --test-threads 1` proves all of this on real Docker, with a
+  made-up key and a stub for the provider. Stop the daemon first and remove `kiln-proxy` and `kiln-postgres` (`docker rm -f`;
+  the database's volume stays): the tests use those names, and refuse to start while something has them.
 - **Quotas.** The policy limits each work item's provider tokens per day and each container's requests per hour
   (`data.json`). When Kiln opens the registries to a sandbox, it proves that they answer, and those requests count too.
 
@@ -133,6 +136,8 @@ Kiln's own HTTPS clients (Linear, the deploy loop's site probe, SonarCloud) trus
 Behind a proxy that re-signs HTTPS, set `SSL_CERT_FILE` to a PEM bundle that holds the proxy's root (and the public roots
 you still need): its certificates then replace the built-in list, as OpenSSL reads that variable. A variable that names
 no readable file, or a file with no certificate, leaves the built-in list. `git` and `gh` read their own settings.
+The sandboxes' proxy, which calls the model provider, runs in a container that Kiln gives no such variable: it trusts the
+built-in list.
 
 ## Products and repositories
 
