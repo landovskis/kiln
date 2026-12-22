@@ -201,24 +201,22 @@ impl<R: CommandRunner> Docker<R> {
 
     /// Refuses a repository the container would mount with a remote URL that carries a credential
     /// (`config::remote_carries_credentials`): the repository is mounted with its `.git/config`, where branch code can read
-    /// it. Only the repository's own config is read (`--local`): the host user's global and system config are not mounted.
-    /// Fail closed: a git that cannot answer refuses too. The error names the key, never the URL. `repo` is absolute.
+    /// it. git reads the repository's config as it would for any command there (its `.git/config`, the worktree's
+    /// `config.worktree`, and what they include), but not the host user's global and system config, which are not mounted
+    /// (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), nor settings handed to Kiln in its environment
+    /// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`). Fail closed: a git that cannot answer refuses too. The error names the
+    /// key, never the URL. `repo` is absolute.
     ///
     /// What it does not look at: `url.<base>.insteadOf` and `pushInsteadOf` (a rewrite can add a credential to a URL that
-    /// has none), `http.<url>.extraHeader` (an `Authorization` header), `credential.*` (a helper or a stored user name),
-    /// and any config an `include` or `includeIf` pulls in. A credential put there is still readable in the container.
+    /// has none), `http.<url>.extraHeader` (an `Authorization` header) and `credential.*` (a helper or a stored user name).
+    /// A credential put there is still readable in the container.
     fn check_remotes(&self, repo: &std::path::Path) -> Result<(), SandboxError> {
         let unread = |why: String| SandboxError::Failed(format!("the remote URLs of {} could not be read: {why}", repo.display()));
-        let args = vec![
-            "-C".to_string(),
-            repo.to_string_lossy().into_owned(),
-            "config".into(),
-            "--local".into(),
-            "-z".into(),
-            "--get-regexp".into(),
-            REMOTE_URL_KEYS.into(),
-        ];
-        let output = self.runner.run("git", &args, None, QUICK_TIMEOUT).map_err(|e| unread(format!("{e:?}")))?;
+        let mut args = strings(&["-u", "GIT_CONFIG_PARAMETERS", "-u", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", "-C"]);
+        args.push(repo.to_string_lossy().into_owned());
+        args.extend(strings(&["config", "-z", "--get-regexp", REMOTE_URL_KEYS]));
+        // `env`: the runner passes no environment of its own.
+        let output = self.runner.run("env", &args, None, QUICK_TIMEOUT).map_err(|e| unread(format!("{e:?}")))?;
         match output.status {
             0 => {}
             // No key matched: no remote.
@@ -617,7 +615,7 @@ mod tests {
         files: RefCell<std::collections::HashMap<String, Vec<u8>>>,
         /// What the staged file of an upload held when `docker cp` ran: its mode and bytes.
         uploads: RefCell<Vec<(PathBuf, u32, Vec<u8>)>>,
-        /// The argument vector of each `git` call (the source's remote URLs), kept out of `calls` and the log.
+        /// The argument vector of each `env … git` call (a repository's remote URLs), kept out of `calls` and the log.
         git_calls: RefCell<Vec<Vec<String>>>,
         /// What `git config --get-regexp` answers: no remote at all unless a test says otherwise.
         remotes: RefCell<Result<ExecOutput, SandboxError>>,
@@ -648,9 +646,10 @@ mod tests {
             self.run(program, args, stdin, timeout)
         }
         fn run(&self, program: &str, args: &[String], stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
-            if program == "git" {
+            if program == "env" {
                 self.git_calls.borrow_mut().push(args.to_vec());
-                if let Some(answer) = self.remotes_of.borrow().get(&args[1]) {
+                let repo = &args[args.iter().position(|a| a == "-C").expect("git -C <repo>") + 1];
+                if let Some(answer) = self.remotes_of.borrow().get(repo) {
                     return answer.clone();
                 }
                 return self.remotes.borrow().clone();
@@ -882,7 +881,22 @@ mod tests {
             assert!(why.contains("remote.mirror.pushurl") && why.contains("/srv/repo"), "{why}");
             assert!(!why.contains("made-up-token") && !why.contains(url), "the error never repeats the URL: {why}");
             assert!(log.borrow().is_empty(), "no network, no container: {:?}", log.borrow());
-            assert_eq!(*fake.git_calls.borrow(), [strings(&["-C", "/srv/repo", "config", "--local", "-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"])]);
+            let git = strings(&[
+                "-u",
+                "GIT_CONFIG_PARAMETERS",
+                "-u",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_GLOBAL=/dev/null",
+                "GIT_CONFIG_NOSYSTEM=1",
+                "git",
+                "-C",
+                "/srv/repo",
+                "config",
+                "-z",
+                "--get-regexp",
+                r"^remote\..*\.(url|pushurl)$",
+            ]);
+            assert_eq!(*fake.git_calls.borrow(), [git], "the repository's own config and its worktree's, never the host user's");
         }
     }
 
@@ -929,7 +943,7 @@ mod tests {
         assert!(why.contains(&main_text) && why.contains("remote.origin.url") && !why.contains("made-up-token"), "{why}");
         assert!(log.borrow().is_empty(), "no network, no container: {:?}", log.borrow());
         // The source and the work tree are asked; the folder that is not one is not.
-        let asked: Vec<String> = fake.git_calls.borrow().iter().map(|a| a[1].clone()).collect();
+        let asked: Vec<String> = fake.git_calls.borrow().iter().map(|a| a[a.iter().position(|x| x == "-C").unwrap() + 1].clone()).collect();
         assert_eq!(asked, ["/srv/repo".to_string(), main_text.clone()]);
         assert!(!asked.contains(&plain_text));
         // With plain remotes the sandbox is made.
@@ -956,6 +970,36 @@ mod tests {
     }
 
     #[test]
+    fn a_remote_url_in_the_worktree_config_is_checked_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        host_git(&repo, &["init", "-q", "-b", "main"]);
+        host_git(&repo, &["config", "remote.origin.url", "git@example.test:o/r.git"]);
+        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+        docker.check_remotes(&repo).unwrap();
+        // `extensions.worktreeConfig`: `.git/config.worktree` is read by git and mounted with the rest.
+        host_git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+        host_git(&repo, &["config", "--worktree", "remote.mirror.url", "https://made-up-token@example.test/o/r.git"]);
+        let Err(SandboxError::Failed(why)) = docker.check_remotes(&repo) else { panic!("not refused") };
+        assert!(why.contains("remote.mirror.url") && !why.contains("made-up-token"), "{why}");
+    }
+
+    #[test]
+    fn a_remote_url_in_an_included_config_is_checked_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        host_git(&repo, &["init", "-q", "-b", "main"]);
+        let included = dir.path().join("included.gitconfig");
+        std::fs::write(&included, "[remote \"extra\"]\n\turl = https://made-up-token@example.test/o/r.git\n").unwrap();
+        host_git(&repo, &["config", "include.path", included.to_str().unwrap()]);
+        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+        let Err(SandboxError::Failed(why)) = docker.check_remotes(&repo) else { panic!("not refused") };
+        assert!(why.contains("remote.extra.url") && !why.contains("made-up-token"), "{why}");
+    }
+
+    #[test]
     fn credentials_are_looked_for_in_a_urls_user_part() {
         for url in [
             "https://u:p@example.test/r",
@@ -969,6 +1013,14 @@ mod tests {
             "git+ssh://u:p@example.test/r",
             "ssh+git://:p@example.test/r",
             "u:p@example.test:r",
+            // Not a scheme before `://`: the scp rule, which finds the password.
+            "u:p@example.test:a://b",
+            "u:p@example.test:/x?y=z://w",
+            // A password hidden by percent-encoding.
+            "ssh://git%3Amade-up-token@example.test/r",
+            "git+ssh://git%3amade-up-token@example.test/r",
+            // A valid scheme that is not SSH: no user name either.
+            "svn+ssh.v2://git@example.test/r",
         ] {
             assert!(remote_carries_credentials(url), "{url}");
         }
@@ -983,6 +1035,11 @@ mod tests {
             "/srv/a@b",
             "file:///srv/a@b",
             "example.test:r",
+            "/srv/a://b",
+            "git@example.test:a://b",
+            // Not a scheme, so not a URL: an scp-like user name alone is no credential.
+            "1ssh://git@example.test:r",
+            "://git@example.test:r",
             "",
         ] {
             assert!(!remote_carries_credentials(url), "{url}");

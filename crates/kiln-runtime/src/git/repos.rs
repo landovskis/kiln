@@ -177,14 +177,29 @@ pub fn paired(kiln_toml: &Path, root: &Path) -> Result<Option<crate::config::Pai
     })
 }
 
-/// Every worktrees folder Kiln keeps work items in, for the daemon's role sweep: with a `[workspace]`, each paired
-/// repository's `<dir>/<owner>/<name>/worktrees` (whether it is cloned yet or not); without one, `unpaired`, the root's
-/// own `worktrees`. Nothing is cloned or fetched.
-pub fn worktree_folders(kiln_toml: &Path, root: &Path, unpaired: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(match paired(kiln_toml, root)? {
-        None => vec![unpaired.to_path_buf()],
-        Some(pairs) => pairs.repos.iter().map(|repo| repo_dirs(&pairs.dir, repo).1).collect(),
-    })
+/// Every worktrees folder Kiln keeps work items in, for the daemon's role sweep: each root a pass runs in (each paired
+/// repository's clone, or without a `[workspace]` the root itself), with its `worktrees` as that root's own configuration
+/// gives it, through `config::load`, as the pass does. (The pass's `load_resolved` is `config::load` and then the Linear
+/// projects, which play no part in `worktrees`; the sweep does not ask Linear.) Nothing is cloned or fetched. A paired
+/// repository that is not cloned, or a root whose configuration does not load, is an error: its live work items cannot
+/// be known.
+pub fn worktree_folders(kiln_toml: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
+    let worktrees =
+        |root: &Path, what: &str| crate::config::load(root, kiln_toml).map(|cfg| cfg.worktrees).map_err(|problems| format!("{what}: {}", problems.join("; ")));
+    match paired(kiln_toml, root)? {
+        None => Ok(vec![worktrees(root, &root.display().to_string())?]),
+        Some(pairs) => pairs
+            .repos
+            .iter()
+            .map(|repo| {
+                let (main, _) = repo_dirs(&pairs.dir, repo);
+                if !main.is_dir() {
+                    return Err(format!("{repo}: {} is not cloned", main.display()));
+                }
+                worktrees(&main, repo)
+            })
+            .collect(),
+    }
 }
 
 /// What to run a pass over: without a `[workspace]` the arguments as they are; with one, one `LoopArgs` per distinct
@@ -614,20 +629,103 @@ mod tests {
         args_with(dir, &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n", ws.display()))
     }
 
+    /// A factory configuration whose `worktrees` is as given, at `root`.
+    fn factory_at(root: &Path, repo: &str, worktrees: &str) {
+        std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
+        let factory = serde_json::json!({
+            "linear": {"team": "A", "intake": "Todo", "fallback": ["Triage", "Backlog"], "proposed": "Proposed",
+                "states": {"working": "In Progress", "review": "In Review", "done": "Done"},
+                "labels": {"feasible": "f", "needsReview": "nr", "needsSetup": "ns", "deployFailed": "df", "blocked": "b"}},
+            "github": {"repo": repo, "base": "main", "evidenceBranch": "factory-evidence"},
+            "worktrees": worktrees,
+            "caps": {"inFlight": 5, "awaitingApproval": 5},
+            "rounds": {"red": 3, "green": 3, "review": 3, "evidence": 3, "accept": 3}
+        });
+        std::fs::write(root.join(".claude/factory/config.json"), factory.to_string()).unwrap();
+    }
+
+    /// A kiln.toml that loads, with `rest` after its common keys.
+    fn loadable(dir: &Path, rest: &str) -> LoopArgs {
+        use std::os::unix::fs::PermissionsExt;
+        let token = dir.join("token");
+        std::fs::write(&token, "made-up-token").unwrap();
+        std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
+        args_with(dir, &format!("allowed_authors = [\"someone\"]\ndb_path = \"/var/t.db\"\ntracker_token_file = \"{}\"\n{rest}", token.display()))
+    }
+
     #[test]
-    fn the_worktree_folders_are_every_paired_repositorys_or_the_unpaired_roots() {
+    fn the_worktree_folders_are_where_each_paired_clones_own_configuration_puts_them() {
         let dir = tempfile::tempdir().unwrap();
-        let unpaired = dir.path().join("own-worktrees");
-        let args = two_repos(dir.path());
-        assert_eq!(
-            worktree_folders(&args.config, &args.root, &unpaired),
-            Ok(vec![dir.path().join("ws/o/a/worktrees"), dir.path().join("ws/o/b/worktrees")]),
-            "every paired repository's, cloned or not"
+        let ws = dir.path().join("ws");
+        let args = loadable(
+            dir.path(),
+            &format!(
+                "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n[[products.repos]]\nrepo = \"o/b\"\n",
+                ws.display()
+            ),
         );
-        let args = args_with(dir.path(), "allowed_authors = []\n");
-        assert_eq!(worktree_folders(&args.config, &args.root, &unpaired), Ok(vec![unpaired.clone()]));
+        factory_at(&ws.join("o/a/main"), "o/a", "../worktrees");
+        // This clone keeps its worktrees in `wt`, not in the `worktrees` folder beside its main checkout.
+        factory_at(&ws.join("o/b/main"), "o/b", "../wt");
+        let folders = worktree_folders(&args.config, &args.root).unwrap();
+        let resolved = |p: PathBuf| std::fs::canonicalize(p.parent().unwrap()).unwrap().join(p.file_name().unwrap());
+        assert_eq!(folders.into_iter().map(resolved).collect::<Vec<_>>(), [resolved(ws.join("o/a/worktrees")), resolved(ws.join("o/b/wt"))]);
+        // A paired repository that is not cloned, or whose configuration does not load, names no folder at all.
+        std::fs::remove_dir_all(ws.join("o/b/main")).unwrap();
+        let err = worktree_folders(&args.config, &args.root).unwrap_err();
+        assert!(err.contains("o/b"), "{err}");
+    }
+
+    #[test]
+    fn the_role_sweep_keeps_a_live_item_in_a_clones_own_worktrees_folder() {
+        use crate::sandbox::db::{Db, DbLimits, role_name};
+        use crate::sandbox::{CommandRunner, ExecOutput, SandboxError};
+        use crate::shared::source::SecretString;
+        use std::cell::RefCell;
+
+        /// Lists the roles first, then answers every drop.
+        struct Postgres {
+            roles: String,
+            stdins: RefCell<Vec<String>>,
+        }
+        impl CommandRunner for &Postgres {
+            fn run(&self, _: &str, _: &[String], stdin: Option<&str>, _: Duration) -> Result<ExecOutput, SandboxError> {
+                let first = self.stdins.borrow().is_empty();
+                self.stdins.borrow_mut().push(stdin.unwrap_or_default().to_string());
+                Ok(ExecOutput { status: 0, stdout: if first { self.roles.clone() } else { String::new() }, stderr: String::new() })
+            }
+        }
+        let hex = |role: &str| format!("{}\n", role.bytes().map(|b| format!("{b:02x}")).collect::<String>());
+
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        let args = loadable(
+            dir.path(),
+            &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/b\"\n", ws.display()),
+        );
+        factory_at(&ws.join("o/b/main"), "o/b", "../wt");
+        // The `worktrees` folder the clone was made with is there, and empty; the live item is in `wt`.
+        std::fs::create_dir_all(ws.join("o/b/worktrees")).unwrap();
+        std::fs::create_dir_all(ws.join("o/b/wt/wi-30")).unwrap();
+        std::fs::create_dir_all(ws.join("o/b/wt/clm-30")).unwrap();
+        let (live, stale) = (role_name("CLM-30").unwrap(), role_name("CLM-31").unwrap());
+        let postgres = Postgres { roles: format!("{}{}", hex(&live), hex(&stale)), stdins: RefCell::default() };
+        let db = Db::new(&postgres, SecretString::new("made-up-db-secret".into()), DbLimits::new(20, 600).unwrap());
+        let swept = crate::sandbox::stale::sweep_roles(&db, || worktree_folders(&args.config, &args.root));
+        assert_eq!(swept.removed, std::slice::from_ref(&stale), "{:?}", swept.problems);
+        assert!(postgres.stdins.borrow().iter().all(|sql| !sql.contains(&live)), "the live item's role is never dropped");
+    }
+
+    #[test]
+    fn without_a_workspace_the_worktree_folder_is_the_roots_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = loadable(dir.path(), "[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\n");
+        factory_at(&args.root, "o/a", "../own-worktrees");
+        let folders = worktree_folders(&args.config, &args.root).unwrap();
+        assert_eq!(folders.len(), 1);
+        assert!(folders[0].ends_with("own-worktrees"), "{folders:?}");
         // A configuration that cannot be read names no folder.
-        assert!(worktree_folders(&dir.path().join("missing.toml"), &args.root, &unpaired).is_err());
+        assert!(worktree_folders(&dir.path().join("missing.toml"), &args.root).is_err());
     }
 
     #[test]

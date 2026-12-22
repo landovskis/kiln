@@ -393,9 +393,7 @@ fn infra_prepare(cfg: &Config, config: &Path, root: &Path) -> Option<Prepare> {
         Ok(Some(sandbox)) => {
             let sandbox = sandbox.clone();
             let (config, root) = (config.to_path_buf(), root.to_path_buf());
-            // Without a `[workspace]` the daemon's one repository is `cfg`'s.
-            let unpaired = cfg.worktrees.clone();
-            let folders = move || crate::git::repos::worktree_folders(&config, &root, &unpaired);
+            let folders = move || crate::git::repos::worktree_folders(&config, &root);
             Some(Arc::new(move || crate::sandbox::infra::prepare_pass(&sandbox, &folders)))
         }
         Err(problems) => {

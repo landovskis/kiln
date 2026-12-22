@@ -574,19 +574,28 @@ pub(crate) fn renamed<T>(new: Option<T>, old: Option<T>, prefix: &str, new_name:
 /// then have. The one rule for `runner.source_remote` and for the remotes of every repository a sandbox mounts:
 /// - `scheme://userinfo@host/...`: any userinfo at all, even a user name alone, since a token is often put there as the
 ///   user name (`https://<token>@host`, `https://:<token>@host`). The exception is `ssh://`, `git+ssh://` and
-///   `ssh+git://`, where a user name without a password (`ssh://git@host/...`) is how the address names the SSH user.
+///   `ssh+git://`, where a user name without a password (`ssh://git@host/...`, with no `:` or `%` in it) is how the
+///   address names the SSH user. Only a valid scheme before `://` makes the address a URL.
 /// - scp-like `user@host:path`: a password (`user:password@host:path`); `git@host:path` carries none.
 /// - A local path carries none. An `@` after the authority (in the path) is not userinfo.
 pub(crate) fn remote_carries_credentials(address: &str) -> bool {
-    if let Some((scheme, rest)) = address.split_once("://") {
+    if let Some((scheme, rest)) = address.split_once("://").filter(|(scheme, _)| is_url_scheme(scheme)) {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         let Some((userinfo, _host)) = authority.rsplit_once('@') else {
             return false;
         };
         let ssh = ["ssh", "git+ssh", "ssh+git"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
-        return !ssh || userinfo.contains(':');
+        // `%` may encode a `:` (`git%3Atoken`): an SSH user name with one is refused as a password.
+        return !ssh || userinfo.contains([':', '%']);
     }
     address.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
+}
+
+/// A URL scheme (RFC 3986): a letter, then letters, digits, `+`, `-` and `.`. Anything else before `://` (`u:p@host:a`)
+/// makes the address scp-like or a path, not a URL.
+fn is_url_scheme(scheme: &str) -> bool {
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// What to do about an address `remote_carries_credentials` refuses.
