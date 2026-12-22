@@ -102,9 +102,9 @@ What to know:
 - **The live tests.** `cargo test -p kiln-runtime -- --ignored --test-threads 1` proves all of this on real Docker, with a
   made-up key and a stub for the provider. Stop the daemon first and remove `kiln-proxy` and `kiln-postgres` (`docker rm -f`;
   the database's volume stays): the tests use those names, and refuse to start while something has them.
-- **The policy decides which hosts a sandbox may reach**, by `registries` in its `data.json` (which has `github.com` too). The
-  `registries` of `kiln.toml` allow nothing: Kiln only proves, from inside the sandbox, that the first of them answers. To add
-  a host, add it to `data.json`.
+- **The policy decides which hosts a sandbox may reach**, by `registries` in its `data.json` (which has `github.com` and
+  `gitlab.com` too). The `registries` of `kiln.toml` allow nothing: Kiln only proves, from inside the sandbox, that the first
+  of them answers. To add a host, add it to `data.json`.
 - **A changed policy** is taken up by the next pass or gate, which makes `kiln-opa` again; until OPA answers, a few seconds, the
   proxy refuses every request, so change it between runs. A policy file that cannot be read stops Kiln from making sandboxes.
 - **A changed API key** is not taken up by itself: the proxy reads the key when it starts. Correct the file, then run

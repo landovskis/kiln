@@ -26,6 +26,14 @@ test_registry_allowed_while_fetching if {
 	d == {"allow": true, "reason": "allowed"}
 }
 
+# CityLoom's Cargo.lock has a git dependency on gitlab.com.
+test_git_hosts_allowed_while_fetching if {
+	every host in ["github.com", "gitlab.com"] {
+		d := kiln.decision with input as fetch(host)
+		d == {"allow": true, "reason": "allowed"}
+	}
+}
+
 test_unlisted_host_refused_while_fetching if {
 	d := kiln.decision with input as fetch("example.invalid")
 	d == {"allow": false, "reason": "host not in registries"}

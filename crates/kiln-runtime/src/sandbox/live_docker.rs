@@ -34,7 +34,7 @@ use crate::sandbox::{Caller, ExecOutput, ExecUser, Network, Process, Sandbox, Sa
 /// The restricted user of the runner's settings.
 const UID: u32 = 2001;
 /// `sandbox/policy/data.json`'s registries.
-const REGISTRIES: [&str; 4] = ["index.crates.io", "static.crates.io", "registry.npmjs.org", "github.com"];
+const REGISTRIES: [&str; 5] = ["index.crates.io", "static.crates.io", "registry.npmjs.org", "github.com", "gitlab.com"];
 const TUNNEL: &str = "http://kiln-proxy:3128";
 /// A Messages request as Claude sends it, with the placeholder for a key.
 const ASK: &str = r#"curl -sS --max-time 20 -w '\n%{http_code}' -H 'x-api-key: kiln-proxy' -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '{"model":"made-up","max_tokens":9,"messages":[{"role":"user","content":"hello"}]}' http://kiln-proxy:3129/v1/messages"#;
