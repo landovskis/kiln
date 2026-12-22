@@ -24,6 +24,7 @@ use crate::config::RunnerConfig;
 use crate::config::station_key;
 use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
+use crate::sandbox::infra::KEY_REFUSED;
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{KeyForms, Refusal, ScanResult, refused_run, scan_run};
 use crate::sandbox::{CREATE_TIMEOUT, Caller, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
@@ -949,7 +950,7 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
         (Outcome::Failed { .. }, None) => "claude gave no result event".to_string(),
         (Outcome::Failed { .. }, Some(p)) if p.is_error => "claude reported an error".to_string(),
         (Outcome::Failed { .. }, Some(_)) => format!("claude exited with status {status}"),
-        (Outcome::LoginError, _) => "the provider refused the API key".to_string(),
+        (Outcome::LoginError, _) => KEY_REFUSED.to_string(),
         (Outcome::LimitReached { reset_at }, _) => reset_at.map_or("limit reached".to_string(), |t| format!("limit reached; resets at {t}")),
         (Outcome::Succeeded, _) => String::new(),
     };
@@ -1477,6 +1478,9 @@ mod tests {
         let (_dir, store) = new_store();
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
         assert_eq!(run(&Fake::answering(done(signed_out)), &store, &[]).outcome, Outcome::LoginError);
+        // The row says what to do: the proxy reads the key only when it starts.
+        let detail = store.attempts()[0].detail.clone();
+        assert!(detail.contains("the provider refused the API key") && detail.ends_with("docker restart kiln-proxy"), "{detail}");
         let nonzero = Ok(ExecOutput { status: 3, stdout: stream(VALID, "[]", false, "ok"), stderr: String::new() });
         assert!(reason(&run(&Fake::answering(nonzero), &store, &[])).contains("code 3"));
     }

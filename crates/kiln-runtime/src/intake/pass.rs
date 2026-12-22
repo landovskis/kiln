@@ -2666,6 +2666,7 @@ mod tests {
         let out = ClaudeStations { cfg: &cfg, runner: &runner, root: dir.path(), sandbox: &signed_out, store: &store, now: &now, secrets: &[] };
         let Ran::Stop(stop) = out.plan(&i, &texts(), Flow::Code, None) else { panic!("a login error must stop the pass") };
         assert_eq!(stop.phrase, "Claude login failed");
+        assert_eq!(stop.detail, crate::sandbox::infra::KEY_REFUSED);
         // A key the provider refuses, through a whole pass over two issues: it stops at the first.
         let refused = PlannerSandbox {
             answer: String::new(),

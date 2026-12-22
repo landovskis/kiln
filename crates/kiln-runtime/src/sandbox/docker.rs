@@ -37,6 +37,9 @@ const CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "S
 const PIDS_LIMIT: &str = "4096";
 /// Nothing answers there, so no name outside resolves; Docker's embedded DNS still answers container names.
 const DNS: &str = "127.0.0.1";
+/// How much of its log Docker keeps for a sandbox, whose main process prints nothing.
+const LOG_MAX_SIZE: &str = "10m";
+const LOG_MAX_FILES: &str = "3";
 /// The keys `git config --get-regexp` lists of a mounted repository: each remote's URL and push URL.
 const REMOTE_URL_KEYS: &str = r"^remote\..*\.(url|pushurl)$";
 
@@ -158,7 +161,8 @@ impl<R: CommandRunner> Docker<R> {
             5 => return Err(SandboxError::Failed(format!("{src} is not a regular file"))),
             6 => {
                 return Err(SandboxError::Failed(format!(
-                    "{src} is not read: it has other hard links or is root's, not readable by all, in a directory others can write"
+                    "{src} is not read: it has other hard links, or is neither root's nor the restricted user's, or is root's, not readable by all, in a \
+                     directory others can write"
                 )));
             }
             status => return Err(SandboxError::Failed(format!("reading {src} exited {status}"))),
@@ -215,7 +219,8 @@ impl<R: CommandRunner> Docker<R> {
     /// it. git reads the repository's config as it would for any command there (its `.git/config`, the worktree's
     /// `config.worktree`, and what they include), but not the host user's global and system config, which are not mounted
     /// (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`), nor settings handed to Kiln in its environment
-    /// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`). Fail closed: a git that cannot answer refuses too. The error names the
+    /// (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`), nor another file or repository named there instead of this one
+    /// (`GIT_CONFIG`, `GIT_DIR`, `GIT_COMMON_DIR`). Fail closed: a git that cannot answer refuses too. The error names the
     /// key, never the URL. `repo` is absolute.
     ///
     /// What it does not look at: `url.<base>.insteadOf` and `pushInsteadOf` (a rewrite can add a credential to a URL that
@@ -223,7 +228,22 @@ impl<R: CommandRunner> Docker<R> {
     /// A credential put there is still readable in the container.
     fn check_remotes(&self, repo: &std::path::Path) -> Result<(), SandboxError> {
         let unread = |why: String| SandboxError::Failed(format!("the remote URLs of {} could not be read: {why}", repo.display()));
-        let mut args = strings(&["-u", "GIT_CONFIG_PARAMETERS", "-u", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "git", "-C"]);
+        let mut args = strings(&[
+            "-u",
+            "GIT_CONFIG_PARAMETERS",
+            "-u",
+            "GIT_CONFIG_COUNT",
+            "-u",
+            "GIT_CONFIG",
+            "-u",
+            "GIT_DIR",
+            "-u",
+            "GIT_COMMON_DIR",
+            "GIT_CONFIG_GLOBAL=/dev/null",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "git",
+            "-C",
+        ]);
         args.push(repo.to_string_lossy().into_owned());
         args.extend(strings(&["config", "-z", "--get-regexp", REMOTE_URL_KEYS]));
         // `env`: the runner passes no environment of its own.
@@ -298,9 +318,9 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         for (host, _) in spec.read_only_mounts.iter().filter(|(host, _)| is_work_tree(host)) {
             self.check_remotes(host)?;
         }
-        // The database first, so the container never runs without it. A database that was not made is not dropped: its
-        // name may be another's (`create_database` refuses one it does not own), and a half-made one is the role's,
-        // dropped with it.
+        // The database first, so the container never runs without it. One that could not be made is not dropped here. That
+        // is not what protects another sandbox's database: `remove` drops the database of the name it is given, whoever made
+        // it. Unique container names do, since the database's name comes from the container's.
         let url = owner.map(|work_item| self.make_database(work_item, &spec.name)).transpose()?;
         let undo_database = || {
             if url.is_some() {
@@ -444,9 +464,11 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
 ///   the owner's primary group, so whatever is swapped in later is read with that user's rights only;
 /// - `put` replaces the name itself (`mv -T`, which never follows a link at the destination);
 /// - `get` refuses a link or anything but a regular file (5) and reads at most MAX bytes. When root reads, it opens the file
-///   first (no link followed, never blocking on a FIFO) and judges the open file, so a swap after the check changes nothing:
-///   a file with another hard link, or root's own file in a sticky shared directory (which the user could have moved there)
-///   that not everyone may read, is refused (6). Root's world-readable file there (the published bundle) is read.
+///   first (no link followed, never blocking on a FIFO) and judges the open file, so a swap after the check changes nothing.
+///   Refused (6) are a file with another hard link, a file whose owner is neither root nor the restricted user (the account
+///   `station` that the setup makes; without it, root alone), whoever may read it, and root's own file in a sticky shared
+///   directory (which the user could have moved there) that not everyone may read. Root's world-readable file there (the
+///   published bundle) is read.
 const TRANSFER_SCRIPT: &str = r#"set -eu
 mode=$1 tmp=$2 file=$3 path=$4 max=${5:-0}
 who=0 shared=0 d=
@@ -485,6 +507,8 @@ get)
       sysopen(my $f, $p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit($!{ENOENT} ? 4 : $!{ELOOP} ? 5 : 1);
       my @s = stat($f) or exit 1;
       -f _ or exit 5;
+      my $station = getpwnam("station");
+      exit 6 if $s[4] != 0 && !(defined $station && $s[4] == $station);
       exit 6 if $s[3] != 1 || ($shared && $s[4] == 0 && !($s[2] & 4));
       fcntl($f, F_SETFL, fcntl($f, F_GETFL, 0) & ~O_NONBLOCK) or exit 1;
       binmode $f; binmode STDOUT;
@@ -625,12 +649,19 @@ fn create_args(name: &str, network: &str, layout: &Layout) -> Vec<String> {
     args.extend(strings(&["--security-opt", "no-new-privileges", "--pids-limit", PIDS_LIMIT, "--memory", &layout.memory, "--cpus", &layout.cpus]));
     // The image is built locally: a missing one is an error, never a pull of whatever a registry has under that name.
     args.extend(strings(&["--dns", DNS, "--pull", "never"]));
+    args.extend(log_limits(LOG_MAX_SIZE, LOG_MAX_FILES));
     // `--mount`, not `-v`: a source that is missing fails the create instead of becoming an empty directory.
     for (src, dst) in &layout.mounts {
         args.extend(["--mount".to_string(), format!("type=bind,src={src},dst={dst},readonly")]);
     }
     args.extend([layout.image.clone(), "sleep".to_string(), "infinity".to_string()]);
     args
+}
+
+/// The options that bound what Docker keeps of a container's output, which is without limit otherwise. They are the
+/// `json-file` driver's, so it is named: the daemon's own default may be a driver that refuses them.
+pub(super) fn log_limits(max_size: &str, max_files: &str) -> Vec<String> {
+    strings(&["--log-driver", "json-file", "--log-opt", &format!("max-size={max_size}"), "--log-opt", &format!("max-file={max_files}")])
 }
 
 /// Writes `env` as a `--env-file` (`KEY=VALUE` lines, read literally) into a fresh directory only this user can enter, the
@@ -862,6 +893,12 @@ mod tests {
         "127.0.0.1",
         "--pull",
         "never",
+        "--log-driver",
+        "json-file",
+        "--log-opt",
+        "max-size=10m",
+        "--log-opt",
+        "max-file=3",
     ];
 
     /// A bind mount as `create` passes it.
@@ -984,6 +1021,12 @@ mod tests {
                 "GIT_CONFIG_PARAMETERS",
                 "-u",
                 "GIT_CONFIG_COUNT",
+                "-u",
+                "GIT_CONFIG",
+                "-u",
+                "GIT_DIR",
+                "-u",
+                "GIT_COMMON_DIR",
                 "GIT_CONFIG_GLOBAL=/dev/null",
                 "GIT_CONFIG_NOSYSTEM=1",
                 "git",
@@ -1095,6 +1138,37 @@ mod tests {
         let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
         let Err(SandboxError::Failed(why)) = docker.check_remotes(&repo) else { panic!("not refused") };
         assert!(why.contains("remote.extra.url") && !why.contains("made-up-token"), "{why}");
+    }
+
+    /// Runs what it is given on the host with one more environment variable, as if Kiln had been started with it.
+    struct WithEnv(String);
+
+    impl CommandRunner for WithEnv {
+        fn run(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
+            let mut all = strings(&[&self.0, program]);
+            all.extend(args.iter().cloned());
+            crate::sandbox::Process.run("env", &all, stdin, timeout)
+        }
+    }
+
+    #[test]
+    fn a_remote_url_is_checked_whatever_git_variable_kiln_was_started_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, other) = (dir.path().join("repo"), dir.path().join("other"));
+        for (at, url) in [(&repo, "https://made-up-token@example.test/o/r.git"), (&other, "git@example.test:o/r.git")] {
+            std::fs::create_dir_all(at).unwrap();
+            host_git(at, &["init", "-q", "-b", "main"]);
+            host_git(at, &["config", "remote.origin.url", url]);
+        }
+        let empty = dir.path().join("empty");
+        std::fs::write(&empty, "").unwrap();
+        let other_git = other.join(".git").display().to_string();
+        // Each makes `git config` read something other than the repository's own config.
+        for variable in [format!("GIT_CONFIG={}", empty.display()), format!("GIT_DIR={other_git}"), format!("GIT_COMMON_DIR={other_git}")] {
+            let docker = Docker::new(WithEnv(variable.clone()), Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+            let checked = docker.check_remotes(&repo);
+            assert!(matches!(&checked, Err(SandboxError::Failed(why)) if why.contains("remote.origin.url")), "{variable}: {checked:?}");
+        }
     }
 
     #[test]
@@ -1563,7 +1637,7 @@ mod tests {
         assert_eq!(got, Err(SandboxError::NotFound));
         assert_eq!(calls.last().unwrap(), &rm);
         // 6: root would be reading a file the user could have planted (another hard link, or root's in a shared directory).
-        for (status, says) in [(3, "link"), (5, "not a regular file"), (6, "other hard links or is root's"), (1, "exited 1")] {
+        for (status, says) in [(3, "link"), (5, "not a regular file"), (6, "other hard links, or"), (1, "exited 1")] {
             let (got, calls) = run(vec![mktemp(), out(status, "", ""), ok()]);
             assert!(matches!(&got, Err(SandboxError::Failed(m)) if m.contains(says)), "{status}: {got:?}");
             assert_eq!(calls.last().unwrap(), &rm);
@@ -1720,8 +1794,14 @@ mod tests {
         assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", link]).status, 0);
         for src in ["/tmp/hl", "/tmp/rootfile"] {
             let refused = docker.get_file(&name, src, 100);
-            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("other hard links or is root's")), "{src}: {refused:?}");
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("other hard links, or")), "{src}: {refused:?}");
         }
+        // In the sticky /tmp the restricted user's own file is read; a third account's is not, though root could read it.
+        let owned = "for u in 2001 3001; do echo $u > /tmp/of-$u && chown $u:$u /tmp/of-$u && chmod 600 /tmp/of-$u; done";
+        assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", owned]).status, 0);
+        assert_eq!(docker.get_file(&name, "/tmp/of-2001", 100).unwrap(), b"2001\n");
+        let refused = docker.get_file(&name, "/tmp/of-3001", 100);
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("neither root's nor the restricted user's")), "{refused:?}");
         // A directory of a uid with no account is read as that uid with the group `nobody`.
         assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", "mkdir /tmp/y && echo z > /tmp/y/f && chown -R 3001:3001 /tmp/y"]).status, 0);
         assert_eq!(docker.get_file(&name, "/tmp/y/f", 100).unwrap(), b"z\n");

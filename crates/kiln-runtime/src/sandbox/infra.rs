@@ -4,7 +4,9 @@
 //! safe to call at every start and before every pass. A container is current when its image reference and its
 //! `kiln.version` label are what Kiln would run now (and, for the proxy, `GET /health` reports this Kiln's commit). The
 //! label is the image's tag and a hash of the whole `docker run` argument vector, so a changed setting (the admin port,
-//! the policy folder, the daemon's user, the egress subnet) recreates the container just as a new image does. A container
+//! the policy folder, the daemon's user, the egress subnet) recreates the container just as a new image does. OPA's covers
+//! the policy's files too, which OPA reads only when it starts. The proxy reads the API key only when it starts as well,
+//! but a label is no place for anything made from a key: a corrected key takes `KEY_REFUSED`'s restart. A container
 //! that is not current is removed and made again; the database's named volume (`kiln-postgres-data`) is kept, and so is
 //! the proxy's usage folder. A current container that is stopped is started.
 //!
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::db::{Db, superuser_password};
-use super::docker::{daemon_says, failure, strings};
+use super::docker::{daemon_says, failure, log_limits, strings};
 use super::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER};
 use super::stale::sweep_roles;
 use super::{CREATE_TIMEOUT, CommandRunner, ExecOutput, Process, QUICK_TIMEOUT};
@@ -68,6 +70,10 @@ const PASSWORD_PATH: &str = "/run/kiln/postgres-password";
 const POSTGRES_CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"];
 /// The script that builds `kiln-proxy:<commit>`.
 const BUILD_SCRIPT: &str = "crates/kiln-runtime/sandbox/build-proxy-image.sh";
+/// How much of its log Docker keeps for each infrastructure container (250 MB in all). OPA's holds every decision: it is
+/// the record of what the sandboxes were allowed and refused.
+const LOG_MAX_SIZE: &str = "50m";
+const LOG_MAX_FILES: &str = "5";
 /// How long `ensure` waits for another process's `ensure` to finish.
 const LOCK_WAIT: Duration = Duration::from_secs(600);
 /// How often a readiness check is repeated.
@@ -87,6 +93,10 @@ pub(crate) struct Infra {
     /// its registrations, and a database made again its networks.
     pub changed: bool,
 }
+
+/// What to do about a key the provider refused. The proxy reads the key when it starts, and forgets its registrations when
+/// it is restarted: a station that is running then is refused everything until its run ends.
+pub(crate) const KEY_REFUSED: &str = "the provider refused the API key: correct the file [sandbox].api_key_file names, then, between runs (a running station loses its access), docker restart kiln-proxy";
 
 /// The names of everything `ensure` keeps; Kiln's own, others only in the live test.
 struct Names {
@@ -195,14 +205,17 @@ struct Spec {
     image: String,
     options: Vec<String>,
     command: Vec<String>,
+    /// A hash of the files it reads only when it starts (`policy_hash`), or empty. Never of a secret: it ends up in a label.
+    contents: String,
 }
 
 impl Spec {
     /// The `kiln.version` label: the image's tag, then the first 12 hex digits of the SHA-256 of everything else `run`
-    /// passes, so that any change to how Kiln runs the container makes it out of date.
+    /// passes and of `contents`, so that any change to how Kiln runs the container makes it out of date.
     fn version(&self) -> String {
         let mut hash = Sha256::new();
-        for part in [&self.name, &self.image].into_iter().chain(&self.options).chain([&String::new()]).chain(&self.command) {
+        let none = String::new();
+        for part in [&self.name, &self.image].into_iter().chain(&self.options).chain([&none]).chain(&self.command).chain([&none, &self.contents]) {
             hash.update(part.as_bytes());
             hash.update([0]);
         }
@@ -280,6 +293,7 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     let client = proxy_client(cfg)?;
     let db = Db::from_config(Process, cfg)?.in_container(&plan.names.postgres);
     let db_secret = SecretString::from_owner_only_file(&cfg.db_secret_file)?;
+    let policy = policy_hash(&cfg.policy_dir)?;
     check_engine(runner)?;
 
     private_dir(&cfg.state_dir, false)?;
@@ -293,7 +307,7 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     let usage = cfg.state_dir.join("usage");
     private_dir(&usage, true)?;
 
-    infra.ensure_container(&infra.opa_spec()?)?;
+    infra.ensure_container(&infra.opa_spec(policy)?)?;
     infra.ensure_container(&infra.postgres_spec(&password)?)?;
     infra.await_postgres()?;
     infra.ensure_proxy(&infra.proxy_spec(&usage, &subnet)?, &client)?;
@@ -459,7 +473,8 @@ impl Infrastructure<'_> {
         Ok(subnet)
     }
 
-    fn opa_spec(&self) -> Result<Spec, String> {
+    /// OPA, which loads the policy when it starts and does not watch it: `policy_hash` makes it again when the policy changes.
+    fn opa_spec(&self, policy_hash: String) -> Result<Spec, String> {
         let names = &self.plan.names;
         let policy = mount_source(&self.cfg.policy_dir)?;
         let mut options = hardened(&names.egress);
@@ -468,7 +483,7 @@ impl Infrastructure<'_> {
         // OPA otherwise calls out to check for a newer version.
         let command =
             strings(&["run", "--server", "--disable-telemetry", "--addr", &addr, "--log-level", "info", "--set", "decision_logs.console=true", "/policy"]);
-        Ok(Spec { name: names.opa.clone(), image: OPA_IMAGE.into(), options, command })
+        Ok(Spec { name: names.opa.clone(), image: OPA_IMAGE.into(), options, command, contents: policy_hash })
     }
 
     /// Postgres, read-only but for its volume and the folders its entrypoint and server write (`/run/postgresql`,
@@ -493,7 +508,7 @@ impl Infrastructure<'_> {
             "--env",
             &format!("POSTGRES_PASSWORD_FILE={PASSWORD_PATH}"),
         ]));
-        Ok(Spec { name: names.postgres.clone(), image: POSTGRES_IMAGE.into(), options, command: vec![] })
+        Ok(Spec { name: names.postgres.clone(), image: POSTGRES_IMAGE.into(), options, command: vec![], contents: String::new() })
     }
 
     fn proxy_spec(&self, usage: &Path, admin_from: &str) -> Result<Spec, String> {
@@ -531,7 +546,7 @@ impl Infrastructure<'_> {
             "--admin-from",
             admin_from,
         ]);
-        Ok(Spec { name: names.proxy.clone(), image: self.plan.proxy_image.clone(), options, command })
+        Ok(Spec { name: names.proxy.clone(), image: self.plan.proxy_image.clone(), options, command, contents: String::new() })
     }
 
     /// Makes sure the container runs as `spec` says: left alone when it is current and running, started when it is
@@ -652,7 +667,41 @@ impl Infrastructure<'_> {
 
 /// The options every infrastructure container is run with.
 fn hardened(network: &str) -> Vec<String> {
-    strings(&["--restart", "unless-stopped", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"])
+    let mut options = strings(&["--restart", "unless-stopped", "--network", network, "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]);
+    options.extend(log_limits(LOG_MAX_SIZE, LOG_MAX_FILES));
+    options
+}
+
+/// A SHA-256 over the name and contents of every file OPA loads from the policy folder: the ones it knows by their ending,
+/// in the folder and any below it, links followed as OPA follows them. Anything that cannot be read is an error.
+fn policy_hash(dir: &Path) -> Result<String, String> {
+    fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+        let unread = |path: &Path, e: std::io::Error| format!("the policy {} cannot be read: {e}", path.display());
+        for entry in fs::read_dir(dir).map_err(|e| unread(dir, e))? {
+            let path = entry.map_err(|e| unread(dir, e))?.path();
+            let name = path.to_string_lossy();
+            let loaded = [".rego", ".json", ".yaml", ".yml", ".tar.gz"].iter().any(|ending| name.ends_with(ending));
+            match fs::metadata(&path) {
+                Ok(facts) if facts.is_dir() => collect(&path, files)?,
+                Err(e) if loaded => return Err(unread(&path, e)),
+                _ if loaded => files.push(path),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    collect(dir, &mut files)?;
+    files.sort();
+    let mut all = Sha256::new();
+    for path in files {
+        let contents = fs::read(&path).map_err(|e| format!("the policy {} cannot be read: {e}", path.display()))?;
+        let name = path.strip_prefix(dir).unwrap_or(&path).as_os_str().as_encoded_bytes();
+        // Two digests of a fixed length each: no name or contents can pass for another file's.
+        all.update(Sha256::digest(name));
+        all.update(Sha256::digest(&contents));
+    }
+    Ok(all.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A host path as `-v` takes it: absolute, and without the `:` and `,` that `-v` would read as separators.
@@ -934,6 +983,9 @@ mod tests {
             for (flag, value) in [("--restart", "unless-stopped"), ("--cap-drop", "ALL"), ("--security-opt", "no-new-privileges")] {
                 assert_eq!(values(&c.args, flag), [value], "{name} {flag}");
             }
+            // The options are json-file's: named, so that a daemon with another default does not refuse them.
+            assert_eq!(values(&c.args, "--log-driver"), ["json-file"], "{name}");
+            assert_eq!(values(&c.args, "--log-opt"), ["max-size=50m", "max-file=5"], "{name}");
         }
         drop(world);
 
@@ -1057,6 +1109,57 @@ mod tests {
         assert!(values(&world.containers["kiln-postgres"].args, "-v").contains(&"kiln-postgres-data:/var/lib/postgresql"));
         assert!(world.volumes.contains("kiln-postgres-data"));
         assert!(!world.log.iter().any(|a| a[0] == "volume"), "the volume is never touched");
+    }
+
+    #[test]
+    fn a_changed_policy_makes_opa_again_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        std::fs::write(cfg.policy_dir.join("kiln.rego"), "package kiln\n").unwrap();
+        std::fs::write(cfg.policy_dir.join("data.json"), r#"{"registries": []}"#).unwrap();
+        std::fs::create_dir(cfg.policy_dir.join("more")).unwrap();
+        std::fs::write(cfg.policy_dir.join("more/extra.yaml"), "a: 1\n").unwrap();
+        let fake = fake();
+        ensure_in(&fake, &cfg).unwrap();
+        let ensured = |what: &str, expected: &[&str]| {
+            fake.0.borrow_mut().log.clear();
+            ensure_in(&fake, &cfg).unwrap();
+            assert_eq!(changes(&fake), expected, "{what}");
+        };
+        ensured("nothing changed", &[]);
+        // What OPA does not load does not count: Finder's own file, a note.
+        std::fs::write(cfg.policy_dir.join(".DS_Store"), "x").unwrap();
+        std::fs::write(cfg.policy_dir.join("README.md"), "x").unwrap();
+        ensured("files OPA does not load", &[]);
+        let again = ["rm --force kiln-opa", "run --detach --name kiln-opa"];
+        std::fs::write(cfg.policy_dir.join("data.json"), r#"{"registries": ["registry.example.test"]}"#).unwrap();
+        ensured("the data", &again);
+        std::fs::write(cfg.policy_dir.join("kiln.rego"), "package kiln\n\ndefault x := 1\n").unwrap();
+        ensured("the policy", &again);
+        std::fs::write(cfg.policy_dir.join("more/extra.yaml"), "a: 2\n").unwrap();
+        ensured("a file in a folder below", &again);
+        std::fs::rename(cfg.policy_dir.join("more/extra.yaml"), cfg.policy_dir.join("more/other.yaml")).unwrap();
+        ensured("another name", &again);
+        std::fs::remove_file(cfg.policy_dir.join("more/other.yaml")).unwrap();
+        ensured("a file gone", &again);
+        ensured("nothing changed since", &[]);
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_read_is_an_error_before_anything_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        // A link to nothing, which no user can read (root, too, may run the tests).
+        std::os::unix::fs::symlink(dir.path().join("missing"), cfg.policy_dir.join("kiln.rego")).unwrap();
+        let fake = fake();
+        let err = ensure_in(&fake, &cfg).err().unwrap();
+        assert!(err.contains("kiln.rego"), "{err}");
+        assert!(fake.0.borrow().log.is_empty() && !cfg.state_dir.exists(), "nothing was made or asked");
+        // No folder at all.
+        std::fs::remove_dir_all(&cfg.policy_dir).unwrap();
+        let err = ensure_in(&fake, &cfg).err().unwrap();
+        assert!(err.contains(&cfg.policy_dir.display().to_string()), "{err}");
+        assert!(fake.0.borrow().log.is_empty());
     }
 
     #[test]
@@ -1202,7 +1305,10 @@ mod tests {
         let _cleanup = Throwaway(Names::prefixed(&prefix));
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config(dir.path());
-        cfg.policy_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy"));
+        // A copy of the default policy, since the test changes it.
+        const DATA: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy/data.json"));
+        std::fs::write(cfg.policy_dir.join("data.json"), DATA).unwrap();
+        std::fs::write(cfg.policy_dir.join("kiln.rego"), include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy/kiln.rego"))).unwrap();
         cfg.admin_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let proxy_image = std::env::var("KILN_LIVE_PROXY_IMAGE").unwrap_or_else(|_| format!("kiln-proxy:{PROXY_VERSION}"));
         let proxy_version = proxy_image.rsplit_once(':').unwrap().1.to_string();
@@ -1239,6 +1345,13 @@ mod tests {
         ensure_live().unwrap();
         assert_eq!(id(&n.opa), ids[0]);
         assert!(state(&n.opa).starts_with("running "));
+
+        // A changed policy makes OPA again, and OPA answers by the new one (asked from the proxy's network).
+        std::fs::write(cfg.policy_dir.join("data.json"), DATA.replace("registry.npmjs.org", "registry.example.test")).unwrap();
+        ensure_live().unwrap();
+        assert_ne!(id(&n.opa), ids[0], "OPA was made again");
+        assert_eq!([&n.postgres, &n.proxy].map(|name| id(name)).to_vec(), ids[1..], "the others are left alone");
+        let ids = [&n.opa, &n.postgres, &n.proxy].map(|name| id(name)).to_vec();
 
         // Postgres of another version (a container on the same volume with an older label) is made again, and the volume
         // with the role in it is kept.

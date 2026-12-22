@@ -1255,13 +1255,15 @@ fn parse_sandbox(
         Some(_) => return Err(vec!["sandbox must be a table".to_string()]),
     };
     let mut problems = Vec::new();
+    // An empty or relative HOME would make `~/x` a path relative to wherever Kiln was started.
+    let home = home.filter(|h| h.is_absolute());
     // An absolute path, or one under `~/`; `None` (with a problem) otherwise.
     let expand = |text: &str, key: &str, problems: &mut Vec<String>| -> Option<PathBuf> {
         if let Some(rest) = text.strip_prefix("~/") {
             return match home {
                 Some(home) => Some(home.join(rest)),
                 None => {
-                    problems.push(format!("sandbox.{key} needs the home directory, and HOME is not set"));
+                    problems.push(format!("sandbox.{key} needs the home directory, and HOME is not set to an absolute path"));
                     None
                 }
             };
@@ -2842,7 +2844,12 @@ mod tests {
         let problems = sandbox_of(&sandbox_body(d, "state_dir = \"relative\"\n"), None, true).unwrap_err();
         assert_eq!(problems, ["sandbox.state_dir must be an absolute path, or start with ~/"]);
         let problems = sandbox_of(&sandbox_body(d, ""), None, true).unwrap_err();
-        assert_eq!(problems, ["sandbox.state_dir needs the home directory, and HOME is not set"]);
+        assert_eq!(problems, ["sandbox.state_dir needs the home directory, and HOME is not set to an absolute path"]);
+        // An empty or relative HOME would make a path relative to wherever Kiln was started.
+        for home in ["", "home/kiln"] {
+            let problems = sandbox_of(&sandbox_body(d, ""), Some(home), true).unwrap_err();
+            assert_eq!(problems, ["sandbox.state_dir needs the home directory, and HOME is not set to an absolute path"], "{home:?}");
+        }
     }
 
     #[test]

@@ -100,11 +100,11 @@ fn tunnel_probe(host: &str) -> Vec<String> {
     strings(&["curl", "-sS", "-o", "/dev/null", "-w", "%{http_connect} %{http_code}", "--max-time", "10", "-x", &proxy, &url])
 }
 
-/// A CONNECT for the canary sent to the tunnel as a plain request, so that the refusal's body (its reason) is printed,
-/// then a line with the status. (`curl -x` never shows the body of a refused CONNECT.)
-fn connect_probe() -> Vec<String> {
+/// A CONNECT for `host` sent to the tunnel as a plain request, so that the refusal's body (its reason) is printed, then a
+/// line with the status. (`curl -x` never shows the body of a refused CONNECT.)
+fn connect_probe(host: &str) -> Vec<String> {
     let url = format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}/");
-    let target = format!("{CANARY}:443");
+    let target = if host.contains(':') { host.to_string() } else { format!("{host}:443") };
     strings(&["curl", "-sS", "--max-time", "5", "--noproxy", "*", "-X", "CONNECT", "--request-target", &target, "-w", "\n%{http_code}", &url])
 }
 
@@ -237,7 +237,8 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
     }
 
     /// Removes `network` if it is one of Kiln's (by its name and labels) and nothing but the proxy and the database is on
-    /// it, taking those off first. Whether it was removed. For the sweep, which knows no prepare is under way.
+    /// it, taking those off first. Whether it was removed. For a caller that knows no prepare of it is under way: the sweep, and
+    /// `forget` for a container's own network.
     pub(crate) fn remove_if_idle(&self, network: &str) -> Result<bool, SandboxError> {
         let Some(facts) = self.network_facts(network)? else { return Ok(false) };
         let labels = facts.labels.unwrap_or_default();
@@ -536,14 +537,22 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
                     let output = self.probe(name, tunnel_probe(first))?;
                     let (connect, code) = output.stdout.trim().split_once(' ').unwrap_or(("", ""));
                     if !(output.status == 0 && connect == "200" && !code.is_empty() && code != "000") {
+                        // Refused: asked again for the reason, which tells a policy without this host from one that is down.
+                        let reason = match connect {
+                            "403" => match self.reply(name, connect_probe(first))? {
+                                Reply::Refused(reason) => format!("; the proxy refused it: {reason}"),
+                                _ => String::new(),
+                            },
+                            _ => String::new(),
+                        };
                         return unproven(format!(
-                            "the registry {first} was not reached through the proxy (curl exited {}: {})",
+                            "the registry {first} was not reached through the proxy (curl exited {}: {}){reason}",
                             output.status,
                             output.stdout.trim()
                         ));
                     }
                 }
-                match self.reply(name, connect_probe())? {
+                match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_POLICY_REFUSAL => {}
                     other => return unproven(format!("the policy did not refuse {CANARY} ({other:?})")),
                 }
@@ -553,13 +562,13 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
                     Reply::Refused(reason) if reason == PROVIDER_POLICY_REFUSAL => {}
                     other => return unproven(format!("the provider port did not answer as for a caller in Provider ({other:?})")),
                 }
-                match self.reply(name, connect_probe())? {
+                match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_STATE_REFUSAL => {}
                     other => return unproven(format!("the tunnel did not refuse as for a caller outside Registries ({other:?})")),
                 }
             }
             Network::None => {
-                match self.reply(name, connect_probe())? {
+                match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_STATE_REFUSAL || reason == NOT_REGISTERED => {}
                     Reply::Unreached => {}
                     other => return unproven(format!("the tunnel did not refuse ({other:?})")),
@@ -660,6 +669,14 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         })
     }
 
+    /// Removes the network that is the container's own (`Owner::Container`), if it has one and is off it. The name alone does
+    /// not tell: a work item's slug may begin with `c-` too, so its label must name this container.
+    fn remove_own_network(&self, name: &str) -> Result<bool, SandboxError> {
+        let network = format!("{CONTAINER_NETWORK_PREFIX}{name}");
+        let labels = self.network_facts(&network)?.and_then(|f| f.labels).unwrap_or_default();
+        if labels.get(CONTAINER_LABEL).map(String::as_str) != Some(name) { Ok(false) } else { self.remove_if_idle(&network) }
+    }
+
     /// Takes the database off every work item network where no container left needs it. Errors only leave it on.
     fn release_database(&self) -> Result<(), SandboxError> {
         let output = self.docker(&strings(&["inspect", "--format", "{{json .NetworkSettings.Networks}}", POSTGRES_CONTAINER]))?;
@@ -737,9 +754,13 @@ impl<R: CommandRunner, P: ProxyAdmin> NetworkControl for DockerNetworks<R, P> {
         if let Err(e) = self.proxy.unregister(name) {
             eprintln!("kiln: {name} was not unregistered from the proxy: {e}");
         }
-        // The network stays: another process may be preparing it. The sweep removes networks nobody uses.
         if let Err(e) = self.release_database() {
             eprintln!("kiln: the database's networks were not checked after {name}: {e:?}");
+        }
+        // A work item's network stays: another process may be preparing it. The sweep removes networks nobody uses. The
+        // container's own is no other process's, and would only hold one of Docker's address ranges until then.
+        if let Err(e) = self.remove_own_network(name) {
+            eprintln!("kiln: the network of {name} was not removed, the sweep does it later: {}", describe(&e));
         }
     }
 }
@@ -849,6 +870,8 @@ mod tests {
         silent: bool,
         /// Another creator makes the network between this one's look and its `network create`.
         race_create: bool,
+        /// The proxy cannot ask its policy, and says this.
+        policy_down: Option<&'static str>,
         /// Every proof command fails as if curl were missing.
         no_curl: bool,
         /// Network name → what `{{.Created.Unix}}` prints for it; `0` (long ago) when not set.
@@ -951,6 +974,9 @@ mod tests {
                 };
             }
             let state = self.reach(container).map(|ip| self.state_of(ip));
+            if let (Some(why), Some(Some(State::Registries))) = (self.policy_down, state) {
+                return if argv.iter().any(|a| a == "-x") { done(56, "403 000") } else { done(0, &format!("{why}\n\n403")) };
+            }
             if argv.iter().any(|a| a == "-x") {
                 let host = url.strip_prefix("https://").unwrap().trim_end_matches('/');
                 return match state {
@@ -1220,7 +1246,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            connect_probe(),
+            connect_probe(CANARY),
             strings(&[
                 "curl",
                 "-sS",
@@ -1403,7 +1429,7 @@ mod tests {
         networks(&world).set(name, &registries()).unwrap();
         assert_eq!(
             log_of(&world),
-            [inspect(name), format!("proxy state {name} Registries"), exec(name, tunnel_probe("registry.npmjs.org")), exec(name, connect_probe()),]
+            [inspect(name), format!("proxy state {name} Registries"), exec(name, tunnel_probe("registry.npmjs.org")), exec(name, connect_probe(CANARY)),]
                 .into_iter()
                 .chain(no_way_out(name, &net_of("WI-12")))
                 .collect::<Vec<_>>()
@@ -1412,7 +1438,7 @@ mod tests {
         assert_eq!(
             log_of(&world),
             [
-                vec![inspect(name), format!("proxy state {name} Provider"), exec(name, provider_probe()), exec(name, connect_probe())],
+                vec![inspect(name), format!("proxy state {name} Provider"), exec(name, provider_probe()), exec(name, connect_probe(CANARY))],
                 no_way_out(name, &net_of("WI-12"))
             ]
             .concat()
@@ -1422,7 +1448,7 @@ mod tests {
         assert_eq!(
             log_of(&world),
             [
-                vec![inspect(name), format!("proxy state {name} None"), exec(name, connect_probe()), exec(name, provider_probe())],
+                vec![inspect(name), format!("proxy state {name} None"), exec(name, connect_probe(CANARY)), exec(name, provider_probe())],
                 no_way_out(name, &net_of("WI-12"))
             ]
             .concat()
@@ -1438,7 +1464,7 @@ mod tests {
         log_of(&world);
         networks(&world).set("kiln-gate-1-a", &Network::Registries(vec![])).unwrap();
         let log = log_of(&world);
-        assert_eq!(log[2..], [vec![exec("kiln-gate-1-a", connect_probe())], no_way_out("kiln-gate-1-a", &net_of("WI-12"))].concat());
+        assert_eq!(log[2..], [vec![exec("kiln-gate-1-a", connect_probe(CANARY))], no_way_out("kiln-gate-1-a", &net_of("WI-12"))].concat());
     }
 
     #[test]
@@ -1468,7 +1494,7 @@ mod tests {
         let log = log_of(&world);
         assert_eq!(log[..3], [inspect(name), format!("proxy state {name} None"), format!("docker network disconnect {net} {name}")]);
         // Disconnected, nothing answers: the proxy's name does not even resolve.
-        assert_eq!(log[3..], [vec![exec(name, connect_probe()), exec(name, provider_probe())], no_way_out(name, &net)].concat());
+        assert_eq!(log[3..], [vec![exec(name, connect_probe(CANARY)), exec(name, provider_probe())], no_way_out(name, &net)].concat());
         assert!(!world.borrow().members(&net).contains(&name.to_string()));
         // A second None does not disconnect again.
         networks(&world).set(name, &Network::None).unwrap();
@@ -1487,6 +1513,28 @@ mod tests {
             ]
         );
         assert_eq!(world.borrow().registered[name].state, State::Provider);
+    }
+
+    #[test]
+    fn a_registry_the_proxy_refuses_fails_the_proof_with_the_proxys_reason() {
+        type Spoil = fn(&mut World);
+        let cases: [(Spoil, &str); 2] = [
+            (|w| w.allowed.clear(), "host not in registries"),
+            (|w| w.policy_down = Some("policy unavailable: io: Connection refused"), "policy unavailable: io: Connection refused"),
+        ];
+        for (spoil, reason) in cases {
+            let world = World::new();
+            create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
+            spoil(&mut world.borrow_mut());
+            let Err(SandboxError::Failed(said)) = networks(&world).set("kiln-gate-1-a", &registries()) else { panic!("not refused") };
+            assert!(said.contains("registry.npmjs.org") && said.contains(reason), "{said}");
+        }
+        // One that was not refused (the registry is down behind the proxy, say) has no reason to add, and none is asked for.
+        let world = World::new();
+        create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
+        world.borrow_mut().no_curl = true;
+        assert!(networks(&world).set("kiln-gate-1-a", &registries()).is_err());
+        assert!(!log_of(&world).iter().any(|l| l.contains("--request-target registry.npmjs.org:443")));
     }
 
     #[test]
@@ -1573,6 +1621,7 @@ mod tests {
         world.borrow_mut().remove_container("kiln-gate-1-a");
         log_of(&world);
         networks(&world).forget("kiln-gate-1-a");
+        let looked_for_its_own = |name: &str| format!("docker network inspect --format {NETWORK_FORMAT} kiln-net-c-{name}");
         assert_eq!(
             log_of(&world),
             [
@@ -1580,18 +1629,19 @@ mod tests {
                 postgres_networks.clone(),
                 members.clone(),
                 "docker inspect --format {{index .Config.Labels \"kiln.database\"}} kiln-gate-2-a kiln-implement-3-b".to_string(),
+                looked_for_its_own("kiln-gate-1-a"),
             ]
         );
         // The last with a database goes: the database leaves; the network stays for the station and is never removed here.
         world.borrow_mut().remove_container("kiln-gate-2-a");
         networks(&world).forget("kiln-gate-2-a");
         let log = log_of(&world);
-        assert_eq!(log.last().unwrap(), &format!("docker network disconnect {net} kiln-postgres"));
+        assert_eq!(log[log.len() - 2..], [format!("docker network disconnect {net} kiln-postgres"), looked_for_its_own("kiln-gate-2-a")]);
         assert_eq!(world.borrow().members(&net), ["kiln-proxy", "kiln-implement-3-b"]);
         // The last container goes: unregistered, the network kept (the sweep removes it).
         world.borrow_mut().remove_container("kiln-implement-3-b");
         networks(&world).forget("kiln-implement-3-b");
-        assert_eq!(log_of(&world), ["proxy unregister kiln-implement-3-b".to_string(), postgres_networks]);
+        assert_eq!(log_of(&world), ["proxy unregister kiln-implement-3-b".to_string(), postgres_networks, looked_for_its_own("kiln-implement-3-b")]);
         assert_eq!(world.borrow().members(&net), ["kiln-proxy"]);
         assert!(world.borrow().registered.is_empty());
         // No database at all: only the registration goes.
@@ -1599,6 +1649,29 @@ mod tests {
         world.borrow_mut().containers.remove(POSTGRES_CONTAINER);
         networks(&world).forget("kiln-unknown");
         assert_eq!(log_of(&world)[0], "proxy unregister kiln-unknown");
+    }
+
+    #[test]
+    fn forget_removes_a_containers_own_network_and_never_a_work_items() {
+        let world = World::new();
+        let own = create(&world, "kiln-selfcheck-1-a", &Caller::station(None, "selfcheck"), true);
+        let work_item = create(&world, "kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
+        assert_eq!(own, "kiln-net-c-kiln-selfcheck-1-a");
+        // Not while the container is on it (its removal failed).
+        networks(&world).forget("kiln-selfcheck-1-a");
+        assert!(world.borrow().networks.contains_key(&own));
+        world.borrow_mut().remove_container("kiln-selfcheck-1-a");
+        networks(&world).forget("kiln-selfcheck-1-a");
+        assert!(!world.borrow().networks.contains_key(&own), "nothing else uses it, so it does not wait for the sweep");
+        world.borrow_mut().remove_container("kiln-gate-1-a");
+        networks(&world).forget("kiln-gate-1-a");
+        assert!(world.borrow().networks.contains_key(&work_item), "another process may be preparing it");
+        // A network of that name which is a work item's (its slug can begin with `c-`), or another container's: kept.
+        for owner in [("kiln.work_item", "c-kiln-gate-2-a"), ("kiln.container", "kiln-gate-3-a")] {
+            world.borrow_mut().networks.insert("kiln-net-c-kiln-gate-2-a".into(), (true, labels(&[owner]), vec![]));
+            networks(&world).forget("kiln-gate-2-a");
+            assert!(world.borrow().networks.contains_key("kiln-net-c-kiln-gate-2-a"), "{owner:?}");
+        }
     }
 
     #[test]
