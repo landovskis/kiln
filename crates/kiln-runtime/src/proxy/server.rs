@@ -1,9 +1,10 @@
 //! `kiln-runtime proxy`: three listeners (the registry tunnel, the provider forwarder and the admin API), a thread per
-//! connection, at most 256 connections at once across all three; the rest are answered 503.
+//! connection, at most 256 connections at once across the two sandbox ports and 16 on the admin port; the rest are
+//! answered 503.
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
@@ -21,8 +22,8 @@ use crate::shared::source::SecretString;
 pub(crate) const USAGE: &str = "usage: kiln-runtime proxy --key-file <file> --admin-token-file <file> --opa <url> --usage-file <file>
          [--tunnel-port 3128] [--provider-port 3129] [--admin-port 3130] --admin-from <cidr>
 
-  --key-file          the provider API key (mode 0600)
-  --admin-token-file  the bearer token of the admin API (mode 0600)
+  --key-file          the provider API key (readable by its owner only)
+  --admin-token-file  the bearer token of the admin API (owner only)
   --opa               the OPA server's base URL, e.g. http://kiln-opa:8181
   --usage-file        where usage counts are kept (its folder must be writable)
   --admin-from        the only address range served on the admin port";
@@ -30,6 +31,7 @@ pub(crate) const USAGE: &str = "usage: kiln-runtime proxy --key-file <file> --ad
 /// The provider every forwarded request goes to; the policy is asked about its host.
 const PROVIDER: &str = "https://api.anthropic.com";
 const MAX_CONNECTIONS: usize = 256;
+const MAX_ADMIN_CONNECTIONS: usize = 16;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -82,18 +84,6 @@ fn parse(args: &[String]) -> Result<Option<Options>, String> {
         admin_port,
         admin_from: admin_from.ok_or_else(|| missing("--admin-from"))?,
     }))
-}
-
-/// Reads a secret that only its owner may reach; a file group or others can reach is refused. Errors name the path,
-/// never the contents.
-fn read_secret(path: &Path) -> Result<SecretString, String> {
-    use std::os::unix::fs::PermissionsExt;
-    let meta = std::fs::metadata(path).map_err(|e| format!("secret file {} cannot be read: {e}", path.display()))?;
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(format!("secret file {} must have mode 0600, not {mode:04o}", path.display()));
-    }
-    SecretString::from_file(path).map_err(|e| e.to_string())
 }
 
 fn unix_now() -> i64 {
@@ -150,17 +140,27 @@ impl Drop for Slot {
     }
 }
 
-/// Starts an accept loop per listener; at most `limit` connections are served at once across all of them.
-pub(crate) fn serve(listeners: Vec<(Kind, TcpListener)>, shared: Arc<Shared>, limit: usize) -> (Vec<JoinHandle<()>>, Arc<Slots>) {
-    let slots = Arc::new(Slots { used: AtomicUsize::new(0), limit });
+/// Starts an accept loop per listener. At most `limit` connections are served at once across the tunnel and provider
+/// ports, and `admin_limit` on the admin port, which has places of its own so that sandboxes holding every place of
+/// theirs can never lock the daemon out of revoking their state.
+pub(crate) fn serve(listeners: Vec<(Kind, TcpListener)>, shared: Arc<Shared>, limit: usize, admin_limit: usize) -> (Vec<JoinHandle<()>>, Running) {
+    let slots = |limit| Arc::new(Slots { used: AtomicUsize::new(0), limit });
+    let running = Running { sandbox: slots(limit), admin: slots(admin_limit) };
     let handles = listeners
         .into_iter()
         .map(|(kind, listener)| {
-            let (shared, slots) = (Arc::clone(&shared), Arc::clone(&slots));
+            let slots = Arc::clone(if kind == Kind::Admin { &running.admin } else { &running.sandbox });
+            let shared = Arc::clone(&shared);
             std::thread::spawn(move || accept_loop(kind, &listener, &shared, &slots))
         })
         .collect();
-    (handles, slots)
+    (handles, running)
+}
+
+/// The places taken on the sandbox ports and on the admin port.
+pub(crate) struct Running {
+    pub sandbox: Arc<Slots>,
+    pub admin: Arc<Slots>,
 }
 
 fn accept_loop(kind: Kind, listener: &TcpListener, shared: &Arc<Shared>, slots: &Arc<Slots>) {
@@ -223,8 +223,8 @@ pub(crate) fn run(args: &[String]) -> Result<bool, String> {
         println!("{USAGE}");
         return Ok(true);
     };
-    let key = read_secret(&o.key_file)?;
-    let token = read_secret(&o.admin_token_file)?;
+    let key = SecretString::from_owner_only_file(&o.key_file)?;
+    let token = SecretString::from_owner_only_file(&o.admin_token_file)?;
     let usage = Usage::open(&o.usage_file, unix_now())?;
     let shared = Arc::new(Shared {
         registry: Registry::new(),
@@ -242,7 +242,7 @@ pub(crate) fn run(args: &[String]) -> Result<bool, String> {
         "kiln-proxy {PROXY_VERSION}: tunnel on {}, provider on {}, admin on {} for {}; policy at {}",
         o.tunnel_port, o.provider_port, o.admin_port, o.admin_from, o.opa
     );
-    let (handles, _slots) = serve(listeners, shared, MAX_CONNECTIONS);
+    let (handles, _running) = serve(listeners, shared, MAX_CONNECTIONS, MAX_ADMIN_CONNECTIONS);
     for handle in handles {
         let _ = handle.join();
     }
@@ -308,12 +308,17 @@ pub(crate) mod testing {
     }
 
     /// Serves `shared` on three ephemeral ports of 127.0.0.1, at most `limit` connections at once.
-    pub(crate) fn start(shared: Arc<Shared>, limit: usize) -> (Ports, Arc<Slots>) {
+    pub(crate) fn start(shared: Arc<Shared>, limit: usize) -> (Ports, Running) {
+        start_with(shared, limit, 16)
+    }
+
+    /// As [`start`], with `admin_limit` connections at once on the admin port.
+    pub(crate) fn start_with(shared: Arc<Shared>, limit: usize, admin_limit: usize) -> (Ports, Running) {
         let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
         let (tunnel, provider, admin) = (bind(), bind(), bind());
         let ports = Ports { tunnel: tunnel.local_addr().unwrap(), provider: provider.local_addr().unwrap(), admin: admin.local_addr().unwrap() };
-        let (_handles, slots) = serve(vec![(Kind::Tunnel, tunnel), (Kind::Provider, provider), (Kind::Admin, admin)], shared, limit);
-        (ports, slots)
+        let (_handles, running) = serve(vec![(Kind::Tunnel, tunnel), (Kind::Provider, provider), (Kind::Admin, admin)], shared, limit, admin_limit);
+        (ports, running)
     }
 
     /// Sends `request` and returns everything answered until the connection closes.
@@ -367,32 +372,56 @@ mod tests {
         assert_eq!(status_of(&testing::exchange(ports.tunnel, connect)), "HTTP/1.1 403 Forbidden");
     }
 
-    #[test]
-    fn connections_over_the_limit_get_503() {
-        let (shared, _dir) = testing::shared("127.0.0.0/8");
-        let (ports, slots) = testing::start(shared, 2);
-        // Two connections that send nothing hold both places.
-        let held: Vec<TcpStream> = (0..2).map(|_| TcpStream::connect(ports.tunnel).unwrap()).collect();
+    /// Waits until `slots` has `n` places taken.
+    fn wait_for(slots: &Slots, n: usize) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while slots.in_use() < 2 {
-            assert!(Instant::now() < deadline, "the held connections were never served");
+        while slots.in_use() != n {
+            assert!(Instant::now() < deadline, "{} places taken, not {n}", slots.in_use());
             std::thread::sleep(Duration::from_millis(10));
         }
-        for port in [ports.provider, ports.admin, ports.tunnel] {
-            let mut s = TcpStream::connect(port).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let mut answer = String::new();
-            s.read_to_string(&mut answer).unwrap();
-            assert_eq!(status_of(&answer), "HTTP/1.1 503 Service Unavailable", "{port}");
+    }
+
+    fn answer_to_nothing(port: std::net::SocketAddr) -> String {
+        let mut s = TcpStream::connect(port).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn sandbox_connections_over_the_limit_get_503_and_the_admin_port_still_answers() {
+        let (shared, _dir) = testing::shared("127.0.0.0/8");
+        let (ports, running) = testing::start_with(shared, 2, 1);
+        // Two connections that send nothing hold both of the sandbox ports' places.
+        let held: Vec<TcpStream> = (0..2).map(|_| TcpStream::connect(ports.tunnel).unwrap()).collect();
+        wait_for(&running.sandbox, 2);
+        for port in [ports.provider, ports.tunnel] {
+            assert_eq!(status_of(&answer_to_nothing(port)), "HTTP/1.1 503 Service Unavailable", "{port}");
         }
-        assert_eq!(slots.in_use(), 2);
+        // The daemon is never locked out by sandboxes.
+        assert_eq!(status_of(&testing::exchange(ports.admin, b"GET /health HTTP/1.1\r\n\r\n")), "HTTP/1.1 200 OK");
+        assert_eq!(running.sandbox.in_use(), 2);
 
         // Once they go, their places are free again.
         drop(held);
-        while slots.in_use() > 0 {
-            assert!(Instant::now() < deadline, "the places were never given back");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(&running.sandbox, 0);
+        assert_eq!(status_of(&testing::exchange(ports.tunnel, b"GET / HTTP/1.1\r\n\r\n")), "HTTP/1.1 405 Method Not Allowed");
+    }
+
+    #[test]
+    fn the_admin_port_has_its_own_limit() {
+        let (shared, _dir) = testing::shared("127.0.0.0/8");
+        let (ports, running) = testing::start_with(shared, 2, 1);
+        let held = TcpStream::connect(ports.admin).unwrap();
+        wait_for(&running.admin, 1);
+        assert_eq!(status_of(&answer_to_nothing(ports.admin)), "HTTP/1.1 503 Service Unavailable");
+        assert_eq!(status_of(&testing::exchange(ports.tunnel, b"GET / HTTP/1.1\r\n\r\n")), "HTTP/1.1 405 Method Not Allowed");
+        // The sandbox ports' place is given back once that exchange is over; the admin port's is still taken.
+        wait_for(&running.sandbox, 0);
+        assert_eq!(running.admin.in_use(), 1);
+        drop(held);
+        wait_for(&running.admin, 0);
         assert_eq!(status_of(&testing::exchange(ports.admin, b"GET /health HTTP/1.1\r\n\r\n")), "HTTP/1.1 200 OK");
     }
 
@@ -434,13 +463,20 @@ mod tests {
         std::fs::write(&path, "sk-made-up-secret\n").unwrap();
         for mode in [0o644, 0o640, 0o604, 0o660] {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-            let err = read_secret(&path).unwrap_err();
-            assert!(err.contains("must have mode 0600"), "{err}");
+            let err = SecretString::from_owner_only_file(&path).unwrap_err();
+            assert!(err.contains("readable by its owner only (mode 0600 or 0400)"), "{err}");
             assert!(!err.contains("sk-made-up-secret"), "{err}");
         }
+        for mode in [0o600, 0o400] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(SecretString::from_owner_only_file(&path).unwrap().expose(), "sk-made-up-secret");
+        }
+        assert!(SecretString::from_owner_only_file(&dir.path().join("missing")).is_err());
+        // Only what is a valid header value is taken.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(read_secret(&path).unwrap().expose(), "sk-made-up-secret");
-        assert!(read_secret(&dir.path().join("missing")).is_err());
+        std::fs::write(&path, "sk-made-up\u{1b}secret\n").unwrap();
+        let err = SecretString::from_owner_only_file(&path).unwrap_err();
+        assert!(err.contains("control character") && !err.contains("sk-made-up"), "{err}");
     }
 
     #[test]
@@ -465,7 +501,7 @@ mod tests {
             "127.0.0.0/8",
         ]);
         let err = run(&args).unwrap_err();
-        assert!(err.contains("must have mode 0600"), "{err}");
+        assert!(err.contains("readable by its owner only"), "{err}");
         assert!(!err.contains("sk-made-up-secret"), "{err}");
     }
 }

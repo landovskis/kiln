@@ -49,6 +49,18 @@ impl Cidr {
         if cidr.masked(net) != net {
             return Err(format!("{text} has bits set past its prefix"));
         }
+        // A peer's address is compared in its canonical form, so an IPv4-mapped range becomes its IPv4 range.
+        let cidr = match net {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) if prefix >= 96 => Cidr { net: IpAddr::V4(v4), prefix: prefix - 96 },
+                Some(_) => return Err(format!("{text} reaches past the IPv4-mapped addresses")),
+                None => cidr,
+            },
+            IpAddr::V4(_) => cidr,
+        };
+        if cidr.prefix == 0 {
+            return Err(format!("{text} is every address, which would serve the admin API to anyone"));
+        }
         Ok(cidr)
     }
 
@@ -395,13 +407,30 @@ mod tests {
         assert!(range.contains("::ffff:172.30.4.5".parse().unwrap()));
         assert!(!range.contains("172.31.0.1".parse().unwrap()));
         assert!(!range.contains("::1".parse().unwrap()));
-        assert!(Cidr::parse("0.0.0.0/0").unwrap().contains("8.8.8.8".parse().unwrap()));
         assert!(Cidr::parse("10.0.0.7/32").unwrap().contains("10.0.0.7".parse().unwrap()));
         assert!(Cidr::parse("fd00::/8").unwrap().contains("fd12::1".parse().unwrap()));
-        for bad in ["172.30.0.0", "172.30.0.0/33", "172.30.0.1/16", "nope/8", "::/129", "172.30.0.0/x"] {
+        for bad in ["172.30.0.0", "172.30.0.0/33", "172.30.0.1/16", "nope/8", "::/129", "172.30.0.0/x", "0.0.0.0/0", "::/0", "::ffff:0.0.0.0/95"] {
             assert!(Cidr::parse(bad).is_err(), "{bad}");
         }
         assert_eq!(range.to_string(), "172.30.0.0/16");
+    }
+
+    #[test]
+    fn a_range_written_as_mapped_ipv6_is_its_ipv4_range() {
+        let mapped = Cidr::parse("::ffff:172.30.0.0/112").unwrap();
+        assert_eq!(mapped, Cidr::parse("172.30.0.0/16").unwrap());
+        assert!(mapped.contains("172.30.1.2".parse().unwrap()));
+        assert!(mapped.contains("::ffff:172.30.1.2".parse().unwrap()));
+        assert!(!mapped.contains("172.31.1.2".parse().unwrap()));
+        assert_eq!(mapped.to_string(), "172.30.0.0/16");
+    }
+
+    #[test]
+    fn a_range_of_every_address_is_refused() {
+        for all in ["0.0.0.0/0", "::/0", "::ffff:0.0.0.0/96"] {
+            let err = Cidr::parse(all).unwrap_err();
+            assert!(err.contains("every address"), "{all}: {err}");
+        }
     }
 
     #[test]

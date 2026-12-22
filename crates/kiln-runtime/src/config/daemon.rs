@@ -245,7 +245,7 @@ pub fn read_secret_0600(path: &Path) -> Result<Vec<u8>, String> {
     let meta = file.metadata().map_err(|e| format!("secret file {shown} cannot be read: {e}"))?;
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        return Err(format!("secret file {shown} must have mode 0600, not {mode:04o}"));
+        return Err(format!("secret file {shown} must be readable by its owner only (mode 0600 or 0400), not {mode:04o}"));
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|e| format!("secret file {shown} cannot be read: {e}"))?;

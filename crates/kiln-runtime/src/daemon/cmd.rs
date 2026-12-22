@@ -1108,7 +1108,7 @@ mod tests {
         opts.hooks = setup(hooks_cfg(rig.dir.path(), "github", "linear"));
         let daemon = assemble(opts).expect("starts");
         assert!(daemon.receiver.is_none());
-        assert!(rig.log().contains("must have mode 0600"), "{}", rig.log());
+        assert!(rig.log().contains("must be readable by its owner only"), "{}", rig.log());
         daemon.stop_and_join();
     }
 
@@ -1724,7 +1724,7 @@ mod tests {
         let cfg = check_cfg(dir.path(), Some(hooks));
         let (text, ok) = check_report(&cfg);
         assert!(!ok);
-        for want in ["must have mode 0600", "is missing", "cannot be bound", "3 local check(s) failed", "Cloudflare Tunnel"] {
+        for want in ["must be readable by its owner only", "is missing", "cannot be bound", "3 local check(s) failed", "Cloudflare Tunnel"] {
             assert!(text.contains(want), "{want:?} missing from:\n{text}");
         }
     }

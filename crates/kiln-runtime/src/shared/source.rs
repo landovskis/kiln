@@ -26,13 +26,26 @@ impl SecretString {
     /// error never holds the file's content.
     pub fn from_file(path: &Path) -> Result<SecretString, SourceError> {
         let text = std::fs::read_to_string(path).map_err(|e| SourceError::Command(format!("{} cannot be read: {e}", path.display())))?;
+        SecretString::checked(path, &text).map_err(SourceError::Command)
+    }
+
+    /// As [`SecretString::from_file`], for a file only its owner may reach (mode 0600 or 0400): the handle opened is
+    /// the one judged and read (`read_secret_0600`). The error never holds the file's content.
+    pub fn from_owner_only_file(path: &Path) -> Result<SecretString, String> {
+        let bytes = crate::config::daemon::read_secret_0600(path)?;
+        let text = String::from_utf8(bytes).map_err(|_| format!("secret file {} is not UTF-8 text", path.display()))?;
+        SecretString::checked(path, &text)
+    }
+
+    /// `text` without its surrounding white space, refused when empty or when it is no HTTP header value.
+    fn checked(path: &Path, text: &str) -> Result<SecretString, String> {
         let value = text.trim().to_string();
         if value.is_empty() {
-            return Err(SourceError::Command(format!("{} is empty", path.display())));
+            return Err(format!("{} is empty", path.display()));
         }
         // Every credential is sent as an HTTP header value, which may not hold control characters other than tab.
         if value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-            return Err(SourceError::Command(format!("{} holds a control character", path.display())));
+            return Err(format!("{} holds a control character", path.display()));
         }
         Ok(SecretString(value))
     }
