@@ -165,6 +165,29 @@ paused = false
 # dependencies, and only then; it has no network afterwards.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
+# The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement] or [intake]
+# is enabled; a missing table is reported when something starts a sandbox. The three secret files must be regular, not empty and
+# usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
+# [sandbox]
+# The toolchain image every sandbox runs. Default "kiln-toolchain:2".
+# image = "kiln-toolchain:2"
+# The file holding the real API key. Only the credential proxy reads it; no sandbox ever sees it. No default.
+# api_key_file = "/etc/kiln/api-key"
+# The file holding the proxy's admin token. No default.
+# admin_token_file = "/etc/kiln/proxy-admin-token"
+# The file holding the secret that protects the sandboxes' Postgres. No default.
+# db_secret_file = "/etc/kiln/db-secret"
+# The directory holding the OPA policy: it must contain kiln.rego (and data.json). No default.
+# policy_dir = "/srv/kiln/policy"
+# Where the proxy keeps its usage file; it need not exist yet. Default "~/.local/share/kiln/proxy".
+# state_dir = "~/.local/share/kiln/proxy"
+# The proxy's admin port on this host. Default 47830.
+# admin_port = 47830
+# How many connections one sandbox's database role may hold. Default 20.
+# db_connection_limit = 20
+# How long a statement may run in a sandbox's database, in seconds. Default 600.
+# db_statement_timeout_secs = 600
+
 # The daemon (`kiln-runtime daemon`) that runs the enabled loops. Optional, and every key has a default; a bad key
 # stops the daemon from starting. All times are in seconds.
 # [daemon]

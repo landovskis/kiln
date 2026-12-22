@@ -109,6 +109,7 @@ mod tests {
             implement: Err(Vec::new()),
             daemon: Ok(Default::default()),
             hooks: Ok(None),
+            sandbox: Ok(None),
         }
     }
 
