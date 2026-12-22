@@ -41,19 +41,54 @@ const HASH_DIGITS: usize = 10;
 const PSQL_TIMEOUT: Duration = Duration::from_secs(60);
 /// What `psql` says (with `VERBOSITY=verbose`) when the database to create is already there.
 const DUPLICATE_DATABASE: &str = "ERROR:  42P04:";
+/// The databases a work item's role owns that Kiln drops with it, as a Postgres pattern; `droppable` checks again.
+const DROPPABLE_PATTERN: &str = "^(kiln_db_|_sqlx_test_)[a-z0-9_]+$";
+/// The roles the sweep may drop, as a Postgres pattern; checked again here.
+const ROLE_PATTERN: &str = "^kiln_wi_[a-z0-9_]+$";
+/// The most connections a role may be given.
+const MAX_CONNECTIONS: u32 = 1000;
+/// The longest statement timeout a role may be given: a day.
+const MAX_STATEMENT_SECS: u32 = 86_400;
+/// The PBKDF2 iterations of a role's SCRAM-SHA-256 verifier: Postgres's own default.
+const SCRAM_ITERATIONS: u32 = 4096;
 
-/// What each work item's role may use.
+/// What each work item's role may use, bounded so that Postgres always takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DbLimits {
     /// The connections the role may hold at once.
-    pub connection_limit: u32,
+    connection_limit: u32,
     /// How long one of the role's statements may run, in seconds.
-    pub statement_timeout_secs: u32,
+    statement_timeout_secs: u32,
 }
 
-impl From<&SandboxConfig> for DbLimits {
-    fn from(cfg: &SandboxConfig) -> DbLimits {
-        DbLimits { connection_limit: cfg.db_connection_limit, statement_timeout_secs: cfg.db_statement_timeout_secs }
+impl DbLimits {
+    /// 1 to 1000 connections, and a statement timeout of 1 second to a day; anything else is refused.
+    pub fn new(connection_limit: u32, statement_timeout_secs: u32) -> Result<DbLimits, String> {
+        if !(1..=MAX_CONNECTIONS).contains(&connection_limit) {
+            return Err(format!("db_connection_limit must be 1 to {MAX_CONNECTIONS}, not {connection_limit}"));
+        }
+        if !(1..=MAX_STATEMENT_SECS).contains(&statement_timeout_secs) {
+            return Err(format!("db_statement_timeout_secs must be 1 to {MAX_STATEMENT_SECS}, not {statement_timeout_secs}"));
+        }
+        Ok(DbLimits { connection_limit, statement_timeout_secs })
+    }
+}
+
+impl TryFrom<&SandboxConfig> for DbLimits {
+    type Error = String;
+    fn try_from(cfg: &SandboxConfig) -> Result<DbLimits, String> {
+        DbLimits::new(cfg.db_connection_limit, cfg.db_statement_timeout_secs)
+    }
+}
+
+/// The work items Kiln still has, for the sweep. Only a lookup that succeeded may build one: an empty list from a
+/// lookup that failed would have every role dropped.
+pub(crate) struct LiveWorkItems(Vec<String>);
+
+impl LiveWorkItems {
+    /// The work items a successful lookup found. Never build one from a lookup that failed or was not made.
+    pub fn from_lookup(work_items: Vec<String>) -> LiveWorkItems {
+        LiveWorkItems(work_items)
     }
 }
 
@@ -103,8 +138,9 @@ impl<R: CommandRunner> Db<R> {
 
     /// The administrator `[sandbox]` describes: its limits, and the secret read from `db_secret_file` (0600 or 0400).
     pub fn from_config(runner: R, cfg: &SandboxConfig) -> Result<Db<R>, String> {
+        let limits = DbLimits::try_from(cfg)?;
         let secret = SecretString::from_owner_only_file(&cfg.db_secret_file)?;
-        Ok(Db::new(runner, secret, DbLimits::from(cfg)))
+        Ok(Db::new(runner, secret, limits))
     }
 
     /// The same administrator, of another Postgres container.
@@ -115,10 +151,11 @@ impl<R: CommandRunner> Db<R> {
     }
 
     /// Makes the work item's role, or brings one already there back to what it should be: its password, `LOGIN CREATEDB`,
-    /// no other powers, the connection limit and the statement timeout. Safe to call from two processes at once.
+    /// no other powers, the connection limit and the statement timeout. Safe to call from two processes at once. Postgres
+    /// gets only the password's SCRAM-SHA-256 verifier, never the password.
     pub fn ensure_role(&self, work_item: &str) -> Result<(), String> {
         let role = role_name(work_item)?;
-        let password = role_password(&self.secret, work_item);
+        let verifier = scram_verifier(&self.secret, work_item);
         let DbLimits { connection_limit, statement_timeout_secs } = self.limits;
         let (ident, literal) = (quote_ident(&role)?, quote_literal(&role));
         // One transaction, behind a lock per role, so two creators never race on the same catalog row; a role that is
@@ -130,21 +167,21 @@ impl<R: CommandRunner> Db<R> {
              ALTER ROLE {ident} WITH LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT {connection_limit} PASSWORD {};\n\
              ALTER ROLE {ident} SET statement_timeout = '{statement_timeout_secs}s';\n\
              COMMIT;\n",
-            quote_literal(&password)
+            quote_literal(&verifier)
         );
-        self.psql(&sql, &[&password]).map(drop)
+        self.psql(&sql, &[&verifier]).map(drop)
     }
 
     /// Makes the sandbox's database, owned by the work item's role (which `ensure_role` made), that no other role may
-    /// connect to, and gives its URL. A database of that name the role already owns (a retried create) is fine; one
+    /// connect to (it takes no connection at all until PUBLIC has lost the right), and gives its URL. A database of that name the role already owns (a retried create) is fine; one
     /// another role owns is an error.
     pub fn create_database(&self, work_item: &str, sandbox: &str) -> Result<DatabaseUrl, String> {
         let role = role_name(work_item)?;
         let database = database_name(sandbox)?;
         let password = role_password(&self.secret, work_item);
         let (db_ident, role_ident) = (quote_ident(&database)?, quote_ident(&role)?);
-        let revoke = format!("REVOKE ALL ON DATABASE {db_ident} FROM PUBLIC;\n");
-        let create = format!("CREATE DATABASE {db_ident} OWNER {role_ident};\n{revoke}");
+        let open = format!("REVOKE ALL ON DATABASE {db_ident} FROM PUBLIC;\nALTER DATABASE {db_ident} ALLOW_CONNECTIONS true;\n");
+        let create = format!("CREATE DATABASE {db_ident} OWNER {role_ident} ALLOW_CONNECTIONS false;\n{open}");
         match self.run_psql(&create) {
             Ok(output) if output.status == 0 => {}
             Ok(output) if output.stderr.contains(DUPLICATE_DATABASE) => {
@@ -152,7 +189,7 @@ impl<R: CommandRunner> Db<R> {
                 if owner.trim() != role {
                     return Err(format!("the database {database} is already there and {role} does not own it"));
                 }
-                self.psql(&revoke, &[])?;
+                self.psql(&open, &[])?;
             }
             other => return Err(self.describe(other, &[])),
         }
@@ -171,15 +208,18 @@ impl<R: CommandRunner> Db<R> {
         self.drop_role(&role_name(work_item)?).map(drop)
     }
 
-    /// Drops every `kiln_wi_` role whose work item is not in `live_work_items`, with its databases; gives the names of the
-    /// databases and roles it dropped. No other role is touched. A live work item that names no role is an error, and then
-    /// nothing is dropped.
-    pub fn sweep(&self, live_work_items: &[String]) -> Result<Vec<String>, String> {
-        let live = live_work_items.iter().map(|w| role_name(w)).collect::<Result<Vec<_>, _>>()?;
-        let listing = self.psql(&format!("SELECT rolname FROM pg_roles WHERE starts_with(rolname, {}) ORDER BY 1;\n", quote_literal(ROLE_PREFIX)), &[])?;
+    /// Drops every `kiln_wi_` role whose work item is not live, with its databases; gives the names of the databases and
+    /// roles it dropped. No other role is touched. `live` looks the live work items up; it is called after the roles are
+    /// listed, so a role made for a new work item in between is not in the listing rather than taken for stale. A lookup
+    /// that fails, or a live work item that names no role, is an error, and then nothing is dropped.
+    pub fn sweep(&self, live: impl FnOnce() -> Result<LiveWorkItems, String>) -> Result<Vec<String>, String> {
+        let listing =
+            self.psql(&format!("SELECT encode(convert_to(rolname, 'UTF8'), 'hex') FROM pg_roles WHERE rolname ~ '{ROLE_PATTERN}' ORDER BY 1;\n"), &[])?;
+        let live = live()?.0.iter().map(|w| role_name(w)).collect::<Result<Vec<_>, _>>()?;
+        let listed: Vec<String> = listing.lines().filter_map(unhex).collect();
         let mut dropped = Vec::new();
         let mut errors = Vec::new();
-        for role in listing.lines().filter(|r| r.starts_with(ROLE_PREFIX) && check_name(r).is_ok() && !live.iter().any(|l| l == r)) {
+        for role in listed.iter().filter(|r| r.starts_with(ROLE_PREFIX) && check_name(r).is_ok() && !live.contains(r)) {
             match self.drop_role(role) {
                 Ok(databases) => {
                     dropped.extend(databases);
@@ -193,17 +233,29 @@ impl<R: CommandRunner> Db<R> {
 
     /// Stops the role logging in and ends its sessions, drops every database it owns, then drops it; gives the databases
     /// it dropped. A database of a name Kiln does not make is left, and the role with it, and that is an error.
+    ///
+    /// The role runs untrusted code and may name its databases anything, a newline included, so the listing gives each
+    /// name in hex, one to a line, with whether it matched `DROPPABLE_PATTERN`; the name is checked again here.
     fn drop_role(&self, role: &str) -> Result<Vec<String>, String> {
         let (ident, literal) = (quote_ident(role)?, quote_literal(role));
         let listing = self.psql(
             &format!(
                 "DO $kiln$ BEGIN\n  ALTER ROLE {ident} NOLOGIN;\n  PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = {literal};\n\
                  EXCEPTION WHEN undefined_object THEN NULL;\nEND $kiln$;\n\
-                 SELECT d.datname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = {literal} ORDER BY 1;\n"
+                 SELECT d.datname ~ '{DROPPABLE_PATTERN}', encode(convert_to(d.datname, 'UTF8'), 'hex') \
+                 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = {literal} ORDER BY 2;\n"
             ),
             &[],
         )?;
-        let (ours, foreign): (Vec<&str>, Vec<&str>) = listing.lines().filter(|l| !l.is_empty()).partition(|name| droppable(name));
+        let mut ours = Vec::new();
+        let mut foreign = Vec::new();
+        for line in listing.lines().filter(|l| !l.is_empty()) {
+            match line.split_once('|').and_then(|(matched, name)| Some((matched == "t", unhex(name)?))) {
+                Some((true, name)) if droppable(&name) => ours.push(name),
+                Some((_, name)) => foreign.push(name),
+                None => foreign.push(format!("<an unreadable listing line {line:?}>")),
+            }
+        }
         let mut sql = String::new();
         for name in &ours {
             sql.push_str(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\n", quote_ident(name)?));
@@ -215,9 +267,11 @@ impl<R: CommandRunner> Db<R> {
             self.psql(&sql, &[])?;
         }
         if !foreign.is_empty() {
+            // Kiln never makes these: the work item's own code did, perhaps to have Kiln drop another's database.
+            eprintln!("kiln: SECURITY: the role {role} owns databases Kiln did not make; they and the role are kept for a person to look at: {foreign:?}");
             return Err(format!("{role} still owns databases Kiln does not drop: {foreign:?}; the role is kept"));
         }
-        Ok(ours.into_iter().map(str::to_string).collect())
+        Ok(ours)
     }
 
     /// Runs the SQL as `postgres`; gives its output (`-At`: unaligned, no headers) or an error. The error never holds the
@@ -291,6 +345,43 @@ pub(crate) fn role_password(secret: &SecretString, work_item: &str) -> String {
     hex(&mac.finalize().into_bytes())
 }
 
+/// The verifier Postgres stores for the role's password (`SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`,
+/// RFC 5802 and RFC 7677), so that the password itself never reaches Postgres or its logs. The salt is derived from the
+/// secret and the work item, so the verifier is the same every time `ensure_role` runs. The password is hex, which
+/// SASLprep leaves as it is.
+pub(crate) fn scram_verifier(secret: &SecretString, work_item: &str) -> String {
+    let password = role_password(secret, work_item);
+    let salt = &hmac_sha256(secret.expose().as_bytes(), &[b"scram-sha-256 salt\0".as_slice(), work_item.as_bytes()].concat())[..16];
+    // SCRAM's Hi(): PBKDF2-HMAC-SHA256 of one 32-byte block (RFC 8018 section 5.2).
+    let keyed = Hmac::<Sha256>::new_from_slice(password.as_bytes()).expect("HMAC takes a key of any length");
+    let mut block = keyed.clone().chain_update(salt).chain_update(1u32.to_be_bytes()).finalize().into_bytes();
+    let mut salted: [u8; 32] = block.into();
+    for _ in 1..SCRAM_ITERATIONS {
+        block = keyed.clone().chain_update(block).finalize().into_bytes();
+        salted.iter_mut().zip(block.iter()).for_each(|(s, b)| *s ^= b);
+    }
+    let stored_key = Sha256::digest(hmac_sha256(&salted, b"Client Key"));
+    let server_key = hmac_sha256(&salted, b"Server Key");
+    format!("SCRAM-SHA-256${SCRAM_ITERATIONS}:{}${}:{}", base64(salt), base64(&stored_key), base64(&server_key))
+}
+
+fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes a key of any length").chain_update(message).finalize().into_bytes().into()
+}
+
+/// Standard base64, padded (RFC 4648 section 4).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            text.push(if i <= chunk.len() { char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]) } else { '=' });
+        }
+    }
+    text
+}
+
 /// `<prefix><slug>_<hash>`. The slug is the text lowercased, each run of characters outside `[a-z0-9]` one `_`, no `_`
 /// at either end, at most 30 characters; it may be empty, as the hash still tells names apart. The text may not.
 fn hashed_name(prefix: &str, what: &str, text: &str) -> Result<String, String> {
@@ -340,6 +431,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The UTF-8 text a line of lowercase or uppercase hex digits spells, or `None`.
+fn unhex(text: &str) -> Option<String> {
+    if !text.len().is_multiple_of(2) || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +450,10 @@ mod tests {
     /// HMAC-SHA256("made-up-db-secret", "WI-12"), worked out apart from this code (`openssl dgst -sha256 -hmac`).
     const WI_12_PASSWORD: &str = "c45ef0420564ba90811faf5a23544f94504f9ea80d05e5e0323218017027a519";
     const ROLE_12: &str = "kiln_wi_wi_12_8fc29590e2";
+    /// The SCRAM-SHA-256 verifier of WI_12_PASSWORD (salt HMAC-SHA256(secret, "scram-sha-256 salt\0WI-12")[..16], 4096
+    /// iterations), worked out apart from this code with Python's `hashlib.pbkdf2_hmac`.
+    const WI_12_VERIFIER: &str =
+        "SCRAM-SHA-256$4096:MRkCfyvN+66ldLZMXXwF2Q==$e1lQ4saTRDhG33oRS0XAOT0sLAlHPMiQglbsqrxf9eo=:6hK+8O40CXVgSkt4TtxYrnef3KMxc2x4xCc4PoK+ecY=";
 
     /// One call: the program, its argument vector and its stdin.
     type Call = (String, Vec<String>, Option<String>);
@@ -382,7 +486,22 @@ mod tests {
     }
 
     fn db(fake: &Fake) -> Db<&Fake> {
-        Db::new(fake, SecretString::new(SECRET.into()), DbLimits { connection_limit: 20, statement_timeout_secs: 600 })
+        Db::new(fake, SecretString::new(SECRET.into()), DbLimits::new(20, 600).unwrap())
+    }
+
+    /// A database listing as `drop_role` asks for it: whether the server's pattern matched, then the name in hex.
+    fn owned(names: &[&str]) -> String {
+        names.iter().map(|n| format!("{}|{}\n", if droppable(n) { "t" } else { "f" }, hex(n.as_bytes()))).collect()
+    }
+
+    /// A role listing as `sweep` asks for it: each name in hex.
+    fn roles(names: &[&str]) -> String {
+        names.iter().map(|n| format!("{}\n", hex(n.as_bytes()))).collect()
+    }
+
+    fn live(items: &[&str]) -> impl FnOnce() -> Result<LiveWorkItems, String> {
+        let items: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        move || Ok(LiveWorkItems::from_lookup(items))
     }
 
     fn out(status: i32, stdout: &str, stderr: &str) -> Result<ExecOutput, SandboxError> {
@@ -444,7 +563,7 @@ mod tests {
         assert!(sql.contains(&format!("CREATE ROLE {quoted};\nEXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;")), "{sql}");
         assert!(
             sql.contains(&format!(
-                "ALTER ROLE {quoted} WITH LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '{WI_12_PASSWORD}';"
+                "ALTER ROLE {quoted} WITH LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD '{WI_12_VERIFIER}';"
             )),
             "{sql}"
         );
@@ -455,11 +574,16 @@ mod tests {
     fn the_password_is_derived_and_never_in_argv() {
         let secret = SecretString::new(SECRET.into());
         assert_eq!(role_password(&secret, "WI-12"), WI_12_PASSWORD);
+        assert_eq!(scram_verifier(&secret, "WI-12"), WI_12_VERIFIER);
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
         assert_ne!(role_password(&secret, "WI-13"), WI_12_PASSWORD);
         assert_ne!(role_password(&SecretString::new("another-made-up-secret".into()), "WI-12"), WI_12_PASSWORD);
 
         let fake = Fake::answering(vec![ok(""), ok(""), ok(""), ok(""), ok("")]);
         let db = db(&fake);
+        // Only the verifier goes to Postgres; the password itself is only ever in the sandbox's URL.
         db.ensure_role("WI-12").unwrap();
         let url = db.create_database("WI-12", "kiln-gate-1-a").unwrap();
         db.drop_database("kiln-gate-1-a").unwrap();
@@ -469,20 +593,21 @@ mod tests {
             assert_eq!(args, &PSQL, "the SQL is never in the argument vector");
             assert!(args.iter().all(|a| !a.contains(WI_12_PASSWORD) && !a.contains(SECRET)), "{args:?}");
             assert!(!stdin.as_deref().unwrap().contains(SECRET), "the secret itself never leaves Kiln");
+            assert!(!stdin.as_deref().unwrap().contains(WI_12_PASSWORD), "the password is never sent, only its verifier");
         }
-        assert!(fake.stdin(0).contains(WI_12_PASSWORD), "the password goes on stdin");
+        assert!(fake.stdin(0).contains(WI_12_VERIFIER), "the verifier goes on stdin");
     }
 
     #[test]
     fn a_failure_never_echoes_the_sql_or_the_password() {
         // psql quotes the statement (`LINE 4: ...`) under some errors; none of it, nor the password, reaches the error.
         let stderr = format!(
-            "psql:<stdin>:4: ERROR:  42601: syntax error at or near \"{WI_12_PASSWORD}\"\nLINE 4: ALTER ROLE \"{ROLE_12}\" PASSWORD '{WI_12_PASSWORD}';\n        ^\nLOCATION:  scanner_yyerror"
+            "psql:<stdin>:4: ERROR:  42601: syntax error at or near \"{WI_12_VERIFIER}\"\nLINE 4: ALTER ROLE \"{ROLE_12}\" PASSWORD '{WI_12_VERIFIER}';\n        ^\nLOCATION:  scanner_yyerror"
         );
         let fake = Fake::answering(vec![out(3, "", &stderr)]);
         let err = db(&fake).ensure_role("WI-12").unwrap_err();
         assert!(err.starts_with("psql in kiln-postgres exited 3: psql:<stdin>:4: ERROR:  42601: syntax error"), "{err}");
-        assert!(!err.contains(WI_12_PASSWORD) && !err.contains("ALTER ROLE") && !err.contains("LINE"), "{err}");
+        assert!(!err.contains(WI_12_VERIFIER) && !err.contains("ALTER ROLE") && !err.contains("LINE"), "{err}");
 
         let fake = Fake::answering(vec![out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
         assert_eq!(db(&fake).ensure_role("WI-12").unwrap_err(), "the Postgres container kiln-postgres is not running");
@@ -497,14 +622,16 @@ mod tests {
         let fake = Fake::answering(vec![ok("")]);
         let url = db(&fake).create_database("WI-12", "kiln-gate-1-a").unwrap();
         assert_eq!(url.expose(), format!("postgres://{ROLE_12}:{WI_12_PASSWORD}@kiln-postgres:5432/{db_name}"));
-        assert_eq!(fake.stdin(0), format!("CREATE DATABASE \"{db_name}\" OWNER \"{ROLE_12}\";\nREVOKE ALL ON DATABASE \"{db_name}\" FROM PUBLIC;\n"));
+        // Nobody may connect until PUBLIC has lost the right to.
+        let open = format!("REVOKE ALL ON DATABASE \"{db_name}\" FROM PUBLIC;\nALTER DATABASE \"{db_name}\" ALLOW_CONNECTIONS true;\n");
+        assert_eq!(fake.stdin(0), format!("CREATE DATABASE \"{db_name}\" OWNER \"{ROLE_12}\" ALLOW_CONNECTIONS false;\n{open}"));
 
         // A retried create: the database is there and the role owns it.
         let exists = format!("psql:<stdin>:1: ERROR:  42P04: database \"{db_name}\" already exists\nLOCATION:  createdb, dbcommands.c:1\n");
         let fake = Fake::answering(vec![out(3, "", &exists), ok(&format!("{ROLE_12}\n")), ok("")]);
         assert_eq!(db(&fake).create_database("WI-12", "kiln-gate-1-a").unwrap(), url);
         assert_eq!(fake.stdin(1), format!("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{db_name}';\n"));
-        assert_eq!(fake.stdin(2), format!("REVOKE ALL ON DATABASE \"{db_name}\" FROM PUBLIC;\n"));
+        assert_eq!(fake.stdin(2), open);
 
         // There, but another work item's: refused.
         let fake = Fake::answering(vec![out(3, "", &exists), ok("kiln_wi_wi_13_0123456789\n")]);
@@ -528,8 +655,7 @@ mod tests {
     #[test]
     fn dropping_a_work_item_drops_every_database_it_owns_then_the_role() {
         let db_name = format!("kiln_db_kiln_gate_1_a_{}", hash("kiln-gate-1-a"));
-        let listing = format!("{db_name}\n_sqlx_test_1\n_sqlx_test_2\n");
-        let fake = Fake::answering(vec![ok(&listing), ok("")]);
+        let fake = Fake::answering(vec![ok(&owned(&[&db_name, "_sqlx_test_1", "_sqlx_test_2"])), ok("")]);
         db(&fake).drop_work_item("WI-12").unwrap();
         assert_eq!(fake.count(), 2);
         let first = fake.stdin(0);
@@ -538,7 +664,10 @@ mod tests {
         assert!(first.contains(&format!("PERFORM pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{ROLE_12}';")), "{first}");
         assert!(first.contains("EXCEPTION WHEN undefined_object THEN NULL;"), "a missing role is not an error: {first}");
         assert!(
-            first.ends_with(&format!("SELECT d.datname FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{ROLE_12}' ORDER BY 1;\n")),
+            first.ends_with(&format!(
+                "SELECT d.datname ~ '^(kiln_db_|_sqlx_test_)[a-z0-9_]+$', encode(convert_to(d.datname, 'UTF8'), 'hex') \
+                 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{ROLE_12}' ORDER BY 2;\n"
+            )),
             "{first}"
         );
         assert_eq!(
@@ -563,31 +692,38 @@ mod tests {
         let role_14 = role_name("WI-14").unwrap();
         let db_13 = database_name("kiln-gate-13-a").unwrap();
         let fake = Fake::answering(vec![
-            ok(&format!("{ROLE_12}\n{role_13}\n{role_14}\n")),
+            ok(&roles(&[ROLE_12, &role_13, &role_14])),
             // WI-13: one database, then the drop.
-            ok(&format!("{db_13}\n")),
+            ok(&owned(&[&db_13])),
             ok(""),
             // WI-14: nothing owned, then the drop.
             ok(""),
             ok(""),
         ]);
-        let dropped = db(&fake).sweep(&["WI-12".to_string()]).unwrap();
+        // The live work items are looked up after the roles are listed, so a role made in between is never taken for stale.
+        let dropped = db(&fake)
+            .sweep(|| {
+                assert_eq!(fake.count(), 1, "the roles are listed first");
+                live(&["WI-12"])()
+            })
+            .unwrap();
         assert_eq!(dropped, [db_13.clone(), role_13.clone(), role_14.clone()]);
-        assert_eq!(fake.stdin(0), "SELECT rolname FROM pg_roles WHERE starts_with(rolname, 'kiln_wi_') ORDER BY 1;\n");
+        assert_eq!(fake.stdin(0), "SELECT encode(convert_to(rolname, 'UTF8'), 'hex') FROM pg_roles WHERE rolname ~ '^kiln_wi_[a-z0-9_]+$' ORDER BY 1;\n");
         let all: String = (0..fake.count()).map(|i| fake.stdin(i)).collect();
         assert!(!all.contains(&format!("\"{ROLE_12}\"")), "the live work item's role is untouched");
         assert!(fake.stdin(2).ends_with(&format!("DROP ROLE IF EXISTS \"{role_13}\";\n")));
         assert!(fake.stdin(4).ends_with(&format!("DROP ROLE IF EXISTS \"{role_14}\";\n")));
 
         // Nothing stale: nothing dropped.
-        let fake = Fake::answering(vec![ok(&format!("{ROLE_12}\n"))]);
-        assert!(db(&fake).sweep(&["WI-12".to_string()]).unwrap().is_empty());
+        let fake = Fake::answering(vec![ok(&roles(&[ROLE_12]))]);
+        assert!(db(&fake).sweep(live(&["WI-12"])).unwrap().is_empty());
         assert_eq!(fake.count(), 1);
 
-        // A live work item that names no role: nothing is listed or dropped.
-        let fake = Fake::default();
-        assert!(db(&fake).sweep(&["WI-12".to_string(), String::new()]).is_err());
-        assert_eq!(fake.count(), 0);
+        // A lookup that fails, or a live work item that names no role: nothing is dropped.
+        let fake = Fake::answering(vec![ok(&roles(&[ROLE_12, &role_13]))]);
+        assert!(db(&fake).sweep(|| Err("the store cannot be read".into())).is_err());
+        assert!(db(&Fake::answering(vec![ok(&roles(&[&role_13]))])).sweep(live(&["WI-12", ""])).is_err());
+        assert_eq!(fake.count(), 1);
     }
 
     #[test]
@@ -607,15 +743,47 @@ mod tests {
 
         // A listed database Kiln does not make, or whose name it cannot quote safely, is never dropped, nor is the role.
         let odd = "kiln_db_x\"; DROP DATABASE postgres; --";
-        let fake = Fake::answering(vec![ok(&format!("_sqlx_test_1\nKILN_DB_X\napp_data\n{odd}\n")), ok("")]);
+        let fake = Fake::answering(vec![ok(&owned(&["_sqlx_test_1", "KILN_DB_X", "app_data", odd])), ok("")]);
         let err = db(&fake).drop_work_item("WI-12").unwrap_err();
         assert!(err.contains("still owns databases Kiln does not drop") && err.contains("app_data"), "{err}");
         assert_eq!(fake.stdin(1), "DROP DATABASE IF EXISTS \"_sqlx_test_1\" WITH (FORCE);\n");
 
         // The sweep touches only roles of Kiln's own shape.
-        let fake = Fake::answering(vec![ok("postgres\napp_user\nkiln_wi_X\nkiln_wi_a\"b\n")]);
-        assert!(db(&fake).sweep(&[]).unwrap().is_empty());
+        let fake = Fake::answering(vec![ok(&roles(&["postgres", "app_user", "kiln_wi_X", "kiln_wi_a\"b", "kiln_wi_a\nkiln_wi_b"]))]);
+        assert!(db(&fake).sweep(live(&[])).unwrap().is_empty());
         assert_eq!(fake.count(), 1);
+    }
+
+    #[test]
+    fn a_listed_name_with_a_newline_never_drops_what_follows_it() {
+        // A work item's role may make databases, and may name one `y<newline>kiln_db_<another sandbox's>`. Listed one
+        // name to a line, the second line would read as that other database. In hex it is one name, and not Kiln's.
+        let victim = database_name("kiln-gate-13-a").unwrap();
+        let crafted = format!("y\n{victim}");
+        for listing in [
+            owned(&["_sqlx_test_1", &crafted]),
+            // Even if the server's pattern were fooled, the name is checked again here.
+            format!("t|{}\nt|{}\n", hex(b"_sqlx_test_1"), hex(crafted.as_bytes())),
+            // A line that is not hex is not a name.
+            format!("t|{}\nt|{victim}\n", hex(b"_sqlx_test_1")),
+        ] {
+            let fake = Fake::answering(vec![ok(&listing), ok("")]);
+            let err = db(&fake).drop_work_item("WI-12").unwrap_err();
+            assert!(err.contains("still owns databases Kiln does not drop"), "{err}");
+            assert_eq!(fake.stdin(1), "DROP DATABASE IF EXISTS \"_sqlx_test_1\" WITH (FORCE);\n", "{listing}");
+        }
+        // The same for the sweep's role listing: `kiln_wi_a<newline>kiln_wi_b` names no role Kiln drops.
+        let fake = Fake::answering(vec![ok(&roles(&[&format!("kiln_wi_a\n{ROLE_12}")]))]);
+        assert!(db(&fake).sweep(live(&[])).unwrap().is_empty());
+        assert_eq!(fake.count(), 1);
+    }
+
+    #[test]
+    fn limits_are_bounded() {
+        assert!(DbLimits::new(1, 1).is_ok() && DbLimits::new(1000, 86_400).is_ok());
+        for (connections, secs) in [(0, 600), (1001, 600), (20, 0), (20, 86_401), (u32::MAX, u32::MAX)] {
+            assert!(DbLimits::new(connections, secs).is_err(), "{connections} {secs}");
+        }
     }
 
     #[test]
@@ -648,9 +816,11 @@ mod tests {
         };
         let fake = Fake::answering(vec![ok("")]);
         let db = Db::from_config(&fake, &cfg).unwrap();
-        assert_eq!(db.limits, DbLimits { connection_limit: 7, statement_timeout_secs: 30 });
+        assert_eq!(db.limits, DbLimits::new(7, 30).unwrap());
         db.ensure_role("WI-12").unwrap();
-        assert!(fake.stdin(0).contains(&format!("CONNECTION LIMIT 7 PASSWORD '{WI_12_PASSWORD}'")));
+        assert!(fake.stdin(0).contains(&format!("CONNECTION LIMIT 7 PASSWORD '{WI_12_VERIFIER}'")));
+        let unbounded = SandboxConfig { db_connection_limit: 0, ..cfg.clone() };
+        assert!(Db::from_config(&fake, &unbounded).is_err(), "a limit out of bounds is refused");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(Db::from_config(&fake, &cfg).is_err(), "a secret others can read is refused");
     }
@@ -727,8 +897,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(500));
         }
 
-        let db = Db::new(crate::sandbox::Process, SecretString::new(SECRET.into()), DbLimits { connection_limit: 3, statement_timeout_secs: 20 })
-            .in_container(&container);
+        let db = Db::new(crate::sandbox::Process, SecretString::new(SECRET.into()), DbLimits::new(3, 20).unwrap()).in_container(&container);
         let (role_12, role_13) = (role_name("WI-12").unwrap(), role_name("WI-13").unwrap());
         // Twice, as two gates of one work item would: the second only brings the role back to what it should be.
         db.ensure_role("WI-12").unwrap();
@@ -812,8 +981,31 @@ mod tests {
         db.drop_work_item("WI-12").unwrap();
         db.drop_database("kiln-gate-1-a").unwrap();
 
-        // WI-13 and WI-14 are stale now; WI-12's role is already gone, and `postgres` is never touched.
-        let dropped = db.sweep(&["WI-12".to_string()]).unwrap();
+        // A role names a database `y<newline><WI-13's database>`: dropping that role never drops WI-13's database.
+        db.ensure_role("WI-15").unwrap();
+        let url_15 = db.create_database("WI-15", "kiln-gate-5-a").unwrap();
+        let crafted = format!("y\n{db_13}");
+        let made = as_role(&container, dir.path(), &url_15, &format!("CREATE DATABASE \"{crafted}\";\n"));
+        assert_eq!(made.status, 0, "{}", made.stderr);
+        let err = db.drop_work_item("WI-15").unwrap_err();
+        assert!(err.contains("still owns databases Kiln does not drop"), "{err}");
+        let role_15 = role_name("WI-15").unwrap();
+        let db_15 = database_name("kiln-gate-5-a").unwrap();
+        let state = db
+            .psql(
+                &format!(
+                    "SELECT count(*) FROM pg_database WHERE datname = '{db_13}';\nSELECT count(*) FROM pg_database WHERE datname = '{db_15}';\n\
+                     SELECT count(*) FROM pg_roles WHERE rolname = '{role_15}';\n"
+                ),
+                &[],
+            )
+            .unwrap();
+        assert_eq!(state, "1\n0\n1\n", "WI-13's database survives, WI-15's own is gone, and its role is kept");
+        db.psql(&format!("DROP DATABASE \"{crafted}\";\n"), &[]).unwrap();
+        db.drop_work_item("WI-15").unwrap();
+
+        // WI-13 and WI-14 are stale now; WI-12's and WI-15's roles are already gone, and `postgres` is never touched.
+        let dropped = db.sweep(|| Ok(LiveWorkItems::from_lookup(vec!["WI-12".to_string()]))).unwrap();
         assert_eq!(dropped, [db_13.clone(), role_13.clone(), role_name("WI-14").unwrap()]);
         let roles = db.psql("SELECT string_agg(rolname, ',') FROM pg_roles WHERE starts_with(rolname, 'kiln_');\nSELECT count(*) FROM pg_roles WHERE rolname = 'postgres';\n", &[]).unwrap();
         assert_eq!(roles, "\n1\n");
