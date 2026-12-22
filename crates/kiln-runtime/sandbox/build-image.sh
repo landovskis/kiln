@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the toolchain image and loads it into sbx's image store, so `[implement.gate_sandbox] template` can name it.
+# Builds the toolchain image that every sandbox container runs. Docker uses the local image directly.
 #
-#   build-image.sh <main-checkout> <tag>      e.g. build-image.sh ~/src/cityloom/main kiln-toolchain:1
+#   build-image.sh <main-checkout> <tag>      e.g. build-image.sh ~/src/cityloom/main kiln-toolchain:2
 #
 # The wasm-bindgen version is read from the main checkout's Cargo.lock, as provision.sh checks it.
 set -euo pipefail
@@ -21,8 +21,4 @@ case "$version" in
         ;;
 esac
 docker build --build-arg "WASM_BINDGEN_VERSION=$version" -t "$tag" "$here"
-tar="$(mktemp -d)/image.tar"
-trap 'rm -rf "$(dirname "$tar")"' EXIT
-docker save -o "$tar" "$tag"
-sbx template load "$tar"
-echo "loaded $tag"
+echo "built $tag"
