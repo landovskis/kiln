@@ -20,6 +20,32 @@ pub enum Network {
     Provider,
 }
 
+/// What kind of run asks for a sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerRole {
+    Gate,
+    Station,
+}
+
+/// Who a sandbox is for: the work item (none for a run that has none, such as ideation), the kind of run and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    pub work_item: Option<String>,
+    pub role: CallerRole,
+    /// The gate step (`red`, `green`, `app`) or the station key as `[runner.stations.<key>]` names it.
+    pub name: String,
+}
+
+impl Caller {
+    pub fn gate(work_item: &str, step: &str) -> Caller {
+        Caller { work_item: Some(work_item.to_string()), role: CallerRole::Gate, name: step.to_string() }
+    }
+
+    pub fn station(work_item: Option<&str>, station: &str) -> Caller {
+        Caller { work_item: work_item.map(str::to_string), role: CallerRole::Station, name: station.to_string() }
+    }
+}
+
 /// What a sandbox is created from and with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxSpec {
@@ -30,8 +56,12 @@ pub struct SandboxSpec {
     pub network: Network,
     /// Host path -> in-sandbox path, mounted read-only (`HOST:TARGET:ro`) next to the primary workspace.
     pub read_only_mounts: Vec<(PathBuf, String)>,
-    /// A local template image (`sbx create --template <tag> --pull never`) with the toolchain in it, for a provisioned sandbox.
-    pub template: Option<String>,
+    /// A local image with the toolchain in it, for a provisioned sandbox (the Sbx backend passes it as `sbx create --template <tag> --pull never`).
+    pub image: Option<String>,
+    /// Who the sandbox is for.
+    pub caller: Caller,
+    /// Whether the sandbox gets a throwaway database: gates and provisioned stations.
+    pub database: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,9 +202,21 @@ mod tests {
             memory: "4g".into(),
             network: Network::None,
             read_only_mounts: vec![("/srv/tiles".into(), "/tiles".into())],
-            template: None,
+            image: None,
+            caller: Caller::gate("WI-12", "red"),
+            database: true,
         };
         assert_eq!(spec.clone(), spec);
+    }
+
+    #[test]
+    fn a_caller_names_its_work_item_role_and_name() {
+        assert_eq!(Caller::gate("WI-12", "red"), Caller { work_item: Some("WI-12".into()), role: CallerRole::Gate, name: "red".into() });
+        assert_eq!(
+            Caller::station(Some("WI-12"), "implement"),
+            Caller { work_item: Some("WI-12".into()), role: CallerRole::Station, name: "implement".into() }
+        );
+        assert_eq!(Caller::station(None, "ideate").work_item, None);
     }
 
     #[test]

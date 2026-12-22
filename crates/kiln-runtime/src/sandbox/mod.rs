@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use crate::shared::shell::kill_leftovers;
 
 mod net;
+pub use kiln_core::sandbox::Caller;
 pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
 pub(crate) use net::{clone_worktree, worktree_common_dir};
 
@@ -548,7 +549,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         let stub = net::workspace_stub(&name);
         let fake = Fake::new(vec![out(0, "", ""), out(0, "", "")]);
@@ -581,7 +584,9 @@ mod tests {
             memory: "8g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         Sbx::new(&fake).create(&spec).unwrap();
         let calls = fake.calls.borrow();
@@ -630,7 +635,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         assert_eq!(Sbx::new(&fake).create(&spec), Err(SandboxError::Failed("sbx create exited 1: no space".into())));
     }
@@ -669,7 +676,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         sbx.create(&spec).unwrap();
         sbx.exec("n", ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(1)).unwrap();
@@ -743,7 +752,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", "")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2".into())));
         assert_eq!(Sbx::new(&Fake::new(vec![out(2, "", " bad\n")])).create(&spec), Err(SandboxError::Failed("sbx create exited 2: bad".into())));
@@ -989,7 +1000,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         println!("sbx {}", net::create_args(&spec).unwrap().join(" "));
         let sbx = Sbx::new(Process);

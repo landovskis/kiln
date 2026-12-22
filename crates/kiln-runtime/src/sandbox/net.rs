@@ -117,7 +117,7 @@ pub(super) fn create_args(spec: &SandboxSpec) -> Result<Vec<String>, SandboxErro
     if common.is_none() {
         args.push("--clone".into());
     }
-    if let Some(template) = &spec.template {
+    if let Some(template) = &spec.image {
         if template.starts_with('-') || template.contains(char::is_whitespace) {
             return Err(SandboxError::Failed(format!("not an image name: {template}")));
         }
@@ -318,7 +318,7 @@ impl<R: CommandRunner> Sbx<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::Sandbox;
+    use crate::sandbox::{Caller, Sandbox};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::time::Duration;
@@ -346,7 +346,17 @@ mod tests {
         Ok(ExecOutput { status, stdout: stdout.into(), stderr: String::new() })
     }
     fn spec(network: Network) -> SandboxSpec {
-        SandboxSpec { name: "g1".into(), source_repo: "/src/repo".into(), cpus: 2, memory: "4g".into(), network, read_only_mounts: vec![], template: None }
+        SandboxSpec {
+            name: "g1".into(),
+            source_repo: "/src/repo".into(),
+            cpus: 2,
+            memory: "4g".into(),
+            network,
+            read_only_mounts: vec![],
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
+        }
     }
     const DENIED: &str = r#"{"allowed": false, "target": "x:443"}"#;
     const ALLOWED: &str = r#"{"allowed": true, "target": "x:443"}"#;
@@ -359,13 +369,13 @@ mod tests {
     #[test]
     fn a_template_is_created_from_without_pulling() {
         let mut spec = spec(Network::default());
-        spec.template = Some("kiln-toolchain:1".into());
+        spec.image = Some("kiln-toolchain:1".into());
         let args = create_args(&spec).unwrap();
         let at = args.iter().position(|a| a == "--template").unwrap();
         assert_eq!(&args[at..at + 4], ["--template", "kiln-toolchain:1", "--pull", "never"]);
-        spec.template = Some("--evil".into());
+        spec.image = Some("--evil".into());
         assert!(create_args(&spec).is_err());
-        spec.template = None;
+        spec.image = None;
         assert!(!create_args(&spec).unwrap().iter().any(|a| a == "--template"));
     }
 
@@ -394,7 +404,9 @@ mod tests {
             memory: "1g".into(),
             network: Network::default(),
             read_only_mounts: vec![("/opt/main".into(), "/opt/kiln/main".into())],
-            template: None,
+            image: None,
+            caller: Caller::station(None, "test"),
+            database: false,
         };
         let args = create_args(&spec).unwrap();
         assert!(!args.iter().any(|a| a == "--clone"), "{args:?}");

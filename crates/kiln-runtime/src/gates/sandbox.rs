@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
+use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
 use crate::sandbox::{ExecUser, Network, Process, Sandbox, SandboxError, SandboxSpec, Sbx, install_signal_handlers, interrupted};
@@ -417,7 +418,9 @@ pub fn run_job(sandbox: &dyn Sandbox, cfg: &GateSandboxConfig, job: &GateSandbox
         memory: cfg.memory.clone(),
         network: Network::Registries(cfg.registries.clone()),
         read_only_mounts: vec![(job.main.clone(), MAIN_MOUNT.to_string()), (cfg.tiles_dir.clone(), TILES_MOUNT.to_string())],
-        template: cfg.template.clone(),
+        image: cfg.template.clone(),
+        caller: Caller::gate(&job.issue, &job.step),
+        database: true,
     };
     if let Err(e) = sandbox.create(&spec) {
         // A failed create may still have left something behind.
@@ -860,6 +863,20 @@ mod tests {
         std::fs::write(work.join(".git"), "gitdir: /r/main/.git/worktrees/w\n").unwrap();
         // Never a copy of the worktree itself: its `.git` file would point the copy at the host's git directory.
         assert_eq!(place_workspace(&work), crate::sandbox::clone_worktree(CLONE));
+    }
+
+    #[test]
+    fn the_gate_sandbox_names_its_work_item_and_step() {
+        let env = env();
+        // A gate job's issue must be a `CLM-<n>` identifier, so the made-up work item is one.
+        let app = GateSandboxJob { command: Some(vec!["true".into()]), ..job("app") };
+        for job in [job("red"), job("green"), app] {
+            let fake = Fake::new();
+            run(&fake, &env, &job);
+            let Some(Call::Create(spec)) = fake.calls().into_iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create: {}", job.step) };
+            assert_eq!(spec.caller, Caller::gate("CLM-12", &job.step));
+            assert!(spec.database, "a gate sandbox gets a database");
+        }
     }
 
     #[test]

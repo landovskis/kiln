@@ -24,11 +24,12 @@ use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;
+use crate::config::station_key;
 use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{Refusal, ScanResult, scan_run};
-use crate::sandbox::{CREATE_TIMEOUT, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
+use crate::sandbox::{CREATE_TIMEOUT, Caller, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
 use crate::store::{StationAttempt, Store};
 
 /// What a stale sweep removes: every sandbox this program made. Others (`p0-claude`) are left alone.
@@ -569,12 +570,17 @@ pub(crate) fn interrupted_run() -> (String, String) {
     (INTERRUPTED_REASON.to_string(), "interrupted".to_string())
 }
 
+/// The work item a station's sandbox is for: its issue, except for ideation, whose "issue" is only the run's own name.
+pub(crate) fn work_item<'a>(job: &'a StationJob) -> Option<&'a str> {
+    (job.station != Station::Ideate).then_some(job.issue.identifier.as_str())
+}
+
 pub(crate) fn provision(sandbox: &dyn Sandbox, cfg: &RunnerConfig, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
-    provision_from(sandbox, cfg, &cfg.source_repo, name, secrets)
+    provision_from(sandbox, cfg, &cfg.source_repo, Caller::station(None, "selfcheck"), name, secrets)
 }
 
 /// `provision` for a sandbox cloned from `source`: its own copy of that directory, at the same path.
-fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
+fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, caller: Caller, name: &str, secrets: &[String]) -> Result<(), (String, String)> {
     let spec = SandboxSpec {
         name: name.to_string(),
         source_repo: source.to_path_buf(),
@@ -582,7 +588,9 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, name
         memory: cfg.memory.clone(),
         network: Default::default(),
         read_only_mounts: vec![],
-        template: None,
+        image: None,
+        caller,
+        database: false,
     };
     if let Err(e) = sandbox.create(&spec) {
         if e == SandboxError::Interrupted {
@@ -632,7 +640,7 @@ fn execute(
             Err((reason, detail)) => return Body::failed(reason, detail),
         }
     } else {
-        if let Err((reason, detail)) = provision_from(sandbox, cfg, source, name, job.secrets) {
+        if let Err((reason, detail)) = provision_from(sandbox, cfg, source, Caller::station(work_item(job), station_key(job.station)), name, job.secrets) {
             return Body::failed(reason, detail);
         }
         source.to_string_lossy().into_owned()

@@ -13,12 +13,14 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::config::station_key;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
     BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, database_url, fetch_dependencies, must, must_provision, place_workspace,
 };
 use crate::gates::sandbox::{CARGO_HOME, RUSTUP_HOME, Stop};
-use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands};
+use crate::sandbox::Caller;
+use crate::sandbox::runner::{HOME, StationJob, clip, describe, interrupted_run, setup_commands, work_item};
 use crate::sandbox::runner_scan::{Refusal, build_list};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
 
@@ -98,7 +100,9 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         memory: cfg.memory.clone(),
         network: Network::Registries(provisioning.gate.registries.clone()),
         read_only_mounts: vec![(provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()), (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string())],
-        template: provisioning.gate.template.clone(),
+        image: provisioning.gate.template.clone(),
+        caller: Caller::station(work_item(job), station_key(job.station)),
+        database: true,
     };
     let stopped = |e: &SandboxError| (*e == SandboxError::Interrupted).then(interrupted_run);
     if let Err(e) = sandbox.create(&spec) {
@@ -426,6 +430,30 @@ mod tests {
     }
 
     #[test]
+    fn a_provisioned_station_names_its_work_item_and_station() {
+        let (_dir, store) = new_store();
+        let fake = implementer_fake();
+        let dir = tempfile::tempdir().unwrap();
+        let gate = gate_cfg(dir.path());
+        let issue = kiln_core::facts::IssueKey { repo: "o/r".into(), identifier: "WI-12".into() };
+        let job = StationJob {
+            station: Station::Implement,
+            schema: Some(IMPLEMENT_SCHEMA),
+            workspace: Some(Path::new(WORKSPACE)),
+            export_from: Some(BASE.to_string()),
+            max_bundle_bytes: 1000,
+            provision: Some(Role::Gate),
+            provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), port: 20007, out_dir: None }),
+            ..base_job(&issue, NONE)
+        };
+        let run = run_station(&fake, &store, &cfg(), &job, &|| 100);
+        assert_eq!(run.outcome, Outcome::Succeeded, "{:?}", run.outcome);
+        let Some(Call::Create(spec)) = fake.calls().into_iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create") };
+        assert_eq!(spec.caller, kiln_core::sandbox::Caller::station(Some("WI-12"), "implement"));
+        assert!(spec.database, "a provisioned station gets a database");
+    }
+
+    #[test]
     fn a_reviewer_sandbox_is_not_provisioned() {
         let (_dir, store) = new_store();
         let fake = Fake::answering(done(stream(r#"{"verdict":"approve","findings":[],"summary":"fine"}"#, "[]", false, "ok")));
@@ -444,6 +472,8 @@ mod tests {
         // The argument vector of a station sandbox is what it always was.
         assert_eq!(spec.network, Network::Provider);
         assert!(spec.read_only_mounts.is_empty());
+        assert_eq!(spec.caller, kiln_core::sandbox::Caller::station(Some("CLM-12"), "reviewer"));
+        assert!(!spec.database, "a station that is not provisioned gets no database");
         let setup: Vec<Vec<String>> =
             fake.calls().into_iter().filter_map(|c| if let Call::Exec { user: ExecUser::Root, argv, .. } = c { Some(argv) } else { None }).collect();
         assert_eq!(setup, setup_commands(cfg().restricted_uid, WORKSPACE));
