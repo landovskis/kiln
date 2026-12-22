@@ -332,7 +332,7 @@ Expected: registry hosts while the state is `Registries`, then `api.anthropic.co
 Kiln proves each state from inside the container, so a few refusals for `kiln-proof` are normal; a refusal for a host the
 station needs is not. No container is left. The issue has moved on as it would have before.
 
-A station that answers "the provider refused the key" has the wrong key in `api-key`. Correct the file, then
+A station that fails with "the provider refused the API key" has the wrong key in `api-key`. Correct the file, then
 `docker restart kiln-proxy`; the daemon registers the sandboxes again on its next pass.
 
 **Rollback:** as in stage 7.
