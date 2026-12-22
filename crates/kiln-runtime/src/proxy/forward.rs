@@ -5,7 +5,6 @@
 //! added; the answer streams back as it arrives, and the tokens it reports are counted. One request per connection: the
 //! answer carries `Connection: close`. The key never appears in an answer, an error or a log line.
 
-use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::LazyLock;
@@ -15,44 +14,17 @@ use serde_json::Value;
 use ureq::http::{self, HeaderName, HeaderValue, Method, Response};
 
 use super::decide::{Decider, Request};
-use super::http::{Head, HeadError, read_head, refuse};
+use super::http::{Head, HeadError, read_head, refuse, remaining};
 use super::registry::{Registry, State};
 use super::usage::Usage;
+use crate::shared::source::SecretString;
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
-/// The longest the client may leave the request body idle.
-const BODY_IDLE: Duration = Duration::from_secs(30);
 /// The most a request body may take, and the most of a JSON answer kept to read its usage.
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 /// The longest an SSE line may be and still be read for usage.
 const MAX_LINE: usize = 1024 * 1024;
 const PROVIDER_PORT: u16 = 443;
-
-/// The provider's API key. It prints as `***` and offers no way to copy it out but [`Secret::expose`].
-pub(crate) struct Secret(String);
-
-impl Secret {
-    pub fn new(key: String) -> Secret {
-        Secret(key)
-    }
-
-    /// The key, for the one header that carries it.
-    fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("***")
-    }
-}
-
-impl fmt::Display for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("***")
-    }
-}
 
 /// Where requests go, and the host the policy is asked about.
 pub(crate) struct Upstream {
@@ -71,10 +43,27 @@ impl Upstream {
     }
 }
 
-/// One agent for every request: no redirects, no proxy, upstream errors handed back as answers, no compression asked
-/// for (the answer streams through as sent and its usage stays readable), and a read may wait 15 minutes (a long answer
+/// How long the forwarder waits on either end.
+struct Limits {
+    /// The longest the whole request body may take to arrive.
+    body: Duration,
+    /// The longest one write of the answer to the client may block.
+    client_write: Duration,
+    agent: ureq::Agent,
+}
+
+impl Limits {
+    fn new(body: Duration, client_write: Duration, upstream_read: Duration) -> Limits {
+        Limits { body, client_write, agent: agent(upstream_read) }
+    }
+}
+
+static PRODUCTION: LazyLock<Limits> = LazyLock::new(|| Limits::new(Duration::from_secs(120), Duration::from_secs(120), Duration::from_secs(15 * 60)));
+
+/// The agent for every request: no redirects, no proxy, upstream errors handed back as answers, no compression asked
+/// for (the answer streams through as sent and its usage stays readable), and a read may wait `read` (a long answer
 /// streams slowly). Nothing is added to what the caller sent but the key.
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+fn agent(read: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .max_redirects(0)
@@ -83,32 +72,33 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .accept("")
         .accept_encoding("")
         .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_per_read(Some(Duration::from_secs(15 * 60)))
+        .timeout_per_read(Some(read))
         .build()
         .into()
-});
+}
 
 pub(crate) fn serve_provider(
     stream: TcpStream,
-    key: &Secret,
+    key: &SecretString,
     upstream: &Upstream,
     registry: &Registry,
     usage: &Usage,
     decider: &dyn Decider,
     now: &dyn Fn() -> i64,
 ) {
-    serve(stream, key, upstream, registry, usage, decider, now, &|line| eprintln!("kiln-proxy: {line}"));
+    serve(stream, key, upstream, registry, usage, decider, now, &PRODUCTION, &|line| eprintln!("kiln-proxy: {line}"));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn serve(
     mut stream: TcpStream,
-    key: &Secret,
+    key: &SecretString,
     upstream: &Upstream,
     registry: &Registry,
     usage: &Usage,
     decider: &dyn Decider,
     now: &dyn Fn() -> i64,
+    limits: &Limits,
     log: &dyn Fn(&str),
 ) {
     let Ok(peer) = stream.peer_addr() else { return };
@@ -142,12 +132,22 @@ fn serve(
     if head.values("expect").any(|v| v.eq_ignore_ascii_case(b"100-continue")) && stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").is_err() {
         return;
     }
-    let Some(body) = read_body(&mut stream, &buf[head.len..], length) else { return };
-    let outgoing = match build(&head, body, key, upstream) {
+    let body = match read_body(&mut stream, &buf[head.len..], length, Instant::now() + limits.body) {
+        Ok(body) => body,
+        Err(BodyError::Gone) => return,
+        Err(BodyError::Late) => return refuse(stream, 408, "Request Timeout", "the request body did not arrive in time"),
+    };
+    // `SecretString::from_file` has refused a key that is not a header value; this only catches one built otherwise.
+    let Ok(mut credential) = HeaderValue::from_bytes(key.expose().as_bytes()) else {
+        log("the provider key is not a valid header value");
+        return refuse(stream, 500, "Internal Server Error", "the proxy's provider key is unusable");
+    };
+    credential.set_sensitive(true);
+    let outgoing = match build(&head, body, credential, upstream) {
         Ok(outgoing) => outgoing,
         Err(()) => return refuse(stream, 400, "Bad Request", "the request has a header that cannot be forwarded"),
     };
-    let response = match send(outgoing) {
+    let response = match send(&limits.agent, outgoing) {
         Ok(response) => response,
         Err(error) => {
             let why = failure(&error);
@@ -155,6 +155,10 @@ fn serve(
             return refuse(stream, 502, "Bad Gateway", why);
         }
     };
+    // A client that stops reading is treated as one that hung up once a write has blocked this long.
+    if stream.set_write_timeout(Some(limits.client_write)).is_err() {
+        return;
+    }
     let tokens = relay(&mut stream, response);
     usage.add(&reg.caller, &reg.container, 1, tokens, now());
     let _ = stream.shutdown(Shutdown::Write);
@@ -187,18 +191,32 @@ fn body_length(head: &Head) -> Result<u64, Refusal> {
     }
 }
 
-/// The whole body: what came behind the header, then the rest from the socket. `None` when the client stalls or leaves.
-fn read_body(stream: &mut TcpStream, early: &[u8], length: u64) -> Option<Vec<u8>> {
+enum BodyError {
+    /// The client went away or the socket failed; nobody to answer.
+    Gone,
+    /// The body was not all there by the deadline.
+    Late,
+}
+
+/// The whole body: what came behind the header, then the rest from the socket, all of it before `deadline`.
+fn read_body(stream: &mut TcpStream, early: &[u8], length: u64, deadline: Instant) -> Result<Vec<u8>, BodyError> {
     // `length` is at most `MAX_BODY`, so it fits.
     let length = length as usize;
     let mut body = early[..early.len().min(length)].to_vec();
-    if body.len() < length {
-        stream.set_read_timeout(Some(BODY_IDLE)).ok()?;
-        let mut rest = stream.take((length - body.len()) as u64);
-        rest.read_to_end(&mut body).ok()?;
-        stream.set_read_timeout(None).ok()?;
+    let mut chunk = [0u8; 8192];
+    while body.len() < length {
+        let left = remaining(deadline).ok_or(BodyError::Late)?;
+        stream.set_read_timeout(Some(left)).map_err(|_| BodyError::Gone)?;
+        let want = chunk.len().min(length - body.len());
+        match stream.read(&mut chunk[..want]) {
+            Ok(0) => return Err(BodyError::Gone),
+            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => return Err(BodyError::Late),
+            Err(_) => return Err(BodyError::Gone),
+        }
     }
-    (body.len() == length).then_some(body)
+    Ok(body)
 }
 
 /// Header fields that belong to one connection (RFC 9110 §7.6.1), never passed on in either direction.
@@ -222,7 +240,7 @@ fn hop_by_hop(name: &str, listed: &[String]) -> bool {
 }
 
 /// The request for the provider: same method and target, the caller's header fields less the dropped ones, and the key.
-fn build(head: &Head, body: Vec<u8>, key: &Secret, upstream: &Upstream) -> Result<http::Request<Vec<u8>>, ()> {
+fn build(head: &Head, body: Vec<u8>, credential: HeaderValue, upstream: &Upstream) -> Result<http::Request<Vec<u8>>, ()> {
     let method = Method::from_bytes(head.method.as_bytes()).map_err(|_| ())?;
     let mut request = http::Request::builder().method(method).uri(format!("{}{}", upstream.base, head.target));
     let listed = listed_in_connection(head.headers.iter().map(|(n, v)| (n.as_str(), v.as_slice())));
@@ -232,18 +250,16 @@ fn build(head: &Head, body: Vec<u8>, key: &Secret, upstream: &Upstream) -> Resul
         }
         request = request.header(HeaderName::from_bytes(name.as_bytes()).map_err(|_| ())?, HeaderValue::from_bytes(value).map_err(|_| ())?);
     }
-    let mut credential = HeaderValue::from_str(key.expose()).map_err(|_| ())?;
-    credential.set_sensitive(true);
     request.header("x-api-key", credential).body(body).map_err(|_| ())
 }
 
 /// Sends the request; a request without a body goes without one.
-fn send(request: http::Request<Vec<u8>>) -> Result<Response<ureq::Body>, ureq::Error> {
+fn send(agent: &ureq::Agent, request: http::Request<Vec<u8>>) -> Result<Response<ureq::Body>, ureq::Error> {
     if request.body().is_empty() && !matches!(*request.method(), Method::POST | Method::PUT | Method::PATCH) {
         let (parts, _) = request.into_parts();
-        AGENT.run(http::Request::from_parts(parts, ()))
+        agent.run(http::Request::from_parts(parts, ()))
     } else {
-        AGENT.run(request)
+        agent.run(request)
     }
 }
 
@@ -570,20 +586,25 @@ mod tests {
         after_client: Duration,
     }
 
-    /// Runs the forwarder on one accepted connection while `client` talks to it.
+    /// Runs the forwarder on one accepted connection while `client` talks to it, with limits no test should reach.
     fn run(registry: &Registry, decider: &Fake, upstream: &Upstream, client: impl FnOnce(TcpStream)) -> Outcome {
+        let ample = Duration::from_secs(20);
+        run_with(&Limits::new(ample, ample, ample), registry, decider, upstream, client)
+    }
+
+    fn run_with(limits: &Limits, registry: &Registry, decider: &Fake, upstream: &Upstream, client: impl FnOnce(TcpStream)) -> Outcome {
         let dir = tempfile::tempdir().unwrap();
         let usage = Usage::open(&dir.path().join("usage.json"), NOW).unwrap();
         let log = Mutex::new(Vec::new());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let key = Secret::new(KEY.to_string());
+        let key = SecretString::new(KEY.to_string());
         let after_client = std::thread::scope(|scope| {
             let (usage, log, key) = (&usage, &log, &key);
             let (done_tx, done_rx) = mpsc::channel();
             let server = scope.spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
-                serve(stream, key, upstream, registry, usage, decider, &|| NOW, &|line| log.lock().unwrap().push(line.to_string()));
+                serve(stream, key, upstream, registry, usage, decider, &|| NOW, limits, &|line| log.lock().unwrap().push(line.to_string()));
                 done_tx.send(Instant::now()).unwrap();
             });
             let stream = TcpStream::connect(addr).unwrap();
@@ -820,7 +841,7 @@ mod tests {
 
     #[test]
     fn the_key_never_appears_in_an_error_or_log() {
-        assert_eq!(format!("{:?} {}", Secret::new(KEY.into()), Secret::new(KEY.into())), "*** ***");
+        assert!(!format!("{:?}", SecretString::new(KEY.into())).contains(KEY));
         let decider = Fake::allowing();
         let (answer, outcome) = ask(&registry(State::Provider), &decider, &upstream(closed_port()), &post("/v1/messages", "", "{}"));
         assert_eq!(status_of(&answer), "HTTP/1.1 502 Bad Gateway");
@@ -911,6 +932,105 @@ mod tests {
         let decider = Fake::allowing();
         let (answer, _) =
             ask(&registry(State::Provider), &decider, &upstream(provider.local_addr().unwrap()), &post("http://elsewhere.example.test/v1/messages", "", "{}"));
+        assert_eq!(status_of(&answer), "HTTP/1.1 400 Bad Request");
+        assert!(decider.asked().is_empty());
+        assert_untouched(&provider);
+    }
+
+    const QUICK: Duration = Duration::from_millis(300);
+    const AMPLE: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn a_client_that_stops_reading_frees_the_thread() {
+        let (let_go_tx, let_go_rx) = mpsc::channel::<()>();
+        let (addr, provider) = stub(move |mut s| {
+            s.write_all(SSE_HEAD.as_bytes()).unwrap();
+            chunk(&mut s, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n").unwrap();
+            // Far more than the socket buffers hold, until the proxy lets go.
+            let ping = "event: ping\ndata: {\"type\":\"ping\"}\n\n".repeat(2000);
+            let until = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < until {
+                if chunk(&mut s, &ping).is_err() {
+                    let_go_tx.send(()).unwrap();
+                    return;
+                }
+            }
+        });
+        let decider = Fake::allowing();
+        let outcome = run_with(&Limits::new(AMPLE, QUICK, AMPLE), &registry(State::Provider), &decider, &upstream(addr), |mut s| {
+            s.write_all(&post("/v1/messages", "", "{}")).unwrap();
+            // Reads nothing and keeps the connection open until the proxy has let go of the provider.
+            let let_go = let_go_rx.recv_timeout(Duration::from_secs(10));
+            drop(s);
+            let_go.expect("the proxy kept writing to a client that does not read");
+        });
+        provider.join().unwrap();
+        assert!(outcome.after_client < Duration::from_secs(2), "{:?}", outcome.after_client);
+        assert_eq!(counts(&outcome.usage, &station()), Counts { requests_hour: 1, tokens_day: 5 });
+    }
+
+    #[test]
+    fn a_body_that_trickles_past_its_deadline_gets_408() {
+        let provider = untouched();
+        let decider = Fake::allowing();
+        let mut answer = Vec::new();
+        let outcome = run_with(&Limits::new(QUICK, AMPLE, AMPLE), &registry(State::Provider), &decider, &upstream(provider.local_addr().unwrap()), |mut s| {
+            s.write_all(b"POST /v1/messages HTTP/1.1\r\nContent-Length: 100\r\n\r\n{").unwrap();
+            let mut writer = s.try_clone().unwrap();
+            // One byte every 100 ms: never idle for long, and never done in time.
+            let trickle = std::thread::spawn(move || {
+                for _ in 0..30 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if writer.write_all(b" ").is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut buf = [0u8; 1024];
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                answer.extend_from_slice(&buf[..n]);
+            }
+            trickle.join().unwrap();
+        });
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 408 Request Timeout\r\n"), "{answer:?}");
+        assert!(outcome.after_client < Duration::from_secs(2));
+        assert_untouched(&provider);
+        assert_eq!(counts(&outcome.usage, &station()), Counts::default());
+    }
+
+    #[test]
+    fn a_provider_that_does_not_answer_in_time_gets_502() {
+        let (addr, provider) = stub(|_s| std::thread::sleep(Duration::from_millis(1500)));
+        let decider = Fake::allowing();
+        let mut answer = String::new();
+        let outcome = run_with(&Limits::new(AMPLE, AMPLE, QUICK), &registry(State::Provider), &decider, &upstream(addr), |mut s| {
+            s.write_all(&post("/v1/messages", "", "{}")).unwrap();
+            answer = read_all(s);
+        });
+        provider.join().unwrap();
+        assert_eq!(status_of(&answer), "HTTP/1.1 502 Bad Gateway");
+        assert_eq!(body_of(&answer).trim_end(), "the provider did not answer in time");
+        assert_eq!(outcome.log.len(), 1, "{:?}", outcome.log);
+        assert_eq!(counts(&outcome.usage, &station()), Counts::default());
+    }
+
+    #[test]
+    fn a_body_framed_both_ways_gets_411() {
+        let provider = untouched();
+        let decider = Fake::allowing();
+        let request = b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        let (answer, _) = ask(&registry(State::Provider), &decider, &upstream(provider.local_addr().unwrap()), request);
+        assert_eq!(status_of(&answer), "HTTP/1.1 411 Length Required");
+        assert_untouched(&provider);
+    }
+
+    #[test]
+    fn two_different_lengths_get_400() {
+        let provider = untouched();
+        let decider = Fake::allowing();
+        let request = b"POST /v1/messages HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}";
+        let (answer, _) = ask(&registry(State::Provider), &decider, &upstream(provider.local_addr().unwrap()), request);
         assert_eq!(status_of(&answer), "HTTP/1.1 400 Bad Request");
         assert!(decider.asked().is_empty());
         assert_untouched(&provider);
