@@ -8,7 +8,7 @@ use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, Waiting
 use crate::shared::browser::use_feed;
 use crate::shared::limits::LimitsRow;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
 /// The Overview screen: polls `/api/overview` and draws what the view-model says.
 #[component]
@@ -36,7 +36,7 @@ pub fn OverviewView(page: OverviewPage) -> impl IntoView {
 #[component]
 fn OverviewBody(vm: OverviewVm) -> impl IntoView {
     let unlisted = vm.unlisted.map(|text| view! { <p class="note">{text}</p> });
-    let no_projects = vm.no_projects.map(|text| view! { <p class="muted">{text}</p> });
+    let no_projects = vm.no_projects.map(|text| view! { <Empty text=text /> });
     view! {
         <FreshnessLine freshness=vm.freshness />
         {unlisted}
@@ -53,7 +53,7 @@ fn OverviewBody(vm: OverviewVm) -> impl IntoView {
 #[component]
 fn ProjectCardView(card: ProjectCard) -> impl IntoView {
     let now = if card.now.is_empty() {
-        view! { <p class="muted">"Nothing running now."</p> }.into_any()
+        view! { <Empty text="Nothing running now." /> }.into_any()
     } else {
         view! { <ul class="now">{card.now.iter().map(|n| view! { <NowRowView row=n.clone() /> }).collect_view()}</ul> }.into_any()
     };
@@ -95,7 +95,7 @@ fn NowRowView(row: NowRow) -> impl IntoView {
 #[component]
 fn WaitingList(items: Vec<WaitingItem>) -> impl IntoView {
     if items.is_empty() {
-        return view! { <p class="muted">"Nothing is waiting for you."</p> }.into_any();
+        return view! { <Empty text="Nothing is waiting for you." /> }.into_any();
     }
     view! { <ul class="waiting">{items.into_iter().map(|item| view! { <WaitingRowView item=item /> }).collect_view()}</ul> }.into_any()
 }

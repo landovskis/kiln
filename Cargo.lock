@@ -621,8 +621,8 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forge_ui"
-version = "0.2.0"
-source = "git+https://github.com/landovskis/design-system?tag=v0.2.0#026ec79917c2ead058fd5f2e6b5e7a489ac6c231"
+version = "0.3.0"
+source = "git+https://github.com/landovskis/design-system?tag=v0.3.0#9d03c0e9f31db50e2aaf242988c78cf7fe77ebdc"
 dependencies = [
  "leptos",
 ]
@@ -1195,8 +1195,8 @@ dependencies = [
 
 [[package]]
 name = "kiln_ui"
-version = "0.2.0"
-source = "git+https://github.com/landovskis/design-system?tag=v0.2.0#026ec79917c2ead058fd5f2e6b5e7a489ac6c231"
+version = "0.3.0"
+source = "git+https://github.com/landovskis/design-system?tag=v0.3.0#9d03c0e9f31db50e2aaf242988c78cf7fe77ebdc"
 dependencies = [
  "forge_ui",
  "leptos",

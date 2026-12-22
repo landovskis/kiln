@@ -3,18 +3,19 @@
 //! is emptied at once, and the value is handed on as the argument of one call.
 
 use kiln_api::{HiddenTestsAccess, Issue};
+use kiln_ui::{FormField, TextInput};
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::issue::vm::{
-    ATTEMPT_COLUMNS, AttemptRow, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, PhaseStep, StateCell, hidden_access,
-    issue_path, page, panel, submit,
+    ATTEMPT_COLUMNS, AttemptRow, FormVm, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, PhaseStep, StateCell,
+    hidden_access, issue_path, page, panel, submit,
 };
 use crate::shared::browser::{BrowserApi, use_feed};
 use crate::shared::runs::RunLineVm;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, RunLine, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting, Warning};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 const NO_RUNS: &str = "No runs recorded yet.";
@@ -120,7 +121,7 @@ fn PhaseStrip(steps: Vec<PhaseStep>, aside: Option<&'static str>) -> impl IntoVi
 #[component]
 fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
     if runs.is_empty() {
-        return view! { <p class="muted">{NO_RUNS}</p> }.into_any();
+        return view! { <Empty text=NO_RUNS /> }.into_any();
     }
     view! {
         <ul class="stack">
@@ -133,7 +134,7 @@ fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
 #[component]
 fn HistoryList(items: Vec<String>, empty: &'static str) -> impl IntoView {
     if items.is_empty() {
-        view! { <p class="muted">{empty}</p> }.into_any()
+        view! { <Empty text=empty /> }.into_any()
     } else {
         view! {
             <ul class="stack">
@@ -147,7 +148,7 @@ fn HistoryList(items: Vec<String>, empty: &'static str) -> impl IntoView {
 #[component]
 fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
     if rows.is_empty() {
-        return view! { <p class="muted">{NO_ATTEMPTS}</p> }.into_any();
+        return view! { <Empty text=NO_ATTEMPTS /> }.into_any();
     }
     view! {
         <div class="table-wrap">
@@ -186,7 +187,7 @@ pub fn HiddenSection(key: String, access: Memo<Option<HiddenTestsAccess>>) -> An
         Some(HiddenTestsAccess::Unavailable) => view! {
             <section aria-labelledby="hidden-title">
                 <h2 id="hidden-title">"Hidden tests"</h2>
-                <p class="muted">{HIDDEN_UNAVAILABLE}</p>
+                <Empty text=HIDDEN_UNAVAILABLE />
             </section>
         }
         .into_any(),
@@ -227,11 +228,11 @@ pub fn HiddenPanelView(panel: PanelVm, on_open: Callback<()>, on_close: Callback
     let open = panel.open.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_open.run(())>{label}</button> });
     let close = panel.close.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_close.run(())>{label}</button> });
     let busy = panel.busy.map(|text| view! { <Waiting text=text /> });
-    let message = panel.message.map(|text| view! { <p class="notice" role="status">{text}</p> });
-    let form = panel.form.map(|form| view! { <TokenForm label=form.label submit=form.submit on_submit=on_submit /> });
+    let message = panel.message.map(|text| view! { <Warning text=text /> });
+    let form = panel.form.map(|form| view! { <TokenForm form=form on_submit=on_submit /> });
     let report = panel.report.map(|report| {
         view! {
-            <p class="warning" role="note">{report.warning}</p>
+            <Warning text=report.warning />
             <pre class="report">{show(&report.text)}</pre>
         }
     });
@@ -260,7 +261,7 @@ fn take_from(input: NodeRef<leptos::html::Input>) -> impl FnOnce() -> String {
 
 /// The token field. Submitting hands the field itself to `on_submit`, which reads and clears it.
 #[component]
-fn TokenForm(label: &'static str, submit: &'static str, on_submit: Callback<NodeRef<leptos::html::Input>>) -> impl IntoView {
+fn TokenForm(form: FormVm, on_submit: Callback<NodeRef<leptos::html::Input>>) -> impl IntoView {
     let field = NodeRef::<leptos::html::Input>::new();
     let send = move |event: SubmitEvent| {
         event.prevent_default();
@@ -268,10 +269,11 @@ fn TokenForm(label: &'static str, submit: &'static str, on_submit: Callback<Node
     };
     view! {
         <form class="token-form" on:submit=send>
-            <label for="hidden-token">{label}</label>
-            <input id="hidden-token" class="field mono" type="password" autocomplete="off" spellcheck="false" required node_ref=field />
+            <FormField id="hidden-token" label=form.label error=form.error.map(str::to_string)>
+                <TextInput kind="password" {..} autocomplete="off" spellcheck="false" required=true node_ref=field />
+            </FormField>
             <button type="submit" class="tap">
-                {submit}
+                {form.submit}
             </button>
         </form>
     }
@@ -523,10 +525,13 @@ mod tests {
 
     #[test]
     fn the_buttons_and_the_field_are_44px_targets() {
-        for class in ["tap", "field"] {
-            let css = rule_for(class).unwrap_or_else(|| panic!("a .{class} rule")).replace(' ', "");
-            assert!(css.contains("min-height:var(--target)"), "{class}: {css}");
-        }
+        let tap = rule_for("tap").expect("a .tap rule").replace(' ', "");
+        assert!(tap.contains("min-height:var(--target)"), "{tap}");
+        let h = panel_html(&HiddenState::Asking { message: None });
+        assert_eq!(attr(tags(&h, "input")[0], "class"), Some("form-field__control"));
+        let field = kiln_ui::CSS.lines().find(|l| l.starts_with(".form-field__control {")).expect("a field rule");
+        assert!(field.contains("min-height: var(--field-height)"), "{field}");
+        assert!(kiln_ui::CSS.contains("--field-height: var(--touch);"));
     }
 
     #[test]
@@ -572,6 +577,9 @@ mod tests {
         state.finish(block_on(request_report(&api, "CLM-904", TOKEN)));
         let h = panel_html(&state);
         assert!(said(&h).contains("That token was not accepted."), "{h}");
+        let field = tags(&h, "input")[0];
+        assert_eq!((attr(field, "aria-invalid"), attr(field, "aria-describedby")), (Some("true"), Some("hidden-token-error")), "{h}");
+        assert!(!h.contains("notice"), "the refusal is said once, at the field: {h}");
         assert_eq!(tags(&h, "input").len(), 1, "the field is back, empty: {h}");
         assert!(attr(tags(&h, "input")[0], "value").is_none());
         assert!(tags(&h, "pre").is_empty() && !said(&h).contains("private report"));
@@ -591,6 +599,7 @@ mod tests {
         assert!(said(&none).contains("No hidden-test report for this issue.") && tags(&none, "input").is_empty(), "{none}");
         let down = say(ApiFailure::Unreachable);
         assert!(said(&down).contains("Could not reach the line's store."), "{down}");
+        assert!(down.contains("notice--warning") && !down.contains("aria-invalid"), "the token is not at fault: {down}");
         assert_eq!(tags(&down, "input").len(), 1, "the panel stays open: {down}");
         let other = say(ApiFailure::Status(500));
         assert!(said(&other).contains("Could not read the hidden-test details."), "{other}");

@@ -335,7 +335,7 @@ pub struct PanelVm {
     pub open: Option<&'static str>,
     pub form: Option<FormVm>,
     pub busy: Option<&'static str>,
-    /// Why the field is open again, or that there is no report.
+    /// Why the field is open again when the token is not at fault, or that there is no report.
     pub message: Option<&'static str>,
     pub report: Option<ReportVm>,
     /// The button that closes the panel.
@@ -346,6 +346,8 @@ pub struct PanelVm {
 pub struct FormVm {
     pub label: &'static str,
     pub submit: &'static str,
+    /// What is wrong with the token that was sent, said at the field.
+    pub error: Option<&'static str>,
 }
 
 /// The judge's private report. Never printed by `Debug`.
@@ -366,7 +368,8 @@ pub fn panel(state: &HiddenState) -> PanelVm {
     match state {
         HiddenState::Closed => PanelVm { open: Some(SHOW_DETAILS), ..none },
         HiddenState::Asking { message } => {
-            PanelVm { form: Some(FormVm { label: TOKEN_LABEL, submit: SUBMIT }), message: *message, close: Some(HIDE_DETAILS), ..none }
+            let (error, message) = if *message == Some(TOKEN_REFUSED) { (*message, None) } else { (None, *message) };
+            PanelVm { form: Some(FormVm { label: TOKEN_LABEL, submit: SUBMIT, error }), message, close: Some(HIDE_DETAILS), ..none }
         }
         HiddenState::Checking => PanelVm { busy: Some(CHECKING), ..none },
         HiddenState::Showing(text) => PanelVm { report: Some(ReportVm { warning: EXPOSURE_WARNING, text: text.clone() }), close: Some(HIDE_DETAILS), ..none },
@@ -609,8 +612,10 @@ mod tests {
         let closed = panel(&HiddenState::Closed);
         assert_eq!((closed.open, closed.form.is_some(), closed.report.is_some(), closed.close), (Some("Show hidden-test details"), false, false, None));
         let asking = panel(&HiddenState::Asking { message: Some(TOKEN_REFUSED) });
-        assert_eq!(asking.form, Some(FormVm { label: "Hidden-test token", submit: "Show" }));
-        assert_eq!((asking.open, asking.message, asking.close), (None, Some("That token was not accepted."), Some("Hide hidden-test details")));
+        assert_eq!(asking.form, Some(FormVm { label: "Hidden-test token", submit: "Show", error: Some("That token was not accepted.") }));
+        assert_eq!((asking.open, asking.message, asking.close), (None, None, Some("Hide hidden-test details")));
+        let down = panel(&HiddenState::Asking { message: Some(UNREACHABLE) });
+        assert_eq!((down.message, down.form.unwrap().error), (Some(UNREACHABLE), None), "only a refused token is the field's error");
         let checking = panel(&HiddenState::Checking);
         assert_eq!((checking.busy, checking.form.is_some(), checking.close), (Some("Checking the token."), false, None));
         let showing = panel(&HiddenState::Showing("text".into()));

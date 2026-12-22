@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use crate::run::vm::{NO_SUCH_RUN, NOTHING_RAN, RunPage, RunState, RunVm, TaskVm, page, run_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
-use crate::shared::widgets::{FreshnessLine, Notice, Waiting};
+use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 
@@ -56,7 +56,7 @@ fn RunBody(vm: RunVm) -> impl IntoView {
         }
     });
     let tasks = if vm.tasks.is_empty() {
-        view! { <p class="muted">{NOTHING_RAN}</p> }.into_any()
+        view! { <Empty text=NOTHING_RAN /> }.into_any()
     } else {
         view! { <ol class="stack">{vm.tasks.into_iter().map(|task| view! { <TaskView task=task /> }).collect_view()}</ol> }.into_any()
     };

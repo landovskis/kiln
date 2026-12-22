@@ -2,12 +2,15 @@
 //! rules (site header, loader), Kiln's own rules, and what this app keeps apart from the shared ones.
 
 /// Forge's `.title` is a headline and its `.card p` a muted blurb. Here a `.title` is any stored name (a heading, or text in a
-/// row) and a card holds facts, so both keep the browser's own type, and a card fills its grid cell. `:where()` keeps these
-/// as weak as the rules they undo, so Kiln's rules still win.
+/// row) and a card holds facts, so both keep the browser's own type, and a card fills its grid cell. An empty
+/// state in a card needs no more room than a line of it. `:where()` keeps these
+/// as weak as the rules they undo, so Kiln's rules still win. The token field fills its form.
 const APP_CSS: &str = "
 :where(:root[data-brand='kiln']) .title { font-family: revert; font-size: revert; font-weight: revert; line-height: revert; letter-spacing: revert; }
 :where(:root[data-brand='kiln']) .card { max-width: none; }
 :where(:root[data-brand='kiln']) .card p { margin: revert; color: revert; }
+:where(:root[data-brand='kiln']) .card .empty-state { padding: 0; }
+.token-form .form-field { width: 100%; }
 ";
 
 /// The whole stylesheet. `font_url` says where the page finds a font file, given its name and bytes; a file it has no
