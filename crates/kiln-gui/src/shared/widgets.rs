@@ -85,7 +85,7 @@ mod tests {
         let a = tags(&h, "a");
         assert_eq!(a.len(), 1);
         assert_eq!(attr(a[0], "href"), Some("#/run/3"));
-        assert_eq!(attr(a[0], "class"), Some("chip stop run-link"));
+        assert_eq!(attr(a[0], "class"), Some("status-tag status-tag--stopped run-link"));
         assert!(h.contains("&lt;b&gt;x&lt;/b&gt;"), "{h}");
         assert!(said(&h).contains("2024-02-29 13:52 UTC"));
     }

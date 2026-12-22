@@ -3,14 +3,14 @@
 //! is emptied at once, and the value is handed on as the argument of one call.
 
 use kiln_api::{HiddenTestsAccess, Issue};
-use kiln_ui::{DataTable, FormField, TextInput};
+use kiln_ui::{Button, ButtonKind, DataTable, EventItem, EventList, FormField, StatusTag, TextInput};
 use leptos::ev::SubmitEvent;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::issue::vm::{
-    ATTEMPT_COLUMNS, AttemptRow, FormVm, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, PhaseStep, StateCell,
-    hidden_access, issue_path, page, panel, submit,
+    ATTEMPT_COLUMNS, AttemptRow, FormVm, HIDDEN_UNAVAILABLE, HiddenState, IssuePage, IssueState, IssueVm, NO_SUCH_ISSUE, PanelVm, PastEvent, PhaseStep,
+    StateCell, hidden_access, issue_path, page, panel, submit,
 };
 use crate::shared::browser::{BrowserApi, use_feed};
 use crate::shared::runs::RunLineVm;
@@ -75,7 +75,7 @@ fn IssueBody(vm: IssueVm) -> impl IntoView {
             <a class="issue-link title" href=vm.project_href>
                 {show(&vm.project)}
             </a>
-            <span class="chip mono">{show(&vm.state)}</span>
+            <StatusTag>{show(&vm.state)}</StatusTag>
         </p>
         <FreshnessLine freshness=vm.freshness />
         <PhaseStrip steps=vm.phases aside=vm.aside />
@@ -132,14 +132,14 @@ fn RunList(runs: Vec<RunLineVm>) -> impl IntoView {
 }
 
 #[component]
-fn HistoryList(items: Vec<String>, empty: &'static str) -> impl IntoView {
+fn HistoryList(items: Vec<PastEvent>, empty: &'static str) -> impl IntoView {
     if items.is_empty() {
         view! { <Empty text=empty /> }.into_any()
     } else {
         view! {
-            <ul class="stack">
-                {items.into_iter().map(|item| view! { <li class="detail">{show(&item)}</li> }).collect_view()}
-            </ul>
+            <EventList>
+                {items.into_iter().map(|e| view! { <EventItem date=e.at_text() datetime=e.at_machine()>{show(&e.what)}</EventItem> }).collect_view()}
+            </EventList>
         }
         .into_any()
     }
@@ -223,8 +223,8 @@ fn TokenPanel(key: String) -> impl IntoView {
 
 #[component]
 pub fn HiddenPanelView(panel: PanelVm, on_open: Callback<()>, on_close: Callback<()>, on_submit: Callback<NodeRef<leptos::html::Input>>) -> AnyView {
-    let open = panel.open.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_open.run(())>{label}</button> });
-    let close = panel.close.map(|label| view! { <button type="button" class="tap" on:click=move |_| on_close.run(())>{label}</button> });
+    let open = panel.open.map(|label| view! { <Button kind=ButtonKind::Outline on:click=move |_| on_open.run(())>{label}</Button> });
+    let close = panel.close.map(|label| view! { <Button kind=ButtonKind::Outline on:click=move |_| on_close.run(())>{label}</Button> });
     let busy = panel.busy.map(|text| view! { <Waiting text=text /> });
     let message = panel.message.map(|text| view! { <Warning text=text /> });
     let form = panel.form.map(|form| view! { <TokenForm form=form on_submit=on_submit /> });
@@ -270,9 +270,7 @@ fn TokenForm(form: FormVm, on_submit: Callback<NodeRef<leptos::html::Input>>) ->
             <FormField id="hidden-token" label=form.label error=form.error.map(str::to_string)>
                 <TextInput kind="password" {..} autocomplete="off" spellcheck="false" required=true node_ref=field />
             </FormField>
-            <button type="submit" class="tap">
-                {form.submit}
-            </button>
+            <Button submit=true>{form.submit}</Button>
         </form>
     }
 }
@@ -285,7 +283,7 @@ mod tests {
     use crate::shared::api::ApiFailure;
     use crate::shared::feed::Feed;
     use crate::shared::testing::{FakeApi, attr, block_on, html, said, tags};
-    use crate::shared::theme::rule_for;
+    use crate::shared::theme::{rule_for, shared_rule};
     use std::cell::RefCell;
     use std::future::Future;
     use std::pin::{Pin, pin};
@@ -338,7 +336,7 @@ mod tests {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert!(hrefs(&h).contains(&"#/pipeline/cityloom"), "{h}");
-        assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))), "{h}");
+        assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c == "status-tag")), "{h}");
     }
 
     #[test]
@@ -354,14 +352,10 @@ mod tests {
     #[test]
     fn place_history_is_a_list_newest_first() {
         let h = render(&sample::issue());
-        let items = cells(h.split("Place history").nth(1).unwrap().split("</ul>").next().unwrap(), "li");
+        let items = cells(h.split("Place history").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
         assert_eq!(
             items,
-            [
-                "2024-02-29 13:40 UTC - Build loop - to build",
-                "2024-02-29 13:06 UTC - Intake loop - triaged, to plan",
-                "2024-02-29 12:33 UTC - Intake loop - to triage"
-            ]
+            ["2024-02-29 13:40 UTCBuild loop - to build", "2024-02-29 13:06 UTCIntake loop - triaged, to plan", "2024-02-29 12:33 UTCIntake loop - to triage"]
         );
         assert!(said(&h).contains("Times are UTC."));
     }
@@ -420,7 +414,9 @@ mod tests {
     #[test]
     fn deploy_actions_are_listed() {
         let h = render(&sample::issue());
-        assert!(said(&h).contains("2024-02-29 13:48 UTC - watch - deploy to staging"));
+        let items = cells(h.split("Deploy actions").nth(1).unwrap().split("</ol>").next().unwrap(), "li");
+        assert_eq!(items, ["2024-02-29 13:48 UTCwatch - deploy to staging"]);
+        assert!(tags(&h, "time").iter().any(|t| attr(t, "datetime") == Some("2024-02-29T13:48Z")), "{h}");
         let mut i = sample::issue();
         i.deploy_actions.clear();
         assert!(said(&render(&i)).contains("No deploy actions yet."));
@@ -526,9 +522,9 @@ mod tests {
 
     #[test]
     fn the_buttons_and_the_field_are_44px_targets() {
-        let tap = rule_for("tap").expect("a .tap rule").replace(' ', "");
-        assert!(tap.contains("min-height:var(--target)"), "{tap}");
+        assert!(shared_rule("btn").expect("a .btn rule").contains("min-height: var(--touch)"));
         let h = panel_html(&HiddenState::Asking { message: None });
+        assert!(tags(&h, "button").iter().all(|t| attr(t, "class").is_some_and(|c| c.starts_with("btn "))), "{h}");
         assert_eq!(attr(tags(&h, "input")[0], "class"), Some("form-field__control"));
         let field = kiln_ui::CSS.lines().find(|l| l.starts_with(".form-field__control {")).expect("a field rule");
         assert!(field.contains("min-height: var(--field-height)"), "{field}");

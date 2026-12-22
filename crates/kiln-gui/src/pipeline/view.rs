@@ -2,6 +2,7 @@
 //! string goes through `shared::text::show`.
 
 use kiln_api::{Overview, Pipeline};
+use kiln_ui::{Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::pipeline::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, PipelinePage, PipelineState, PipelineVm, choose_page, page, pipeline_path};
@@ -82,7 +83,7 @@ fn ColumnView(column: ColumnVm) -> impl IntoView {
             <h3>
                 {column.heading}
                 " "
-                <span class="chip mono">{column.count}</span>
+                <StatusTag>{column.count}</StatusTag>
             </h3>
             {phase_loop}
             {body}
@@ -133,13 +134,7 @@ fn ChooseBody(vm: ChooseVm) -> impl IntoView {
         view! { <Empty text="No projects yet." /> }.into_any()
     } else {
         view! {
-            <ul class="stack">
-                {vm
-                    .projects
-                    .into_iter()
-                    .map(|p| view! { <li class="row"><a class="issue-link title" href=p.href>{show(&p.name)}</a></li> })
-                    .collect_view()}
-            </ul>
+            <RecordList>{vm.projects.into_iter().map(|p| view! { <Record title=p.name href=p.href /> }).collect_view()}</RecordList>
         }
         .into_any()
     };
@@ -215,7 +210,7 @@ mod tests {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert_eq!(text.matches("Handed back loop").count() + text.matches("Done loop").count(), 0, "{text}");
-        assert!(tags(&h, "a").iter().any(|t| attr(t, "class") == Some("chip wait run-link")), "{h}");
+        assert!(tags(&h, "a").iter().any(|t| attr(t, "class") == Some("status-tag status-tag--warning run-link")), "{h}");
     }
 
     #[test]

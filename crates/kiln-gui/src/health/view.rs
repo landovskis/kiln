@@ -1,6 +1,7 @@
 //! The Health markup: thin functions over the view-model.
 
 use kiln_api::Health;
+use kiln_ui::{Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::health::vm::{HealthPage, HealthVm, ItemVm, JudgingVm, PanelBody, PanelVm, page};
@@ -46,7 +47,7 @@ fn PanelView(panel: PanelVm) -> impl IntoView {
             let reason = (!reason.is_empty()).then(|| view! { <span class="detail">{show(&reason)}</span> });
             view! {
                 <p>
-                    <span class="chip mono">"Not recorded yet"</span>
+                    <StatusTag>"Not recorded yet"</StatusTag>
                     " "
                     {reason}
                 </p>
@@ -74,22 +75,19 @@ fn JudgingView(judging: JudgingVm) -> impl IntoView {
 
 #[component]
 fn Items(items: Vec<ItemVm>) -> impl IntoView {
-    view! {
-        <ul class="stack">
-            {items
-                .into_iter()
-                .map(|item| {
-                    let chip = item.chip.as_ref().map(|c| view! { <span class="chip mono">{show(c)}</span> });
-                    view! {
-                        <li class="row">
-                            <span class="title">{show(&item.title)}</span>
-                            {chip}
-                            {item.lines.iter().map(|l| view! { <span class="detail">{show(l)}</span> }).collect_view()}
-                        </li>
-                    }
-                })
-                .collect_view()}
-        </ul>
+    view! { <RecordList>{items.into_iter().map(|item| view! { <Item item=item /> }).collect_view()}</RecordList> }
+}
+
+#[component]
+fn Item(item: ItemVm) -> impl IntoView {
+    let ItemVm { title, chip, lines } = item;
+    let detail = move || lines.iter().map(|l| view! { <div>{show(l)}</div> }).collect_view();
+    match chip {
+        Some(chip) => {
+            let aside = move || view! { <StatusTag>{show(&chip)}</StatusTag> };
+            view! { <Record title=title detail=detail aside=aside /> }.into_any()
+        }
+        None => view! { <Record title=title detail=detail /> }.into_any(),
     }
 }
 
@@ -98,8 +96,8 @@ mod tests {
     use super::*;
     use crate::health::sample::{self, HOSTILE, REASON};
     use crate::shared::feed::Feed;
-    use crate::shared::testing::{attr, html, said, tags};
-    use crate::shared::theme::rule_for;
+    use crate::shared::testing::{html, said, tags};
+    use crate::shared::theme::shared_rule;
 
     fn render(h: &Health) -> String {
         let mut feed = Feed::<Health>::default();
@@ -214,15 +212,13 @@ mod tests {
             assert!(tags(&out, tag).is_empty(), "{tag}");
         }
         assert!(out.contains("&amp;lt;i&amp;gt;"));
-        for long in ["W", "D", "K"] {
-            let run = long.repeat(5_000);
-            let at = out.find(&run).unwrap_or_else(|| panic!("{long}"));
-            let open = out[..at].rfind('<').unwrap();
-            let tag = &out[open..=open + out[open..].find('>').unwrap()];
-            assert!(attr(tag, "class").is_some_and(|c| c.contains("detail") || c.contains("title") || c.contains("key")), "{long}: {tag}");
+        for (long, class) in [("W", "record__detail"), ("D", "record__detail"), ("K", "record__title")] {
+            let at = out.find(&long.repeat(5_000)).unwrap_or_else(|| panic!("{long}"));
+            let part = out[..at].rfind("class=\"").map(|c| &out[c + 7..at]).unwrap();
+            assert!(part.starts_with(class), "{long}: {part}");
         }
-        for class in ["title", "detail", "key"] {
-            assert!(rule_for(class).unwrap().replace(' ', "").contains("overflow-wrap:anywhere"), "{class}");
+        for class in ["record__title", "record__detail"] {
+            assert!(shared_rule(class).unwrap().contains("overflow-wrap: anywhere"), "{class}");
         }
         // The hostile unrecorded reason too.
         let mut u = sample::unrecorded();

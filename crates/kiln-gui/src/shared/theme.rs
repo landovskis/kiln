@@ -56,6 +56,12 @@ fn strip_comments(css: &str) -> String {
     out
 }
 
+/// The declarations of the shared Forge rule whose selector is exactly `.class`.
+#[cfg(test)]
+pub fn shared_rule(class: &str) -> Option<&'static str> {
+    kiln_ui::CSS.lines().find_map(|l| l.trim().strip_prefix('.')?.strip_prefix(class)?.strip_prefix(" {"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

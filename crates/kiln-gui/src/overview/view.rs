@@ -2,6 +2,7 @@
 //! string goes through `shared::text::show`.
 
 use kiln_api::Overview;
+use kiln_ui::{FactItem, FactList, Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
@@ -55,22 +56,25 @@ fn ProjectCardView(card: ProjectCard) -> impl IntoView {
     let now = if card.now.is_empty() {
         view! { <Empty text="Nothing running now." /> }.into_any()
     } else {
-        view! { <ul class="now">{card.now.iter().map(|n| view! { <NowRowView row=n.clone() /> }).collect_view()}</ul> }.into_any()
+        view! { <RecordList>{card.now.iter().map(|n| view! { <NowRowView row=n.clone() /> }).collect_view()}</RecordList> }.into_any()
     };
     view! {
         <li class="card">
             <h3 class="title">
                 <a href=card.href.clone()>{show(&card.name)}</a>
             </h3>
-            <span class="chip mono">{card.state}</span>
-            <dl class="facts">
-                <dt>"Loops in flight"</dt>
-                <dd class="mono">{card.loops_in_flight}</dd>
-                <dt>"PRs awaiting"</dt>
-                <dd class="mono">{card.prs_awaiting}</dd>
-                <dt>"Waiting for you"</dt>
-                <dd class="mono">{card.waiting}</dd>
-            </dl>
+            <StatusTag>{card.state}</StatusTag>
+            <FactList>
+                <FactItem label="Loops in flight">
+                    <span class="mono">{card.loops_in_flight}</span>
+                </FactItem>
+                <FactItem label="PRs awaiting">
+                    <span class="mono">{card.prs_awaiting}</span>
+                </FactItem>
+                <FactItem label="Waiting for you">
+                    <span class="mono">{card.waiting}</span>
+                </FactItem>
+            </FactList>
             <h4>"Now"</h4>
             {now}
         </li>
@@ -79,17 +83,14 @@ fn ProjectCardView(card: ProjectCard) -> impl IntoView {
 
 #[component]
 fn NowRowView(row: NowRow) -> impl IntoView {
-    view! {
-        <li class="row">
-            <a class="issue-link" href=row.href.clone()>
-                <span class="mono key">{show(&row.key)}</span>
-                " "
-                <span class="title">{show(&row.title)}</span>
-            </a>
-            <span class="detail">{show(&row.what)}</span>
-            {row.task.clone().map(|task| view! { <span class="detail task">{show(&task)}</span> })}
-        </li>
-    }
+    let detail = move || {
+        let task = row.task.map(|task| view! { <div>{show(&task)}</div> });
+        view! {
+            <div>{show(&row.what)}</div>
+            {task}
+        }
+    };
+    view! { <Record code=row.key title=row.title href=row.href detail=detail /> }
 }
 
 #[component]
@@ -97,25 +98,21 @@ fn WaitingList(items: Vec<WaitingItem>) -> impl IntoView {
     if items.is_empty() {
         return view! { <Empty text="Nothing is waiting for you." /> }.into_any();
     }
-    view! { <ul class="waiting">{items.into_iter().map(|item| view! { <WaitingRowView item=item /> }).collect_view()}</ul> }.into_any()
+    view! { <RecordList>{items.into_iter().map(|item| view! { <WaitingRowView item=item /> }).collect_view()}</RecordList> }.into_any()
 }
 
 #[component]
 fn WaitingRowView(item: WaitingItem) -> impl IntoView {
-    let note = item.approve_note.map(|n| view! { <span class="note mono">{n}</span> });
-    view! {
-        <li class="row">
-            <a class="issue-link" href=item.href.clone()>
-                <span class="mono key">{show(&item.key)}</span>
-                " "
-                <span class="title">{show(&item.title)}</span>
-            </a>
-            <span class="chip mono">{item.kind}</span>
-            <span class="detail">{show(&item.detail)}</span>
+    let detail = move || show(&item.detail);
+    let aside = move || {
+        let note = item.approve_note.map(|n| view! { <span class="note mono">{n}</span> });
+        view! {
+            <StatusTag>{item.kind}</StatusTag>
             <span class="muted mono">{show(&item.project)}</span>
             {note}
-        </li>
-    }
+        }
+    };
+    view! { <Record code=item.key title=item.title href=item.href detail=detail aside=aside /> }
 }
 
 #[cfg(test)]
@@ -124,7 +121,7 @@ mod tests {
     use crate::overview::sample;
     use crate::shared::feed::Feed;
     use crate::shared::testing::{attr, html, said, tags};
-    use crate::shared::theme::rule_for;
+    use crate::shared::theme::shared_rule;
 
     fn render(overview: &Overview) -> String {
         let mut feed = Feed::<Overview>::default();
@@ -179,21 +176,21 @@ mod tests {
         let mut o = sample::overview();
         o.waiting[0].title = Some("W".repeat(5_000));
         let h = render(&o);
-        let titles = tags(&h, "span").into_iter().filter(|t| attr(t, "class") == Some("title")).count();
+        let titles = tags(&h, "a").into_iter().filter(|t| attr(t, "class") == Some("record__title")).count();
         assert!(titles >= 1, "{h}");
         assert!(h.contains(&"W".repeat(5_000)));
-        let css = rule_for("title").expect("a .title rule");
-        assert!(css.replace(' ', "").contains("overflow-wrap:anywhere"), "{css}");
+        let css = shared_rule("record__title").expect("a title rule");
+        assert!(css.contains("overflow-wrap: anywhere"), "{css}");
     }
 
     #[test]
     fn status_is_written_as_text() {
         let h = render(&sample::overview());
-        let mut chips = texts(&h, "span", "chip mono");
+        let mut chips = texts(&h, "span", "status-tag");
         chips.sort();
         assert_eq!(chips, ["Active", "Active", "Approve", "Approve", "Decide", "Held", "Paused"]);
-        // No chip is told apart by an extra colour class: they all share the one neutral class.
-        assert!(tags(&h, "span").iter().filter(|t| attr(t, "class").is_some_and(|c| c.contains("chip"))).all(|t| attr(t, "class") == Some("chip mono")));
+        // No tag is told apart by a colour: they are all neutral.
+        assert!(!h.contains("status-tag--"), "{h}");
     }
 
     #[test]
@@ -229,9 +226,9 @@ mod tests {
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/issue/")).collect();
         // The Now lists first (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools), then the waiting rows.
         assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
-        let titles = texts(&h, "span", "title");
-        assert!(titles.contains(&"Widen the street editor".to_string()));
-        assert!(titles.contains(&"CLM-901".to_string()), "the key stands in for a missing title: {titles:?}");
+        let text = said(&h);
+        assert!(text.contains("CLM-904 Widen the street editor"), "{text}");
+        assert!(text.contains("CLM-901 CLM-901"), "the key stands in for a missing title: {text}");
         assert!(said(&h).contains("Handed back: needs a decision"));
     }
 
