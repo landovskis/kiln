@@ -1854,8 +1854,14 @@ mod tests {
         docker.put_file(&name, "/tmp/evidence/1.png", b"PNG").unwrap();
         assert_eq!(run(ExecUser::Uid(2001), &[], &["cat", "/tmp/evidence/1.png"]).stdout, "PNG");
         assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%U %a", "/tmp/evidence"]).stdout.trim(), "root 755");
-        assert_eq!(run(ExecUser::Uid(2001), &[], &["mkdir", "/tmp/mine"]).status, 0);
-        assert!(docker.put_file(&name, "/tmp/mine/1.png", b"PNG").is_err(), "a folder of the user's is not written into");
+        // A folder the user made first, even under the evidence folder's name, keeps its owner through `mkdir -p` and is
+        // refused: the run fails rather than root writing where the user could redirect it.
+        for folder in ["/tmp/mine", "/tmp/evidence-early"] {
+            assert_eq!(run(ExecUser::Uid(2001), &[], &["mkdir", folder]).status, 0);
+            assert_eq!(run(ExecUser::Root, &[], &["mkdir", "-p", "-m", "0755", "--", folder]).status, 0);
+            let refused = docker.put_file(&name, &format!("{folder}/1.png"), b"PNG");
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("not root's alone")), "{folder}: {refused:?}");
+        }
         let exists = || {
             let out = std::process::Command::new("docker")
                 .args(["exec", "-u", "postgres", &postgres, "psql", "-At", "-c", &format!("SELECT count(*) FROM pg_database WHERE datname = '{database}'")])
