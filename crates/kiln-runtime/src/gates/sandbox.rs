@@ -62,6 +62,9 @@ pub(crate) const BROWSERS: &str = "/opt/kiln/browsers";
 const IN_DIR: &str = "/tmp/gate-in";
 const OUT_DIR: &str = "/tmp/gate-out";
 const FAULTS_PATH: &str = "/tmp/gate-in/faults.json";
+/// How the gate's builds are made: as CI makes them, without debug info or incremental state. The sandbox is thrown away and no
+/// gate reads either, and with them the compiler needs more memory than the sandbox has.
+const BUILD_ENV: [(&str, &str); 3] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0")];
 
 pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Provisioning installs packages and compiles tools; fetching downloads the locks' crates and packages.
@@ -548,6 +551,7 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
     let mut run_env = base_env();
     run_env.push(("DATABASE_URL".to_string(), url));
     run_env.push(("E2E_PORT".to_string(), job.port.to_string()));
+    run_env.extend(BUILD_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     let command = match &job.command {
         Some(command) => command.clone(),
         None => {
@@ -1048,8 +1052,26 @@ mod tests {
         assert_eq!(*user, ExecUser::Uid(2001));
         let mut keys: Vec<&str> = run_env.iter().map(|(k, _)| k.as_str()).collect();
         keys.sort();
-        assert_eq!(keys, ["CARGO_HOME", "DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "RUSTUP_HOME", "XDG_RUNTIME_DIR"]);
+        assert_eq!(
+            keys,
+            [
+                "CARGO_HOME",
+                "CARGO_INCREMENTAL",
+                "CARGO_PROFILE_DEV_DEBUG",
+                "CARGO_PROFILE_TEST_DEBUG",
+                "DATABASE_URL",
+                "E2E_PORT",
+                "HOME",
+                "PLAYWRIGHT_BROWSERS_PATH",
+                "RUSTUP_HOME",
+                "XDG_RUNTIME_DIR"
+            ]
+        );
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        // Built as CI builds it: full debug info takes the compiler past the sandbox's memory.
+        for key in ["CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"] {
+            assert_eq!(get(key), Some("0"), "{key}");
+        }
         // `just` writes a scripted recipe into the runtime folder, so it is one in the user's home.
         assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
         assert_eq!(get("DATABASE_URL"), Some(URL));
