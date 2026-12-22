@@ -49,6 +49,8 @@ const ROLE_PATTERN: &str = "^kiln_wi_[a-z0-9_]+$";
 const MAX_CONNECTIONS: u32 = 1000;
 /// The longest statement timeout a role may be given: a day.
 const MAX_STATEMENT_SECS: u32 = 86_400;
+/// What the superuser's password is derived from.
+const SUPERUSER_LABEL: &[u8] = b"kiln postgres superuser\0";
 /// The PBKDF2 iterations of a role's SCRAM-SHA-256 verifier: Postgres's own default.
 const SCRAM_ITERATIONS: u32 = 4096;
 
@@ -143,9 +145,8 @@ impl<R: CommandRunner> Db<R> {
         Ok(Db::new(runner, secret, limits))
     }
 
-    /// The same administrator, of another Postgres container.
-    #[cfg(test)]
-    fn in_container(mut self, container: &str) -> Db<R> {
+    /// The same administrator, of another Postgres container (the infrastructure's live test names its own).
+    pub fn in_container(mut self, container: &str) -> Db<R> {
         self.container = container.to_string();
         self
     }
@@ -343,6 +344,13 @@ pub(crate) fn role_password(secret: &SecretString, work_item: &str) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.expose().as_bytes()).expect("HMAC takes a key of any length");
     mac.update(work_item.as_bytes());
     hex(&mac.finalize().into_bytes())
+}
+
+/// The password of the Postgres superuser: the hex HMAC-SHA256 of a fixed label under Kiln's database secret. The label
+/// holds a NUL, which no work item does, so it is never a work item's role password. Kiln itself never uses it (its SQL
+/// runs through `docker exec`); it only has to be one nobody else knows.
+pub(crate) fn superuser_password(secret: &SecretString) -> String {
+    hex(&hmac_sha256(secret.expose().as_bytes(), SUPERUSER_LABEL))
 }
 
 /// The verifier Postgres stores for the role's password (`SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`,
