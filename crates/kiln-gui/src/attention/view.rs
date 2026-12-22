@@ -128,7 +128,7 @@ mod tests {
             assert!(tags(&h, tag).is_empty(), "{tag}");
         }
         assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"D".repeat(5_000)));
-        for class in ["record__title", "record__detail"] {
+        for class in ["record__title", "record__detail", "record__code"] {
             assert!(shared_rule(class).unwrap().contains("overflow-wrap: anywhere"), "{class}");
         }
         assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("record__detail")), "{h}");

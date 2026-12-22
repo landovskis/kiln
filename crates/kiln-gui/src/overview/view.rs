@@ -172,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_unbroken_title_wraps() {
+    fn a_long_unbroken_title_or_tag_wraps() {
         let mut o = sample::overview();
         o.waiting[0].title = Some("W".repeat(5_000));
         let h = render(&o);
@@ -181,6 +181,8 @@ mod tests {
         assert!(h.contains(&"W".repeat(5_000)));
         let css = shared_rule("record__title").expect("a title rule");
         assert!(css.contains("overflow-wrap: anywhere"), "{css}");
+        let tag = shared_rule("status-tag").expect("a tag rule");
+        assert!(tag.contains("overflow-wrap: break-word") && tag.contains("max-width: 100%"), "{tag}");
     }
 
     #[test]
