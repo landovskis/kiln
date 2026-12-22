@@ -3,6 +3,7 @@
 //! so tests use a recording fake and never touch a real sandbox.
 
 pub(crate) mod claude_cmd;
+pub(crate) mod db;
 pub mod docker;
 pub(crate) mod docker_net;
 pub(crate) mod runner;

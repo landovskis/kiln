@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+hmac = "0.13.0"
 httparse = "1.10.1"
 libc = "0.2.191"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -17,5 +18,4 @@ kiln-core = { version = "0.1.0", path = "../kiln-core" }
 ureq = { version = "3.5.2", default-features = false, features = ["json", "rustls"] }
 
 [dev-dependencies]
-hmac = "0.13.0"
 kiln-gui-server = { path = "../kiln-gui-server" }
