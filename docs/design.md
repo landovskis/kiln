@@ -312,8 +312,8 @@ a station outputs, is untrusted.
   `kiln-gate-<epoch>-<id>`, with a new database of its own on the shared Postgres. The network allows only the package
   registries while the branch's dependencies are fetched. Then the network is closed for good, and the branch runs as a
   restricted user. A test proves the host's gate path is closed to the code flow.
-- **A sandbox has no route out.** Its Docker network is internal and belongs to one work item. The proxy is the only way to
-  the registries and the provider, and it asks the policy (OPA) about each request: who is asking, for what, and how much
+- **A sandbox has no route out.** Its Docker network is internal, belongs to one work item, and has no address on the Docker
+  host (which needs Docker Engine 28 or newer). The proxy is the only way to the registries and the provider, and it asks the policy (OPA) about each request: who is asking, for what, and how much
   they have used. A container the proxy does not know gets nothing.
 - **Credentials stay out of the sandboxes.** A sandbox holds no code host, tracker or model-provider credential. A
   station's Claude has a placeholder key, which the proxy replaces with the real one. Every child process gets an

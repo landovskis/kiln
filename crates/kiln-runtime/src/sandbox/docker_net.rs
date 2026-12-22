@@ -3,9 +3,9 @@
 //! Every work item gets an internal Docker network (`kiln-net-<slug>-<hash>`) that holds its sandbox containers, the proxy
 //! and, while a sandbox there needs it, the database; a container without a work item gets a network of its own
 //! (`kiln-net-c-<container>`). Each network carries a label naming its owner, and a network of the right name whose labels
-//! say otherwise is never used. Nothing on such a network reaches outside: the only way out is the proxy. Which way through
-//! the proxy a container may take (its state: `Registries`, `Provider` or `None`) is its registration with the proxy,
-//! changed through the proxy's admin API.
+//! say otherwise is never used. Nothing on such a network reaches outside, nor the Docker host, which has no address on it:
+//! the only way out is the proxy. Which way through the proxy a container may take (its state: `Registries`, `Provider` or
+//! `None`) is its registration with the proxy, changed through the proxy's admin API.
 //!
 //! Nothing is remembered between calls: gate runs are processes of their own, so everything is read back from Docker (the
 //! network a container was created on, whether it is on it now, its `kiln.database` label) and the proxy.
@@ -45,8 +45,13 @@ const HASH_DIGITS: usize = 10;
 /// How old a network must be before the sweep removes it.
 const SWEEP_MIN_AGE_SECS: i64 = 3600;
 
-/// What `docker network inspect` reads of a network: whether it is internal, has IPv6, and its labels.
-const NETWORK_FORMAT: &str = r#"{"internal":{{json .Internal}},"ipv6":{{json .EnableIPv6}},"labels":{{json .Labels}}}"#;
+/// The bridge driver's option, and its value, that leaves the network's bridge without an address on the Docker host. An
+/// internal network's bridge has one otherwise, and a container reaches there whatever the host serves on every address
+/// (on Docker Desktop, its VM's own services). Docker Engine 28 or newer; an older one refuses the create.
+const GATEWAY_MODE: (&str, &str) = ("com.docker.network.bridge.gateway_mode_ipv4", "isolated");
+
+/// What `docker network inspect` reads of a network: whether it is internal, has IPv6, its labels and its driver's options.
+const NETWORK_FORMAT: &str = r#"{"internal":{{json .Internal}},"ipv6":{{json .EnableIPv6}},"labels":{{json .Labels}},"options":{{json .Options}}}"#;
 /// What `docker inspect` reads of a container: the network it was created on (kept after a disconnect), its labels and the
 /// networks it is on now.
 const CONTAINER_FORMAT: &str = r#"{"mode":{{json .HostConfig.NetworkMode}},"labels":{{json .Config.Labels}},"networks":{{json .NetworkSettings.Networks}}}"#;
@@ -165,6 +170,7 @@ struct NetworkFacts {
     internal: bool,
     ipv6: bool,
     labels: Option<HashMap<String, String>>,
+    options: Option<HashMap<String, String>>,
 }
 
 /// A container as `CONTAINER_FORMAT` reads it, and what Kiln takes from that.
@@ -288,14 +294,15 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         self.runner.run("docker", args, None, QUICK_TIMEOUT)
     }
 
-    /// Makes sure `network` exists, is internal without IPv6, and belongs to `owner`.
+    /// Makes sure `network` exists, is internal without IPv6 or an address on the Docker host, and belongs to `owner`.
     fn ensure_network(&self, network: &str, owner: &Owner) -> Result<(), SandboxError> {
         if self.network_facts(network)?.is_none() {
             let label = match owner {
                 Owner::WorkItem(work_item) => format!("{WORK_ITEM_LABEL}={work_item}"),
                 Owner::Container(name) => format!("{CONTAINER_LABEL}={name}"),
             };
-            let created = self.docker(&strings(&["network", "create", "--internal", "--ipv6=false", "--label", &label, network]))?;
+            let gateway = format!("{}={}", GATEWAY_MODE.0, GATEWAY_MODE.1);
+            let created = self.docker(&strings(&["network", "create", "--internal", "--opt", &gateway, "--ipv6=false", "--label", &label, network]))?;
             // Another create of the same work item may have made it first: it is checked like any other.
             if created.status != 0 && !daemon_says(&created, &["already exists"]) {
                 return Err(SandboxError::Failed(failure("network create", &created)));
@@ -309,6 +316,9 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         };
         if !facts.internal || facts.ipv6 {
             return Err(SandboxError::Failed(format!("the network {network} exists but is not internal without IPv6: it is not used")));
+        }
+        if facts.options.unwrap_or_default().get(GATEWAY_MODE.0).map(String::as_str) != Some(GATEWAY_MODE.1) {
+            return Err(SandboxError::Failed(format!("the network {network} exists but has an address on the Docker host: it is not used")));
         }
         if !owned {
             return Err(SandboxError::Failed(format!("the network {network} exists but its labels name another owner: it is not used")));
@@ -716,6 +726,8 @@ mod tests {
         ignore_state: bool,
         /// The proxy refuses every state change.
         refuse_state: bool,
+        /// The networks whose bridge has an address on the Docker host (made without `ISOLATED`).
+        host_address: Vec<String>,
         /// Another creator makes the network between this one's look and its `network create`.
         race_create: bool,
         /// Every proof command fails as if curl were missing.
@@ -851,7 +863,12 @@ mod tests {
                 ["network", "inspect", "--format", format, net] => match self.networks.get(*net) {
                     None => err(format!("Error response from daemon: network {net} not found")),
                     Some((internal, labels, _)) if format.contains("Internal") => {
-                        ok(format!("{}\n", serde_json::json!({ "internal": internal, "ipv6": false, "labels": labels })))
+                        let options = if self.host_address.iter().any(|n| n == net) {
+                            serde_json::json!({ "com.docker.network.enable_ipv4": "true" })
+                        } else {
+                            serde_json::json!({ "com.docker.network.bridge.gateway_mode_ipv4": "isolated", "com.docker.network.enable_ipv4": "true" })
+                        };
+                        ok(format!("{}\n", serde_json::json!({ "internal": internal, "ipv6": false, "labels": labels, "options": options })))
                     }
                     Some((_, _, members)) => ok(members.iter().map(|m| format!("{m} ")).collect()),
                 },
@@ -867,6 +884,9 @@ mod tests {
                     }
                     if self.networks.contains_key(*net) {
                         return err(format!("Error response from daemon: network with name {net} already exists"));
+                    }
+                    if !a.contains(&"com.docker.network.bridge.gateway_mode_ipv4=isolated") {
+                        self.host_address.push(net.to_string());
                     }
                     self.networks.insert(net.to_string(), (a.contains(&"--internal"), l, vec![]));
                     ok(format!("{net}-id\n"))
@@ -1064,7 +1084,9 @@ mod tests {
             log_of(&world),
             [
                 facts.clone(),
-                format!("docker network create --internal --ipv6=false --label kiln.work_item=WI-12 {net}"),
+                format!(
+                    "docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated --ipv6=false --label kiln.work_item=WI-12 {net}"
+                ),
                 facts,
                 format!("docker network connect {net} kiln-proxy"),
                 format!("docker network connect {net} kiln-postgres"),
@@ -1108,6 +1130,12 @@ mod tests {
             assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains(&net)), "{case}: {refused:?}");
             assert!(world.borrow().members(&net).is_empty(), "{case}: the proxy is not put on it");
         }
+        // One whose bridge has an address on the Docker host: the host's services would answer there.
+        let world = World::new();
+        world.borrow_mut().networks.insert(net.clone(), (true, labels(&[("kiln.work_item", "WI-12")]), vec![]));
+        world.borrow_mut().host_address.push(net.clone());
+        let refused = networks(&world).prepare("kiln-gate-1-a", &Caller::gate("WI-12", "red"), false);
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("address on the Docker host")), "{refused:?}");
         // A container's network must carry its name and no work item.
         let world = World::new();
         let own = network_name(&Caller::station(None, "ideate"), "kiln-ideate-1-b").unwrap();
@@ -1151,7 +1179,7 @@ mod tests {
         assert_eq!(create(&world, "kiln-ideate-1-b", &caller, false), "kiln-net-c-kiln-ideate-1-b");
         assert!(
             log_of(&world)
-                .contains(&"docker network create --internal --ipv6=false --label kiln.container=kiln-ideate-1-b kiln-net-c-kiln-ideate-1-b".to_string())
+                .contains(&"docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated --ipv6=false --label kiln.container=kiln-ideate-1-b kiln-net-c-kiln-ideate-1-b".to_string())
         );
         assert_eq!(create(&world, "kiln-ideate-2-b", &caller, false), "kiln-net-c-kiln-ideate-2-b");
         // A work item network that happens to take a container network's name is refused by its labels, not shared.
