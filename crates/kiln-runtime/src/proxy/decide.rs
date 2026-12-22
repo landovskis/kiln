@@ -170,4 +170,44 @@ mod tests {
         assert_eq!(line, "POST /v1/data/kiln/decision");
         assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), json!({"input": input(&r, &req, &u)}));
     }
+
+    /// Runs the real policy (needs docker) on what `input` serializes, to catch drift between the two.
+    #[test]
+    #[ignore = "runs openpolicyagent/opa in docker"]
+    fn the_real_policy_reads_the_input() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        fn run(input: &Value) -> Value {
+            let policy = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/policy");
+            let mut child = Command::new("docker")
+                .args(["run", "--rm", "-i", "-v", &format!("{policy}:/p:ro"), "openpolicyagent/opa:1.23.3"])
+                .args(["eval", "-d", "/p", "-I", "-f", "raw", "data.kiln.decision"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success());
+            serde_json::from_slice(&out.stdout).unwrap()
+        }
+
+        let provider =
+            Request { state: State::Provider, host: "api.anthropic.com".into(), port: 443, method: "POST".into(), path: Some("/v1/messages".into()) };
+        let usage = UsageInput { container: counts(3, 700), work_item: Some(counts(5, 900)) };
+        let station = run(&input(&reg(Caller::station(Some("WI-12"), "builder")), &provider, &usage));
+        assert_eq!(station["allow"], true, "{station}");
+
+        let connect = Request { state: State::Registries, host: "github.com".into(), port: 443, method: "CONNECT".into(), path: None };
+        let usage = UsageInput { container: counts(0, 0), work_item: None };
+        let nobody = run(&input(&reg(Caller::station(None, "ideate")), &connect, &usage));
+        assert_eq!(nobody["allow"], true, "{nobody}");
+
+        let usage = UsageInput { container: counts(3, 700), work_item: Some(counts(5, 900)) };
+        let gate = run(&input(&reg(Caller::gate("WI-12", "red")), &provider, &usage));
+        assert_eq!(gate["allow"], false, "{gate}");
+        assert_eq!(gate["reason"], "provider not allowed for a gate");
+    }
 }

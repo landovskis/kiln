@@ -86,6 +86,11 @@ impl From<Registration> for RegistrationWire {
     }
 }
 
+/// Whether `r` lists any of `addresses`, an IPv4-mapped IPv6 address counting as its IPv4 address.
+fn shares_address(r: &Registration, addresses: &[IpAddr]) -> bool {
+    r.addresses.iter().any(|a| addresses.iter().any(|b| a.to_canonical() == b.to_canonical()))
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     containers: Mutex<HashMap<String, Registration>>,
@@ -100,9 +105,12 @@ impl Registry {
         self.containers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Registers a container, replacing any earlier registration of the same name.
+    /// Registers a container, replacing any earlier registration of the same name and
+    /// evicting any other that lists one of its addresses (a reused address belongs to the newest).
     pub fn put(&self, r: Registration) {
-        self.lock().insert(r.container.clone(), r);
+        let mut containers = self.lock();
+        containers.retain(|name, other| *name == r.container || !shares_address(other, &r.addresses));
+        containers.insert(r.container.clone(), r);
     }
 
     /// False when the container is not registered.
@@ -120,8 +128,15 @@ impl Registry {
         self.lock().remove(container);
     }
 
+    /// The one registration listing `ip`; none when no registration or more than one does.
     pub fn by_address(&self, ip: IpAddr) -> Option<Registration> {
-        self.lock().values().find(|r| r.addresses.contains(&ip)).cloned()
+        let containers = self.lock();
+        let mut matches = containers.values().filter(|r| shares_address(r, &[ip]));
+        let found = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(found.clone())
     }
 
     pub fn all(&self) -> Vec<Registration> {
@@ -166,6 +181,36 @@ mod tests {
         registry.remove("kiln-gate-x");
         assert_eq!(registry.by_address("172.20.0.5".parse().unwrap()), None);
         assert!(registry.all().is_empty());
+    }
+
+    #[test]
+    fn a_new_registration_evicts_another_on_the_same_address() {
+        let registry = Registry::new();
+        registry.put(reg("kiln-gate-old", "172.20.0.5", State::Registries));
+        registry.put(reg("kiln-station-new", "172.20.0.5", State::Provider));
+        let found = registry.by_address("172.20.0.5".parse().unwrap()).unwrap();
+        assert_eq!(found.container, "kiln-station-new");
+        assert_eq!(registry.all().len(), 1);
+    }
+
+    #[test]
+    fn an_address_listed_twice_is_nobody() {
+        // Two entries sharing an address can only arise past `put`; the lookup must still refuse to guess.
+        let registry = Registry::new();
+        registry.put(reg("kiln-gate-a", "172.20.0.5", State::Registries));
+        registry.put(reg("kiln-gate-b", "172.20.0.6", State::Registries));
+        registry.containers.lock().unwrap().get_mut("kiln-gate-b").unwrap().addresses = vec!["172.20.0.5".parse().unwrap()];
+        assert_eq!(registry.by_address("172.20.0.5".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn a_mapped_ipv4_address_is_the_same_address() {
+        let registry = Registry::new();
+        registry.put(reg("kiln-gate-x", "172.20.0.5", State::Registries));
+        let found = registry.by_address("::ffff:172.20.0.5".parse().unwrap()).unwrap();
+        assert_eq!(found.container, "kiln-gate-x");
+        registry.put(reg("kiln-gate-y", "::ffff:172.20.0.5", State::None));
+        assert_eq!(registry.all().len(), 1);
     }
 
     #[test]
