@@ -9,6 +9,7 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod proxy;
 mod sandbox;
 mod shadow;
 mod shared;

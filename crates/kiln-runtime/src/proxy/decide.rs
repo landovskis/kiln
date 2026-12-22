@@ -1,0 +1,173 @@
+//! Asking OPA whether a request may go through. Any doubt is a refusal.
+
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::registry::{CallerWire, Registration, State};
+use super::usage::UsageInput;
+
+/// What a sandbox asked for. `path` has no query string and is `None` for a CONNECT.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Request {
+    pub state: State,
+    pub host: String,
+    pub port: u16,
+    pub method: String,
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Decision {
+    pub allow: bool,
+    pub reason: String,
+}
+
+pub(crate) trait Decider: Send + Sync {
+    fn decide(&self, reg: &Registration, req: &Request, usage: &UsageInput) -> Decision;
+}
+
+/// The document OPA is asked about: exactly what `kiln.rego` reads.
+pub(crate) fn input(reg: &Registration, req: &Request, usage: &UsageInput) -> Value {
+    let caller = CallerWire::from(&reg.caller);
+    json!({
+        "caller": {
+            "work_item": caller.work_item,
+            "role": caller.role,
+            "name": caller.name,
+            "container": reg.container,
+        },
+        "request": req,
+        "usage": usage,
+    })
+}
+
+pub(crate) struct Opa {
+    url: String,
+    agent: ureq::Agent,
+}
+
+impl Opa {
+    pub fn new(url: &str) -> Opa {
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(2))).build().into();
+        Opa { url: url.trim_end_matches('/').to_string(), agent }
+    }
+
+    fn ask(&self, input: Value) -> Result<Decision, String> {
+        let endpoint = format!("{}/v1/data/kiln/decision", self.url);
+        let mut response = self.agent.post(&endpoint).send_json(json!({ "input": input })).map_err(|e| e.to_string())?;
+        let answer: Value = response.body_mut().read_json().map_err(|e| e.to_string())?;
+        let result = answer.get("result").ok_or("no result in the answer")?;
+        let allow = result.get("allow").and_then(Value::as_bool).ok_or("result has no boolean allow")?;
+        let reason = result.get("reason").and_then(Value::as_str).ok_or("result has no string reason")?;
+        Ok(Decision { allow, reason: reason.to_string() })
+    }
+}
+
+impl Decider for Opa {
+    fn decide(&self, reg: &Registration, req: &Request, usage: &UsageInput) -> Decision {
+        self.ask(input(reg, req, usage)).unwrap_or_else(|e| Decision { allow: false, reason: format!("policy unavailable: {e}") })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kiln_core::sandbox::Caller;
+
+    use super::super::usage::Counts;
+    use super::*;
+
+    fn reg(caller: Caller) -> Registration {
+        Registration { container: "kiln-gate-x".into(), addresses: vec!["172.20.0.5".parse().unwrap()], caller, state: State::Provider }
+    }
+
+    fn counts(r: u64, t: u64) -> Counts {
+        Counts { requests_hour: r, tokens_day: t }
+    }
+
+    #[test]
+    fn the_input_has_the_shape_the_policy_reads() {
+        let req = Request { state: State::Provider, host: "api.example.test".into(), port: 443, method: "POST".into(), path: Some("/v1/messages".into()) };
+        let usage = UsageInput { container: counts(3, 700), work_item: Some(counts(5, 900)) };
+        assert_eq!(
+            input(&reg(Caller::station(Some("WI-12"), "builder")), &req, &usage),
+            json!({
+                "caller": {"work_item": "WI-12", "role": "station", "name": "builder", "container": "kiln-gate-x"},
+                "request": {"state": "Provider", "host": "api.example.test", "port": 443, "method": "POST", "path": "/v1/messages"},
+                "usage": {
+                    "container": {"requests_hour": 3, "tokens_day": 700},
+                    "work_item": {"requests_hour": 5, "tokens_day": 900},
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn a_caller_without_a_work_item_has_a_null_one_and_no_work_item_usage() {
+        let req = Request { state: State::Registries, host: "h.test".into(), port: 443, method: "CONNECT".into(), path: None };
+        let usage = UsageInput { container: counts(0, 0), work_item: None };
+        assert_eq!(
+            input(&reg(Caller::station(None, "ideate")), &req, &usage),
+            json!({
+                "caller": {"work_item": null, "role": "station", "name": "ideate", "container": "kiln-gate-x"},
+                "request": {"state": "Registries", "host": "h.test", "port": 443, "method": "CONNECT", "path": null},
+                "usage": {"container": {"requests_hour": 0, "tokens_day": 0}},
+            })
+        );
+    }
+
+    fn some_request() -> (Registration, Request, UsageInput) {
+        (
+            reg(Caller::gate("WI-12", "red")),
+            Request { state: State::None, host: "h.test".into(), port: 443, method: "CONNECT".into(), path: None },
+            UsageInput { container: counts(0, 0), work_item: Some(counts(0, 0)) },
+        )
+    }
+
+    #[test]
+    fn an_unreachable_policy_refuses() {
+        let (r, req, u) = some_request();
+        let d = Opa::new("http://127.0.0.1:9").decide(&r, &req, &u);
+        assert!(!d.allow);
+        assert!(d.reason.starts_with("policy unavailable"), "{}", d.reason);
+    }
+
+    /// Answers one request with `body` and returns the stub's URL and what the request was.
+    fn stub(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<(String, String)>) {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut request = server.recv().unwrap();
+            let mut sent = String::new();
+            std::io::Read::read_to_string(request.as_reader(), &mut sent).unwrap();
+            let line = format!("{} {}", request.method(), request.url());
+            request.respond(tiny_http::Response::from_string(body).with_status_code(status)).unwrap();
+            (line, sent)
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn a_malformed_answer_refuses() {
+        for (status, body) in [(200, "{}"), (200, r#"{"result":{"allow":"yes","reason":"x"}}"#), (200, "nope"), (500, "{}")] {
+            let (url, handle) = stub(status, body);
+            let (r, req, u) = some_request();
+            let d = Opa::new(&url).decide(&r, &req, &u);
+            handle.join().unwrap();
+            assert!(!d.allow, "{body}");
+            assert!(d.reason.starts_with("policy unavailable"), "{}", d.reason);
+        }
+    }
+
+    #[test]
+    fn a_well_formed_answer_is_taken_and_the_input_is_posted() {
+        let (url, handle) = stub(200, r#"{"result":{"allow":true,"reason":"allowed"}}"#);
+        let (r, req, u) = some_request();
+        let d = Opa::new(&url).decide(&r, &req, &u);
+        let (line, sent) = handle.join().unwrap();
+        assert_eq!(d, Decision { allow: true, reason: "allowed".into() });
+        assert_eq!(line, "POST /v1/data/kiln/decision");
+        assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), json!({"input": input(&r, &req, &u)}));
+    }
+}
