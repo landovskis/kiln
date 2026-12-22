@@ -458,7 +458,7 @@ pub(crate) fn report_infra_sweep(swept: &Swept, err: &mut dyn Write) {
         let _ = writeln!(err, "kiln: {problem}");
     }
     if !swept.removed.is_empty() {
-        let _ = writeln!(err, "stale networks and database roles removed: {}", swept.removed.join(", "));
+        let _ = writeln!(err, "stale networks removed: {}", swept.removed.join(", "));
     }
 }
 
@@ -1097,14 +1097,14 @@ mod tests {
         struct Infra;
         impl StaleInfra for Infra {
             fn sweep(&self) -> Swept {
-                Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec!["the database roles were not swept: no worktrees".into()] }
+                Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec!["the work item networks were not swept: busy".into()] }
             }
         }
         let mut err = Vec::new();
         start_up_sweep(&fake, &Infra, &cfg, now, &mut err);
         assert_eq!(fake.removed(), [format!("kiln-gate-{}-aaaaaaaa", now - 100_000), "kiln-gate-odd".to_string()]);
         let text = String::from_utf8(err).unwrap();
-        assert!(text.contains("removed: kiln-net-wi-9-0123456789") && text.contains("kiln: the database roles were not swept: no worktrees"), "{text}");
+        assert!(text.contains("removed: kiln-net-wi-9-0123456789") && text.contains("kiln: the work item networks were not swept: busy"), "{text}");
         // A removal that fails is logged and the sweep goes on; a listing that fails aborts nothing.
         let mut failing = Fake::answering(ok());
         failing.remove = Err(SandboxError::Failed("busy".into()));

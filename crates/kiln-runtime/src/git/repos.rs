@@ -177,6 +177,16 @@ pub fn paired(kiln_toml: &Path, root: &Path) -> Result<Option<crate::config::Pai
     })
 }
 
+/// Every worktrees folder Kiln keeps work items in, for the daemon's role sweep: with a `[workspace]`, each paired
+/// repository's `<dir>/<owner>/<name>/worktrees` (whether it is cloned yet or not); without one, `unpaired`, the root's
+/// own `worktrees`. Nothing is cloned or fetched.
+pub fn worktree_folders(kiln_toml: &Path, root: &Path, unpaired: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(match paired(kiln_toml, root)? {
+        None => vec![unpaired.to_path_buf()],
+        Some(pairs) => pairs.repos.iter().map(|repo| repo_dirs(&pairs.dir, repo).1).collect(),
+    })
+}
+
 /// What to run a pass over: without a `[workspace]` the arguments as they are; with one, one `LoopArgs` per distinct
 /// paired repository, its root the clone's main checkout (cloned or fetched first). A repository whose clone fails is
 /// left out with one line on `err`; `Err` only when none remains.
@@ -602,6 +612,22 @@ mod tests {
     fn one_repo(dir: &Path) -> LoopArgs {
         let ws = dir.join("ws");
         args_with(dir, &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n", ws.display()))
+    }
+
+    #[test]
+    fn the_worktree_folders_are_every_paired_repositorys_or_the_unpaired_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let unpaired = dir.path().join("own-worktrees");
+        let args = two_repos(dir.path());
+        assert_eq!(
+            worktree_folders(&args.config, &args.root, &unpaired),
+            Ok(vec![dir.path().join("ws/o/a/worktrees"), dir.path().join("ws/o/b/worktrees")]),
+            "every paired repository's, cloned or not"
+        );
+        let args = args_with(dir.path(), "allowed_authors = []\n");
+        assert_eq!(worktree_folders(&args.config, &args.root, &unpaired), Ok(vec![unpaired.clone()]));
+        // A configuration that cannot be read names no folder.
+        assert!(worktree_folders(&dir.path().join("missing.toml"), &args.root, &unpaired).is_err());
     }
 
     #[test]

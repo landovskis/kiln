@@ -216,6 +216,11 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
     /// Removes every network of Kiln's that nothing but the proxy and the database is on (`remove_if_idle`) and that is at
     /// least an hour old: a younger one may be another process's, prepared a moment ago for a container it is about to
     /// create. `now` is in seconds since the epoch. `Err` is a listing that failed: nothing was removed.
+    ///
+    /// The hour guards a network just made, not one in use: a work item's network lives as long as the work item, so the
+    /// network of an active item, between two of its sandboxes, is usually older than an hour and idle. Such a network can
+    /// be removed between another process's `prepare` (which found it there) and its `docker create`. That create then
+    /// fails, and the sandbox is not made: it fails closed, and the next attempt makes the network again.
     pub(crate) fn sweep_idle(&self, now: i64) -> Result<Swept, SandboxError> {
         let listed = self.docker(&strings(&["network", "ls", "--filter", &format!("name={NETWORK_PREFIX}"), "--format", "{{.Name}}"]))?;
         if listed.status != 0 {
@@ -256,9 +261,14 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         if output.status != 0 {
             return Err(failure("ps", &output));
         }
+        let running: Vec<&str> = output.stdout.lines().map(str::trim).filter(|n| !n.is_empty()).collect();
+        // No sandbox running: nothing to ask the proxy about.
+        if running.is_empty() {
+            return Ok(0);
+        }
         let listed: Vec<String> = self.proxy.list()?.into_iter().map(|r| r.container).collect();
         let (mut registered, mut errors) = (0, Vec::new());
-        for name in output.stdout.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        for name in running {
             match self.reattach(name, listed.iter().any(|l| l == name)) {
                 Ok(true) => registered += 1,
                 Ok(false) => {}

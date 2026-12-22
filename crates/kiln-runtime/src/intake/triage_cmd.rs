@@ -162,8 +162,8 @@ fn prepare(env: &Env, err: &mut dyn Write) -> Result<(), String> {
     prepare_host(env.runner, env.sandbox, env.infra, env.git, env.now, err)
 }
 
-/// The refresh of the source clone, the sandbox self-check and the sweep of stale sandboxes (then of the networks and
-/// database roles nothing uses, `infra`), shared by every command that runs stations. `Err` is the reason the command is
+/// The refresh of the source clone, the sandbox self-check and the sweep of stale sandboxes (then of the work-item
+/// networks nothing is on, `infra`), shared by every command that runs stations. `Err` is the reason the command is
 /// refused.
 pub(crate) fn prepare_host(
     runner: &RunnerConfig,
@@ -585,8 +585,8 @@ mod tests {
         let sandbox = FakeSandbox::always("feasible");
         let ran = run_triage(&f, &linear, &sandbox, "CLM-12");
         assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
-        // The shared sweep also sweeps the networks and database roles, after the sandboxes.
-        let swept = ran.err.find("stale networks and database roles removed: kiln-net-wi-9-0123456789").expect(&ran.err);
+        // The shared sweep also sweeps the work-item networks, after the sandboxes.
+        let swept = ran.err.find("stale networks removed: kiln-net-wi-9-0123456789").expect(&ran.err);
         assert!(ran.err.find("stale sandboxes:").is_some_and(|at| at < swept), "{}", ran.err);
         let first = ran.out.lines().next().unwrap();
         assert_eq!(serde_json::from_str::<Value>(first).unwrap()["verdict"], "feasible");

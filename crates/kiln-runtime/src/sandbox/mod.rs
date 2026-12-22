@@ -118,15 +118,15 @@ pub(crate) fn sandbox_config(cfg: &Config) -> Result<&SandboxConfig, String> {
 /// the proxy, once `infra::ensure` has made sure the proxy, OPA and Postgres run. Called once per command or pass; an
 /// error is why no sandbox can be made.
 pub fn backend(cfg: &SandboxConfig) -> Result<Docker<Process>, String> {
-    let infra = infra::ensure(&Process, cfg)?;
+    let infra = infra::ensure_for_backend(cfg)?;
     Ok(Docker::new(Process, Box::new(DockerNetworks::new(Process, infra.proxy)), cfg.image.clone()))
 }
 
-/// `backend` for `cfg`'s `[sandbox]`, and the stale sweep's part beside the sandboxes (`DockerStale`) for its worktrees:
-/// what every command that makes sandboxes is given.
+/// `backend` for `cfg`'s `[sandbox]`, and the stale sweep's part beside the sandboxes (`DockerStale`): what every command
+/// that makes sandboxes is given.
 pub(crate) fn backends(cfg: &Config) -> Result<(Docker<Process>, DockerStale<Process, ProxyClient>), String> {
     let sandbox = sandbox_config(cfg)?;
-    Ok((backend(sandbox)?, DockerStale::from_config(sandbox, &cfg.worktrees)?))
+    Ok((backend(sandbox)?, DockerStale::from_config(sandbox)?))
 }
 
 /// The real runner: spawns the program and kills it (and its process group) at the timeout, and, for

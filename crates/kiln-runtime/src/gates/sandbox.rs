@@ -186,7 +186,7 @@ pub struct GateSweep {
     pub removed: Vec<String>,
     /// The sandboxes that could not be removed, with why.
     pub failed: Vec<(String, String)>,
-    /// The networks and database roles swept after the sandboxes.
+    /// The work-item networks swept after the sandboxes.
     pub infra: Swept,
 }
 
@@ -194,8 +194,8 @@ pub struct GateSweep {
 /// one may be another job's, running now, and is left alone (as the model stations' sweep does). Only names with
 /// [`GATE_PREFIX`] are ever touched. `this_timeout` is the timeout of the job that asks (zero at start-up): the age is the
 /// longest any job may run, not this one's, since another job, with a longer timeout, may be running now. Then `infra` sweeps
-/// the work-item networks no sandbox is on and the database roles of work items Kiln no longer has. `Err` is a listing
-/// that failed: nothing was removed.
+/// the work-item networks no sandbox is on (never the database roles: only the daemon knows every repository's work
+/// items, see `sandbox::stale`). `Err` is a listing that failed: nothing was removed.
 pub fn sweep_stale(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, now: i64, cfg: &GateSandboxConfig, this_timeout: Duration) -> Result<GateSweep, String> {
     let configured = [cfg.red_timeout_min, cfg.green_timeout_min, cfg.app_timeout_min].into_iter().map(|m| Duration::from_secs(u64::from(m) * 60));
     let longest = configured.fold(this_timeout, Duration::max);
@@ -706,7 +706,7 @@ mod tests {
         Put(String),
         Get(String),
         Remove(String),
-        /// The stale sweep of the networks and database roles.
+        /// The stale sweep of the work-item networks.
         SweepInfra,
     }
 

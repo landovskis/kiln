@@ -570,15 +570,28 @@ pub(crate) fn renamed<T>(new: Option<T>, old: Option<T>, prefix: &str, new_name:
     }
 }
 
-/// Whether an `http://` or `https://` address has a user name or password: an `@` before the first `/` after `://`.
-/// An scp-like `git@host:path` has no secret in it and is not what this asks about.
-fn http_userinfo(address: &str) -> bool {
-    let lower = address.to_ascii_lowercase();
-    let Some(rest) = ["http://", "https://"].iter().find(|scheme| lower.starts_with(**scheme)).map(|scheme| &address[scheme.len()..]) else {
-        return false;
-    };
-    rest.split('/').next().is_some_and(|authority| authority.contains('@'))
+/// Whether a git remote address carries a credential, which anyone who can read the repository's `.git/config` would
+/// then have. The one rule for `runner.source_remote` and for the remotes of every repository a sandbox mounts:
+/// - `scheme://userinfo@host/...`: any userinfo at all, even a user name alone, since a token is often put there as the
+///   user name (`https://<token>@host`, `https://:<token>@host`). The exception is `ssh://`, `git+ssh://` and
+///   `ssh+git://`, where a user name without a password (`ssh://git@host/...`) is how the address names the SSH user.
+/// - scp-like `user@host:path`: a password (`user:password@host:path`); `git@host:path` carries none.
+/// - A local path carries none. An `@` after the authority (in the path) is not userinfo.
+pub(crate) fn remote_carries_credentials(address: &str) -> bool {
+    if let Some((scheme, rest)) = address.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let Some((userinfo, _host)) = authority.rsplit_once('@') else {
+            return false;
+        };
+        let ssh = ["ssh", "git+ssh", "ssh+git"].iter().any(|s| scheme.eq_ignore_ascii_case(s));
+        return !ssh || userinfo.contains(':');
+    }
+    address.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
 }
+
+/// What to do about an address `remote_carries_credentials` refuses.
+pub(crate) const REMOTE_CREDENTIALS_REMEDY: &str =
+    "take the user name and password out of the address and use a credential helper, or an SSH address (git@host:path or ssh://git@host/path)";
 
 fn get<'a>(config: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(config, |v, key| v.get(key))
@@ -664,11 +677,8 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             return false;
         }
         // The address lands in the clone's `.git/config`, which the sandbox mounts and Claude can read.
-        if http_userinfo(r) {
-            problems.push(
-                "runner.source_remote must not carry a user name or password (https://user:token@host/...); use a credential helper, or an ssh address"
-                    .to_string(),
-            );
+        if remote_carries_credentials(r) {
+            problems.push(format!("runner.source_remote must not carry a password, or a user name outside an SSH address; {REMOTE_CREDENTIALS_REMEDY}"));
             return false;
         }
         true
@@ -2237,12 +2247,20 @@ mod tests {
     #[test]
     fn a_source_remote_with_a_user_name_or_password_is_one_named_problem() {
         let (dir, token) = setup();
-        for remote in ["https://user:tok@example.com/o/r.git", "http://tok@example.com/o/r.git", "HTTPS://u:p@example.com", "https://u:p@example.com?x=/y"] {
+        for remote in [
+            "https://user:tok@example.com/o/r.git",
+            "http://tok@example.com/o/r.git",
+            "HTTPS://u:p@example.com",
+            "https://u:p@example.com?x=/y",
+            "https://:tok@example.com/o/r.git",
+            "ssh://u:tok@example.com/o/r.git",
+            "u:tok@example.com:o/r.git",
+        ] {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
             let problems = load(dir.path(), &toml).expect("loads").runner().unwrap_err().to_vec();
             assert_eq!(problems.len(), 1, "{remote}: {problems:?}");
-            assert!(problems[0].starts_with("runner.source_remote must not carry a user name or password"), "{problems:?}");
+            assert!(problems[0].starts_with("runner.source_remote must not carry a password"), "{problems:?}");
             assert!(!problems[0].contains("tok") || problems[0].contains("token@host"), "the problem never repeats the address: {problems:?}");
         }
     }
@@ -2250,9 +2268,14 @@ mod tests {
     #[test]
     fn scp_like_ssh_and_plain_addresses_are_fine_and_an_at_sign_in_the_path_is_not_userinfo() {
         let (dir, token) = setup();
-        for remote in
-            ["git@github.com:o/r.git", "ssh://git@github.com/o/r.git", "https://example.com/o/r.git", "https://example.com/users/@me/r.git", "/srv/local/r.git"]
-        {
+        for remote in [
+            "git@github.com:o/r.git",
+            "ssh://git@github.com/o/r.git",
+            "git+ssh://git@github.com/o/r.git",
+            "https://example.com/o/r.git",
+            "https://example.com/users/@me/r.git",
+            "/srv/local/r.git",
+        ] {
             let body = GOOD_RUNNER.replace("https://example.com/o/r.git", remote);
             let toml = toml_for(dir.path(), &runner_toml(&token, &body));
             let cfg = load(dir.path(), &toml).expect("loads");

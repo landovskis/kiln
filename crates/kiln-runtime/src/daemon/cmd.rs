@@ -239,7 +239,7 @@ fn run_daemon(config: &Path, root: &Path, dry_run: bool) -> Result<bool, String>
         }
     }
     // A dry run makes no sandbox.
-    let infra = if dry_run { None } else { infra_prepare(cfg) };
+    let infra = if dry_run { None } else { infra_prepare(cfg, config, root) };
     let real: Arc<dyn Runner> = Arc::new(RealRunner { args: LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() }, mode, loops: Loops::REAL });
     let real = match &infra {
         Some(prepare) => Arc::new(InfraFirst { inner: real, prepare: prepare.clone() }),
@@ -354,7 +354,7 @@ impl Runner for RealRunner {
 // ---------------------------------------------------------------------------------------------------------------
 // The sandboxes' infrastructure
 
-/// Makes sure of the sandboxes' infrastructure (`infra::ensure_and_reregister` for the configured `[sandbox]`); `Err` is
+/// Makes sure of the sandboxes' infrastructure (`infra::prepare_pass` for the configured `[sandbox]`); `Err` is
 /// why it is not there.
 pub type Prepare = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
@@ -384,14 +384,19 @@ impl Runner for InfraFirst {
     }
 }
 
-/// What makes sure of the infrastructure for `cfg`'s `[sandbox]`, or `None` when it is not configured (no loop that
-/// makes sandboxes is enabled then). A `[sandbox]` with problems refuses every pass that makes sandboxes.
-fn infra_prepare(cfg: &Config) -> Option<Prepare> {
+/// What makes sure of the infrastructure for `cfg`'s `[sandbox]` (`infra::prepare_pass`, which also sweeps the database
+/// roles over every worktrees folder of `config` and `root`), or `None` when it is not configured (no loop that makes
+/// sandboxes is enabled then). A `[sandbox]` with problems refuses every pass that makes sandboxes.
+fn infra_prepare(cfg: &Config, config: &Path, root: &Path) -> Option<Prepare> {
     match cfg.sandbox() {
         Ok(None) => None,
         Ok(Some(sandbox)) => {
             let sandbox = sandbox.clone();
-            Some(Arc::new(move || crate::sandbox::infra::ensure_and_reregister(&sandbox)))
+            let (config, root) = (config.to_path_buf(), root.to_path_buf());
+            // Without a `[workspace]` the daemon's one repository is `cfg`'s.
+            let unpaired = cfg.worktrees.clone();
+            let folders = move || crate::git::repos::worktree_folders(&config, &root, &unpaired);
+            Some(Arc::new(move || crate::sandbox::infra::prepare_pass(&sandbox, &folders)))
         }
         Err(problems) => {
             let why = format!("the [sandbox] section has problems: {}", problems.join("; "));

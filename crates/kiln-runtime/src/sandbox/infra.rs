@@ -18,6 +18,7 @@
 //! No secret is ever in an argument vector: the proxy reads the key and the admin token from files mounted read-only, and
 //! Postgres its superuser's password from a file (`POSTGRES_PASSWORD_FILE`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder};
 use std::io::Write;
@@ -30,6 +31,7 @@ use sha2::{Digest, Sha256};
 use super::db::{Db, superuser_password};
 use super::docker::{daemon_says, failure, strings};
 use super::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER};
+use super::stale::sweep_roles;
 use super::{CREATE_TIMEOUT, CommandRunner, ExecOutput, Process, QUICK_TIMEOUT};
 use crate::config::SandboxConfig;
 use crate::proxy::PROXY_VERSION;
@@ -80,8 +82,10 @@ const CONTAINER_FORMAT: &str =
 /// What `ensure` hands the daemon: the proxy's admin API and the database's administrator.
 pub(crate) struct Infra {
     pub proxy: ProxyClient,
-    #[cfg_attr(not(test), expect(dead_code, reason = "Task 14 hands it to the Docker backend"))]
     pub db: Db<Process>,
+    /// Whether `ensure` made, made again or started anything (a network or a container). A proxy made again has lost
+    /// its registrations, and a database made again its networks.
+    pub changed: bool,
 }
 
 /// The names of everything `ensure` keeps; Kiln's own, others only in the live test.
@@ -241,7 +245,7 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
 
     private_dir(&cfg.state_dir, false)?;
     let _lock = wait_for_lock(&cfg.state_dir.join("infra.lock"))?;
-    let infra = Infrastructure { runner, cfg, plan, health };
+    let infra = Infrastructure { runner, cfg, plan, health, changed: Cell::new(false) };
     infra.check_proxy_image()?;
     infra.ensure_network(&plan.names.egress, false)?;
     infra.ensure_network(&plan.names.db_network, true)?;
@@ -258,7 +262,7 @@ fn ensure_with(runner: &dyn CommandRunner, cfg: &SandboxConfig, plan: &Plan, hea
     // it has had Postgres's start-up to load the policy: one that does not compile has made it exit, and Docker shows
     // it restarting.
     infra.check_running(&plan.names.opa)?;
-    Ok(Infra { proxy: client, db })
+    Ok(Infra { proxy: client, db, changed: infra.changed.get() })
 }
 
 /// After `ensure`, which may have made the proxy or the database again (the proxy keeps its registrations in memory only):
@@ -268,17 +272,50 @@ pub(crate) fn reregister(infra: &Infra, runner: &dyn CommandRunner) -> Result<us
     DockerNetworks::new(runner, &infra.proxy).reregister_all()
 }
 
-/// What the daemon does at start-up and before each pass that makes sandboxes: `ensure`, then `reregister`. A sandbox
-/// that could not be registered again is told on standard error and does not stop the pass: unregistered, every request
-/// it makes is refused. `Err` is an `ensure` that failed.
-pub(crate) fn ensure_and_reregister(cfg: &SandboxConfig) -> Result<(), String> {
+/// What `backend` makes sure of before it makes sandboxes: `ensure`, and `reregister` when `ensure` changed anything, so
+/// that a command or gate job that made the proxy again does not leave the running sandboxes unregistered until the
+/// daemon's next pass.
+pub(crate) fn ensure_for_backend(cfg: &SandboxConfig) -> Result<Infra, String> {
+    ensure_for_backend_with(&Process, cfg, &Plan::kiln(), &ProxyClient::health)
+}
+
+fn ensure_for_backend_with(
+    runner: &dyn CommandRunner,
+    cfg: &SandboxConfig,
+    plan: &Plan,
+    health: &dyn Fn(&ProxyClient) -> Result<String, String>,
+) -> Result<Infra, String> {
+    let infra = ensure_with(runner, cfg, plan, health)?;
+    if infra.changed {
+        report_reregistered(reregister(&infra, runner));
+    }
+    Ok(infra)
+}
+
+/// What the daemon does at start-up and before each pass that makes sandboxes: `ensure`, `reregister`, then the sweep of
+/// the database roles of work items with no worktree in any of `worktree_folders` (`stale::sweep_roles`, the only place
+/// it runs). A sandbox that could not be registered again, and a sweep that failed, are told on standard error and do not
+/// stop the pass: unregistered, every request a sandbox makes is refused, and a role not swept is swept next time. `Err`
+/// is an `ensure` that failed.
+pub(crate) fn prepare_pass(cfg: &SandboxConfig, worktree_folders: &dyn Fn() -> Result<Vec<PathBuf>, String>) -> Result<(), String> {
     let infra = ensure(&Process, cfg)?;
-    match reregister(&infra, &Process) {
+    report_reregistered(reregister(&infra, &Process));
+    let swept = sweep_roles(&infra.db, worktree_folders);
+    for problem in &swept.problems {
+        eprintln!("kiln: {problem}");
+    }
+    if !swept.removed.is_empty() {
+        eprintln!("kiln: stale database roles and databases dropped: {}", swept.removed.join(", "));
+    }
+    Ok(())
+}
+
+fn report_reregistered(result: Result<usize, String>) {
+    match result {
         Ok(0) => {}
         Ok(registered) => eprintln!("kiln: {registered} running sandbox(es) registered with the proxy again, in state None"),
         Err(e) => eprintln!("kiln: the running sandboxes were not all registered with the proxy again: {e}"),
     }
-    Ok(())
 }
 
 /// `ensure`'s view of Docker and its settings.
@@ -287,6 +324,8 @@ struct Infrastructure<'a> {
     cfg: &'a SandboxConfig,
     plan: &'a Plan,
     health: &'a dyn Fn(&ProxyClient) -> Result<String, String>,
+    /// Set when anything is made, made again or started.
+    changed: Cell<bool>,
 }
 
 impl Infrastructure<'_> {
@@ -317,6 +356,7 @@ impl Infrastructure<'_> {
             if created.status != 0 && !daemon_says(&created, &["already exists"]) {
                 return Err(failure("network create", &created));
             }
+            self.changed.set(true);
         }
         let facts = self.network_facts(network)?.ok_or_else(|| format!("the network {network} was not made"))?;
         if facts.labels.as_ref().and_then(|l| l.get(INFRA_LABEL)).map(String::as_str) != Some("true") {
@@ -456,6 +496,7 @@ impl Infrastructure<'_> {
         }
         let started = self.docker(&strings(&["start", &spec.name]), QUICK_TIMEOUT)?;
         if started.status == 0 {
+            self.changed.set(true);
             return Ok(Done::Started);
         }
         eprintln!("kiln: {} would not start ({}); making it again", spec.name, failure("start", &started));
@@ -484,6 +525,8 @@ impl Infrastructure<'_> {
     /// `docker run`, which may pull the image first.
     fn create(&self, spec: &Spec) -> Result<(), String> {
         let output = self.docker(&spec.run_args(), CREATE_TIMEOUT)?;
+        // A failed `docker run` may have left a container behind: counted as a change all the same.
+        self.changed.set(true);
         if output.status == 0 { Ok(()) } else { Err(format!("{} could not be started: {}", spec.name, failure("run", &output))) }
     }
 
@@ -720,6 +763,8 @@ mod tests {
                     None => daemon_error(&format!("No such container: {name}")),
                 },
                 ["exec", _, "pg_isready", ..] => ok(""),
+                // No sandbox is running.
+                ["ps", "--filter", "label=kiln.role", "--format", "{{.Names}}"] => ok(""),
                 other => panic!("unexpected docker {other:?}"),
             }
         }
@@ -875,6 +920,31 @@ mod tests {
                 assert!(!args.iter().any(|a| a.contains(secret)), "{args:?}");
             }
         }
+    }
+
+    #[test]
+    fn ensure_says_whether_it_changed_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let fake = fake();
+        assert!(ensure_in(&fake, &cfg).unwrap().changed, "everything was made");
+        assert!(!ensure_in(&fake, &cfg).unwrap().changed, "everything was left alone");
+        fake.0.borrow_mut().containers.get_mut("kiln-proxy").unwrap().running = false;
+        assert!(ensure_in(&fake, &cfg).unwrap().changed, "the proxy was started");
+        fake.0.borrow_mut().containers.remove("kiln-postgres");
+        assert!(ensure_in(&fake, &cfg).unwrap().changed, "the database was made again");
+    }
+
+    #[test]
+    fn the_backends_ensure_registers_the_running_sandboxes_again_only_when_it_changed_something() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = config(dir.path());
+        let fake = fake();
+        let asked = |fake: &Fake| fake.0.borrow().log.iter().filter(|a| a[0] == "ps").count();
+        ensure_for_backend_with(&fake, &cfg, &plan(), &healthy).unwrap();
+        assert_eq!(asked(&fake), 1, "the proxy was made: the running sandboxes are looked for");
+        ensure_for_backend_with(&fake, &cfg, &plan(), &healthy).unwrap();
+        assert_eq!(asked(&fake), 1, "nothing changed: nothing to register again");
     }
 
     #[test]

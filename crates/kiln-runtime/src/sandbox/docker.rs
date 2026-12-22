@@ -16,6 +16,7 @@ use super::{
     CREATE_TIMEOUT, CommandRunner, ExecOutput, ExecUser, HOST_FILE, Network, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
     check_transfer, private_dir, read_regular,
 };
+use crate::config::{REMOTE_CREDENTIALS_REMEDY, remote_carries_credentials};
 use kiln_core::sandbox::{Caller, CallerRole};
 
 /// The network side of a container: the network it is created on, its registration with the proxy and what it may reach.
@@ -35,7 +36,7 @@ const CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "S
 const PIDS_LIMIT: &str = "4096";
 /// Nothing answers there, so no name outside resolves; Docker's embedded DNS still answers container names.
 const DNS: &str = "127.0.0.1";
-/// The keys `git config --get-regexp` lists of a source repository: each remote's URL and push URL.
+/// The keys `git config --get-regexp` lists of a mounted repository: each remote's URL and push URL.
 const REMOTE_URL_KEYS: &str = r"^remote\..*\.(url|pushurl)$";
 
 pub struct Docker<R: CommandRunner> {
@@ -198,12 +199,25 @@ impl<R: CommandRunner> Docker<R> {
         Ok(output)
     }
 
-    /// Refuses a source repository with a remote URL that carries a user name or password (`carries_credentials`): the
-    /// source is mounted into the container, its git config with it, where branch code can read it. Fail closed: a git
-    /// that cannot answer refuses too. The error names the key, never the URL. `source` is absolute (`layout`).
-    fn check_remotes(&self, source: &std::path::Path) -> Result<(), SandboxError> {
-        let unread = |why: String| SandboxError::Failed(format!("the remote URLs of {} could not be read: {why}", source.display()));
-        let args = vec!["-C".to_string(), source.to_string_lossy().into_owned(), "config".into(), "-z".into(), "--get-regexp".into(), REMOTE_URL_KEYS.into()];
+    /// Refuses a repository the container would mount with a remote URL that carries a credential
+    /// (`config::remote_carries_credentials`): the repository is mounted with its `.git/config`, where branch code can read
+    /// it. Only the repository's own config is read (`--local`): the host user's global and system config are not mounted.
+    /// Fail closed: a git that cannot answer refuses too. The error names the key, never the URL. `repo` is absolute.
+    ///
+    /// What it does not look at: `url.<base>.insteadOf` and `pushInsteadOf` (a rewrite can add a credential to a URL that
+    /// has none), `http.<url>.extraHeader` (an `Authorization` header), `credential.*` (a helper or a stored user name),
+    /// and any config an `include` or `includeIf` pulls in. A credential put there is still readable in the container.
+    fn check_remotes(&self, repo: &std::path::Path) -> Result<(), SandboxError> {
+        let unread = |why: String| SandboxError::Failed(format!("the remote URLs of {} could not be read: {why}", repo.display()));
+        let args = vec![
+            "-C".to_string(),
+            repo.to_string_lossy().into_owned(),
+            "config".into(),
+            "--local".into(),
+            "-z".into(),
+            "--get-regexp".into(),
+            REMOTE_URL_KEYS.into(),
+        ];
         let output = self.runner.run("git", &args, None, QUICK_TIMEOUT).map_err(|e| unread(format!("{e:?}")))?;
         match output.status {
             0 => {}
@@ -214,11 +228,10 @@ impl<R: CommandRunner> Docker<R> {
         // `-z`: each entry is the key, a newline and the value, ended by a NUL.
         for entry in output.stdout.split('\0').filter(|e| !e.is_empty()) {
             let (key, url) = entry.split_once('\n').unwrap_or((entry, ""));
-            if carries_credentials(url) {
+            if remote_carries_credentials(url) {
                 return Err(SandboxError::Failed(format!(
-                    "the source repository {} has a user name or password in a remote URL ({key}), which its sandbox could read; \
-                     take it out of the URL (use a credential helper or SSH) and Kiln makes the sandbox",
-                    source.display()
+                    "the repository {} has a credential in a remote URL ({key}), which its sandbox could read; {REMOTE_CREDENTIALS_REMEDY}",
+                    repo.display()
                 )));
             }
         }
@@ -236,6 +249,11 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
         let layout = layout(spec, &self.image)?;
         self.check_remotes(&spec.source_repo)?;
+        // A read-only mount that is a git work tree (the main checkout of a gate or a provisioned station) brings its
+        // `.git/config` in too.
+        for (host, _) in spec.read_only_mounts.iter().filter(|(host, _)| is_work_tree(host)) {
+            self.check_remotes(host)?;
+        }
         let network = match self.net.prepare(&spec.name, &spec.caller, spec.database) {
             Ok(network) => network,
             Err(e) => {
@@ -508,14 +526,14 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
     Ok(Layout { labels, memory: spec.memory.clone(), cpus: spec.cpus.to_string(), mounts, clone_to, image })
 }
 
-/// Whether a remote URL holds a user name or password: anything before an `@` in the authority of `scheme://...` (a
-/// token is often put there as the user name), and a password in the scp-like `user:password@host:path`. A plain
-/// `user@host:path` (`git@host:`, SSH) and a local path carry none.
-fn carries_credentials(url: &str) -> bool {
-    if let Some((_, rest)) = url.split_once("://") {
-        return rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@');
+/// Whether `path` is a git work tree: it has a `.git` (a folder, or the file of a linked worktree). A `.git` that cannot
+/// be looked at (other than not being there, or `path` being a file) counts as one, so that its remotes are asked for and
+/// a git that cannot answer refuses the create.
+fn is_work_tree(path: &std::path::Path) -> bool {
+    match std::fs::symlink_metadata(path.join(".git")) {
+        Ok(_) => true,
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
     }
-    url.split_once('@').is_some_and(|(user, _)| user.contains(':') && !user.contains('/'))
 }
 
 /// A path a `--mount` value can hold: `valid_mount_path`, and none of the `,` and `"` that separate and quote its fields.
@@ -603,6 +621,8 @@ mod tests {
         git_calls: RefCell<Vec<Vec<String>>>,
         /// What `git config --get-regexp` answers: no remote at all unless a test says otherwise.
         remotes: RefCell<Result<ExecOutput, SandboxError>>,
+        /// What it answers for a repository named here (its `-C` path), instead of `remotes`.
+        remotes_of: RefCell<std::collections::HashMap<String, Result<ExecOutput, SandboxError>>>,
     }
 
     impl Fake {
@@ -617,6 +637,7 @@ mod tests {
                 uploads: RefCell::default(),
                 git_calls: RefCell::default(),
                 remotes: RefCell::new(out(1, "", "")),
+                remotes_of: RefCell::default(),
             }
         }
     }
@@ -629,6 +650,9 @@ mod tests {
         fn run(&self, program: &str, args: &[String], stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
             if program == "git" {
                 self.git_calls.borrow_mut().push(args.to_vec());
+                if let Some(answer) = self.remotes_of.borrow().get(&args[1]) {
+                    return answer.clone();
+                }
                 return self.remotes.borrow().clone();
             }
             assert_eq!((program, stdin), ("docker", None));
@@ -848,7 +872,7 @@ mod tests {
         for url in [
             "https://someone:made-up-token@example.test/o/r.git",
             "https://made-up-token@example.test/o/r.git",
-            "ssh://git@example.test/o/r.git",
+            "ssh://someone:made-up-token@example.test/o/r.git",
             "someone:made-up-token@example.test:o/r.git",
         ] {
             let log = Log::default();
@@ -858,7 +882,7 @@ mod tests {
             assert!(why.contains("remote.mirror.pushurl") && why.contains("/srv/repo"), "{why}");
             assert!(!why.contains("made-up-token") && !why.contains(url), "the error never repeats the URL: {why}");
             assert!(log.borrow().is_empty(), "no network, no container: {:?}", log.borrow());
-            assert_eq!(*fake.git_calls.borrow(), [strings(&["-C", "/srv/repo", "config", "-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"])]);
+            assert_eq!(*fake.git_calls.borrow(), [strings(&["-C", "/srv/repo", "config", "--local", "-z", "--get-regexp", r"^remote\..*\.(url|pushurl)$"])]);
         }
     }
 
@@ -887,20 +911,81 @@ mod tests {
     }
 
     #[test]
+    fn a_read_only_mount_that_is_a_git_work_tree_has_its_remotes_checked_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, plain) = (dir.path().join("main"), dir.path().join("tiles"));
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let (main_text, plain_text) = (main.to_str().unwrap().to_string(), plain.to_str().unwrap().to_string());
+        let with_mounts = SandboxSpec {
+            read_only_mounts: vec![(plain.clone(), "/opt/kiln/tiles".into()), (main.clone(), "/opt/kiln/main".into())],
+            ..spec(Path::new("/srv/repo"))
+        };
+        // The main checkout's remote carries a token: refused before anything is made, naming the main checkout.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![]);
+        fake.remotes_of.borrow_mut().insert(main_text.clone(), remote_listing(&[("remote.origin.url", "https://made-up-token@example.test/o/r.git")]));
+        let Err(SandboxError::Failed(why)) = docker(&fake, &log).create(&with_mounts) else { panic!("not refused") };
+        assert!(why.contains(&main_text) && why.contains("remote.origin.url") && !why.contains("made-up-token"), "{why}");
+        assert!(log.borrow().is_empty(), "no network, no container: {:?}", log.borrow());
+        // The source and the work tree are asked; the folder that is not one is not.
+        let asked: Vec<String> = fake.git_calls.borrow().iter().map(|a| a[1].clone()).collect();
+        assert_eq!(asked, ["/srv/repo".to_string(), main_text.clone()]);
+        assert!(!asked.contains(&plain_text));
+        // With plain remotes the sandbox is made.
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
+        fake.remotes_of.borrow_mut().insert(main_text.clone(), remote_listing(&[("remote.origin.url", "git@example.test:o/r.git")]));
+        docker(&fake, &log).create(&with_mounts).unwrap();
+    }
+
+    #[test]
+    fn a_work_tree_is_a_folder_with_a_git_folder_or_a_git_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (plain, linked, file) = (dir.path().join("plain"), dir.path().join("linked"), dir.path().join("file"));
+        std::fs::create_dir_all(dir.path().join("main/.git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join(".git"), "gitdir: /srv/main/.git/worktrees/x\n").unwrap();
+        std::fs::write(&file, "not a folder").unwrap();
+        assert!(is_work_tree(&dir.path().join("main")));
+        assert!(is_work_tree(&linked), "a linked worktree's .git is a file");
+        assert!(!is_work_tree(&plain));
+        assert!(!is_work_tree(&file), "a file mount is no work tree");
+        assert!(!is_work_tree(&dir.path().join("missing")));
+    }
+
+    #[test]
     fn credentials_are_looked_for_in_a_urls_user_part() {
         for url in [
             "https://u:p@example.test/r",
             "https://token@example.test",
+            "https://:made-up-token@example.test/r",
+            "HTTPS://u@example.test/r",
             "http://u@example.test:8080/r",
-            "ssh://git@example.test/r",
+            "git://u@example.test/r",
+            "ftp://u@example.test/r",
+            "ssh://u:p@example.test/r",
             "git+ssh://u:p@example.test/r",
+            "ssh+git://:p@example.test/r",
             "u:p@example.test:r",
         ] {
-            assert!(carries_credentials(url), "{url}");
+            assert!(remote_carries_credentials(url), "{url}");
         }
-        for url in ["git@example.test:o/r.git", "https://example.test/o/r.git", "https://example.test/a@b", "/srv/a@b", "file:///srv/a@b", "example.test:r", ""]
-        {
-            assert!(!carries_credentials(url), "{url}");
+        for url in [
+            "git@example.test:o/r.git",
+            "ssh://git@example.test/o/r.git",
+            "SSH://git@example.test:2222/o/r.git",
+            "git+ssh://git@example.test/o/r.git",
+            "ssh+git://git@example.test/o/r.git",
+            "https://example.test/o/r.git",
+            "https://example.test/a@b",
+            "/srv/a@b",
+            "file:///srv/a@b",
+            "example.test:r",
+            "",
+        ] {
+            assert!(!remote_carries_credentials(url), "{url}");
         }
     }
 
