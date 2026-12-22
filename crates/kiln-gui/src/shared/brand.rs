@@ -2,20 +2,12 @@
 //! rules (site header, loader), Kiln's own rules, and what this app keeps apart from the shared ones.
 
 /// Forge's `.title` is a headline and its `.card p` a muted blurb. Here a `.title` is any stored name (a heading, or text in a
-/// row) and a card holds facts, so both keep the browser's own type, and a card fills its grid cell. An empty
-/// state in a card needs no more room than a line of it. `:where()` keeps these
+/// row) and a card holds facts, so both keep the browser's own type, and a card fills its grid cell. `:where()` keeps these
 /// as weak as the rules they undo, so Kiln's rules still win. The token field fills its form.
-/// A stored key, or a run's end in a tag, can be any length, so both wrap. A card's
-/// fact labels are short and stay on one line.
 const APP_CSS: &str = "
 :where(:root[data-brand='kiln']) .title { font-family: revert; font-size: revert; font-weight: revert; line-height: revert; letter-spacing: revert; }
 :where(:root[data-brand='kiln']) .card { max-width: none; }
 :where(:root[data-brand='kiln']) .card p { margin: revert; color: revert; }
-:where(:root[data-brand='kiln']) .card .empty-state { padding: 0; }
-.record__code { white-space: normal; }
-.status-tag { overflow-wrap: anywhere; }
-.status-tag + .fact-list { margin-top: var(--space-2); }
-.card .fact-list { grid-template-columns: max-content minmax(0, 1fr); }
 .token-form .form-field { width: 100%; }
 ";
 

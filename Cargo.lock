@@ -621,8 +621,8 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "forge_ui"
-version = "0.6.0"
-source = "git+https://github.com/landovskis/design-system?tag=v0.6.0#2a36b5dd6ae0cccd667d9e3a0ea7051feab87f95"
+version = "0.8.0"
+source = "git+https://github.com/landovskis/design-system?tag=v0.8.0#46386ad1805fb4bf4274fa64e7fa81deeed5401a"
 dependencies = [
  "leptos",
  "wasm-bindgen-futures",
@@ -1197,8 +1197,8 @@ dependencies = [
 
 [[package]]
 name = "kiln_ui"
-version = "0.6.0"
-source = "git+https://github.com/landovskis/design-system?tag=v0.6.0#2a36b5dd6ae0cccd667d9e3a0ea7051feab87f95"
+version = "0.8.0"
+source = "git+https://github.com/landovskis/design-system?tag=v0.8.0#46386ad1805fb4bf4274fa64e7fa81deeed5401a"
 dependencies = [
  "forge_ui",
  "leptos",
