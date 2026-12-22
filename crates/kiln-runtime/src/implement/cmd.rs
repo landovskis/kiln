@@ -1298,7 +1298,7 @@ mod tests {
         let row = Store::open(&f.cfg.db_path).unwrap().last_implement_pass().unwrap().unwrap();
         assert_eq!((row.advanced, row.handed_back, row.stopped_on), (2, 1, None));
         // The lock was let go with the pass.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
     }
 
     // -------------------------------------------------------------------------------------------- report, row, exit codes
@@ -1374,15 +1374,14 @@ mod tests {
         let finished = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(crate::exit_code(&finished, false), 0);
 
-        // A dropped lock may stay held a moment by another test's forked child (see `lock::is_free_soon`).
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() = ImplementReport { errors: vec!["CLM-7: the push failed".into()], ..Default::default() };
         let errors = run(&f, &probe, &linear("u-1"), &opts(false)).0;
         assert_eq!(errors, Ok(false));
         assert_eq!(crate::exit_code(&errors, false), 1);
 
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         *probe.report.borrow_mut() =
             ImplementReport { stopped: Some("Claude limit reached".into()), errors: vec!["CLM-7: limit".into()], ..Default::default() };
@@ -1394,7 +1393,7 @@ mod tests {
         assert_eq!(crate::exit_code(&run(&refused, &probe, &linear("u-1"), &opts(false)).0, false), 2);
 
         // An interrupt ends the pass between two issues; whatever the pass answered, the exit is 130, and the row says so.
-        assert!(lock::is_free_soon(&lock::implement_lock_path(&f.cfg.db_path)));
+        assert!(lock::try_lock(&lock::implement_lock_path(&f.cfg.db_path)).unwrap().is_some());
         let probe = Probe::new(live_script(&f));
         probe.stop.set(true);
         let interrupted = run(&f, &probe, &linear("u-1"), &opts(false)).0;

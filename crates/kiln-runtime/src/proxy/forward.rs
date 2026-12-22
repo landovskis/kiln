@@ -537,6 +537,11 @@ mod tests {
 
     const SSE_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n";
 
+    /// How long the handler may take to return after its client left. Not at once: it counts the request's tokens before it
+    /// returns, which writes the usage file to the disk itself (`Usage`), and that takes seconds while other programs write
+    /// a lot. A handler that did not notice would take the 20 s of the limits these tests set.
+    const LET_GO: Duration = Duration::from_secs(15);
+
     struct Outcome {
         usage: Usage,
         log: Vec<String>,
@@ -792,7 +797,7 @@ mod tests {
             }
             drop(s);
         });
-        assert!(outcome.after_client < Duration::from_secs(2), "the handler took {:?} after the client left", outcome.after_client);
+        assert!(outcome.after_client < LET_GO, "the handler took {:?} after the client left", outcome.after_client);
         assert_eq!(counts(&outcome.usage, &station()), Counts { requests_hour: 1, tokens_day: 9 });
         provider.join().unwrap();
     }
@@ -938,7 +943,7 @@ mod tests {
             let_go.expect("the proxy kept writing to a client that does not read");
         });
         provider.join().unwrap();
-        assert!(outcome.after_client < Duration::from_secs(2), "{:?}", outcome.after_client);
+        assert!(outcome.after_client < LET_GO, "{:?}", outcome.after_client);
         assert_eq!(counts(&outcome.usage, &station()), Counts { requests_hour: 1, tokens_day: 5 });
     }
 

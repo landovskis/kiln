@@ -379,7 +379,7 @@ mod tests {
         let port = *seen.lock().unwrap();
         assert_ne!(port, 0);
         // A child that another test is spawning at this instant holds a copy of the closed socket until its `exec`
-        // (see `lock::is_free_soon`), so the port may stay taken for a moment. A leaked listener would never free it.
+        // closes it, so the port may stay taken for a moment. A leaked listener would never free it.
         let freed = (0..400).any(|_| {
             TcpListener::bind(("127.0.0.1", port)).is_ok() || {
                 std::thread::sleep(Duration::from_millis(5));

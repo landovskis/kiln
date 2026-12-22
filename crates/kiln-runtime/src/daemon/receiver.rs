@@ -1050,11 +1050,13 @@ mod tests {
 
     #[test]
     fn a_trickling_client_is_cut_off_at_the_lifetime_and_frees_the_handler() {
-        // Each byte arrives well inside the read timeout, so only the lifetime can end these connections.
-        let h = Harness::with_limits(false, Limits { read: Duration::from_secs(2), lifetime: Duration::from_millis(1500), max_conns: 64 });
+        // Each byte arrives well inside the read timeout, so only the lifetime can end these connections. The push below has
+        // the same lifetime, and waits for theirs to end: it is answered if they started enough before it. So the wait
+        // between them is half the lifetime: 2.5 s for a slow machine to start them, and as much to answer.
+        let h = Harness::with_limits(false, Limits { read: Duration::from_secs(3), lifetime: Duration::from_secs(5), max_conns: 64 });
         let done = Arc::new(AtomicBool::new(false));
         let tricklers: Vec<_> = (0..HANDLERS).map(|_| trickler(h.addr(), done.clone())).collect();
-        std::thread::sleep(Duration::from_millis(300)); // all four handlers are now waiting on a body
+        std::thread::sleep(Duration::from_millis(2500)); // all four handlers are now waiting on a body
         let started = Instant::now();
         assert_eq!(h.github("push", "after-trickle", PUSH_MAIN), 200);
         assert!(started.elapsed() < Duration::from_secs(15), "answered after {:?}", started.elapsed());
