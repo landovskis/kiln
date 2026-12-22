@@ -41,7 +41,7 @@ fn valid_host(host: &str) -> bool {
 }
 
 /// A path `sbx create` takes as `HOST:TARGET:ro`: absolute, and without the `:` that separates the parts.
-fn valid_mount_path(path: &str) -> bool {
+pub(crate) fn valid_mount_path(path: &str) -> bool {
     path.starts_with('/') && !path.contains([':', '\n', '\0']) && !path.split('/').any(|part| part == "..")
 }
 
