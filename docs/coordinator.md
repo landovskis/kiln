@@ -64,6 +64,11 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    crates/kiln-runtime/sandbox/build-proxy-image.sh
    ```
 
+   Before you replace the binary that a daemon runs, stop the daemon and wait until its gates have ended
+   (`pgrep -fl 'kiln-runtime (daemon|gate-sandbox|implement)'` prints nothing). A gate is a process of its own that runs the
+   binary as it is on the disk, so a new one under an old daemon gives two versions at work, and each makes the other's
+   `kiln-proxy` again, which takes the running sandboxes' access away.
+
 3. Make three secret files, each on one line and usable only by you (mode 0600 or 0400; Kiln refuses others). The first is the
    provider's API key: paste it into the file with an editor, never on a command line. The other two are random values that
    only Kiln uses. Make `db-secret` once and keep it: the database's passwords are derived from it. These commands make only
@@ -97,6 +102,17 @@ What to know:
 - **The live tests.** `cargo test -p kiln-runtime -- --ignored --test-threads 1` proves all of this on real Docker, with a
   made-up key and a stub for the provider. Stop the daemon first and remove `kiln-proxy` and `kiln-postgres` (`docker rm -f`;
   the database's volume stays): the tests use those names, and refuse to start while something has them.
+- **The policy decides which hosts a sandbox may reach**, by `registries` in its `data.json` (which has `github.com` too). The
+  `registries` of `kiln.toml` allow nothing: Kiln only proves, from inside the sandbox, that the first of them answers. To add
+  a host, add it to `data.json`.
+- **A changed policy** is taken up by the next pass or gate, which makes `kiln-opa` again; until OPA answers, a few seconds, the
+  proxy refuses every request, so change it between runs. A policy file that cannot be read stops Kiln from making sandboxes.
+- **A changed API key** is not taken up by itself: the proxy reads the key when it starts. Correct the file, then run
+  `docker restart kiln-proxy`, between runs: a restarted proxy knows no sandbox, so a station or gate that is running loses its
+  access. The next pass registers the sandboxes again.
+- **Logs.** `docker logs kiln-opa` has every decision of the policy, and `docker logs kiln-proxy` says when the policy could not
+  be asked (at most a line a minute). Docker keeps the last 250 MB of each service's log and 30 MB of a sandbox's, and drops a
+  container's log when the container is made again: copy what you want to keep.
 - **Quotas.** The policy limits each work item's provider tokens per day and each container's requests per hour
   (`data.json`). When Kiln opens the registries to a sandbox, it proves that they answer, and those requests count too.
 
@@ -298,7 +314,8 @@ skill finish those issues first.
 
 A pass whose API key the provider refuses, or that reaches Claude's usage limit, stops at that issue (nothing is written
 for it, the rest of the pass is skipped) and exits 1; its row says `Claude login failed` or `Claude limit reached`. For a
-refused key, check the file `[sandbox] api_key_file` names.
+refused key, correct the file `[sandbox] api_key_file` names, then run `docker restart kiln-proxy` between runs (the proxy reads
+the key only when it starts, and a running station loses its access).
 
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
@@ -538,7 +555,8 @@ deploy loops read them unchanged.
 
 - **Sandboxes.** Each gate job and each evidence capture gets its own container, `kiln-gate-<epoch>-<id>`, with a new
   database of its own on the shared Postgres (owned by its work item's role, not a superuser; dropped with the sandbox), provisioned by `crates/kiln-runtime/sandbox/provision.sh` (a fixed script a
-  station cannot change) while the network allows only `[implement.gate_sandbox] registries`; the branch's dependencies
+  station cannot change) while the network allows only the hosts of the policy's `data.json` (`registries` there; `[implement.gate_sandbox] registries` only
+  names what Kiln proves to be reachable, by its first host); the branch's dependencies
   are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
   holds no GitHub, Linear or provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
   code or the app for the code flow, and a test proves the host gate path is closed to it. The sandboxes are counted

@@ -147,8 +147,10 @@ Result: ____________________
 
 Each holds one line and may be read by you only. Never put the key on a command line, in a chat or in `kiln.toml`.
 
-**Make `db-secret` once and keep it.** The database's passwords are derived from it, so a new one does not match a database that
-is already there. The commands below make only the files that are missing, so they can be run again.
+**Make `db-secret` once and keep it.** The database's passwords are derived from it. Kiln sets a work item's password again, from
+the file, before each sandbox that needs it, so a new secret locks out only the sandboxes that are running. But the superuser's
+password is set once, when the database's volume is first made, and would no longer match. Kiln itself does not use that one (it
+works inside the container); you would need it to log in over the network. The commands below make only the files that are missing, so they can be run again.
 
 ```
 S=~/.config/kiln/secrets
@@ -158,13 +160,16 @@ install -d -m 700 "$S"
 [ -e "$S/db-secret" ] || (umask 077; openssl rand -hex 32 > "$S/db-secret")
 ```
 
-Open `~/.config/kiln/secrets/api-key` in an editor, paste the provider's API key and save. Then:
+Open `~/.config/kiln/secrets/api-key` in an editor, paste the provider's API key and save: one line, with no blank line before or
+after it. Then:
 
 ```
 stat -f '%Sp %z %N' ~/.config/kiln/secrets/*
+awk 'NF == 1 { n++ } END { exit !(NR == 1 && n == 1) }' ~/.config/kiln/secrets/api-key && echo "one line"
 ```
 
-Expected: three lines, each starting `-rw-------`; the two random files are 65 bytes, and `api-key` is not 0.
+Expected: three lines, each starting `-rw-------`; the two random files are 65 bytes, and `api-key` is not 0. Then `one line`; if it
+is missing, the file is empty or has a blank or second line, and stage 8's search for the key would match everything.
 
 **Rollback:** none needed: the old build does not read them. To give up the move for good, revoke the API key at the provider,
 remove the database's volume (`docker volume rm kiln-postgres-data`, if it is there), and only then
@@ -200,11 +205,12 @@ policy_dir = "/path/to/kiln-docker/crates/kiln-runtime/sandbox/policy"
 On Linux, `policy_dir` and its files must be readable by every user (`chmod -R a+rX`), since OPA runs as a user of its own.
 
 ```
-diff "$KILN_TOML" "$NEW_TOML"
+diff "$KILN_TOML" "$NEW_TOML" && echo "STOP: the copy has no change"
 "$KILN_SRC/target/release/kiln-runtime" daemon check --config "$NEW_TOML" --root "$MAIN"; echo "exit $?"
 ```
 
-Expected: the difference is only the lines above, and the check prints:
+Expected: the difference is the lines above and nothing else (`STOP: the copy has no change` means that you have not edited or not
+saved `$NEW_TOML`: stage 5 would put nothing in place), and the check prints:
 
 - `ok   [sandbox] settings are valid`. A `FAIL [sandbox] has problems:` line names each missing or wrong setting.
 - `note the <name> loop would run` for every loop the old daemon runs. A bad setting in another section shows only here, as
@@ -234,7 +240,9 @@ or a pass is still running in `pgrep`, wait for it: it still uses the old config
 Only when `pgrep` prints nothing:
 
 ```
-if cmp -s "$KILN_TOML" "$NEW_TOML"; then
+if cmp -s "$KILN_SAVED/kiln.toml" "$NEW_TOML"; then
+    echo "STOP: the new configuration is the old one: do stage 4"
+elif cmp -s "$KILN_TOML" "$NEW_TOML"; then
     echo "already swapped: nothing done"
 elif cmp "$KILN_TOML" "$KILN_SAVED/kiln.toml"; then
     cp -p "$NEW_TOML" "$KILN_TOML" && echo swapped
@@ -402,16 +410,18 @@ Before you run it by hand, give `gh` its token as `docs/coordinator.md` says. Wh
 `docker ps --filter label=kiln.role` shows one `kiln-implement-…` container. Check that no process in it has the key. The look is
 taken as the restricted user (`restricted_uid` in `[runner]`), whose processes Claude and its commands are: the container's root
 may not read their environment. The comparison is made on the host, so the key does not enter the container, and only counts
-are printed:
+are printed. The key's file must be one line with no blank line (stage 3's `awk` check, repeated here): `grep` takes each line as
+something to look for, and a blank one matches everything.
 
 ```
+awk 'NF == 1 { n++ } END { exit !(NR == 1 && n == 1) }' ~/.config/kiln/secrets/api-key && echo "one line"
 C=$(docker ps --filter label=kiln.role --format '{{.Names}}' | head -1)
 docker exec -u 2001 "$C" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^ANTHROPIC_API_KEY=kiln-proxy$'
 docker exec -u 2001 "$C" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -cF -f ~/.config/kiln/secrets/api-key
 ```
 
-Expected: `1` or more (Claude has the placeholder, so the search sees its environment), then `0`. If the first is `0`, Claude is
-not running yet, and the second says nothing: run both again.
+Expected: `one line`, then `1` or more (Claude has the placeholder, so the search sees its environment), then `0`. If the first
+count is `0`, Claude is not running yet, and the second says nothing: run both again.
 
 Afterwards, what the policy decided and what was used:
 
@@ -425,8 +435,10 @@ Expected: registry hosts while the state is `Registries`, then `api.anthropic.co
 Kiln proves each state from inside the container, so a few refusals for `kiln-proof` are normal; a refusal for a host the
 station needs is not. No container is left. The issue has moved on as it would have before.
 
-A station that fails with "the provider refused the API key" has the wrong key in `api-key`. Correct the file, then
-`docker restart kiln-proxy`; the daemon registers the sandboxes again on its next pass.
+A station that fails with "the provider refused the API key" has the wrong key in `api-key`. Correct the file, wait until
+no station or gate is running (`docker ps --filter label=kiln.role` lists nothing), then `docker restart kiln-proxy`: the proxy
+reads the key only when it starts, and a restarted one refuses every sandbox it knew until the daemon's next pass registers it
+again, so a run that is under way fails.
 
 **Rollback:** as in stage 7.
 
@@ -450,7 +462,10 @@ docker network ls --filter name=kiln-net- --format '{{.Name}}' | wc -l
 docker system df
 ```
 
-Expected: no sandbox older than the longest gate, and a handful of networks at most (idle ones are swept).
+Expected: no sandbox older than the longest gate, and about one network for each work item that had a sandbox in the last hour or
+two. A work item's network is kept between its sandboxes and swept, once it is an hour old and idle, before a later gate or
+station; a self-check's own network goes with its sandbox. A number that keeps growing is a fault: each network holds one of
+Docker's address ranges, and Docker has only a few dozen for the whole machine.
 
 Idle memory measured with the live tests, for comparison:
 

@@ -161,8 +161,9 @@ paused = false
 # provision_script = "/srv/kiln/crates/kiln-runtime/sandbox/provision.sh"
 # The network tiles the app's tests read.
 # tiles_dir = "/srv/cityloom/web/data/metro"
-# The registry hosts (bare host names: no scheme, port or path) the sandbox may reach over https while it fetches
-# dependencies, and only then; it has no network afterwards.
+# Registry hosts (bare host names: no scheme, port or path) the sandbox needs while it fetches dependencies; it has no network
+# afterwards. This list allows nothing: the policy's data.json ([sandbox] policy_dir) decides which hosts may be reached,
+# github.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
@@ -178,7 +179,8 @@ paused = false
 # admin_token_file = "/etc/kiln/proxy-admin-token"
 # The file holding the secret that protects the sandboxes' Postgres. No default.
 # db_secret_file = "/etc/kiln/db-secret"
-# The directory holding the OPA policy: it must contain kiln.rego (and data.json). No default.
+# The directory holding the OPA policy: it must contain kiln.rego (and data.json, which lists the hosts a sandbox may
+# reach). Kiln's next pass or gate takes up a change. No default.
 # policy_dir = "/srv/kiln/policy"
 # Where the proxy keeps its usage file; it need not exist yet. Default "~/.local/share/kiln/proxy".
 # state_dir = "~/.local/share/kiln/proxy"
