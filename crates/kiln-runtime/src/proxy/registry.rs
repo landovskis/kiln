@@ -91,6 +91,13 @@ fn shares_address(r: &Registration, addresses: &[IpAddr]) -> bool {
     r.addresses.iter().any(|a| addresses.iter().any(|b| a.to_canonical() == b.to_canonical()))
 }
 
+/// The one registration listing `ip`; none when no registration or more than one does.
+fn only_at(containers: &HashMap<String, Registration>, ip: IpAddr) -> Option<&Registration> {
+    let mut matches = containers.values().filter(|r| shares_address(r, &[ip]));
+    let found = matches.next()?;
+    if matches.next().is_some() { None } else { Some(found) }
+}
+
 #[derive(Default)]
 pub(crate) struct Registry {
     containers: Mutex<HashMap<String, Registration>>,
@@ -130,13 +137,12 @@ impl Registry {
 
     /// The one registration listing `ip`; none when no registration or more than one does.
     pub fn by_address(&self, ip: IpAddr) -> Option<Registration> {
-        let containers = self.lock();
-        let mut matches = containers.values().filter(|r| shares_address(r, &[ip]));
-        let found = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        Some(found.clone())
+        only_at(&self.lock(), ip).cloned()
+    }
+
+    /// Whether `ip` is (still) `container`'s and its state (still) `state`.
+    pub fn is(&self, ip: IpAddr, container: &str, state: State) -> bool {
+        only_at(&self.lock(), ip).is_some_and(|r| r.container == container && r.state == state)
     }
 
     pub fn all(&self) -> Vec<Registration> {

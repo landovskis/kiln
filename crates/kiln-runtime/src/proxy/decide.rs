@@ -1,6 +1,7 @@
 //! Asking OPA whether a request may go through. Any doubt is a refusal.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -43,15 +44,37 @@ pub(crate) fn input(reg: &Registration, req: &Request, usage: &UsageInput) -> Va
     })
 }
 
+/// How often at most the log says that the policy is unavailable: a stopped OPA refuses every request of every sandbox.
+const LOG_EVERY: Duration = Duration::from_secs(60);
+
+type Log = Box<dyn Fn(&str) + Send + Sync>;
+
 pub(crate) struct Opa {
     url: String,
     agent: ureq::Agent,
+    log: Log,
+    unavailable: Mutex<Sparse>,
 }
 
 impl Opa {
     pub fn new(url: &str) -> Opa {
+        Opa::with_log(url, Box::new(|line| eprintln!("kiln-proxy: {line}")))
+    }
+
+    fn with_log(url: &str, log: Log) -> Opa {
         let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(2))).build().into();
-        Opa { url: url.trim_end_matches('/').to_string(), agent }
+        Opa { url: url.trim_end_matches('/').to_string(), agent, log, unavailable: Mutex::default() }
+    }
+
+    /// The refusal of a request OPA did not decide, logged: no decision log of OPA's has it.
+    fn unavailable(&self, reg: &Registration, why: &str) -> Decision {
+        let reason = format!("policy unavailable: {why}");
+        let due = self.unavailable.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now());
+        if let Some(skipped) = due {
+            let before = if skipped == 0 { String::new() } else { format!(" ({skipped} more since the last such line)") };
+            (self.log)(&format!("{reason}; a request of {} was refused{before}", reg.container));
+        }
+        Decision { allow: false, reason }
     }
 
     fn ask(&self, input: Value) -> Result<Decision, String> {
@@ -65,9 +88,28 @@ impl Opa {
     }
 }
 
+/// Lets one log line through per `LOG_EVERY`, and counts the others.
+#[derive(Default)]
+struct Sparse {
+    last: Option<Instant>,
+    skipped: u64,
+}
+
+impl Sparse {
+    /// Whether a line is due at `now`: `Some` of how many were not let through since the last one, or `None`.
+    fn due(&mut self, now: Instant) -> Option<u64> {
+        if self.last.is_some_and(|last| now.saturating_duration_since(last) < LOG_EVERY) {
+            self.skipped += 1;
+            return None;
+        }
+        self.last = Some(now);
+        Some(std::mem::take(&mut self.skipped))
+    }
+}
+
 impl Decider for Opa {
     fn decide(&self, reg: &Registration, req: &Request, usage: &UsageInput) -> Decision {
-        self.ask(input(reg, req, usage)).unwrap_or_else(|e| Decision { allow: false, reason: format!("policy unavailable: {e}") })
+        self.ask(input(reg, req, usage)).unwrap_or_else(|why| self.unavailable(reg, &why))
     }
 }
 
@@ -131,6 +173,49 @@ mod tests {
         let d = Opa::new("http://127.0.0.1:9").decide(&r, &req, &u);
         assert!(!d.allow);
         assert!(d.reason.starts_with("policy unavailable"), "{}", d.reason);
+    }
+
+    /// An `Opa` whose log lines are kept.
+    fn logged(url: &str) -> (Opa, std::sync::Arc<Mutex<Vec<String>>>) {
+        let lines = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&lines);
+        (Opa::with_log(url, Box::new(move |line| sink.lock().unwrap().push(line.to_string()))), lines)
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_asked_or_gives_no_usable_answer_is_logged_and_never_floods_the_log() {
+        let (r, req, u) = some_request();
+        let (opa, lines) = logged("http://127.0.0.1:9");
+        for _ in 0..50 {
+            assert!(!opa.decide(&r, &req, &u).allow);
+        }
+        let lines = lines.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with("policy unavailable") && lines[0].contains("kiln-gate-x"), "{lines:?}");
+
+        let (url, handle) = stub(200, "{}");
+        let (opa, lines) = logged(&url);
+        opa.decide(&r, &req, &u);
+        handle.join().unwrap();
+        assert!(lines.lock().unwrap()[0].contains("no result in the answer"));
+        // A decision, even a refusal, is OPA's own to log.
+        let (url, handle) = stub(200, r#"{"result":{"allow":false,"reason":"host not in registries"}}"#);
+        let (opa, lines) = logged(&url);
+        opa.decide(&r, &req, &u);
+        handle.join().unwrap();
+        assert!(lines.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_line_a_minute_is_logged_with_how_many_were_not() {
+        let start = Instant::now();
+        let mut sparse = Sparse::default();
+        let at = |secs| start + Duration::from_secs(secs);
+        assert_eq!(sparse.due(at(0)), Some(0));
+        assert_eq!([sparse.due(at(1)), sparse.due(at(59))], [None, None]);
+        assert_eq!(sparse.due(at(60)), Some(2));
+        assert_eq!(sparse.due(at(61)), None);
+        assert_eq!(sparse.due(at(500)), Some(1));
     }
 
     /// Answers one request with `body` and returns the stub's URL and what the request was.

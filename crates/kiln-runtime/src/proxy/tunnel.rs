@@ -2,8 +2,9 @@
 //!
 //! The caller is named by its connection's source address. Anything doubtful is a refusal, and a refusal never
 //! reaches the network: the caller must be registered in state `Registries`, the target must be a plain host name on
-//! the allowed port, and the policy must say yes. A tunnel ends as soon as either end is done, or after ten minutes
-//! without a byte either way.
+//! the allowed port, and the policy must say yes. A tunnel ends as soon as either end is done, after ten minutes without a
+//! byte either way, or when its caller is no longer registered in state `Registries`: looked at before any byte is passed
+//! on, and every few seconds while there is none.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
@@ -127,7 +128,7 @@ fn serve(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dy
         return;
     }
     usage.add(&reg.caller, &reg.container, 1, 0, now());
-    relay(stream, upstream, &buf[head.len..], idle);
+    relay(stream, upstream, &buf[head.len..], idle, &|| registry.is(peer.ip(), &reg.container, State::Registries));
 }
 
 /// Connects to the first of `addrs` that answers, trying each in turn until `deadline`.
@@ -144,15 +145,16 @@ fn connect_any(addrs: &[SocketAddr], deadline: Instant) -> io::Result<TcpStream>
 }
 
 /// Copies both ways. When either direction ends (end of stream, an error, or `idle` without a byte either way), both
-/// sockets are shut down so the other direction ends too: a half-closed tunnel is not kept open.
-fn relay(client: TcpStream, mut upstream: TcpStream, early: &[u8], idle: Duration) {
+/// sockets are shut down so the other direction ends too: a half-closed tunnel is not kept open. So it is when `allowed`, the
+/// caller's right to the tunnel, no longer holds.
+fn relay(client: TcpStream, mut upstream: TcpStream, early: &[u8], idle: Duration, allowed: &(dyn Fn() -> bool + Sync)) {
     let (Ok(mut client_in), Ok(mut upstream_in)) = (client.try_clone(), upstream.try_clone()) else { return };
     let mut client_out = client;
     // What the client sent behind its header belongs to the registry.
-    if !early.is_empty() && upstream.write_all(early).is_err() {
+    if !early.is_empty() && (!allowed() || upstream.write_all(early).is_err()) {
         return;
     }
-    // A read wakes this often to see whether the tunnel has gone idle; a write blocked for `idle` has made no progress.
+    // A read wakes this often to see whether the tunnel has gone idle or lost its right; a write blocked for `idle` has made no progress.
     let tick = (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5));
     for s in [&client_out, &upstream] {
         if s.set_read_timeout(Some(tick)).is_err() || s.set_write_timeout(Some(idle)).is_err() {
@@ -167,10 +169,10 @@ fn relay(client: TcpStream, mut upstream: TcpStream, early: &[u8], idle: Duratio
     std::thread::scope(|scope| {
         let activity = &activity;
         scope.spawn(move || {
-            pump(&mut client_in, &mut upstream, activity, idle);
+            pump(&mut client_in, &mut upstream, activity, idle, allowed);
             close_both(&client_in, &upstream);
         });
-        pump(&mut upstream_in, &mut client_out, activity, idle);
+        pump(&mut upstream_in, &mut client_out, activity, idle, allowed);
         close_both(&upstream_in, &client_out);
     });
 }
@@ -197,22 +199,22 @@ impl Activity {
     }
 }
 
-/// Copies `from` to `to` until `from` ends, either fails, or the tunnel has been quiet for `idle`.
-fn pump(from: &mut TcpStream, to: &mut TcpStream, activity: &Activity, idle: Duration) {
+/// Copies `from` to `to` until `from` ends, either fails, the tunnel has been quiet for `idle`, or `allowed` does not hold.
+fn pump(from: &mut TcpStream, to: &mut TcpStream, activity: &Activity, idle: Duration, allowed: &(dyn Fn() -> bool + Sync)) {
     let mut buf = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
                 activity.touch();
-                if to.write_all(&buf[..n]).is_err() {
+                if !allowed() || to.write_all(&buf[..n]).is_err() {
                     return;
                 }
                 activity.touch();
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                if activity.quiet_for() >= idle {
+                if activity.quiet_for() >= idle || !allowed() {
                     return;
                 }
             }
@@ -654,6 +656,85 @@ mod tests {
         registry_thread.join().unwrap();
         assert!(rest.is_empty());
         assert!(took < Duration::from_secs(5), "an idle tunnel stayed open {took:?}");
+    }
+
+    /// A registry that sends back what it gets, and afterwards says all that it got.
+    fn recording_echo() -> (SocketAddr, std::thread::JoinHandle<Vec<u8>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 1024]);
+            while let Ok(n @ 1..) = s.read(&mut buf) {
+                got.extend_from_slice(&buf[..n]);
+                let _ = s.write_all(&buf[..n]);
+            }
+            got
+        });
+        (addr, handle)
+    }
+
+    type Withdraw = fn(&Registry);
+
+    /// What takes the caller of `registry(Registries)` its way to the registries, each with its name.
+    fn withdrawals() -> [(&'static str, Withdraw); 4] {
+        [
+            ("put in None", |r| assert!(r.set_state("kiln-gate-x", State::None))),
+            ("put in Provider", |r| assert!(r.set_state("kiln-gate-x", State::Provider))),
+            ("unregistered", |r| r.remove("kiln-gate-x")),
+            ("its address given to another", |r| {
+                let addresses = vec!["127.0.0.1".parse().unwrap()];
+                r.put(Registration { container: "kiln-gate-y".into(), addresses, caller: Caller::gate("WI-13", "red"), state: State::Registries });
+            }),
+        ]
+    }
+
+    #[test]
+    fn nothing_more_goes_through_an_open_tunnel_once_its_caller_may_not_reach_registries() {
+        for (what, withdraw) in withdrawals() {
+            let (echo, echo_thread) = recording_echo();
+            let registry = registry(State::Registries);
+            let mut rest = Vec::new();
+            run(&registry, &Fake::allowing(), &Fixed(echo), |mut s| {
+                s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+                assert_eq!(read_established(&mut s), ESTABLISHED);
+                s.write_all(b"before").unwrap();
+                let mut back = [0u8; 6];
+                s.read_exact(&mut back).unwrap();
+                withdraw(&registry);
+                s.write_all(b"after").unwrap();
+                let _ = s.shutdown(Shutdown::Write);
+                let _ = s.read_to_end(&mut rest);
+            });
+            assert_eq!(echo_thread.join().unwrap(), b"before", "{what}");
+            assert!(rest.is_empty(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_quiet_tunnel_is_closed_soon_after_its_caller_may_not_reach_registries() {
+        // Looked at every 3 s (a quarter of the idle limit), long before the limit itself.
+        let idle = Duration::from_secs(12);
+        std::thread::scope(|scope| {
+            for (what, withdraw) in withdrawals() {
+                scope.spawn(move || {
+                    let (addr, let_go, registry_thread) = holding_registry();
+                    let registry = registry(State::Registries);
+                    let mut took = Duration::MAX;
+                    run_idle(&registry, &Fake::allowing(), &Fixed(addr), idle, |mut s| {
+                        s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+                        assert_eq!(read_established(&mut s), ESTABLISHED);
+                        let started = Instant::now();
+                        withdraw(&registry);
+                        let _ = s.read_to_end(&mut Vec::new());
+                        took = started.elapsed();
+                    });
+                    let _ = let_go.send(());
+                    registry_thread.join().unwrap();
+                    assert!(took < Duration::from_secs(10), "{what}: still open after {took:?}");
+                });
+            }
+        });
     }
 
     #[test]
