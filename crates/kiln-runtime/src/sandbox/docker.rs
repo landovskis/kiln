@@ -50,10 +50,10 @@ struct Layout {
     labels: [String; 3],
     memory: String,
     cpus: String,
-    /// The `-v HOST:TARGET:ro` values.
-    mounts: Vec<String>,
-    /// A plain repository's path: it is copied in there, and it is the container's working directory.
-    copied: Option<String>,
+    /// Read-only bind mounts: host path, container path.
+    mounts: Vec<(String, String)>,
+    /// A plain repository's path: it is cloned there from its read-only mount.
+    clone_to: Option<String>,
     image: String,
 }
 
@@ -77,20 +77,81 @@ impl<R: CommandRunner> Docker<R> {
     fn build(&self, spec: &SandboxSpec, layout: &Layout, network: &str) -> Result<(), SandboxError> {
         let name = spec.name.as_str();
         self.succeeds(&create_args(name, network, layout), CREATE_TIMEOUT, true)?;
-        if let Some(path) = &layout.copied {
-            // `--workdir` made the directory at create, so the repository's contents go into it.
-            self.succeeds(&strings(&["cp", &format!("{path}/."), &format!("{name}:{path}")]), TRANSFER_TIMEOUT, true)?;
-        }
         self.succeeds(&strings(&["start", name]), QUICK_TIMEOUT, true)?;
-        if let Some(path) = &layout.copied {
-            // `docker cp` keeps the host's owner; the copy is root's, as `sbx`'s clone was, until the setup steps give it away.
-            let chown = strings(&["chown", "-R", "-h", "0:0", path]);
-            let output = self.exec_as(true, name, ExecUser::Root, &[], None, &chown, TRANSFER_TIMEOUT)?;
+        if let Some(path) = &layout.clone_to {
+            // A clone, as `sbx --clone` made: the repository's objects and refs (its local branches as `origin/*`), its HEAD
+            // checked out, and none of its config (remote URLs, credential helpers), hooks or untracked files. Root's until the
+            // setup steps give it away. Its origin is the read-only mount, not the host's remote URL.
+            let clone = strings(&["git", "clone", "--quiet", "--no-local", SOURCE_MOUNT, path]);
+            let output = self.exec_as(true, name, ExecUser::Root, &[], None, &clone, CREATE_TIMEOUT)?;
             if output.status != 0 {
-                return Err(SandboxError::Failed(format!("the copied repository could not be given to root: chown exited {}", output.status)));
+                return Err(SandboxError::Failed(format!("the repository could not be cloned: git clone exited {}", output.status)));
             }
         }
-        self.net.register(name, &spec.caller)
+        self.net.register(name, &spec.caller)?;
+        self.net.set(name, &spec.network)
+    }
+
+    /// A fresh directory in the container that only root can enter, for a file on its way in or out.
+    fn stage_dir(&self, name: &str) -> Result<String, SandboxError> {
+        let output = self.root_step(name, &strings(&["mktemp", "-d", "/tmp/kiln-xfer.XXXXXXXX"]))?;
+        let dir = output.stdout.trim_end_matches('\n');
+        let fresh = dir.strip_prefix("/tmp/kiln-xfer.").is_some_and(|tail| tail.len() == 8 && tail.bytes().all(|b| b.is_ascii_alphanumeric()));
+        match (output.status, fresh) {
+            (0, true) => Ok(dir.to_string()),
+            (0, false) => Err(SandboxError::Failed("mktemp gave no directory of ours".into())),
+            (status, _) => Err(SandboxError::Failed(format!("no staging directory could be made: mktemp exited {status}"))),
+        }
+    }
+
+    /// Removes a staging directory; what is left in it is only ever ours.
+    fn drop_stage(&self, name: &str, dir: &str) {
+        if !matches!(self.root_step(name, &strings(&["rm", "-rf", "--", dir])), Ok(output) if output.status == 0) {
+            eprintln!("kiln: the staging directory {dir} in sandbox {name} was not removed");
+        }
+    }
+
+    /// A root command of a file transfer: not interruptible, as `sbx cp` was not. A container that is not there makes the
+    /// transfer fail; it says nothing about the file.
+    fn root_step(&self, name: &str, argv: &[String]) -> Result<ExecOutput, SandboxError> {
+        match self.exec_as(false, name, ExecUser::Root, &[], None, argv, TRANSFER_TIMEOUT) {
+            Err(SandboxError::NotFound) => Err(SandboxError::Failed(format!("the sandbox {name} is not there"))),
+            other => other,
+        }
+    }
+
+    /// `put_file` once the staging directory exists: the copy into it, then the checked move into place.
+    fn put_staged(&self, name: &str, host: &std::path::Path, dir: &str, dest: &str) -> Result<(), SandboxError> {
+        let output = self.docker(&strings(&["cp", &host.to_string_lossy(), &format!("{name}:{dir}/{HOST_FILE}")]), TRANSFER_TIMEOUT, false)?;
+        // Never NotFound: a failed upload is not evidence about any file.
+        if output.status != 0 {
+            return Err(SandboxError::Failed(failure("cp", &output)));
+        }
+        let why = match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "put", dir, dest]))?.status {
+            0 => return Ok(()),
+            3 => "a directory on the way is a link or not root's alone".to_string(),
+            4 => "its directory does not exist".to_string(),
+            5 => "it is a directory".to_string(),
+            status => format!("the move exited {status}"),
+        };
+        Err(SandboxError::Failed(format!("{dest} was not placed: {why}")))
+    }
+
+    /// `get_file` once the staging directory exists: the checked read into it, then the copy out.
+    fn get_staged(&self, name: &str, src: &str, max: u64, dir: &str, host: &std::path::Path) -> Result<Vec<u8>, SandboxError> {
+        let limit = max.saturating_add(1).to_string();
+        match self.root_step(name, &strings(&["sh", "-c", TRANSFER_SCRIPT, "sh", "get", dir, src, &limit]))?.status {
+            0 => {}
+            4 => return Err(SandboxError::NotFound),
+            3 => return Err(SandboxError::Failed(format!("a directory on the way to {src} is a link"))),
+            5 => return Err(SandboxError::Failed(format!("{src} is not a regular file"))),
+            status => return Err(SandboxError::Failed(format!("reading {src} exited {status}"))),
+        }
+        let output = self.docker(&strings(&["cp", &format!("{name}:{dir}/{HOST_FILE}"), &host.to_string_lossy()]), TRANSFER_TIMEOUT, false)?;
+        if output.status != 0 {
+            return Err(SandboxError::Failed(failure("cp", &output)));
+        }
+        read_regular(host, src, max)
     }
 
     /// `docker exec`, its environment in a file only this user can read, which is removed when the command is done.
@@ -221,43 +282,88 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
     fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError> {
         check_name(name)?;
         check_transfer(name, dest)?;
-        let dir = private_dir()?;
-        let host = dir.path().join(HOST_FILE);
+        let host_dir = private_dir()?;
+        let host = host_dir.path().join(HOST_FILE);
         let staged = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&host).and_then(|mut file| {
             file.write_all(bytes)?;
             // The mode the file has in the container, whatever the umask: the one `sbx cp` left.
             file.set_permissions(std::fs::Permissions::from_mode(0o644))
         });
         staged.map_err(|e| SandboxError::Failed(format!("cannot stage the file for the sandbox: {e}")))?;
-        let output = self.docker(&strings(&["cp", &host.to_string_lossy(), &format!("{name}:{dest}")]), TRANSFER_TIMEOUT, false)?;
-        // Never NotFound: a failed upload is not evidence about any file.
-        if output.status != 0 {
-            return Err(SandboxError::Failed(failure("cp", &output)));
+        // `docker cp` writes with the daemon's authority and follows links in the container, so it only ever writes into a
+        // directory of root's; the script moves the file into place after checking the way there.
+        let dir = self.stage_dir(name)?;
+        let placed = self.put_staged(name, &host, &dir, dest);
+        if placed.is_err() {
+            self.drop_stage(name, &dir);
         }
-        // `docker cp` keeps the host's owner: the file is root's, as `sbx cp` left it.
-        let output = self.exec_as(false, name, ExecUser::Root, &[], None, &strings(&["chown", "-h", "0:0", dest]), QUICK_TIMEOUT)?;
-        if output.status != 0 {
-            return Err(SandboxError::Failed(format!("the copied file could not be given to root: chown exited {}", output.status)));
-        }
-        Ok(())
+        placed
     }
 
     fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
         check_name(name)?;
         check_transfer(name, src)?;
-        let dir = private_dir()?;
-        let host = dir.path().join(HOST_FILE);
-        let output = self.docker(&strings(&["cp", &format!("{name}:{src}"), &host.to_string_lossy()]), TRANSFER_TIMEOUT, false)?;
-        if output.status != 0 {
-            // Only the source path itself being absent is NotFound; a missing container or a dead daemon stays Failed.
-            if daemon_says(&output, &[&format!("Could not find the file {src} in container")]) {
-                return Err(SandboxError::NotFound);
-            }
-            return Err(SandboxError::Failed(failure("cp", &output)));
-        }
-        read_regular(&host, src, max)
+        let host_dir = private_dir()?;
+        let host = host_dir.path().join(HOST_FILE);
+        // Likewise `docker cp` out of the container would follow a planted link to a file only root may read: the file is
+        // read in the container with the rights of whoever controls the way to it, into a directory of root's.
+        let dir = self.stage_dir(name)?;
+        let got = self.get_staged(name, src, max, &dir, &host);
+        self.drop_stage(name, &dir);
+        got
     }
 }
+
+/// The root script that checks the way to a path in the container and moves a staged file there (`put TMP PATH`) or reads
+/// the file into the staging directory (`get TMP PATH MAX`). A planted link or a directory someone else can change must
+/// not let Kiln's root write or read anywhere the restricted user could not:
+/// - every directory on the way must be a real directory (exit 3 if one is a link, 4 if one is missing);
+/// - the first directory on the way that is not root's alone (owned by another user, or writable by others without the
+///   sticky bit) decides who may be redirected: a `put` there is refused (3); a `get` reads as its owner (or `nobody`),
+///   as does a `get` of a file root does not own, so whatever is swapped in later is read with that user's rights only;
+/// - `put` replaces the name itself (`mv -T`, which never follows a link at the destination); `get` refuses a link or
+///   anything but a regular file (5) and reads at most MAX bytes.
+const TRANSFER_SCRIPT: &str = r#"set -eu
+mode=$1 tmp=$2 path=$3 max=${4:-0}
+who=0 d=
+set -f
+IFS=/
+for c in ${path%/*}; do
+  [ -n "$c" ] || continue
+  d="$d/$c"
+  if [ -L "$d" ]; then exit 3; fi
+  if [ ! -d "$d" ]; then exit 4; fi
+  if [ "$who" != 0 ]; then continue; fi
+  u=$(stat -c %u -- "$d")
+  a=$(stat -c %a -- "$d")
+  if [ "$u" != 0 ]; then who=$u
+  elif [ $((0$a & 022)) -ne 0 ] && [ $((0$a & 01000)) -eq 0 ]; then who=65534
+  fi
+done
+IFS=' '
+case $mode in
+put)
+  if [ "$who" != 0 ]; then exit 3; fi
+  if [ -d "$path" ] && [ ! -L "$path" ]; then exit 5; fi
+  chown 0:0 "$tmp/payload"
+  chmod 644 "$tmp/payload"
+  mv -T -f -- "$tmp/payload" "$path"
+  rmdir -- "$tmp"
+  ;;
+get)
+  if [ -L "$path" ]; then exit 5; fi
+  if [ ! -e "$path" ]; then exit 4; fi
+  if [ ! -f "$path" ]; then exit 5; fi
+  if [ "$who" = 0 ] && [ "$(stat -c %u -- "$path")" != 0 ]; then who=$(stat -c %u -- "$path"); fi
+  if [ "$who" = 0 ]; then
+    head -c "$max" -- "$path" > "$tmp/payload"
+  else
+    setpriv --reuid="$who" --regid="$who" --clear-groups -- head -c "$max" -- "$path" > "$tmp/payload"
+  fi
+  ;;
+*) exit 2 ;;
+esac
+"#;
 
 /// What a failed `docker` verb says: the verb, its status and its trimmed stderr.
 fn failure(verb: &str, output: &ExecOutput) -> String {
@@ -303,8 +409,9 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
     };
     let work_item = label_value("work item", spec.caller.work_item.as_deref().unwrap_or("none"))?;
     let labels = [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={}", label_value("caller", &spec.caller.name)?)];
-    // `--memory` reads a number with an optional unit; `--cpus 0` would mean no ceiling at all.
-    if !spec.memory.starts_with(|c: char| c.is_ascii_digit()) || !spec.memory.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    // `--memory` reads a number with an optional unit; `--memory 0` and `--cpus 0` would mean no ceiling at all.
+    let digits = spec.memory.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.bytes().all(|b| b == b'0') || !spec.memory.is_ascii() {
         return Err(SandboxError::Failed(format!("not a memory size: {:?}", spec.memory)));
     }
     if spec.cpus == 0 {
@@ -316,30 +423,40 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
     }
     let path = |what: &str, path: &std::path::Path| -> Result<String, SandboxError> {
         match path.to_str() {
-            Some(text) if valid_mount_path(text) && !text.trim_end_matches('/').is_empty() => Ok(text.to_string()),
-            _ => Err(SandboxError::Failed(format!("{what} needs an absolute path without ':' or '..': {}", path.display()))),
+            Some(text) if bind_path(text) && !text.trim_end_matches('/').is_empty() => Ok(text.to_string()),
+            _ => Err(SandboxError::Failed(format!("{what} needs an absolute path without ':', ',', '\"' or '..': {}", path.display()))),
         }
     };
     let mut mounts = Vec::new();
-    let copied = match worktree_common_dir(&spec.source_repo) {
+    let clone_to = match worktree_common_dir(&spec.source_repo) {
         // A linked worktree is mounted read-only where `clone_worktree` clones it from, and the repository's git directory,
         // which its `.git` file names, read-only at its own path. Nothing in the container can write either.
         Some(common) => {
             let (work, common) = (path("the worktree", &spec.source_repo)?, path("the repository's git directory", &common)?);
-            mounts.extend([format!("{work}:{SOURCE_MOUNT}:ro"), format!("{common}:{common}:ro")]);
+            mounts.extend([(work, SOURCE_MOUNT.to_string()), (common.clone(), common)]);
             None
         }
-        // A plain repository is copied in at its own path, where `sbx` cloned it.
-        None => Some(path("the repository", &spec.source_repo)?),
+        // A plain repository is mounted read-only at the same place and cloned from there to its own path, where `sbx`
+        // cloned it.
+        None => {
+            let repo = path("the repository", &spec.source_repo)?;
+            mounts.push((repo.clone(), SOURCE_MOUNT.to_string()));
+            Some(repo)
+        }
     };
     for (host, inside) in &spec.read_only_mounts {
         let host = path("a read-only mount", host)?;
-        if !valid_mount_path(inside) {
-            return Err(SandboxError::Failed(format!("a read-only mount needs absolute paths without ':' or '..': {host} -> {inside}")));
+        if !bind_path(inside) {
+            return Err(SandboxError::Failed(format!("a read-only mount needs absolute paths without ':', ',', '\"' or '..': {host} -> {inside}")));
         }
-        mounts.push(format!("{host}:{inside}:ro"));
+        mounts.push((host, inside.clone()));
     }
-    Ok(Layout { labels, memory: spec.memory.clone(), cpus: spec.cpus.to_string(), mounts, copied, image })
+    Ok(Layout { labels, memory: spec.memory.clone(), cpus: spec.cpus.to_string(), mounts, clone_to, image })
+}
+
+/// A path a `--mount` value can hold: `valid_mount_path`, and none of the `,` and `"` that separate and quote its fields.
+fn bind_path(path: &str) -> bool {
+    valid_mount_path(path) && !path.contains([',', '"'])
 }
 
 /// The `docker create` argument vector. No port is published.
@@ -355,11 +472,9 @@ fn create_args(name: &str, network: &str, layout: &Layout) -> Vec<String> {
     args.extend(strings(&["--security-opt", "no-new-privileges", "--pids-limit", PIDS_LIMIT, "--memory", &layout.memory, "--cpus", &layout.cpus]));
     // The image is built locally: a missing one is an error, never a pull of whatever a registry has under that name.
     args.extend(strings(&["--dns", DNS, "--pull", "never"]));
-    for mount in &layout.mounts {
-        args.extend(["-v".to_string(), mount.clone()]);
-    }
-    if let Some(path) = &layout.copied {
-        args.extend(["--workdir".to_string(), path.clone()]);
+    // `--mount`, not `-v`: a source that is missing fails the create instead of becoming an empty directory.
+    for (src, dst) in &layout.mounts {
+        args.extend(["--mount".to_string(), format!("type=bind,src={src},dst={dst},readonly")]);
     }
     args.extend([layout.image.clone(), "sleep".to_string(), "infinity".to_string()]);
     args
@@ -450,7 +565,7 @@ mod tests {
                 let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
                 self.env_files.borrow_mut().push((path.clone(), mode, std::fs::read_to_string(&path).unwrap()));
             }
-            if args[0] == "cp" && args[1].starts_with('/') && !args[1].ends_with("/.") {
+            if args[0] == "cp" && args[1].starts_with('/') {
                 let host = PathBuf::from(&args[1]);
                 let mode = std::fs::metadata(&host).unwrap().permissions().mode() & 0o777;
                 self.uploads.borrow_mut().push((host.clone(), mode, std::fs::read(&host).unwrap()));
@@ -471,6 +586,7 @@ mod tests {
         log: Log,
         fail_prepare: bool,
         fail_register: bool,
+        fail_set: bool,
     }
 
     impl NetworkControl for Net {
@@ -484,7 +600,7 @@ mod tests {
         }
         fn set(&self, name: &str, network: &Network) -> Result<(), SandboxError> {
             self.log.borrow_mut().push(format!("net set {name} {network:?}"));
-            Ok(())
+            if self.fail_set { Err(SandboxError::Failed("no proof".into())) } else { Ok(()) }
         }
         fn forget(&self, name: &str) {
             self.log.borrow_mut().push(format!("net forget {name}"));
@@ -492,7 +608,7 @@ mod tests {
     }
 
     fn docker<'a>(fake: &'a Fake, log: &Log) -> Docker<&'a Fake> {
-        net_docker(fake, Net { log: Rc::clone(log), fail_prepare: false, fail_register: false })
+        net_docker(fake, Net { log: Rc::clone(log), fail_prepare: false, fail_register: false, fail_set: false })
     }
 
     fn net_docker(fake: &Fake, net: Net) -> Docker<&Fake> {
@@ -553,6 +669,18 @@ mod tests {
         "never",
     ];
 
+    /// A bind mount as `create` passes it.
+    fn bind(src: &str, dst: &str) -> [String; 2] {
+        ["--mount".to_string(), format!("type=bind,src={src},dst={dst},readonly")]
+    }
+
+    /// The container-side directory `mktemp` answers with in the file transfer tests.
+    const TMP: &str = "/tmp/kiln-xfer.AbC12345";
+
+    fn mktemp() -> Result<ExecOutput, SandboxError> {
+        out(0, &format!("{TMP}\n"), "")
+    }
+
     fn create_head(name: &str, role: &str, work_item: &str, caller: &str) -> Vec<String> {
         let mut args = strings(&["create", "--name", name]);
         for label in [format!("kiln.role={role}"), format!("kiln.work_item={work_item}"), format!("kiln.caller={caller}")] {
@@ -566,39 +694,43 @@ mod tests {
     #[test]
     fn create_runs_hardened_on_the_prepared_network_with_its_labels() {
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok()]);
+        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
         docker(&fake, &log).create(&spec(Path::new("/srv/repo"))).unwrap();
         let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red");
-        create.extend(strings(&["-v", "/srv/main:/opt/kiln/main:ro", "--workdir", "/srv/repo", "kiln-toolchain:2", "sleep", "infinity"]));
+        create.extend(bind("/srv/repo", SOURCE_MOUNT));
+        create.extend(bind("/srv/main", "/opt/kiln/main"));
+        create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
         let calls = fake.calls.borrow();
         assert_eq!(calls[0], create);
-        // A plain repository is copied in at its own path before the container starts, then given to root.
-        assert_eq!(calls[1], strings(&["cp", "/srv/repo/.", "kiln-gate-1-a:/srv/repo"]));
-        assert_eq!(calls[2], strings(&["start", "kiln-gate-1-a"]));
-        assert_eq!(calls[3], strings(&["exec", "--user", "0", "kiln-gate-1-a", "chown", "-R", "-h", "0:0", "/srv/repo"]));
-        // The network is prepared before the container exists and the container registered once it runs.
+        assert_eq!(calls[1], strings(&["start", "kiln-gate-1-a"]));
+        // A plain repository is mounted read-only and cloned, as root, at its own path: its objects and refs, not its
+        // config, its untracked files or its hooks.
+        assert_eq!(calls[2], strings(&["exec", "--user", "0", "kiln-gate-1-a", "git", "clone", "--quiet", "--no-local", SOURCE_MOUNT, "/srv/repo"]));
+        assert_eq!(calls.len(), 3);
+        // The network is prepared before the container exists; once it runs it is registered and given the spec's network.
         let log = log.borrow();
         assert_eq!(log[0], "net prepare kiln-gate-1-a red db=true");
         assert!(log[1].starts_with("docker create "));
-        assert_eq!(log.last().unwrap(), "net register kiln-gate-1-a red");
+        assert_eq!(log[4..], ["net register kiln-gate-1-a red", r#"net set kiln-gate-1-a Registries(["registry.npmjs.org"])"#]);
         assert_eq!(log.len(), 6);
-        // Nothing that widens the container: no privilege, no host namespace, no socket, no `none` network.
+        // Nothing that widens the container: no privilege, no host namespace, no socket, no `none` network, no `-v`.
         for arg in calls.iter().flatten() {
-            assert!(!arg.contains("privileged") && !arg.contains("docker.sock") && !arg.contains("--device"), "{arg}");
+            assert!(!arg.contains("privileged") && !arg.contains("docker.sock") && !arg.contains("--device") && arg != "-v", "{arg}");
             for namespace in ["--pid", "--ipc", "--uts", "--userns", "--cgroupns"] {
                 assert!(arg != namespace && !arg.starts_with(&format!("{namespace}=")), "{arg}");
             }
             assert!(arg != "host" && arg != "none", "{arg}");
         }
-        assert_eq!(*fake.interruptible.borrow(), ["create", "cp", "start", "exec"]);
+        assert_eq!(*fake.interruptible.borrow(), ["create", "start", "exec"]);
     }
 
     #[test]
     fn a_station_without_a_work_item_and_its_own_image_is_labelled_none() {
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok()]);
+        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
         let spec = SandboxSpec {
             name: "kiln-ideate-1-b".into(),
+            network: Network::Provider,
             read_only_mounts: vec![],
             image: Some("kiln-toolchain:3".into()),
             caller: Caller::station(None, "ideate"),
@@ -607,9 +739,11 @@ mod tests {
         };
         docker(&fake, &log).create(&spec).unwrap();
         let mut create = create_head("kiln-ideate-1-b", "station", "none", "ideate");
-        create.extend(strings(&["--workdir", "/srv/repo", "kiln-toolchain:3", "sleep", "infinity"]));
+        create.extend(bind("/srv/repo", SOURCE_MOUNT));
+        create.extend(strings(&["kiln-toolchain:3", "sleep", "infinity"]));
         assert_eq!(fake.calls.borrow()[0], create);
         assert_eq!(log.borrow()[0], "net prepare kiln-ideate-1-b ideate db=false");
+        assert_eq!(log.borrow().last().unwrap(), "net set kiln-ideate-1-b Provider");
     }
 
     #[test]
@@ -621,17 +755,13 @@ mod tests {
         docker(&fake, &log).create(&spec(&work)).unwrap();
         let (work, common) = (work.to_string_lossy().into_owned(), format!("{}/main/.git", dir.path().display()));
         let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red");
-        create.extend([
-            "-v".to_string(),
-            format!("{work}:{SOURCE_MOUNT}:ro"),
-            "-v".to_string(),
-            format!("{common}:{common}:ro"),
-            "-v".to_string(),
-            "/srv/main:/opt/kiln/main:ro".to_string(),
-        ]);
+        create.extend(bind(&work, SOURCE_MOUNT));
+        create.extend(bind(&common, &common));
+        create.extend(bind("/srv/main", "/opt/kiln/main"));
         create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
-        // Nothing is copied: the setup steps clone the mount (`clone_worktree`).
+        // Nothing is cloned here: the setup steps clone the mount (`clone_worktree`).
         assert_eq!(*fake.calls.borrow(), [create, strings(&["start", "kiln-gate-1-a"])]);
+        assert_eq!(log.borrow().last().unwrap(), r#"net set kiln-gate-1-a Registries(["registry.npmjs.org"])"#);
     }
 
     #[test]
@@ -652,6 +782,13 @@ mod tests {
             SandboxSpec { image: Some(String::new()), ..base.clone() },
             SandboxSpec { memory: "-1".into(), ..base.clone() },
             SandboxSpec { memory: "4 g".into(), ..base.clone() },
+            SandboxSpec { memory: "0".into(), ..base.clone() },
+            SandboxSpec { memory: "0m".into(), ..base.clone() },
+            SandboxSpec { memory: "00g".into(), ..base.clone() },
+            SandboxSpec { source_repo: "/srv/a,b".into(), ..base.clone() },
+            SandboxSpec { source_repo: "/srv/a\"b".into(), ..base.clone() },
+            SandboxSpec { read_only_mounts: vec![("/h".into(), "/in,readonly=false".into())], ..base.clone() },
+            SandboxSpec { read_only_mounts: vec![("/h,x".into(), "/in".into())], ..base.clone() },
             SandboxSpec { cpus: 0, ..base.clone() },
             SandboxSpec { source_repo: "relative".into(), ..base.clone() },
             SandboxSpec { source_repo: "/".into(), ..base.clone() },
@@ -672,14 +809,15 @@ mod tests {
     #[test]
     fn a_failed_step_of_create_removes_what_it_made() {
         let rm = "docker rm --force kiln-gate-1-a";
+        let tail = [rm.to_string(), "net forget kiln-gate-1-a".to_string()];
         // The network cannot be prepared: no container is made.
         let log = Log::default();
         let fake = Fake::new(&log, vec![]);
-        let net = Net { log: Rc::clone(&log), fail_prepare: true, fail_register: false };
+        let net = Net { log: Rc::clone(&log), fail_prepare: true, fail_register: false, fail_set: false };
         assert_eq!(net_docker(&fake, net).create(&spec(Path::new("/srv/repo"))), Err(SandboxError::Failed("no network".into())));
         assert_eq!(*log.borrow(), ["net prepare kiln-gate-1-a red db=true", "net forget kiln-gate-1-a"]);
-        // create, cp, start or the chown fails, or the run is interrupted: the container goes, and so does its network's state.
-        for at in 0..4 {
+        // create, start or the clone fails, or the run is interrupted: the container goes, and so does its network's state.
+        for at in 0..3 {
             for failure in [out(1, "", "boom"), Err(SandboxError::Interrupted)] {
                 let log = Log::default();
                 let mut answers: Vec<_> = (0..at).map(|_| ok()).collect();
@@ -691,17 +829,20 @@ mod tests {
                     Ok(_) => assert!(matches!(&result, Err(SandboxError::Failed(m)) if m.contains("exited 1")), "{result:?}"),
                 }
                 let log = log.borrow();
-                assert_eq!(log[log.len() - 2..], [rm.to_string(), "net forget kiln-gate-1-a".to_string()], "{at}");
+                assert_eq!(log[log.len() - 2..], tail, "{at}");
                 assert!(!log.iter().any(|l| l.starts_with("net register")));
             }
         }
-        // The registration fails.
-        let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok(), ok()]);
-        let net = Net { log: Rc::clone(&log), fail_prepare: false, fail_register: true };
-        assert_eq!(net_docker(&fake, net).create(&spec(Path::new("/srv/repo"))), Err(SandboxError::Failed("no proxy".into())));
-        let log = log.borrow();
-        assert_eq!(log[log.len() - 2..], [rm.to_string(), "net forget kiln-gate-1-a".to_string()]);
+        // The registration fails, or the spec's network cannot be set (its proof fails).
+        for (fail_register, fail_set, why) in [(true, false, "no proxy"), (false, true, "no proof")] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok()]);
+            let net = Net { log: Rc::clone(&log), fail_prepare: false, fail_register, fail_set };
+            assert_eq!(net_docker(&fake, net).create(&spec(Path::new("/srv/repo"))), Err(SandboxError::Failed(why.into())));
+            let log = log.borrow();
+            assert_eq!(log[log.len() - 2..], tail, "{why}");
+            assert_eq!(log.iter().any(|l| l.starts_with("net set")), fail_set, "{why}");
+        }
     }
 
     #[test]
@@ -840,46 +981,70 @@ mod tests {
     }
 
     #[test]
-    fn put_file_stages_privately_and_leaves_the_file_to_root() {
+    fn put_file_stages_in_a_root_only_directory_and_moves_it_into_place_as_root() {
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), out(1, "", "Error response from daemon: no space")]);
+        let fake = Fake::new(&log, vec![mktemp(), ok(), ok(), mktemp(), out(1, "", "Error response from daemon: no space"), ok()]);
         let docker = docker(&fake, &log);
         let secret = b"SECRET-TOKEN-0451";
         docker.put_file("n", "/tmp/gate-in/faults.json", secret).unwrap();
         let calls = fake.calls.borrow().clone();
         let uploads = fake.uploads.borrow().clone();
         let (host, mode, bytes) = &uploads[0];
-        assert_eq!(calls[0], ["cp", &host.to_string_lossy(), "n:/tmp/gate-in/faults.json"].map(String::from).to_vec());
+        assert_eq!(calls[0], strings(&["exec", "--user", "0", "n", "mktemp", "-d", "/tmp/kiln-xfer.XXXXXXXX"]));
+        assert_eq!(calls[1], vec!["cp".to_string(), host.to_string_lossy().into_owned(), format!("n:{TMP}/payload")]);
+        assert_eq!(calls[2], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "put", TMP, "/tmp/gate-in/faults.json"]));
         assert_eq!((*mode, bytes.as_slice()), (0o644, &secret[..]));
-        assert_eq!(calls[1], strings(&["exec", "--user", "0", "n", "chown", "-h", "0:0", "/tmp/gate-in/faults.json"]));
         assert!(!host.exists() && !host.parent().unwrap().exists());
-        // The staging name is fixed, never the caller's; a failed copy is Failed, without the content.
-        assert!(!calls[0][1].contains("faults"));
+        // The staging name is fixed, never the caller's; a failed copy is Failed, without the content, and the directory goes.
+        assert!(!calls[1][1].contains("faults"));
         let error = docker.put_file("n", "/tmp/x", secret).unwrap_err();
         assert_eq!(error, SandboxError::Failed("docker cp exited 1: Error response from daemon: no space".into()));
+        assert_eq!(fake.calls.borrow()[5], strings(&["exec", "--user", "0", "n", "rm", "-rf", "--", TMP]));
         assert!(!format!("{error:?}").contains("SECRET") && fake.calls.borrow().iter().flatten().all(|a| !a.contains("SECRET")));
         assert!(fake.uploads.borrow().iter().all(|(host, _, _)| !host.exists()));
+        assert!(fake.interruptible.borrow().is_empty());
     }
 
     #[test]
-    fn put_file_whose_chown_fails_is_failed() {
+    fn put_file_refuses_a_destination_it_cannot_place_safely() {
+        // 3: a directory on the way is a link, or others can change it; 4: the directory is missing; 5: the destination is a directory.
+        for (status, says) in [(3, "a link or not root's alone"), (4, "does not exist"), (5, "is a directory"), (1, "exited 1")] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![mktemp(), ok(), out(status, "", ""), ok()]);
+            let refused = docker(&fake, &log).put_file("n", "/tmp/x/f", b"1");
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains(says)), "{status}: {refused:?}");
+            assert_eq!(fake.calls.borrow()[3], strings(&["exec", "--user", "0", "n", "rm", "-rf", "--", TMP]), "{status}");
+        }
+        // An answer from mktemp that is not a fresh directory of ours is refused before anything is copied.
+        for answer in ["/etc\n", "/tmp/kiln-xfer.AbC12345/../x\n", "", "/tmp/kiln-xfer.AbC1234\n"] {
+            let log = Log::default();
+            let fake = Fake::new(&log, vec![out(0, answer, "")]);
+            assert!(matches!(docker(&fake, &log).put_file("n", "/tmp/x/f", b"1"), Err(SandboxError::Failed(_))), "{answer:?}");
+            assert_eq!(fake.calls.borrow().len(), 1);
+        }
+        // A container that is not there is a failed upload, not a missing file.
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), out(1, "", "chown: changing ownership: Operation not permitted")]);
-        assert!(matches!(docker(&fake, &log).put_file("n", "/x", b"1"), Err(SandboxError::Failed(m)) if m.contains("chown")));
+        let fake = Fake::new(&log, vec![out(1, "", "Error response from daemon: No such container: n")]);
+        assert!(matches!(docker(&fake, &log).put_file("n", "/tmp/x/f", b"1"), Err(SandboxError::Failed(_))));
     }
 
     #[test]
     fn get_file_refuses_more_than_max() {
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok()]);
-        fake.files.borrow_mut().insert("/work/out.bundle".into(), b"0123456789".to_vec());
+        let fake = Fake::new(&log, vec![mktemp(), ok(), ok(), ok(), mktemp(), ok(), ok(), ok()]);
+        fake.files.borrow_mut().insert(format!("{TMP}/payload"), b"0123456789".to_vec());
         let docker = docker(&fake, &log);
         assert_eq!(docker.get_file("n", "/work/out.bundle", 10), Ok(b"0123456789".to_vec()));
         let refused = docker.get_file("n", "/work/out.bundle", 9);
         assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("too large") && m.contains('9')), "{refused:?}");
         let calls = fake.calls.borrow();
-        assert_eq!(calls[0][..2], strings(&["cp", "n:/work/out.bundle"]));
-        for call in calls.iter() {
+        assert_eq!(calls[0], strings(&["exec", "--user", "0", "n", "mktemp", "-d", "/tmp/kiln-xfer.XXXXXXXX"]));
+        // Read in the container as whoever controls the way to the file, at most one byte over the limit.
+        assert_eq!(calls[1], strings(&["exec", "--user", "0", "n", "sh", "-c", TRANSFER_SCRIPT, "sh", "get", TMP, "/work/out.bundle", "11"]));
+        assert_eq!(calls[2][..2], strings(&["cp", &format!("n:{TMP}/payload")]));
+        assert_eq!(calls[3], strings(&["exec", "--user", "0", "n", "rm", "-rf", "--", TMP]));
+        assert_eq!(calls[5].last().unwrap(), "10");
+        for call in [&calls[2], &calls[6]] {
             let host = Path::new(&call[2]);
             assert!(!host.exists() && !host.parent().unwrap().exists(), "{host:?} was left behind");
         }
@@ -887,19 +1052,27 @@ mod tests {
 
     #[test]
     fn get_file_of_a_missing_file_is_not_found_and_nothing_else_is() {
-        let log = Log::default();
-        let fake = Fake::new(
-            &log,
-            vec![
-                out(1, "", "Error response from daemon: Could not find the file /work/none in container n\n"),
-                out(1, "", "Error response from daemon: Could not find the file /work/other in container n\n"),
-                out(1, "", "Error response from daemon: No such container: n\n"),
-            ],
-        );
-        let docker = docker(&fake, &log);
-        assert_eq!(docker.get_file("n", "/work/none", 10), Err(SandboxError::NotFound));
-        assert!(matches!(docker.get_file("n", "/work/none", 10), Err(SandboxError::Failed(_))));
-        assert!(matches!(docker.get_file("n", "/work/none", 10), Err(SandboxError::Failed(_))));
+        let run = |answers: Vec<Result<ExecOutput, SandboxError>>| {
+            let log = Log::default();
+            let fake = Fake::new(&log, answers);
+            let got = docker(&fake, &log).get_file("n", "/work/none", 10);
+            (got, fake.calls.borrow().clone())
+        };
+        let rm = strings(&["exec", "--user", "0", "n", "rm", "-rf", "--", TMP]);
+        let (got, calls) = run(vec![mktemp(), out(4, "", ""), ok()]);
+        assert_eq!(got, Err(SandboxError::NotFound));
+        assert_eq!(calls.last().unwrap(), &rm);
+        for (status, says) in [(3, "link"), (5, "not a regular file"), (1, "exited 1")] {
+            let (got, calls) = run(vec![mktemp(), out(status, "", ""), ok()]);
+            assert!(matches!(&got, Err(SandboxError::Failed(m)) if m.contains(says)), "{status}: {got:?}");
+            assert_eq!(calls.last().unwrap(), &rm);
+        }
+        let (got, calls) = run(vec![mktemp(), ok(), out(1, "", "Error response from daemon: No such container: n\n"), ok()]);
+        assert!(matches!(got, Err(SandboxError::Failed(_))));
+        assert_eq!(calls.last().unwrap(), &rm);
+        // A container that is not there is Failed, not a missing file.
+        let (got, _) = run(vec![out(1, "", "Error response from daemon: No such container: n\n")]);
+        assert!(matches!(got, Err(SandboxError::Failed(_))), "{got:?}");
     }
 
     #[test]
@@ -987,6 +1160,12 @@ mod tests {
         host_git(&repo, &["add", "a.txt"]);
         host_git(&repo, &["commit", "-q", "-m", "base"]);
         let head = host_git(&repo, &["rev-parse", "HEAD"]);
+        // What a clone must not bring: a remote URL with a token, a credential helper, untracked and ignored files.
+        host_git(&repo, &["remote", "add", "origin", "https://kiln:tok-0451@example.invalid/o/r.git"]);
+        host_git(&repo, &["config", "credential.helper", "store"]);
+        host_git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        host_git(&repo, &["branch", "side"]);
+        std::fs::write(repo.join("untracked.env"), "SECRET=1\n").unwrap();
         let name = format!("live-docker-{}", std::process::id());
         let docker = live_docker(&name);
         docker.create(&live_spec(&name, &repo, vec![(main.clone(), "/opt/kiln/main".into())])).unwrap();
@@ -996,10 +1175,17 @@ mod tests {
             out
         };
         let at = repo.to_string_lossy().into_owned();
-        // The copy is at its own path, root's, and a repository at the host's commit.
+        // The clone is at its own path, root's, at the host's commit, with the host's local branches as `origin/*` (as `sbx
+        // --clone` left it), its origin the read-only mount, and none of the host's config or untracked files.
         assert_eq!(run(ExecUser::Root, &[], &["id", "-u"]).stdout.trim(), "0");
         assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%u:%g", &at, &format!("{at}/a.txt"), &format!("{at}/.git/HEAD")]).stdout, "0:0\n0:0\n0:0\n");
         assert_eq!(run(ExecUser::Root, &[], &["git", "-C", &at, "rev-parse", "HEAD"]).stdout.trim(), head);
+        let refs = run(ExecUser::Root, &[], &["git", "-C", &at, "for-each-ref", "--format=%(refname)"]).stdout;
+        assert_eq!(refs, "refs/heads/main\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main\nrefs/remotes/origin/side\n");
+        assert_eq!(run(ExecUser::Root, &[], &["git", "-C", &at, "remote", "get-url", "origin"]).stdout.trim(), SOURCE_MOUNT);
+        let config = run(ExecUser::Root, &[], &["git", "-C", &at, "config", "--local", "--list"]).stdout;
+        assert!(!config.contains("tok-0451") && !config.contains("credential"), "{config}");
+        assert_ne!(run(ExecUser::Root, &[], &["test", "-e", &format!("{at}/untracked.env")]).status, 0);
         assert_ne!(run(ExecUser::Root, &[], &["touch", "/opt/kiln/main/probe"]).status, 0, "the mount is read-only");
         // Root has the five capabilities and no more; the restricted user has none.
         assert_eq!(run(ExecUser::Root, &[], &["grep", "CapEff", "/proc/self/status"]).stdout.split_whitespace().last(), Some("00000000000000cb"));
@@ -1008,6 +1194,27 @@ mod tests {
         assert_eq!(run(ExecUser::Uid(2001), &[], &["grep", "CapEff", "/proc/self/status"]).stdout.split_whitespace().last(), Some("0000000000000000"));
         let env = [("KILN_LIVE".to_string(), "one two 'three'".to_string())];
         assert_eq!(run(ExecUser::Uid(2001), &env, &["sh", "-c", "printf %s \"$KILN_LIVE\""]).stdout, "one two 'three'");
+        // A link or a directory the restricted user plants cannot send Kiln's root write or read anywhere else.
+        assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", "echo ROOT-ONLY > /root/secret && chmod 600 /root/secret"]).status, 0);
+        let plant = "mkdir -p /tmp/x && ln -s /etc/kiln-test /tmp/x/f && ln -s /etc /tmp/x/e && ln -s /root /tmp/x/d \
+                     && ln -s /root/secret /tmp/x/s && ln -s /etc/kiln-test3 /tmp/kiln-new && echo mine > /tmp/x/own && chmod 600 /tmp/x/own";
+        assert_eq!(run(ExecUser::Uid(2001), &[], &["sh", "-c", plant]).status, 0);
+        for dest in ["/tmp/x/f", "/tmp/x/e/kiln-test2", "/tmp/x/new"] {
+            let refused = docker.put_file(&name, dest, b"planted");
+            assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("not root's alone")), "{dest}: {refused:?}");
+        }
+        // In the sticky /tmp the user's link at the destination is replaced, never followed.
+        docker.put_file(&name, "/tmp/kiln-new", b"placed").unwrap();
+        assert_eq!(run(ExecUser::Root, &[], &["stat", "-c", "%F %u:%g %a", "/tmp/kiln-new"]).stdout.trim(), "regular file 0:0 644");
+        assert_ne!(run(ExecUser::Root, &[], &["sh", "-c", "ls /etc/kiln-test /etc/kiln-test2 /etc/kiln-test3"]).status, 0, "nothing landed in /etc");
+        assert!(matches!(docker.get_file(&name, "/tmp/x/d/secret", 100), Err(SandboxError::Failed(m)) if m.contains("link")));
+        assert!(matches!(docker.get_file(&name, "/tmp/x/s", 100), Err(SandboxError::Failed(m)) if m.contains("not a regular file")));
+        // What the user may read, Kiln reads: its own 0600 file in its own directory, read with its rights.
+        assert_eq!(docker.get_file(&name, "/tmp/x/own", 100).unwrap(), b"mine\n");
+        // A directory root made in the sticky /tmp is root's alone.
+        assert_eq!(run(ExecUser::Root, &[], &["mkdir", "-p", "/tmp/gate-in"]).status, 0);
+        docker.put_file(&name, "/tmp/gate-in/faults.json", b"{}").unwrap();
+        assert_eq!(docker.get_file(&name, "/tmp/gate-in/faults.json", 10).unwrap(), b"{}");
         // Files go in as root's, 0644, and come back byte for byte.
         let bytes: Vec<u8> = (0..=255u8).collect();
         docker.put_file(&name, "/tmp/kiln-live.bin", &bytes).unwrap();
@@ -1015,11 +1222,30 @@ mod tests {
         assert_eq!(docker.get_file(&name, "/tmp/kiln-live.bin", 1024).unwrap(), bytes);
         assert!(matches!(docker.get_file(&name, "/tmp/kiln-live.bin", 10), Err(SandboxError::Failed(_))));
         assert_eq!(docker.get_file(&name, "/tmp/kiln-none", 10), Err(SandboxError::NotFound));
+        assert_eq!(run(ExecUser::Root, &[], &["sh", "-c", "ls -d /tmp/kiln-xfer.* 2>/dev/null | wc -l"]).stdout.trim(), "0", "no staging directory is left");
         assert!(docker.list_named("live-docker-").unwrap().contains(&name));
         docker.remove(&name).unwrap();
         assert_eq!(docker.exec(&name, ExecUser::Root, &[], None, &strings(&["id"]), Duration::from_secs(30)), Err(SandboxError::NotFound));
         assert_eq!(docker.remove(&name), Ok(()), "gone already");
         assert!(!docker.list_named("live-docker-").unwrap().contains(&name));
+    }
+
+    /// Needs Docker and `kiln-toolchain:2`: a bind mount whose source is missing fails the create (with `-v` it would have
+    /// become an empty directory), and nothing is left behind.
+    #[test]
+    #[ignore]
+    fn a_missing_mount_source_fails_the_create_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        host_git(&repo, &["init", "-q", "-b", "main"]);
+        let name = format!("live-docker-mount-{}", std::process::id());
+        let docker = live_docker(&name);
+        let spec = live_spec(&name, &repo, vec![(dir.path().join("missing"), "/opt/kiln/main".into())]);
+        let refused = docker.create(&spec);
+        println!("{refused:?}");
+        assert!(matches!(&refused, Err(SandboxError::Failed(m)) if m.contains("docker create")), "{refused:?}");
+        assert!(!docker.list_named("live-docker-mount-").unwrap().contains(&name));
     }
 
     /// Needs Docker and `kiln-toolchain:2`: a linked worktree's sandbox makes its clone from the read-only mount
