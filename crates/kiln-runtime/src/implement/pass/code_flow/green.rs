@@ -14,7 +14,7 @@
 //! The host never runs the branch's code: the implementer and the gate both run in sandboxes, and the host only imports the
 //! implementer's commits (`Mode::Green`, which refuses a new red trailer, a changed test and a changed dependency).
 
-use kiln_core::claude::redact;
+use kiln_core::claude::{redact, redact_except};
 use kiln_core::code_answers::{Dispute, ImplementAnswer};
 use kiln_core::implement_text;
 use kiln_core::import_check::Mode;
@@ -251,10 +251,14 @@ pub(in crate::implement::pass) fn pass(env: &ImplementEnv, cx: &Ctx, report: &st
         push(env, cx)?;
         interrupted(env)?;
         let note = red_note(env, cx, red);
+        let named = red_record(env, cx).map(|(sha, _)| sha).unwrap_or_default();
+        let commits = [cx.head.as_str(), red, named.as_str()];
         let notes = load_notes(env, id, &notes_file(&cx.head))?;
         let body =
             implement_text::green_record(&cx.head, fixes, &redact(report, env.secrets), &redact(&notes, env.secrets), note.as_deref()).map_err(End::Failed)?;
-        env.writer.post_comment(id, &redact(&body, env.secrets)).map_err(|e| End::Failed(format!("{id}: the green record could not be posted: {e}")))?;
+        env.writer
+            .post_comment(id, &redact_except(&body, env.secrets, &commits))
+            .map_err(|e| End::Failed(format!("{id}: the green record could not be posted: {e}")))?;
     }
     if let Ok(path) = notes_path(env, id, &notes_file(&cx.head)) {
         // A leftover file only holds notes the next record would overwrite.

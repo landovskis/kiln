@@ -12,7 +12,7 @@
 //! The host never runs the branch's code: the writer and the gate both run in sandboxes, and the host only imports the
 //! writer's commits (`Mode::Red`, which refuses anything but tests, their stubs and the guard tables) and compares heads.
 
-use kiln_core::claude::redact;
+use kiln_core::claude::{redact, redact_except};
 use kiln_core::code_answers::RedAnswer;
 use kiln_core::implement_text;
 use kiln_core::import_check::Mode;
@@ -133,7 +133,9 @@ fn pass(env: &ImplementEnv, cx: &Ctx, report: &str, rejection: Option<u32>) -> R
             None => implement_text::red_record(&cx.head, &report, &notes),
         }
         .map_err(End::Failed)?;
-        env.writer.post_comment(id, &redact(&body, env.secrets)).map_err(|e| End::Failed(format!("{id}: the red record could not be posted: {e}")))?;
+        env.writer
+            .post_comment(id, &redact_except(&body, env.secrets, &[&cx.head]))
+            .map_err(|e| End::Failed(format!("{id}: the red record could not be posted: {e}")))?;
     }
     if let Ok(path) = notes_path(env, id, NOTES) {
         // A leftover file only holds notes the next record would overwrite.

@@ -218,6 +218,13 @@ pub fn sanitise(text: &str, secrets: &[String]) -> String {
 /// replaced exactly; then `sk-` keys, long letter-and-digit runs, and the
 /// value following a keyword such as `Bearer`, `token=` or `x-api-key:`.
 pub fn redact(text: &str, secrets: &[String]) -> String {
+    redact_except(text, secrets, &[])
+}
+
+/// [`redact`] for a text that names `commits` Kiln itself knows: a full commit id is a long letter-and-digit run too, and
+/// a record whose own commit is blanked is one Kiln cannot read back. Only these exact ids stay, and not one that is a known
+/// secret or follows a secret's keyword.
+pub fn redact_except(text: &str, secrets: &[String], commits: &[&str]) -> String {
     let mut text = text.to_string();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret.as_str(), REDACTED);
@@ -239,7 +246,7 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
         if !token {
             pending = pending && run.chars().all(is_separator);
             out.push_str(&run);
-        } else if pending || looks_secret(&run) {
+        } else if pending || (looks_secret(&run) && !commits.contains(&run.as_str())) {
             out.push_str(REDACTED);
             pending = SECRET_KEYWORDS.iter().any(|k| run.eq_ignore_ascii_case(k));
         } else {
@@ -461,6 +468,16 @@ mod tests {
     fn a_normal_sentence_is_left_intact() {
         let out = r#"{"type":"result","is_error":true,"result":"The build failed on step 3 of 7."}"#;
         assert_eq!(reason_of(out), "Claude reported an error (exit 1): The build failed on step 3 of 7.");
+    }
+
+    #[test]
+    fn a_record_keeps_the_commit_it_names_and_nothing_else_that_looks_secret() {
+        let (head, other) = ("1dfe5a6c84f4344cc9f70e083334335b52d0391f", "b41ea4189317bdce5a47ea9eb20503ed81240234");
+        let kept = |text: &str, secrets: &[String]| redact_except(text, secrets, &[head]);
+        assert_eq!(kept(&format!("red `{head}` {other}"), &[]), format!("red `{head}` [redacted]"));
+        assert_eq!(kept(&format!("{head}0 token={head}"), &[]), "[redacted] token=[redacted]");
+        assert_eq!(kept(head, &[head.to_string()]), "[redacted]");
+        assert_eq!(redact(head, &[]), "[redacted]");
     }
 
     #[test]
