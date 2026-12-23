@@ -13,9 +13,25 @@ pub struct Expect<'a> {
     pub default_branch: &'a str,
 }
 
-/// `clm-12-foo` -> `CLM-12`: a case-insensitive `clm-`, digits, then the end or `-`.
+/// The branch without the one `<owner>/` Linear puts before an issue's branch (`alex/clm-12-foo` -> `clm-12-foo`). Any other name is
+/// returned whole, an integration branch's too: it is no issue's.
+pub fn without_owner(branch: &str) -> &str {
+    match branch.split_once('/') {
+        Some((owner, rest))
+            if owner != "integration"
+                && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && owner.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) =>
+        {
+            rest
+        }
+        _ => branch,
+    }
+}
+
+/// `clm-12-foo` and `alex/clm-12-foo` -> `CLM-12`: a case-insensitive `clm-`, digits, then the end or `-`.
 pub fn branch_issue(head_ref: &str) -> Option<String> {
-    let rest = head_ref.get(..4).filter(|p| p.eq_ignore_ascii_case("clm-")).map(|_| &head_ref[4..])?;
+    let name = without_owner(head_ref);
+    let rest = name.get(..4).filter(|p| p.eq_ignore_ascii_case("clm-")).map(|_| &name[4..])?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 || rest[digits..].chars().next().is_some_and(|c| c != '-') {
         return None;
@@ -151,7 +167,8 @@ mod tests {
         assert_eq!(branch_issue("clm-12-foo").as_deref(), Some("CLM-12"));
         assert_eq!(branch_issue("CLM-7").as_deref(), Some("CLM-7"));
         assert_eq!(branch_issue("Clm-30-x-y").as_deref(), Some("CLM-30"));
-        for bad in ["", "clm-", "clm-x", "clm-12foo", "xclm-12", "feature", "main", "clm12"] {
+        assert_eq!(branch_issue("alex/clm-12-foo").as_deref(), Some("CLM-12"), "as Linear names it");
+        for bad in ["", "clm-", "clm-x", "clm-12foo", "xclm-12", "feature", "main", "clm12", "integration/clm-12", "a/b/clm-12", "alex/feature"] {
             assert_eq!(branch_issue(bad), None, "{bad}");
         }
     }
