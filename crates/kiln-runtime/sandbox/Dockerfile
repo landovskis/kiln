@@ -4,7 +4,8 @@
 # Built by build-image.sh; the tag is the default of [sandbox] image.
 #
 #   docker build --build-arg WASM_BINDGEN_VERSION=<the main checkout's Cargo.lock> \
-#     --build-arg PLAYWRIGHT_VERSION=<its tests/e2e/package-lock.json> -t kiln-toolchain:<n> .
+#     --build-arg PLAYWRIGHT_VERSION=<its tests/e2e/package-lock.json> \
+#     --build-arg RUST_VERSION=<its rust-toolchain.toml, or empty> -t kiln-toolchain:<n> .
 FROM debian:trixie-slim
 
 ARG WASM_BINDGEN_VERSION
@@ -40,6 +41,13 @@ RUN test -n "$PLAYWRIGHT_VERSION" \
  && npx --yes "playwright@$PLAYWRIGHT_VERSION" install --with-deps chromium && chmod -R a+rX /opt/kiln/browsers \
  && echo "$PLAYWRIGHT_VERSION" > /opt/kiln/playwright-version \
  && rm -rf /var/lib/apt/lists/* /root/.npm
+
+# The Rust the main checkout pins, if it does, next to the stable that Kiln's own fetch uses: rustup would download it at the
+# first cargo command in the checkout, which a sandbox may not.
+ARG RUST_VERSION
+RUN test -z "$RUST_VERSION" \
+ || { rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown \
+ && chmod -R a+rX /opt/kiln/rustup; }
 
 # Claude Code, for the stations.
 RUN npm install -g @anthropic-ai/claude-code && rm -rf /root/.npm

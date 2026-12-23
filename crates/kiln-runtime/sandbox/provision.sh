@@ -120,6 +120,18 @@ if [ "$(cat /opt/kiln/playwright-version 2>/dev/null)" != "$PLAYWRIGHT_VERSION" 
     echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that tests/e2e/package-lock.json pins; build the image again" >&2
     exit 69
 fi
+# rustup downloads a pinned Rust it does not have at the first cargo command in the checkout, which a sandbox may not.
+if [ -e "$MAIN_MOUNT/rust-toolchain.toml" ]; then
+    RUST_VERSION="$(sed -n 's/^channel = "\([^"]*\)".*$/\1/p' "$MAIN_MOUNT/rust-toolchain.toml")"
+    if [ -z "$RUST_VERSION" ]; then
+        echo "provision.sh: no channel in $MAIN_MOUNT/rust-toolchain.toml" >&2
+        exit 65
+    fi
+    if ! rustup toolchain list | grep -qF "$RUST_VERSION-"; then
+        echo "provision.sh: the image has no Rust $RUST_VERSION, which rust-toolchain.toml pins; build the image again" >&2
+        exit 69
+    fi
+fi
 if [ "$ROLE" = gate ]; then
     if [ ! -e "$TOOLS_DIR/bin/cargo-mutants" ]; then
         echo "provision.sh: cargo-mutants is not in the image; build it again (build-image.sh)" >&2
