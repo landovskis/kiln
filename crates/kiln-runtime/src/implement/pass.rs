@@ -24,7 +24,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use kiln_core::accept::OwnerInputs;
-use kiln_core::claude::redact;
+use kiln_core::claude::{redact, redact_except};
 use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
 use kiln_core::facts::{IssueFacts, RawIssue};
 use kiln_core::implement::{RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round};
@@ -1039,7 +1039,7 @@ fn review(env: &ImplementEnv, cx: &Ctx) -> Result<Next, End> {
         .collect();
     let body = implement_text::review_record(k, verdict, &cx.head, answer.changes_stored_data, &findings, &answer.test_notes)
         .map_err(|e| End::Failed(format!("the review cannot be recorded: {e}")))?;
-    let body = redact(&body, env.secrets);
+    let body = redact_except(&body, env.secrets, &[&cx.head]);
     interrupted(env)?;
     let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
     let recorded = now

@@ -331,7 +331,9 @@ fn a_red_head_that_is_not_where_the_station_says_is_handed_back_ungated() {
     rig.w.s.borrow_mut().head_lie = true;
     let report = rig.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
-    assert!(handed_back_text(&rig).contains(&sha(99)));
+    let text = handed_back_text(&rig);
+    // The station's own word is redacted like the rest of what it says.
+    assert!(text.contains("The red test-writer reported the head") && !text.contains(&sha(99)), "{text}");
     assert_eq!((rig.w.called("red"), rig.w.s.borrow().pushed.is_none()), (0, true));
 }
 
@@ -853,7 +855,8 @@ fn an_implementer_with_no_commits_or_the_wrong_head_or_a_refused_import_is_hande
     let rig = at_red();
     rig.w.s.borrow_mut().head_lie = true;
     assert_eq!(rig.run().handed_back, 1);
-    assert!(handed_back_text(&rig).contains(&sha(99)));
+    let text = handed_back_text(&rig);
+    assert!(text.contains("The implementer reported the head") && !text.contains(&sha(99)), "{text}");
     assert_eq!((rig.w.called("green"), rig.w.s.borrow().pushed.is_none()), (0, true));
     // A refused import names its reasons.
     let rig = at_red();
@@ -1490,16 +1493,7 @@ fn a_rejection_round_builds_and_the_green_record_names_it() {
     assert_eq!(written[2], "comment **Factory \u{b7} green** `H2`", "{written:?}");
     let steps: Vec<String> = calls(&rig).into_iter().filter(|c| !c.starts_with("last_red_commit")).collect();
     assert_eq!(steps[..6], ["red_test_writer", "import", "red", "implement", "import", "green"], "{steps:?}");
-    let red_text = rig
-        .w
-        .s
-        .borrow()
-        .comments
-        .iter()
-        .find(|c| c.body.starts_with("**Factory \u{b7} red** `0000000000000000000000000000000000000001`"))
-        .unwrap()
-        .body
-        .clone();
+    let red_text = rig.w.s.borrow().comments.iter().find(|c| c.body.starts_with(&format!("**Factory \u{b7} red** `{}`", sha(1)))).unwrap().body.clone();
     assert!(red_text.lines().nth(1) == Some("For rejection: 1"), "{red_text}");
     let record = green_comments(&rig).pop().unwrap();
     assert!(record.starts_with(&format!("**Factory \u{b7} green** `{}`\nFixes rejection: 1\n\n", sha(2))), "{record}");

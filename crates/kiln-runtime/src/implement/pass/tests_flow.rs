@@ -139,7 +139,7 @@ pub(super) fn record(env: &ImplementEnv, cx: &Ctx, full_report: &str) -> Result<
     let meta = load_meta(env, cx.id)?;
     let keys: Vec<String> = meta.bugs.iter().map(|b| b.key.clone()).collect();
     let body = implement_text::tests_record(&cx.head, full_report, &meta.notes, &keys).map_err(End::Failed)?;
-    Ok(redact(&body, env.secrets))
+    Ok(redact_except(&body, env.secrets, &[&cx.head]))
 }
 
 // -------------------------------------------------------------------------------------------------------- the plan

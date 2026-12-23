@@ -25,8 +25,9 @@ const BRANCH: &str = "clm-7-docs-page";
 const ID: &str = "CLM-7";
 const PR_URL: &str = "https://github.com/o/r/pull/9";
 
+/// Letters and digits, as a real commit's: `redact` takes such a run for a secret.
 fn sha(n: u32) -> String {
-    format!("{n:040x}")
+    format!("c0ffee{n:034x}")
 }
 
 fn pass_answer() -> ReviewerAnswer {
