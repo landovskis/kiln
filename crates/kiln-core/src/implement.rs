@@ -154,6 +154,8 @@ fn code_step(facts: &IssueFacts, trust: &Trust, place: Place, head: Option<&str>
         // committed when the head is no commit a counting red record names; fail closed: when unsure, the gate judges it.
         Place::BuildImplement => match head {
             Some(h) if counted(facts, trust).iter().any(|r| matches!(&r.kind, RecordKind::Red { sha } if sha == h)) => Step::ImplementBuild { findings: false },
+            // A red commit rewritten since its record (corrected or rebased) with nothing built on it: there is no code to judge.
+            Some(_) if facts.worktree.as_ref().is_some_and(|w| w.head_is_red) => Step::RedGate,
             Some(_) => Step::GreenGate,
             None => Step::HandBack("the worktree is missing"),
         },
@@ -225,7 +227,13 @@ mod tests {
             state: state.into(),
             labels: vec![],
             records,
-            worktree: wt.map(|commits| WorktreeFacts { head: HEAD.into(), commits_after_base: commits, history: Default::default(), red_trailer: false }),
+            worktree: wt.map(|commits| WorktreeFacts {
+                head: HEAD.into(),
+                commits_after_base: commits,
+                history: Default::default(),
+                red_trailer: false,
+                head_is_red: false,
+            }),
             pr: pr.then(|| PrFacts { number: 9, open: true, head: HEAD.into() }),
             merged_pr: false,
         }
@@ -358,6 +366,24 @@ mod tests {
             ("red, implementer commits, no green", with_history(base("In Progress", c, Some(true), false, vec![red(OLD)]), &[OLD, HEAD]), Step::GreenGate),
             ("the red commit imported, no red record", with_trailer(vec![]), Step::RedGate),
             ("red by trailer, rebased since its record", with_trailer(vec![red(OLD)]), Step::GreenGate),
+            (
+                "the red commit itself rewritten since its record, nothing built on it",
+                {
+                    let mut f = with_trailer(vec![red(OLD)]);
+                    f.worktree.as_mut().unwrap().head_is_red = true;
+                    f
+                },
+                Step::RedGate,
+            ),
+            (
+                "the rewritten red commit, recorded",
+                {
+                    let mut f = with_trailer(vec![red(OLD), red(HEAD)]);
+                    f.worktree.as_mut().unwrap().head_is_red = true;
+                    f
+                },
+                Step::ImplementBuild { findings: false },
+            ),
             ("green at head", base("In Progress", c, Some(true), false, vec![code_green(HEAD)]), Step::Review),
             ("green for an old head", with_history(base("In Progress", c, Some(true), false, vec![red(OLD), code_green(OLD)]), &[OLD, HEAD]), Step::GreenGate),
             ("evidence and pr", base("In Progress", c, Some(true), false, vec![code_green(HEAD), review("r", 11, Verdict::Pass, HEAD)]), Step::Evidence),

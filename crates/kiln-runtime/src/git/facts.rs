@@ -56,7 +56,8 @@ impl GitSource for GitFacts {
         // The whole line anywhere in the message, as `last_red_commit` and the import read it, not git's own trailer block.
         let messages = git(&dir, &["log", "--format=%B", &range])?;
         let red_line = format!("Factory-Red: {identifier}");
-        Ok(Some(WorktreeFacts { commits_after_base: head != base, red_trailer: messages.lines().any(|l| l == red_line), history, head }))
+        let head_is_red = head != base && git(&dir, &["log", "-1", "--format=%B"])?.lines().any(|l| l == red_line);
+        Ok(Some(WorktreeFacts { commits_after_base: head != base, red_trailer: messages.lines().any(|l| l == red_line), head_is_red, history, head }))
     }
 }
 
@@ -140,7 +141,12 @@ mod tests {
         // As the test-writer commits: git's own trailer block is the last paragraph alone.
         git(&dir, &["commit", "-q", "--allow-empty", "-m", "Red\n\nFactory-Red: CLM-12\n\nCo-Authored-By: A <a@example.com>"]);
         let facts = GitFacts::new(worktrees);
-        assert!(facts.worktree("CLM-12").unwrap().unwrap().red_trailer);
+        let wt = facts.worktree("CLM-12").unwrap().unwrap();
+        assert!(wt.red_trailer && wt.head_is_red);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "Code on it"]);
+        let wt = facts.worktree("CLM-12").unwrap().unwrap();
+        assert!(wt.red_trailer && !wt.head_is_red, "a commit after the red one");
+        git(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
         assert!(facts.last_red_commit(&dir, "CLM-12", &base).is_some(), "both readers agree");
         git(&dir, &["commit", "-q", "--amend", "--allow-empty", "-m", "Red\n\nNot a Factory-Red: CLM-12 line"]);
         assert!(!facts.worktree("CLM-12").unwrap().unwrap().red_trailer);
