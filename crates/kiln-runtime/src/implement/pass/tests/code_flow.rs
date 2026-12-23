@@ -822,6 +822,21 @@ fn a_rebased_red_commit_is_found_by_its_trailer() {
 }
 
 #[test]
+fn a_red_commit_a_person_corrected_is_gated_again_and_then_built() {
+    // The dispute's way back: the red commit was amended, so the record names a commit that is gone, and there is no code yet.
+    let rig = at_red();
+    rig.w.s.borrow_mut().wt = Some(sha(9));
+    rig.w.s.borrow_mut().red_imports.push(sha(9));
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (0, 0), "{report:?}");
+    assert_eq!(rig.w.written()[0], format!("comment **Factory \u{b7} red** `{}`", sha(9)), "gated and recorded first");
+    assert_eq!((rig.w.called("red_test_writer"), rig.w.called("implement")), (0, 1), "the test-writer is not asked, the implementer once");
+    assert_eq!(rig.w.implement_asked.borrow()[0].1, sha(9));
+    assert_eq!(*rig.w.green_reds.borrow(), [sha(9)], "the green gate runs once, on the code");
+    assert_eq!(green_comments(&rig).len(), 1);
+}
+
+#[test]
 fn a_missing_red_commit_is_handed_back() {
     // Before the implementer (at the red record) and before the gate (a head the red record does not name).
     for scene in [&scenes()[3], &Scene { name: "commits after the red", wt: Some(sha(2)), pr: None, records: vec![red(1)], says: "run the green gate" }] {

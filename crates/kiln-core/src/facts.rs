@@ -19,6 +19,8 @@ pub struct WorktreeFacts {
     pub commits_after_base: bool,
     pub history: BTreeSet<String>,
     pub red_trailer: bool,
+    /// Whether the head itself carries the red line: nothing is built on the red commit yet.
+    pub head_is_red: bool,
 }
 
 /// The issue's factory PR.

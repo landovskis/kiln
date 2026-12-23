@@ -283,7 +283,13 @@ mod tests {
     }
 
     fn worktree(commits: bool, history: &[&str], trailer: bool) -> WorktreeFacts {
-        WorktreeFacts { head: HEAD.into(), commits_after_base: commits, history: history.iter().map(|s| s.to_string()).collect(), red_trailer: trailer }
+        WorktreeFacts {
+            head: HEAD.into(),
+            commits_after_base: commits,
+            history: history.iter().map(|s| s.to_string()).collect(),
+            red_trailer: trailer,
+            head_is_red: false,
+        }
     }
 
     fn building(state: &str, wt: Option<WorktreeFacts>, records: Vec<Record>) -> IssueFacts {

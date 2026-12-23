@@ -416,6 +416,7 @@ impl GitSource for World {
             commits_after_base: *head != sha(0),
             history: std::iter::once(head.clone()).chain(reds.iter().chain(&s.red_imports).cloned()).collect(),
             red_trailer: !reds.is_empty() || !s.red_imports.is_empty(),
+            head_is_red: s.red_imports.contains(head),
         }))
     }
 }
