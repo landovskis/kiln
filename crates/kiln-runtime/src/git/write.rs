@@ -124,9 +124,9 @@ fn digits(text: &str) -> Option<u64> {
     (!text.is_empty() && text.len() <= 9 && !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok()).flatten()
 }
 
-/// The number of an issue's branch `clm-<n>-<slug>` (slug of lowercase letters, digits and hyphens).
+/// The number of an issue's branch `clm-<n>-<slug>`, with or without `<owner>/` before it (slug of lowercase letters, digits and hyphens).
 fn branch_number(branch: &str) -> Option<u64> {
-    let rest = branch.strip_prefix("clm-")?;
+    let rest = kiln_core::hooks::without_owner(branch).strip_prefix("clm-")?;
     let (n, slug) = rest.split_once('-')?;
     let slug_ok =
         !slug.is_empty() && !slug.ends_with('-') && !slug.contains("--") && slug.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
@@ -313,7 +313,7 @@ impl Pub<'_> {
     /// rebase of the issue's branch, the lease naming the head the PR had before it (the merge station's step 2).
     pub fn push_branch_leased(&self, issue_dir: &Path, branch: &str, old_head: Option<&str>) -> PushOutcome {
         let Some(number) = branch_number(branch) else {
-            return PushOutcome::Rejected(format!("{branch:?} is not the branch of an issue (clm-<n>-<slug>)"));
+            return PushOutcome::Rejected(format!("{branch:?} is not the branch of an issue ([<owner>/]clm-<n>-<slug>)"));
         };
         if issue_dir.file_name().and_then(|n| n.to_str()) != Some(format!("clm-{number}").as_str()) {
             return PushOutcome::Rejected(format!("{} is not the worktree of clm-{number}", issue_dir.display()));
@@ -698,7 +698,8 @@ mod tests {
 
     const TOKEN: &str = "ghs_TOPSECRETTOKEN0123";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
-    const BRANCH: &str = "clm-7-a-change";
+    /// As Linear names it: its owner, then the issue.
+    const BRANCH: &str = "alex/clm-7-a-change";
 
     fn token() -> Result<Secret, String> {
         Ok(Secret::for_test(TOKEN))
@@ -822,7 +823,7 @@ mod tests {
     fn the_token_is_only_in_env_of_push_and_gh_calls_never_argv_or_debug() {
         let body_with_owner = "Part of CLM-7: x\n\nRelease: none\n\n## Reviewers\n- a\n\n### Product owner\nAccepted.\n";
         let shell = Recorder::new(vec![
-            Recorder::ok("clm-7-a-change\n"),
+            Recorder::ok("alex/clm-7-a-change\n"),
             Recorder::ok("https://github.com/o/r.git\n"),
             Recorder::ok(""),
             // find_pr: none; create; fix-up read and edit.
@@ -851,7 +852,7 @@ mod tests {
         let rejected = failed(&format!(
             "To https://x-access-token:{TOKEN}@github.com/o/r\n ! [rejected] clm-7-a-change -> clm-7-a-change (non-fast-forward)\nerror: failed to push some refs"
         ));
-        let shell = Recorder::new(vec![Recorder::ok("clm-7-a-change\n"), Recorder::ok("https://github.com/o/r.git\n"), rejected]);
+        let shell = Recorder::new(vec![Recorder::ok("alex/clm-7-a-change\n"), Recorder::ok("https://github.com/o/r.git\n"), rejected]);
         let tok = token;
         let outcome = publisher(&shell, &tok).push_branch(Path::new("/w/clm-7"), BRANCH);
         let PushOutcome::Rejected(why) = outcome else { panic!("{outcome:?}") };
@@ -867,7 +868,7 @@ mod tests {
         let stderr = format!(
             "fatal: unable to access 'https://x-access-token:{TOKEN}@github.com/o/r/': The requested URL returned error: 403\nremote: password={TOKEN} Bearer {TOKEN} x-access-token\nhttps://bob:hunter2@example.com/x"
         );
-        let shell = Recorder::new(vec![Recorder::ok("clm-7-a-change\n"), Recorder::ok("https://github.com/o/r.git\n"), failed(&stderr)]);
+        let shell = Recorder::new(vec![Recorder::ok("alex/clm-7-a-change\n"), Recorder::ok("https://github.com/o/r.git\n"), failed(&stderr)]);
         let tok = token;
         let PushOutcome::Rejected(why) = publisher(&shell, &tok).push_branch(Path::new("/w/clm-7"), BRANCH) else { panic!() };
         for needle in [TOKEN, "hunter2", "x-access-token", "bob:"] {
@@ -883,10 +884,17 @@ mod tests {
 
         // A failed token command is a hand-back and says why, without inventing a push.
         let failing = || -> Result<Secret, String> { Err("factory.py token failed (status Some(1)): boom".to_string()) };
-        let shell = Recorder::new(vec![Recorder::ok("clm-7-a-change\n")]);
+        let shell = Recorder::new(vec![Recorder::ok("alex/clm-7-a-change\n")]);
         let PushOutcome::Rejected(why) = publisher(&shell, &failing).push_branch(Path::new("/w/clm-7"), BRANCH) else { panic!() };
         assert!(why.contains("boom"), "{why}");
         assert_eq!(shell.calls.borrow().len(), 1, "nothing was pushed");
+    }
+
+    #[test]
+    fn an_issue_s_branch_may_start_with_its_owner() {
+        for branch in ["clm-7-a-change", "alex/clm-7-a-change", "alex-l2/clm-7-a-change"] {
+            assert_eq!(branch_number(branch), Some(7), "{branch}");
+        }
     }
 
     #[test]
@@ -904,6 +912,13 @@ mod tests {
             ("/w/clm-7", "clm-70-a"),
             ("/w/clm-7", "-clm-7-a"),
             ("/w/clm-7", "refs/heads/clm-7-a"),
+            ("/w/clm-7", "integration/clm-7-a"),
+            ("/w/clm-7", "a/b/clm-7-a"),
+            ("/w/clm-7", "/clm-7-a"),
+            ("/w/clm-7", "-x/clm-7-a"),
+            ("/w/clm-7", "a b/clm-7-a"),
+            ("/w/clm-7", "alex/feature"),
+            ("/w/clm-8", "alex/clm-7-a-change"),
             ("/w/clm-7", "clm-7-a..b"),
             ("/w/clm-7", ""),
             ("/w/clm-8", "clm-7-a-change"),
