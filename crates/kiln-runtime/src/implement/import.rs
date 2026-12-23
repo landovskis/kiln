@@ -153,6 +153,43 @@ pub fn import_bundle(
     scratch: &Path,
     ctx: &ImportCtx,
 ) -> Result<Imported, ImportRefusal> {
+    let tip = checked_tip(git, mode, bundle, expect_head, limits, scratch, ctx, &|tip| git.ff_only(tip).map_err(failed("fast-forwarding the worktree")))?;
+    let head = git.rev_parse("HEAD").map_err(failed("reading the new head"))?;
+    let commits = if tip.is_some() { git.rev_list(&format!("{expect_head}..{head}")).map_err(failed("listing the imported commits"))? } else { Vec::new() };
+    Ok(Imported { head, commits })
+}
+
+/// Keeps the commits of an implementer's `bundle` at the ref `name`, for a person, after the same checks as a green import. The
+/// branch, the worktree and its index stay as they are. The kept commits, oldest first; none when the bundle changes nothing.
+pub fn keep_bundle(
+    git: &GitHost,
+    bundle: &[u8],
+    expect_head: &str,
+    limits: &ImportLimits,
+    scratch: &Path,
+    ctx: &ImportCtx,
+    name: &str,
+) -> Result<Vec<String>, ImportRefusal> {
+    let keep = |tip: &str| git.keep_disputed(name, tip).map_err(failed("keeping the commits"));
+    match checked_tip(git, Mode::Green, bundle, expect_head, limits, scratch, ctx, &keep)? {
+        Some(tip) => git.rev_list(&format!("{expect_head}..{tip}")).map_err(failed("listing the kept commits")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Fetches the bundle into a private ref, runs the checks of `mode` on its commits and hands the tip to `land` while that ref still
+/// holds it. `None`, and `land` not called, when the bundle changes nothing.
+#[allow(clippy::too_many_arguments)]
+fn checked_tip(
+    git: &GitHost,
+    mode: Mode,
+    bundle: &[u8],
+    expect_head: &str,
+    limits: &ImportLimits,
+    scratch: &Path,
+    ctx: &ImportCtx,
+    land: &dyn Fn(&str) -> Result<(), ImportRefusal>,
+) -> Result<Option<String>, ImportRefusal> {
     if !is_full_sha(expect_head) {
         return refuse("import failed: the expected head is not a full lowercase sha");
     }
@@ -198,7 +235,7 @@ pub fn import_bundle(
     let head = git.rev_parse("HEAD").map_err(failed("reading the worktree head"))?;
     // Already in the worktree (a second import of the same bundle): nothing to do, and nothing was changed.
     if git.merge_base(&tip, &head).is_ok_and(|base| base == tip) {
-        return Ok(Imported { head, commits: Vec::new() });
+        return Ok(None);
     }
     if head != expect_head {
         return refuse("the worktree head moved since the station started");
@@ -269,13 +306,10 @@ pub fn import_bundle(
         return Err(ImportRefusal(faults));
     }
     if entries.is_empty() {
-        return Ok(Imported { head: head.clone(), commits: Vec::new() });
+        return Ok(None);
     }
-
-    git.ff_only(&tip).map_err(failed("fast-forwarding the worktree"))?;
-    let new_head = git.rev_parse("HEAD").map_err(failed("reading the new head"))?;
-    let commits = git.rev_list(&format!("{expect_head}..{new_head}")).map_err(failed("listing the imported commits"))?;
-    Ok(Imported { head: new_head, commits })
+    land(&tip)?;
+    Ok(Some(tip))
 }
 
 #[cfg(test)]
@@ -432,6 +466,32 @@ mod tests {
         assert_eq!(git(&w.repo, &["status", "--porcelain"]), "");
         assert_eq!(git(&w.repo, &["for-each-ref", "refs/kiln"]), "");
         w.assert_scratch_empty();
+    }
+
+    #[test]
+    fn a_disputed_bundle_is_checked_and_kept_off_the_branch() {
+        const KEPT: &str = "refs/kiln/disputed/clm-7";
+        let w = World::new();
+        let shell = RealShell { interrupted: || false };
+        let keep = |bundle: &[u8]| keep_bundle(&w.host(&shell), bundle, &w.base, &limits(), &w.scratch, &ImportCtx::default(), KEPT);
+        // The checks of a green import hold: a commit that says it is the red one is refused, and nothing is kept.
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { todo!() }\n", "stub\n\nFactory-Red: CLM-7");
+        assert!(mentions(&keep(&w.bundle()).unwrap_err().0, "Factory-Red"));
+        assert_eq!(git(&w.repo, &["for-each-ref", "refs/kiln"]), "");
+        git(&w.station, &["reset", "-q", "--hard", &w.base]);
+        for content in ["pub fn f() { g() }\n", "pub fn f() { h() }\n"] {
+            // The second dispute replaces what the first one kept.
+            git(&w.station, &["reset", "-q", "--hard", &w.base]);
+            let tip = commit_file(&w.station, "src/lib.rs", content, "code");
+            assert_eq!(keep(&w.bundle()).unwrap(), std::slice::from_ref(&tip));
+            assert_eq!(git(&w.repo, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/kiln"]), format!("{KEPT} {tip}"));
+            assert_eq!(git(&w.repo, &["rev-parse", "HEAD"]), w.base, "the branch stays");
+            assert_eq!(git(&w.repo, &["status", "--porcelain"]), "");
+        }
+        w.assert_scratch_empty();
+        // What the hand-back tells a person to run brings the code back.
+        git(&w.repo, &["cherry-pick", &format!("{}..{KEPT}", &w.base[..12])]);
+        assert_eq!(std::fs::read_to_string(w.repo.join("src/lib.rs")).unwrap(), "pub fn f() { h() }\n");
     }
 
     const HIDING_PATHS: [&str; 5] = ["x", "docs/x", "scripts/evil", ".github/x", "tests/e2e/tests/x"];

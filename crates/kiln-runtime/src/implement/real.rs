@@ -30,7 +30,7 @@ use crate::git::host::GitHost;
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement::evidence::{self, Env as EvidenceEnv, NewTest, Request as EvidenceRequest, plan_capture, read_page_facts};
 use crate::implement::hooks;
-use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
+use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle, keep_bundle};
 use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot,
     TestsReq, WorkGit, Written,
@@ -584,6 +584,11 @@ impl WorkGit for HostWork<'_> {
     fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal> {
         let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
         import_bundle(&git, mode, bundle, expect_head, &self.limits, self.scratch, ctx)
+    }
+
+    fn keep_disputed(&self, dir: &Path, bundle: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal> {
+        let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
+        keep_bundle(&git, bundle, expect_head, &self.limits, self.scratch, ctx, name)
     }
 
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String> {

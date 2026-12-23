@@ -262,6 +262,8 @@ fn check(args: &[String]) -> Result<()> {
         // One blob by `<rev>:<path>` (`blob_size`, `blob_text`): never `git show`, whose textconv could run a driver.
         ["cat-file", "-s" | "blob", object] => blob_object(object),
         ["update-ref", "-d", name] => plain(name) && name.starts_with("refs/kiln/"),
+        // `keep_disputed` only: one issue's commits kept off its branch.
+        ["update-ref", name, sha] => name.strip_prefix("refs/kiln/disputed/").is_some_and(|n| !n.contains('/') && evidence_folder(n)) && is_sha(sha),
         // Only `rebase_onto`'s own conflict path builds this; no public method takes arguments.
         ["rebase", "--abort"] => true,
         ["rebase", base] => plain(base),
@@ -500,6 +502,11 @@ impl GitHost<'_> {
 
     pub fn ff_only(&self, to: &str) -> Result<()> {
         self.git(&["merge", "--ff-only", to]).map(drop)
+    }
+
+    /// Points `refs/kiln/disputed/clm-<n>` at a full sha, over what an earlier dispute of the issue left there; no other ref can be set.
+    pub fn keep_disputed(&self, name: &str, sha: &str) -> Result<()> {
+        self.git(&["update-ref", name, sha]).map(drop)
     }
 
     /// Deletes a ref under `refs/kiln/` (the private import refs); no other ref can be deleted.
@@ -1471,6 +1478,19 @@ mod tests {
         assert_eq!(in_wt.current_branch().unwrap(), "kiln/issue-1");
         let git_dir = in_wt.git_dir().unwrap();
         assert!(git_dir.is_absolute() && git_dir.is_dir() && git_dir != canon.join(".git"), "{git_dir:?}");
+    }
+
+    #[test]
+    fn only_an_issue_s_disputed_ref_can_be_set() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let ok = |name: &str, to: &str| check(&strings(&["update-ref", name, to])).is_ok();
+        assert!(ok("refs/kiln/disputed/clm-63", sha));
+        for name in
+            ["refs/heads/main", "refs/kiln/import/x", "refs/kiln/disputed/", "refs/kiln/disputed/main", "refs/kiln/disputed/clm-63/x", "HEAD", "--stdin"]
+        {
+            assert!(!ok(name, sha), "{name}");
+        }
+        assert!(!ok("refs/kiln/disputed/clm-63", "HEAD") && !ok("refs/kiln/disputed/clm-63", "-d"));
     }
 
     #[test]

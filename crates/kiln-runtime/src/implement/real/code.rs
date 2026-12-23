@@ -401,7 +401,7 @@ mod tests {
         let dispute = r#"{"dispute":{"test":"t","asserts":"a","why":"w","should":"s"}}"#;
         let (ran, _) = run_implement(dispute, true);
         let Ran::Done(written) = ran else { panic!("{ran:?}") };
-        assert!(matches!(written.answer, ImplementAnswer::Dispute(_)));
+        assert!(matches!(written.answer, ImplementAnswer::Dispute(_)) && written.bundle.is_some(), "with the commits made before it");
     }
 
     #[test]

@@ -671,6 +671,13 @@ impl WorkGit for World {
         Ok(Imported { head: head.clone(), commits: vec![head] })
     }
 
+    fn keep_disputed(&self, _: &Path, _: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal> {
+        self.call(&format!("keep_disputed {name}"));
+        let s = self.s.borrow();
+        assert_eq!((s.wt.as_deref(), ctx.red_key), (Some(expect_head), None));
+        if s.import_refused { Err(ImportRefusal(vec!["a symlink".into()])) } else { Ok(vec![sha(70), sha(71)]) }
+    }
+
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
         Ok(vec!["website/docs/a.md".into()])
     }

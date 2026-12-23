@@ -649,6 +649,26 @@ fn a_dispute_is_handed_back_whole() {
 }
 
 #[test]
+fn the_commits_of_a_dispute_are_kept_off_the_branch_and_the_hand_back_says_where() {
+    let disputed = |import_refused: bool| {
+        let rig = at_red();
+        let head = rig.w.s.borrow().wt.clone().unwrap();
+        rig.w.s.borrow_mut().import_refused = import_refused;
+        // Longer than a hand-back shows: where the commits are must not be what is cut off.
+        let dispute = Dispute { test: "t".into(), asserts: "a".into(), why: "w".repeat(10_000), should: "s".into() };
+        rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: Some(vec![1]) }));
+        assert_eq!(rig.run().handed_back, 1);
+        assert_eq!((rig.w.called("keep_disputed refs/kiln/disputed/clm-7"), rig.w.called("import"), rig.w.called("green")), (1, 0, 0));
+        assert_eq!(rig.w.s.borrow().wt.as_ref(), Some(&head), "the branch stays at the red commit");
+        (handed_back_text(&rig), head)
+    };
+    let (text, head) = disputed(false);
+    assert!(text.contains("2 commit(s)") && text.contains(&format!("`git cherry-pick {}..refs/kiln/disputed/clm-7`", &head[..12])), "{text}");
+    let (text, _) = disputed(true);
+    assert!(text.contains("could not be kept") && text.contains("a symlink") && !text.contains("cherry-pick"), "{text}");
+}
+
+#[test]
 fn a_green_fail_goes_back_with_the_problems_and_hands_back_at_the_limit() {
     let rig = at_red();
     let limit = rig.cfg.rounds_green;
