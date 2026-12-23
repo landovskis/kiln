@@ -184,6 +184,8 @@ pub trait WorkGit {
     /// Owes the workspace's setup again (a gate found the site not set up).
     fn owe_setup(&self, issue: &WorkIssue, dir: &Path) -> Result<(), String>;
     fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
+    /// Keeps the commits of an implementer that disputed a test at the ref `name`, off the branch, after the checks of a green import.
+    fn keep_disputed(&self, dir: &Path, bundle: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal>;
     /// The paths the branch changes against `origin/<base>` that exist at the head: a deleted path is not in it.
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String>;
     /// The last commit of the branch (after `origin/<base>`) whose message has the line `Factory-Red: <key>`: the red commit as it is

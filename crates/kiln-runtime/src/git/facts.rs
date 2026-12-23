@@ -53,8 +53,10 @@ impl GitSource for GitFacts {
         let range = format!("{base}..HEAD");
         let mut history: BTreeSet<String> = git(&dir, &["rev-list", &range])?.lines().map(str::to_string).collect();
         history.insert(head.clone());
-        let trailers = git(&dir, &["log", "--format=%(trailers:key=Factory-Red,valueonly)", &range])?;
-        Ok(Some(WorktreeFacts { commits_after_base: head != base, red_trailer: trailers.lines().any(|l| l.trim() == identifier), history, head }))
+        // The whole line anywhere in the message, as `last_red_commit` and the import read it, not git's own trailer block.
+        let messages = git(&dir, &["log", "--format=%B", &range])?;
+        let red_line = format!("Factory-Red: {identifier}");
+        Ok(Some(WorktreeFacts { commits_after_base: head != base, red_trailer: messages.lines().any(|l| l == red_line), history, head }))
     }
 }
 
@@ -129,6 +131,19 @@ mod tests {
         assert_eq!(wt.history, [first, head].into_iter().collect());
         assert!(!wt.history.contains(&base), "the base itself is not branch history");
         assert!(wt.red_trailer);
+    }
+
+    #[test]
+    fn the_red_line_counts_wherever_the_message_has_it() {
+        let (_tmp, worktrees, base) = setup();
+        let dir = worktrees.join("clm-12");
+        // As the test-writer commits: git's own trailer block is the last paragraph alone.
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "Red\n\nFactory-Red: CLM-12\n\nCo-Authored-By: A <a@example.com>"]);
+        let facts = GitFacts::new(worktrees);
+        assert!(facts.worktree("CLM-12").unwrap().unwrap().red_trailer);
+        assert!(facts.last_red_commit(&dir, "CLM-12", &base).is_some(), "both readers agree");
+        git(&dir, &["commit", "-q", "--amend", "--allow-empty", "-m", "Red\n\nNot a Factory-Red: CLM-12 line"]);
+        assert!(!facts.worktree("CLM-12").unwrap().unwrap().red_trailer);
     }
 
     #[test]

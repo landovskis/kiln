@@ -29,6 +29,8 @@ use crate::shared::source::IssueText;
 
 /// The step name of the green gate's lease.
 const GATE: &str = "green";
+/// The most characters of the reasons a dispute's commits could not be kept, so that the dispute after them is still shown.
+const KEPT_REASONS: usize = 1000;
 
 /// The file of the implementer's notes for the head it reported, under the issue's scratch folder: keyed by the head, so the notes
 /// of an earlier round (a file a kill left behind) are never recorded for a later head.
@@ -107,11 +109,28 @@ fn red_commit(env: &ImplementEnv, cx: &Ctx) -> Result<String, End> {
     })
 }
 
-fn dispute_text(d: &Dispute) -> String {
+/// The hand-back of a dispute. `kept` says what became of the commits; it comes before the dispute, whose length a hand-back may cut.
+fn dispute_text(d: &Dispute, kept: &str) -> String {
     format!(
-        "The implementer disputes a test and stopped; a person decides.\nTest: {}\nIt asserts: {}\nWhy it holds that wrong: {}\nWhat it should assert: {}",
+        "The implementer disputes a test and stopped; a person decides.\n{kept}\nTest: {}\nIt asserts: {}\nWhy it holds that wrong: {}\nWhat it should assert: {}",
         d.test, d.asserts, d.why, d.should
     )
+}
+
+/// Keeps the commits an implementer made before it disputed a test, and says where. They stay off the branch: the tests below them
+/// are still wrong, and a branch past the red commit would go to the green gate. Commits that cannot be kept do not stop the hand-back.
+fn keep_disputed(env: &ImplementEnv, cx: &Ctx, bundle: Option<&[u8]>) -> String {
+    let Some(bundle) = bundle else { return "It made no commits.".to_string() };
+    let name = format!("refs/kiln/disputed/{}", cx.id.to_lowercase());
+    match env.git.keep_disputed(&cx.ws.dir, bundle, &cx.head, &ImportCtx { plan: &cx.plan, red_key: None }, &name) {
+        Ok(commits) if commits.is_empty() => "Its commits changed nothing.".to_string(),
+        Ok(commits) => format!(
+            "Its {} commit(s) are kept off the branch, at `{name}`. Correct the test in the red commit itself, keeping its `Factory-Red:` line, then `git cherry-pick {}..{name}` in the issue's worktree brings them back for the green gate.",
+            commits.len(),
+            cx.head.chars().take(12).collect::<String>()
+        ),
+        Err(ImportRefusal(reasons)) => format!("Its commits could not be kept: {}", reasons.join("; ").chars().take(KEPT_REASONS).collect::<String>()),
+    }
 }
 
 /// Step 3: the implementer, its commits through the import checks. `problems` is the green gate's report, or the round's findings
@@ -139,7 +158,7 @@ pub(super) fn build_round(env: &ImplementEnv, cx: &Ctx, problems: Option<&str>, 
     let written = ask(env, cx.id, "implementer", || env.stations.implement(&brief, &given, problems.as_deref()))?;
     let done = match written.answer {
         ImplementAnswer::Dispute(dispute) => {
-            return handed(env, cx.id, label, None, &defused(&dispute_text(&dispute)));
+            return handed(env, cx.id, label, None, &defused(&dispute_text(&dispute, &keep_disputed(env, cx, written.bundle.as_deref()))));
         }
         ImplementAnswer::Done(done) => done,
     };

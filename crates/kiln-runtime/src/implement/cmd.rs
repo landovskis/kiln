@@ -646,6 +646,9 @@ impl WorkGit for Idle {
     fn import(&self, _: &Path, _: Mode, _: &[u8], _: &str, _: &ImportCtx) -> Result<Imported, ImportRefusal> {
         Err(ImportRefusal(vec![IDLE.to_string()]))
     }
+    fn keep_disputed(&self, _: &Path, _: &[u8], _: &str, _: &ImportCtx, _: &str) -> Result<Vec<String>, ImportRefusal> {
+        Err(ImportRefusal(vec![IDLE.to_string()]))
+    }
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {
         idle()
     }
