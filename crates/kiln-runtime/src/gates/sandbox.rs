@@ -1466,6 +1466,10 @@ mod tests {
         let build = include_str!("../../sandbox/build-image.sh");
         assert!(build.contains("tests/e2e/package-lock.json") && build.contains("PLAYWRIGHT_VERSION=$playwright"), "in build-image.sh");
         assert!(script.contains("$MAIN_MOUNT/tests/e2e/package-lock.json") && script.contains("/opt/kiln/playwright-version"), "in provision.sh");
+        // The Rust the served repository pins: a gate may not download one, so without it no cargo command starts there.
+        assert!(image.contains("rustup toolchain install \"$RUST_VERSION\""), "in the Dockerfile");
+        assert!(build.contains("$main/rust-toolchain.toml") && build.contains("RUST_VERSION=$rust"), "in build-image.sh");
+        assert!(script.contains("$MAIN_MOUNT/rust-toolchain.toml") && script.contains("rustup toolchain list"), "in provision.sh");
         let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
         for tool in ["just", "git", "python3", "lsof", "pkill", "pgrep"] {
             assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
