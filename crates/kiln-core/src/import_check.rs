@@ -3,6 +3,7 @@
 //! The import is a path barrier only. The content of a changed file (`#[cfg(test)]` code in an ordinary file, say) is
 //! for `gate.py docs` and `gate.py tests` to judge.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use regex::Regex;
@@ -305,7 +306,10 @@ pub fn check_import(
         } else if old == ABSENT && new != "100644" {
             faults.push(format!("{path}: a new file with mode {new}, not 100644"));
         }
-        let exact = decide(mode, path, deleted, stub_only);
+        // One proof for each entry, of the path the change holds: the case variant below names no file to read.
+        let proof = OnceCell::new();
+        let proven = |_: &str| *proof.get_or_init(|| stub_only(path));
+        let exact = decide(mode, path, deleted, &proven);
         if let Some(why) = exact {
             faults.push(format!("{path}: {why}"));
         }
@@ -313,7 +317,7 @@ pub fn check_import(
         // here, so ASCII lowercasing is the folding. A crate folder `Tests/` is refused too: accepted false refusal.
         let lower = path.to_ascii_lowercase();
         if lower != *path
-            && let Some(why) = decide(mode, &lower, deleted, stub_only)
+            && let Some(why) = decide(mode, &lower, deleted, &proven)
             && exact != Some(why)
         {
             faults.push(format!("{path}: a case variant of {lower}, which is refused ({why})"));
@@ -436,6 +440,17 @@ mod tests {
             added("crates/x/src/new.rs"),
         ];
         assert_eq!(red(&entries, &stubs_in(&["crates/x/src/lib.rs", "crates/x/src/new.rs"])), Ok(()));
+    }
+    #[test]
+    fn red_proves_stubs_only_of_the_path_in_the_change() {
+        // The lowercased variant is checked against the guarded paths, but it names no file of the change to read.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let proof = |p: &str| {
+            asked.borrow_mut().push(p.to_string());
+            p == "crates/x/src/New.rs"
+        };
+        assert_eq!(red(&[added("crates/x/src/New.rs")], &proof), Ok(()));
+        assert_eq!(*asked.borrow(), ["crates/x/src/New.rs"]);
     }
     #[test]
     fn red_refuses_source_beyond_stubs() {
