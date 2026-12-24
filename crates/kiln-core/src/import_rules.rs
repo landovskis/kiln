@@ -743,9 +743,57 @@ pub fn is_json_additions(old: &str, new: &str) -> bool {
     !has_duplicate_key(new) && json_contains(&parsed, &old)
 }
 
+/// The manifest of a crate that is not there yet, holding nothing but the package and crates of this repository: no
+/// build script, target or registry dependency of its own, which the implementer adds as the plan names them.
+fn is_new_crate_manifest(old: &str, new: &str) -> bool {
+    const PACKAGE: &[&str] = &["name", "version", "edition", "publish", "description", "license"];
+    let Ok(manifest) = new.parse::<toml::Table>() else {
+        return false;
+    };
+    let is_local = |dependency: &toml::Value| {
+        dependency.as_table().is_some_and(|keys| {
+            keys.len() == 1
+                && (keys.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+                    || keys.get("path").and_then(toml::Value::as_str).and_then(|p| p.strip_prefix("../")).is_some_and(|name| !name.contains(['/', '.'])))
+        })
+    };
+    old.is_empty()
+        && manifest.contains_key("package")
+        && manifest.iter().all(|(name, value)| {
+            value.as_table().is_some_and(|table| match name.as_str() {
+                "package" => table.keys().all(|key| PACKAGE.contains(&key.as_str())),
+                "dependencies" | "dev-dependencies" => table.values().all(is_local),
+                _ => false,
+            })
+        })
+}
+
+/// Whether the lock `new` is `old` plus packages of this repository: one with no `source` cannot be fetched from anywhere.
+fn is_local_lock_additions(old: &str, new: &str) -> bool {
+    let read = |text: &str| {
+        let mut lock = text.parse::<toml::Table>().ok()?;
+        let Some(toml::Value::Array(packages)) = lock.remove("package") else {
+            return None;
+        };
+        Some((lock, packages))
+    };
+    let (Some((old_rest, old_packages)), Some((new_rest, mut added))) = (read(old), read(new)) else {
+        return false;
+    };
+    for package in &old_packages {
+        let Some(at) = added.iter().position(|p| p == package) else {
+            return false;
+        };
+        added.remove(at);
+    }
+    old_rest == new_rest
+        && added.iter().all(|p| p.as_table().is_some_and(|keys| keys.keys().all(|k| ["name", "version", "dependencies"].contains(&k.as_str()))))
+}
+
 /// What the red commit may do to `path`, from its old and new content: the one proof the host hands `check_import` as
 /// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other
-/// Rust file takes stubs only. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
+/// Rust file takes stubs only. A new crate takes its bare manifest and lock entry, without which its tests do not
+/// compile. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
     if crate::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
@@ -753,6 +801,10 @@ pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
         is_fluent_additions(old, new)
     } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
+    } else if crate::import_check::glob("crates/*/Cargo.toml", path) {
+        is_new_crate_manifest(old, new)
+    } else if path == "Cargo.lock" {
+        is_local_lock_additions(old, new)
     } else {
         false
     }
@@ -1645,6 +1697,42 @@ mod tests {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
     }
+    const PACKAGE: &str = "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+
+    #[test]
+    fn a_new_crate_brings_a_bare_manifest() {
+        let new = |extra: &str| is_red_change("crates/x/Cargo.toml", "", &format!("{PACKAGE}{extra}"));
+        for extra in ["", "\n[dependencies]\n", "\n[dependencies]\ny = { path = \"../y\" }\n\n[dev-dependencies]\nz = { workspace = true }\n"] {
+            assert!(new(extra), "{extra}");
+        }
+        for extra in [
+            "build = \"run.sh\"\n",
+            "\n[dependencies]\nzip = \"2\"\n",
+            "\n[dependencies]\ny = { git = \"https://example.com/y\" }\n",
+            "\n[dependencies]\ny = { path = \"../../y\" }\n",
+            "\n[lib]\nproc-macro = true\n",
+            "\n[profile.release]\nlto = true\n",
+            "\nnot toml",
+        ] {
+            assert!(!new(extra), "{extra}");
+        }
+        assert!(!is_red_change("crates/x/Cargo.toml", PACKAGE, &format!("{PACKAGE}\n[dependencies]\n")), "an old manifest");
+        assert!(!is_red_change("Cargo.toml", "", PACKAGE), "not a crate's folder");
+        assert!(!is_red_change("crates/x/y/Cargo.toml", "", PACKAGE), "not directly under crates");
+    }
+
+    #[test]
+    fn the_lock_takes_only_packages_of_this_repository() {
+        let old = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\nchecksum = \"c\"\n";
+        let with = |extra: &str| is_red_change("Cargo.lock", old, &format!("{old}{extra}"));
+        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\n"));
+        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"a\",\n]\n"));
+        assert!(!with("\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n"), "from a registry");
+        assert!(!with("\n[patch]\n"), "another table");
+        assert!(!is_red_change("Cargo.lock", old, &old.replace("1.0.0", "1.0.1")), "an old package changed");
+        assert!(!is_red_change("Cargo.lock", old, "version = 4\n"), "an old package gone");
+    }
+
     #[test]
     fn only_rust_and_the_named_files_take_additions() {
         for (path, line) in [("x/index.html", "// <script>evil()</script>"), ("x/run.sh", "type $(evil);"), ("x/a.js", "  verify: false,"), ("Cargo.toml", "")]
