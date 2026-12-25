@@ -1369,9 +1369,10 @@ mod tests {
         assert!(!log.borrow().iter().any(|l| l.contains("psql")), "{:?}", log.borrow());
         // A drop that fails is told, and the container's removal still counts.
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
+        let gone = || out(1, "", "Error response from daemon: No such container: kiln-postgres\n");
+        let fake = Fake::new(&log, vec![ok(), gone(), gone()]);
         assert_eq!(db_docker(&fake, &log).remove("kiln-gate-1-a"), Ok(()));
-        assert_eq!(*log.borrow(), ["docker rm --force kiln-gate-1-a", "net forget kiln-gate-1-a", PSQL]);
+        assert_eq!(*log.borrow(), ["docker rm --force kiln-gate-1-a", "net forget kiln-gate-1-a", PSQL, PSQL]);
     }
 
     #[test]

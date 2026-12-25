@@ -41,7 +41,7 @@ const PSQL_TIMEOUT: Duration = Duration::from_secs(60);
 /// What `psql` says (with `VERBOSITY=verbose`) when the database to create is already there.
 const DUPLICATE_DATABASE: &str = "ERROR:  42P04:";
 /// The databases a work item's role owns that Kiln drops with it, as a Postgres pattern; `droppable` checks again.
-const DROPPABLE_PATTERN: &str = "^(kiln_db_|_sqlx_test_)[a-z0-9_]+$";
+const DROPPABLE_PATTERN: &str = "^(kiln_db_[a-z0-9_]+|_sqlx_test_[A-Za-z0-9_]+)$";
 /// The roles the sweep may drop, as a Postgres pattern; checked again here.
 const ROLE_PATTERN: &str = "^kiln_wi_[a-z0-9_]+$";
 /// The most connections a role may be given.
@@ -217,16 +217,22 @@ impl<R: CommandRunner> Db<R> {
                 quote_literal(&database)
             ),
             &[],
-        )?;
-        let mut sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\n", quote_ident(&database)?);
+        );
+        // The sandbox's own database goes whatever the listing said: the role's code can make it fail.
+        let mut outcome = self.psql(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\n", quote_ident(&database)?), &[]).map(drop);
+        let listing = match listing {
+            Ok(listing) => listing,
+            Err(e) => return outcome.and(Err(e)),
+        };
         for line in listing.lines() {
             if let Some(("t", name)) = line.split_once('|')
                 && let Some(name) = unhex(name).filter(|n| droppable(n) && n.starts_with(SQLX_TEST_PREFIX))
             {
-                sql.push_str(&format!("DROP DATABASE IF EXISTS {};\n", quote_ident(&name)?));
+                let dropped = self.psql(&format!("DROP DATABASE IF EXISTS {};\n", quote_ident(&name)?), &[]).map(drop);
+                outcome = outcome.and(dropped);
             }
         }
-        self.psql(&sql, &[]).map(drop)
+        outcome
     }
 
     /// Drops every database the work item's role owns (its sandboxes' and those `#[sqlx::test]` made), then the role.
@@ -447,12 +453,18 @@ fn check_name(name: &str) -> Result<(), String> {
 
 /// A database a work item's role owns that Kiln drops with it: a sandbox's, or one `#[sqlx::test]` made.
 fn droppable(name: &str) -> bool {
-    check_name(name).is_ok() && (name.starts_with(DATABASE_PREFIX) || name.starts_with(SQLX_TEST_PREFIX))
+    // sqlx's own names are base64 in both cases; Kiln's are lowercase.
+    match name.strip_prefix(SQLX_TEST_PREFIX) {
+        Some(rest) => !rest.is_empty() && name.len() <= MAX_NAME && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        None => name.starts_with(DATABASE_PREFIX) && check_name(name).is_ok(),
+    }
 }
 
 /// The name as an SQL identifier, checked first.
 fn quote_ident(name: &str) -> Result<String, String> {
-    check_name(name)?;
+    if !droppable(name) {
+        check_name(name)?;
+    }
     Ok(format!("\"{}\"", name.replace('"', "\"\"")))
 }
 
@@ -647,7 +659,7 @@ mod tests {
         let fake = Fake::answering(vec![out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
         assert_eq!(db(&fake).ensure_role("WI-12").unwrap_err(), "the Postgres container kiln-postgres is not running");
 
-        let fake = Fake::answering(vec![Err(SandboxError::TimedOut)]);
+        let fake = Fake::answering(vec![Err(SandboxError::TimedOut), Err(SandboxError::TimedOut)]);
         assert_eq!(db(&fake).drop_database("kiln-gate-1-a").unwrap_err(), "psql in kiln-postgres timed out after 60s");
     }
 
@@ -691,26 +703,66 @@ mod tests {
     fn dropping_a_sandbox_database_takes_the_unused_test_databases_of_its_role() {
         let db_name = format!("kiln_db_kiln_gate_1_a_{}", hash("kiln-gate-1-a"));
         // The listing is the role's own code's to fill: another sandbox's database or an odd name is not dropped from it.
-        let listing = owned(&["_sqlx_test_1", "kiln_db_other", "_sqlx_test_x\ny", "_sqlx_test_2"]);
-        let fake = Fake::answering(vec![ok(&listing), ok("")]);
+        let listing = owned(&[
+            "_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt",
+            "kiln_db_other",
+            "_sqlx_test_x\ny",
+            "_sqlx_test_yXan7NftUocO6pPUAZjqlMsYD0Az4j58odfpghVDVg6UkVvzm58w",
+        ]);
+        let fake = Fake::answering(vec![ok(&listing), ok(""), ok(""), ok("")]);
         db(&fake).drop_database("kiln-gate-1-a").unwrap();
         let asked = fake.stdin(0);
         assert!(asked.contains(&format!("SELECT datdba FROM pg_database WHERE datname = '{db_name}'")), "{asked}");
         assert!(asked.contains("NOT EXISTS (SELECT 1 FROM pg_stat_activity"), "one in use is left: {asked}");
+        // Each on its own call: one that cannot go does not keep the others.
+        let drops: Vec<String> = (1..fake.count()).map(|i| fake.stdin(i)).collect();
         assert_eq!(
-            fake.stdin(1),
-            format!(
-                "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n\
-                 DROP DATABASE IF EXISTS \"_sqlx_test_1\";\n\
-                 DROP DATABASE IF EXISTS \"_sqlx_test_2\";\n"
-            )
+            drops,
+            [
+                format!("DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n"),
+                "DROP DATABASE IF EXISTS \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\";\n".to_string(),
+                "DROP DATABASE IF EXISTS \"_sqlx_test_yXan7NftUocO6pPUAZjqlMsYD0Az4j58odfpghVDVg6UkVvzm58w\";\n".to_string(),
+            ]
         );
+    }
+
+    #[test]
+    fn a_listing_or_a_test_database_that_fails_does_not_keep_the_other_drops() {
+        let fake = Fake::answering(vec![out(3, "", "psql:<stdin>:1: ERROR:  22021: invalid byte sequence\n"), ok("")]);
+        let err = db(&fake).drop_database("kiln-gate-1-a").unwrap_err();
+        assert!(err.contains("22021"), "{err}");
+        assert!(fake.stdin(1).ends_with("WITH (FORCE);\n"), "the sandbox's own database still goes");
+
+        let listing = owned(&["_sqlx_test_Ab", "_sqlx_test_Cd"]);
+        let fake = Fake::answering(vec![ok(&listing), ok(""), out(3, "", "psql:<stdin>:1: ERROR:  55006: being accessed\n"), ok("")]);
+        let err = db(&fake).drop_database("kiln-gate-1-a").unwrap_err();
+        assert!(err.contains("55006") && fake.count() == 4, "{err}");
+    }
+
+    #[test]
+    fn only_a_test_database_may_be_named_in_both_cases() {
+        for name in ["_sqlx_test_q3nc0W8Xzz_nS", "_sqlx_test_1", "kiln_db_a_1"] {
+            assert!(droppable(name), "{name}");
+        }
+        let long = format!("_sqlx_test_{}", "A".repeat(53));
+        for name in
+            ["_sqlx_test_", "_sqlx_test_a\"b", "_sqlx_test_a b", "_sqlx_test_a-b", "_sqlx_test_é", "_SQLX_TEST_a", "kiln_db_A", "kiln_wi_a", "postgres", &long]
+        {
+            assert!(!droppable(name), "{name}");
+        }
     }
 
     #[test]
     fn dropping_a_work_item_drops_every_database_it_owns_then_the_role() {
         let db_name = format!("kiln_db_kiln_gate_1_a_{}", hash("kiln-gate-1-a"));
-        let fake = Fake::answering(vec![ok(&owned(&[&db_name, "_sqlx_test_1", "_sqlx_test_2"])), ok("")]);
+        let fake = Fake::answering(vec![
+            ok(&owned(&[
+                &db_name,
+                "_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt",
+                "_sqlx_test_yXan7NftUocO6pPUAZjqlMsYD0Az4j58odfpghVDVg6UkVvzm58w",
+            ])),
+            ok(""),
+        ]);
         db(&fake).drop_work_item("WI-12").unwrap();
         assert_eq!(fake.count(), 2);
         let first = fake.stdin(0);
@@ -720,7 +772,7 @@ mod tests {
         assert!(first.contains("EXCEPTION WHEN undefined_object THEN NULL;"), "a missing role is not an error: {first}");
         assert!(
             first.ends_with(&format!(
-                "SELECT d.datname ~ '^(kiln_db_|_sqlx_test_)[a-z0-9_]+$', encode(convert_to(d.datname, 'UTF8'), 'hex') \
+                "SELECT d.datname ~ '^(kiln_db_[a-z0-9_]+|_sqlx_test_[A-Za-z0-9_]+)$', encode(convert_to(d.datname, 'UTF8'), 'hex') \
                  FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba WHERE r.rolname = '{ROLE_12}' ORDER BY 2;\n"
             )),
             "{first}"
@@ -729,8 +781,8 @@ mod tests {
             fake.stdin(1),
             format!(
                 "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n\
-                 DROP DATABASE IF EXISTS \"_sqlx_test_1\" WITH (FORCE);\n\
-                 DROP DATABASE IF EXISTS \"_sqlx_test_2\" WITH (FORCE);\n\
+                 DROP DATABASE IF EXISTS \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\" WITH (FORCE);\n\
+                 DROP DATABASE IF EXISTS \"_sqlx_test_yXan7NftUocO6pPUAZjqlMsYD0Az4j58odfpghVDVg6UkVvzm58w\" WITH (FORCE);\n\
                  DROP ROLE IF EXISTS \"{ROLE_12}\";\n"
             )
         );
@@ -798,10 +850,11 @@ mod tests {
 
         // A listed database Kiln does not make, or whose name it cannot quote safely, is never dropped, nor is the role.
         let odd = "kiln_db_x\"; DROP DATABASE postgres; --";
-        let fake = Fake::answering(vec![ok(&owned(&["_sqlx_test_1", "KILN_DB_X", "app_data", odd])), ok("")]);
+        let fake =
+            Fake::answering(vec![ok(&owned(&["_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt", "KILN_DB_X", "app_data", odd])), ok("")]);
         let err = db(&fake).drop_work_item("WI-12").unwrap_err();
         assert!(err.contains("still owns databases Kiln does not drop") && err.contains("app_data"), "{err}");
-        assert_eq!(fake.stdin(1), "DROP DATABASE IF EXISTS \"_sqlx_test_1\" WITH (FORCE);\n");
+        assert_eq!(fake.stdin(1), "DROP DATABASE IF EXISTS \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\" WITH (FORCE);\n");
 
         // The sweep touches only roles of Kiln's own shape.
         let fake = Fake::answering(vec![ok(&roles(&["postgres", "app_user", "kiln_wi_X", "kiln_wi_a\"b", "kiln_wi_a\nkiln_wi_b"]))]);
@@ -816,16 +869,20 @@ mod tests {
         let victim = database_name("kiln-gate-13-a").unwrap();
         let crafted = format!("y\n{victim}");
         for listing in [
-            owned(&["_sqlx_test_1", &crafted]),
+            owned(&["_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt", &crafted]),
             // Even if the server's pattern were fooled, the name is checked again here.
-            format!("t|{}\nt|{}\n", hex(b"_sqlx_test_1"), hex(crafted.as_bytes())),
+            format!("t|{}\nt|{}\n", hex(b"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt"), hex(crafted.as_bytes())),
             // A line that is not hex is not a name.
-            format!("t|{}\nt|{victim}\n", hex(b"_sqlx_test_1")),
+            format!("t|{}\nt|{victim}\n", hex(b"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt")),
         ] {
             let fake = Fake::answering(vec![ok(&listing), ok("")]);
             let err = db(&fake).drop_work_item("WI-12").unwrap_err();
             assert!(err.contains("still owns databases Kiln does not drop"), "{err}");
-            assert_eq!(fake.stdin(1), "DROP DATABASE IF EXISTS \"_sqlx_test_1\" WITH (FORCE);\n", "{listing}");
+            assert_eq!(
+                fake.stdin(1),
+                "DROP DATABASE IF EXISTS \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\" WITH (FORCE);\n",
+                "{listing}"
+            );
         }
         // The same for the sweep's role listing: `kiln_wi_a<newline>kiln_wi_b` names no role Kiln drops.
         let fake = Fake::answering(vec![ok(&roles(&[&format!("kiln_wi_a\n{ROLE_12}")]))]);
@@ -996,7 +1053,7 @@ mod tests {
         let make_role = as_role(&container, dir.path(), &url_12, "CREATE ROLE kiln_wi_sneaky;\n");
         assert!(make_role.stderr.contains("permission denied to create role"), "NOCREATEROLE holds: {}", make_role.stderr);
         // As `#[sqlx::test]` does: the role may make databases, which drop_work_item drops with it.
-        let sqlx = as_role(&container, dir.path(), &url_12, "CREATE DATABASE _sqlx_test_1;\n");
+        let sqlx = as_role(&container, dir.path(), &url_12, "CREATE DATABASE \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\";\n");
         assert_eq!(sqlx.status, 0, "{}", sqlx.stderr);
         let own_13 = as_role(&container, dir.path(), &url_13, "SELECT 1;\n");
         assert_eq!((own_13.status, own_13.stdout.trim()), (0, "1"), "{}", own_13.stderr);
@@ -1026,14 +1083,14 @@ mod tests {
         assert_eq!(as_role(&container, dir.path(), &url_12, show).stdout, "\"$user\", public\n20s\n4MB\n");
 
         // A sandbox's test databases go with it, or another item's tests of the same names could not be made.
-        let made = as_role(&container, dir.path(), &url_12, "CREATE DATABASE _sqlx_test_1;\n");
+        let made = as_role(&container, dir.path(), &url_12, "CREATE DATABASE \"_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt\";\n");
         assert_eq!(made.status, 0, "{}", made.stderr);
         let url_6 = db.create_database("WI-13", "kiln-gate-6-a").unwrap();
-        let made = as_role(&container, dir.path(), &url_6, "CREATE DATABASE _sqlx_test_2;\n");
+        let made = as_role(&container, dir.path(), &url_6, "CREATE DATABASE \"_sqlx_test_yXan7NftUocO6pPUAZjqlMsYD0Az4j58odfpghVDVg6UkVvzm58w\";\n");
         assert_eq!(made.status, 0, "{}", made.stderr);
         db.drop_database("kiln-gate-6-a").unwrap();
         let tests_left = db.psql("SELECT string_agg(datname, ',') FROM pg_database WHERE starts_with(datname, '_sqlx_test_');\n", &[]).unwrap();
-        assert_eq!(tests_left.trim(), "_sqlx_test_1", "WI-13's is gone, and WI-12's stays");
+        assert_eq!(tests_left.trim(), "_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt", "WI-13's is gone, and WI-12's stays");
 
         // A session still open in the work item's database does not stop the drop.
         let sleeper_env = env_file(dir.path(), "sleeper.env", &format!("PGPASSWORD={password_12}\n"));
@@ -1064,7 +1121,7 @@ mod tests {
         }
 
         db.drop_work_item("WI-12").unwrap();
-        let left = db.psql(&format!("SELECT count(*) FROM pg_roles WHERE rolname = '{role_12}';\nSELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ('{db_12}', '_sqlx_test_1');\n"), &[]).unwrap();
+        let left = db.psql(&format!("SELECT count(*) FROM pg_roles WHERE rolname = '{role_12}';\nSELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ('{db_12}', '_sqlx_test_7Mc_utafiG4xTd0mvx3Bls1YA45k3mciF0UQ9fEd6_MCQdEiF_Qt');\n"), &[]).unwrap();
         assert_eq!(left, "0\n\n", "the role and every database it owned are gone");
         db.drop_work_item("WI-12").unwrap();
         db.drop_database("kiln-gate-1-a").unwrap();

@@ -565,6 +565,7 @@ deploy loops read them unchanged.
   lock). The product owner's app run is not one of these: it happens in the model station's sandbox (below).
   When a sandbox is removed, its database goes, and so do the test databases (`_sqlx_test_*`) its role owns that nothing is
   connected to: `#[sqlx::test]` names them after the test alone, so one left behind would fail that test for every other issue.
+  Gates of two issues that run at the same time can still meet: while one holds such a database, the same test fails in the other.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
