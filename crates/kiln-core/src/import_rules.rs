@@ -32,8 +32,9 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// Whether the Rust file `new` is `old` plus stubs. The items built only for tests (`without_test_items`) may change as
 /// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
 /// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
-/// with a plain value, a variant, or an arm for a new variant (`arm_lines`), in a place where it decides nothing
-/// (`Place`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
+/// with a plain value or integer arithmetic, a variant, or an arm for a new variant (`arm_lines`), in a place where it
+/// decides nothing (`Place`). A new trait, `impl` or error may stand under `async_trait` or `#[error("..")]`
+/// (`is_attribute_word`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
 /// the struct is built on one line (`one_field_a_line`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
 /// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
@@ -106,9 +107,9 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             Some(b) if is_fields_of_variant(&header) && line_around(b.open).is_some_and(|b| is_enum(&new.header(b))) => Place::Fields,
             Some(b) => Place::of_old(&new, b, &header),
         };
-        if place == Place::Fields && is_serde_word(line) {
-            // It says something of the field below it, which must be new too.
-            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_blank_or_comment(line) && !is_serde_word(line));
+        if is_attribute_word(line, place, &header) {
+            // It says something of what is below it, which must be new too.
+            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_blank_or_comment(line) && !is_attribute_word(line, place, &header));
             if !below.is_some_and(|(_, added)| *added) {
                 return Some(false);
             }
@@ -216,6 +217,20 @@ fn is_blank_or_comment(line: &str) -> bool {
 /// runs code of the change (`default = "f"` does) or touches another field (`flatten` and `rename` can).
 fn is_serde_word(line: &str) -> bool {
     matches!(line.trim(), "#[serde(skip)]" | "#[serde(default)]")
+}
+
+/// Whether an added line is an attribute a new item may stand under, where it stands: a serde word on a field, a
+/// `thiserror` message on a variant or an error type, or `async_trait` on a trait or an `impl`. A message is one plain
+/// literal, so no argument of its own runs; the caller checks that what it stands on is new.
+fn is_attribute_word(line: &str, place: Place, header: &str) -> bool {
+    static MESSAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^#\[error\("(?:[^"\\]|\\.)*"\)\]$"#).expect("a fixed pattern"));
+    let t = line.trim();
+    let is_item = matches!(place, Place::Added | Place::Items);
+    match t {
+        "#[async_trait]" | "#[async_trait::async_trait]" => is_item,
+        _ if MESSAGE.is_match(t) => is_item || place == Place::Variants && is_enum(header),
+        _ => place == Place::Fields && is_serde_word(line),
+    }
 }
 
 /// Whether an added line is a stub in its place. `is_quoting`: a literal in it holds a bracket or a semicolon.
@@ -528,9 +543,19 @@ fn variant_name(path: &str) -> &str {
 fn is_plain_constant(line: &str, names: &Names) -> bool {
     static SHAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = (.*);$").expect("a fixed pattern"));
-    SHAPE
-        .captures(line.trim())
-        .is_some_and(|c| !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && is_plain_value(&c[3]))
+    SHAPE.captures(line.trim()).is_some_and(|c| {
+        !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && (is_plain_value(&c[3]) || is_integer_sum(&c[3]))
+    })
+}
+
+/// Integer literals joined by `+`, `-` or `*`, as a size is written (`256 * 1024 * 1024`): the compiler works it out, and
+/// it can call nothing.
+fn is_integer_sum(expr: &str) -> bool {
+    static SUM: LazyLock<Regex> = LazyLock::new(|| {
+        let n = r"\d[\d_]*(?:[iu](?:8|16|32|64|128|size))?";
+        Regex::new(&format!(r"^{n}(?: [-+*] {n})+$")).expect("a fixed pattern")
+    });
+    SUM.is_match(expr)
 }
 
 /// A type, or an array of one (`[u8; 3]`).
@@ -1329,13 +1354,18 @@ mod tests {
             "const B: bool = true;",
             "const P: (u8, u8) = (1, 2);",
             "const C: char = 'x';",
+            "const MAX: usize = 256 * 1024 * 1024;",
+            "const MAX: u64 = 1_000u64 + 2 - 1;",
         ] {
             assert!(is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
         }
         for line in [
             "const MAX: u8 = compute();",
             "const MAX: u8 = A;",
-            "const MAX: u8 = 1 + 2;",
+            "const MAX: u8 = 1 + two();",
+            "const MAX: u8 = 1 * A;",
+            "const MAX: u8 = 1 + { 2 };",
+            "const MAX: u8 = 1 +;",
             "const MAX: u8 = { 1 };",
             "const MAX: u8 = 1; evil();",
             "static MAX: u8 = 1;",
@@ -1345,6 +1375,37 @@ mod tests {
         }
         assert!(!is_stub_diff(old, &format!("const LIMIT: u8 = 9;\n{old}")), "shadows a name the code uses");
     }
+    #[test]
+    fn a_new_trait_or_impl_may_be_async_trait() {
+        let old = "#[async_trait]\nimpl A for S {\n    async fn a(&self) -> u8 {\n        1\n    }\n}\n";
+        for attribute in ["#[async_trait]", "#[async_trait::async_trait]"] {
+            let new = format!("{attribute}\npub trait Api: Send + Sync {{\n    async fn get(&self) -> u8;\n}}\n");
+            assert!(is_stub_diff("", &new), "{attribute}");
+            let after = format!("{old}\n{attribute}\nimpl Api for S {{\n    async fn get(&self) -> u8 {{\n        todo!()\n    }}\n}}\n");
+            assert!(is_stub_diff(old, &after), "{attribute}");
+            let before = format!("{attribute}\nimpl Api for S {{\n    async fn get(&self) -> u8 {{\n        todo!()\n    }}\n}}\n{old}");
+            assert!(is_stub_diff(old, &before), "{attribute}");
+        }
+        let plain = "impl A for S {\n    async fn a(&self) {}\n}\n";
+        assert!(!is_stub_diff(plain, &format!("#[async_trait]\n{plain}")), "put on old code");
+        assert!(!is_stub_diff("", "#[evil]\npub trait Api {}\n"), "another attribute");
+        assert!(!is_stub_diff("", "#[async_trait(?Send)] fn f() { evil() }\n"), "code on its line");
+    }
+
+    #[test]
+    fn a_new_error_may_say_its_message() {
+        let new = "#[derive(Debug, thiserror::Error)]\npub enum E {\n    #[error(\"refused with status {0} (see; [logs])\")]\n    Rejected(u16),\n    #[error(\"a \\\"quoted\\\" word\")]\n    Quoted,\n}\n";
+        assert!(is_stub_diff("", new));
+        assert!(is_stub_diff("", "#[derive(Debug, thiserror::Error)]\n#[error(\"gone\")]\npub struct Gone;\n"));
+        let old = "pub enum E {\n    #[error(\"a\")]\n    A,\n}\n";
+        assert!(is_stub_diff(old, "pub enum E {\n    #[error(\"a\")]\n    A,\n    #[error(\"b\")]\n    B,\n}\n"));
+        let bare = "pub enum E {\n    A,\n}\n";
+        assert!(!is_stub_diff(bare, "pub enum E {\n    #[error(\"b\")]\n    A,\n}\n"), "put on an old variant");
+        for line in ["#[error(\"{}\", evil())]", "#[error(transparent)]", "#[error(\"a\")] const X: u8 = evil();"] {
+            assert!(!is_stub_diff("", &format!("pub enum E {{\n    {line}\n    A,\n}}\n")), "{line}");
+        }
+    }
+
     #[test]
     fn a_new_variant_may_have_named_fields() {
         let old = "pub enum E {\n    A,\n}\n";
