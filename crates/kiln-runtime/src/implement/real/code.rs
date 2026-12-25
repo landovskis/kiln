@@ -27,16 +27,26 @@ const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
 const RED_IMPORT_RULES: &str = "\
 What may leave this sandbox. One change outside these rules and your whole commit is refused:
 - In product `.rs` files, only stubs: type definitions, signatures with a `todo!()` or placeholder body (`Vec::new()`, `None`, `false`, `0`), \
-`#[async_trait]` on a new trait or `impl`, `#[error(\"..\")]` on a new error, and constants (a plain value or integer arithmetic) whose whole \
+`#[async_trait]` on a new trait or `impl`, `#[error(\"..\")]` on a new error (with no `#[from]` or `#[source]` under it: the implementer adds those), and constants (a plain value, or decimal integers joined by `+`, `-` or `*`) whose whole \
 declaration fits on one line after formatting. No `match`, no logic, no finished test double: stub a fake that lives in \
 `src/`, or write it under `tests/`, in a `tests.rs` or under `#[cfg(test)]`.
 - No existing line of product code changes: no new parameter on a function there is, no changed signature or call site. Test new behaviour \
 through new items, and leave the wiring to the implementer; name it in your notes.
 - No file under `scripts/`, `.github/` or `.claude/`, but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`.
 - Besides stubs, you may add to the tables of `dependency_guard.rs` and `i18n_guard.rs`, and add messages to `.ftl` files.
-- For a new crate: its `crates/<name>/Cargo.toml` with `[package]` and only `path` or `workspace = true` dependencies, and the `Cargo.lock` \
-entry that adds. No other change to a manifest or lock file, and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so \
-name them in your notes.
+- For a new crate: its `crates/<name>/Cargo.toml`, and the `Cargo.lock` entry that adds. The manifest is like this, with no other table or key \
+(`version`, `publish`, `description` and `license` may also be in `[package]`):
+```toml
+[package]
+name = \"name\"
+version = \"0.1.0\"
+edition = \"2024\"
+
+[dependencies]
+other = { path = \"../other\" }
+```
+A dependency is `{ path = \"../<crate>\" }` or `{ workspace = true }`, with nothing else beside it. No other change to a manifest or lock file, \
+and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so name them in your notes.
 ";
 
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
@@ -551,5 +561,15 @@ mod tests {
         let calls = fake.calls();
         assert!(calls.iter().any(|c| matches!(c, Call::SetNetwork(_, Network::Registries(_)))), "provisioned with the gate's registries");
         assert!(calls.iter().any(|c| matches!(c, Call::Exec { user: ExecUser::Uid(_), argv, .. } if argv[0] == "timeout")), "the model ran");
+    }
+
+    #[test]
+    fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
+        let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
+        let commit = kiln_core::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
+        assert!(commit, "{manifest}");
+        for rule in ["decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
+            assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
+        }
     }
 }

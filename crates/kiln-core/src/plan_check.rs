@@ -177,12 +177,17 @@ pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
             _ => problems.push(format!("## {name} appears more than once")),
         }
     }
+    // A code plan may also name the manifests it changes: the green import takes a change to one only if it does.
+    let optional = |heading: &str| flow == Flow::Code && heading == "Dependencies";
+    if found.iter().filter(|s| optional(s.heading)).count() > 1 {
+        problems.push("## Dependencies appears more than once".to_string());
+    }
     for section in &found {
-        if !wanted.contains(&section.heading) {
+        if !wanted.contains(&section.heading) && !optional(section.heading) {
             problems.push(format!("unexpected heading ## {}", shown(section.heading)));
         }
     }
-    if problems.is_empty() && found.iter().map(|s| s.heading).ne(wanted.iter().copied()) {
+    if problems.is_empty() && found.iter().map(|s| s.heading).filter(|h| !optional(h)).ne(wanted.iter().copied()) {
         problems.push("the headings are out of order".to_string());
     }
     if !problems.is_empty() {
@@ -592,5 +597,19 @@ mod tests {
         assert_eq!(change_section("## Change\nx\n```\nopen\n"), None);
         assert_eq!(change_section("## Where\ny\n"), None);
         assert_eq!(change_section("## Change\nx\n## Change\ny\n"), None);
+    }
+
+    #[test]
+    fn a_code_plan_may_name_the_manifests_it_changes() {
+        let plan = |extra: &str| {
+            format!(
+                "## Change\n- a\n## Where\n- `src/a.rs`\n## Slice dependencies\nNone\n{extra}## Tests\n- `a_test` in `src/a.rs`\n## Strings\nNone\n## Release\npatch\n## Out of scope\nNothing\n"
+            )
+        };
+        let without = check_plan(Flow::Code, &plan(""));
+        assert_eq!(check_plan(Flow::Code, &plan("## Dependencies\n- `crates/x/Cargo.toml`: serde\n")), without);
+        let twice = check_plan(Flow::Code, &plan("## Dependencies\n- a\n## Dependencies\n- b\n"));
+        assert!(twice.iter().any(|p| p.contains("more than once")), "{twice:?}");
+        assert!(!check_plan(Flow::Docs, "## Dependencies\n- a\n").iter().all(|p| !p.contains("unexpected heading ## Dependencies")));
     }
 }

@@ -208,9 +208,22 @@ impl Mode {
 fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     match mode {
         Mode::Red => {
-            if path.to_ascii_lowercase().starts_with("crates/tests/") {
+            let lower = path.to_ascii_lowercase();
+            if is_crate_named_tests(&lower) {
                 Some("a crate named `tests`, whose files would pass as tests, which the red commit may not do")
-            } else if glob("crates/*/build.rs", path) {
+            } else if any_glob(
+                &[
+                    "crates/**/src/bin/tests.rs",
+                    "crates/**/src/bin/tests/**",
+                    "crates/**/examples/tests.rs",
+                    "crates/**/examples/tests/**",
+                    "crates/**/benches/tests.rs",
+                    "crates/**/benches/tests/**",
+                ],
+                &lower,
+            ) {
+                Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
+            } else if is_build_script(path) {
                 Some("a build script, which runs when the crate is built, which the red commit may not add or change")
             } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
@@ -268,6 +281,17 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
             }
         }
     }
+}
+
+/// A crate's folder named `tests`, directly in `crates/` or in a group of crates there.
+fn is_crate_named_tests(lower: &str) -> bool {
+    lower.starts_with("crates/tests/") || glob("crates/*/tests/cargo.toml", lower)
+}
+
+/// A crate's build script, at the depth of a crate of `crates/` or of a group there; a module of that name is not one.
+fn is_build_script(path: &str) -> bool {
+    glob("crates/*/build.rs", path)
+        || (glob("crates/*/*/build.rs", path) && !any_glob(&["crates/*/src/*", "crates/*/tests/*", "crates/*/benches/*", "crates/*/examples/*"], path))
 }
 
 /// Every reason the commits of a bundle may not be imported into the issue's worktree (empty: they may).
@@ -428,6 +452,23 @@ mod tests {
     }
     fn red(entries: &[RawEntry], stub_only: &dyn Fn(&str) -> bool) -> Result<(), Vec<String>> {
         check_import(Mode::Red, entries, 10, true, &LIMITS, stub_only)
+    }
+
+    #[test]
+    fn red_refuses_what_cargo_finds_by_the_name_tests_and_build_scripts_in_a_group_of_crates() {
+        let all = |_: &str| true;
+        for path in [
+            "crates/x/src/bin/tests.rs",
+            "crates/x/src/bin/tests/main.rs",
+            "crates/x/examples/tests.rs",
+            "crates/x/benches/tests/main.rs",
+            "crates/g/x/build.rs",
+            "crates/g/x/src/bin/tests.rs",
+            "crates/g/tests/Cargo.toml",
+        ] {
+            assert!(red(&[added(path)], &all).is_err(), "{path}");
+        }
+        assert_eq!(red(&[added("crates/x/src/tests.rs"), added("crates/g/x/src/build.rs"), added("crates/g/x/tests/build.rs")], &all), Ok(()));
     }
 
     #[test]

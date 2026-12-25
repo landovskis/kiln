@@ -1398,7 +1398,7 @@ mod tests {
         let plain = "impl A for S {\n    async fn a(&self) {}\n}\n";
         assert!(!is_stub_diff(plain, &format!("#[async_trait]\n{plain}")), "put on old code");
         assert!(!is_stub_diff("", "#[evil]\npub trait Api {}\n"), "another attribute");
-        assert!(!is_stub_diff("", "#[async_trait(?Send)] fn f() { evil() }\n"), "code on its line");
+        assert!(!is_stub_diff("", "#[async_trait] fn f() { evil() }\n"), "code on its line");
     }
 
     #[test]
