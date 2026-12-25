@@ -28,7 +28,8 @@ const RED_IMPORT_RULES: &str = "\
 What may leave this sandbox. One change outside these rules and your whole commit is refused:
 - In product `.rs` files, only stubs: type definitions, signatures with a `todo!()` or placeholder body (`Vec::new()`, `None`, `false`, `0`), \
 `#[async_trait]` on a new trait or `impl`, `#[error(\"..\")]` on a new error (with no `#[from]` or `#[source]` under it: the implementer adds those), and constants (a plain value, or decimal integers joined by `+`, `-` or `*`) whose whole \
-declaration fits on one line after formatting. No `match`, no logic, no finished test double: stub a fake that lives in \
+declaration fits on one line after formatting. So are lists of enum variants (`const ALL: [Kind; 2] = [Kind::Oak, Kind::Ash];`), over \
+as many lines as formatting gives them. No `match`, no logic, no finished test double: stub a fake that lives in \
 `src/`, or write it under `tests/`, in a `tests.rs` or under `#[cfg(test)]`.
 - No existing line of product code changes: no new parameter on a function there is, no changed signature or call site. Test new behaviour \
 through new items, and leave the wiring to the implementer; name it in your notes.
@@ -568,7 +569,7 @@ mod tests {
         let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
         let commit = kiln_core::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
         assert!(commit, "{manifest}");
-        for rule in ["decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
+        for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
         }
     }
