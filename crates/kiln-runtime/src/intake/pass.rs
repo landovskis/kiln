@@ -861,11 +861,25 @@ fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow, repos: &[St
     )
 }
 
-/// The planner's prompt file, and on the second attempt a section after it, outside the fenced issue block, that
+/// What a code plan has to allow for: the red commit's limits (`kiln_core::import_check`), which a plan that asks for more
+/// runs into only once the test-writer has done its work.
+const PLANNER_RED_RULES: &str = "\
+## What the red commit can hold
+
+The test-writer's commit is taken only if product code gains stubs and nothing else. So plan tests that need no changed line of product code: \
+no new parameter on a function there is, no changed signature or call site. Name tests of new items; wiring them into the code there is belongs \
+to the implementer, and no new test may depend on it. Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not \
+change (but additions to `scripts/ci/features.json`). Where something cannot be tested within this, say so and why in `## Tests`.";
+
+/// The planner's prompt file, for a code plan the red commit's limits after it, and on the second attempt a section after it, outside the fenced issue block, that
 /// asks for the whole plan again with what the checks found. The problems quote the plan only in short headings.
-fn planner_instructions(agent_file: &str, returned_with: Option<&str>) -> String {
+fn planner_instructions(agent_file: &str, flow: Flow, returned_with: Option<&str>) -> String {
+    let agent_file = match flow {
+        Flow::Code => format!("{agent_file}\n\n{PLANNER_RED_RULES}"),
+        Flow::Docs | Flow::Tests => agent_file.to_string(),
+    };
     match returned_with {
-        None => agent_file.to_string(),
+        None => agent_file,
         Some(problems) => format!(
             "{agent_file}\n\n## Returned with the failed checks of your first plan\n\nYour plan failed these checks; reply with the whole plan again, corrected:\n{problems}\n"
         ),
@@ -924,7 +938,7 @@ impl Stations for ClaudeStations<'_> {
             Err(e) => return Ran::Failed(format!("{} cannot be read: {e}", path.display())),
         };
         let block = planner_block(issue, triage_texts, flow, &self.cfg.product_repos());
-        let instructions = planner_instructions(&agent_file, returned_with);
+        let instructions = planner_instructions(&agent_file, flow, returned_with);
         match self.run(Station::Planner, issue, &block, &instructions, None) {
             Ok(Value::String(plan)) => Ran::Done(plan),
             Ok(_) => Ran::Failed("the planner gave no text".to_string()),
@@ -1409,11 +1423,23 @@ mod tests {
 
     #[test]
     fn the_return_is_worded_for_the_failure_and_kept_apart_from_the_issue() {
-        assert_eq!(planner_instructions("AGENT", None), "AGENT");
-        let code_problem = planner_instructions("AGENT", Some("- ## Where is missing"));
+        assert_eq!(planner_instructions("AGENT", Flow::Docs, None), "AGENT");
+        assert_eq!(planner_instructions("AGENT", Flow::Tests, None), "AGENT");
+        let code_problem = planner_instructions("AGENT", Flow::Docs, Some("- ## Where is missing"));
         assert!(code_problem.starts_with("AGENT\n\n## Returned with the failed checks"), "{code_problem}");
         assert!(code_problem.contains("reply with the whole plan again, corrected:\n- ## Where is missing"), "{code_problem}");
         assert!(!code_problem.contains("## Faults"), "{code_problem}");
+    }
+
+    #[test]
+    fn a_code_plan_is_told_what_the_red_commit_can_hold() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        assert!(first.starts_with("AGENT\n\n## What the red commit can hold"), "{first}");
+        for rule in ["no changed line of product code", "signature", "`scripts/`", "scripts/ci/features.json"] {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        let again = planner_instructions("AGENT", Flow::Code, Some("- ## Where is missing"));
+        assert!(again.starts_with(&first) && again.contains("## Returned with the failed checks"), "{again}");
     }
 
     #[test]

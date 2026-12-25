@@ -27,8 +27,12 @@ const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
 const RED_IMPORT_RULES: &str = "\
 What may leave this sandbox. One change outside these rules and your whole commit is refused:
 - In product `.rs` files, only stubs: type definitions, signatures with a `todo!()` or placeholder body (`Vec::new()`, `None`, `false`, `0`), \
-and constants whose whole declaration fits on one line after formatting. No `match`, no logic, no finished test double: stub a fake that lives in \
+`#[async_trait]` on a new trait or `impl`, `#[error(\"..\")]` on a new error, and constants (a plain value or integer arithmetic) whose whole \
+declaration fits on one line after formatting. No `match`, no logic, no finished test double: stub a fake that lives in \
 `src/`, or write it under `tests/`, in a `tests.rs` or under `#[cfg(test)]`.
+- No existing line of product code changes: no new parameter on a function there is, no changed signature or call site. Test new behaviour \
+through new items, and leave the wiring to the implementer; name it in your notes.
+- No file under `scripts/`, `.github/` or `.claude/` (but additions to `scripts/ci/features.json`).
 - For a new crate: its `crates/<name>/Cargo.toml` with `[package]` and only `path` or `workspace = true` dependencies, and the `Cargo.lock` \
 entry that adds. No other change to a manifest or lock file, and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so \
 name them in your notes.
@@ -259,7 +263,18 @@ mod tests {
         assert!(block.contains("Flow: code") && block.contains("## Change") && block.contains("E2E_PORT: 20012"), "{block}");
         assert!(!block.contains("the plan\n") && !block.contains("previous attempt"), "{block}");
         // It is told what the import will take, or it finds out only when its whole work is refused.
-        for rule in ["only stubs", "one line", "under `tests/`", "crates/<name>/Cargo.toml", "BUILD.bazel", "MODULE.bazel"] {
+        for rule in [
+            "only stubs",
+            "one line",
+            "under `tests/`",
+            "crates/<name>/Cargo.toml",
+            "BUILD.bazel",
+            "MODULE.bazel",
+            "#[async_trait]",
+            "#[error(",
+            "No existing line of product code",
+            "`scripts/`",
+        ] {
             assert!(block.contains(rule), "{rule}: {block}");
         }
         let again = red_block(&brief, "origin/main", Some("FAIL red gate: a_test passes"));
