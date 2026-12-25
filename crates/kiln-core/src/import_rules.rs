@@ -1487,6 +1487,12 @@ mod tests {
         let body = "pub fn g() -> bool {\n    true\n}\n";
         let grown = "const L: [Kind; 1] = [\n    Kind::Oak,\n];\n";
         assert!(!is_stub_diff(&format!("{grown}{body}"), &format!("const L: [Kind; 1] = [\n    Kind::Ash,\n    Kind::Oak,\n];\n{body}")), "an old list grows");
+        // The same rules hold where the list is on the line after `=`.
+        let broken = "const ALL: [Kind; 1] =\n    [Kind::Oak];\n";
+        assert!(!is_stub_diff(used, &format!("{broken}{used}")), "shadows a name the code uses");
+        let added = "impl T for S {\n    const ALL: [Kind; 1] =\n        [Kind::Oak];\n    fn a() {}\n}\n";
+        assert!(!is_stub_diff(trait_impl, added), "takes the place of the trait's own");
+        assert!(!is_stub_diff(old, &format!("{broken}fn g() {{ evil() }}\n{old}")), "what follows is still judged");
     }
 
     #[test]
