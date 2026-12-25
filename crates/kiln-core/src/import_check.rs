@@ -3,6 +3,7 @@
 //! The import is a path barrier only. The content of a changed file (`#[cfg(test)]` code in an ordinary file, say) is
 //! for `gate.py docs` and `gate.py tests` to judge.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
 use regex::Regex;
@@ -207,7 +208,24 @@ impl Mode {
 fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     match mode {
         Mode::Red => {
-            if TEST_FILES.contains(&path) {
+            let lower = path.to_ascii_lowercase();
+            if is_crate_named_tests(&lower) {
+                Some("a crate named `tests`, whose files would pass as tests, which the red commit may not do")
+            } else if any_glob(
+                &[
+                    "crates/**/src/bin/tests.rs",
+                    "crates/**/src/bin/tests/**",
+                    "crates/**/examples/tests.rs",
+                    "crates/**/examples/tests/**",
+                    "crates/**/benches/tests.rs",
+                    "crates/**/benches/tests/**",
+                ],
+                &lower,
+            ) {
+                Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
+            } else if is_build_script(path) {
+                Some("a build script, which runs when the crate is built, which the red commit may not add or change")
+            } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
             } else if RED_ADDITIONS.contains(&path) || is_fluent_resource(path) {
                 if deleted {
@@ -265,6 +283,17 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
     }
 }
 
+/// A crate's folder named `tests`, directly in `crates/` or in a group of crates there.
+fn is_crate_named_tests(lower: &str) -> bool {
+    lower.starts_with("crates/tests/") || glob("crates/*/tests/cargo.toml", lower)
+}
+
+/// A crate's build script, at the depth of a crate of `crates/` or of a group there; a module of that name is not one.
+fn is_build_script(path: &str) -> bool {
+    glob("crates/*/build.rs", path)
+        || (glob("crates/*/*/build.rs", path) && !any_glob(&["crates/*/src/*", "crates/*/tests/*", "crates/*/benches/*", "crates/*/examples/*"], path))
+}
+
 /// Every reason the commits of a bundle may not be imported into the issue's worktree (empty: they may).
 pub fn check_import(
     mode: Mode,
@@ -305,7 +334,10 @@ pub fn check_import(
         } else if old == ABSENT && new != "100644" {
             faults.push(format!("{path}: a new file with mode {new}, not 100644"));
         }
-        let exact = decide(mode, path, deleted, stub_only);
+        // One proof for each entry, of the path the change holds: the case variant below names no file to read.
+        let proof = OnceCell::new();
+        let proven = |_: &str| *proof.get_or_init(|| stub_only(path));
+        let exact = decide(mode, path, deleted, &proven);
         if let Some(why) = exact {
             faults.push(format!("{path}: {why}"));
         }
@@ -313,7 +345,7 @@ pub fn check_import(
         // here, so ASCII lowercasing is the folding. A crate folder `Tests/` is refused too: accepted false refusal.
         let lower = path.to_ascii_lowercase();
         if lower != *path
-            && let Some(why) = decide(mode, &lower, deleted, stub_only)
+            && let Some(why) = decide(mode, &lower, deleted, &proven)
             && exact != Some(why)
         {
             faults.push(format!("{path}: a case variant of {lower}, which is refused ({why})"));
@@ -423,6 +455,34 @@ mod tests {
     }
 
     #[test]
+    fn red_refuses_what_cargo_finds_by_the_name_tests_and_build_scripts_in_a_group_of_crates() {
+        let all = |_: &str| true;
+        for path in [
+            "crates/x/src/bin/tests.rs",
+            "crates/x/src/bin/tests/main.rs",
+            "crates/x/examples/tests.rs",
+            "crates/x/benches/tests/main.rs",
+            "crates/g/x/build.rs",
+            "crates/g/x/src/bin/tests.rs",
+            "crates/g/tests/Cargo.toml",
+        ] {
+            assert!(red(&[added(path)], &all).is_err(), "{path}");
+        }
+        assert_eq!(red(&[added("crates/x/src/tests.rs"), added("crates/g/x/src/build.rs"), added("crates/g/x/tests/build.rs")], &all), Ok(()));
+    }
+
+    #[test]
+    fn red_refuses_a_build_script_and_a_crate_named_tests() {
+        let all = |_: &str| true;
+        for path in ["crates/x/build.rs", "crates/tests/Cargo.toml", "crates/tests/build.rs", "crates/tests/src/lib.rs", "crates/Tests/src/lib.rs"] {
+            assert!(red(&[added(path)], &all).is_err(), "{path}");
+        }
+        assert!(red(&[modified("crates/x/build.rs")], &all).is_err(), "an old build script");
+        // A module that is only named like one, and a crate's own tests, are what they were.
+        assert_eq!(red(&[added("crates/x/src/build.rs"), added("crates/x/tests/build.rs")], &all), Ok(()));
+    }
+
+    #[test]
     fn red_allows_tests_and_stub_only_source() {
         let entries = [
             added("crates/x/src/tests.rs"),
@@ -436,6 +496,17 @@ mod tests {
             added("crates/x/src/new.rs"),
         ];
         assert_eq!(red(&entries, &stubs_in(&["crates/x/src/lib.rs", "crates/x/src/new.rs"])), Ok(()));
+    }
+    #[test]
+    fn red_proves_stubs_only_of_the_path_in_the_change() {
+        // The lowercased variant is checked against the guarded paths, but it names no file of the change to read.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let proof = |p: &str| {
+            asked.borrow_mut().push(p.to_string());
+            p == "crates/x/src/New.rs"
+        };
+        assert_eq!(red(&[added("crates/x/src/New.rs")], &proof), Ok(()));
+        assert_eq!(*asked.borrow(), ["crates/x/src/New.rs"]);
     }
     #[test]
     fn red_refuses_source_beyond_stubs() {

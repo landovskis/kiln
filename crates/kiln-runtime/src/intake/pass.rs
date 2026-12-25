@@ -861,11 +861,42 @@ fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow, repos: &[St
     )
 }
 
-/// The planner's prompt file, and on the second attempt a section after it, outside the fenced issue block, that
+/// What a code plan has to allow for: the red commit's limits (`kiln_core::import_check`), which a plan that asks for more
+/// runs into only once the test-writer has done its work.
+const PLANNER_RED_RULES: &str = "\
+## What the red commit can hold
+
+The test-writer's commit is taken only if product code gains stubs and nothing else. So plan tests that need no changed line of product code: \
+no new parameter on a function there is, no changed signature or call site. Name tests of new items, or of functions there are, through the \
+signature they have; wiring new items into the code there is belongs to the implementer, and no new test may depend on it. A test may use only \
+what its crate already depends on: a new crate has no registry dependency until the implementer adds it, so its tests use the standard library. \
+Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not change (but `scripts/ci/spec-map.json`, and additions to \
+`scripts/ci/features.json`). Additions to the tables of `dependency_guard.rs` and `i18n_guard.rs` and new messages in `.ftl` files are taken \
+too. Where something cannot be tested within this, leave its line out of `## Change` and say so and why in `## Tests`.
+
+## Manifests
+
+The implementer may change a `Cargo.toml` or `package.json` only if the plan names its path. When the change needs that, add a `## Dependencies` \
+section after `## Slice dependencies`, one line per manifest: its full path and what it gains. A lock file follows its manifest.
+
+## What the evidence can show
+
+After the build, a check holds every line of `## Change` against the only evidence there is: the tests that fail at the red commit and pass \
+after it, and screenshots of pages as they first load. A log read by hand, a comment, a script check or a manual step is not evidence, and a line \
+that only they could show stops the change. Every line of `## Change` needs a named test that observes it (a log message: a test captures it). \
+A screenshot is only an extra: it shows what is on a changed `web/` page when it first loads, not a feature being used. For behaviour of code \
+there is, such as a start-up path, plan a new item that does it and that a test can call, and say what that item does. The wiring that calls it \
+is described in `## Where`, where the reviewer checks it, not in `## Change`.";
+
+/// The planner's prompt file, for a code plan the red commit's limits after it, and on the second attempt a section after it, outside the fenced issue block, that
 /// asks for the whole plan again with what the checks found. The problems quote the plan only in short headings.
-fn planner_instructions(agent_file: &str, returned_with: Option<&str>) -> String {
+fn planner_instructions(agent_file: &str, flow: Flow, returned_with: Option<&str>) -> String {
+    let agent_file = match flow {
+        Flow::Code => format!("{agent_file}\n\n{PLANNER_RED_RULES}"),
+        Flow::Docs | Flow::Tests => agent_file.to_string(),
+    };
     match returned_with {
-        None => agent_file.to_string(),
+        None => agent_file,
         Some(problems) => format!(
             "{agent_file}\n\n## Returned with the failed checks of your first plan\n\nYour plan failed these checks; reply with the whole plan again, corrected:\n{problems}\n"
         ),
@@ -924,7 +955,7 @@ impl Stations for ClaudeStations<'_> {
             Err(e) => return Ran::Failed(format!("{} cannot be read: {e}", path.display())),
         };
         let block = planner_block(issue, triage_texts, flow, &self.cfg.product_repos());
-        let instructions = planner_instructions(&agent_file, returned_with);
+        let instructions = planner_instructions(&agent_file, flow, returned_with);
         match self.run(Station::Planner, issue, &block, &instructions, None) {
             Ok(Value::String(plan)) => Ran::Done(plan),
             Ok(_) => Ran::Failed("the planner gave no text".to_string()),
@@ -1409,11 +1440,45 @@ mod tests {
 
     #[test]
     fn the_return_is_worded_for_the_failure_and_kept_apart_from_the_issue() {
-        assert_eq!(planner_instructions("AGENT", None), "AGENT");
-        let code_problem = planner_instructions("AGENT", Some("- ## Where is missing"));
+        assert_eq!(planner_instructions("AGENT", Flow::Docs, None), "AGENT");
+        assert_eq!(planner_instructions("AGENT", Flow::Tests, None), "AGENT");
+        let code_problem = planner_instructions("AGENT", Flow::Docs, Some("- ## Where is missing"));
         assert!(code_problem.starts_with("AGENT\n\n## Returned with the failed checks"), "{code_problem}");
         assert!(code_problem.contains("reply with the whole plan again, corrected:\n- ## Where is missing"), "{code_problem}");
         assert!(!code_problem.contains("## Faults"), "{code_problem}");
+    }
+
+    #[test]
+    fn a_code_plan_is_told_what_the_red_commit_can_hold() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        assert!(first.starts_with("AGENT\n\n## What the red commit can hold"), "{first}");
+        for rule in ["no changed line of product code", "signature", "`scripts/`", "scripts/ci/features.json"] {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for allowed in ["scripts/ci/spec-map.json", ".ftl", "dependency_guard.rs"] {
+            assert!(first.contains(allowed), "{allowed}: {first}");
+        }
+        let again = planner_instructions("AGENT", Flow::Code, Some("- ## Where is missing"));
+        assert!(again.starts_with(&first) && again.contains("## Returned with the failed checks"), "{again}");
+    }
+
+    #[test]
+    fn a_code_plan_is_told_that_change_holds_only_what_the_evidence_shows() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        for rule in
+            ["## What the evidence can show", "needs a named test", "screenshot", "a test captures", "in `## Where`", "leave its line out of `## Change`"]
+        {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+    }
+
+    #[test]
+    fn the_planner_is_told_what_the_judge_and_the_gates_do() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        assert!(!first.contains('\\'), "a stray backslash: {first}");
+        for rule in ["Every line of `## Change` needs a named test", "`## Dependencies`", "through the signature they have", "already depends on"] {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
     }
 
     #[test]

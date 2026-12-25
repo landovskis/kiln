@@ -32,8 +32,9 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// Whether the Rust file `new` is `old` plus stubs. The items built only for tests (`without_test_items`) may change as
 /// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
 /// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
-/// with a plain value, a variant, or an arm for a new variant (`arm_lines`), in a place where it decides nothing
-/// (`Place`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
+/// with a plain value or integer arithmetic, a variant, or an arm for a new variant (`arm_lines`), in a place where it
+/// decides nothing (`Place`). A new trait, `impl` or error may stand under `async_trait` or `#[error("..")]`
+/// (`is_attribute_word`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
 /// the struct is built on one line (`one_field_a_line`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
 /// forms its brief shows.
 pub fn is_stub_diff(old: &str, new: &str) -> bool {
@@ -106,9 +107,11 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             Some(b) if is_fields_of_variant(&header) && line_around(b.open).is_some_and(|b| is_enum(&new.header(b))) => Place::Fields,
             Some(b) => Place::of_old(&new, b, &header),
         };
-        if place == Place::Fields && is_serde_word(line) {
-            // It says something of the field below it, which must be new too.
-            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_blank_or_comment(line) && !is_serde_word(line));
+        if is_attribute_word(line, place, &header) {
+            // It says something of what is below it, which must be new too.
+            // A derive line says nothing of what it stands on being new, so it is looked past too.
+            let is_passed = |line: &str| is_blank_or_comment(line) || is_attribute_word(line, place, &header) || line.trim_start().starts_with("#[derive(");
+            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_passed(line));
             if !below.is_some_and(|(_, added)| *added) {
                 return Some(false);
             }
@@ -216,6 +219,20 @@ fn is_blank_or_comment(line: &str) -> bool {
 /// runs code of the change (`default = "f"` does) or touches another field (`flatten` and `rename` can).
 fn is_serde_word(line: &str) -> bool {
     matches!(line.trim(), "#[serde(skip)]" | "#[serde(default)]")
+}
+
+/// Whether an added line is an attribute a new item may stand under, where it stands: a serde word on a field, a
+/// `thiserror` message on a variant or an error type, or `async_trait` on a trait or an `impl`. A message is one plain
+/// literal, so no argument of its own runs; the caller checks that what it stands on is new.
+fn is_attribute_word(line: &str, place: Place, header: &str) -> bool {
+    static MESSAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^#\[error\("(?:[^"\\]|\\.)*"\)\]$"#).expect("a fixed pattern"));
+    let t = line.trim();
+    let is_item = matches!(place, Place::Added | Place::Items);
+    match t {
+        "#[async_trait]" | "#[async_trait::async_trait]" => is_item,
+        _ if MESSAGE.is_match(t) => is_item || place == Place::Variants && is_enum(header),
+        _ => place == Place::Fields && is_serde_word(line),
+    }
 }
 
 /// Whether an added line is a stub in its place. `is_quoting`: a literal in it holds a bracket or a semicolon.
@@ -528,9 +545,19 @@ fn variant_name(path: &str) -> &str {
 fn is_plain_constant(line: &str, names: &Names) -> bool {
     static SHAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = (.*);$").expect("a fixed pattern"));
-    SHAPE
-        .captures(line.trim())
-        .is_some_and(|c| !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && is_plain_value(&c[3]))
+    SHAPE.captures(line.trim()).is_some_and(|c| {
+        !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && (is_plain_value(&c[3]) || is_integer_sum(&c[3]))
+    })
+}
+
+/// Integer literals joined by `+`, `-` or `*`, as a size is written (`256 * 1024 * 1024`): the compiler works it out, and
+/// it can call nothing.
+fn is_integer_sum(expr: &str) -> bool {
+    static SUM: LazyLock<Regex> = LazyLock::new(|| {
+        let n = r"\d[\d_]*(?:[iu](?:8|16|32|64|128|size))?";
+        Regex::new(&format!(r"^{n}(?: [-+*] {n})+$")).expect("a fixed pattern")
+    });
+    SUM.is_match(expr)
 }
 
 /// A type, or an array of one (`[u8; 3]`).
@@ -743,9 +770,64 @@ pub fn is_json_additions(old: &str, new: &str) -> bool {
     !has_duplicate_key(new) && json_contains(&parsed, &old)
 }
 
+/// The manifest of a crate that is not there yet, holding nothing but the package and crates of this repository: no
+/// build script, target or registry dependency of its own, which the implementer adds as the plan names them.
+fn is_new_crate_manifest(old: &str, new: &str) -> bool {
+    const PACKAGE: &[&str] = &["name", "version", "edition", "publish", "description", "license"];
+    let Ok(manifest) = new.parse::<toml::Table>() else {
+        return false;
+    };
+    let is_local = |dependency: &toml::Value| {
+        dependency.as_table().is_some_and(|keys| {
+            keys.len() == 1
+                && (keys.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+                    || keys
+                        .get("path")
+                        .and_then(toml::Value::as_str)
+                        .and_then(|p| p.strip_prefix("../"))
+                        .is_some_and(|name| !name.contains(['/', '.']) && !name.eq_ignore_ascii_case("tests")))
+        })
+    };
+    // The judge lexes Rust as editions 2021 and 2024 do. An older one reads `cr"\\"` otherwise, which would hide code.
+    let edition = manifest.get("package").and_then(|package| package.get("edition")).and_then(toml::Value::as_str);
+    old.is_empty()
+        && matches!(edition, Some("2021" | "2024"))
+        && manifest.contains_key("package")
+        && manifest.iter().all(|(name, value)| {
+            value.as_table().is_some_and(|table| match name.as_str() {
+                "package" => table.keys().all(|key| PACKAGE.contains(&key.as_str())),
+                "dependencies" | "dev-dependencies" => table.values().all(is_local),
+                _ => false,
+            })
+        })
+}
+
+/// Whether the lock `new` is `old` plus packages of this repository: one with no `source` cannot be fetched from anywhere.
+fn is_local_lock_additions(old: &str, new: &str) -> bool {
+    let read = |text: &str| {
+        let mut lock = text.parse::<toml::Table>().ok()?;
+        let Some(toml::Value::Array(packages)) = lock.remove("package") else {
+            return None;
+        };
+        Some((lock, packages))
+    };
+    let (Some((old_rest, old_packages)), Some((new_rest, mut added))) = (read(old), read(new)) else {
+        return false;
+    };
+    for package in &old_packages {
+        let Some(at) = added.iter().position(|p| p == package) else {
+            return false;
+        };
+        added.remove(at);
+    }
+    old_rest == new_rest
+        && added.iter().all(|p| p.as_table().is_some_and(|keys| keys.keys().all(|k| ["name", "version", "dependencies"].contains(&k.as_str()))))
+}
+
 /// What the red commit may do to `path`, from its old and new content: the one proof the host hands `check_import` as
 /// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other
-/// Rust file takes stubs only. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
+/// Rust file takes stubs only. A new crate takes its bare manifest and lock entry, without which its tests do not
+/// compile. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
     if crate::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
@@ -753,6 +835,10 @@ pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
         is_fluent_additions(old, new)
     } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
+    } else if crate::import_check::glob("crates/*/Cargo.toml", path) {
+        is_new_crate_manifest(old, new)
+    } else if path == "Cargo.lock" {
+        is_local_lock_additions(old, new)
     } else {
         false
     }
@@ -1277,13 +1363,18 @@ mod tests {
             "const B: bool = true;",
             "const P: (u8, u8) = (1, 2);",
             "const C: char = 'x';",
+            "const MAX: usize = 256 * 1024 * 1024;",
+            "const MAX: u64 = 1_000u64 + 2 - 1;",
         ] {
             assert!(is_stub_diff(old, &format!("{line}\n{old}")), "{line}");
         }
         for line in [
             "const MAX: u8 = compute();",
             "const MAX: u8 = A;",
-            "const MAX: u8 = 1 + 2;",
+            "const MAX: u8 = 1 + two();",
+            "const MAX: u8 = 1 * A;",
+            "const MAX: u8 = 1 + { 2 };",
+            "const MAX: u8 = 1 +;",
             "const MAX: u8 = { 1 };",
             "const MAX: u8 = 1; evil();",
             "static MAX: u8 = 1;",
@@ -1293,6 +1384,41 @@ mod tests {
         }
         assert!(!is_stub_diff(old, &format!("const LIMIT: u8 = 9;\n{old}")), "shadows a name the code uses");
     }
+    #[test]
+    fn a_new_trait_or_impl_may_be_async_trait() {
+        let old = "#[async_trait]\nimpl A for S {\n    async fn a(&self) -> u8 {\n        1\n    }\n}\n";
+        for attribute in ["#[async_trait]", "#[async_trait::async_trait]"] {
+            let new = format!("{attribute}\npub trait Api: Send + Sync {{\n    async fn get(&self) -> u8;\n}}\n");
+            assert!(is_stub_diff("", &new), "{attribute}");
+            let after = format!("{old}\n{attribute}\nimpl Api for S {{\n    async fn get(&self) -> u8 {{\n        todo!()\n    }}\n}}\n");
+            assert!(is_stub_diff(old, &after), "{attribute}");
+            let before = format!("{attribute}\nimpl Api for S {{\n    async fn get(&self) -> u8 {{\n        todo!()\n    }}\n}}\n{old}");
+            assert!(is_stub_diff(old, &before), "{attribute}");
+        }
+        let plain = "impl A for S {\n    async fn a(&self) {}\n}\n";
+        assert!(!is_stub_diff(plain, &format!("#[async_trait]\n{plain}")), "put on old code");
+        assert!(!is_stub_diff("", "#[evil]\npub trait Api {}\n"), "another attribute");
+        assert!(!is_stub_diff("", "#[async_trait] fn f() { evil() }\n"), "code on its line");
+    }
+
+    #[test]
+    fn a_new_error_may_say_its_message() {
+        let new = "#[derive(Debug, thiserror::Error)]\npub enum E {\n    #[error(\"refused with status {0} (see; [logs])\")]\n    Rejected(u16),\n    #[error(\"a \\\"quoted\\\" word\")]\n    Quoted,\n}\n";
+        assert!(is_stub_diff("", new));
+        assert!(is_stub_diff("", "#[derive(Debug, thiserror::Error)]\n#[error(\"gone\")]\npub struct Gone;\n"));
+        let old = "pub enum E {\n    #[error(\"a\")]\n    A,\n}\n";
+        assert!(is_stub_diff(old, "pub enum E {\n    #[error(\"a\")]\n    A,\n    #[error(\"b\")]\n    B,\n}\n"));
+        let gone = "pub struct Gone;\n";
+        for attribute in ["#[error(\"x\")]", "#[async_trait]"] {
+            assert!(!is_stub_diff(gone, &format!("{attribute}\n#[derive(Debug)]\n{gone}")), "{attribute} put on an old item");
+        }
+        let bare = "pub enum E {\n    A,\n}\n";
+        assert!(!is_stub_diff(bare, "pub enum E {\n    #[error(\"b\")]\n    A,\n}\n"), "put on an old variant");
+        for line in ["#[error(\"{}\", evil())]", "#[error(transparent)]", "#[error(\"a\")] const X: u8 = evil();"] {
+            assert!(!is_stub_diff("", &format!("pub enum E {{\n    {line}\n    A,\n}}\n")), "{line}");
+        }
+    }
+
     #[test]
     fn a_new_variant_may_have_named_fields() {
         let old = "pub enum E {\n    A,\n}\n";
@@ -1645,6 +1771,51 @@ mod tests {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
     }
+    const PACKAGE: &str = "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+
+    #[test]
+    fn a_new_crate_brings_a_bare_manifest() {
+        let new = |extra: &str| is_red_change("crates/x/Cargo.toml", "", &format!("{PACKAGE}{extra}"));
+        for extra in ["", "\n[dependencies]\n", "\n[dependencies]\ny = { path = \"../y\" }\n\n[dev-dependencies]\nz = { workspace = true }\n"] {
+            assert!(new(extra), "{extra}");
+        }
+        for extra in [
+            "build = \"run.sh\"\n",
+            "\n[dependencies]\nzip = \"2\"\n",
+            "\n[dependencies]\ny = { git = \"https://example.com/y\" }\n",
+            "\n[dependencies]\ny = { path = \"../../y\" }\n",
+            "\n[lib]\nproc-macro = true\n",
+            "\n[profile.release]\nlto = true\n",
+            "\nnot toml",
+        ] {
+            assert!(!new(extra), "{extra}");
+        }
+        // An older edition lexes `cr"\\"` otherwise than the judge does, and the difference hides code from it.
+        for edition in ["edition = \"2015\"\n", "edition = \"2018\"\n", "edition = { workspace = true }\n", ""] {
+            let manifest = format!("[package]\nname = \"x\"\nversion = \"0.1.0\"\n{edition}");
+            assert!(!is_red_change("crates/x/Cargo.toml", "", &manifest), "{edition:?}");
+        }
+        // What is in a folder named `tests` is never judged, so no product crate may take it in.
+        for name in ["tests", "Tests"] {
+            assert!(!new(&format!("\n[dependencies]\nt = {{ path = \"../{name}\" }}\n")), "{name}");
+        }
+        assert!(!is_red_change("crates/x/Cargo.toml", PACKAGE, &format!("{PACKAGE}\n[dependencies]\n")), "an old manifest");
+        assert!(!is_red_change("Cargo.toml", "", PACKAGE), "not a crate's folder");
+        assert!(!is_red_change("crates/x/y/Cargo.toml", "", PACKAGE), "not directly under crates");
+    }
+
+    #[test]
+    fn the_lock_takes_only_packages_of_this_repository() {
+        let old = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\nchecksum = \"c\"\n";
+        let with = |extra: &str| is_red_change("Cargo.lock", old, &format!("{old}{extra}"));
+        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\n"));
+        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"a\",\n]\n"));
+        assert!(!with("\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n"), "from a registry");
+        assert!(!with("\n[patch]\n"), "another table");
+        assert!(!is_red_change("Cargo.lock", old, &old.replace("1.0.0", "1.0.1")), "an old package changed");
+        assert!(!is_red_change("Cargo.lock", old, "version = 4\n"), "an old package gone");
+    }
+
     #[test]
     fn only_rust_and_the_named_files_take_additions() {
         for (path, line) in [("x/index.html", "// <script>evil()</script>"), ("x/run.sh", "type $(evil);"), ("x/a.js", "  verify: false,"), ("Cargo.toml", "")]

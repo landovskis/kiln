@@ -22,10 +22,37 @@ use crate::sandbox::runner_provision::{Provisioning, Role};
 /// is where the job's clone is.
 const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
 
+/// What `Mode::Red` of the import takes (`kiln_core::import_check`), in the words of the one who has to meet it: one
+/// file outside these and the whole red commit is refused.
+const RED_IMPORT_RULES: &str = "\
+What may leave this sandbox. One change outside these rules and your whole commit is refused:
+- In product `.rs` files, only stubs: type definitions, signatures with a `todo!()` or placeholder body (`Vec::new()`, `None`, `false`, `0`), \
+`#[async_trait]` on a new trait or `impl`, `#[error(\"..\")]` on a new error (with no `#[from]` or `#[source]` under it: the implementer adds those), and constants (a plain value, or decimal integers joined by `+`, `-` or `*`) whose whole \
+declaration fits on one line after formatting. No `match`, no logic, no finished test double: stub a fake that lives in \
+`src/`, or write it under `tests/`, in a `tests.rs` or under `#[cfg(test)]`.
+- No existing line of product code changes: no new parameter on a function there is, no changed signature or call site. Test new behaviour \
+through new items, and leave the wiring to the implementer; name it in your notes.
+- No file under `scripts/`, `.github/` or `.claude/`, but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`.
+- Besides stubs, you may add to the tables of `dependency_guard.rs` and `i18n_guard.rs`, and add messages to `.ftl` files.
+- For a new crate: its `crates/<name>/Cargo.toml`, and the `Cargo.lock` entry that adds. The manifest is like this, with no other table or key \
+(`version`, `publish`, `description` and `license` may also be in `[package]`):
+```toml
+[package]
+name = \"name\"
+version = \"0.1.0\"
+edition = \"2024\"
+
+[dependencies]
+other = { path = \"../other\" }
+```
+A dependency is `{ path = \"../<crate>\" }` or `{ workspace = true }`, with nothing else beside it. No other change to a manifest or lock file, \
+and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so name them in your notes.
+";
+
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
 fn red_block(brief: &Brief, base: &str, problems: Option<&str>) -> String {
     let mut block = brief_block_for(brief, base, WRITERS_PROVISION);
-    block.push_str(&format!("\nE2E_PORT: {}\n", brief.port));
+    block.push_str(&format!("\nE2E_PORT: {}\n\n{RED_IMPORT_RULES}", brief.port));
     if let Some(problems) = problems {
         block.push_str(&format!("\nThe red gate's problems with your previous attempt; fix them and report again:\n{problems}\n"));
     }
@@ -246,6 +273,25 @@ mod tests {
         // The block is the brief of every station (no factory record) with the port, and no problems on the first round.
         assert!(block.contains("Flow: code") && block.contains("## Change") && block.contains("E2E_PORT: 20012"), "{block}");
         assert!(!block.contains("the plan\n") && !block.contains("previous attempt"), "{block}");
+        // It is told what the import will take, or it finds out only when its whole work is refused.
+        for rule in [
+            "only stubs",
+            "one line",
+            "under `tests/`",
+            "crates/<name>/Cargo.toml",
+            "BUILD.bazel",
+            "MODULE.bazel",
+            "#[async_trait]",
+            "#[error(",
+            "No existing line of product code",
+            "`scripts/`",
+        ] {
+            assert!(block.contains(rule), "{rule}: {block}");
+        }
+        // ...and what it may add to that is not a stub, which its own instructions require of it.
+        for allowed in ["scripts/ci/spec-map.json", "`.ftl`", "dependency_guard.rs"] {
+            assert!(block.contains(allowed), "{allowed}: {block}");
+        }
         let again = red_block(&brief, "origin/main", Some("FAIL red gate: a_test passes"));
         assert!(again.contains("previous attempt") && again.contains("FAIL red gate: a_test passes"), "{again}");
     }
@@ -515,5 +561,15 @@ mod tests {
         let calls = fake.calls();
         assert!(calls.iter().any(|c| matches!(c, Call::SetNetwork(_, Network::Registries(_)))), "provisioned with the gate's registries");
         assert!(calls.iter().any(|c| matches!(c, Call::Exec { user: ExecUser::Uid(_), argv, .. } if argv[0] == "timeout")), "the model ran");
+    }
+
+    #[test]
+    fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
+        let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
+        let commit = kiln_core::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
+        assert!(commit, "{manifest}");
+        for rule in ["decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
+            assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
+        }
     }
 }
