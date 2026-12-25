@@ -564,7 +564,8 @@ fn is_new_constant(name: &str, ty: &str, names: &Names) -> bool {
     !names.known.contains(name) && !names.quoted.contains(name) && is_constant_type(ty)
 }
 
-/// Enum variants by path (`Kind::Oak, Self::Ash`), with no call, field or constant of capitals: naming them runs nothing.
+/// Paths that read as enum variants (`Kind::Oak, Self::Ash`), with no call or field, and no longer name in capitals: naming a
+/// path runs nothing.
 fn is_variants(items: &str) -> bool {
     static VARIANTS: LazyLock<Regex> = LazyLock::new(|| {
         let variant = r"(?:[A-Za-z_]\w*::)+[A-Z]\w*";
@@ -582,13 +583,18 @@ fn is_variant_list(expr: &str) -> bool {
 /// writes a long one; 0 if they are not.
 fn list_lines(lines: &[(&str, bool)], names: &Names) -> usize {
     static HEAD: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = &?\[$").expect("a fixed pattern"));
+        LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) =( &?\[)?$").expect("a fixed pattern"));
     let added = |i: usize| lines.get(i).filter(|(_, added)| *added).map(|(line, _)| line.trim());
     let Some(head) = added(0).and_then(|line| HEAD.captures(line)) else {
         return 0;
     };
     if !is_new_constant(&head[1], &head[2], names) {
         return 0;
+    }
+    // With no bracket on its line, the whole list is on the next.
+    if head.get(3).is_none() {
+        let whole = added(1).and_then(|line| line.strip_suffix(';'));
+        return if whole.is_some_and(is_variant_list) { 2 } else { 0 };
     }
     let mut i = 1;
     while let Some(line) = added(i) {
@@ -1444,6 +1450,9 @@ mod tests {
             "const ALL: [Kind; 2] = [Kind::Oak, Kind::Ash];",
             "pub const ALL: &[Kind] = &[Kind::Oak, a::Kind::Ash];",
             "pub const ALL: [Kind; 2] = [\n    Kind::Oak,\n    Kind::Ash,\n];",
+            // As rustfmt breaks one that fits on a line of its own.
+            "pub const ALL: [Kind; 2] =\n    [Kind::Oak, Kind::Ash];",
+            "pub const ALL: &[Kind] =\n    &[Kind::Oak, Kind::Ash];",
             "pub(crate) const ALL: &'static [Kind] = &[\n    Kind::Oak, Kind::Ash,\n    // the last\n    Kind::Elm,\n];",
         ] {
             assert!(is_stub_diff(old, &format!("{list}\n{old}")), "{list}");
@@ -1463,6 +1472,10 @@ mod tests {
             "const ALL: [Kind; 1] = [\n    Kind::Oak,",
             "static ALL: [Kind; 1] = [\n    Kind::Oak,\n];",
             "let all = [\n    Kind::Oak,\n];",
+            "const ALL: [Kind; 1] =\n    [make()];",
+            "const ALL: [Kind; 1] =\n    [Kind::Oak]; evil();",
+            "const ALL: [Kind; 1] =\n    make();",
+            "const ALL: [Kind; 1] =",
         ] {
             assert!(!is_stub_diff(old, &format!("{list}\n{old}")), "{list}");
         }
