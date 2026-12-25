@@ -200,10 +200,33 @@ impl<R: CommandRunner> Db<R> {
         Ok(DatabaseUrl(format!("postgres://{role}:{password}@{}:{POSTGRES_PORT}/{database}", self.container)))
     }
 
-    /// Drops the sandbox's database, ending any connection to it. A database that is not there is not an error.
+    /// Drops the sandbox's database, ending any connection to it, and the `#[sqlx::test]` databases its role owns that
+    /// nothing is connected to. A database that is not there is not an error.
+    ///
+    /// sqlx names a test's database after the test alone, and drops it before the test runs again: one left behind under
+    /// one work item's role would fail that test for every other work item, which may not drop it. They are not forced, as
+    /// another sandbox of the same work item may be using one.
     pub fn drop_database(&self, sandbox: &str) -> Result<(), String> {
         let database = database_name(sandbox)?;
-        self.psql(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\n", quote_ident(&database)?), &[]).map(drop)
+        // The owner is read before the sandbox's database goes. Names are the role's to choose: hex, as in `drop_role`.
+        let listing = self.psql(
+            &format!(
+                "SELECT d.datname ~ '{DROPPABLE_PATTERN}', encode(convert_to(d.datname, 'UTF8'), 'hex') FROM pg_database d \
+                 WHERE d.datdba = (SELECT datdba FROM pg_database WHERE datname = {}) AND starts_with(d.datname, '{SQLX_TEST_PREFIX}') \
+                 AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datname = d.datname) ORDER BY 2;\n",
+                quote_literal(&database)
+            ),
+            &[],
+        )?;
+        let mut sql = format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\n", quote_ident(&database)?);
+        for line in listing.lines() {
+            if let Some(("t", name)) = line.split_once('|')
+                && let Some(name) = unhex(name).filter(|n| droppable(n) && n.starts_with(SQLX_TEST_PREFIX))
+            {
+                sql.push_str(&format!("DROP DATABASE IF EXISTS {};\n", quote_ident(&name)?));
+            }
+        }
+        self.psql(&sql, &[]).map(drop)
     }
 
     /// Drops every database the work item's role owns (its sandboxes' and those `#[sqlx::test]` made), then the role.
@@ -593,7 +616,7 @@ mod tests {
         assert_ne!(role_password(&secret, "WI-13"), WI_12_PASSWORD);
         assert_ne!(role_password(&SecretString::new("another-made-up-secret".into()), "WI-12"), WI_12_PASSWORD);
 
-        let fake = Fake::answering(vec![ok(""), ok(""), ok(""), ok(""), ok("")]);
+        let fake = Fake::answering(vec![ok(""), ok(""), ok(""), ok(""), ok(""), ok("")]);
         let db = db(&fake);
         // Only the verifier goes to Postgres; the password itself is only ever in the sandbox's URL.
         db.ensure_role("WI-12").unwrap();
@@ -659,9 +682,29 @@ mod tests {
     #[test]
     fn dropping_a_sandbox_database_ends_its_connections() {
         let db_name = format!("kiln_db_kiln_gate_1_a_{}", hash("kiln-gate-1-a"));
-        let fake = Fake::answering(vec![ok("")]);
+        let fake = Fake::answering(vec![ok(""), ok("")]);
         db(&fake).drop_database("kiln-gate-1-a").unwrap();
-        assert_eq!(fake.stdin(0), format!("DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n"));
+        assert_eq!(fake.stdin(1), format!("DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n"));
+    }
+
+    #[test]
+    fn dropping_a_sandbox_database_takes_the_unused_test_databases_of_its_role() {
+        let db_name = format!("kiln_db_kiln_gate_1_a_{}", hash("kiln-gate-1-a"));
+        // The listing is the role's own code's to fill: another sandbox's database or an odd name is not dropped from it.
+        let listing = owned(&["_sqlx_test_1", "kiln_db_other", "_sqlx_test_x\ny", "_sqlx_test_2"]);
+        let fake = Fake::answering(vec![ok(&listing), ok("")]);
+        db(&fake).drop_database("kiln-gate-1-a").unwrap();
+        let asked = fake.stdin(0);
+        assert!(asked.contains(&format!("SELECT datdba FROM pg_database WHERE datname = '{db_name}'")), "{asked}");
+        assert!(asked.contains("NOT EXISTS (SELECT 1 FROM pg_stat_activity"), "one in use is left: {asked}");
+        assert_eq!(
+            fake.stdin(1),
+            format!(
+                "DROP DATABASE IF EXISTS \"{db_name}\" WITH (FORCE);\n\
+                 DROP DATABASE IF EXISTS \"_sqlx_test_1\";\n\
+                 DROP DATABASE IF EXISTS \"_sqlx_test_2\";\n"
+            )
+        );
     }
 
     #[test]
@@ -981,6 +1024,16 @@ mod tests {
         assert_eq!(settings("setdatabase <> 0"), "0");
         assert_eq!(db.create_database("WI-12", "kiln-gate-1-a").unwrap(), url_12);
         assert_eq!(as_role(&container, dir.path(), &url_12, show).stdout, "\"$user\", public\n20s\n4MB\n");
+
+        // A sandbox's test databases go with it, or another item's tests of the same names could not be made.
+        let made = as_role(&container, dir.path(), &url_12, "CREATE DATABASE _sqlx_test_1;\n");
+        assert_eq!(made.status, 0, "{}", made.stderr);
+        let url_6 = db.create_database("WI-13", "kiln-gate-6-a").unwrap();
+        let made = as_role(&container, dir.path(), &url_6, "CREATE DATABASE _sqlx_test_2;\n");
+        assert_eq!(made.status, 0, "{}", made.stderr);
+        db.drop_database("kiln-gate-6-a").unwrap();
+        let tests_left = db.psql("SELECT string_agg(datname, ',') FROM pg_database WHERE starts_with(datname, '_sqlx_test_');\n", &[]).unwrap();
+        assert_eq!(tests_left.trim(), "_sqlx_test_1", "WI-13's is gone, and WI-12's stays");
 
         // A session still open in the work item's database does not stop the drop.
         let sleeper_env = env_file(dir.path(), "sleeper.env", &format!("PGPASSWORD={password_12}\n"));

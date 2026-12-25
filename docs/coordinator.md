@@ -563,6 +563,8 @@ deploy loops read them unchanged.
   code or the app for the code flow, and a test proves the host gate path is closed to it. The sandboxes are counted
   against `heavy_limit` (gates and the app capture; a station's model run is not a heavy step and runs alone under the pass
   lock). The product owner's app run is not one of these: it happens in the model station's sandbox (below).
+  When a sandbox is removed, its database goes, and so do the test databases (`_sqlx_test_*`) its role owns that nothing is
+  connected to: `#[sqlx::test]` names them after the test alone, so one left behind would fail that test for every other issue.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
