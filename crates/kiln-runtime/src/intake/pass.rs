@@ -869,7 +869,8 @@ const PLANNER_RED_RULES: &str = "\
 The test-writer's commit is taken only if product code gains stubs and nothing else. So plan tests that need no changed line of product code: \
 no new parameter on a function there is, no changed signature or call site. Name tests of new items; wiring them into the code there is belongs \
 to the implementer, and no new test may depend on it. Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not \
-change (but additions to `scripts/ci/features.json`). Where something cannot be tested within this, say so and why in `## Tests`.";
+change (but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`). Additions to the tables of `dependency_guard.rs` and \\
+`i18n_guard.rs` and new messages in `.ftl` files are taken too. Where something cannot be tested within this, say so and why in `## Tests`.";
 
 /// The planner's prompt file, for a code plan the red commit's limits after it, and on the second attempt a section after it, outside the fenced issue block, that
 /// asks for the whole plan again with what the checks found. The problems quote the plan only in short headings.
@@ -1437,6 +1438,9 @@ mod tests {
         assert!(first.starts_with("AGENT\n\n## What the red commit can hold"), "{first}");
         for rule in ["no changed line of product code", "signature", "`scripts/`", "scripts/ci/features.json"] {
             assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for allowed in ["scripts/ci/spec-map.json", ".ftl", "dependency_guard.rs"] {
+            assert!(first.contains(allowed), "{allowed}: {first}");
         }
         let again = planner_instructions("AGENT", Flow::Code, Some("- ## Where is missing"));
         assert!(again.starts_with(&first) && again.contains("## Returned with the failed checks"), "{again}");

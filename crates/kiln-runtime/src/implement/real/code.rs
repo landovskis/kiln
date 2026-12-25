@@ -32,7 +32,8 @@ declaration fits on one line after formatting. No `match`, no logic, no finished
 `src/`, or write it under `tests/`, in a `tests.rs` or under `#[cfg(test)]`.
 - No existing line of product code changes: no new parameter on a function there is, no changed signature or call site. Test new behaviour \
 through new items, and leave the wiring to the implementer; name it in your notes.
-- No file under `scripts/`, `.github/` or `.claude/` (but additions to `scripts/ci/features.json`).
+- No file under `scripts/`, `.github/` or `.claude/`, but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`.
+- Besides stubs, you may add to the tables of `dependency_guard.rs` and `i18n_guard.rs`, and add messages to `.ftl` files.
 - For a new crate: its `crates/<name>/Cargo.toml` with `[package]` and only `path` or `workspace = true` dependencies, and the `Cargo.lock` \
 entry that adds. No other change to a manifest or lock file, and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so \
 name them in your notes.
@@ -276,6 +277,10 @@ mod tests {
             "`scripts/`",
         ] {
             assert!(block.contains(rule), "{rule}: {block}");
+        }
+        // ...and what it may add to that is not a stub, which its own instructions require of it.
+        for allowed in ["scripts/ci/spec-map.json", "`.ftl`", "dependency_guard.rs"] {
+            assert!(block.contains(allowed), "{allowed}: {block}");
         }
         let again = red_block(&brief, "origin/main", Some("FAIL red gate: a_test passes"));
         assert!(again.contains("previous attempt") && again.contains("FAIL red gate: a_test passes"), "{again}");
