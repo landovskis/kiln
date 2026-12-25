@@ -870,7 +870,16 @@ The test-writer's commit is taken only if product code gains stubs and nothing e
 no new parameter on a function there is, no changed signature or call site. Name tests of new items; wiring them into the code there is belongs \
 to the implementer, and no new test may depend on it. Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not \
 change (but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`). Additions to the tables of `dependency_guard.rs` and \\
-`i18n_guard.rs` and new messages in `.ftl` files are taken too. Where something cannot be tested within this, say so and why in `## Tests`.";
+`i18n_guard.rs` and new messages in `.ftl` files are taken too. Where something cannot be tested within this, leave its line out of \
+`## Change` and say so and why in `## Tests`.
+
+## What the evidence can show
+
+After the build, a check holds every line of `## Change` against the only evidence there is: the tests that fail at the red commit and pass \
+after it, and screenshots of the changed web pages. A log read by hand, a comment, a script check or a manual step is not evidence, and a line \
+that only they could show stops the change. So write each line so that a named test observes it (a log message: a test captures it) or a changed \
+page shows it. For behaviour of code there is, such as a start-up path, plan a new item that does it and that a test can call, and say what that \
+item does. The wiring that calls it is described in `## Where`, where the reviewer checks it, not in `## Change`.";
 
 /// The planner's prompt file, for a code plan the red commit's limits after it, and on the second attempt a section after it, outside the fenced issue block, that
 /// asks for the whole plan again with what the checks found. The problems quote the plan only in short headings.
@@ -1444,6 +1453,16 @@ mod tests {
         }
         let again = planner_instructions("AGENT", Flow::Code, Some("- ## Where is missing"));
         assert!(again.starts_with(&first) && again.contains("## Returned with the failed checks"), "{again}");
+    }
+
+    #[test]
+    fn a_code_plan_is_told_that_change_holds_only_what_the_evidence_shows() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        for rule in
+            ["## What the evidence can show", "a named test observes", "screenshot", "a test captures", "in `## Where`", "leave its line out of `## Change`"]
+        {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
     }
 
     #[test]
