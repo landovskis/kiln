@@ -634,6 +634,10 @@ deploy loops read them unchanged.
   ends the row, and so does a person's "continue". A sandbox that cannot be made or lacks a tool, an API key file
   that cannot be read and Claude's own errors are not counted, as every issue meets them. The planner's revision of the faults is bounded by `rounds.green` instead, and the product owner and the merge
   station hand back on their first failed run.
+- When the import refuses a station's commits for what they change, their bundle is kept, owner-only, in
+  `<[implement] scratch_dir>/import/refused/`, named for the issue when the station gives its key (the test-writer does),
+  and the pass prints the path. The newest 20 stay. Read one with `git fetch <file> HEAD:refs/refused` in the issue's
+  repository, then `git diff HEAD...refs/refused`, and delete the ref afterwards. Do not run anything from it.
 - Exit codes (`implement once`): 0 the pass finished (waiting issues included) or another pass holds the lock; 1 an error,
   or a stop (a refused API key, a limit or an interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
   `[implement.sonar]`, `[runner]`, the configuration, a linked worktree as `--root`, a missing host tool, usage); 130
