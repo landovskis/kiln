@@ -223,7 +223,7 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
                 &lower,
             ) {
                 Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
-            } else if is_build_script(path) {
+            } else if is_build_script(&lower) {
                 Some("a build script, which runs when the crate is built, which the red commit may not add or change")
             } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
@@ -465,6 +465,8 @@ mod tests {
             "crates/g/x/build.rs",
             "crates/g/x/src/bin/tests.rs",
             "crates/g/tests/Cargo.toml",
+            "crates/x/Build.rs",
+            "crates/x/examples/Tests/main.rs",
         ] {
             assert!(red(&[added(path)], &all).is_err(), "{path}");
         }
