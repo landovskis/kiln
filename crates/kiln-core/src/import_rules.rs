@@ -109,7 +109,9 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
         };
         if is_attribute_word(line, place, &header) {
             // It says something of what is below it, which must be new too.
-            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_blank_or_comment(line) && !is_attribute_word(line, place, &header));
+            // A derive line says nothing of what it stands on being new, so it is looked past too.
+            let is_passed = |line: &str| is_blank_or_comment(line) || is_attribute_word(line, place, &header) || line.trim_start().starts_with("#[derive(");
+            let below = lines[i + 1..].iter().find(|(line, added)| !added || !is_passed(line));
             if !below.is_some_and(|(_, added)| *added) {
                 return Some(false);
             }
@@ -1406,6 +1408,10 @@ mod tests {
         assert!(is_stub_diff("", "#[derive(Debug, thiserror::Error)]\n#[error(\"gone\")]\npub struct Gone;\n"));
         let old = "pub enum E {\n    #[error(\"a\")]\n    A,\n}\n";
         assert!(is_stub_diff(old, "pub enum E {\n    #[error(\"a\")]\n    A,\n    #[error(\"b\")]\n    B,\n}\n"));
+        let gone = "pub struct Gone;\n";
+        for attribute in ["#[error(\"x\")]", "#[async_trait]"] {
+            assert!(!is_stub_diff(gone, &format!("{attribute}\n#[derive(Debug)]\n{gone}")), "{attribute} put on an old item");
+        }
         let bare = "pub enum E {\n    A,\n}\n";
         assert!(!is_stub_diff(bare, "pub enum E {\n    #[error(\"b\")]\n    A,\n}\n"), "put on an old variant");
         for line in ["#[error(\"{}\", evil())]", "#[error(transparent)]", "#[error(\"a\")] const X: u8 = evil();"] {
