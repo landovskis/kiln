@@ -1,13 +1,14 @@
 //! Importing the commits a writing station made: the bundle is hostile input. It is parsed, verified, fetched into a
 //! private ref, judged by the flow-aware path and mode checks of `kiln_core::import_check`, and only then is the
 //! issue's worktree fast-forwarded. Any refusal leaves the worktree, its index and every ref but the private one as
-//! they were, and the private ref and the scratch file are removed on every path (a drop guard covers a panic).
+//! they were, and the private ref and the scratch file are removed on every path (a drop guard covers a panic). A refused change's
+//! bundle is then kept for a person (`keep_refused`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kiln_core::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
 use kiln_core::import_rules::{check_green_extras, check_red_commits, is_red_change};
@@ -20,6 +21,9 @@ const BUNDLE_REF: &str = "HEAD";
 /// The header of a bundle (prerequisites and refs) is a few lines; a larger one is not a bundle.
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 64;
+/// The folder under `scratch` that holds the bundles of refused changes, and how many of them it holds.
+const REFUSED_DIR: &str = "refused";
+const REFUSED_KEPT: usize = 20;
 
 /// What an import is told besides the bundle: the plan (its `## Dependencies` section names the manifests the green
 /// commits may touch) and the issue key the red commit's `Factory-Red:` line must carry. Both default to nothing, which
@@ -139,6 +143,40 @@ fn case_collisions(tracked: &[String], entries: &[RawEntry]) -> Vec<String> {
         }
     }
     faults
+}
+
+/// Keeps the bundle of a refused change in `scratch`'s `refused` folder, owner-only, so that a person can read what was
+/// refused; only the newest `REFUSED_KEPT` stay. It is never fetched or run from there. The file is named for the issue
+/// when its key is known.
+fn keep_refused(scratch: &Path, key: Option<&str>, nonce: &str, bundle: &[u8]) -> std::io::Result<PathBuf> {
+    let folder = scratch.join(REFUSED_DIR);
+    std::fs::create_dir_all(&folder)?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))?;
+    let key = key.filter(|k| k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).unwrap_or("import");
+    let path = folder.join(format!("{key}-{nonce}.bundle"));
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?.write_all(bundle)?;
+    // The bundle is kept by now: a failure to clear old ones is said, and does not hide where this one is.
+    if let Err(e) = drop_old_bundles(&folder) {
+        eprintln!("kiln: old refused commits could not be removed from {}: {e}", folder.display());
+    }
+    Ok(path)
+}
+
+/// Removes the oldest bundles of `folder` beyond `REFUSED_KEPT`. Anything else a person put there is left alone.
+fn drop_old_bundles(folder: &Path) -> std::io::Result<()> {
+    let mut held = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        if meta.is_file() && entry.path().extension().is_some_and(|e| e == "bundle") {
+            held.push((meta.modified()?, entry.path()));
+        }
+    }
+    held.sort();
+    for (_, old) in held.iter().take(held.len().saturating_sub(REFUSED_KEPT)) {
+        std::fs::remove_file(old)?;
+    }
+    Ok(())
 }
 
 /// Takes the commits of a station's `bundle` into the issue's worktree (`git.repo`) when, and only when, they pass the
@@ -303,6 +341,11 @@ fn checked_tip(
         Mode::Docs | Mode::Tests => {}
     }
     if !faults.is_empty() {
+        // The refusal stands whether or not its commits can be kept.
+        match keep_refused(scratch, ctx.red_key, &nonce, bundle) {
+            Ok(path) => eprintln!("kiln: the refused commits are kept in {}", path.display()),
+            Err(e) => eprintln!("kiln: the refused commits could not be kept: {e}"),
+        }
         return Err(ImportRefusal(faults));
     }
     if entries.is_empty() {
@@ -441,7 +484,8 @@ mod tests {
 
         fn assert_scratch_empty(&self) {
             if self.scratch.exists() {
-                assert_eq!(std::fs::read_dir(&self.scratch).unwrap().count(), 0, "scratch files were left");
+                let left = std::fs::read_dir(&self.scratch).unwrap().filter(|e| e.as_ref().unwrap().file_name() != REFUSED_DIR).count();
+                assert_eq!(left, 0, "scratch files were left");
             }
         }
     }
@@ -452,6 +496,79 @@ mod tests {
 
     fn mentions(faults: &[String], text: &str) -> bool {
         faults.iter().any(|f| f.contains(text))
+    }
+
+    fn kept(w: &World) -> Vec<PathBuf> {
+        let mut files: Vec<_> = std::fs::read_dir(w.scratch.join(REFUSED_DIR)).map(|d| d.map(|e| e.unwrap().path()).collect()).unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn refused_commits_are_kept_for_a_person() {
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { g() }\n", "not docs");
+        let bundle = w.bundle();
+        w.refused_with(Mode::Docs, &bundle, &w.base, &ImportCtx { plan: "", red_key: Some("CLM-7") });
+        let files = kept(&w);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].file_name().unwrap().to_str().unwrap().starts_with("CLM-7-"), "{files:?}");
+        assert_eq!(std::fs::read(&files[0]).unwrap(), bundle);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&files[0]), 0o600);
+        assert_eq!(mode(&w.scratch.join(REFUSED_DIR)), 0o700);
+    }
+
+    #[test]
+    fn only_the_newest_refused_commits_stay_and_an_accepted_import_keeps_none() {
+        let w = World::new();
+        commit_file(&w.station, "docs/new.md", "new\n", "doc");
+        w.import(Mode::Docs, &w.bundle(), &w.base).unwrap();
+        assert_eq!(kept(&w), Vec::<PathBuf>::new());
+
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { g() }\n", "not docs");
+        let folder = w.scratch.join(REFUSED_DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..REFUSED_KEPT {
+            let old = std::fs::File::create(folder.join(format!("old-{i:02}.bundle"))).unwrap();
+            old.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(i as u64 + 1)).unwrap();
+        }
+        w.refused(Mode::Docs, &w.bundle(), &w.base);
+        let files = kept(&w);
+        assert_eq!(files.len(), REFUSED_KEPT);
+        assert!(!folder.join("old-00.bundle").exists(), "the oldest goes first");
+        assert!(folder.join("old-01.bundle").exists());
+    }
+
+    #[test]
+    fn what_a_person_puts_beside_the_kept_commits_is_left_alone() {
+        let w = World::new();
+        let folder = w.scratch.join(REFUSED_DIR);
+        std::fs::create_dir_all(folder.join("unpacked")).unwrap();
+        let old = |name: &str, secs: u64| {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        old("notes.txt", 1);
+        for i in 0..REFUSED_KEPT {
+            old(&format!("old-{i:02}.bundle"), i as u64 + 2);
+        }
+        std::fs::File::open(folder.join("unpacked")).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { g() }\n", "not docs");
+        w.refused(Mode::Docs, &w.bundle(), &w.base);
+        assert!(folder.join("notes.txt").exists() && folder.join("unpacked").exists());
+        assert!(!folder.join("old-00.bundle").exists() && folder.join("old-01.bundle").exists());
+    }
+
+    #[test]
+    fn a_refusal_stands_when_the_commits_cannot_be_kept() {
+        let w = World::new();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { g() }\n", "not docs");
+        std::fs::create_dir_all(&w.scratch).unwrap();
+        std::fs::write(w.scratch.join(REFUSED_DIR), "in the way").unwrap();
+        let faults = w.refused(Mode::Docs, &w.bundle(), &w.base);
+        assert!(mentions(&faults, "src/lib.rs"), "{faults:?}");
     }
 
     #[test]
