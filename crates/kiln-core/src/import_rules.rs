@@ -779,10 +779,17 @@ fn is_new_crate_manifest(old: &str, new: &str) -> bool {
         dependency.as_table().is_some_and(|keys| {
             keys.len() == 1
                 && (keys.get("workspace").and_then(toml::Value::as_bool) == Some(true)
-                    || keys.get("path").and_then(toml::Value::as_str).and_then(|p| p.strip_prefix("../")).is_some_and(|name| !name.contains(['/', '.'])))
+                    || keys
+                        .get("path")
+                        .and_then(toml::Value::as_str)
+                        .and_then(|p| p.strip_prefix("../"))
+                        .is_some_and(|name| !name.contains(['/', '.']) && !name.eq_ignore_ascii_case("tests")))
         })
     };
+    // The judge lexes Rust as editions 2021 and 2024 do. An older one reads `cr"\\"` otherwise, which would hide code.
+    let edition = manifest.get("package").and_then(|package| package.get("edition")).and_then(toml::Value::as_str);
     old.is_empty()
+        && matches!(edition, Some("2021" | "2024"))
         && manifest.contains_key("package")
         && manifest.iter().all(|(name, value)| {
             value.as_table().is_some_and(|table| match name.as_str() {
@@ -1776,6 +1783,15 @@ mod tests {
             "\nnot toml",
         ] {
             assert!(!new(extra), "{extra}");
+        }
+        // An older edition lexes `cr"\\"` otherwise than the judge does, and the difference hides code from it.
+        for edition in ["edition = \"2015\"\n", "edition = \"2018\"\n", "edition = { workspace = true }\n", ""] {
+            let manifest = format!("[package]\nname = \"x\"\nversion = \"0.1.0\"\n{edition}");
+            assert!(!is_red_change("crates/x/Cargo.toml", "", &manifest), "{edition:?}");
+        }
+        // What is in a folder named `tests` is never judged, so no product crate may take it in.
+        for name in ["tests", "Tests"] {
+            assert!(!new(&format!("\n[dependencies]\nt = {{ path = \"../{name}\" }}\n")), "{name}");
         }
         assert!(!is_red_change("crates/x/Cargo.toml", PACKAGE, &format!("{PACKAGE}\n[dependencies]\n")), "an old manifest");
         assert!(!is_red_change("Cargo.toml", "", PACKAGE), "not a crate's folder");

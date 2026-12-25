@@ -208,7 +208,11 @@ impl Mode {
 fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> bool) -> Option<&'static str> {
     match mode {
         Mode::Red => {
-            if TEST_FILES.contains(&path) {
+            if path.to_ascii_lowercase().starts_with("crates/tests/") {
+                Some("a crate named `tests`, whose files would pass as tests, which the red commit may not do")
+            } else if glob("crates/*/build.rs", path) {
+                Some("a build script, which runs when the crate is built, which the red commit may not add or change")
+            } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
             } else if RED_ADDITIONS.contains(&path) || is_fluent_resource(path) {
                 if deleted {
@@ -424,6 +428,17 @@ mod tests {
     }
     fn red(entries: &[RawEntry], stub_only: &dyn Fn(&str) -> bool) -> Result<(), Vec<String>> {
         check_import(Mode::Red, entries, 10, true, &LIMITS, stub_only)
+    }
+
+    #[test]
+    fn red_refuses_a_build_script_and_a_crate_named_tests() {
+        let all = |_: &str| true;
+        for path in ["crates/x/build.rs", "crates/tests/Cargo.toml", "crates/tests/build.rs", "crates/tests/src/lib.rs", "crates/Tests/src/lib.rs"] {
+            assert!(red(&[added(path)], &all).is_err(), "{path}");
+        }
+        assert!(red(&[modified("crates/x/build.rs")], &all).is_err(), "an old build script");
+        // A module that is only named like one, and a crate's own tests, are what they were.
+        assert_eq!(red(&[added("crates/x/src/build.rs"), added("crates/x/tests/build.rs")], &all), Ok(()));
     }
 
     #[test]
