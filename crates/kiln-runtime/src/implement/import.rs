@@ -155,16 +155,28 @@ fn keep_refused(scratch: &Path, key: Option<&str>, nonce: &str, bundle: &[u8]) -
     let key = key.filter(|k| k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).unwrap_or("import");
     let path = folder.join(format!("{key}-{nonce}.bundle"));
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?.write_all(bundle)?;
+    // The bundle is kept by now: a failure to clear old ones is said, and does not hide where this one is.
+    if let Err(e) = drop_old_bundles(&folder) {
+        eprintln!("kiln: old refused commits could not be removed from {}: {e}", folder.display());
+    }
+    Ok(path)
+}
+
+/// Removes the oldest bundles of `folder` beyond `REFUSED_KEPT`. Anything else a person put there is left alone.
+fn drop_old_bundles(folder: &Path) -> std::io::Result<()> {
     let mut held = Vec::new();
-    for entry in std::fs::read_dir(&folder)? {
+    for entry in std::fs::read_dir(folder)? {
         let entry = entry?;
-        held.push((entry.metadata()?.modified()?, entry.path()));
+        let meta = entry.metadata()?;
+        if meta.is_file() && entry.path().extension().is_some_and(|e| e == "bundle") {
+            held.push((meta.modified()?, entry.path()));
+        }
     }
     held.sort();
     for (_, old) in held.iter().take(held.len().saturating_sub(REFUSED_KEPT)) {
         std::fs::remove_file(old)?;
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Takes the commits of a station's `bundle` into the issue's worktree (`git.repo`) when, and only when, they pass the
@@ -527,6 +539,26 @@ mod tests {
         assert_eq!(files.len(), REFUSED_KEPT);
         assert!(!folder.join("old-00.bundle").exists(), "the oldest goes first");
         assert!(folder.join("old-01.bundle").exists());
+    }
+
+    #[test]
+    fn what_a_person_puts_beside_the_kept_commits_is_left_alone() {
+        let w = World::new();
+        let folder = w.scratch.join(REFUSED_DIR);
+        std::fs::create_dir_all(folder.join("unpacked")).unwrap();
+        let old = |name: &str, secs: u64| {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        old("notes.txt", 1);
+        for i in 0..REFUSED_KEPT {
+            old(&format!("old-{i:02}.bundle"), i as u64 + 2);
+        }
+        std::fs::File::open(folder.join("unpacked")).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        commit_file(&w.station, "src/lib.rs", "pub fn f() { g() }\n", "not docs");
+        w.refused(Mode::Docs, &w.bundle(), &w.base);
+        assert!(folder.join("notes.txt").exists() && folder.join("unpacked").exists());
+        assert!(!folder.join("old-00.bundle").exists() && folder.join("old-01.bundle").exists());
     }
 
     #[test]
