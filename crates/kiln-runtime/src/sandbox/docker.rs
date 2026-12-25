@@ -1305,7 +1305,7 @@ mod tests {
         let (role, database) = (role_name("WI-12").unwrap(), database_name("kiln-gate-1-a").unwrap());
         let log = Log::default();
         // The role, the database, then the container (create, start, clone); then its removal and the drop.
-        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok(), ok(), ok(), ok()]);
+        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok(), ok(), ok(), ok(), ok()]);
         let docker = db_docker(&fake, &log);
         docker.create(&db_spec(Path::new("/srv/repo"))).unwrap();
         {
@@ -1330,7 +1330,8 @@ mod tests {
         docker.remove("kiln-gate-1-a").unwrap();
         let log = log.borrow();
         // The container goes first, then the database.
-        assert_eq!(log[log.len() - 3..], ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string()]);
+        let tail = ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string(), PSQL.to_string()];
+        assert_eq!(log[log.len() - 4..], tail);
         assert_eq!(fake.sql.borrow().last().unwrap(), &format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE);\n"));
         assert_eq!(docker.database_url("kiln-gate-1-a"), Err(SandboxError::Failed("no database".into())));
     }
@@ -1339,11 +1340,11 @@ mod tests {
     fn a_failed_create_drops_the_database_it_made_and_a_failed_drop_still_removes() {
         // The container cannot start: it goes, its network's state goes, then its database.
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), ok(), out(1, "", "boom"), ok(), ok()]);
+        let fake = Fake::new(&log, vec![ok(), ok(), ok(), out(1, "", "boom"), ok(), ok(), ok()]);
         let docker = db_docker(&fake, &log);
         assert!(docker.create(&db_spec(Path::new("/srv/repo"))).is_err());
-        let tail = ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string()];
-        assert_eq!(log.borrow()[log.borrow().len() - 3..], tail);
+        let tail = ["docker rm --force kiln-gate-1-a".to_string(), "net forget kiln-gate-1-a".to_string(), PSQL.to_string(), PSQL.to_string()];
+        assert_eq!(log.borrow()[log.borrow().len() - 4..], tail);
         assert!(fake.sql.borrow().last().unwrap().starts_with("DROP DATABASE IF EXISTS"));
         assert!(docker.database_url("kiln-gate-1-a").is_err());
         // The database cannot be made: no network, no container.
@@ -1354,13 +1355,13 @@ mod tests {
         assert_eq!(*log.borrow(), [PSQL, PSQL]);
         // The network cannot be prepared: the database made for it goes.
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), ok(), ok()]);
+        let fake = Fake::new(&log, vec![ok(), ok(), ok(), ok()]);
         let net = Net { log: Rc::clone(&log), fail_prepare: true, fail_register: false, fail_set: false };
         let db =
             crate::sandbox::db::Db::new(&fake, crate::shared::source::SecretString::new(DB_SECRET.into()), crate::sandbox::db::DbLimits::new(20, 600).unwrap());
         assert!(net_docker(&fake, net).with_db(db).create(&db_spec(Path::new("/srv/repo"))).is_err());
-        assert_eq!(*log.borrow(), [PSQL, PSQL, "net prepare kiln-gate-1-a red db=true", "net forget kiln-gate-1-a", PSQL]);
-        assert!(fake.sql.borrow()[2].starts_with("DROP DATABASE IF EXISTS"));
+        assert_eq!(*log.borrow(), [PSQL, PSQL, "net prepare kiln-gate-1-a red db=true", "net forget kiln-gate-1-a", PSQL, PSQL]);
+        assert!(fake.sql.borrow().last().unwrap().starts_with("DROP DATABASE IF EXISTS"));
         // A container that is still there keeps its database.
         let log = Log::default();
         let fake = Fake::new(&log, vec![out(1, "", "Error response from daemon: removal in progress"), out(0, "kiln-gate-1-a\n", "")]);
@@ -1368,9 +1369,10 @@ mod tests {
         assert!(!log.borrow().iter().any(|l| l.contains("psql")), "{:?}", log.borrow());
         // A drop that fails is told, and the container's removal still counts.
         let log = Log::default();
-        let fake = Fake::new(&log, vec![ok(), out(1, "", "Error response from daemon: No such container: kiln-postgres\n")]);
+        let gone = || out(1, "", "Error response from daemon: No such container: kiln-postgres\n");
+        let fake = Fake::new(&log, vec![ok(), gone(), gone()]);
         assert_eq!(db_docker(&fake, &log).remove("kiln-gate-1-a"), Ok(()));
-        assert_eq!(*log.borrow(), ["docker rm --force kiln-gate-1-a", "net forget kiln-gate-1-a", PSQL]);
+        assert_eq!(*log.borrow(), ["docker rm --force kiln-gate-1-a", "net forget kiln-gate-1-a", PSQL, PSQL]);
     }
 
     #[test]
