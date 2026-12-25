@@ -32,7 +32,7 @@ fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
 /// Whether the Rust file `new` is `old` plus stubs. The items built only for tests (`without_test_items`) may change as
 /// a test file may, but not be fewer: `gate.py` proves the tests themselves. Of the rest, the product code, no line of
 /// `old` is removed or changed, and every added line is a signature, a `todo!()` body, a placeholder value, a constant
-/// with a plain value or integer arithmetic, a variant, or an arm for a new variant (`arm_lines`), in a place where it
+/// with a plain value, a list of enum variants (`list_lines`) or integer arithmetic, a variant, or an arm for a new variant (`arm_lines`), in a place where it
 /// decides nothing (`Place`). A new trait, `impl` or error may stand under `async_trait` or `#[error("..")]`
 /// (`is_attribute_word`). A new field may stand under `#[serde(skip)]` or `#[serde(default)]`, and may be given its placeholder where
 /// the struct is built on one line (`one_field_a_line`). Line-based and strict: a line it does not recognise is not a stub, so the red commit is refused (fail closed) and the test-writer writes the stub in the plain
@@ -107,6 +107,15 @@ fn adds_only_stubs(old: &str, new: &str) -> Option<bool> {
             Some(b) if is_fields_of_variant(&header) && line_around(b.open).is_some_and(|b| is_enum(&new.header(b))) => Place::Fields,
             Some(b) => Place::of_old(&new, b, &header),
         };
+        let taken = list_lines(&lines[i..], &names);
+        if taken > 0 {
+            // A constant that runs over several lines stands where one on a line does.
+            if !(place == Place::Added || matches!(place, Place::Items | Place::Body) && !is_trait_impl(&header)) {
+                return Some(false);
+            }
+            i += taken;
+            continue;
+        }
         if is_attribute_word(line, place, &header) {
             // It says something of what is below it, which must be new too.
             // A derive line says nothing of what it stands on being new, so it is looked past too.
@@ -545,9 +554,53 @@ fn variant_name(path: &str) -> &str {
 fn is_plain_constant(line: &str, names: &Names) -> bool {
     static SHAPE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = (.*);$").expect("a fixed pattern"));
-    SHAPE.captures(line.trim()).is_some_and(|c| {
-        !names.known.contains(&c[1]) && !names.quoted.contains(&c[1]) && is_constant_type(&c[2]) && (is_plain_value(&c[3]) || is_integer_sum(&c[3]))
-    })
+    SHAPE
+        .captures(line.trim())
+        .is_some_and(|c| is_new_constant(&c[1], &c[2], names) && (is_plain_value(&c[3]) || is_integer_sum(&c[3]) || is_variant_list(&c[3])))
+}
+
+/// A constant's name the old file does not use, with a type that is one.
+fn is_new_constant(name: &str, ty: &str, names: &Names) -> bool {
+    !names.known.contains(name) && !names.quoted.contains(name) && is_constant_type(ty)
+}
+
+/// Enum variants by path (`Kind::Oak, Self::Ash`), with no call, field or constant of capitals: naming them runs nothing.
+fn is_variants(items: &str) -> bool {
+    static VARIANTS: LazyLock<Regex> = LazyLock::new(|| {
+        let variant = r"(?:[A-Za-z_]\w*::)+[A-Z]\w*";
+        Regex::new(&format!(r"^{variant}(?:, {variant})*,?$")).expect("a fixed pattern")
+    });
+    VARIANTS.is_match(items) && items.split(',').filter(|v| !v.is_empty()).all(|v| !is_constant_name(variant_name(v.trim())))
+}
+
+/// `[Kind::Oak, Kind::Ash]`, or a slice of them.
+fn is_variant_list(expr: &str) -> bool {
+    expr.strip_prefix('&').unwrap_or(expr).strip_prefix('[').and_then(|e| e.strip_suffix(']')).is_some_and(is_variants)
+}
+
+/// How many of `lines`, from the first, are one added constant listing enum variants over several lines, as rustfmt
+/// writes a long one; 0 if they are not.
+fn list_lines(lines: &[(&str, bool)], names: &Names) -> usize {
+    static HEAD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:pub(?:\([^()]*\))? )?const ([A-Za-z_][A-Za-z0-9_]*): ([^=]+) = &?\[$").expect("a fixed pattern"));
+    let added = |i: usize| lines.get(i).filter(|(_, added)| *added).map(|(line, _)| line.trim());
+    let Some(head) = added(0).and_then(|line| HEAD.captures(line)) else {
+        return 0;
+    };
+    if !is_new_constant(&head[1], &head[2], names) {
+        return 0;
+    }
+    let mut i = 1;
+    while let Some(line) = added(i) {
+        i += 1;
+        if line == "];" {
+            return i;
+        }
+        if !(is_blank_or_comment(line) || line.ends_with(',') && is_variants(line)) {
+            break;
+        }
+    }
+    0
 }
 
 /// Integer literals joined by `+`, `-` or `*`, as a size is written (`256 * 1024 * 1024`): the compiler works it out, and
@@ -1384,6 +1437,45 @@ mod tests {
         }
         assert!(!is_stub_diff(old, &format!("const LIMIT: u8 = 9;\n{old}")), "shadows a name the code uses");
     }
+    #[test]
+    fn a_new_constant_may_list_enum_variants() {
+        let old = "pub fn f() -> u8 {\n    1\n}\n";
+        for list in [
+            "const ALL: [Kind; 2] = [Kind::Oak, Kind::Ash];",
+            "pub const ALL: &[Kind] = &[Kind::Oak, a::Kind::Ash];",
+            "pub const ALL: [Kind; 2] = [\n    Kind::Oak,\n    Kind::Ash,\n];",
+            "pub(crate) const ALL: &'static [Kind] = &[\n    Kind::Oak, Kind::Ash,\n    // the last\n    Kind::Elm,\n];",
+        ] {
+            assert!(is_stub_diff(old, &format!("{list}\n{old}")), "{list}");
+            let in_impl = format!("{old}pub enum Kind {{\n    Oak,\n}}\nimpl Kind {{\n{list}\n}}\n");
+            assert!(is_stub_diff(old, &in_impl), "in a new impl: {list}");
+        }
+        // The file the red step refused: a new model with its list of all periods.
+        let model = "pub enum Period {\n    WeekdayMorningPeak,\n    Saturday,\n}\n\nimpl Period {\n    pub const ALL: [Period; 2] = [\n        Period::WeekdayMorningPeak,\n        Self::Saturday,\n    ];\n\n    pub fn window_secs(self) -> (u32, u32) {\n        todo!()\n    }\n}\n";
+        assert!(is_stub_diff("", model));
+        for list in [
+            "const ALL: [Kind; 2] = [Kind::Oak, make()];",
+            "const ALL: [Kind; 1] = [Kind::new()];",
+            "const ALL: [u8; 1] = [u8::MAX_VALUE];",
+            "const ALL: [Kind; 1] = [Oak];",
+            "const ALL: [Kind; 1] = [\n    make(),\n];",
+            "const ALL: [Kind; 1] = [\n    Kind::Oak,\n]; evil();",
+            "const ALL: [Kind; 1] = [\n    Kind::Oak,",
+            "static ALL: [Kind; 1] = [\n    Kind::Oak,\n];",
+            "let all = [\n    Kind::Oak,\n];",
+        ] {
+            assert!(!is_stub_diff(old, &format!("{list}\n{old}")), "{list}");
+        }
+        let used = "pub fn f() -> usize {\n    ALL.len()\n}\n";
+        assert!(!is_stub_diff(used, &format!("const ALL: [Kind; 1] = [\n    Kind::Oak,\n];\n{used}")), "shadows a name the code uses");
+        let trait_impl = "impl T for S {\n    fn a() {}\n}\n";
+        let added = "impl T for S {\n    const ALL: [Kind; 1] = [\n        Kind::Oak,\n    ];\n    fn a() {}\n}\n";
+        assert!(!is_stub_diff(trait_impl, added), "takes the place of the trait's own");
+        let body = "pub fn g() -> bool {\n    true\n}\n";
+        let grown = "const L: [Kind; 1] = [\n    Kind::Oak,\n];\n";
+        assert!(!is_stub_diff(&format!("{grown}{body}"), &format!("const L: [Kind; 1] = [\n    Kind::Ash,\n    Kind::Oak,\n];\n{body}")), "an old list grows");
+    }
+
     #[test]
     fn a_new_trait_or_impl_may_be_async_trait() {
         let old = "#[async_trait]\nimpl A for S {\n    async fn a(&self) -> u8 {\n        1\n    }\n}\n";
