@@ -4,7 +4,6 @@ use kiln_api::{Running, RunningItem, RunningKind};
 use kiln_ui::{Record, RecordList};
 use leptos::prelude::*;
 
-use crate::shared::banner::STALE_WARNING;
 use crate::shared::feed::Feed;
 use crate::shared::router::Route;
 use crate::shared::strings;
@@ -37,7 +36,7 @@ pub struct RunningRow {
 pub fn page(feed: &Feed<Running>) -> RunningPage {
     RunningPage {
         notice: feed.notice(),
-        warning: feed.aged().then_some(STALE_WARNING),
+        warning: feed.aged().then_some(strings::RUNNING_OLD.en),
         rows: feed.data().map(|running| running.items.iter().map(row).collect()),
     }
 }
@@ -194,12 +193,15 @@ mod tests {
 
     #[test]
     fn an_old_list_carries_the_stale_warning() {
+        let old = "This list has not updated for a while. It may be old.";
         for running in [sample::running(), Running { items: vec![] }] {
             let mut feed = feed(&running);
-            assert!(!render(&feed).contains(STALE_WARNING));
+            assert!(!render(&feed).contains(old));
             feed.age(1_709_214_720 + POLL_STALE_SECS + 1);
             let h = render(&feed);
-            assert!(said(&h).contains(STALE_WARNING), "{h}");
+            assert!(said(&h).contains(old), "{h}");
+            // The line may well be recording: only this page's polls have stopped.
+            assert!(!h.contains(STALE_WARNING), "{h}");
         }
     }
 }

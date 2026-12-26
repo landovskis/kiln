@@ -28,6 +28,7 @@ catalogue! {
     RUNNING_NOW = "running_now": "Running now", "En cours";
     NOTHING_RUNNING = "nothing_running": "Nothing is running.", "Rien n\u{2019}est en cours.";
     READING_RUNNING = "reading_running": "Waiting for the first reading of what is running.", "En attente du premier relev\u{e9} de ce qui est en cours.";
+    RUNNING_OLD = "running_old": "This list has not updated for a while. It may be old.", "Cette liste n'a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";
     GATE_NAME = "gate_name": "{name} gate", "contr\u{f4}le {name}";
     RUNNING_FOR = "running_for": "running {time}", "en cours depuis {time}";
     LAST_ACTION = "last_action": "last action {time} ago", "derni\u{e8}re action il y a {time}";
