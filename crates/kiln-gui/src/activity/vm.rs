@@ -86,7 +86,8 @@ fn head(activity: &Activity) -> ActivityHead {
         notes.push(strings::CAPPED.en.to_string());
     }
     if activity.earlier_not_shown > 0 {
-        notes.push(strings::EARLIER_NOT_SHOWN.fill("count", &activity.earlier_not_shown.to_string()));
+        let count = activity.earlier_not_shown;
+        notes.push(strings::plural(count, strings::EARLIER_ONE_NOT_SHOWN, strings::EARLIER_NOT_SHOWN).fill("count", &count.to_string()));
     }
     ActivityHead {
         issue: activity.issue.clone(),
@@ -189,6 +190,15 @@ mod tests {
             head(&page(&feed(&activity))).notes,
             ["This run did more than is kept. Its later actions were not recorded.", "1200 earlier actions not shown",]
         );
+    }
+
+    #[test]
+    fn one_earlier_action_is_said_in_the_singular() {
+        let mut activity = sample::activity();
+        for (count, note) in [(1, "1 earlier action not shown"), (2, "2 earlier actions not shown")] {
+            activity.earlier_not_shown = count;
+            assert_eq!(head(&page(&feed(&activity))).notes, [note]);
+        }
     }
 
     #[test]

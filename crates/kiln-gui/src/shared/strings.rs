@@ -15,6 +15,12 @@ impl Text {
     }
 }
 
+/// The form of a counted string for `count`, each language by its own rule: English takes `one` for 1 only, French for
+/// 0 and 1.
+pub fn plural(count: u32, one: Text, other: Text) -> Text {
+    Text { en: if count == 1 { one.en } else { other.en }, fr: if count <= 1 { one.fr } else { other.fr } }
+}
+
 /// Declares each string as a constant and lists it in `CATALOGUE`, so none can be left out of it.
 macro_rules! catalogue {
     ($($name:ident = $key:literal: $en:literal, $fr:literal;)*) => {
@@ -42,6 +48,7 @@ catalogue! {
     TIMES_UTC = "times_utc": "Times are UTC.", "Les heures sont en UTC.";
     WITHHELD = "withheld": "The credential scan refused this run\u{2019}s output, so its actions were removed.", "L\u{2019}analyse des identifiants a refus\u{e9} la sortie de cette ex\u{e9}cution\u{a0}; ses actions ont donc \u{e9}t\u{e9} supprim\u{e9}es.";
     CAPPED = "capped": "This run did more than is kept. Its later actions were not recorded.", "Cette ex\u{e9}cution a d\u{e9}pass\u{e9} ce qui est conserv\u{e9}. Ses derni\u{e8}res actions n\u{2019}ont pas \u{e9}t\u{e9} enregistr\u{e9}es.";
+    EARLIER_ONE_NOT_SHOWN = "earlier_one_not_shown": "{count} earlier action not shown", "{count} action ant\u{e9}rieure non affich\u{e9}e";
     EARLIER_NOT_SHOWN = "earlier_not_shown": "{count} earlier actions not shown", "{count} actions ant\u{e9}rieures non affich\u{e9}es";
     NO_ACTIONS = "no_actions": "No actions are recorded for this run.", "Aucune action n\u{2019}est enregistr\u{e9}e pour cette ex\u{e9}cution.";
     STATE_RUNNING = "state_running": "running", "en cours";
@@ -86,6 +93,20 @@ mod tests {
         ]) {
             assert!(keys.contains(&key), "{key}");
         }
+    }
+
+    #[test]
+    fn a_count_takes_each_language_s_own_singular() {
+        let form = |count| {
+            let text = plural(count, EARLIER_ONE_NOT_SHOWN, EARLIER_NOT_SHOWN);
+            let n = count.to_string();
+            (text.fill("count", &n), text.fr.replace("{count}", &n))
+        };
+        let both = |en: &str, fr: &str| (en.to_string(), fr.to_string());
+        // English counts 0 as a plural, French as a singular.
+        assert_eq!(form(0), both("0 earlier actions not shown", "0 action ant\u{e9}rieure non affich\u{e9}e"));
+        assert_eq!(form(1), both("1 earlier action not shown", "1 action ant\u{e9}rieure non affich\u{e9}e"));
+        assert_eq!(form(2), both("2 earlier actions not shown", "2 actions ant\u{e9}rieures non affich\u{e9}es"));
     }
 
     #[test]
