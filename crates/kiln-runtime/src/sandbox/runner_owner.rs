@@ -70,6 +70,9 @@ pub(crate) fn plain_output(name: &str) -> bool {
         && !name.contains("..")
 }
 
+/// Where [`take`] refuses because the key is in an output; every other place it names is no credential.
+pub(crate) const KEY_IN_OUTPUTS: &str = "outputs";
+
 /// The outputs of the folder, read out and scanned (after `runner_scan::scan_run` killed the model's processes): only regular files
 /// directly in it with a plain name, others are left where they are. A value of the key in any of them refuses them all.
 pub(crate) fn take(sandbox: &dyn Sandbox, name: &str, dir: &str, keys: &KeyForms) -> Result<Vec<(String, Vec<u8>)>, Refused> {
@@ -95,7 +98,7 @@ pub(crate) fn take(sandbox: &dyn Sandbox, name: &str, dir: &str, keys: &KeyForms
             Err(_) => return Err(Refused::At("reading a file")),
         };
         if keys.found_in(file.as_bytes()) || keys.found_in(&bytes) {
-            return Err(Refused::At("outputs"));
+            return Err(Refused::At(KEY_IN_OUTPUTS));
         }
         total += bytes.len() as u64;
         if (file.ends_with(".png") && !bytes.starts_with(&PNG_MAGIC)) || total > MAX_TOTAL {
@@ -118,7 +121,10 @@ mod tests {
     use crate::config::GateSandboxConfig;
     use crate::sandbox::runner::{StationJob, StationRun, run_station};
     use crate::sandbox::runner_provision::{Provisioning, Role};
-    use crate::sandbox::runner_testkit::{API_KEY, Call, Fake, NONE, WORKSPACE, api_key_file, cfg, done, job as base_job, key, new_store, reason, stream};
+    use crate::sandbox::runner_testkit::{
+        API_KEY, Call, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
+    };
+    use crate::store::Store;
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const DIR: &str = "/tmp/owner-1";
@@ -141,6 +147,10 @@ mod tests {
     }
 
     fn judge(fake: &Fake) -> StationRun {
+        judge_in(fake, &new_store().1)
+    }
+
+    fn judge_in(fake: &Fake, store: &Store) -> StationRun {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("provision.sh"), b"#!/bin/bash\n").unwrap();
         let gate = GateSandboxConfig {
@@ -154,7 +164,6 @@ mod tests {
             registries: vec!["index.crates.io".into()],
         };
         let api_key = api_key_file(tmp.path());
-        let (_db, store) = new_store();
         let issue = key();
         let job = StationJob {
             station: Station::ProductOwner,
@@ -164,7 +173,7 @@ mod tests {
             provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: &api_key, port: 20007, out_dir: Some(DIR) }),
             ..base_job(&issue, NONE)
         };
-        run_station(fake, &store, &cfg(), &job, &|| 100)
+        run_station(fake, store, &cfg(), &job, &|| 100)
     }
 
     fn argvs(fake: &Fake, user: ExecUser) -> Vec<String> {
@@ -258,6 +267,50 @@ mod tests {
         }
         for bad in [".png", "-a.png", "a..png", "a b.png", "a.PNG", "a.jpg", "a.sh", "a/b.png", &format!("{}.png", "a".repeat(70))] {
             assert!(!plain_output(bad), "{bad}");
+        }
+    }
+
+    /// `fake()`, its agent reading a file before it answers.
+    fn after_reading() -> Fake {
+        let mut fake = fake();
+        let line = tool_line("Read", &serde_json::json!({ "file_path": "a.rs" }));
+        fake.claude = fake.claude.map(|mut output| {
+            output.stdout = format!("{line}\n{}", output.stdout);
+            output
+        });
+        fake
+    }
+
+    #[test]
+    fn the_key_in_an_output_withholds_the_feed() {
+        let mut in_contents = after_reading();
+        in_contents.files[1].1 = png(API_KEY.as_bytes());
+        let mut in_name = after_reading();
+        let name = format!("{DIR}/{API_KEY}.png");
+        in_name.find_stdout = format!("{name}\n");
+        in_name.files = vec![(name, png(b"a"))];
+        for fake in [in_contents, in_name] {
+            let (dir, store) = new_store();
+            let run = judge_in(&fake, &store);
+            assert_eq!(reason(&run), "REFUSED credential scan: the outputs (outputs)");
+            assert_eq!(feed_of(&dir), (true, vec![]));
+        }
+    }
+
+    #[test]
+    fn outputs_refused_for_another_reason_keep_the_feed() {
+        let mut not_a_picture = after_reading();
+        not_a_picture.files[0].1 = b"text".to_vec();
+        let mut unreadable = after_reading();
+        unreadable.files.clear();
+        unreadable.bundle = Err(SandboxError::Failed("too large".into()));
+        let mut too_many = after_reading();
+        too_many.find_stdout = (0..=MAX_FILES).map(|n| format!("{DIR}/{n}.png\n")).collect();
+        for fake in [not_a_picture, unreadable, too_many] {
+            let (dir, store) = new_store();
+            let run = judge_in(&fake, &store);
+            assert!(reason(&run).starts_with("REFUSED credential scan: the outputs ("), "{}", reason(&run));
+            assert_eq!(feed_of(&dir), (false, vec!["a.rs".to_string()]), "{}", reason(&run));
         }
     }
 }

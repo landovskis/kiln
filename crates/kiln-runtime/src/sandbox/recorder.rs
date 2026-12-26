@@ -14,8 +14,8 @@ use crate::store::{Store, StoreError};
 const MAX_ACTIONS: usize = 5000;
 /// How often the run's lease is renewed, in seconds.
 const RENEW_SECS: u64 = 60;
-/// How often deleting a withheld feed is tried: each try waits only briefly, and what stays would be shown.
-const WITHHOLD_TRIES: u32 = 5;
+/// How often a write at the run's end is tried: each try waits only briefly, and there is no later one.
+const FINAL_TRIES: u32 = 5;
 
 /// Whether the run's feed has its row. No action is stored without one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +65,9 @@ impl<'a> Recorder<'a> {
             renewed_at: None,
             reported: false,
         };
-        recorder.begin();
+        if let Err(e) = recorder.begin() {
+            recorder.report("its actions were not stored", &e);
+        }
         recorder
     }
 
@@ -83,20 +85,24 @@ impl<'a> Recorder<'a> {
     }
 
     /// Stores what is pending. With `withhold`, drops it instead and deletes what was stored. Nothing is added after this.
+    /// What cannot be written here is lost, so each write is tried several times and its failure always reported.
     pub(crate) fn finish(mut self, withhold: bool) {
         if !withhold {
-            self.flush();
+            self.store_the_rest();
             return;
         }
         self.pending.clear();
         // Without a row nothing was stored, and the row is what says why there is nothing.
-        if self.feed != Feed::Begun && !self.begin() {
+        if self.feed != Feed::Begun
+            && let Err(e) = self.begin()
+        {
+            self.report("its actions were not stored", &e);
             return;
         }
-        for attempt in 1..=WITHHOLD_TRIES {
+        for attempt in 1..=FINAL_TRIES {
             match self.store.withhold_feed(&self.key) {
                 Ok(()) => return,
-                Err(e) if attempt == WITHHOLD_TRIES => {
+                Err(e) if attempt == FINAL_TRIES => {
                     eprintln!("kiln: the run of {}: its actions could not be withheld and may still be shown: {e}", self.key.issue);
                 }
                 Err(_) => {}
@@ -104,17 +110,24 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    fn begin(&mut self) -> bool {
-        match self.store.begin_feed(&self.key, self.key.started_at) {
-            Ok(()) => {
-                self.feed = Feed::Begun;
-                true
-            }
-            Err(e) => {
-                self.report("its actions were not stored", &e);
-                false
+    fn store_the_rest(&mut self) {
+        for attempt in 1..=FINAL_TRIES {
+            match self.flush() {
+                Ok(()) => return,
+                // A feed that could not be begun is not tried again: nothing is recorded.
+                Err(e) if attempt == FINAL_TRIES || self.feed == Feed::Off => {
+                    eprintln!("kiln: the run of {}: its last actions were not stored: {e}", self.key.issue);
+                    return;
+                }
+                Err(_) => {}
             }
         }
+    }
+
+    fn begin(&mut self) -> Result<(), StoreError> {
+        self.store.begin_feed(&self.key, self.key.started_at)?;
+        self.feed = Feed::Begun;
+        Ok(())
     }
 
     /// Whether there is anything the feed does not hold yet.
@@ -131,24 +144,24 @@ impl<'a> Recorder<'a> {
     }
 
     /// Stores the pending actions; what cannot be stored stays for the next try.
-    fn flush(&mut self) {
+    fn flush(&mut self) -> Result<(), StoreError> {
         if !self.has_unwritten() {
-            return;
+            return Ok(());
         }
-        if self.feed == Feed::NotBegun && !self.begin() {
+        if self.feed == Feed::NotBegun
+            && let Err(e) = self.begin()
+        {
             self.feed = Feed::Off;
             self.pending.clear();
+            return Err(e);
         }
         if self.feed != Feed::Begun {
-            return;
+            return Ok(());
         }
-        match self.store.add_actions(&self.key, &self.pending, self.capped) {
-            Ok(()) => {
-                self.pending.clear();
-                self.cap_unwritten = false;
-            }
-            Err(e) => self.report("its actions were not stored", &e),
-        }
+        self.store.add_actions(&self.key, &self.pending, self.capped)?;
+        self.pending.clear();
+        self.cap_unwritten = false;
+        Ok(())
     }
 }
 
@@ -183,7 +196,9 @@ impl Watch for Recorder<'_> {
         if renew {
             self.renew_lease(now);
         }
-        self.flush();
+        if let Err(e) = self.flush() {
+            self.report("its actions were not stored", &e);
+        }
     }
 }
 
@@ -287,6 +302,23 @@ mod tests {
         recorder.finish(false);
         assert!(texts(&other(&dir)).is_empty());
         assert!(withheld(&other(&dir)).is_empty());
+    }
+
+    #[test]
+    fn the_last_batch_is_tried_again_until_it_is_stored() {
+        let (dir, store) = new_store();
+        let now = || 1000;
+        let mut recorder = Recorder::new(&store, KEY, &[], LEASE, &now);
+        recorder.line(&line("last"));
+        let lock = other(&dir);
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(450));
+            lock.execute_batch("ROLLBACK").unwrap();
+        });
+        recorder.finish(false);
+        release.join().unwrap();
+        assert_eq!(texts(&other(&dir)), ["last"]);
     }
 
     #[test]

@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use crate::sandbox::runner::{StationRun, run_station};
     use crate::sandbox::runner_testkit::{
-        API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, job as base_job, key, new_store, reason, stream, tool_line,
+        API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
     use crate::store::Store;
     use kiln_core::accept_verdict::OWNER_SCHEMA;
@@ -1041,15 +1041,6 @@ mod tests {
     }
 
     // ---- the feed of a provisioned station
-
-    /// What is stored of a run's feed: its `withheld` flag and the action texts.
-    fn feed_of(store: &tempfile::TempDir) -> (bool, Vec<String>) {
-        let db = rusqlite::Connection::open(store.path().join("t.db")).unwrap();
-        let withheld = db.query_row("SELECT withheld FROM station_feeds", [], |r| r.get(0)).unwrap();
-        let mut statement = db.prepare("SELECT text FROM station_actions ORDER BY seq").unwrap();
-        let texts = statement.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        (withheld, texts)
-    }
 
     /// `fake`, its agent printing `line` before it answers as scripted.
     fn after_line(mut fake: Fake, line: &str) -> Fake {

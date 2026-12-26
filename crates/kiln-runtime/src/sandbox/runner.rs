@@ -842,7 +842,8 @@ fn take_outputs(sandbox: &dyn Sandbox, job: &StationJob, name: &str, keys: &KeyF
             body.fail(reason, detail);
         }
         Err(crate::sandbox::runner_owner::Refused::At(place)) => {
-            body.fail(format!("REFUSED credential scan: the outputs ({place})"), format!("the outputs were refused ({place})"))
+            body.fail(format!("REFUSED credential scan: the outputs ({place})"), format!("the outputs were refused ({place})"));
+            body.withhold = place == crate::sandbox::runner_owner::KEY_IN_OUTPUTS;
         }
     }
     body
