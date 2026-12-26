@@ -11,6 +11,7 @@ use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::{Feed, UNREACHABLE};
 use crate::shared::router::{Route, encode};
 use crate::shared::runs::{PHASES, RunLineVm, column_heading, owner};
+use crate::shared::strings;
 use crate::shared::time::utc_text;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
@@ -19,7 +20,7 @@ pub const NOT_RECORDED: &str = "not recorded";
 pub const UNKNOWN_STATE: &str = "unknown";
 pub const NO_RESULT_NOTE: &str = "Not counted as a failed test.";
 pub const HANDED_BACK: &str = "Handed back to a person.";
-pub const ATTEMPT_COLUMNS: [&str; 6] = ["Time", "Station", "Provider", "Model", "Outcome", "Detail"];
+pub const ATTEMPT_COLUMNS: [&str; 7] = ["Time", "Station", "Provider", "Model", "Outcome", "Detail", strings::ACTIVITY.en];
 
 pub const SHOW_DETAILS: &str = "Show hidden-test details";
 pub const HIDE_DETAILS: &str = "Hide hidden-test details";
@@ -149,6 +150,8 @@ pub struct AttemptRow {
     pub detail: String,
     /// Said as plain text on a "No result" row only.
     pub note: Option<&'static str>,
+    /// The attempt's activity page; a "No result" row comes from the judging source and has none.
+    pub activity: Option<String>,
 }
 
 /// The API path of an issue; the key is percent-encoded.
@@ -222,6 +225,8 @@ impl IssueVm {
                     outcome: outcome(a.outcome),
                     detail: a.detail.clone(),
                     note: (a.outcome == AttemptOutcome::NoResult).then_some(NO_RESULT_NOTE),
+                    activity: (a.outcome != AttemptOutcome::NoResult)
+                        .then(|| Route::Agent { issue: issue.key.clone(), station: a.station.clone(), started_at: a.started_at }.href()),
                 })
                 .collect(),
             deploy: issue

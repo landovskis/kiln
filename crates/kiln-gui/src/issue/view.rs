@@ -14,6 +14,7 @@ use crate::issue::vm::{
 };
 use crate::shared::browser::{BrowserApi, use_feed};
 use crate::shared::runs::RunLineVm;
+use crate::shared::strings;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting, Warning};
 
@@ -164,6 +165,13 @@ fn AttemptsTable(rows: Vec<AttemptRow>) -> impl IntoView {
 #[component]
 fn AttemptRowView(row: AttemptRow) -> impl IntoView {
     let note = row.note.map(|note| view! { " " <span class="note">{note}</span> });
+    let activity = row.activity.map(|href| {
+        view! {
+            <a class="issue-link" href=href>
+                {strings::ACTIONS_LINK.en}
+            </a>
+        }
+    });
     view! {
         <tr>
             <td class="mono">{show(&row.time)}</td>
@@ -172,6 +180,7 @@ fn AttemptRowView(row: AttemptRow) -> impl IntoView {
             <td class="key">{show(&row.model)}</td>
             <td>{row.outcome}</td>
             <td class="detail">{show(&row.detail)} {note}</td>
+            <td>{activity}</td>
         </tr>
     }
 }
@@ -363,14 +372,30 @@ mod tests {
     #[test]
     fn attempts_table_has_time_station_provider_model_outcome() {
         let h = render(&sample::issue());
-        assert_eq!(cells(&h, "th"), ["Time", "Station", "Provider", "Model", "Outcome", "Detail"]);
+        assert_eq!(cells(&h, "th"), ["Time", "Station", "Provider", "Model", "Outcome", "Detail", "Activity"]);
         assert!(tags(&h, "th").iter().all(|t| attr(t, "scope") == Some("col")));
         let body = cells(&h, "td");
-        assert_eq!(body.len(), 5 * 6);
-        assert_eq!(&body[..6], ["2024-02-29 13:40 UTC", "implement", "claude", "sonnet", "Succeeded", "built"]);
-        assert_eq!(&body[6..12], ["2024-02-29 13:41 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
-        assert_eq!(body[16], "Login error");
-        assert_eq!(body[22], "Failed");
+        assert_eq!(body.len(), 5 * 7);
+        assert_eq!(&body[..7], ["2024-02-29 13:40 UTC", "implement", "claude", "sonnet", "Succeeded", "built", "Actions"]);
+        assert_eq!(&body[7..13], ["2024-02-29 13:41 UTC", "implement", "codex", "not recorded", "Limit reached", "weekly limit"]);
+        assert_eq!(body[18], "Login error");
+        assert_eq!(body[25], "Failed");
+    }
+
+    #[test]
+    fn each_attempt_links_to_its_activity() {
+        let h = render(&sample::issue());
+        let links: Vec<_> = hrefs(&h).into_iter().filter(|h| h.starts_with("#/agent/")).collect();
+        // A "No result" row is the judging source's: it has no station run to show.
+        assert_eq!(
+            links,
+            [
+                "#/agent/CLM-904/implement/1709214000",
+                "#/agent/CLM-904/implement/1709214100",
+                "#/agent/CLM-904/review/1709214200",
+                "#/agent/CLM-904/implement/1709214300",
+            ]
+        );
     }
 
     #[test]
@@ -457,7 +482,7 @@ mod tests {
         for tag in ["img", "script", "svg", "b", "iframe"] {
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/pipeline/") || h.starts_with("#/run/")), "{h}");
+        assert!(hrefs(&h).iter().all(|h| ["#/pipeline/", "#/run/", "#/agent/"].iter().any(|p| h.starts_with(p))), "{h}");
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
         assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
     }

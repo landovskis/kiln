@@ -62,7 +62,7 @@ mod tests {
         assert!(tags(&h, "button").is_empty());
     }
 
-    /// Every screen drawn inside the shell, from its sample data: the seven routes, and the pipeline's list of projects.
+    /// Every screen drawn inside the shell, from its sample data: the other routes, and the pipeline's list of projects.
     fn every_screen_in_its_shell() -> Vec<(&'static str, String)> {
         use crate::shared::feed::Feed;
 
@@ -76,6 +76,7 @@ mod tests {
             html(move || view! { <Shell nav=Signal::stored(items)>{content}</Shell> }.into_any())
         }
 
+        let owner = Owner::new();
         let overview = crate::overview::sample::overview();
         let overview_page = crate::overview::vm::page(&feed(&overview));
         let running_page = crate::overview::running::page(&feed(&crate::overview::sample::running()));
@@ -84,6 +85,7 @@ mod tests {
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
         let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
+        let activity_page = crate::activity::vm::page(&feed(&crate::activity::sample::activity()));
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
             (
@@ -103,6 +105,14 @@ mod tests {
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
             ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
             ("attention", shell(&Route::Attention, view! { <crate::attention::view::AttentionView page=attention_page /> }.into_any())),
+            (
+                "activity",
+                shell(&Route::Agent { issue: "CLM-12".into(), station: "implement".into(), started_at: 1 }, {
+                    // Its list needs a reactive owner when it is made, as every screen has in the app.
+                    owner.set();
+                    view! { <crate::activity::view::ActivityView page=Signal::stored(activity_page) /> }.into_any()
+                }),
+            ),
             ("health", shell(&Route::Health, view! { <crate::health::view::HealthView page=health_page /> }.into_any())),
         ]
     }
@@ -110,7 +120,7 @@ mod tests {
     #[test]
     fn no_screen_has_a_language_switch_or_any_french() {
         let screens = every_screen_in_its_shell();
-        assert_eq!(screens.len(), 7);
+        assert_eq!(screens.len(), 8);
         for (name, page) in &screens {
             // The page really holds the screen: more than the shell's own text.
             assert!(said(page).len() > 100, "{name}: {page}");

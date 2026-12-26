@@ -35,6 +35,11 @@ pub fn hhmm(secs: i64) -> String {
     format!("{:02}:{:02}", t.hour, t.minute)
 }
 
+/// "14:02:11".
+pub fn hhmmss(secs: i64) -> String {
+    format!("{}:{:02}", hhmm(secs), secs.rem_euclid(60))
+}
+
 /// "2024-02-29 13:52".
 pub fn date_hhmm(secs: i64) -> String {
     let t = Utc::from_unix(secs);
@@ -65,6 +70,13 @@ mod tests {
     fn a_moment_is_shown_with_its_date_and_the_word_utc() {
         assert_eq!(utc_text(1_709_214_720), "2024-02-29 13:52 UTC");
         assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+    }
+
+    #[test]
+    fn a_time_of_day_to_the_second() {
+        assert_eq!(hhmmss(1_709_215_331), "14:02:11");
+        assert_eq!(hhmmss(0), "00:00:00");
+        assert_eq!(hhmmss(-1), "23:59:59");
     }
 
     #[test]
