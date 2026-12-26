@@ -2,6 +2,7 @@
 //! stands is never read back from here; losing the file changes no placement.
 
 pub(crate) mod daemon;
+pub(crate) mod feed;
 pub(crate) mod loops;
 pub(crate) mod runs;
 pub(crate) mod status;
@@ -401,6 +402,7 @@ impl Store {
         }
         crate::store::daemon::create_tables(&db)?;
         crate::store::runs::create_tables(&db)?;
+        crate::store::feed::create_tables(&db)?;
         Ok(Store { db, repo: String::new() })
     }
 
