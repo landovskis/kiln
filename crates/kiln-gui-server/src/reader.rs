@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use kiln_api::{Owner, PlaceName, PrRef};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 /// How long a read waits for a writer's lock before it says the store is busy.
 const BUSY_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -103,6 +103,54 @@ pub struct StopRow {
     pub cleared_at: Option<i64>,
 }
 
+/// A station run noted as running.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRow {
+    pub issue: String,
+    pub station: String,
+    pub started_at: i64,
+}
+
+/// A gate or build step's lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRow {
+    pub issue: String,
+    pub step: String,
+    pub started_at: i64,
+    /// The file the step writes its exit status to.
+    pub verdict_path: Option<String>,
+}
+
+/// One run's row of `station_feeds`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FeedRow {
+    pub withheld: bool,
+    pub capped: bool,
+    pub last_action_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredAction {
+    pub seq: u32,
+    pub at: i64,
+    pub tool: String,
+    pub text: String,
+}
+
+/// What the store holds of one station run, read at one moment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentRun {
+    pub feed: Option<FeedRow>,
+    /// When the run's note expires.
+    pub noted_until: Option<i64>,
+    /// The outcome of the run's attempt, as stored.
+    pub outcome: Option<String>,
+    /// The newest actions, oldest first; none of a withheld feed.
+    pub actions: Vec<StoredAction>,
+    /// How many actions the store holds, shown or not.
+    pub total_actions: u32,
+}
+
 pub struct Reader {
     path: PathBuf,
 }
@@ -117,6 +165,40 @@ fn classify(e: rusqlite::Error) -> ReadError {
 
 fn missing_table(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table"))
+}
+
+/// A missing table reads as nothing, so that it does not hide what the other tables hold.
+fn or_nothing<T: Default>(result: rusqlite::Result<T>) -> rusqlite::Result<T> {
+    match result {
+        Err(e) if missing_table(&e) => Ok(T::default()),
+        other => other,
+    }
+}
+
+fn feed_row(db: &Connection, repo: &str, issue: &str, station: &str, started_at: i64) -> rusqlite::Result<Option<FeedRow>> {
+    db.query_row(
+        "SELECT withheld, capped, last_action_at FROM station_feeds WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4",
+        params![repo, issue, station, started_at],
+        |r| Ok(FeedRow { withheld: r.get(0)?, capped: r.get(1)?, last_action_at: r.get(2)? }),
+    )
+    .optional()
+}
+
+/// The run's newest `limit` actions, oldest first, and how many it has in all.
+fn newest_actions(db: &Connection, repo: &str, issue: &str, station: &str, started_at: i64, limit: u32) -> rusqlite::Result<(Vec<StoredAction>, u32)> {
+    let mut stmt = db.prepare(
+        "SELECT seq, at, tool, text, COUNT(*) OVER () FROM station_actions \
+         WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5",
+    )?;
+    let mut total = 0;
+    let mut actions = stmt
+        .query_map(params![repo, issue, station, started_at, limit], |r| {
+            total = r.get(4)?;
+            Ok(StoredAction { seq: r.get(0)?, at: r.get(1)?, tool: r.get(2)?, text: r.get(3)? })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    actions.reverse();
+    Ok((actions, total))
 }
 
 fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
@@ -256,22 +338,57 @@ impl Reader {
         })
     }
 
-    /// The gates running now: `(issue, step)` of each lease not yet expired at `now`, oldest first. A database without
-    /// the table reads as none.
-    /// The stations running now for `repo`: `(issue, station)` of each note not yet expired at `now`.
-    pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<(String, String)>, ReadError> {
+    /// The stations running now for `repo`: each note not yet expired at `now`, oldest first.
+    pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<RunRow>, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT issue, station FROM station_runs WHERE repo = ?1 AND expires_at > ?2 ORDER BY started_at")?;
-            let rows = stmt.query_map(params![repo, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut stmt = db.prepare("SELECT issue, station, started_at FROM station_runs WHERE repo = ?1 AND expires_at > ?2 ORDER BY started_at")?;
+            let rows = stmt.query_map(params![repo, now], |r| Ok(RunRow { issue: r.get(0)?, station: r.get(1)?, started_at: r.get(2)? }))?;
             rows.collect()
         })
     }
 
-    pub fn running_steps(&self, now: i64) -> Result<Vec<(String, String)>, ReadError> {
+    /// The gates running now: each lease not yet expired at `now`, oldest first. A database without the table reads as
+    /// none.
+    pub fn running_steps(&self, now: i64) -> Result<Vec<StepRow>, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT issue, step FROM steps WHERE expires_at > ?1 ORDER BY started_at")?;
-            let rows = stmt.query_map(params![now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let mut stmt = db.prepare("SELECT issue, step, started_at, verdict_path FROM steps WHERE expires_at > ?1 ORDER BY started_at")?;
+            let rows = stmt.query_map(params![now], |r| Ok(StepRow { issue: r.get(0)?, step: r.get(1)?, started_at: r.get(2)?, verdict_path: r.get(3)? }))?;
             rows.collect()
+        })
+    }
+
+    /// The feed of one run. A database from before the feeds has none.
+    pub fn feed(&self, repo: &str, issue: &str, station: &str, started_at: i64) -> Result<Option<FeedRow>, ReadError> {
+        self.read(|db| feed_row(db, repo, issue, station, started_at))
+    }
+
+    /// One run with its newest `limit` actions; `None` when there is no feed, note or attempt of it.
+    pub fn agent_run(&self, repo: &str, issue: &str, station: &str, started_at: i64, limit: u32) -> Result<Option<AgentRun>, ReadError> {
+        self.read(|db| {
+            // One transaction, so that a run ending between two of the reads is not seen as neither running nor ended.
+            let db = db.unchecked_transaction()?;
+            let run = params![repo, issue, station, started_at];
+            let feed = or_nothing(feed_row(&db, repo, issue, station, started_at))?;
+            let noted_until = or_nothing(
+                db.query_row("SELECT expires_at FROM station_runs WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4", run, |r| r.get(0))
+                    .optional(),
+            )?;
+            let outcome = or_nothing(
+                db.query_row(
+                    "SELECT outcome FROM station_attempts WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4 ORDER BY id DESC LIMIT 1",
+                    run,
+                    |r| r.get(0),
+                )
+                .optional(),
+            )?;
+            if feed.is_none() && noted_until.is_none() && outcome.is_none() {
+                return Ok(None);
+            }
+            let (actions, total_actions) = match feed {
+                Some(f) if f.withheld => (Vec::new(), 0),
+                _ => or_nothing(newest_actions(&db, repo, issue, station, started_at, limit))?,
+            };
+            Ok(Some(AgentRun { feed, noted_until, outcome, actions, total_actions }))
         })
     }
 

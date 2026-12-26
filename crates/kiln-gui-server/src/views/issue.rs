@@ -8,7 +8,7 @@ use crate::router::App;
 const RECORDS_NOTE: &str = "Linear records and logs are not stored; only places, runs, attempts and deploy actions are shown here.";
 
 /// A station row's outcome. Anything unrecognised is a failure, never "no result".
-fn outcome(text: &str) -> AttemptOutcome {
+pub(crate) fn outcome(text: &str) -> AttemptOutcome {
     match text {
         "succeeded" => AttemptOutcome::Succeeded,
         "limit_reached" => AttemptOutcome::LimitReached,

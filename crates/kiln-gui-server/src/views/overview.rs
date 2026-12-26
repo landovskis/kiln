@@ -13,11 +13,11 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let attempts = app.reader.recent_attempts(&app.config.repo, 500)?;
     // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
     let task_of = |key: &str| -> Option<String> {
-        if let Some((_, station)) = stations.iter().find(|(issue, _)| issue == key) {
-            return Some(format!("{station} running"));
+        if let Some(run) = stations.iter().find(|s| s.issue == key) {
+            return Some(format!("{} running", run.station));
         }
-        if let Some((_, step)) = running.iter().find(|(issue, _)| issue == key) {
-            return Some(format!("{step} gate running"));
+        if let Some(gate) = running.iter().find(|s| s.issue == key) {
+            return Some(format!("{} gate running", gate.step));
         }
         attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
     };
