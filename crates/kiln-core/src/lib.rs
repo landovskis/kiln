@@ -3,6 +3,7 @@
 pub mod accept;
 pub mod accept_record;
 pub mod accept_verdict;
+pub mod activity;
 pub mod agent;
 pub mod approval;
 pub mod ci;
