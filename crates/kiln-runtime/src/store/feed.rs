@@ -3,9 +3,6 @@
 //! `station_attempts` already carry. Every write here waits only briefly for the database lock, so that showing a run
 //! never holds it up.
 
-// Nothing outside the tests writes a feed until the recorder does; this line goes with its first caller.
-#![cfg_attr(not(test), expect(dead_code, reason = "the recorder, which writes the feeds, comes next"))]
-
 use std::time::Duration;
 
 use kiln_core::activity::Action;

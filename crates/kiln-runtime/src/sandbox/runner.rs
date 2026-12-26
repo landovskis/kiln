@@ -25,9 +25,11 @@ use crate::config::station_key;
 use crate::git::host::{COMMIT_EMAIL, COMMIT_NAME};
 use crate::sandbox::claude_cmd::{StationCommand, UNSET_ENV, allowed_tools, build, new_nonce, station_prompt, writes};
 use crate::sandbox::infra::KEY_REFUSED;
+use crate::sandbox::recorder::Recorder;
 use crate::sandbox::runner_provision::{Provisioning, Role, provision_model_sandbox};
 use crate::sandbox::runner_scan::{KeyForms, Refusal, ScanResult, refused_run, scan_run};
 use crate::sandbox::{CREATE_TIMEOUT, Caller, ExecUser, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT};
+use crate::store::feed::RunKey;
 use crate::store::{StationAttempt, Store};
 
 /// What a stale sweep removes: every sandbox this program made. Others (`p0-claude`) are left alone.
@@ -395,6 +397,8 @@ struct Body {
     bundle: Option<Vec<u8>>,
     reply: Option<String>,
     files: Vec<(String, Vec<u8>)>,
+    /// The credential scan refused what the station's work holds: its recorded actions are deleted.
+    withhold: bool,
 }
 
 impl Body {
@@ -410,6 +414,7 @@ impl Body {
             bundle: None,
             reply: None,
             files: Vec::new(),
+            withhold: false,
         }
     }
 
@@ -443,12 +448,14 @@ fn run_with(
     // The station's own model, memory and timeout (`[runner.stations.<name>]`) on top of the shared settings.
     let cfg = &cfg.for_station(job.station);
     let started_at = now();
-    // Noted while it runs, for the GUI; the note outlives a run that dies only until the run's timeout (and a minute's slack
-    // for the sandbox's setup and removal) has passed.
+    // Noted while it runs, for the GUI; the note outlives a run that dies only until the lease has passed: the run's timeout and
+    // five minutes' slack for the sandbox's setup and removal, renewed while Claude runs.
     let (repo, issue, station) = (job.issue.repo.as_str(), job.issue.identifier.as_str(), station_name(job.station));
-    let expires_at = started_at.saturating_add(i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2)).saturating_add(300);
-    if let Err(e) = store.begin_run(repo, issue, &station, started_at, expires_at) {
-        eprintln!("kiln: the run of {issue} was not noted: {e}");
+    let lease_secs = i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2).saturating_add(300);
+    let noted = store.begin_run_briefly(repo, issue, &station, started_at, started_at.saturating_add(lease_secs));
+    let mut recorder = Recorder::new(store, RunKey { repo, issue, station: &station, started_at }, job.secrets, lease_secs, now);
+    if let Err(e) = noted {
+        recorder.report("the run was not noted", &e);
     }
     // Everything that can fail before a sandbox exists is checked first, so a bad request costs no sandbox.
     let (name, body) = match prepare(cfg, job, started_at) {
@@ -456,9 +463,11 @@ fn run_with(
         Ok((name, command, check)) => {
             // Armed before `create`: a create that failed half-way may have left a sandbox behind.
             let mut guard = Guard::new(sandbox, name.clone());
-            let mut body = catch_unwind(AssertUnwindSafe(|| execute(sandbox, cfg, job, &name, &command, check, parse)))
+            let mut body = catch_unwind(AssertUnwindSafe(|| execute(sandbox, cfg, job, &name, &command, check, parse, &mut recorder)))
                 // The panic's text may quote the model's output, so it is not kept.
                 .unwrap_or_else(|_| Body::failed("internal error while running the station", "internal error"));
+            // Before the removal, which takes a while: what a refused scan hides goes at once.
+            recorder.finish(body.withhold);
             if guard.remove().is_some() {
                 body.notes.push("sandbox removal failed".to_string());
             }
@@ -466,7 +475,7 @@ fn run_with(
         }
     };
     let run = finish(store, cfg, job, name, body, started_at, now());
-    if let Err(e) = store.end_run(repo, issue, &station) {
+    if let Err(e) = store.end_run_briefly(repo, issue, &station) {
         eprintln!("kiln: the run of {issue} was not cleared: {e}");
     }
     run
@@ -553,7 +562,6 @@ fn claude_argv(command: &StationCommand, timeout_seconds: u64) -> Vec<String> {
     ["timeout".to_string(), backstop, "env".to_string()].into_iter().chain(unset).chain(command.argv.iter().cloned()).collect()
 }
 
-/// Everything between creating the sandbox and removing it.
 /// Creates the sandbox and makes the restricted user in it. The error is the reason (redacted, clipped) and the fixed
 /// detail for the attempt row.
 /// The reason of a run that Kiln's own interrupt ended.
@@ -611,6 +619,8 @@ fn provision_from(sandbox: &dyn Sandbox, cfg: &RunnerConfig, source: &Path, call
     Ok(())
 }
 
+/// Everything between creating the sandbox and removing it. `recorder` watches Claude's command, and only that one.
+#[allow(clippy::too_many_arguments)]
 fn execute(
     sandbox: &dyn Sandbox,
     cfg: &RunnerConfig,
@@ -619,6 +629,7 @@ fn execute(
     command: &StationCommand,
     check: Validator,
     parse: &dyn Fn(&str) -> Result<StreamResult, String>,
+    recorder: &mut Recorder,
 ) -> Body {
     // The issue's worktree, when there is one: the sandbox clones that, never the coordinator's source clone.
     let source = job.workspace.unwrap_or(&cfg.source_repo);
@@ -692,7 +703,12 @@ fn execute(
     env.push(("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()));
     env.extend(extra_env);
     let timeout = Duration::from_secs(cfg.timeout_seconds);
-    match sandbox.exec(name, ExecUser::Uid(cfg.restricted_uid), &env, Some(clone.as_str()), &claude_argv(command, cfg.timeout_seconds), timeout) {
+    // No sandbox holds the provider's key, but its forms are at hand for the scan: they are masked in what is recorded too.
+    if let Some(keys) = &keys {
+        recorder.mask_too(keys.forms());
+    }
+    let argv = claude_argv(command, cfg.timeout_seconds);
+    match sandbox.exec_watched(name, ExecUser::Uid(cfg.restricted_uid), &env, Some(clone.as_str()), &argv, timeout, recorder) {
         Ok(output) => {
             let mut body = interpret(job, check, output.status, &output.stdout, parse);
             let Some(mut keys) = keys else {
@@ -717,6 +733,7 @@ fn execute(
                         body.fail(reason, detail);
                         // Only what the station's own work brought about counts against its issue.
                         body.wasted = matches!(refusal, Refusal::At(_));
+                        body.withhold = matches!(refusal, Refusal::At(_));
                         return body;
                     }
                 }
@@ -958,7 +975,7 @@ fn interpret(job: &StationJob, check: Validator, status: i32, stdout: &str, pars
     if !denials.is_empty() {
         notes.push(denied_note(&denials));
     }
-    let mut body = Body { outcome, result: None, model, denials, wasted: false, detail, notes, bundle: None, reply: None, files: Vec::new() };
+    let mut body = Body { outcome, result: None, model, denials, wasted: false, detail, notes, bundle: None, reply: None, files: Vec::new(), withhold: false };
     if parsed.as_ref().is_some_and(|p| p.answer_refused) {
         body.outcome = Outcome::Failed { reason: "invalid result: Claude gave no answer that fits the schema".to_string() };
         body.detail = "invalid result: no answer fitted the schema".to_string();
@@ -2199,6 +2216,215 @@ mod tests {
                 assert!(!text.to_lowercase().contains("## faults") && !text.contains(m), "{plan:?} leaks into {text:?}");
             }
             assert!(issue_block.contains("## Change"), "{plan:?}");
+        }
+    }
+
+    /// The recording of what a station's agent does.
+    mod recording {
+        use std::cell::Cell;
+
+        use kiln_core::sandbox::Watch;
+        use rusqlite::Connection;
+
+        use super::*;
+        use crate::sandbox::SandboxSpec;
+
+        /// What the agent's command does with its watcher while it runs.
+        type Script<'a> = Box<dyn Fn(&mut dyn Watch) + 'a>;
+
+        /// The fake, whose agent command drives the watcher itself; it answers as the fake does.
+        struct Live<'a> {
+            fake: Fake,
+            script: Script<'a>,
+        }
+
+        impl Sandbox for Live<'_> {
+            fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
+                self.fake.create(spec)
+            }
+            fn exec(
+                &self,
+                name: &str,
+                user: ExecUser,
+                env: &[(String, String)],
+                workdir: Option<&str>,
+                argv: &[String],
+                timeout: Duration,
+            ) -> Result<ExecOutput, SandboxError> {
+                self.fake.exec(name, user, env, workdir, argv, timeout)
+            }
+            fn exec_watched(
+                &self,
+                name: &str,
+                user: ExecUser,
+                env: &[(String, String)],
+                workdir: Option<&str>,
+                argv: &[String],
+                timeout: Duration,
+                watch: &mut dyn Watch,
+            ) -> Result<ExecOutput, SandboxError> {
+                assert_eq!(argv[0], "timeout", "only the agent's command is watched");
+                (self.script)(watch);
+                self.fake.exec(name, user, env, workdir, argv, timeout)
+            }
+            fn remove(&self, name: &str) -> Result<(), SandboxError> {
+                self.fake.remove(name)
+            }
+            fn list_named(&self, prefix: &str) -> Result<Vec<String>, SandboxError> {
+                self.fake.list_named(prefix)
+            }
+            fn put_file(&self, name: &str, dest: &str, bytes: &[u8]) -> Result<(), SandboxError> {
+                self.fake.put_file(name, dest, bytes)
+            }
+            fn get_file(&self, name: &str, src: &str, max: u64) -> Result<Vec<u8>, SandboxError> {
+                self.fake.get_file(name, src, max)
+            }
+        }
+
+        fn read(path: &str) -> String {
+            tool_line("Read", &json!({ "file_path": path }))
+        }
+
+        fn answer() -> String {
+            stream(VALID, "[]", false, "ok")
+        }
+
+        fn run_live(store: &Store, output: Result<ExecOutput, SandboxError>, now: &dyn Fn() -> i64, script: impl Fn(&mut dyn Watch)) -> StationRun {
+            let issue = key();
+            let live = Live { fake: Fake::answering(output), script: Box::new(script) };
+            run_station(&live, store, &cfg(), &job(&issue, NONE), now)
+        }
+
+        fn other(dir: &tempfile::TempDir) -> Connection {
+            Connection::open(dir.path().join("t.db")).unwrap()
+        }
+
+        fn texts(db: &Connection) -> Vec<String> {
+            let mut statement = db.prepare("SELECT text FROM station_actions ORDER BY seq").unwrap();
+            statement.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+        }
+
+        fn number(db: &Connection, sql: &str) -> i64 {
+            db.query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+
+        #[test]
+        fn actions_are_stored_while_the_station_runs() {
+            let (dir, store) = new_store();
+            let seen = RefCell::new(Vec::new());
+            let run = run_live(&store, done(answer()), &|| 1000, |watch| {
+                watch.line(&read("a.rs"));
+                watch.tick();
+                *seen.borrow_mut() = texts(&other(&dir));
+            });
+            assert_eq!(run.outcome, Outcome::Succeeded);
+            assert_eq!(*seen.borrow(), ["a.rs"]);
+            let feed: (String, String, String, i64, i64) = other(&dir)
+                .query_row("SELECT repo, issue, station, run_started_at, last_action_at FROM station_feeds", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .unwrap();
+            assert_eq!(feed, ("o/r".into(), "CLM-12".into(), "triage".into(), 1000, 1000));
+        }
+
+        #[test]
+        fn a_quiet_long_run_renews_its_lease() {
+            let (dir, store) = new_store();
+            let clock = Cell::new(1000);
+            let seen = RefCell::new(Vec::new());
+            run_live(&store, done(answer()), &|| clock.get(), |watch| {
+                let lease = || {
+                    let row: (i64, i64) = other(&dir).query_row("SELECT started_at, expires_at FROM station_runs", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+                    seen.borrow_mut().push(row);
+                };
+                lease();
+                // Setting up the sandbox took this long: the first tick renews at once.
+                clock.set(1500);
+                watch.tick();
+                lease();
+                clock.set(1559);
+                watch.tick();
+                lease();
+                clock.set(1561);
+                watch.tick();
+                lease();
+            });
+            // 900 seconds of timeout and 300 of slack.
+            assert_eq!(*seen.borrow(), [(1000, 2200), (1000, 2700), (1000, 2700), (1000, 2761)]);
+            assert_eq!(number(&other(&dir), "SELECT COUNT(*) FROM station_runs"), 0);
+        }
+
+        #[test]
+        fn a_store_that_cannot_write_leaves_the_run_unchanged() {
+            let (dir, store) = new_store();
+            let clock = Cell::new(1000);
+            let run = run_live(&store, done(answer()), &|| clock.get(), |watch| {
+                let db = other(&dir);
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                watch.line(&read("a.rs"));
+                watch.tick();
+                db.execute_batch("ROLLBACK").unwrap();
+                db.execute_batch("DROP TABLE station_actions; DROP TABLE station_feeds; DROP TABLE station_runs").unwrap();
+                clock.set(1100);
+                watch.line(&read("b.rs"));
+                watch.tick();
+            });
+            assert_eq!(run.outcome, Outcome::Succeeded);
+            assert_eq!(run.result.unwrap()["verdict"], "feasible");
+            assert!(run.attempt_id.is_some());
+        }
+
+        #[test]
+        fn a_timeout_an_interrupt_and_a_failed_answer_keep_the_feed() {
+            for output in [Err(SandboxError::TimedOut), Err(SandboxError::Interrupted), done(stream("null", "[]", true, "no"))] {
+                let (dir, store) = new_store();
+                let run = run_live(&store, output, &|| 1000, |watch| watch.line(&read("a.rs")));
+                assert_ne!(run.outcome, Outcome::Succeeded);
+                assert_eq!(texts(&other(&dir)), ["a.rs"], "{run:?}");
+                assert_eq!(number(&other(&dir), "SELECT withheld FROM station_feeds"), 0);
+            }
+        }
+
+        #[test]
+        fn a_panic_while_the_station_runs_still_stores_what_was_seen() {
+            let (dir, store) = new_store();
+            let run = run_live(&store, done(answer()), &|| 1000, |watch| {
+                watch.line(&read("a.rs"));
+                panic!("made by the test");
+            });
+            assert_eq!(reason(&run), "internal error while running the station");
+            assert_eq!(texts(&other(&dir)), ["a.rs"]);
+        }
+
+        #[test]
+        fn a_huge_write_line_stores_only_the_path() {
+            let (dir, store) = new_store();
+            let line = tool_line("Write", &json!({ "file_path": "big.txt", "content": "x".repeat(5 * 1024 * 1024) }));
+            let run = run(&Fake::answering(done(format!("{line}\n{}", answer()))), &store, &[]);
+            assert_eq!(run.outcome, Outcome::Succeeded);
+            assert_eq!(texts(&other(&dir)), ["big.txt"]);
+        }
+
+        #[test]
+        fn after_five_thousand_actions_the_feed_is_capped() {
+            for (actions, capped) in [(5000, 0), (5001, 1)] {
+                let (dir, store) = new_store();
+                let lines: String = (0..actions).map(|n| read(&format!("f{n}")) + "\n").collect();
+                let run = run(&Fake::answering(done(lines + &answer())), &store, &[]);
+                assert_eq!(run.outcome, Outcome::Succeeded);
+                let db = other(&dir);
+                assert_eq!(number(&db, "SELECT COUNT(*) FROM station_actions"), 5000);
+                assert_eq!(number(&db, "SELECT capped FROM station_feeds"), capped, "{actions}");
+            }
+        }
+
+        #[test]
+        fn the_jobs_secrets_are_masked() {
+            let (dir, store) = new_store();
+            let line = tool_line("Bash", &json!({ "command": "echo plain-words-secret" }));
+            run(&Fake::answering(done(format!("{line}\n{}", answer()))), &store, &["plain-words-secret".to_string()]);
+            let stored = texts(&other(&dir));
+            assert!(stored.len() == 1 && !stored[0].contains("plain-words"), "{stored:?}");
         }
     }
 }

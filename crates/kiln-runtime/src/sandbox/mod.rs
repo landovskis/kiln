@@ -11,6 +11,7 @@ pub(crate) mod infra;
 mod live_docker;
 #[cfg(test)]
 mod live_testkit;
+mod recorder;
 pub(crate) mod runner;
 pub(crate) mod runner_owner;
 pub(crate) mod runner_provision;

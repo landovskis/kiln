@@ -294,6 +294,11 @@ pub(crate) fn stream(structured: &str, denials: &str, is_error: bool, text: &str
     )
 }
 
+/// The stream line of one tool use.
+pub(crate) fn tool_line(tool: &str, input: &serde_json::Value) -> String {
+    serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": tool, "input": input }] } }).to_string()
+}
+
 pub(crate) fn done(stdout: String) -> Result<ExecOutput, SandboxError> {
     Ok(ExecOutput { status: 0, stdout, stderr: String::new() })
 }
