@@ -426,4 +426,19 @@ mod tests {
             bash(cmd);
         }
     }
+
+    #[test]
+    fn a_flag_value_may_start_with_one_dash() {
+        assert_eq!(bash("x --password -Xy9 -v"), "x --password [redacted] -v");
+    }
+
+    #[test]
+    fn the_edges_of_a_user_flag_and_the_window() {
+        assert_eq!(bash("curl -u 'me:ab cd9' h"), "curl -u 'me:[redacted]' h");
+        assert_eq!(bash("curl -u me: h"), "curl -u me: h");
+        hidden(&[(r#"curl -u me:"ab cd9" h"#, &["cd9"])]);
+        assert_eq!(bash(&"z.".repeat(WINDOW)), "…");
+        // A two-byte character lies across the end of the window.
+        assert_eq!(bash(&format!("TOKEN={} é", "x.".repeat((WINDOW - 8) / 2))), "TOKEN=[redacted] …");
+    }
 }

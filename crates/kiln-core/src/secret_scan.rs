@@ -149,7 +149,7 @@ fn after_name(text: &str, name: Range<usize>) -> Option<Announced> {
         let apart = (gap > 0 || key) && !after.starts_with([':', '/']);
         return (apart && says_secret(word, true)).then(|| Announced { value: i + before + 1 + gap, kind: Kind::Keyed });
     }
-    let flag = word.starts_with("--") && before > 0 && !rest.starts_with('-') && says_secret(word, true);
+    let flag = word.starts_with("--") && before > 0 && !rest.starts_with("--") && says_secret(word, true);
     flag.then(|| Announced { value: i + before, kind: Kind::Flag })
 }
 
