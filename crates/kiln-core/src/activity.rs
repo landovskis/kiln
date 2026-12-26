@@ -6,6 +6,8 @@ use serde_json::Value;
 
 /// The longest action text kept, the trailing `…` included.
 const TEXT_MAX_CHARS: usize = 2000;
+/// The longest tool name kept. It comes from the model's stream like the rest.
+const TOOL_MAX_CHARS: usize = 64;
 /// How much of a text the patterns look at.
 const WINDOW: usize = 16 * 1024;
 
@@ -33,8 +35,8 @@ pub fn actions_in(line: &str, secrets: &[String]) -> Vec<Action> {
         .filter(|block| block["type"] == "tool_use")
         .filter_map(|block| {
             let tool = block["name"].as_str()?;
-            let text = cut(mask(&argument(tool, &block["input"]), secrets));
-            Some(Action { tool: tool.to_string(), text })
+            let text = cut(mask(&argument(tool, &block["input"]), secrets), TEXT_MAX_CHARS);
+            Some(Action { tool: cut(mask(tool, secrets), TOOL_MAX_CHARS), text })
         })
         .collect()
 }
@@ -86,11 +88,11 @@ fn mask(text: &str, secrets: &[String]) -> String {
     out
 }
 
-fn cut(text: String) -> String {
-    if text.chars().count() <= TEXT_MAX_CHARS {
+fn cut(text: String, max: usize) -> String {
+    if text.chars().count() <= max {
         return text;
     }
-    text.chars().take(TEXT_MAX_CHARS - 1).chain(['…']).collect()
+    text.chars().take(max - 1).chain(['…']).collect()
 }
 
 #[cfg(test)]
@@ -401,9 +403,27 @@ mod tests {
 
     #[test]
     fn a_huge_command_is_quick_and_short() {
-        for unit in
-            ["key=\\\n", "a=1;", "curl -su ", "-x9=> ", "key=", "a_key=1&", "\"key=", "'key: ", "key=$(", "--token ", "-u a:", "a://b:", "ghp_", "\"key=;x "]
-        {
+        for unit in [
+            "key=\\\n",
+            "a=1;",
+            "curl -su ",
+            "-x9=> ",
+            "key=",
+            "a_key=1&",
+            "\"key=",
+            "'key: ",
+            "key=$(",
+            "--token ",
+            "-u a:",
+            "a://b:",
+            "ghp_",
+            "\"key=;x ",
+            "-u$(\n",
+            "--user `",
+            "Cookie: ",
+            "-----BEGIN PRIVATE KEY-----",
+            "eyJaaaaaa.",
+        ] {
             let cmd = unit.repeat((1 << 20) / unit.len());
             let started = std::time::Instant::now();
             let text = bash(&cmd);
@@ -412,6 +432,22 @@ mod tests {
             assert!(text.chars().count() <= TEXT_MAX_CHARS, "{unit}");
             assert!(took.as_secs() < 3, "{unit}: {took:?}");
         }
+        // Substitutions that do close, each inside the one before.
+        for open in ["-u$( ", "-u$(-u$( "] {
+            let depth = WINDOW / (open.len() + 2);
+            let cmd = open.repeat(depth) + &")".repeat(depth * open.matches('(').count());
+            let started = std::time::Instant::now();
+            bash(&cmd);
+            let took = started.elapsed();
+            println!("nested {open:?}: {took:?}");
+            assert!(took.as_secs() < 3, "nested {open}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_user_value_too_long_for_a_password_is_hidden_whole() {
+        let long = format!("curl -u \"$(printf {}) me:hunter2\" h", "x ".repeat(600));
+        assert_eq!(bash(&long), "curl -u [redacted] h");
     }
 
     #[test]
@@ -585,11 +621,88 @@ mod tests {
             r#"password= "hunter2""#,
             "TOKEN := hunter2",
             "{'password' => 'hunter2'}",
+            "echo ghr_hunter2 lin_oauth_hunter2 glpat-hunter2",
+            "stripe listen sk_live_hunter2 pk_live_hunter2 rk_live_hunter2",
+            "echo xoxa-hunter2 xoxb-1-hunter2 xoxp-hunter2 xoxr-hunter2 xoxs-hunter2",
+            "echo eyJhbGciOi.eyJzdWIiOi.hunter2 x",
+            "echo '-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----' > k",
+            "cat > k <<E\n-----BEGIN RSA PRIVATE KEY-----\nhunter2\ncd9\n-----END RSA PRIVATE KEY-----\nE",
+            "echo '-----BEGIN OPENSSH PRIVATE KEY-----\nhunter2 cd9'",
+            "echo '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nhunter2\n-----END PGP PRIVATE KEY BLOCK-----'",
+            "passwd=hunter2 run",
+            "PGPASS=hunter2 DB_PASS=hunter2 MYSQL_PWD=hunter2 PASSPHRASE=hunter2 PASSWD=hunter2 run",
+            "mysql_pwd=hunter2 db.pass=hunter2 x",
+            r#"sqlcmd "Server=db;Pwd=hunter2;""#,
+            "gpg --passphrase hunter2 -d f",
+            "gpg --passphrase=hunter2 -d f",
+            "x --passwd hunter2",
+            "x --db-pass hunter2",
+            "curl -d 'user=me&pass=hunter2' h",
+            "curl 'https://h/b?sv=1&sig=hunter2'",
+            "curl https://h/b?sig=hunter2",
+            r#"{"passphrase": "hunter2"}"#,
+            "curl -H 'Cookie: a=1; b=hunter2; c=cd9' h",
+            r#"curl -H "Set-Cookie: sid=hunter2; Path=/" h"#,
+            "curl -H 'cookie:sid=hunter2' h",
+            "curl --header=Cookie:sid=hunter2 h",
+            "curl -HCookie:sid=hunter2 h",
+            "cat <<E\nCookie: a=1; b=hunter2\nE",
+            r#"curl -d '{"Cookie": "a=1; b=hunter2"}' h"#,
+            r#"bash -c "curl -H \"Cookie: a=1; b=hunter2\" h""#,
         ];
         for cmd in SHAPES {
             let text = bash(cmd);
             assert!(!text.contains("hunter2") && !text.contains("cd9") && text.contains("[redacted]"), "{cmd:?} -> {text:?}");
         }
+        // These have an alphabet of their own.
+        hidden(&[
+            ("aws configure set id AKIAIOSFODNN7EXAMPLE", &["IOSFODNN7"]),
+            ("echo npm_abcdefghijklmnopqrstuvwxyzabcdefghij", &["ghijklmnop"]),
+            ("curl https://h/x?k=AIzaabcdefghijklmnopqrstuvwxyzabcdefghi", &["ghijklmnop"]),
+        ]);
+    }
+
+    #[test]
+    fn a_cookie_header_is_hidden_whole_and_a_private_key_by_its_body() {
+        assert_eq!(bash("curl -H 'Cookie: a=1; b=2' https://h"), "curl -H 'Cookie: [redacted]' https://h");
+        assert_eq!(bash(r#"curl -H "Set-Cookie: a=1; b=2" h"#), r#"curl -H "Set-Cookie: [redacted]" h"#);
+        assert_eq!(
+            bash("cat <<E\n-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nE"),
+            "cat <<E\n-----BEGIN PRIVATE KEY-----[redacted]-----END PRIVATE KEY-----\nE"
+        );
+    }
+
+    #[test]
+    fn names_and_shapes_that_only_look_like_a_credential_stay_visible() {
+        for plain in [
+            "make bypass=1",
+            "jest --passWithNoTests src",
+            "figma design=x assign=y signal=9",
+            "PWD=/tmp/a OLDPWD=/tmp/b env",
+            "echo $PWD/src ${OLDPWD}/x",
+            r#"docker run -v "$PWD:/app" -v $OLDPWD:/old i"#,
+            "GIT_ASKPASS=/bin/true git fetch",
+            "compass: north",
+            "npm_config_registry=https://r npm_package_version=1 npm ci",
+            "cargo test cookie::tests",
+            r#"grep -rn "Cookie:" src && ls"#,
+            "cat '-----BEGIN CERTIFICATE-----' AKIA eyJ",
+            "x --bypass now",
+        ] {
+            assert_eq!(bash(plain), plain);
+        }
+    }
+
+    #[test]
+    fn a_tool_name_is_masked_and_cut() {
+        let secrets = ["s3cr3t-value".to_string()];
+        let name = |name: &str| actions_in(&line(name, "{}"), &secrets).remove(0).tool;
+        assert_eq!(name("mcp__linear__get_issue"), "mcp__linear__get_issue");
+        assert_eq!(name("x-s3cr3t-value"), "x-[redacted]");
+        assert_eq!(name("ghp_hunter2"), "[redacted]");
+        let long = name(&"ab ".repeat(1000));
+        assert_eq!(long.chars().count(), 64);
+        assert!(long.ends_with('…'));
     }
 
     #[test]
@@ -597,5 +710,7 @@ mod tests {
         assert_eq!(bash("AUTHORITY => hunter2"), "AUTHORITY =[redacted] hunter2");
         assert_eq!(bash("author => x"), "author =[redacted] x");
         assert_eq!(bash("author=> cd9"), "author=[redacted] cd9");
+        // The short words change nothing about an author's name.
+        assert_eq!(bash("author_pass =>x:cd9"), "author_pass =[redacted]");
     }
 }

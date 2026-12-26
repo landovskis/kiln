@@ -1,5 +1,5 @@
 //! Finds the secrets in a command line: what [`redact`](crate::claude::redact) finds, and what it does not know, which is
-//! token prefixes, a password in an address, and the value that follows a name, flag or key announcing a secret. It reads shell quoting and
+//! token shapes, private key blocks, cookie headers, a password in an address, and the value that follows a name, flag or key announcing a secret. It reads shell quoting and
 //! substitutions, because where such a value ends depends on them. It errs towards hiding too much.
 
 use crate::claude::{REDACTED, redact_spans};
@@ -38,18 +38,35 @@ enum Kind {
     Flag,
     /// `-u user:password`: one word, of which only the password is hidden.
     User,
+    /// `Cookie: a=1; b=2`: the rest of the line, or of the quoted argument. Attached to its name outside quotes, one word.
+    Header,
 }
+
+/// The longest `-u` value read as `user:password`. A longer one, nearly always an unclosed `$(`, is hidden whole.
+const USER_MAX_BYTES: usize = 1024;
 
 fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("a fixed pattern compiles")
 }
 
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:ghp_|ghs_|gho_|ghu_|github_pat_|lin_api_)[A-Za-z0-9_-]+"));
+/// Credentials known by their shape: a prefix, for the ambiguous ones with a length, and JSON web tokens.
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(concat!(
+        r"(?:ghp_|ghs_|gho_|ghu_|ghr_|github_pat_|lin_api_|lin_oauth_|glpat-|sk_live_|pk_live_|rk_live_|xox[abprs]-)[A-Za-z0-9_-]+",
+        r"|npm_[A-Za-z0-9]{30,}|AIza[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}",
+        r"|eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*",
+    ))
+});
+/// A private key block; the group is its body, which runs to the end when the block is not closed.
+static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| pattern(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?s:(.*?))(?:-----END|\z)"));
+/// A `Cookie` or `Set-Cookie` name and its colon; the group is the quote that closes a JSON-like key.
+static COOKIE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?i)(?:^|[^A-Za-z0-9_.-]|-H|\\[rn])(?:set-)?cookie(\\?["'])?:"#));
 /// An address up to where its password starts. [`redact`](crate::claude::redact) may have hidden the scheme.
 static URL_USER: LazyLock<Regex> = LazyLock::new(|| pattern(&format!(r"(?:[A-Za-z][A-Za-z0-9+.-]*|{})://[^\s/:]*:", regex::escape(REDACTED))));
 /// A name that may announce a secret. A known secret already replaced may have been one too.
-static NAME: LazyLock<Regex> =
-    LazyLock::new(|| pattern(&format!(r"(?i)[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|{}", regex::escape(REDACTED))));
+static NAME: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(&format!(r"(?i)[\w.-]*(?:token|secret|key|password|passwd|passphrase|credential|auth|pass|pwd|sig)[\w.-]*|{}", regex::escape(REDACTED)))
+});
 static CONTINUED: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\\r?\n"));
 /// `-u` or `--user`, whose value may be attached.
 static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|-u[ \t]*)"#));
@@ -96,8 +113,11 @@ fn scan(text: &str) -> Vec<Range<usize>> {
     let mut announced: Vec<Announced> = spans.iter().filter_map(|run| after_name(text, run.clone(), true)).collect();
     spans.extend(TOKEN.find_iter(text).map(|m| m.range()));
     spans.extend(URL_USER.find_iter(text).filter_map(|m| url_password(text, m.end())));
+    spans.extend(PRIVATE_KEY.captures_iter(text).filter_map(|block| block.get(1)).map(|body| body.range()).filter(|body| !body.is_empty()));
 
-    announced.extend(NAME.find_iter(text).filter_map(|name| after_name(text, name.range(), name.as_str() == REDACTED)));
+    let names = NAME.find_iter(text).filter(|name| name.as_str() == REDACTED || may_announce(name.as_str()));
+    announced.extend(names.filter_map(|name| after_name(text, name.range(), name.as_str() == REDACTED)));
+    announced.extend(COOKIE.captures_iter(text).filter_map(|found| after_cookie(text, found.get_match().end(), found.get(1).is_some())));
     let user = |found: regex::Match| Announced { value: found.end(), kind: Kind::User };
     announced.extend(USER_FLAG.find_iter(text).map(user));
     // Other commands bundle a `u` too (`grep -ru`), so this reading is for what follows `curl`.
@@ -109,16 +129,25 @@ fn scan(text: &str) -> Vec<Range<usize>> {
     // Two readings of the quoting: a stray apostrophe (a comment, a heredoc) misleads the first, a quoted argument
     // over several lines the second. The one that hides more wins.
     let mut readings = [Reading::new(false), Reading::new(true)];
+    // Where the last over-long `-u` value ends. The flags inside it are hidden with it, and are not read: that keeps many
+    // of them from each being read to the same far end.
+    let mut hidden_to = 0;
     for Announced { value, kind } in announced {
+        if kind == Kind::User && value < hidden_to {
+            continue;
+        }
         let [whole, lines] = readings.each_mut().map(|reading| reading.at(text, value));
         let mut end = value_end(text, value, whole, kind);
         if lines != whole {
             end = end.max(value_end(text, value, lines, kind));
         }
-        if kind == Kind::User {
+        if kind == Kind::User && end - value <= USER_MAX_BYTES {
             spans.extend(password_of(text, value..end));
         } else if end > value {
             spans.push(value..end);
+            if kind == Kind::User {
+                hidden_to = end;
+            }
             // Every later value lies within this one.
             if end == text.len() {
                 break;
@@ -154,14 +183,28 @@ fn password_of(text: &str, word: Range<usize>) -> Option<Range<usize>> {
     (start < end && !(numbers(user) && numbers(password))).then_some(start..end)
 }
 
+/// Whether a short word for a secret is a whole part of the name, not a piece of one as in `bypass` or `design`. `PWD`
+/// alone is the shell's directory.
+fn short_secret_word(name: &str) -> bool {
+    name != "PWD" && name.split(['_', '.', '-']).any(|part| ["pass", "pwd", "sig", "pgpass"].iter().any(|w| part.eq_ignore_ascii_case(w)))
+}
+
+/// Whether a match of [`NAME`] may announce a value by `=`.
+fn may_announce(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["token", "secret", "key", "password", "passwd", "passphrase", "credential", "auth"].iter().any(|k| lower.contains(k)) || short_secret_word(name)
+}
+
 /// Whether the name says secret, leaving out `author` and its like: asked of the forms where prose is common.
 fn says_secret(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    ["token", "secret", "key", "password", "credential"].iter().any(|k| name.contains(k))
-        || name.match_indices("auth").any(|(i, _)| {
-            let after = &name[i + 4..];
+    let lower = name.to_ascii_lowercase();
+    let listed = ["token", "secret", "key", "password", "credential"].iter().any(|k| lower.contains(k))
+        || lower.match_indices("auth").any(|(i, _)| {
+            let after = &lower[i + 4..];
             !after.starts_with("or") || after.starts_with("oriz") || after.starts_with("oris")
-        })
+        });
+    // Not for an author's name: there `=>` is read as `=`, which hides more than a key's value does.
+    listed || (!lower.contains("auth") && (["passwd", "passphrase"].iter().any(|k| lower.contains(k)) || short_secret_word(name)))
 }
 
 fn spaces(text: &str) -> usize {
@@ -204,6 +247,13 @@ fn after_name(text: &str, name: Range<usize>, hidden: bool) -> Option<Announced>
     }
     let flag = word.starts_with("--") && before > 0 && !rest.starts_with("--") && says_secret(word);
     flag.then(|| Announced { value: i + before, kind: Kind::Flag })
+}
+
+/// What follows a cookie's name and colon, which end at `colon_end`. Not `Cookie::new`.
+fn after_cookie(text: &str, colon_end: usize, quoted_name: bool) -> Option<Announced> {
+    let rest = &text[colon_end..];
+    let kind = if quoted_name { Kind::Keyed } else { Kind::Header };
+    (!rest.starts_with(':')).then(|| Announced { value: colon_end + spaces(rest), kind })
 }
 
 /// Takes one character or pair at `i`, entering or leaving what it opens or closes. `escaped` says whether `\"` opens a
@@ -332,7 +382,7 @@ fn value_end(text: &str, start: usize, outer: Option<Frame>, kind: Kind) -> usiz
                 continue;
             }
             let spaced = matches!(kind, Kind::Flag | Kind::User) && c.is_whitespace() && i > start;
-            if c == '\n' || spaced || (matches!(c, ';' | '&') && parts_settings(&rest[1..])) {
+            if c == '\n' || spaced || (kind != Kind::Header && matches!(c, ';' | '&') && parts_settings(&rest[1..])) {
                 break;
             }
             match outer {
@@ -343,7 +393,10 @@ fn value_end(text: &str, start: usize, outer: Option<Frame>, kind: Kind) -> usiz
                 _ => i += c.len_utf8(),
             }
         } else {
-            let ends = c.is_whitespace() || (c == ')' && outer == Some(Frame::Paren)) || (c == '`' && outer == Some(Frame::Backtick));
+            // A header written apart from its name is a whole line.
+            let line = kind == Kind::Header && !text[..start].ends_with(':');
+            let blank = if line { c == '\n' } else { c.is_whitespace() };
+            let ends = blank || (c == ')' && outer == Some(Frame::Paren)) || (c == '`' && outer == Some(Frame::Backtick));
             if ends {
                 break;
             }

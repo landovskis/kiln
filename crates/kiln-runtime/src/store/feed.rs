@@ -118,7 +118,6 @@ impl Store {
     pub fn begin_run_briefly(&self, repo: &str, issue: &str, station: &str, started_at: i64, expires_at: i64) -> Result<(), StoreError> {
         self.briefly(|| self.begin_run(repo, issue, station, started_at, expires_at))
     }
-
 }
 
 #[cfg(test)]
