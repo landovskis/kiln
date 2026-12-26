@@ -105,7 +105,7 @@ fn value_of(text: &str, name: Range<usize>) -> Option<Range<usize>> {
     let value = match quote {
         Some(quote) if rest.starts_with(quote) => {
             // `"password=" file`: that quote closes the name's, and there is no value.
-            let closes = rest[1..].chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, ';' | ')' | '|' | '&'));
+            let closes = rest[1..].chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, ';' | ')' | '|' | '&' | '<' | '>'));
             if closes { None } else { SHELL_WORD.find(rest) }
         }
         Some('"') => IN_DOUBLE_QUOTES.find(rest),
@@ -128,6 +128,9 @@ mod tests {
 
     fn line(tool: &str, input: &str) -> String {
         format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{tool}","input":{input}}}]}}}}"#)
+    }
+    fn bash(cmd: &str) -> String {
+        one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text
     }
     fn one(tool: &str, input: &str) -> Action {
         actions_in(&line(tool, input), &[]).remove(0)
@@ -209,20 +212,27 @@ mod tests {
 
     #[test]
     fn masking_keeps_the_rest_of_the_command() {
-        let text = |cmd: &str| one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text;
-        assert_eq!(text("PASSWORD=hunter2 run"), "PASSWORD=[redacted] run");
-        assert_eq!(text("psql postgres://kiln:hunter2@kiln-postgres/db"), "psql postgres://kiln:[redacted]@kiln-postgres/db");
-        assert_eq!(text("curl http://localhost:80/x && ls a=b"), "curl http://localhost:80/x && ls a=b");
-        assert_eq!(text("echo héllo…"), "echo héllo…");
+        assert_eq!(bash("PASSWORD=hunter2 run"), "PASSWORD=[redacted] run");
+        assert_eq!(bash("psql postgres://kiln:hunter2@kiln-postgres/db"), "psql postgres://kiln:[redacted]@kiln-postgres/db");
+        assert_eq!(bash("curl http://localhost:80/x && ls a=b"), "curl http://localhost:80/x && ls a=b");
+        assert_eq!(bash("echo héllo…"), "echo héllo…");
     }
 
     #[test]
     fn a_secret_across_the_cut_is_masked_first() {
-        let cmd = format!("{} PASSWORD=hunter2hunter2", "é ".repeat(993));
-        let text = one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text;
-        assert!(!text.contains("hunt"), "{text}");
-        let exact = "a ".repeat(1000);
-        assert_eq!(one("Bash", &serde_json::json!({ "command": exact }).to_string()).text, exact);
+        // The `@` that makes this a password lies past the cut: cutting first would leave its head unrecognised.
+        let cmd = format!("{} psql://u:hunter2hunter2@host", "é ".repeat(990));
+        let text = bash(&cmd);
+        assert!(!text.contains("hun") && text.contains("psql://u:[redact"), "{text}");
+    }
+
+    #[test]
+    fn the_cut_starts_one_char_over_the_limit() {
+        let exact = "a ".repeat(TEXT_MAX_CHARS / 2);
+        assert_eq!(bash(&exact), exact);
+        let text = bash(&(exact + "a"));
+        assert_eq!(text.chars().count(), TEXT_MAX_CHARS);
+        assert!(text.ends_with('…'));
     }
 
     #[test]
@@ -242,10 +252,9 @@ mod tests {
 
     #[test]
     fn a_quote_around_the_whole_assignment_bounds_its_value() {
-        let text = |cmd: &str| one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text;
-        assert_eq!(text(r#"curl -d "password=ab cd" host"#), r#"curl -d "password=[redacted]" host"#);
-        assert_eq!(text("env 'API_KEY=ab cd' run"), "env 'API_KEY=[redacted]' run");
-        assert_eq!(text(r#"grep "password=" src && ls"#), r#"grep "password=" src && ls"#);
+        assert_eq!(bash(r#"curl -d "password=ab cd" host"#), r#"curl -d "password=[redacted]" host"#);
+        assert_eq!(bash("env 'API_KEY=ab cd' run"), "env 'API_KEY=[redacted]' run");
+        assert_eq!(bash(r#"grep "password=" src && ls"#), r#"grep "password=" src && ls"#);
     }
 
     #[test]
@@ -257,10 +266,9 @@ mod tests {
 
     #[test]
     fn overlapping_matches_give_one_mark_and_an_empty_value_none() {
-        let text = |cmd: &str| one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text;
-        assert_eq!(text("TOKEN=ghp_abc run"), "TOKEN=[redacted] run");
-        assert_eq!(text("PASSWORD=postgres://u:pw@h run"), "PASSWORD=[redacted] run");
-        assert_eq!(text("PASSWORD= run"), "PASSWORD= run");
+        assert_eq!(bash("TOKEN=ghp_abc run"), "TOKEN=[redacted] run");
+        assert_eq!(bash("PASSWORD=postgres://u:pw@h run"), "PASSWORD=[redacted] run");
+        assert_eq!(bash("PASSWORD= run"), "PASSWORD= run");
     }
 
     #[test]
@@ -270,18 +278,38 @@ mod tests {
     }
 
     #[test]
-    fn one_event_keeps_the_order_of_its_tool_uses_and_one_char_over_is_cut() {
+    fn one_event_keeps_the_order_of_its_tool_uses() {
         let two = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a"}},{"type":"tool_use","name":"Read","input":{"file_path":"b"}}]}}"#;
         assert_eq!(actions_in(two, &[]).into_iter().map(|a| a.text).collect::<Vec<_>>(), ["a", "b"]);
-        let over = "a ".repeat(1000) + "a";
-        let text = one("Bash", &serde_json::json!({ "command": over }).to_string()).text;
-        assert_eq!(text.chars().count(), 2000);
-        assert!(text.ends_with('…'));
     }
 
     #[test]
     fn a_captured_stream_yields_its_read() {
         let actions: Vec<Action> = include_str!("../tests/fixtures/claude-read.jsonl").lines().flat_map(|line| actions_in(line, &[])).collect();
         assert!(actions.iter().any(|a| a.tool == "Read" && a.text.ends_with("README.md")), "{actions:?}");
+    }
+
+    #[test]
+    fn a_quote_that_closes_the_name_leaves_no_value() {
+        for cmd in
+            ["grep 'password=' src", r#"grep "password=""#, r#"(grep "password=")"#, r#"grep "password=";ls"#, r#"grep "password=">out"#, r#"wc "token="<in"#]
+        {
+            assert_eq!(bash(cmd), cmd);
+        }
+    }
+
+    #[test]
+    fn an_unterminated_value_is_masked_to_the_end() {
+        for cmd in [r"PASSWORD=$'ab cd", r#"PASSWORD="ab cd"#, r#"PASSWORD="ab cd"#] {
+            assert_eq!(bash(cmd), "PASSWORD=[redacted]", "{cmd}");
+        }
+    }
+
+    #[test]
+    fn every_known_secret_is_masked_in_any_tool() {
+        let secrets = ["first-one".to_string(), "second-one".to_string()];
+        let text = |tool: &str, input: &str| actions_in(&line(tool, input), &secrets).remove(0).text;
+        assert_eq!(text("Read", r#"{"file_path":"/first-one/second-one"}"#), "/[redacted]/[redacted]");
+        assert_eq!(text("Bash", r#"{"command":"TOKEN=x-first-one run"}"#), "TOKEN=[redacted] run");
     }
 }
