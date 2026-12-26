@@ -90,6 +90,17 @@ pub enum SandboxError {
     Failed(String),
 }
 
+/// Follows a command while it runs. It only looks: nothing it does changes the command's result, its timeout or what an
+/// interrupt does to it. Both methods are called on the thread that asked for the command, so a slow one delays the next
+/// look at the command.
+pub trait Watch {
+    /// One whole line of the command's standard output, without its newline. A command that is killed (timeout, interrupt)
+    /// may leave a last line unfinished; that one is not delivered.
+    fn line(&mut self, line: &str);
+    /// Called at every poll, about every 10 ms while the command runs, with output or without.
+    fn tick(&mut self);
+}
+
 pub trait Sandbox {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError>;
     /// Changes what a sandbox can reach, after the fetch step (`Network::None`, or `Network::Provider` for a model sandbox created with
@@ -111,6 +122,23 @@ pub trait Sandbox {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError>;
+    /// `exec` that shows `watch` the standard output as it arrives; all of it is still returned. The default, for an
+    /// implementation that cannot stream, runs `exec` and then hands over the lines: no ticks, and none on an error.
+    #[allow(clippy::too_many_arguments)]
+    fn exec_watched(
+        &self,
+        name: &str,
+        user: ExecUser,
+        env: &[(String, String)],
+        workdir: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        watch: &mut dyn Watch,
+    ) -> Result<ExecOutput, SandboxError> {
+        let output = self.exec(name, user, env, workdir, argv, timeout)?;
+        output.stdout.lines().for_each(|line| watch.line(line));
+        Ok(output)
+    }
     /// `exec` that an interrupt of Kiln does not cut short: for the cleanup after an interrupt (the stop signal to
     /// Claude), which must still run. Implementations that cannot be interrupted need not override it.
     fn exec_shielded(
@@ -201,6 +229,24 @@ mod tests {
         let argv = vec!["pkill".to_string(), "claude".to_string()];
         let out = fake.exec_shielded("s", ExecUser::Uid(1001), &[], None, &argv, Duration::from_secs(5)).unwrap();
         assert_eq!(out.stdout, "ran");
+        assert_eq!(*fake.execs.borrow(), [("s".to_string(), ExecUser::Uid(1001), argv)]);
+    }
+
+    #[test]
+    fn a_watched_exec_is_an_exec_then_its_lines_unless_the_sandbox_says_otherwise() {
+        struct Lines(Vec<String>);
+        impl Watch for Lines {
+            fn line(&mut self, line: &str) {
+                self.0.push(line.to_string());
+            }
+            fn tick(&mut self) {}
+        }
+        let fake = Fake::default();
+        let mut seen = Lines(Vec::new());
+        let argv = vec!["claude".to_string()];
+        let out = fake.exec_watched("s", ExecUser::Uid(1001), &[], None, &argv, Duration::from_secs(5), &mut seen).unwrap();
+        assert_eq!(out.stdout, "ran");
+        assert_eq!(seen.0, ["ran"]);
         assert_eq!(*fake.execs.borrow(), [("s".to_string(), ExecUser::Uid(1001), argv)]);
     }
 

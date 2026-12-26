@@ -39,7 +39,7 @@ use docker_net::DockerNetworks;
 use stale::DockerStale;
 
 pub use kiln_core::sandbox::Caller;
-pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec};
+pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec, Watch};
 pub(crate) use worktree::{clone_worktree, worktree_common_dir};
 
 /// Set by the SIGINT and SIGTERM handlers; read by [`interrupted`] and by `Process::run_interruptible`.
@@ -98,6 +98,13 @@ pub trait CommandRunner {
     fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         self.run(program, args, stdin, timeout)
     }
+    /// `run_interruptible` (with no standard input) that shows `watch` the standard output as it arrives. The default,
+    /// for runners that cannot stream (the test fakes), hands over the lines once the program has ended.
+    fn run_watched(&self, program: &str, args: &[String], timeout: Duration, watch: &mut dyn Watch) -> Result<ExecOutput, SandboxError> {
+        let output = self.run_interruptible(program, args, None, timeout)?;
+        output.stdout.lines().for_each(|line| watch.line(line));
+        Ok(output)
+    }
 }
 
 impl CommandRunner for &dyn CommandRunner {
@@ -106,6 +113,9 @@ impl CommandRunner for &dyn CommandRunner {
     }
     fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
         (**self).run_interruptible(program, args, stdin, timeout)
+    }
+    fn run_watched(&self, program: &str, args: &[String], timeout: Duration, watch: &mut dyn Watch) -> Result<ExecOutput, SandboxError> {
+        (**self).run_watched(program, args, timeout, watch)
     }
 }
 
@@ -139,11 +149,15 @@ pub struct Process;
 
 impl CommandRunner for Process {
     fn run(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
-        self.run_polling(program, args, stdin, timeout, &|| false)
+        self.run_polling(program, args, stdin, timeout, &|| false, None)
     }
 
     fn run_interruptible(&self, program: &str, args: &[String], stdin: Option<&str>, timeout: Duration) -> Result<ExecOutput, SandboxError> {
-        self.run_polling(program, args, stdin, timeout, &interrupted)
+        self.run_polling(program, args, stdin, timeout, &interrupted, None)
+    }
+
+    fn run_watched(&self, program: &str, args: &[String], timeout: Duration, watch: &mut dyn Watch) -> Result<ExecOutput, SandboxError> {
+        self.run_polling(program, args, None, timeout, &interrupted, Some(watch))
     }
 }
 
@@ -156,7 +170,8 @@ impl Process {
         }
     }
 
-    /// Runs the program, polling every 10 ms for its exit, the deadline and `interrupted`.
+    /// Runs the program, polling every 10 ms for its exit, the deadline and `interrupted`. At each poll `watch` gets the
+    /// whole lines of standard output that arrived since the last one, and a tick.
     fn run_polling(
         &self,
         program: &str,
@@ -164,6 +179,7 @@ impl Process {
         stdin: Option<&str>,
         timeout: Duration,
         interrupted: &dyn Fn() -> bool,
+        mut watch: Option<&mut dyn Watch>,
     ) -> Result<ExecOutput, SandboxError> {
         if interrupted() {
             return Err(SandboxError::Interrupted);
@@ -188,6 +204,8 @@ impl Process {
         let stderr = drain(child.stderr.take());
 
         let deadline = Instant::now() + timeout;
+        // How much of standard output `watch` has had.
+        let mut delivered = 0;
         let mut was_interrupted = false;
         let status = loop {
             match child.try_wait() {
@@ -197,7 +215,13 @@ impl Process {
                     break None;
                 }
                 Ok(None) if Instant::now() >= deadline => break None,
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Ok(None) => {
+                    if let Some(watch) = &mut watch {
+                        delivered = deliver_lines(&stdout.bytes, delivered, &mut **watch);
+                        watch.tick();
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
                 Err(e) => return Err(SandboxError::Failed(format!("waiting for {program}: {e}"))),
             }
         };
@@ -205,6 +229,10 @@ impl Process {
             let _ = child.kill();
             let _ = child.wait();
             kill_leftovers(program, pid);
+            // What arrived since the last poll; an unfinished last line is not a line.
+            if let Some(watch) = watch {
+                deliver_lines(&stdout.bytes, delivered, watch);
+            }
             return Err(if was_interrupted { SandboxError::Interrupted } else { SandboxError::TimedOut });
         };
         // The program is gone, but a child of it may still hold a pipe open. Wait a
@@ -218,9 +246,31 @@ impl Process {
         }
         drop(writer);
         let text = |bytes: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+        // The program has ended, so what follows its last newline is a whole line too. Taken from one copy of the
+        // buffer: a leftover child may still be writing.
+        let stdout = stdout.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(watch) = watch {
+            String::from_utf8_lossy(&stdout[delivered..]).lines().for_each(|line| watch.line(line));
+        }
         // A signal gives no code; -1 keeps it distinct from a command's own statuses.
-        Ok(ExecOutput { status: status.code().unwrap_or(-1), stdout: text(stdout), stderr: text(stderr) })
+        Ok(ExecOutput { status: status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: text(stderr) })
     }
+}
+
+/// Hands `watch` the lines of `bytes` that end after `from`, and returns where the next one starts. The lock is let go
+/// before `watch` is called, so a slow watcher never stops the pipe being read.
+fn deliver_lines(bytes: &Mutex<Vec<u8>>, from: usize, watch: &mut dyn Watch) -> usize {
+    let (text, next) = {
+        let bytes = bytes.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(last_newline) = bytes[from..].iter().rposition(|&byte| byte == b'\n') else {
+            return from;
+        };
+        let next = from + last_newline + 1;
+        // Cut after a newline, so no character is split.
+        (String::from_utf8_lossy(&bytes[from..next]).into_owned(), next)
+    };
+    text.lines().for_each(|line| watch.line(line));
+    next
 }
 
 /// How long after the program exits its output pipes may stay open.
@@ -402,7 +452,7 @@ mod tests {
             raised.store(true, Ordering::SeqCst);
         });
         let started = Instant::now();
-        let result = Process.run_polling("sh", &strings(&["-c", &script]), None, Duration::from_secs(30), &|| flag.load(Ordering::SeqCst));
+        let result = Process.run_polling("sh", &strings(&["-c", &script]), None, Duration::from_secs(30), &|| flag.load(Ordering::SeqCst), None);
         raiser.join().unwrap();
         assert_eq!(result, Err(SandboxError::Interrupted));
         assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
@@ -448,14 +498,14 @@ mod tests {
     fn a_program_is_not_started_once_the_interrupt_is_already_set() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ran");
-        let result = Process.run_polling("touch", &strings(&[marker.to_str().unwrap()]), None, Duration::from_secs(5), &|| true);
+        let result = Process.run_polling("touch", &strings(&[marker.to_str().unwrap()]), None, Duration::from_secs(5), &|| true, None);
         assert_eq!(result, Err(SandboxError::Interrupted));
         assert!(!marker.exists());
     }
 
     #[test]
     fn plain_run_ignores_the_interrupt_flag_so_cleanup_can_still_run() {
-        let result = Process.run_polling("sh", &strings(&["-c", "exit 0"]), None, Duration::from_secs(5), &|| false).unwrap();
+        let result = Process.run_polling("sh", &strings(&["-c", "exit 0"]), None, Duration::from_secs(5), &|| false, None).unwrap();
         assert_eq!(result.status, 0);
         // `run` (rm, ls, the shielded exec) passes a flag that is never set.
         in_own_process("plain_run_ignores_the_interrupt_flag_so_cleanup_can_still_run", || {
@@ -508,6 +558,106 @@ mod tests {
             assert!(interrupted());
             assert_eq!(crate::daemon::shutdown::signals(), 0);
             INTERRUPTED.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Records each line with when it arrived, and counts the ticks.
+    #[derive(Default)]
+    struct Recorder {
+        lines: Vec<(Instant, String)>,
+        ticks: usize,
+    }
+
+    impl Watch for Recorder {
+        fn line(&mut self, line: &str) {
+            self.lines.push((Instant::now(), line.to_string()));
+        }
+        fn tick(&mut self) {
+            self.ticks += 1;
+        }
+    }
+
+    impl Recorder {
+        fn texts(&self) -> Vec<&str> {
+            self.lines.iter().map(|(_, line)| line.as_str()).collect()
+        }
+    }
+
+    fn watched(runner: &dyn CommandRunner, script: &str, timeout: Duration) -> (Result<ExecOutput, SandboxError>, Recorder) {
+        let mut seen = Recorder::default();
+        let result = runner.run_watched("sh", &strings(&["-c", script]), timeout, &mut seen);
+        (result, seen)
+    }
+
+    /// `a`, two seconds, `b`: a watcher that waits for the program to end gets both at once.
+    fn assert_streams(runner: &dyn CommandRunner) {
+        let (result, seen) = watched(runner, "echo a; sleep 2; echo b", Duration::from_secs(20));
+        assert_eq!(result.unwrap().status, 0);
+        assert_eq!(seen.texts(), ["a", "b"]);
+        let apart = seen.lines[1].0 - seen.lines[0].0;
+        assert!(apart >= Duration::from_secs(1), "only {apart:?} apart");
+    }
+
+    #[test]
+    fn lines_arrive_while_the_program_runs() {
+        assert_streams(&Process);
+    }
+
+    #[test]
+    fn a_dyn_runner_streams_too() {
+        let dynamic: &dyn CommandRunner = &Process;
+        // Through `impl CommandRunner for &dyn CommandRunner`, as `Docker<&dyn CommandRunner>` calls it.
+        assert_streams(&dynamic);
+    }
+
+    #[test]
+    fn a_line_split_across_writes_arrives_once_and_whole() {
+        // The first write ends inside the two bytes of `é`.
+        let (result, seen) = watched(&Process, r"printf 'h\303'; sleep 1; printf '\251llo\nlast'", Duration::from_secs(20));
+        assert_eq!(result.unwrap().stdout, "héllo\nlast");
+        assert_eq!(seen.texts(), ["héllo", "last"]);
+    }
+
+    #[test]
+    fn the_full_output_is_still_returned() {
+        let (result, seen) = watched(&Process, "echo a; echo err >&2; echo b; exit 3", Duration::from_secs(20));
+        assert_eq!(result.unwrap(), ExecOutput { status: 3, stdout: "a\nb\n".into(), stderr: "err\n".into() });
+        assert_eq!(seen.texts(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_timeout_still_delivers_what_arrived() {
+        let (result, seen) = watched(&Process, "echo a; sleep 30", Duration::from_secs(1));
+        assert_eq!(result, Err(SandboxError::TimedOut));
+        assert_eq!(seen.texts(), ["a"]);
+    }
+
+    #[test]
+    fn a_killed_program_delivers_no_half_line() {
+        let (result, seen) = watched(&Process, r"printf 'a\nhalf'; sleep 30", Duration::from_secs(1));
+        assert_eq!(result, Err(SandboxError::TimedOut));
+        assert_eq!(seen.texts(), ["a"]);
+    }
+
+    #[test]
+    fn a_quiet_program_still_ticks() {
+        let (result, seen) = watched(&Process, "sleep 1", Duration::from_secs(20));
+        assert_eq!(result.unwrap().status, 0);
+        assert!(seen.ticks > 10, "{} ticks", seen.ticks);
+        assert_eq!(seen.texts(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn an_interrupt_stops_a_watched_program() {
+        in_own_process("an_interrupt_stops_a_watched_program", || {
+            let raiser = thread::spawn(|| {
+                thread::sleep(Duration::from_millis(500));
+                request_interrupt();
+            });
+            let (result, seen) = watched(&Process, "echo a; sleep 30", Duration::from_secs(20));
+            raiser.join().unwrap();
+            assert_eq!(result, Err(SandboxError::Interrupted));
+            assert_eq!(seen.texts(), ["a"]);
         });
     }
 

@@ -14,11 +14,21 @@ use std::time::Duration;
 use super::db::{DatabaseUrl, Db};
 use super::worktree::{SOURCE_MOUNT, worktree_common_dir};
 use super::{
-    CREATE_TIMEOUT, CommandRunner, ExecOutput, ExecUser, HOST_FILE, Network, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT,
+    CREATE_TIMEOUT, CommandRunner, ExecOutput, ExecUser, HOST_FILE, Network, QUICK_TIMEOUT, Sandbox, SandboxError, SandboxSpec, TRANSFER_TIMEOUT, Watch,
     check_transfer, private_dir, read_regular,
 };
 use crate::config::{REMOTE_CREDENTIALS_REMEDY, remote_carries_credentials};
 use kiln_core::sandbox::{Caller, CallerRole};
+
+/// How `exec_as` runs `docker exec`.
+enum Run<'a> {
+    /// An interrupt of Kiln kills it.
+    Interruptible,
+    /// It runs on after an interrupt: cleanup.
+    Shielded,
+    /// Interruptible, showing the watcher the output as it arrives.
+    Watched(&'a mut dyn Watch),
+}
 
 /// The network side of a container: the network it is created on, its registration with the proxy and what it may reach.
 pub(crate) trait NetworkControl {
@@ -97,7 +107,7 @@ impl<R: CommandRunner> Docker<R> {
             // checked out, and none of its config (remote URLs, credential helpers), hooks or untracked files. Root's until the
             // setup steps give it away. Its origin is the read-only mount, not the host's remote URL.
             let clone = strings(&["git", "clone", "--quiet", "--no-local", SOURCE_MOUNT, path]);
-            let output = self.exec_as(true, name, ExecUser::Root, &[], None, &clone, CREATE_TIMEOUT)?;
+            let output = self.exec_as(Run::Interruptible, name, ExecUser::Root, &[], None, &clone, CREATE_TIMEOUT)?;
             if output.status != 0 {
                 return Err(SandboxError::Failed(format!("the repository could not be cloned: git clone exited {}", output.status)));
             }
@@ -128,7 +138,7 @@ impl<R: CommandRunner> Docker<R> {
     /// A root command of a file transfer: not interruptible, so that cleanup can copy too. A container that is not there makes the
     /// transfer fail; it says nothing about the file.
     fn root_step(&self, name: &str, argv: &[String]) -> Result<ExecOutput, SandboxError> {
-        match self.exec_as(false, name, ExecUser::Root, &[], None, argv, TRANSFER_TIMEOUT) {
+        match self.exec_as(Run::Shielded, name, ExecUser::Root, &[], None, argv, TRANSFER_TIMEOUT) {
             Err(SandboxError::NotFound) => Err(SandboxError::Failed(format!("the sandbox {name} is not there"))),
             other => other,
         }
@@ -178,7 +188,7 @@ impl<R: CommandRunner> Docker<R> {
     #[allow(clippy::too_many_arguments)]
     fn exec_as(
         &self,
-        interruptible: bool,
+        run: Run<'_>,
         name: &str,
         user: ExecUser,
         env: &[(String, String)],
@@ -206,7 +216,11 @@ impl<R: CommandRunner> Docker<R> {
         }
         args.push(name.to_string());
         args.extend(argv.iter().cloned());
-        let output = self.docker(&args, timeout, interruptible)?;
+        let output = match run {
+            Run::Interruptible => self.docker(&args, timeout, true),
+            Run::Shielded => self.docker(&args, timeout, false),
+            Run::Watched(watch) => self.runner.run_watched("docker", &args, timeout, watch),
+        }?;
         // `docker exec` says so when the container is not there or not running; the command's own statuses are data.
         if matches!(output.status, 1 | 125 | 126 | 127) && daemon_says(&output, &["No such container", "is not running"]) {
             return Err(SandboxError::NotFound);
@@ -363,7 +377,20 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
-        self.exec_as(true, name, user, env, workdir, argv, timeout)
+        self.exec_as(Run::Interruptible, name, user, env, workdir, argv, timeout)
+    }
+
+    fn exec_watched(
+        &self,
+        name: &str,
+        user: ExecUser,
+        env: &[(String, String)],
+        workdir: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        watch: &mut dyn Watch,
+    ) -> Result<ExecOutput, SandboxError> {
+        self.exec_as(Run::Watched(watch), name, user, env, workdir, argv, timeout)
     }
 
     fn exec_shielded(
@@ -375,7 +402,7 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError> {
-        self.exec_as(false, name, user, env, workdir, argv, timeout)
+        self.exec_as(Run::Shielded, name, user, env, workdir, argv, timeout)
     }
 
     fn remove(&self, name: &str) -> Result<(), SandboxError> {
@@ -1466,6 +1493,40 @@ mod tests {
         assert!(!fake.env_files.borrow()[0].0.exists());
     }
 
+    /// The lines a watched exec handed over.
+    #[derive(Default)]
+    struct Lines(Vec<String>);
+
+    impl Watch for Lines {
+        fn line(&mut self, line: &str) {
+            self.0.push(line.to_string());
+        }
+        fn tick(&mut self) {}
+    }
+
+    #[test]
+    fn a_watched_exec_has_the_same_arguments_as_exec() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![out(0, "a\nb\n", ""), out(0, "a\nb\n", "")]);
+        let docker = docker(&fake, &log);
+        let env = [("A".to_string(), "1".to_string())];
+        let argv = strings(&["claude", "-p"]);
+        let timeout = Duration::from_secs(5);
+        let plain = docker.exec("n", ExecUser::Uid(2001), &env, Some("/work/repo"), &argv, timeout).unwrap();
+        let mut seen = Lines::default();
+        let watched = docker.exec_watched("n", ExecUser::Uid(2001), &env, Some("/work/repo"), &argv, timeout, &mut seen).unwrap();
+        assert_eq!(plain, watched);
+        assert_eq!(seen.0, ["a", "b"]);
+        let files = fake.env_files.borrow();
+        let calls = fake.calls.borrow();
+        // Only the environment file's own path differs, and the watched one is removed too.
+        let without_path = |call: &[String], at: usize| call.iter().map(|arg| arg.replace(&*files[at].0.to_string_lossy(), "ENV")).collect::<Vec<_>>();
+        assert_eq!(without_path(&calls[0], 0), without_path(&calls[1], 1));
+        assert_eq!((files[1].1, files[1].2.as_str()), (0o600, "A=1\n"));
+        assert!(!files[1].0.exists());
+        assert_eq!(*fake.interruptible.borrow(), ["exec", "exec"]);
+    }
+
     #[test]
     fn exec_of_a_missing_container_is_not_found() {
         let log = Log::default();
@@ -1490,6 +1551,16 @@ mod tests {
         for status in [127, 1, 0, 7] {
             assert_eq!(run().unwrap().status, status);
         }
+    }
+
+    #[test]
+    fn a_watched_exec_of_a_missing_container_is_not_found() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![out(1, "", "Error response from daemon: No such container: n\n")]);
+        let mut seen = Lines::default();
+        let got = docker(&fake, &log).exec_watched("n", ExecUser::Root, &[], None, &strings(&["x"]), Duration::from_secs(1), &mut seen);
+        assert_eq!(got, Err(SandboxError::NotFound));
+        assert!(seen.0.is_empty());
     }
 
     #[test]
