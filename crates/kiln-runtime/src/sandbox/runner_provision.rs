@@ -1051,14 +1051,18 @@ mod tests {
         (withheld, texts)
     }
 
-    /// `fake`, its agent reading a file before it answers as scripted.
-    fn after_reading(mut fake: Fake) -> Fake {
-        let line = tool_line("Read", &serde_json::json!({ "file_path": "a.rs" }));
+    /// `fake`, its agent printing `line` before it answers as scripted.
+    fn after_line(mut fake: Fake, line: &str) -> Fake {
         fake.claude = fake.claude.map(|mut output| {
             output.stdout = format!("{line}\n{}", output.stdout);
             output
         });
         fake
+    }
+
+    /// `fake`, its agent reading a file before it answers as scripted.
+    fn after_reading(fake: Fake) -> Fake {
+        after_line(fake, &tool_line("Read", &serde_json::json!({ "file_path": "a.rs" })))
     }
 
     #[test]
@@ -1101,11 +1105,7 @@ mod tests {
     fn the_provider_keys_forms_are_masked_in_the_feed() {
         let reversed: String = API_KEY.chars().rev().collect();
         let line = tool_line("Bash", &serde_json::json!({ "command": format!("echo {reversed}") }));
-        let mut fake = implementer_fake();
-        fake.claude = fake.claude.map(|mut output| {
-            output.stdout = format!("{line}\n{}", output.stdout);
-            output
-        });
+        let fake = after_line(implementer_fake(), &line);
         let (dir, store) = new_store();
         assert_eq!(run_provisioned(&fake, &store, Station::Implement, Role::Gate).outcome, Outcome::Succeeded);
         let (_, texts) = feed_of(&dir);

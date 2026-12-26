@@ -117,9 +117,22 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// Whether there is anything the feed does not hold yet.
+    fn has_unwritten(&self) -> bool {
+        !self.pending.is_empty() || self.cap_unwritten
+    }
+
+    fn renew_lease(&mut self, now: i64) {
+        let RunKey { repo, issue, station, started_at } = self.key;
+        match self.store.begin_run_briefly(repo, issue, station, started_at, now.saturating_add(self.lease_secs)) {
+            Ok(()) => self.renewed_at = Some(now),
+            Err(e) => self.report("its lease was not renewed", &e),
+        }
+    }
+
     /// Stores the pending actions; what cannot be stored stays for the next try.
     fn flush(&mut self) {
-        if self.pending.is_empty() && !self.cap_unwritten {
+        if !self.has_unwritten() {
             return;
         }
         if self.feed == Feed::NotBegun && !self.begin() {
@@ -163,16 +176,12 @@ impl Watch for Recorder<'_> {
     fn tick(&mut self) {
         let now = (self.now)();
         let renew = self.renewed_at.is_none_or(|at| now.abs_diff(at) >= RENEW_SECS);
-        if self.written_at == Some(now) || (!renew && self.pending.is_empty() && !self.cap_unwritten) {
+        if self.written_at == Some(now) || (!renew && !self.has_unwritten()) {
             return;
         }
         self.written_at = Some(now);
         if renew {
-            let RunKey { repo, issue, station, started_at } = self.key;
-            match self.store.begin_run_briefly(repo, issue, station, started_at, now.saturating_add(self.lease_secs)) {
-                Ok(()) => self.renewed_at = Some(now),
-                Err(e) => self.report("its lease was not renewed", &e),
-            }
+            self.renew_lease(now);
         }
         self.flush();
     }

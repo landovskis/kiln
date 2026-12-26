@@ -731,9 +731,9 @@ fn execute(
                     Err(refusal) => {
                         let (reason, detail) = refused_run(&refusal);
                         body.fail(reason, detail);
-                        // Only what the station's own work brought about counts against its issue.
+                        // Only what the station's own work brought about counts against its issue, and hides what it did.
                         body.wasted = matches!(refusal, Refusal::At(_));
-                        body.withhold = matches!(refusal, Refusal::At(_));
+                        body.withhold = body.wasted;
                         return body;
                     }
                 }
