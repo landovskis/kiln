@@ -520,18 +520,21 @@ That output streams through `docker exec` was checked with `sh`, not with Claude
 The overview starts with "Running now", oldest first:
 
 - each agent run of the configured repository, with how long it has been running and the age of its last action;
-- each gate or build step of the implement loop. A step's record names no repository, so every step is listed. A
-  background step that has ended but has not been collected says "finished, waiting to be collected";
+- each gate or build step of the implement loop, only while the step's own lease is unexpired. A step's record names no
+  repository, so every step is listed. A background step that has ended but has not been collected says "finished,
+  waiting to be collected" until that lease passes;
 - the merge loop's `just db`, `npm ci`, `just test` and `just format-check`, as `batch <stamp>`.
 
 Other short work (pushes, API calls, deploy probes) is not listed. A row comes from a lease, not from a look at the
 process: an agent's or a merge command's lasts its timeout plus 5 minutes (an agent's is renewed about once a minute), so
-one whose Kiln died stays listed until then. If clearing the note fails, the list can show a run that its activity page
-already reports as ended.
+one whose Kiln died stays listed until then. Clearing it at the end waits up to 10 s for the database. If that fails too,
+an agent run whose attempt was recorded is still left out of the list, but a merge command stays listed until its lease
+passes.
 
 An agent's name in the list, and "Actions" beside each attempt on the issue page, open its activity page
 (`#/agent/<issue>/<station>/<started_at>`): the run's state, then its actions, oldest first, with times in UTC (no date).
-An action is a tool name with its main argument: the whole command for Bash, the path for Read, Edit, Write and
+An action is a tool name (masked, and cut at 64 characters) with its main argument (masked, and cut as described below):
+the command for Bash, the path for Read, Edit, Write and
 NotebookEdit, the pattern and path for Grep and Glob, the URL or query for WebFetch and WebSearch, and nothing for other
 tools. Command output, agent messages and tool results are not recorded; text written inside a command (a heredoc, say)
 is part of the command and is. Gate, build and merge commands have no feed. Both pages refresh every 5 seconds and say
@@ -544,12 +547,16 @@ How much is kept:
 - A run keeps its first 5000 actions, and the page says when later ones were left out. The page shows the newest 500 and
   says how many earlier ones it does not show.
 - An action's text is cut at 2000 characters. Of a command over 16 KiB, only the start is examined and kept.
-- Recording never fails or changes a run. A write waits only briefly for the database, so actions can be lost; the run's
-  first failed write is reported on stderr.
+- Recording never fails or changes a run. A write during a run waits only briefly for the database, so actions can be
+  lost; the run's first failed write is reported on stderr. Only clearing the finished run's note waits longer.
 
-A feed is **withheld** (its actions deleted, and the page says why) when a station that runs with the provider's API key
-has its answer or commits refused by the credential scan, or the key is found in one of its output files. The scan does
-not examine the commands themselves, and a run that times out or is interrupted is not scanned. The check of output files
+Only the stations that run with the provider's API key are scanned: the test writer's `red` run, the implementer and the
+product owner. Only they can have a feed **withheld** (its actions deleted, and the page says why), and only for them are
+the key's forms masked. Every other station's feed is never withheld.
+
+A feed is withheld when the credential scan refuses the station's answer or commits, or the key is found in one of its
+output files. Only a run that returned a valid result is scanned. One that failed in any way, a timeout or an interrupt
+included, is not, and its feed is kept. The scan does not examine the commands themselves. The check of output files
 stops at the first file it refuses: if that is for another reason (not a picture, too large), a key in a later file is
 not looked for and the feed is kept. If deleting a withheld feed fails five times, stderr says it may still be shown.
 
@@ -558,28 +565,37 @@ not looked for and the feed is kept. If deleting a withheld feed fails five time
 Actions are masked before they are stored. **Masking works by pattern and cannot catch every secret. Treat the pages, and
 Kiln's database, as able to contain one.** It replaces with `[redacted]`:
 
-- the secrets Kiln knows for the job, and the provider key's forms, as they are when the agent starts;
+- the secrets Kiln knows for the job and, for the stations above, the provider key's forms, as they are when the agent
+  starts;
 - `sk-` keys, and any run of 32 or more of letters, digits, `.`, `_` and `-` that holds both a letter and a digit (so
   full commit ids and long dated file names are hidden too);
-- `ghp_`, `ghs_`, `gho_`, `ghu_`, `github_pat_` and `lin_api_` tokens;
-- the value given to a name or long flag containing token, secret, key, password, credential or auth (`NAME=value`,
-  `"key": value`, `--password value`), and what follows words such as `Bearer`;
-- the password in `curl -u user:password` and in `scheme://user:password@host`.
+- GitHub (`ghp_`, `ghs_`, `gho_`, `ghu_`, `ghr_`, `github_pat_`), GitLab (`glpat-`), Linear (`lin_api_`, `lin_oauth_`),
+  payment (`sk_live_`, `pk_live_`, `rk_live_`), Slack (`xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`), npm (`npm_`) and
+  Google (`AIza`) tokens, AWS access key ids (`AKIA`) and JSON web tokens;
+- the body of a private key block;
+- the value of a `Cookie:` or `Set-Cookie:` header;
+- the value given to a name or long flag containing token, secret, key, password, passwd, passphrase, credential or auth,
+  or having `pass`, `pwd` or `sig` as a whole part (`DB_PASS`, `--db-pass`, `?sig=`, also `PGPASS`): `NAME=value`,
+  `"key": value`, `--password value`. `PWD` and `OLDPWD` are left alone, being directories. Words such as `Bearer` hide
+  what follows them;
+- the password in `curl -u user:password` (a value over 1 KiB is hidden whole) and in `scheme://user:password@host`.
 
 Known to stay visible:
 
-- short options of other programs: `mysql -p`, `sshpass -p`, `redis-cli -a`, `lftp -uadmin,password`, and a password
-  attached to bundled curl flags (`curl -suabu1:1234`);
-- names without those words: `PGPASS=`, `MYSQL_PWD=`, `DB_PASS=`, `PASSPHRASE=`, `--passphrase`, `-pass pass:...`;
-- a secret that nothing announces: piped or positional (`echo hunter2 | docker login --password-stdin`,
-  `vault login s.abc123`), in a cookie header, a `?sig=` query or a webhook address;
-- an unannounced value that is short or letters only, an AWS access key id, `curl -u` with digits for both user and
-  password, and a key split by `/` or `+` into pieces under 32 characters;
+- short options of other programs: `mysql -p`, `sshpass -p`, `redis-cli -a`, `docker login -p`, `lftp -uadmin,password`,
+  and a password attached to bundled curl flags (`curl -suabu1:1234`);
+- `-pass pass:...`, and a cookie given to curl as `-b name=value` or `--cookie name=value`;
+- a secret set by a command that puts a space between name and value: `git config user.password ...`,
+  `npm config set ...:_authToken ...`, `ALTER ROLE x PASSWORD '...'`;
+- a name that runs `pass` or `pwd` into another word (`DBPASS=`), an upper-case `PWD=`, and `author_pass: value`;
+- a secret that nothing announces: in a webhook address, piped or positional (`echo hunter2 | docker login
+  --password-stdin`, `vault login s.abc123`), or written as plain text in a heredoc;
+- an unannounced value that is short or letters only, `curl -u` with digits for both user and password, and a key split by
+  `/` or `+` into pieces under 32 characters;
 - `AUTHORITY => value`;
 - a password in an address that reads like a port and path (`https://user:12/ab@host`);
 - the rest of a value after a space in `PASSWORD=${X:-a b}`, or after a comment or `case` inside `$(...)`;
-- a provider key replaced while the run is going (only the value known at its start is matched);
-- the tool's name, which is stored unmasked and uncut.
+- a provider key replaced while the run is going (only the value known at its start is matched).
 
 Security:
 
