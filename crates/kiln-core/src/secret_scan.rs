@@ -51,8 +51,10 @@ static URL_USER: LazyLock<Regex> = LazyLock::new(|| pattern(&format!(r"(?:[A-Za-
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"(?i)[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|{}", regex::escape(REDACTED))));
 static CONTINUED: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\\r?\n"));
-/// `-u`, `--user`, or short flags bundled with a `u` last (`-sSu`). Group 1 is the bundle.
-static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|(-[A-Za-z]*u)[ \t]*)"#));
+/// `-u` or `--user`, whose value may be attached.
+static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|-u[ \t]*)"#));
+/// Short flags bundled with a `u` last (`-sSu`): a second reading beside [`USER_FLAG`], as `-uuser:pw` is also a `-u`.
+static BUNDLED_USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])-[A-Za-z]+u[ \t]*"#));
 
 /// The byte ranges of `text` to hide, in no order and possibly overlapping.
 ///
@@ -96,13 +98,12 @@ fn scan(text: &str) -> Vec<Range<usize>> {
     spans.extend(URL_USER.find_iter(text).filter_map(|m| url_password(text, m.end())));
 
     announced.extend(NAME.find_iter(text).filter_map(|name| after_name(text, name.range(), name.as_str() == REDACTED)));
-    let curl = text.find("curl");
-    announced.extend(USER_FLAG.captures_iter(text).filter_map(|found| {
-        let all = found.get(0)?;
-        // Other commands bundle a `u` too (`grep -ru`).
-        let bundled = found.get(1).is_some_and(|flag| flag.len() > 2);
-        (!bundled || curl.is_some_and(|at| at < all.start())).then_some(Announced { value: all.end(), kind: Kind::User })
-    }));
+    let user = |found: regex::Match| Announced { value: found.end(), kind: Kind::User };
+    announced.extend(USER_FLAG.find_iter(text).map(user));
+    // Other commands bundle a `u` too (`grep -ru`), so this reading is for what follows `curl`.
+    if let Some(curl) = text.find("curl") {
+        announced.extend(BUNDLED_USER_FLAG.find_iter(text).filter(|found| found.start() > curl).map(user));
+    }
     announced.sort_by_key(|a| a.value);
 
     // Two readings of the quoting: a stray apostrophe (a comment, a heredoc) misleads the first, a quoted argument
@@ -182,9 +183,10 @@ fn after_name(text: &str, name: Range<usize>, hidden: bool) -> Option<Announced>
     // `NAME=>file` is a redirect, not one of these.
     if let Some(after) = rest.strip_prefix("=>")
         && (quote.is_some() || before > 0 || spaces(after) > 0)
+        && (hidden || says_secret(word))
     {
         let value = i + before + 2 + spaces(after);
-        return (hidden || says_secret(word)).then_some(Announced { value, kind: Kind::Keyed });
+        return Some(Announced { value, kind: Kind::Keyed });
     }
     if let Some(operator) = ["+=", ":=", "?=", "==", "="].iter().find(|o| rest.starts_with(**o)) {
         let after = i + before + operator.len();

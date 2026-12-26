@@ -570,6 +570,16 @@ mod tests {
             r#"curl -d '{"password": "hunter2"}' h"#,
             r#"curl -d "{\"password\": \"ab cd9\"}" h"#,
             r#"curl -d "{\"apiKey\":\"hunter2\"}" h"#,
+            "http -uuser:hunter2 h",
+            "mytool -uguest:hunter2",
+            "docker login -uqueue:hunter2",
+            "$CURL -uubuntu:hunter2 h",
+            "CURL -uuser:hunter2",
+            "xh -ulouis:hunter2 h",
+            "svc -uu:hunter2",
+            "http -uguest:hunter2 && curl h",
+            "curl h; http -uuser:hunter2",
+            "curl -suuser:hunter2 h",
             "password = hunter2",
             r#"db_password = "ab cd9""#,
             r#"password= "hunter2""#,
@@ -580,5 +590,12 @@ mod tests {
             let text = bash(cmd);
             assert!(!text.contains("hunter2") && !text.contains("cd9") && text.contains("[redacted]"), "{cmd:?} -> {text:?}");
         }
+    }
+
+    #[test]
+    fn a_hash_rocket_after_a_name_that_says_no_secret_is_read_as_equals() {
+        assert_eq!(bash("AUTHORITY => hunter2"), "AUTHORITY =[redacted] hunter2");
+        assert_eq!(bash("author => x"), "author =[redacted] x");
+        assert_eq!(bash("author=> cd9"), "author=[redacted] cd9");
     }
 }
