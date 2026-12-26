@@ -25,7 +25,8 @@ pub fn App() -> impl IntoView {
 /// The screen for a route.
 pub fn screen(route: &Route) -> AnyView {
     match route {
-        Route::Overview => view! { <OverviewScreen /> }.into_any(),
+        // The activity page is not built yet: its links open the overview.
+        Route::Overview | Route::Agent { .. } => view! { <OverviewScreen /> }.into_any(),
         Route::Attention => view! { <AttentionScreen /> }.into_any(),
         Route::Pipeline(project) => view! { <PipelineScreen project=project.clone() /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),

@@ -1,26 +1,35 @@
 //! The Overview markup: thin functions over the view-model that bind and decide nothing. Every stored
 //! string goes through `shared::text::show`.
 
-use kiln_api::Overview;
+use kiln_api::{Overview, Running};
 use kiln_ui::{FactItem, FactList, Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
+use crate::overview::running::{self, RunningView};
 use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
 use crate::shared::browser::use_feed;
 use crate::shared::limits::LimitsRow;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
-/// The Overview screen: polls `/api/overview` and draws what the view-model says.
+/// The Overview screen: polls `/api/overview` and `/api/running` and draws what the view-models say.
 #[component]
 pub fn OverviewScreen() -> impl IntoView {
     let feed = use_feed::<Overview>("/api/overview");
     let current = Memo::new(move |_| feed.with(page));
-    move || view! { <OverviewView page=current.get() /> }
+    let running_feed = use_feed::<Running>("/api/running");
+    let running_now = Memo::new(move |_| running_feed.with(running::page));
+    // The running list redraws by itself: a new reading of it leaves the rest of the page alone.
+    move || {
+        view! {
+            <OverviewView page=current.get()>{move || view! { <RunningView page=running_now.get() /> }}</OverviewView>
+        }
+    }
 }
 
+/// The page; its children are the "Running now" section, which has its own feed.
 #[component]
-pub fn OverviewView(page: OverviewPage) -> impl IntoView {
+pub fn OverviewView(page: OverviewPage, children: Children) -> impl IntoView {
     let body = match page.overview {
         Some(vm) => view! { <OverviewBody vm=vm /> }.into_any(),
         None => view! { <Waiting text="Waiting for the first reading from the line." /> }.into_any(),
@@ -29,6 +38,7 @@ pub fn OverviewView(page: OverviewPage) -> impl IntoView {
         <section aria-labelledby="overview-title">
             <h1 id="overview-title">"Overview"</h1>
             <Notice text=page.notice />
+            {children()}
             {body}
         </section>
     }
@@ -127,7 +137,7 @@ mod tests {
         let mut feed = Feed::<Overview>::default();
         feed.apply(Ok(serde_json::to_string(overview).unwrap()), 1_709_214_800);
         let page = page(&feed);
-        html(move || view! { <OverviewView page=page /> }.into_any())
+        html(move || view! { <OverviewView page=page>""</OverviewView> }.into_any())
     }
 
     /// The text of every element carrying class `class` (spans, one level, no nesting of the same class).
@@ -139,6 +149,21 @@ mod tests {
                 said(&h[from..from + h[from..].find(&format!("</{tag}>")).unwrap()])
             })
             .collect()
+    }
+
+    #[test]
+    fn the_running_section_comes_before_the_project_cards() {
+        let mut feed = Feed::<Overview>::default();
+        feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_709_214_800);
+        for page in [page(&feed), OverviewPage { notice: None, overview: None }] {
+            let loaded = page.overview.is_some();
+            let h = html(move || view! { <OverviewView page=page><p>"the running list"</p></OverviewView> }.into_any());
+            let at = |part: &str| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"));
+            assert!(at("overview-title") < at("the running list"), "{h}");
+            if loaded {
+                assert!(at("the running list") < at("class=\"cards\""), "{h}");
+            }
+        }
     }
 
     #[test]
@@ -262,7 +287,7 @@ mod tests {
         feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_709_214_720);
         feed.apply(Err(crate::shared::api::ApiFailure::Busy), 1_709_214_725);
         let page = page(&feed);
-        let text = said(&html(move || view! { <OverviewView page=page /> }.into_any()));
+        let text = said(&html(move || view! { <OverviewView page=page>""</OverviewView> }.into_any()));
         assert!(text.contains("Could not reach the line's store. Showing the last data from 2024-02-29 13:52 UTC."), "{text}");
         assert!(text.contains("Widen the street editor"));
     }
@@ -287,7 +312,7 @@ mod tests {
         o.waiting.clear();
         let text = said(&render(&o));
         assert!(text.contains("Nothing is waiting for you."));
-        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None } /> }.into_any()));
+        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
     }
 }

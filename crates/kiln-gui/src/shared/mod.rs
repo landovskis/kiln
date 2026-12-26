@@ -13,6 +13,7 @@ pub mod router;
 pub mod rows;
 pub mod runs;
 pub mod shell;
+pub mod strings;
 pub mod text;
 pub mod time;
 pub mod widgets;

@@ -1,6 +1,6 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
-use kiln_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProjectSummary, Waiting, WaitingRow};
+use kiln_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
@@ -59,5 +59,25 @@ pub fn overview() -> Overview {
             },
         ],
         unlisted_issues: 0,
+    }
+}
+
+/// An agent, a gate and a merge-loop command, oldest first.
+pub fn running() -> Running {
+    let item = |issue: &str, name: &str, kind, age_secs, last_action_age_secs| RunningItem {
+        issue: issue.into(),
+        name: name.into(),
+        kind,
+        started_at: 1_709_214_720 - age_secs,
+        age_secs,
+        last_action_age_secs,
+        finished_waiting: false,
+    };
+    Running {
+        items: vec![
+            item("batch 1227-09", "just test", RunningKind::Command, 520, None),
+            item("CLM-12", "implement", RunningKind::Agent, 252, Some(6)),
+            item("CLM-14", "green", RunningKind::Gate, 63, None),
+        ],
     }
 }

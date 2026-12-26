@@ -78,6 +78,7 @@ mod tests {
 
         let overview = crate::overview::sample::overview();
         let overview_page = crate::overview::vm::page(&feed(&overview));
+        let running_page = crate::overview::running::page(&feed(&crate::overview::sample::running()));
         let choose_page = crate::pipeline::vm::choose_page(&feed(&overview));
         let pipeline_page = crate::pipeline::vm::page(&feed(&crate::pipeline::sample::pipeline()));
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
@@ -85,7 +86,18 @@ mod tests {
         let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
-            ("overview", shell(&Route::Overview, view! { <crate::overview::view::OverviewView page=overview_page /> }.into_any())),
+            (
+                "overview",
+                shell(
+                    &Route::Overview,
+                    view! {
+                        <crate::overview::view::OverviewView page=overview_page>
+                            <crate::overview::running::RunningView page=running_page />
+                        </crate::overview::view::OverviewView>
+                    }
+                    .into_any(),
+                ),
+            ),
             ("pipeline", shell(&Route::Pipeline("cityloom".into()), view! { <crate::pipeline::view::PipelineView page=pipeline_page /> }.into_any())),
             ("pipeline choice", shell(&Route::Pipeline(String::new()), view! { <crate::pipeline::view::ChooseView page=choose_page /> }.into_any())),
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
