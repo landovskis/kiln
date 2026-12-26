@@ -90,12 +90,13 @@ pub enum SandboxError {
     Failed(String),
 }
 
-/// Follows a command while it runs. It only looks: nothing it does changes the command's result, its timeout or what an
-/// interrupt does to it. Both methods are called on the thread that asked for the command, so a slow one delays the next
-/// look at the command.
+/// Follows a command while it runs. It only looks: it is given nothing that could change the command, its timeout or what
+/// an interrupt does to it. Both methods are called on the thread that asked for the command, though, so they must be
+/// quick: while one runs nothing checks on the command, a kill that falls due waits for it, and a command that ends
+/// meanwhile counts as finished even if that was after its deadline.
 pub trait Watch {
-    /// One whole line of the command's standard output, without its newline. A command that is killed (timeout, interrupt)
-    /// may leave a last line unfinished; that one is not delivered.
+    /// One whole line of the command's standard output, without its line ending (`\n` or `\r\n`). A command that is killed
+    /// (timeout, interrupt) may leave a last line unfinished; that one is not delivered.
     fn line(&mut self, line: &str);
     /// Called at every poll, about every 10 ms while the command runs, with output or without.
     fn tick(&mut self);

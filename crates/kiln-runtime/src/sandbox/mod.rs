@@ -626,6 +626,24 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_are_those_of_the_returned_output() {
+        // Far more than a pipe holds, over several polls, with an empty line, a CRLF and bytes that are not UTF-8.
+        let script = r"printf '\nx\r\nbad\377\342\n'; i=0; while [ $i -lt 3 ]; do head -c 200000 /dev/zero | tr '\0' y; echo; seq 1 5000; sleep 0.1; i=$((i+1)); done; printf tail";
+        let (result, seen) = watched(&Process, script, Duration::from_secs(20));
+        let stdout = result.unwrap().stdout;
+        assert_eq!(seen.texts(), stdout.lines().collect::<Vec<_>>());
+        assert_eq!(seen.texts()[..3], ["", "x", "bad\u{fffd}\u{fffd}"]);
+        assert_eq!(seen.texts().len(), 3 + 3 * 5001 + 1);
+    }
+
+    #[test]
+    fn a_child_that_keeps_the_pipe_open_does_not_repeat_or_lose_lines() {
+        let (result, seen) = watched(&Process, r"sleep 30 & printf 'a\nb'", Duration::from_secs(20));
+        assert_eq!(result.unwrap().stdout, "a\nb");
+        assert_eq!(seen.texts(), ["a", "b"]);
+    }
+
+    #[test]
     fn a_timeout_still_delivers_what_arrived() {
         let (result, seen) = watched(&Process, "echo a; sleep 30", Duration::from_secs(1));
         assert_eq!(result, Err(SandboxError::TimedOut));
