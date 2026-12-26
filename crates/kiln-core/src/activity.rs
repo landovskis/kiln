@@ -1,6 +1,6 @@
 //! The actions an agent takes, read from its `stream-json` lines, masked before they are stored or shown.
 
-use crate::claude::redact;
+use crate::claude::{REDACTED, redact};
 use regex::Regex;
 use serde_json::Value;
 use std::ops::Range;
@@ -57,7 +57,10 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:ghp_|ghs_|gho_|ghu
 static URL_PASSWORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:]*:([^\s/]+)@"));
 /// The `NAME=` (or `NAME+=`) that announces a secret value. A long name with a digit is one [`redact`] has already
 /// hidden, so what it said cannot be judged: its value is masked too.
-static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(?:[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|\[redacted\])\+?="));
+static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    let hidden = regex::escape(REDACTED);
+    pattern(&format!(r"(?i)(?:[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|{hidden})\+?="))
+});
 /// A shell word: quoted parts up to their closing quote (or the end), escapes and bare characters.
 static SHELL_WORD: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r#"^(?:\\"(?:[^\\]|\\[^"])*(?:\\"|\\?$)|\$'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|\\[\s\S]|[^\s"'\\])+"#)
@@ -87,7 +90,7 @@ fn mask(text: &str, secrets: &[String]) -> String {
             span.end = span.end.max(next.end);
         }
         out.push_str(&text[done..span.start]);
-        out.push_str("[redacted]");
+        out.push_str(REDACTED);
         done = span.end;
     }
     out.push_str(&text[done..]);
@@ -250,5 +253,35 @@ mod tests {
         let cmd = "OAUTH2_CLIENT_SECRET_FOR_STAGING=hunter2 run";
         let input = serde_json::json!({ "command": cmd }).to_string();
         assert_eq!(one("Bash", &input).text, "[redacted]=[redacted] run");
+    }
+
+    #[test]
+    fn overlapping_matches_give_one_mark_and_an_empty_value_none() {
+        let text = |cmd: &str| one("Bash", &serde_json::json!({ "command": cmd }).to_string()).text;
+        assert_eq!(text("TOKEN=ghp_abc run"), "TOKEN=[redacted] run");
+        assert_eq!(text("PASSWORD=postgres://u:pw@h run"), "PASSWORD=[redacted] run");
+        assert_eq!(text("PASSWORD= run"), "PASSWORD= run");
+    }
+
+    #[test]
+    fn other_tools_arguments_are_masked_too() {
+        assert_eq!(one("WebFetch", r#"{"url":"https://h/a?token=abc"}"#).text, "https://h/a?token=[redacted]");
+        assert_eq!(one("Grep", r#"{"pattern":"ghp_abc","path":"src"}"#).text, "[redacted] src");
+    }
+
+    #[test]
+    fn one_event_keeps_the_order_of_its_tool_uses_and_one_char_over_is_cut() {
+        let two = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a"}},{"type":"tool_use","name":"Read","input":{"file_path":"b"}}]}}"#;
+        assert_eq!(actions_in(two, &[]).into_iter().map(|a| a.text).collect::<Vec<_>>(), ["a", "b"]);
+        let over = "a ".repeat(1000) + "a";
+        let text = one("Bash", &serde_json::json!({ "command": over }).to_string()).text;
+        assert_eq!(text.chars().count(), 2000);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn a_captured_stream_yields_its_read() {
+        let actions: Vec<Action> = include_str!("../tests/fixtures/claude-read.jsonl").lines().flat_map(|line| actions_in(line, &[])).collect();
+        assert!(actions.iter().any(|a| a.tool == "Read" && a.text.ends_with("README.md")), "{actions:?}");
     }
 }

@@ -187,7 +187,7 @@ fn failed(reason: String, secrets: &[String]) -> Outcome {
     Outcome::Failed { reason: sanitise(&reason, secrets) }
 }
 
-const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = "[redacted]";
 
 /// Words that announce a secret value right after them.
 const SECRET_KEYWORDS: [&str; 8] = ["bearer", "basic", "token", "api_key", "apikey", "api-key", "x-api-key", "authorization"];
