@@ -1449,7 +1449,8 @@ mod tests {
         assert!(a.record_stop(&stop(300)).is_ok());
     }
 
-    /// The same for the feeds, whose tables the reader's own tests make by hand, and for how it reads them.
+    /// The GUI server's own tests make the feed tables by hand: this checks that it reads the real ones, and that its newest
+    /// actions are found by an index.
     #[test]
     fn the_gui_reader_still_understands_the_feeds() {
         use kiln_gui_server::reader::{NEWEST_ACTIONS, Reader};

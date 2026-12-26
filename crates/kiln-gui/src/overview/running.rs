@@ -36,8 +36,9 @@ pub struct RunningRow {
 
 impl RunningRow {
     /// The same from one reading to the next, so that the row's elements are kept: a reader's focus and selection stay.
-    pub fn key(&self) -> (String, String, i64) {
-        (self.issue.clone(), self.name.clone(), self.started_at)
+    /// The link is part of it: an agent's appears once its feed exists, and the row is redrawn to take it.
+    pub fn key(&self) -> (String, String, i64, Option<String>) {
+        (self.issue.clone(), self.name.clone(), self.started_at, self.href.clone())
     }
 }
 
@@ -170,6 +171,11 @@ mod tests {
         // The next run of the same station is another row.
         running.items[1].started_at += 1;
         assert_ne!(keys(&running)[1], before[1]);
+        // An agent is listed without a link until its feed exists: the row is redrawn to get it.
+        running.items[1].kind = RunningKind::Command;
+        let unlinked = keys(&running);
+        running.items[1].kind = RunningKind::Agent;
+        assert_ne!(keys(&running)[1], unlinked[1]);
     }
 
     #[test]

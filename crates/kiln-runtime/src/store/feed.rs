@@ -123,6 +123,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use kiln_gui_server::reader::ATTEMPT_OUTCOME;
     use std::time::{Duration, Instant};
 
     use kiln_core::activity::Action;
@@ -226,8 +227,13 @@ mod tests {
     /// The plan SQLite makes for `sql`, its lines joined.
     fn plan(store: &Store, sql: &str) -> String {
         let mut statement = store.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
-        let lines = statement.query_map([], |r| r.get::<_, String>(3)).unwrap();
-        lines.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+        // Its parameters stay unbound: the plan does not depend on their values.
+        let mut rows = statement.raw_query();
+        let mut lines = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            lines.push(row.get::<_, String>(3).unwrap());
+        }
+        lines.join("; ")
     }
 
     /// Both run while the write lock is held, or while a writer waits on the reader: neither may go through the table.
@@ -235,9 +241,8 @@ mod tests {
     fn old_actions_and_a_run_s_attempt_are_found_by_an_index() {
         let (dir, store) = open();
         let delete = "DELETE FROM station_actions WHERE run_started_at < 1";
-        let attempt = "SELECT outcome FROM station_attempts WHERE repo = 'r' AND issue = 'i' AND station = 's' AND started_at = 1";
         let check = |store: &Store| {
-            let (delete, attempt) = (plan(store, delete), plan(store, attempt));
+            let (delete, attempt) = (plan(store, delete), plan(store, ATTEMPT_OUTCOME));
             assert!(delete.contains("INDEX station_actions_by_start"), "{delete}");
             assert!(attempt.contains("INDEX station_attempts_by_run"), "{attempt}");
         };

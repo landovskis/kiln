@@ -60,7 +60,7 @@ impl<'a> Recorder<'a> {
             reported: false,
         };
         if let Err(e) = recorder.begin() {
-            recorder.report("its actions were not stored", &e);
+            recorder.report("its actions are not stored yet and will be tried again", &e);
         }
         recorder
     }
@@ -92,22 +92,30 @@ impl<'a> Recorder<'a> {
             return;
         }
         self.pending.clear();
-        // Without a row nothing was stored, and the row is what says why there is nothing.
-        if !self.begun
-            && let Err(e) = self.begin()
-        {
-            self.report("its actions were not stored", &e);
-            return;
-        }
         for attempt in 1..=FINAL_TRIES {
-            match self.store.withhold_feed(&self.key) {
+            match self.withhold() {
                 Ok(()) => return,
                 Err(e) if attempt == FINAL_TRIES => {
-                    eprintln!("{}", self.message("its actions could not be withheld and may still be shown", &e));
+                    // Without a row nothing was stored, so nothing can be shown.
+                    let what = if self.begun {
+                        "its actions could not be withheld and may still be shown"
+                    } else {
+                        "that its actions are withheld could not be recorded"
+                    };
+                    eprintln!("{}", self.message(what, &e));
                 }
                 Err(_) => {}
             }
         }
+    }
+
+    /// Deletes what was stored and marks the feed withheld. The row is what says why there is nothing, so a feed never
+    /// begun is begun first.
+    fn withhold(&mut self) -> Result<(), StoreError> {
+        if !self.begun {
+            self.begin()?;
+        }
+        self.store.withhold_feed(&self.key)
     }
 
     fn store_the_rest(&mut self) {
@@ -189,7 +197,7 @@ impl Watch for Recorder<'_> {
             self.renew_lease(now);
         }
         if let Err(e) = self.flush() {
-            self.report("its actions were not stored", &e);
+            self.report("its actions are not stored yet and will be tried again", &e);
         }
     }
 }
@@ -386,6 +394,23 @@ mod tests {
         recorder.finish(true);
         release.join().unwrap();
         assert!(texts(&other(&dir)).is_empty());
+        assert_eq!(withheld(&other(&dir)), [true]);
+    }
+
+    #[test]
+    fn a_feed_never_begun_is_tried_again_at_the_end_until_it_says_it_is_withheld() {
+        let (dir, store) = new_store();
+        let lock = other(&dir);
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let now = || 1000;
+        let recorder = Recorder::new(&store, KEY, &[], LEASE, &now);
+        // Longer than one brief write waits, shorter than all the tries together.
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(450));
+            lock.execute_batch("ROLLBACK").unwrap();
+        });
+        recorder.finish(true);
+        release.join().unwrap();
         assert_eq!(withheld(&other(&dir)), [true]);
     }
 

@@ -184,6 +184,10 @@ fn feed_row(db: &Connection, repo: &str, issue: &str, station: &str, started_at:
     .optional()
 }
 
+/// The outcome of the run's newest attempt. Public for the same reason as [`NEWEST_ACTIONS`].
+pub const ATTEMPT_OUTCOME: &str = "SELECT outcome FROM station_attempts \
+    WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4 ORDER BY id DESC LIMIT 1";
+
 /// Public so that the store's own tests can check its plan against the real tables.
 pub const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
     WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5";
@@ -382,14 +386,7 @@ impl Reader {
                 db.query_row("SELECT expires_at FROM station_runs WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4", run, |r| r.get(0))
                     .optional(),
             )?;
-            let outcome = or_nothing(
-                db.query_row(
-                    "SELECT outcome FROM station_attempts WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4 ORDER BY id DESC LIMIT 1",
-                    run,
-                    |r| r.get(0),
-                )
-                .optional(),
-            )?;
+            let outcome = or_nothing(db.query_row(ATTEMPT_OUTCOME, run, |r| r.get(0)).optional())?;
             if feed.is_none() && noted_until.is_none() && outcome.is_none() {
                 return Ok(None);
             }
