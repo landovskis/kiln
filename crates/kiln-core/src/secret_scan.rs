@@ -109,11 +109,10 @@ fn password_of(text: &str, word: Range<usize>) -> Option<Range<usize>> {
     (start < end && !(numbers(user) && numbers(password))).then_some(start..end)
 }
 
-/// Whether the name says secret. `strict` leaves out `author` and its like, for the forms where prose is common.
-fn says_secret(name: &str, strict: bool) -> bool {
+/// Whether the name says secret, leaving out `author` and its like: asked of the forms where prose is common.
+fn says_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    !strict
-        || name == REDACTED
+    name == REDACTED
         || ["token", "secret", "key", "password", "credential"].iter().any(|k| name.contains(k))
         || name.match_indices("auth").any(|(i, _)| {
             let after = &name[i + 4..];
@@ -147,9 +146,9 @@ fn after_name(text: &str, name: Range<usize>) -> Option<Announced> {
         let key = quote.is_some() || text[..name.start].ends_with(['"', '\'']);
         // Not `auth::tests`, `auth://` or `auth.rs:42`.
         let apart = (gap > 0 || key) && !after.starts_with([':', '/']);
-        return (apart && says_secret(word, true)).then(|| Announced { value: i + before + 1 + gap, kind: Kind::Keyed });
+        return (apart && says_secret(word)).then(|| Announced { value: i + before + 1 + gap, kind: Kind::Keyed });
     }
-    let flag = word.starts_with("--") && before > 0 && !rest.starts_with("--") && says_secret(word, true);
+    let flag = word.starts_with("--") && before > 0 && !rest.starts_with("--") && says_secret(word);
     flag.then(|| Announced { value: i + before, kind: Kind::Flag })
 }
 

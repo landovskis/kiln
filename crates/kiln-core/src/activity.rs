@@ -439,6 +439,8 @@ mod tests {
         hidden(&[(r#"curl -u me:"ab cd9" h"#, &["cd9"])]);
         assert_eq!(bash(&"z.".repeat(WINDOW)), "…");
         // A two-byte character lies across the end of the window.
-        assert_eq!(bash(&format!("TOKEN={} é", "x.".repeat((WINDOW - 8) / 2))), "TOKEN=[redacted] …");
+        let cmd = format!("K_TOKEN={} é", "x.".repeat((WINDOW - 10) / 2));
+        assert!(!cmd.is_char_boundary(WINDOW));
+        assert_eq!(bash(&cmd), "K_TOKEN=[redacted] …");
     }
 }
