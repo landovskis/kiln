@@ -39,22 +39,24 @@ All paths below are relative to it.
 
 ### Task 0: Prove that `docker exec` streams (gate)
 
+**Done 2026-12-26: passed.** The container was named `streamtest-live-activity`, outside Kiln's `kiln-` prefix.
+
 No code, no model use. Needs Docker running and the owner's go-ahead to create a container.
 
-- [ ] **Step 1:** Use an image already on the machine (`docker image ls`), preferably the `[sandbox].image`:
+- [x] **Step 1:** Use an image already on the machine (`docker image ls`), preferably the `[sandbox].image`:
 
 ```bash
 docker run --detach --name kiln-streamtest --network none <image> sleep 120
 ```
 
-- [ ] **Step 2:**
+- [x] **Step 2:**
 
 ```bash
 docker exec kiln-streamtest sh -c 'echo a; sleep 10; echo b' | while read -r line; do echo "$(date +%T) $line"; done
 ```
 
 Expected: `b` about 10 s after `a`. If both arrive together, **stop** and return the design to the owner.
-- [ ] **Step 3:** `docker rm --force kiln-streamtest`
+- [x] **Step 3:** `docker rm --force kiln-streamtest`
 
 ---
 

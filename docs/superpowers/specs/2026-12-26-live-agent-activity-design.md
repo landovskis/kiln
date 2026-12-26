@@ -56,6 +56,9 @@ could be a second source for the feed; it was not picked, since the agent's own 
 
 ## Step 0: prove that output streams through `docker exec`
 
+**Passed on 2026-12-26** (Docker 29.10.2, `kiln-toolchain:2`): `b` arrived 10 s after `a`, both plain and with `--user`,
+`--env`, `--workdir` and `timeout`. This used `sh`, not Claude Code; that is checked on the first watched run.
+
 In a throwaway container with no network, run `sh -c 'echo a; sleep 10; echo b'` through `docker exec` into a pipe and
 timestamp each line's arrival. If `a` does not arrive well before `b`, stop and bring the design back to the owner.
 (A test on 2026-12-26 showed `sbx exec` streams; `sbx` is no longer used.)
