@@ -204,8 +204,7 @@ mod tests {
             ("redis://:zq9@host/0", "zq9"),
             ("git clone https://me@corp.com:z@q9@host/r.git", "q9"),
         ] {
-            let input = serde_json::json!({ "command": cmd }).to_string();
-            let text = one("Bash", &input).text;
+            let text = bash(cmd);
             assert!(!text.contains(leak) && text.contains("[redacted]"), "{cmd} -> {text}");
         }
     }
@@ -260,8 +259,7 @@ mod tests {
     #[test]
     fn a_name_that_redact_hides_still_masks_its_value() {
         let cmd = "OAUTH2_CLIENT_SECRET_FOR_STAGING=hunter2 run";
-        let input = serde_json::json!({ "command": cmd }).to_string();
-        assert_eq!(one("Bash", &input).text, "[redacted]=[redacted] run");
+        assert_eq!(bash(cmd), "[redacted]=[redacted] run");
     }
 
     #[test]
@@ -291,16 +289,23 @@ mod tests {
 
     #[test]
     fn a_quote_that_closes_the_name_leaves_no_value() {
-        for cmd in
-            ["grep 'password=' src", r#"grep "password=""#, r#"(grep "password=")"#, r#"grep "password=";ls"#, r#"grep "password=">out"#, r#"wc "token="<in"#]
-        {
+        for cmd in [
+            "grep 'password=' src",
+            r#"grep "password=""#,
+            r#"(grep "password=")"#,
+            r#"grep "password=";ls"#,
+            r#"grep "password=">out"#,
+            r#"wc "token="<in"#,
+            r#"grep "password="|wc"#,
+            r#"grep "password="&"#,
+        ] {
             assert_eq!(bash(cmd), cmd);
         }
     }
 
     #[test]
     fn an_unterminated_value_is_masked_to_the_end() {
-        for cmd in [r"PASSWORD=$'ab cd", r#"PASSWORD="ab cd"#, r#"PASSWORD="ab cd"#] {
+        for cmd in [r"PASSWORD=$'ab cd", r"PASSWORD='ab cd", r#"PASSWORD="ab cd"#, r#"PASSWORD=\"ab cd"#, r#"PASSWORD="ab cd\"#, r#"PASSWORD=\"ab cd\"#] {
             assert_eq!(bash(cmd), "PASSWORD=[redacted]", "{cmd}");
         }
     }
