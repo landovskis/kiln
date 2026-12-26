@@ -62,7 +62,7 @@ mod tests {
         assert!(tags(&h, "button").is_empty());
     }
 
-    /// Every screen drawn inside the shell, from its sample data: the other routes, and the pipeline's list of projects.
+    /// Every screen drawn inside the shell, from its sample data: every route, and the pipeline's list of projects.
     fn every_screen_in_its_shell() -> Vec<(&'static str, String)> {
         use crate::shared::feed::Feed;
 

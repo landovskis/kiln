@@ -93,7 +93,7 @@ fn head(activity: &Activity) -> ActivityHead {
         station: activity.station.clone(),
         state: state_word(activity.state),
         last_action: activity.last_action_age_secs.map(|secs| strings::LAST_ACTION.fill("time", &duration(secs))),
-        empty: (activity.actions.is_empty() && !activity.withheld).then_some(strings::NO_ACTIONS.en),
+        empty: (activity.actions.is_empty() && notes.is_empty()).then_some(strings::NO_ACTIONS.en),
         notes,
     }
 }
@@ -199,6 +199,17 @@ mod tests {
         let page = page(&feed(&activity));
         assert_eq!(head(&page).empty, Some("No actions are recorded for this run."));
         assert_eq!(head(&page).last_action, None);
+    }
+
+    #[test]
+    fn a_note_about_what_is_missing_replaces_the_no_actions_line() {
+        let mut activity = sample::activity();
+        activity.actions.clear();
+        activity.capped = true;
+        assert_eq!(head(&page(&feed(&activity))).empty, None);
+        activity.capped = false;
+        activity.earlier_not_shown = 3;
+        assert_eq!(head(&page(&feed(&activity))).empty, None);
     }
 
     #[test]
