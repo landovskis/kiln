@@ -435,7 +435,7 @@ mod tests {
         assert!(written.bundle.is_some());
         let calls = fake.calls();
         let networks: Vec<&Network> = calls.iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).collect();
-        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::Provider), "{networks:?}");
+        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::ProviderAndCrates), "{networks:?}");
         let claude = calls
             .iter()
             .find_map(|c| match c {

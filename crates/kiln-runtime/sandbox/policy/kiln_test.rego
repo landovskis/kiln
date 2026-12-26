@@ -200,3 +200,47 @@ test_every_refusal_has_its_reason if {
 		d == {"allow": false, "reason": c[1]}
 	}
 }
+
+implementer(role, host, method, path) := {
+	"caller": {"work_item": "WI-12", "role": role, "name": "implement", "container": "kiln-wi-12-implement"},
+	"request": {"state": "ProviderAndCrates", "host": host, "port": 443, "method": method, "path": path},
+	"usage": {
+		"container": {"requests_hour": 3, "tokens_day": 500},
+		"work_item": {"requests_hour": 9, "tokens_day": 1000},
+	},
+}
+
+test_the_implementer_reaches_the_two_crate_hosts if {
+	every host in ["index.crates.io", "static.crates.io"] {
+		d := kiln.decision with input as implementer("station", host, "CONNECT", "")
+		d == {"allow": true, "reason": "allowed"}
+	}
+}
+
+# Everything else the fetch step may reach stays closed while a model runs: some of it takes uploads.
+test_the_implementer_reaches_no_other_registry_or_git_host if {
+	every host in ["crates.io", "registry.npmjs.org", "github.com", "gitlab.com", "api.anthropic.com", "kiln-canary.invalid"] {
+		d := kiln.decision with input as implementer("station", host, "CONNECT", "")
+		d == {"allow": false, "reason": "host not in registries"}
+	}
+}
+
+test_the_implementer_still_reaches_the_provider if {
+	d := kiln.decision with input as implementer("station", "api.anthropic.com", "POST", "/v1/messages")
+	d == {"allow": true, "reason": "allowed"}
+}
+
+test_the_implementers_other_provider_paths_are_refused if {
+	d := kiln.decision with input as implementer("station", "api.anthropic.com", "GET", "/kiln-proof")
+	d == {"allow": false, "reason": "provider request not allowed"}
+}
+
+test_a_gate_gets_nothing_in_the_implementers_state if {
+	not kiln.decision.allow with input as implementer("gate", "index.crates.io", "CONNECT", "")
+	not kiln.decision.allow with input as implementer("gate", "api.anthropic.com", "POST", "/v1/messages")
+}
+
+test_no_crate_host_in_the_provider_state if {
+	i := implementer("station", "index.crates.io", "CONNECT", "")
+	not kiln.decision.allow with input as object.union(i, {"request": object.union(i.request, {"state": "Provider"})})
+}

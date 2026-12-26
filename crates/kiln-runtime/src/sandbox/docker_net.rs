@@ -66,6 +66,8 @@ const MEMBERS_FORMAT: &str = "{{range .Containers}}{{.Name}} {{end}}";
 const PROOF_TIMEOUT: Duration = Duration::from_secs(30);
 /// A host no policy allows (and that never resolves).
 const CANARY: &str = "kiln-canary.invalid";
+/// The crates.io host that proves a caller in `ProviderAndCrates` can download (`crate_hosts` in the policy's data).
+const CRATE_PROBE: &str = "index.crates.io";
 /// The policy refuses this path on the provider port only for a caller in `Provider`; any other state gets the
 /// forwarder's own refusal first (`proxy/forward.rs`).
 const PROVIDER_PROOF_URL_PATH: &str = "/kiln-proof";
@@ -496,6 +498,7 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
             Network::None => State::None,
             Network::Registries(_) => State::Registries,
             Network::Provider => State::Provider,
+            Network::ProviderAndCrates => State::ProviderAndCrates,
         };
         if state == State::None {
             self.proxy.set_state(name, State::None).map_err(SandboxError::Failed)?;
@@ -565,6 +568,21 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
                 match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_STATE_REFUSAL => {}
                     other => return unproven(format!("the tunnel did not refuse as for a caller outside Registries ({other:?})")),
+                }
+            }
+            Network::ProviderAndCrates => {
+                match self.reply(name, provider_probe())? {
+                    Reply::Refused(reason) if reason == PROVIDER_POLICY_REFUSAL => {}
+                    other => return unproven(format!("the provider port did not answer as for a caller in Provider ({other:?})")),
+                }
+                let output = self.probe(name, tunnel_probe(CRATE_PROBE))?;
+                let (connect, code) = output.stdout.trim().split_once(' ').unwrap_or(("", ""));
+                if !(output.status == 0 && connect == "200" && !code.is_empty() && code != "000") {
+                    return unproven(format!("{CRATE_PROBE} was not reached through the proxy (curl exited {}: {})", output.status, output.stdout.trim()));
+                }
+                match self.reply(name, connect_probe(CANARY))? {
+                    Reply::Refused(reason) if reason == TUNNEL_POLICY_REFUSAL => {}
+                    other => return unproven(format!("the policy did not refuse {CANARY} ({other:?})")),
                 }
             }
             Network::None => {
@@ -820,6 +838,7 @@ fn state_name(network: &Network) -> &'static str {
         Network::None => "None",
         Network::Registries(_) => "Registries",
         Network::Provider => "Provider",
+        Network::ProviderAndCrates => "ProviderAndCrates",
     }
 }
 
@@ -981,7 +1000,7 @@ mod tests {
                 let host = url.strip_prefix("https://").unwrap().trim_end_matches('/');
                 return match state {
                     None => done(5, "000 000"),
-                    Some(Some(State::Registries)) if self.allowed.iter().any(|a| a == host) => done(0, "200 404"),
+                    Some(Some(State::Registries | State::ProviderAndCrates)) if self.allowed.iter().any(|a| a == host) => done(0, "200 404"),
                     Some(_) => done(56, "403 000"),
                 };
             }
@@ -991,8 +1010,8 @@ mod tests {
                 return match state {
                     None => done(6, "\n000"),
                     Some(None) => done(0, "the caller is not registered\n\n403"),
-                    Some(Some(State::Registries)) if self.allowed.iter().any(|a| a == host) => done(28, "\n200"),
-                    Some(Some(State::Registries)) => done(0, "host not in registries\n\n403"),
+                    Some(Some(State::Registries | State::ProviderAndCrates)) if self.allowed.iter().any(|a| a == host) => done(28, "\n200"),
+                    Some(Some(State::Registries | State::ProviderAndCrates)) => done(0, "host not in registries\n\n403"),
                     Some(Some(_)) => done(0, "the caller may not reach registries now\n\n403"),
                 };
             }
@@ -1000,7 +1019,7 @@ mod tests {
             match state {
                 None => done(6, "\n000"),
                 Some(None) => done(0, "the caller is not registered\n\n403"),
-                Some(Some(State::Provider)) => done(0, "provider request not allowed\n\n403"),
+                Some(Some(State::Provider | State::ProviderAndCrates)) => done(0, "provider request not allowed\n\n403"),
                 Some(Some(_)) => done(0, "the caller may not reach the provider now\n\n403"),
             }
         }
@@ -1513,6 +1532,35 @@ mod tests {
             ]
         );
         assert_eq!(world.borrow().registered[name].state, State::Provider);
+    }
+
+    #[test]
+    fn the_provider_and_the_crate_hosts_are_proven_together() {
+        let world = World::new();
+        world.borrow_mut().allowed = vec!["index.crates.io".into()];
+        let name = "kiln-gate-1-a";
+        create(&world, name, &Caller::station(Some("WI-12"), "implement"), true);
+        log_of(&world);
+
+        networks(&world).set(name, &Network::ProviderAndCrates).unwrap();
+        assert_eq!(
+            log_of(&world),
+            [
+                vec![
+                    inspect(name),
+                    format!("proxy state {name} ProviderAndCrates"),
+                    exec(name, provider_probe()),
+                    exec(name, tunnel_probe("index.crates.io")),
+                    exec(name, connect_probe(CANARY)),
+                ],
+                no_way_out(name, &net_of("WI-12"))
+            ]
+            .concat()
+        );
+        world.borrow_mut().allowed.clear();
+        let Err(SandboxError::Failed(said)) = networks(&world).set(name, &Network::ProviderAndCrates) else { panic!("not refused") };
+        assert!(said.contains("index.crates.io") && said.contains("not reached"), "{said}");
+        assert_eq!(world.borrow().registered[name].state, State::None);
     }
 
     #[test]

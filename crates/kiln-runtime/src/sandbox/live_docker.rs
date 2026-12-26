@@ -43,6 +43,20 @@ fn registries() -> Network {
     Network::Registries(REGISTRIES.map(String::from).to_vec())
 }
 
+#[test]
+#[ignore = "live: see the module's text"]
+fn the_implementer_downloads_from_the_two_crate_hosts_and_nowhere_else() {
+    let live = Live::on(LiveRig::start(&[], &[]));
+    let name = live.sandbox("crates", &live.work_item(1), registries(), true);
+    live.docker.set_network(&name, &Network::ProviderAndCrates).unwrap();
+    for host in ["index.crates.io", "static.crates.io"] {
+        assert!(live.tunnel(&name, host).starts_with("200 "), "{host}");
+    }
+    for host in ["crates.io", "registry.npmjs.org", "github.com", "gitlab.com"] {
+        assert_eq!(live.tunnel(&name, host), "403 000", "{host}");
+    }
+}
+
 /// A rig, and the sandboxes a test makes on it from a small repository.
 struct Live {
     rig: LiveRig,

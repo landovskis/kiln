@@ -111,7 +111,8 @@ fn serve(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dy
     let Some(reg) = registry.by_address(peer.ip()) else {
         return refuse(stream, 403, "Forbidden", "the caller is not registered");
     };
-    if reg.state != State::Registries {
+    // The policy says which hosts each of the two states reaches.
+    if !matches!(reg.state, State::Registries | State::ProviderAndCrates) {
         return refuse(stream, 403, "Forbidden", "the caller may not reach registries now");
     }
     let snapshot = usage.snapshot(&reg.caller, &reg.container, now());
@@ -128,7 +129,7 @@ fn serve(mut stream: TcpStream, registry: &Registry, usage: &Usage, decider: &dy
         return;
     }
     usage.add(&reg.caller, &reg.container, 1, 0, now());
-    relay(stream, upstream, &buf[head.len..], idle, &|| registry.is(peer.ip(), &reg.container, State::Registries));
+    relay(stream, upstream, &buf[head.len..], idle, &|| registry.is(peer.ip(), &reg.container, reg.state));
 }
 
 /// Connects to the first of `addrs` that answers, trying each in turn until `deadline`.
@@ -388,6 +389,17 @@ mod tests {
         assert_eq!(decider.asked(), vec![Request { state: State::Registries, host: HOST.into(), port: 443, method: "CONNECT".into(), path: None }]);
         assert_eq!(requests(&usage), 1);
         assert_eq!(usage.snapshot(&Caller::gate("WI-12", "red"), "kiln-gate-x", NOW).container, Counts { requests_hour: 1, tokens_day: 0 });
+    }
+
+    #[test]
+    fn a_caller_in_provider_and_crates_is_tunnelled_as_the_policy_says() {
+        // The policy refuses, so nothing is relayed: what matters is that it was asked.
+        let decider = Fake::refusing("host not in registries");
+        run(&registry(State::ProviderAndCrates), &decider, &Fixed("127.0.0.1:1".parse().unwrap()), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\n").as_bytes()).unwrap();
+            read_all(s);
+        });
+        assert_eq!(decider.asked().iter().map(|r| r.state).collect::<Vec<_>>(), [State::ProviderAndCrates]);
     }
 
     #[test]

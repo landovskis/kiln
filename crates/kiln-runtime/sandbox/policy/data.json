@@ -6,6 +6,10 @@
     "github.com",
     "gitlab.com"
   ],
+  "crate_hosts": [
+    "index.crates.io",
+    "static.crates.io"
+  ],
   "provider_host": "api.anthropic.com",
   "provider_paths": [
     "POST /v1/messages",
