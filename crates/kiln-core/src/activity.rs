@@ -1,13 +1,13 @@
 //! The actions an agent takes, read from its `stream-json` lines, masked before they are stored or shown.
 
 use crate::claude::{REDACTED, redact};
-use regex::Regex;
+use crate::secret_scan::secrets_in;
 use serde_json::Value;
-use std::ops::Range;
-use std::sync::LazyLock;
 
 /// The longest action text kept, the trailing `…` included.
 const TEXT_MAX_CHARS: usize = 2000;
+/// How much of a text the patterns look at.
+const WINDOW: usize = 16 * 1024;
 
 /// One tool use: the tool's name and its main argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,34 +52,20 @@ fn argument(tool: &str, input: &Value) -> String {
     keys.iter().filter_map(|key| input[*key].as_str()).collect::<Vec<_>>().join(" ")
 }
 
-static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:ghp_|ghs_|gho_|ghu_|github_pat_|lin_api_)[A-Za-z0-9_-]+"));
-/// Group 1 is the password. The user part may hold an `@`, and so may the password: it runs to the last one.
-static URL_PASSWORD: LazyLock<Regex> = LazyLock::new(|| pattern(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s/:]*:([^\s/]+)@"));
-/// The `NAME=` (or `NAME+=`) that announces a secret value. A long name with a digit is one [`redact`] has already
-/// hidden, so what it said cannot be judged: its value is masked too.
-static SECRET_NAME: LazyLock<Regex> = LazyLock::new(|| {
-    let hidden = regex::escape(REDACTED);
-    pattern(&format!(r"(?i)(?:[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|{hidden})\+?="))
-});
-/// A shell word: quoted parts up to their closing quote (or the end), escapes and bare characters.
-static SHELL_WORD: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"^(?:\\"(?:[^\\]|\\[^"])*(?:\\"|\\?$)|\$'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|\\[\s\S]|[^\s"'\\])+"#)
-});
-/// The rest of a double-quoted string, up to its closing quote.
-static IN_DOUBLE_QUOTES: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^(?:\\[\s\S]|[^"\\])*"#));
-static IN_SINGLE_QUOTES: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[^']*"));
-
-fn pattern(source: &str) -> Regex {
-    Regex::new(source).expect("a fixed pattern compiles")
-}
-
-/// [`redact`], then the shapes it does not know: token prefixes, `NAME=value` and a password in an address.
+/// [`redact`], then what it does not know (see [`secret_scan`](crate::secret_scan)).
+///
+/// The patterns look at no more than [`WINDOW`] bytes, which bounds their cost on a huge command. A longer text is cut
+/// there first, and its last word dropped: half of a password or token would not be recognised.
 fn mask(text: &str, secrets: &[String]) -> String {
-    let text = redact(text, secrets);
+    let mut text = redact(text, secrets);
+    let cut_short = text.len() > WINDOW;
+    if cut_short {
+        let end = (0..=WINDOW).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
+        text.truncate(text[..end].trim_end_matches(|c: char| !c.is_whitespace()).len());
+    }
+
     // All are found in the same text before any is replaced, so that no match hides the start of another.
-    let mut spans: Vec<Range<usize>> = TOKEN.find_iter(&text).map(|m| m.range()).collect();
-    spans.extend(URL_PASSWORD.captures_iter(&text).filter_map(|c| c.get(1)).map(|m| m.range()));
-    spans.extend(SECRET_NAME.find_iter(&text).filter_map(|name| value_of(&text, name.range())));
+    let mut spans = secrets_in(&text);
     spans.sort_by_key(|span| span.start);
 
     let mut out = String::new();
@@ -94,25 +80,10 @@ fn mask(text: &str, secrets: &[String]) -> String {
         done = span.end;
     }
     out.push_str(&text[done..]);
+    if cut_short {
+        out.push('…');
+    }
     out
-}
-
-/// Where the value after a `NAME=` lies, if there is one. In `"NAME=a b"` it is all up to the quote that closes the
-/// name's own, spaces included; elsewhere it is one shell word.
-fn value_of(text: &str, name: Range<usize>) -> Option<Range<usize>> {
-    let rest = &text[name.end..];
-    let quote = text[..name.start].chars().next_back().filter(|c| matches!(c, '"' | '\''));
-    let value = match quote {
-        Some(quote) if rest.starts_with(quote) => {
-            // `"password=" file`: that quote closes the name's, and there is no value.
-            let closes = rest[1..].chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, ';' | ')' | '|' | '&' | '<' | '>'));
-            if closes { None } else { SHELL_WORD.find(rest) }
-        }
-        Some('"') => IN_DOUBLE_QUOTES.find(rest),
-        Some(_) => IN_SINGLE_QUOTES.find(rest),
-        None => SHELL_WORD.find(rest),
-    }?;
-    (!value.is_empty()).then(|| name.end..name.end + value.end())
 }
 
 fn cut(text: String) -> String {
@@ -316,5 +287,143 @@ mod tests {
         let text = |tool: &str, input: &str| actions_in(&line(tool, input), &secrets).remove(0).text;
         assert_eq!(text("Read", r#"{"file_path":"/first-one/second-one"}"#), "/[redacted]/[redacted]");
         assert_eq!(text("Bash", r#"{"command":"TOKEN=x-first-one run"}"#), "TOKEN=[redacted] run");
+    }
+
+    /// Each command must lose `leaks` and still say that something was hidden.
+    fn hidden(cases: &[(&str, &[&str])]) {
+        for (cmd, leaks) in cases {
+            let text = bash(cmd);
+            assert!(leaks.iter().all(|leak| !text.contains(leak)) && text.contains("[redacted]"), "{cmd} -> {text}");
+        }
+    }
+
+    #[test]
+    fn a_spaced_value_inside_a_quoted_argument_is_masked_whole() {
+        assert_eq!(bash(r#"sqlcmd "Server=db;Password=ab cd9;""#), r#"sqlcmd "Server=db;Password=[redacted];""#);
+        assert_eq!(bash(r#"curl -d "user=me&password=correct horse battery" https://h"#), r#"curl -d "user=me&password=[redacted]" https://h"#);
+        assert_eq!(bash("curl 'https://h?token=abc' && rm -rf /x"), "curl 'https://h?token=[redacted]' && rm -rf /x");
+        assert_eq!(bash("curl 'https://h?token=abc&x=1'"), "curl 'https://h?token=[redacted]&x=1'");
+        hidden(&[
+            (r#"env "PASSWORD=ab;cd9" run"#, &["cd9"]),
+            (r#"psql 'host=a password=ab cd9' x"#, &["cd9"]),
+            ("echo start # don't\npsql 'host=a password=ab cd9'", &["cd9"]),
+            ("cat <<E\ndon't\nE\npsql 'host=a password=ab cd9'", &["cd9"]),
+            (r#""PASSWORD=ab"cd9 run"#, &["cd9"]),
+        ]);
+    }
+
+    #[test]
+    fn substitutions_and_lists_are_part_of_the_value() {
+        hidden(&[
+            ("TOKEN=$(echo hunter2)", &["hunter2"]),
+            ("TOKEN=$(echo $(echo a) hunter2) run", &["hunter2"]),
+            ("PASSWORD=`echo hunter2` run", &["hunter2"]),
+            (r#"docker run -e "DB_PASSWORD=$(cat "/run/x y9")" i"#, &["y9"]),
+            ("PASSWORD=(hunter2 x9)", &["hunter2", "x9"]),
+            ("PASSWORD=$(echo hunter2 x9", &["hunter2", "x9"]),
+        ]);
+    }
+
+    #[test]
+    fn a_quoted_name_still_announces_its_value() {
+        hidden(&[
+            (r#"helm i --set "auth.password"=hunter2"#, &["hunter2"]),
+            ("run -e 'PASSWORD'=hunter2", &["hunter2"]),
+            (r#"sh -c "set \"password\"=hunter2""#, &["hunter2"]),
+        ]);
+    }
+
+    #[test]
+    fn a_url_password_survives_no_redacted_scheme_and_no_slash() {
+        for cmd in [
+            "echo token postgres://kiln:hunter2@db",
+            "Authorization: token postgres://kiln:hunter2@db",
+            "echo Basic postgres://kiln:hunter2@db",
+            "psql postgres://kiln:hu/nter2@db",
+        ] {
+            let text = bash(cmd);
+            assert!(!text.contains("nter2") && text.contains("@db"), "{cmd} -> {text}");
+        }
+        assert_eq!(bash("curl http://host:80/path@x"), "curl http://host:80/path@x");
+    }
+
+    #[test]
+    fn awkward_quoting_does_not_leave_a_tail() {
+        hidden(&[(r"env 'PASSWORD=it'\''s hunter2' run", &["hunter2"]), (r#"echo "x"PASSWORD=" hunter2""#, &["hunter2"])]);
+    }
+
+    #[test]
+    fn secret_flags_are_masked() {
+        hidden(&[
+            ("login --password hunter2", &["hunter2"]),
+            ("gh --token hunter2 x", &["hunter2"]),
+            ("x --api-key=hunter2", &["hunter2"]),
+            ("x --client-secret 'ab cd9'", &["cd9"]),
+            (r#"sh -c "x --password hunter2""#, &["hunter2"]),
+            (r#"x "--password" hunter2"#, &["hunter2"]),
+            ("x --authorization hunter2", &["hunter2"]),
+        ]);
+        assert_eq!(bash("x --password hunter2 --verbose"), "x --password [redacted] --verbose");
+        assert_eq!(bash("git log --author alex -p"), "git log --author alex -p");
+        assert_eq!(bash("x --password --verbose"), "x --password --verbose");
+    }
+
+    #[test]
+    fn a_user_and_password_flag_loses_the_password() {
+        assert_eq!(bash("curl -u me:hunter2 https://h"), "curl -u me:[redacted] https://h");
+        assert_eq!(bash("curl --user me:hunter2 https://h"), "curl --user me:[redacted] https://h");
+        assert_eq!(bash(r#"curl -u "me:ab cd9" h"#), r#"curl -u "me:[redacted]" h"#);
+        hidden(&[("curl -ume:hunter2 h", &["hunter2"]), ("curl --user=me:hunter2 h", &["hunter2"])]);
+        for plain in ["sudo -u root ls", "docker run -u 1000:1000 i", "date -u +%H:%M", "git push -u origin a:b"] {
+            assert_eq!(bash(plain), plain);
+        }
+    }
+
+    #[test]
+    fn keys_with_colons_and_spaced_equals_are_masked() {
+        hidden(&[
+            (r#"curl -d '{"password": "hunter2"}' h"#, &["hunter2"]),
+            (r#"curl -d "{\"password\": \"ab cd9\"}" h"#, &["cd9"]),
+            (r#"curl -d "{\"apiKey\":\"hunter2\"}" h"#, &["hunter2"]),
+            (r#"echo {"password":"hunter2"}"#, &["hunter2"]),
+            ("cat <<E\nclient_secret: hunter2\nE", &["hunter2"]),
+            (r#"curl -H "X-Auth-Token:hunter2" h"#, &["hunter2"]),
+            ("password = hunter2", &["hunter2"]),
+            (r#"db_password = "ab cd9""#, &["cd9"]),
+            (r#"password= "hunter2""#, &["hunter2"]),
+            ("TOKEN := hunter2", &["hunter2"]),
+        ]);
+        assert_eq!(bash(r#"x '{"password": "hunter2", "user": "me"}'"#), r#"x '{"password": [redacted], "user": "me"}'"#);
+        for plain in ["cargo test auth::tests", "sed -n 1p src/auth.rs:42", "curl https://auth.example.com:8080/x", "git log --format=Author: x"] {
+            assert_eq!(bash(plain), plain);
+        }
+    }
+
+    #[test]
+    fn a_huge_command_is_quick_and_short() {
+        for unit in ["key=", "a_key=1&", "\"key=", "'key: ", "key=$(", "--token ", "-u a:", "a://b:", "ghp_", "\"key=;x "] {
+            let cmd = unit.repeat((1 << 20) / unit.len());
+            let started = std::time::Instant::now();
+            let text = bash(&cmd);
+            let took = started.elapsed();
+            println!("{unit:?}: {took:?}");
+            assert!(text.chars().count() <= TEXT_MAX_CHARS, "{unit}");
+            assert!(took.as_secs() < 3, "{unit}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_leaves_no_half_seen_secret() {
+        // The `@` lies beyond the window, and masking has to shrink the text for the end of the window to show at all.
+        let head = format!("K_TOKEN={} ", "x.".repeat(WINDOW / 2 - 20));
+        let text = bash(&format!("{head}psql://u:{}@host", "hunter2!".repeat(20)));
+        assert!(!text.contains("hunter") && text.ends_with('…'), "{text}");
+    }
+
+    #[test]
+    fn odd_text_does_not_panic() {
+        for cmd in ["password=\\é", "password=\"é", "token:", "--token", "-u", "password=$(", "é\\", "'password=é'é", "password==", "\"password\\"] {
+            bash(cmd);
+        }
     }
 }
