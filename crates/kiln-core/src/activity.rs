@@ -176,6 +176,15 @@ mod tests {
             (r#"grep "password=" f; echo SECRET="ab cd""#, "cd"),
             ("redis://:zq9@host/0", "zq9"),
             ("git clone https://me@corp.com:z@q9@host/r.git", "q9"),
+            (r#"python -c 'os.environ["DB_PASSWORD"]="zq9"'"#, "zq9"),
+            ("config['password'] = 'ab cd9'", "cd9"),
+            (r#"process.env["API_KEY"] = "zq9""#, "zq9"),
+            (r#"node -e "process.env[\"API_KEY\"] = \"zq9\"""#, "zq9"),
+            ("curl -U me:zq9 h", "zq9"),
+            ("curl -Ume:zq9 h", "zq9"),
+            ("curl -sU me:zq9 h", "zq9"),
+            ("curl --proxy-user me:zq9 h", "zq9"),
+            ("curl --proxy-user=me:zq9 h", "zq9"),
         ] {
             let text = bash(cmd);
             assert!(!text.contains(leak) && text.contains("[redacted]"), "{cmd} -> {text}");
@@ -402,6 +411,44 @@ mod tests {
     }
 
     #[test]
+    fn a_subscript_and_a_proxy_user_leave_the_rest_alone() {
+        assert_eq!(bash("config['password'] = 'x' and more"), "config['password'] = [redacted] and more");
+        assert_eq!(bash("curl -U me:zq9 https://h"), "curl -U me:[redacted] https://h");
+        assert_eq!(bash("curl --proxy-user me:zq9 https://h"), "curl --proxy-user me:[redacted] https://h");
+        // `-U` is another command's own flag: only curl's takes a password.
+        for plain in ["pip install -U git+https://h/r", "psql -U postgres", "x[\"name\"] = 1", "curl -U me h"] {
+            assert_eq!(bash(plain), plain);
+        }
+    }
+
+    /// The words are listed in three places (`NAME`, `may_announce`, `says_secret`), which differ on purpose: this says
+    /// that each word is heard in each form, and where the differences are.
+    #[test]
+    fn every_secret_word_is_announced_in_every_form() {
+        const WORDS: [&str; 12] = ["token", "secret", "key", "password", "passwd", "passphrase", "credential", "auth", "pass", "pwd", "sig", "pgpass"];
+        let forms = |name: &str| [format!("{name}=zq9v"), format!(r#"{{"{name}": "zq9v"}}"#), format!("'{name}' => 'zq9v'"), format!("x --{name} zq9v")];
+        let announced = |name: &str| forms(name).map(|cmd| !bash(&cmd).contains("zq9v"));
+        for word in WORDS {
+            for name in [word.to_string(), format!("db_{word}"), word.to_ascii_uppercase()] {
+                // `PWD` alone is the shell's directory: only as a flag does it say password.
+                let expected = if name == "PWD" { [false, false, false, true] } else { [true; 4] };
+                assert_eq!(announced(&name), expected, "{name}");
+            }
+        }
+        // The other exceptions, as `[=, :, =>, --]`.
+        for (name, expected) in [
+            // An author is no authorization: only an assignment is hidden.
+            ("author", [true, false, false, false]),
+            ("authorization", [true, true, true, true]),
+            // A short word that is a piece of another word says nothing.
+            ("bypass", [false, false, false, false]),
+            ("design", [false, false, false, false]),
+        ] {
+            assert_eq!(announced(name), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn a_huge_command_is_quick_and_short() {
         for unit in [
             "key=\\\n",
@@ -415,6 +462,9 @@ mod tests {
             "key=$(",
             "--token ",
             "-u a:",
+            "curl -U a:",
+            "--proxy-user a:",
+            "\"key\"]=",
             "a://b:",
             "ghp_",
             "\"key=;x ",

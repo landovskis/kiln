@@ -45,6 +45,7 @@ catalogue! {
     NO_SUCH_RUN = "no_such_run": "No such run is recorded.", "Aucune ex\u{e9}cution de ce type n\u{2019}est enregistr\u{e9}e.";
     BACK_TO_OVERVIEW = "back_to_overview": "Back to the overview", "Retour \u{e0} la vue d\u{2019}ensemble";
     ACTIVITY_OLD = "activity_old": "This page has not updated for a while. It may be old.", "Cette page n\u{2019}a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";
+    STARTED = "started": "Started {time}", "D\u{e9}marr\u{e9}e le {time}";
     TIMES_UTC = "times_utc": "Times are UTC.", "Les heures sont en UTC.";
     WITHHELD = "withheld": "The credential scan refused this run\u{2019}s output, so its actions were removed.", "L\u{2019}analyse des identifiants a refus\u{e9} la sortie de cette ex\u{e9}cution\u{a0}; ses actions ont donc \u{e9}t\u{e9} supprim\u{e9}es.";
     CAPPED = "capped": "This run did more than is kept. Its later actions were not recorded.", "Cette ex\u{e9}cution a d\u{e9}pass\u{e9} ce qui est conserv\u{e9}. Ses derni\u{e8}res actions n\u{2019}ont pas \u{e9}t\u{e9} enregistr\u{e9}es.";
@@ -90,6 +91,7 @@ mod tests {
             "no_actions",
             "no_such_run",
             "actions_link",
+            "started",
         ]) {
             assert!(keys.contains(&key), "{key}");
         }

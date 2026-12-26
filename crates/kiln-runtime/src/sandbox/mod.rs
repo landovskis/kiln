@@ -250,14 +250,14 @@ impl Process {
         }
         drop(writer);
         let text = |bytes: Arc<Mutex<Vec<u8>>>| String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
-        // The program has ended, so what follows its last newline is a whole line too. Taken from one copy of the
-        // buffer: a leftover child may still be writing.
-        let stdout = stdout.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The program has ended, so what follows its last newline is a whole line too. The buffer is taken, not copied;
+        // what a leftover child still writes is not read.
+        let stdout = std::mem::take(&mut *stdout.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(watch) = &mut watch {
             String::from_utf8_lossy(&stdout[delivered..]).lines().for_each(|line| watch.line(line));
         }
         // A signal gives no code; -1 keeps it distinct from a command's own statuses.
-        Ok(ExecOutput { status: status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&stdout).into_owned(), stderr: text(stderr) })
+        Ok(ExecOutput { status: status.code().unwrap_or(-1), stdout: into_text(stdout), stderr: text(stderr) })
     }
 }
 
@@ -275,6 +275,11 @@ fn deliver_lines(bytes: &Mutex<Vec<u8>>, from: usize, watch: &mut dyn Watch) -> 
     };
     text.lines().for_each(|line| watch.line(line));
     next
+}
+
+/// `bytes` as text, without a second copy when they are UTF-8.
+fn into_text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// How long after the program exits its output pipes may stay open.

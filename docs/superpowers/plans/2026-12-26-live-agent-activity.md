@@ -11,7 +11,7 @@ use as a masked row in its SQLite database, and the read-only GUI server serves 
 
 **Spec:** `docs/superpowers/specs/2026-12-26-live-agent-activity-design.md`
 
-**Base:** `4d76c55`, in the worktree `/Users/alex/src/kiln/worktrees/live-agent-activity`, branch `live-agent-activity`.
+**Base:** `4d76c55`, in the worktree `worktrees/live-agent-activity`, branch `live-agent-activity`.
 All paths below are relative to it.
 
 ## Global Constraints

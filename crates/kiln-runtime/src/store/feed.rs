@@ -23,7 +23,9 @@ pub(crate) fn create_tables(db: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (repo, issue, station, run_started_at));
         CREATE TABLE IF NOT EXISTS station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
             run_started_at INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,
-            text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));",
+            text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));
+        -- Old feeds are deleted by age while the write lock is held.
+        CREATE INDEX IF NOT EXISTS station_actions_by_start ON station_actions (run_started_at);",
     )
 }
 
@@ -93,12 +95,11 @@ impl Store {
             for (seq, (at, action)) in (last + 1..).zip(actions) {
                 insert.execute(params![key.repo, key.issue, key.station, key.started_at, seq, at, action.tool, action.text])?;
             }
+            // The batch's last action is the newest; an empty one leaves the time as it is.
+            let newest = actions.last().map(|(at, _)| *at);
             db.execute(
-                &format!(
-                    "UPDATE station_feeds SET capped = capped OR ?5, \
-                     last_action_at = (SELECT MAX(at) FROM station_actions WHERE {THIS_RUN}) WHERE {THIS_RUN}"
-                ),
-                params![key.repo, key.issue, key.station, key.started_at, capped],
+                &format!("UPDATE station_feeds SET capped = capped OR ?5, last_action_at = COALESCE(?6, last_action_at) WHERE {THIS_RUN}"),
+                params![key.repo, key.issue, key.station, key.started_at, capped, newest],
             )?;
             Ok(())
         })
@@ -209,6 +210,42 @@ mod tests {
         assert_eq!(feed(&store, &k), (false, true, Some(NOW + 1)));
         store.add_actions(&k, &[], false).unwrap();
         assert_eq!(feed(&store, &k), (false, true, Some(NOW + 1)));
+    }
+
+    #[test]
+    fn the_last_action_time_is_the_newest_batchs() {
+        let (_dir, store) = open();
+        let k = key("CLM-1", NOW);
+        store.begin_feed(&k, NOW).unwrap();
+        store.add_actions(&k, &[action(NOW + 9, "a")], false).unwrap();
+        // The host's clock was set back: the newest batch still says when the run last acted.
+        store.add_actions(&k, &[action(NOW + 2, "b"), action(NOW + 3, "c")], false).unwrap();
+        assert_eq!(feed(&store, &k).2, Some(NOW + 3));
+    }
+
+    /// The plan SQLite makes for `sql`, its lines joined.
+    fn plan(store: &Store, sql: &str) -> String {
+        let mut statement = store.db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let lines = statement.query_map([], |r| r.get::<_, String>(3)).unwrap();
+        lines.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+    }
+
+    /// Both run while the write lock is held, or while a writer waits on the reader: neither may go through the table.
+    #[test]
+    fn old_actions_and_a_run_s_attempt_are_found_by_an_index() {
+        let (dir, store) = open();
+        let delete = "DELETE FROM station_actions WHERE run_started_at < 1";
+        let attempt = "SELECT outcome FROM station_attempts WHERE repo = 'r' AND issue = 'i' AND station = 's' AND started_at = 1";
+        let check = |store: &Store| {
+            let (delete, attempt) = (plan(store, delete), plan(store, attempt));
+            assert!(delete.contains("INDEX station_actions_by_start"), "{delete}");
+            assert!(attempt.contains("INDEX station_attempts_by_run"), "{attempt}");
+        };
+        check(&store);
+        // A database made before the indexes gets them when it is next opened.
+        store.db.execute_batch("DROP INDEX station_actions_by_start; DROP INDEX station_attempts_by_run").unwrap();
+        drop(store);
+        check(&Store::open(&dir.path().join("t.db")).unwrap());
     }
 
     #[test]

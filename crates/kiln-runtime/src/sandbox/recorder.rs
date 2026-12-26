@@ -4,6 +4,8 @@
 //!
 //! It is called on the thread that checks the run's deadline (`Watch`), so it writes at most once a second.
 
+use std::fmt::Display;
+
 use kiln_core::activity::{Action, actions_in};
 use kiln_core::sandbox::Watch;
 
@@ -17,15 +19,6 @@ const RENEW_SECS: u64 = 60;
 /// How often a write at the run's end is tried: each try waits only briefly, and there is no later one.
 const FINAL_TRIES: u32 = 5;
 
-/// Whether the run's feed has its row. No action is stored without one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Feed {
-    NotBegun,
-    Begun,
-    /// It could not be begun twice: nothing is recorded.
-    Off,
-}
-
 /// Not `Debug`: it holds the run's secrets.
 pub(crate) struct Recorder<'a> {
     store: &'a Store,
@@ -33,7 +26,8 @@ pub(crate) struct Recorder<'a> {
     secrets: Vec<String>,
     lease_secs: i64,
     now: &'a dyn Fn() -> i64,
-    feed: Feed,
+    /// Whether the run's feed has its row. No action is stored without one.
+    begun: bool,
     /// Actions not yet stored, each with when it was seen.
     pending: Vec<(i64, Action)>,
     /// How many actions were taken, stored or pending.
@@ -56,7 +50,7 @@ impl<'a> Recorder<'a> {
             secrets: secrets.to_vec(),
             lease_secs,
             now,
-            feed: Feed::NotBegun,
+            begun: false,
             pending: Vec::new(),
             taken: 0,
             capped: false,
@@ -76,11 +70,17 @@ impl<'a> Recorder<'a> {
         self.secrets.extend_from_slice(secrets);
     }
 
+    /// What is said on stderr about a failed write: the run, so that its feed can be found, and nothing it did.
+    fn message(&self, what: &str, error: &dyn Display) -> String {
+        let RunKey { repo, issue, station, started_at } = self.key;
+        format!("kiln: the run of {repo} {issue} {station} started at {started_at}: {what}: {error}")
+    }
+
     /// Reports the run's first failed write on stderr; the later ones are not repeated.
     pub(crate) fn report(&mut self, what: &str, error: &StoreError) {
         if !self.reported {
             self.reported = true;
-            eprintln!("kiln: the run of {}: {what}: {error}", self.key.issue);
+            eprintln!("{}", self.message(what, error));
         }
     }
 
@@ -93,7 +93,7 @@ impl<'a> Recorder<'a> {
         }
         self.pending.clear();
         // Without a row nothing was stored, and the row is what says why there is nothing.
-        if self.feed != Feed::Begun
+        if !self.begun
             && let Err(e) = self.begin()
         {
             self.report("its actions were not stored", &e);
@@ -103,7 +103,7 @@ impl<'a> Recorder<'a> {
             match self.store.withhold_feed(&self.key) {
                 Ok(()) => return,
                 Err(e) if attempt == FINAL_TRIES => {
-                    eprintln!("kiln: the run of {}: its actions could not be withheld and may still be shown: {e}", self.key.issue);
+                    eprintln!("{}", self.message("its actions could not be withheld and may still be shown", &e));
                 }
                 Err(_) => {}
             }
@@ -114,9 +114,8 @@ impl<'a> Recorder<'a> {
         for attempt in 1..=FINAL_TRIES {
             match self.flush() {
                 Ok(()) => return,
-                // A feed that could not be begun is not tried again: nothing is recorded.
-                Err(e) if attempt == FINAL_TRIES || self.feed == Feed::Off => {
-                    eprintln!("kiln: the run of {}: its last actions were not stored: {e}", self.key.issue);
+                Err(e) if attempt == FINAL_TRIES => {
+                    eprintln!("{}", self.message("its last actions were not stored", &e));
                     return;
                 }
                 Err(_) => {}
@@ -126,7 +125,7 @@ impl<'a> Recorder<'a> {
 
     fn begin(&mut self) -> Result<(), StoreError> {
         self.store.begin_feed(&self.key, self.key.started_at)?;
-        self.feed = Feed::Begun;
+        self.begun = true;
         Ok(())
     }
 
@@ -148,15 +147,8 @@ impl<'a> Recorder<'a> {
         if !self.has_unwritten() {
             return Ok(());
         }
-        if self.feed == Feed::NotBegun
-            && let Err(e) = self.begin()
-        {
-            self.feed = Feed::Off;
-            self.pending.clear();
-            return Err(e);
-        }
-        if self.feed != Feed::Begun {
-            return Ok(());
+        if !self.begun {
+            self.begin()?;
         }
         self.store.add_actions(&self.key, &self.pending, self.capped)?;
         self.pending.clear();
@@ -167,7 +159,7 @@ impl<'a> Recorder<'a> {
 
 impl Watch for Recorder<'_> {
     fn line(&mut self, line: &str) {
-        if self.capped || self.feed == Feed::Off {
+        if self.capped {
             return;
         }
         let actions = actions_in(line, &self.secrets);
@@ -211,7 +203,7 @@ mod tests {
     use kiln_core::sandbox::Watch;
     use rusqlite::Connection;
 
-    use super::Recorder;
+    use super::{MAX_ACTIONS, Recorder};
     use crate::sandbox::runner_testkit::{new_store, tool_line};
     use crate::store::feed::RunKey;
 
@@ -286,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn a_feed_that_cannot_be_begun_twice_records_nothing() {
+    fn a_feed_that_could_not_be_begun_is_tried_again_at_most_once_a_second() {
         let (dir, store) = new_store();
         let lock = other(&dir);
         lock.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -295,13 +287,67 @@ mod tests {
         let mut recorder = Recorder::new(&store, KEY, &[], LEASE, &now);
         recorder.line(&line("first"));
         recorder.tick();
-        lock.execute_batch("ROLLBACK").unwrap();
+        clock.set(1001);
         recorder.line(&line("second"));
+        recorder.tick();
+        lock.execute_batch("ROLLBACK").unwrap();
+        // The same second: nothing is tried yet.
+        recorder.tick();
+        assert!(withheld(&other(&dir)).is_empty());
+        clock.set(1002);
+        recorder.tick();
+        assert_eq!(texts(&other(&dir)), ["first", "second"]);
+    }
+
+    #[test]
+    fn a_feed_never_begun_keeps_no_more_than_a_run_keeps() {
+        let (dir, store) = new_store();
+        let lock = other(&dir);
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let now = || 1000;
+        let mut recorder = Recorder::new(&store, KEY, &[], LEASE, &now);
+        for _ in 0..=MAX_ACTIONS {
+            recorder.line(&line("x"));
+        }
+        recorder.tick();
+        assert_eq!(recorder.pending.len(), MAX_ACTIONS);
+        lock.execute_batch("ROLLBACK").unwrap();
+        recorder.finish(false);
+        assert_eq!(texts(&other(&dir)).len(), MAX_ACTIONS);
+        let capped: bool = other(&dir).query_row("SELECT capped FROM station_feeds", [], |r| r.get(0)).unwrap();
+        assert!(capped);
+    }
+
+    #[test]
+    fn a_feed_withheld_after_failed_writes_stores_nothing() {
+        let (dir, store) = new_store();
+        let lock = other(&dir);
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let clock = Cell::new(1000);
+        let now = || clock.get();
+        let mut recorder = Recorder::new(&store, KEY, &[], LEASE, &now);
+        recorder.line(&line("first"));
+        recorder.tick();
         clock.set(1001);
         recorder.tick();
-        recorder.finish(false);
+        lock.execute_batch("ROLLBACK").unwrap();
+        recorder.finish(true);
         assert!(texts(&other(&dir)).is_empty());
-        assert!(withheld(&other(&dir)).is_empty());
+        assert_eq!(withheld(&other(&dir)), [true]);
+    }
+
+    #[test]
+    fn a_message_says_which_run_it_is_about_and_nothing_the_run_did() {
+        let (_dir, store) = new_store();
+        let now = || 1000;
+        let secrets = ["s3cr3t-value".to_string()];
+        let mut recorder = Recorder::new(&store, KEY, &secrets, LEASE, &now);
+        recorder.line(&line("rm -rf build"));
+        let message = recorder.message("its actions could not be withheld and may still be shown", &"the database is locked");
+        assert_eq!(
+            message,
+            "kiln: the run of o/r CLM-1 implement started at 1000: its actions could not be withheld and may still be shown: the database is locked"
+        );
     }
 
     #[test]

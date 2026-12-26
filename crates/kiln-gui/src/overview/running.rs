@@ -25,11 +25,20 @@ pub struct RunningPage {
 pub struct RunningRow {
     pub issue: String,
     pub name: String,
+    /// With `issue` and `name`, what tells this run from the others.
+    pub started_at: i64,
     /// The run's activity page; only an agent run has one.
     pub href: Option<String>,
     /// "running 4 min 12 s", or that a gate has finished.
     pub state: String,
     pub last_action: Option<String>,
+}
+
+impl RunningRow {
+    /// The same from one reading to the next, so that the row's elements are kept: a reader's focus and selection stay.
+    pub fn key(&self) -> (String, String, i64) {
+        (self.issue.clone(), self.name.clone(), self.started_at)
+    }
 }
 
 /// What the section shows for the feed's current state.
@@ -48,6 +57,7 @@ fn row(item: &RunningItem) -> RunningRow {
             RunningKind::Gate => strings::GATE_NAME.fill("name", &item.name),
             RunningKind::Agent | RunningKind::Command => item.name.clone(),
         },
+        started_at: item.started_at,
         href: (item.kind == RunningKind::Agent)
             .then(|| Route::Agent { issue: item.issue.clone(), station: item.name.clone(), started_at: item.started_at }.href()),
         state: if item.finished_waiting { strings::FINISHED_WAITING.en.to_string() } else { strings::RUNNING_FOR.fill("time", &duration(item.age_secs)) },
@@ -55,32 +65,46 @@ fn row(item: &RunningItem) -> RunningRow {
     }
 }
 
+/// Takes the page as a signal so that a run's row lives as long as the run is listed: a poll then changes its ages and
+/// leaves its elements alone.
 #[component]
-pub fn RunningView(page: RunningPage) -> impl IntoView {
-    let warning = page.warning.map(|text| view! { <Warning text=text /> });
-    let body = match page.rows {
+pub fn RunningView(#[prop(into)] page: Signal<RunningPage>) -> impl IntoView {
+    let notice = Memo::new(move |_| page.with(|p| p.notice.clone()));
+    let warning = Memo::new(move |_| page.with(|p| p.warning));
+    // Whether there is a list yet, and whether it has rows: only that redraws the whole body.
+    let listed = Memo::new(move |_| page.with(|p| p.rows.as_ref().map(|rows| !rows.is_empty())));
+    let body = move || match listed.get() {
         None => view! { <Waiting text=strings::READING_RUNNING.en /> }.into_any(),
-        Some(rows) if rows.is_empty() => view! { <Empty text=strings::NOTHING_RUNNING.en /> }.into_any(),
-        Some(rows) => view! { <RecordList>{rows.into_iter().map(|row| view! { <RunningRowView row=row /> }).collect_view()}</RecordList> }.into_any(),
+        Some(false) => view! { <Empty text=strings::NOTHING_RUNNING.en /> }.into_any(),
+        Some(true) => view! {
+            <RecordList>
+                <For each=move || page.with(|p| p.rows.clone().unwrap_or_default()) key=RunningRow::key let:row>
+                    <RunningRowView row=row page=page />
+                </For>
+            </RecordList>
+        }
+        .into_any(),
     };
     view! {
         <section aria-labelledby="running-title">
             <h2 id="running-title">{strings::RUNNING_NOW.en}</h2>
-            <Notice text=page.notice />
-            {warning}
+            {move || view! { <Notice text=notice.get() /> }}
+            {move || warning.get().map(|text| view! { <Warning text=text /> })}
             {body}
         </section>
     }
 }
 
+/// `row` is the run as first listed; its state and last action are read from `page` as it changes.
 #[component]
-fn RunningRowView(row: RunningRow) -> impl IntoView {
-    let RunningRow { issue, name, href, state, last_action } = row;
+fn RunningRowView(row: RunningRow, page: Signal<RunningPage>) -> impl IntoView {
+    let key = row.key();
+    let now = Memo::new(move |_| page.with(|p| p.rows.iter().flatten().find(|r| r.key() == key).cloned()));
+    let RunningRow { issue, name, href, .. } = row;
     let detail = move || {
-        let last_action = last_action.map(|text| view! { <div>{show(&text)}</div> });
         view! {
-            <div>{show(&state)}</div>
-            {last_action}
+            <div>{move || now.with(|row| row.as_ref().map(|row| show(&row.state)))}</div>
+            {move || now.with(|row| row.as_ref().and_then(|row| row.last_action.as_ref()).map(|text| view! { <div>{show(text)}</div> }))}
         }
     };
     match href {
@@ -106,7 +130,7 @@ mod tests {
 
     fn render(feed: &Feed<Running>) -> String {
         let page = page(feed);
-        html(move || view! { <RunningView page=page /> }.into_any())
+        html(move || view! { <RunningView page=Signal::stored(page) /> }.into_any())
     }
 
     /// Each row's HTML, in order.
@@ -130,6 +154,22 @@ mod tests {
             }
         }
         assert_eq!(h.matches("last action").count(), 1, "{h}");
+    }
+
+    #[test]
+    fn a_row_keeps_its_key_while_its_ages_change() {
+        let mut running = sample::running();
+        let keys = |running: &Running| page(&feed(running)).rows.unwrap().iter().map(RunningRow::key).collect::<Vec<_>>();
+        let before = keys(&running);
+        for item in &mut running.items {
+            item.age_secs += 5;
+            item.last_action_age_secs = Some(1);
+            item.finished_waiting = true;
+        }
+        assert_eq!(keys(&running), before);
+        // The next run of the same station is another row.
+        running.items[1].started_at += 1;
+        assert_ne!(keys(&running)[1], before[1]);
     }
 
     #[test]

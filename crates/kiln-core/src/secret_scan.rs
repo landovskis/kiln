@@ -68,10 +68,11 @@ static NAME: LazyLock<Regex> = LazyLock::new(|| {
     pattern(&format!(r"(?i)[\w.-]*(?:token|secret|key|password|passwd|passphrase|credential|auth|pass|pwd|sig)[\w.-]*|{}", regex::escape(REDACTED)))
 });
 static CONTINUED: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\\r?\n"));
-/// `-u` or `--user`, whose value may be attached.
-static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|-u[ \t]*)"#));
-/// Short flags bundled with a `u` last (`-sSu`): a second reading beside [`USER_FLAG`], as `-uuser:pw` is also a `-u`.
-static BUNDLED_USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])-[A-Za-z]+u[ \t]*"#));
+/// `-u`, `--user` or `--proxy-user`, whose value may be attached.
+static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--(?:proxy-)?user(?:=|[ \t]+)|-u[ \t]*)"#));
+/// curl's own short flags: `-U` (the proxy's user), and a `u` or `U` bundled last (`-sSu`). A second reading beside
+/// [`USER_FLAG`], as `-uuser:pw` is also a `-u`.
+static CURL_USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])-(?:[A-Za-z]+u|[A-Za-z]*U)[ \t]*"#));
 
 /// The byte ranges of `text` to hide, in no order and possibly overlapping.
 ///
@@ -120,9 +121,10 @@ fn scan(text: &str) -> Vec<Range<usize>> {
     announced.extend(COOKIE.captures_iter(text).filter_map(|found| after_cookie(text, found.get_match().end(), found.get(1).is_some())));
     let user = |found: regex::Match| Announced { value: found.end(), kind: Kind::User };
     announced.extend(USER_FLAG.find_iter(text).map(user));
-    // Other commands bundle a `u` too (`grep -ru`), so this reading is for what follows `curl`.
+    // Other commands have a `-U` and bundle a `u` too (`pip install -U`, `grep -ru`), so this reading is for what follows
+    // `curl`.
     if let Some(curl) = text.find("curl") {
-        announced.extend(BUNDLED_USER_FLAG.find_iter(text).filter(|found| found.start() > curl).map(user));
+        announced.extend(CURL_USER_FLAG.find_iter(text).filter(|found| found.start() > curl).map(user));
     }
     announced.sort_by_key(|a| a.value);
 
@@ -219,6 +221,10 @@ fn after_name(text: &str, name: Range<usize>, hidden: bool) -> Option<Announced>
     // The name may be quoted itself: `"password": x`, `'PASSWORD'=x`.
     let quote = [r#"\""#, r"\'", "\"", "'"].iter().find(|q| text[i..].starts_with(**q));
     i += quote.map_or(0, |q| q.len());
+    // A quoted key of a subscript: `os.environ["PASSWORD"]="x"`.
+    if quote.is_some() && text[i..].starts_with(']') {
+        i += 1;
+    }
     let before = spaces(&text[i..]);
     let rest = &text[i + before..];
 

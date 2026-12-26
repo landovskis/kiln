@@ -85,7 +85,7 @@ mod tests {
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
         let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
-        let activity_page = crate::activity::vm::page(&feed(&crate::activity::sample::activity()));
+        let activity_page = crate::activity::vm::page(&feed(&crate::activity::sample::activity()), 1_709_215_200);
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
             (

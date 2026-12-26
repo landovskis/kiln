@@ -184,7 +184,8 @@ fn feed_row(db: &Connection, repo: &str, issue: &str, station: &str, started_at:
     .optional()
 }
 
-const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
+/// Public so that the store's own tests can check its plan against the real tables.
+pub const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
     WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5";
 
 /// The run's newest `limit` actions, oldest first, and how many it has in all. Call inside a transaction, so that the

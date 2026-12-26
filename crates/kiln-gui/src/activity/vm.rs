@@ -5,7 +5,7 @@ use kiln_api::{ActionRow, Activity, AgentState, AttemptOutcome};
 use crate::shared::feed::Feed;
 use crate::shared::router::{Route, encode};
 use crate::shared::strings;
-use crate::shared::time::{duration, hhmmss};
+use crate::shared::time::{duration, hhmmss, utc_text};
 
 /// What the activity screen shows for its feed's current state. The actions are kept apart from the rest so that their
 /// list can be updated row by row.
@@ -37,6 +37,8 @@ pub struct ActivityHead {
     pub issue: String,
     pub station: String,
     pub state: &'static str,
+    /// When the run started, with its date: the actions' times have none.
+    pub started: String,
     pub last_action: Option<String>,
     /// Why what is listed is not everything the run did.
     pub notes: Vec<String>,
@@ -61,9 +63,10 @@ pub fn activity_path(issue: &str, station: &str, started_at: i64) -> String {
     format!("/api/agent/{}/{}/{started_at}", encode(issue), encode(station))
 }
 
-pub fn page(feed: &Feed<Activity>) -> ActivityPage {
+/// `started_at` is the run's start, which its address carries.
+pub fn page(feed: &Feed<Activity>, started_at: i64) -> ActivityPage {
     let state = match feed.data() {
-        Some(activity) => ActivityState::Ready(head(activity)),
+        Some(activity) => ActivityState::Ready(head(activity, started_at)),
         None if feed.not_found() => ActivityState::NotFound { back: Route::Overview.href() },
         None => ActivityState::Loading,
     };
@@ -77,7 +80,7 @@ pub fn page(feed: &Feed<Activity>) -> ActivityPage {
     }
 }
 
-fn head(activity: &Activity) -> ActivityHead {
+fn head(activity: &Activity, started_at: i64) -> ActivityHead {
     let mut notes = Vec::new();
     if activity.withheld {
         notes.push(strings::WITHHELD.en.to_string());
@@ -93,6 +96,7 @@ fn head(activity: &Activity) -> ActivityHead {
         issue: activity.issue.clone(),
         station: activity.station.clone(),
         state: state_word(activity.state),
+        started: strings::STARTED.fill("time", &utc_text(started_at)),
         last_action: activity.last_action_age_secs.map(|secs| strings::LAST_ACTION.fill("time", &duration(secs))),
         empty: (activity.actions.is_empty() && notes.is_empty()).then_some(strings::NO_ACTIONS.en),
         notes,
@@ -125,6 +129,8 @@ mod tests {
     use crate::shared::api::ApiFailure;
     use crate::shared::feed::{Feed, POLL_STALE_SECS};
 
+    const STARTED: i64 = 1_709_215_200;
+
     fn feed(activity: &Activity) -> Feed<Activity> {
         let mut feed = Feed::<Activity>::default();
         feed.apply(Ok(serde_json::to_string(activity).unwrap()), 1_709_215_400);
@@ -146,13 +152,18 @@ mod tests {
 
     #[test]
     fn actions_show_oldest_first_with_utc_time_tool_and_text() {
-        let page = page(&feed(&sample::activity()));
+        let page = page(&feed(&sample::activity()), STARTED);
         let lines: Vec<_> = page.actions.iter().map(|a| (a.time.as_str(), a.tool.as_str(), a.text.as_str())).collect();
         assert_eq!(lines, [("14:02:11", "Read", "crates/kiln-runtime/src/store/mod.rs"), ("14:02:19", "Bash", "cargo test -p kiln-runtime store::")]);
         let head = head(&page);
         assert_eq!((head.issue.as_str(), head.station.as_str(), head.state), ("CLM-12", "implement", "running"));
         assert!(head.notes.is_empty());
         assert_eq!(head.empty, None);
+    }
+
+    #[test]
+    fn the_head_says_when_the_run_started_with_its_date() {
+        assert_eq!(head(&page(&feed(&sample::activity()), STARTED)).started, "Started 2024-02-29 14:00 UTC");
     }
 
     #[test]
@@ -169,7 +180,7 @@ mod tests {
         ] {
             let mut activity = sample::activity();
             activity.state = state;
-            assert_eq!(head(&page(&feed(&activity))).state, word);
+            assert_eq!(head(&page(&feed(&activity), STARTED)).state, word);
         }
     }
 
@@ -178,7 +189,7 @@ mod tests {
         let mut activity = sample::activity();
         activity.withheld = true;
         activity.actions.clear();
-        let page_ = page(&feed(&activity));
+        let page_ = page(&feed(&activity), STARTED);
         assert_eq!(head(&page_).notes, ["The credential scan refused this run\u{2019}s output, so its actions were removed."]);
         // The reason there is nothing to show is already said.
         assert_eq!(head(&page_).empty, None);
@@ -187,7 +198,7 @@ mod tests {
         activity.capped = true;
         activity.earlier_not_shown = 1200;
         assert_eq!(
-            head(&page(&feed(&activity))).notes,
+            head(&page(&feed(&activity), STARTED)).notes,
             ["This run did more than is kept. Its later actions were not recorded.", "1200 earlier actions not shown",]
         );
     }
@@ -197,7 +208,7 @@ mod tests {
         let mut activity = sample::activity();
         for (count, note) in [(1, "1 earlier action not shown"), (2, "2 earlier actions not shown")] {
             activity.earlier_not_shown = count;
-            assert_eq!(head(&page(&feed(&activity))).notes, [note]);
+            assert_eq!(head(&page(&feed(&activity), STARTED)).notes, [note]);
         }
     }
 
@@ -206,7 +217,7 @@ mod tests {
         let mut activity = sample::activity();
         activity.actions.clear();
         activity.last_action_age_secs = None;
-        let page = page(&feed(&activity));
+        let page = page(&feed(&activity), STARTED);
         assert_eq!(head(&page).empty, Some("No actions are recorded for this run."));
         assert_eq!(head(&page).last_action, None);
     }
@@ -216,25 +227,25 @@ mod tests {
         let mut activity = sample::activity();
         activity.actions.clear();
         activity.capped = true;
-        assert_eq!(head(&page(&feed(&activity))).empty, None);
+        assert_eq!(head(&page(&feed(&activity), STARTED)).empty, None);
         activity.capped = false;
         activity.earlier_not_shown = 3;
-        assert_eq!(head(&page(&feed(&activity))).empty, None);
+        assert_eq!(head(&page(&feed(&activity), STARTED)).empty, None);
     }
 
     #[test]
     fn a_quiet_running_agent_shows_the_age_of_its_last_action() {
         let mut activity = sample::activity();
         activity.last_action_age_secs = Some(540);
-        assert_eq!(head(&page(&feed(&activity))).last_action.as_deref(), Some("last action 9 min 00 s ago"));
+        assert_eq!(head(&page(&feed(&activity), STARTED)).last_action.as_deref(), Some("last action 9 min 00 s ago"));
     }
 
     #[test]
     fn a_missing_run_says_so() {
         let mut feed = Feed::<Activity>::default();
-        assert_eq!(page(&feed).state, ActivityState::Loading);
+        assert_eq!(page(&feed, STARTED).state, ActivityState::Loading);
         feed.apply(Err(ApiFailure::Status(404)), 1);
-        let page = page(&feed);
+        let page = page(&feed, STARTED);
         assert_eq!(page.state, ActivityState::NotFound { back: "#/overview".into() });
         assert_eq!((page.notice, page.warning), (None, None));
         assert!(page.actions.is_empty());
@@ -243,8 +254,8 @@ mod tests {
     #[test]
     fn old_data_says_the_page_has_not_updated() {
         let mut feed = feed(&sample::activity());
-        assert_eq!(page(&feed).warning, None);
+        assert_eq!(page(&feed, STARTED).warning, None);
         feed.age(1_709_215_400 + POLL_STALE_SECS + 1);
-        assert_eq!(page(&feed).warning, Some("This page has not updated for a while. It may be old."));
+        assert_eq!(page(&feed, STARTED).warning, Some("This page has not updated for a while. It may be old."));
     }
 }
