@@ -705,7 +705,8 @@ impl RerunLog for StoreRerun<'_> {
 }
 
 /// The run notes kept in the store's `station_runs`, which only the GUI reads: the issue is the label, the station the
-/// command. Both writes wait only briefly for the lock, and a failure is only printed.
+/// command. The note is written waiting only briefly for the lock, and cleared with the usual wait: the command is over by
+/// then, and a note left behind lists it as running until its lease has passed. A failure is only printed.
 pub struct StoreRuns<'a> {
     pub store: &'a crate::store::Store,
     pub repo: &'a str,
@@ -722,7 +723,7 @@ impl RunNotes for StoreRuns<'_> {
         }
     }
     fn end(&self, label: &str, command: &str) {
-        if let Err(e) = self.store.end_run_briefly(self.repo, label, command) {
+        if let Err(e) = self.store.end_run(self.repo, label, command) {
             eprintln!("cannot clear the note of {command} of {label}: {e}");
         }
     }
@@ -3146,6 +3147,25 @@ mod tests {
         db.execute_batch("DROP TABLE station_runs").unwrap();
         runs.begin("batch x", "just test", Duration::from_secs(900));
         runs.end("batch x", "just test");
+    }
+
+    #[test]
+    fn clearing_a_note_outlasts_a_lock_held_for_half_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = crate::store::Store::open(&path).unwrap();
+        let runs = StoreRuns { store: &store, repo: REPO, clock: &|| NOW };
+        runs.begin("batch x", "just test", Duration::from_secs(900));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(450));
+            other.execute_batch("ROLLBACK").unwrap();
+            other
+        });
+        runs.end("batch x", "just test");
+        let db = release.join().unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM station_runs", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

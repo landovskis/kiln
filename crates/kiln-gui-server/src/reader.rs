@@ -341,10 +341,15 @@ impl Reader {
         })
     }
 
-    /// The stations running now for `repo`: each note not yet expired at `now`, oldest first.
+    /// The stations running now for `repo`: each note not yet expired at `now`, oldest first. A note whose run already has
+    /// its attempt row was left behind by a failed clearing, and is skipped.
     pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<RunRow>, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT issue, station, started_at FROM station_runs WHERE repo = ?1 AND expires_at > ?2 ORDER BY started_at")?;
+            let mut stmt = db.prepare(
+                "SELECT issue, station, started_at FROM station_runs r WHERE repo = ?1 AND expires_at > ?2 AND NOT EXISTS \
+                 (SELECT 1 FROM station_attempts a WHERE a.repo = r.repo AND a.issue = r.issue AND a.station = r.station AND a.started_at = r.started_at) \
+                 ORDER BY started_at",
+            )?;
             let rows = stmt.query_map(params![repo, now], |r| Ok(RunRow { issue: r.get(0)?, station: r.get(1)?, started_at: r.get(2)? }))?;
             rows.collect()
         })

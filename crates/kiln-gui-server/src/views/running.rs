@@ -121,6 +121,29 @@ mod tests {
     }
 
     #[test]
+    fn a_note_left_after_its_run_ended_is_not_listed() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        let ended = |repo: &str, issue: &str, station: &str, started_at: i64| {
+            db.execute(
+                "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+                 VALUES (?1, ?2, ?3, 'p', 'x', 'succeeded', 'd', ?4, ?5)",
+                params![repo, issue, station, started_at, NOW],
+            )
+            .unwrap();
+        };
+        note(&db, REPO, "CLM-1", "implement", NOW - 100, NOW + 100);
+        ended(REPO, "CLM-1", "implement", NOW - 100);
+        // Only an attempt of the very same run says that it ended.
+        note(&db, REPO, "CLM-2", "implement", NOW - 90, NOW + 100);
+        ended("o/other", "CLM-2", "implement", NOW - 90);
+        ended(REPO, "CLM-3", "implement", NOW - 90);
+        ended(REPO, "CLM-2", "triage", NOW - 90);
+        ended(REPO, "CLM-2", "implement", NOW - 900);
+        assert_eq!(running(&dir), vec![item("CLM-2", "implement", RunningKind::Command, NOW - 90, None)]);
+    }
+
+    #[test]
     fn a_gate_whose_exit_file_exists_is_finished_and_waiting() {
         let dir = TempDir::new();
         let db = db(&dir);

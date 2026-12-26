@@ -115,6 +115,14 @@ mod tests {
         db.execute("INSERT INTO steps VALUES ('CLM-3', 'green', 'h', 1, 70, ?1, 1, NULL)", [NOW - 1]).unwrap();
         db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-1', 'testwriter', 95, ?2)", rusqlite::params![REPO, NOW + 60]).unwrap();
         db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-3', 'implement', 95, ?2)", rusqlite::params![REPO, NOW - 1]).unwrap();
+        // CLM-2 also has a note whose clearing failed: its attempt row says that run ended.
+        db.execute("INSERT INTO station_runs VALUES (?1, 'CLM-2', 'implement', 60, ?2)", rusqlite::params![REPO, NOW + 60]).unwrap();
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+             VALUES (?1, 'CLM-2', 'implement', 'p', 'x', 'failed', 'd', 60, 80)",
+            [REPO],
+        )
+        .unwrap();
         let o = body(&app(&dir));
         let task = |k: &str| o.projects[0].now.iter().find(|n| n.key == k).unwrap().task.clone();
         assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");

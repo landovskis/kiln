@@ -475,7 +475,8 @@ fn run_with(
         }
     };
     let run = finish(store, cfg, job, name, body, started_at, now());
-    if let Err(e) = store.end_run_briefly(repo, issue, &station) {
+    // The usual wait, not the brief one: the run is over, and a note left behind lists it as running.
+    if let Err(e) = store.end_run(repo, issue, &station) {
         eprintln!("kiln: the run of {issue} was not cleared: {e}");
     }
     run

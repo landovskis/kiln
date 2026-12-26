@@ -119,10 +119,6 @@ impl Store {
         self.briefly(|| self.begin_run(repo, issue, station, started_at, expires_at))
     }
 
-    /// `end_run`, waiting only briefly for the lock.
-    pub fn end_run_briefly(&self, repo: &str, issue: &str, station: &str) -> Result<(), StoreError> {
-        self.briefly(|| self.end_run(repo, issue, station))
-    }
 }
 
 #[cfg(test)]
@@ -295,22 +291,19 @@ mod tests {
     }
 
     #[test]
-    fn noting_and_clearing_a_run_briefly_fails_within_a_second_too() {
+    fn noting_a_run_briefly_fails_within_a_second_too() {
         for take in [WRITER, READER] {
             fails_fast(take, |s| s.begin_run_briefly("o/r", "CLM-2", "implement", NOW, NOW + 60));
-            fails_fast(take, |s| s.end_run_briefly("o/r", "CLM-1", "implement"));
         }
     }
 
     #[test]
-    fn a_run_noted_and_cleared_briefly_is_noted_and_cleared() {
+    fn a_run_noted_briefly_is_noted() {
         let (_dir, store) = open();
         store.begin_run_briefly("o/r", "CLM-1", "implement", 10, 400).unwrap();
         store.begin_run_briefly("o/r", "CLM-1", "implement", 20, 500).unwrap();
         let row: (i64, i64) = store.db.query_row("SELECT started_at, expires_at FROM station_runs", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(row, (20, 500));
-        store.end_run_briefly("o/r", "CLM-1", "implement").unwrap();
-        assert_eq!(count(&store, "station_runs"), 0);
         assert_eq!(busy_timeout(&store), BUSY_TIMEOUT);
     }
 }
