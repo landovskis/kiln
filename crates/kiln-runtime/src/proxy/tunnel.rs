@@ -1,9 +1,9 @@
 //! The registry tunnel: an HTTP CONNECT endpoint that opens a byte pipe to a registry the policy allows.
 //!
 //! The caller is named by its connection's source address. Anything doubtful is a refusal, and a refusal never
-//! reaches the network: the caller must be registered in state `Registries`, the target must be a plain host name on
-//! the allowed port, and the policy must say yes. A tunnel ends as soon as either end is done, after ten minutes without a
-//! byte either way, or when its caller is no longer registered in state `Registries`: looked at before any byte is passed
+//! reaches the network: the caller must be registered in state `Registries` or `ProviderAndCrates`, the target must be
+//! a plain host name on the allowed port, and the policy must say yes. A tunnel ends as soon as either end is done, after ten minutes without a
+//! byte either way, or when its caller is no longer registered in the state it was opened in: looked at before any byte is passed
 //! on, and every few seconds while there is none.
 
 use std::io::{self, Read, Write};
@@ -400,6 +400,19 @@ mod tests {
             read_all(s);
         });
         assert_eq!(decider.asked().iter().map(|r| r.state).collect::<Vec<_>>(), [State::ProviderAndCrates]);
+    }
+
+    #[test]
+    fn a_tunnel_in_provider_and_crates_carries_bytes() {
+        let (echo, echo_thread) = echo_listener();
+        let mut received = Vec::new();
+        run(&registry(State::ProviderAndCrates), &Fake::allowing(), &Fixed(echo), |mut s| {
+            s.write_all(format!("CONNECT {HOST}:443 HTTP/1.1\r\n\r\nhello").as_bytes()).unwrap();
+            received = vec![0u8; ESTABLISHED.len() + 5];
+            s.read_exact(&mut received).unwrap();
+        });
+        echo_thread.join().unwrap();
+        assert_eq!(String::from_utf8_lossy(&received), format!("{ESTABLISHED}hello"));
     }
 
     #[test]

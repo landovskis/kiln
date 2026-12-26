@@ -4,7 +4,7 @@
 //! before a byte is read), and every route but `GET /health` needs `Authorization: Bearer <token>` (else 401).
 //!
 //! - `PUT /containers/{name}`, body a [`Registration`] naming the same container: registers it (204).
-//! - `PUT /containers/{name}/state`, body `{"state": "Registries" | "Provider" | "None"}`: 204, or 404 when unknown.
+//! - `PUT /containers/{name}/state`, body `{"state": "Registries" | "Provider" | "ProviderAndCrates" | "None"}`: 204, or 404 when unknown.
 //! - `DELETE /containers/{name}`: forgets it (204, known or not).
 //! - `GET /containers`: every registration, as a JSON list.
 //! - `GET /health`: `{"version": "<commit>"}`, no token needed.

@@ -66,8 +66,10 @@ const MEMBERS_FORMAT: &str = "{{range .Containers}}{{.Name}} {{end}}";
 const PROOF_TIMEOUT: Duration = Duration::from_secs(30);
 /// A host no policy allows (and that never resolves).
 const CANARY: &str = "kiln-canary.invalid";
-/// The crates.io host that proves a caller in `ProviderAndCrates` can download (`crate_hosts` in the policy's data).
-const CRATE_PROBE: &str = "index.crates.io";
+/// What a caller in `ProviderAndCrates` must be able to download from (`crate_hosts` in the policy's data).
+const CRATE_HOSTS: [&str; 2] = ["index.crates.io", "static.crates.io"];
+/// One of the fetch step's hosts that such a caller must not reach.
+const UPLOAD_HOST: &str = "github.com";
 /// The policy refuses this path on the provider port only for a caller in `Provider`; any other state gets the
 /// forwarder's own refusal first (`proxy/forward.rs`).
 const PROVIDER_PROOF_URL_PATH: &str = "/kiln-proof";
@@ -530,30 +532,34 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
         left
     }
 
+    /// Why `host` was not reached through the tunnel; `None` when it answered.
+    fn not_reached(&self, name: &str, host: &str) -> Result<Option<String>, SandboxError> {
+        let output = self.probe(name, tunnel_probe(host))?;
+        let (connect, code) = output.stdout.trim().split_once(' ').unwrap_or(("", ""));
+        if output.status == 0 && connect == "200" && !code.is_empty() && code != "000" {
+            return Ok(None);
+        }
+        // Refused: asked again for the reason, which tells a policy without this host from one that is down.
+        let reason = match connect {
+            "403" => match self.reply(name, connect_probe(host))? {
+                Reply::Refused(reason) => format!("; the proxy refused it: {reason}"),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        Ok(Some(format!("curl exited {}: {}{reason}", output.status, output.stdout.trim())))
+    }
+
     /// Proves from inside the container, whose Docker network is `docker_network`, that it can reach what `network` allows and
     /// nothing else.
     fn prove(&self, name: &str, docker_network: &str, network: &Network) -> Result<(), SandboxError> {
         let unproven = |what: String| Err(SandboxError::Failed(format!("the network of {name} ({}) is not proven: {what}", state_name(network))));
         match network {
             Network::Registries(hosts) => {
-                if let Some(first) = hosts.first() {
-                    let output = self.probe(name, tunnel_probe(first))?;
-                    let (connect, code) = output.stdout.trim().split_once(' ').unwrap_or(("", ""));
-                    if !(output.status == 0 && connect == "200" && !code.is_empty() && code != "000") {
-                        // Refused: asked again for the reason, which tells a policy without this host from one that is down.
-                        let reason = match connect {
-                            "403" => match self.reply(name, connect_probe(first))? {
-                                Reply::Refused(reason) => format!("; the proxy refused it: {reason}"),
-                                _ => String::new(),
-                            },
-                            _ => String::new(),
-                        };
-                        return unproven(format!(
-                            "the registry {first} was not reached through the proxy (curl exited {}: {}){reason}",
-                            output.status,
-                            output.stdout.trim()
-                        ));
-                    }
+                if let Some(first) = hosts.first()
+                    && let Some(why) = self.not_reached(name, first)?
+                {
+                    return unproven(format!("the registry {first} was not reached through the proxy ({why})"));
                 }
                 match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_POLICY_REFUSAL => {}
@@ -575,10 +581,15 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
                     Reply::Refused(reason) if reason == PROVIDER_POLICY_REFUSAL => {}
                     other => return unproven(format!("the provider port did not answer as for a caller in Provider ({other:?})")),
                 }
-                let output = self.probe(name, tunnel_probe(CRATE_PROBE))?;
-                let (connect, code) = output.stdout.trim().split_once(' ').unwrap_or(("", ""));
-                if !(output.status == 0 && connect == "200" && !code.is_empty() && code != "000") {
-                    return unproven(format!("{CRATE_PROBE} was not reached through the proxy (curl exited {}: {})", output.status, output.stdout.trim()));
+                for host in CRATE_HOSTS {
+                    if let Some(why) = self.not_reached(name, host)? {
+                        return unproven(format!("{host} was not reached through the proxy ({why})"));
+                    }
+                }
+                // A host the fetch step may reach, and which takes uploads: a policy that opens it here is not Kiln's.
+                match self.reply(name, connect_probe(UPLOAD_HOST))? {
+                    Reply::Refused(reason) if reason == TUNNEL_POLICY_REFUSAL => {}
+                    other => return unproven(format!("the policy did not refuse {UPLOAD_HOST} ({other:?})")),
                 }
                 match self.reply(name, connect_probe(CANARY))? {
                     Reply::Refused(reason) if reason == TUNNEL_POLICY_REFUSAL => {}
@@ -1537,7 +1548,8 @@ mod tests {
     #[test]
     fn the_provider_and_the_crate_hosts_are_proven_together() {
         let world = World::new();
-        world.borrow_mut().allowed = vec!["index.crates.io".into()];
+        let both = vec!["index.crates.io".to_string(), "static.crates.io".to_string()];
+        world.borrow_mut().allowed = both.clone();
         let name = "kiln-gate-1-a";
         create(&world, name, &Caller::station(Some("WI-12"), "implement"), true);
         log_of(&world);
@@ -1551,16 +1563,25 @@ mod tests {
                     format!("proxy state {name} ProviderAndCrates"),
                     exec(name, provider_probe()),
                     exec(name, tunnel_probe("index.crates.io")),
+                    exec(name, tunnel_probe("static.crates.io")),
+                    exec(name, connect_probe("github.com")),
                     exec(name, connect_probe(CANARY)),
                 ],
                 no_way_out(name, &net_of("WI-12"))
             ]
             .concat()
         );
-        world.borrow_mut().allowed.clear();
-        let Err(SandboxError::Failed(said)) = networks(&world).set(name, &Network::ProviderAndCrates) else { panic!("not refused") };
-        assert!(said.contains("index.crates.io") && said.contains("not reached"), "{said}");
-        assert_eq!(world.borrow().registered[name].state, State::None);
+        // A policy that lacks a crate host, or that opens a host which takes uploads, is found before the model runs.
+        for (allowed, told) in [
+            (vec![both[0].clone()], "static.crates.io was not reached"),
+            (vec![], "host not in registries"),
+            ([both.clone(), vec!["github.com".into()]].concat(), "did not refuse github.com"),
+        ] {
+            world.borrow_mut().allowed = allowed;
+            let Err(SandboxError::Failed(said)) = networks(&world).set(name, &Network::ProviderAndCrates) else { panic!("not refused: {told}") };
+            assert!(said.contains(told), "{told}: {said}");
+            assert_eq!(world.borrow().registered[name].state, State::None);
+        }
     }
 
     #[test]

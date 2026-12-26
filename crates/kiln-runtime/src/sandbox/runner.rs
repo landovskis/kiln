@@ -622,7 +622,7 @@ fn execute(
 ) -> Body {
     // The issue's worktree, when there is one: the sandbox clones that, never the coordinator's source clone.
     let source = job.workspace.unwrap_or(&cfg.source_repo);
-    // A provisioned station gets a different sandbox (registries, fetch, database, then the provider alone) and the clone's place
+    // A provisioned station gets a different sandbox (registries, fetch, database, then the provider) and the clone's place
     // that `provision.sh` expects; every other station is made as always.
     let mut extra_env: Vec<(String, String)> = Vec::new();
     // What the scan of a provisioned station looks for.
