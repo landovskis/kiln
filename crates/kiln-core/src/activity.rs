@@ -1,6 +1,6 @@
 //! The actions an agent takes, read from its `stream-json` lines, masked before they are stored or shown.
 
-use crate::claude::{REDACTED, redact};
+use crate::claude::{REDACTED, replace_known};
 use crate::secret_scan::secrets_in;
 use serde_json::Value;
 
@@ -52,12 +52,12 @@ fn argument(tool: &str, input: &Value) -> String {
     keys.iter().filter_map(|key| input[*key].as_str()).collect::<Vec<_>>().join(" ")
 }
 
-/// [`redact`], then what it does not know (see [`secret_scan`](crate::secret_scan)).
+/// Replaces the known secrets, then what [`secrets_in`] finds.
 ///
-/// The patterns look at no more than [`WINDOW`] bytes, which bounds their cost on a huge command. A longer text is cut
-/// there first, and its last word dropped: half of a password or token would not be recognised.
+/// The shapes are looked for in no more than [`WINDOW`] bytes, which bounds their cost on a huge command. A longer text
+/// is cut there first, and its last word dropped: half of a password or token would not be recognised.
 fn mask(text: &str, secrets: &[String]) -> String {
-    let mut text = redact(text, secrets);
+    let mut text = replace_known(text, secrets);
     let cut_short = text.len() > WINDOW;
     if cut_short {
         let end = (0..=WINDOW).rev().find(|i| text.is_char_boundary(*i)).unwrap_or(0);
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn a_spaced_value_inside_a_quoted_argument_is_masked_whole() {
-        assert_eq!(bash(r#"sqlcmd "Server=db;Password=ab cd9;""#), r#"sqlcmd "Server=db;Password=[redacted];""#);
+        assert_eq!(bash(r#"sqlcmd "Server=db;Password=ab cd9;""#), r#"sqlcmd "Server=db;Password=[redacted]""#);
         assert_eq!(bash(r#"curl -d "user=me&password=correct horse battery" https://h"#), r#"curl -d "user=me&password=[redacted]" https://h"#);
         assert_eq!(bash("curl 'https://h?token=abc' && rm -rf /x"), "curl 'https://h?token=[redacted]' && rm -rf /x");
         assert_eq!(bash("curl 'https://h?token=abc&x=1'"), "curl 'https://h?token=[redacted]&x=1'");
@@ -401,7 +401,9 @@ mod tests {
 
     #[test]
     fn a_huge_command_is_quick_and_short() {
-        for unit in ["key=", "a_key=1&", "\"key=", "'key: ", "key=$(", "--token ", "-u a:", "a://b:", "ghp_", "\"key=;x "] {
+        for unit in
+            ["key=\\\n", "a=1;", "curl -su ", "-x9=> ", "key=", "a_key=1&", "\"key=", "'key: ", "key=$(", "--token ", "-u a:", "a://b:", "ghp_", "\"key=;x "]
+        {
             let cmd = unit.repeat((1 << 20) / unit.len());
             let started = std::time::Instant::now();
             let text = bash(&cmd);
@@ -442,5 +444,141 @@ mod tests {
         let cmd = format!("K_TOKEN={} é", "x.".repeat((WINDOW - 10) / 2));
         assert!(!cmd.is_char_boundary(WINDOW));
         assert_eq!(bash(&cmd), "K_TOKEN=[redacted] …");
+    }
+
+    #[test]
+    fn bundled_short_flags_of_curl_lose_the_password() {
+        assert_eq!(bash("curl -su me:hunter2 https://h"), "curl -su me:[redacted] https://h");
+        assert_eq!(bash("curl -sSu me:hunter2 https://h"), "curl -sSu me:[redacted] https://h");
+        hidden(&[("curl -sume:hunter2 h", &["hunter2"])]);
+        assert_eq!(bash("grep -ru a:b src"), "grep -ru a:b src");
+    }
+
+    #[test]
+    fn a_line_continuation_is_spacing() {
+        for cmd in [
+            "curl -u \\\n  me:hunter2 https://h",
+            "curl --user \\\n  me:hunter2 https://h",
+            "curl -u \\\r\n  me:hunter2 https://h",
+            "x --password \\\n  hunter2",
+            "password = \\\n  hunter2",
+            "password \\\n  = hunter2",
+            "PASSWORD=\\\nhunter2",
+            "PASSWORD=hun\\\nter2",
+            "PASS\\\nWORD=hunter2",
+            "password= \\\nhunter2",
+            "-u me:\\\n&hunter2",
+        ] {
+            let text = bash(cmd);
+            assert!(!text.contains("hun") && !text.contains("ter2") && text.contains("[redacted]"), "{cmd:?} -> {text:?}");
+        }
+        assert_eq!(bash("x --password \\\n  hunter2 -v"), "x --password \\\n  [redacted] -v");
+        assert_eq!(bash("ls \\\n  é"), "ls \\\n  é");
+    }
+
+    #[test]
+    fn a_keyword_before_a_flag_does_not_save_its_value() {
+        hidden(&[
+            ("gh auth token --password hunter2", &["hunter2"]),
+            ("vault login -method=token --password hunter2", &["hunter2"]),
+            ("echo token -u me:hunter2", &["hunter2"]),
+            ("echo basic --client-secret hunter2", &["hunter2"]),
+            ("PASSWORD=Bearer hunter2", &["hunter2"]),
+        ]);
+    }
+
+    #[test]
+    fn a_separator_inside_quotes_ends_a_value_only_before_another_setting() {
+        hidden(&[
+            (r#"sqlcmd "Password=ab; cd9;""#, &["cd9"]),
+            (r#"x "password=ab&&cd9""#, &["cd9"]),
+            (r#"x "Password=ab;;cd9""#, &["cd9"]),
+            (r#"x "Password=ab; cd9""#, &["cd9"]),
+        ]);
+        assert_eq!(bash(r#"x "Password=ab; User=me""#), r#"x "Password=[redacted]; User=me""#);
+    }
+
+    #[test]
+    fn a_hash_rocket_announces_the_value_not_its_own_head() {
+        assert_eq!(bash("h = {'password' => 'hunter2', 'u' => 1}"), "h = {'password' => [redacted], 'u' => 1}");
+        hidden(&[("password => hunter2", &["hunter2"]), ("password=>&,hunter2", &["hunter2"]), ("password => )]hunter2", &["hunter2"])]);
+    }
+
+    /// Every credential shape these tests know, in one place: none may come through [`actions_in`].
+    #[test]
+    fn no_credential_shape_reaches_an_action() {
+        const SHAPES: &[&str] = &[
+            r#"export X_TOKEN="hunter2 cd9""#,
+            "curl -H 'x-api-key: hunter2abc'",
+            "curl -H \"X-Auth-Token:hunter2\" h",
+            "echo ghp_hunter2 ghs_hunter2 gho_hunter2 ghu_hunter2 github_pat_hunter2 lin_api_hunter2",
+            "PASSWORD=hunter2 run",
+            "cat <<E\nclient_secret=hunter2\nE",
+            "cat <<E\nclient_secret: hunter2\nE",
+            "psql postgres://kiln:hunter2@kiln-postgres/db",
+            "redis://:hunter2@host/0",
+            "git clone https://me@corp.com:p@hunter2@host/r.git",
+            "psql postgres://kiln:hu/hunter2@db",
+            "echo token postgres://kiln:hunter2@db",
+            "Authorization: token postgres://kiln:hunter2@db",
+            "Authorization: Bearer hunter2",
+            "echo Basic hunter2",
+            "OAUTH2_CLIENT_SECRET_FOR_STAGING=hunter2 run",
+            "Api_Key=hunter2 MY_AUTH=hunter2 DbCredential=hunter2 passwordFile=hunter2 x-Secret+=hunter2",
+            "PASSWORD='ab cd9' run",
+            r#"PASSWORD="ab \" cd9" run"#,
+            r#"PASSWORD="ab cd9"#,
+            r"PASSWORD=ab\ cd9 run",
+            r"PASSWORD=$'ab\' cd9' run",
+            r#"bash -c "PASSWORD=\"ab cd9\" run""#,
+            r#"PASSWORD=ab"c cd9" run"#,
+            r#"grep "password=" f; echo SECRET="ab cd9""#,
+            r#""PASSWORD=ab cd9""#,
+            r#"sqlcmd "Server=db;Password=ab cd9;""#,
+            r#"sqlcmd "Password=ab; cd9;""#,
+            r#"x "password=ab&&cd9""#,
+            r#"curl -d "user=me&password=correct cd9 battery" https://h"#,
+            "echo # don't\npsql 'host=a password=ab cd9'",
+            "TOKEN=$(echo hunter2)",
+            "PASSWORD=`echo hunter2` run",
+            r#"docker run -e "DB_PASSWORD=$(cat "/run/x cd9")" i"#,
+            "PASSWORD=(hunter2 cd9)",
+            r#"helm i --set "auth.password"=hunter2"#,
+            "run -e 'PASSWORD'=hunter2",
+            r"env 'PASSWORD=it'\''s hunter2' run",
+            r#"echo "x"PASSWORD=" hunter2""#,
+            "login --password hunter2",
+            "x --api-key=hunter2",
+            "x --client-secret 'ab cd9'",
+            r#"sh -c "x --password hunter2""#,
+            r#"x "--password" hunter2"#,
+            "x --password -hunter2",
+            "gh auth token --password hunter2",
+            "vault login -method=token --password hunter2",
+            "curl -u me:hunter2 h",
+            "curl --user me:hunter2 h",
+            "curl --user=me:hunter2 h",
+            "curl -ume:hunter2 h",
+            r#"curl -u "me:ab cd9" h"#,
+            "curl -su me:hunter2 h",
+            "curl -sSu me:hunter2 h",
+            "echo token -u me:hunter2",
+            "curl -u \\\n me:hunter2 h",
+            "curl --user \\\n me:hunter2 h",
+            "x --password \\\n hunter2",
+            "password = \\\n hunter2",
+            r#"curl -d '{"password": "hunter2"}' h"#,
+            r#"curl -d "{\"password\": \"ab cd9\"}" h"#,
+            r#"curl -d "{\"apiKey\":\"hunter2\"}" h"#,
+            "password = hunter2",
+            r#"db_password = "ab cd9""#,
+            r#"password= "hunter2""#,
+            "TOKEN := hunter2",
+            "{'password' => 'hunter2'}",
+        ];
+        for cmd in SHAPES {
+            let text = bash(cmd);
+            assert!(!text.contains("hunter2") && !text.contains("cd9") && text.contains("[redacted]"), "{cmd:?} -> {text:?}");
+        }
     }
 }

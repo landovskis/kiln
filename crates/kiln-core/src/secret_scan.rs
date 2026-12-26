@@ -1,8 +1,8 @@
-//! Finds the secrets in a command line that [`redact`](crate::claude::redact) does not know: token prefixes, a password
-//! in an address, and the value that follows a name, flag or key announcing a secret. It reads shell quoting and
+//! Finds the secrets in a command line: what [`redact`](crate::claude::redact) finds, and what it does not know, which is
+//! token prefixes, a password in an address, and the value that follows a name, flag or key announcing a secret. It reads shell quoting and
 //! substitutions, because where such a value ends depends on them. It errs towards hiding too much.
 
-use crate::claude::REDACTED;
+use crate::claude::{REDACTED, redact_spans};
 use regex::Regex;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -47,19 +47,62 @@ fn pattern(source: &str) -> Regex {
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:ghp_|ghs_|gho_|ghu_|github_pat_|lin_api_)[A-Za-z0-9_-]+"));
 /// An address up to where its password starts. [`redact`](crate::claude::redact) may have hidden the scheme.
 static URL_USER: LazyLock<Regex> = LazyLock::new(|| pattern(&format!(r"(?:[A-Za-z][A-Za-z0-9+.-]*|{})://[^\s/:]*:", regex::escape(REDACTED))));
-/// A name that may announce a secret. A long name with a digit is one `redact` has already hidden, so what it said
-/// cannot be judged and it counts as one.
+/// A name that may announce a secret. A known secret already replaced may have been one too.
 static NAME: LazyLock<Regex> =
     LazyLock::new(|| pattern(&format!(r"(?i)[\w.-]*(?:token|secret|key|password|credential|auth)[\w.-]*|{}", regex::escape(REDACTED))));
-static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|-u[ \t]*)"#));
+static CONTINUED: LazyLock<Regex> = LazyLock::new(|| pattern(r"\\\r?\n"));
+/// `-u`, `--user`, or short flags bundled with a `u` last (`-sSu`). Group 1 is the bundle.
+static USER_FLAG: LazyLock<Regex> = LazyLock::new(|| pattern(r#"(?:^|[\s"'])(?:--user(?:=|[ \t]+)|(-[A-Za-z]*u)[ \t]*)"#));
 
 /// The byte ranges of `text` to hide, in no order and possibly overlapping.
+///
+/// [`redact_spans`] and the scan each read the text as it stands, so that neither hides from the other what announces a
+/// secret. The scan also reads it as a shell does, with continued lines joined.
 pub(crate) fn secrets_in(text: &str) -> Vec<Range<usize>> {
-    let mut spans: Vec<Range<usize>> = TOKEN.find_iter(text).map(|m| m.range()).collect();
+    let mut spans = scan(text);
+    let (joined, breaks) = join_lines(text);
+    if !breaks.is_empty() {
+        // The text as written is scanned too, so that joining lines only ever hides more. A value there that is nothing
+        // but the backslash says nothing.
+        spans.retain(|span| !text[span.clone()].trim_matches(|c: char| c == '\\' || c.is_whitespace()).is_empty());
+        // A position in `joined` is this far further on in `text`.
+        let place = |at: usize| at + breaks[..breaks.partition_point(|(from, _)| *from <= at)].last().map_or(0, |(_, removed)| *removed);
+        spans.extend(scan(&joined).into_iter().map(|span| place(span.start)..place(span.end - 1) + 1));
+    }
+    spans
+}
+
+/// `text` without its backslash-newlines, and for each one where it was and how many bytes are gone by then.
+fn join_lines(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut joined = String::with_capacity(text.len());
+    let mut breaks = Vec::new();
+    let mut done = 0;
+    let mut removed = 0;
+    for found in CONTINUED.find_iter(text) {
+        joined.push_str(&text[done..found.start()]);
+        removed += found.len();
+        breaks.push((joined.len(), removed));
+        done = found.end();
+    }
+    joined.push_str(&text[done..]);
+    (joined, breaks)
+}
+
+fn scan(text: &str) -> Vec<Range<usize>> {
+    let mut spans = redact_spans(text, &[]);
+    // What `redact` hides may have been a name: a long one with a digit. What it said cannot be judged.
+    let mut announced: Vec<Announced> = spans.iter().filter_map(|run| after_name(text, run.clone(), true)).collect();
+    spans.extend(TOKEN.find_iter(text).map(|m| m.range()));
     spans.extend(URL_USER.find_iter(text).filter_map(|m| url_password(text, m.end())));
 
-    let mut announced: Vec<Announced> = NAME.find_iter(text).filter_map(|name| after_name(text, name.range())).collect();
-    announced.extend(USER_FLAG.find_iter(text).map(|m| Announced { value: m.end(), kind: Kind::User }));
+    announced.extend(NAME.find_iter(text).filter_map(|name| after_name(text, name.range(), name.as_str() == REDACTED)));
+    let curl = text.find("curl");
+    announced.extend(USER_FLAG.captures_iter(text).filter_map(|found| {
+        let all = found.get(0)?;
+        // Other commands bundle a `u` too (`grep -ru`).
+        let bundled = found.get(1).is_some_and(|flag| flag.len() > 2);
+        (!bundled || curl.is_some_and(|at| at < all.start())).then_some(Announced { value: all.end(), kind: Kind::User })
+    }));
     announced.sort_by_key(|a| a.value);
 
     // Two readings of the quoting: a stray apostrophe (a comment, a heredoc) misleads the first, a quoted argument
@@ -98,7 +141,8 @@ fn url_password(text: &str, start: usize) -> Option<Range<usize>> {
 /// The part of a `user:password` word to hide. A `uid:gid` pair is not one.
 fn password_of(text: &str, word: Range<usize>) -> Option<Range<usize>> {
     let value = &text[word.clone()];
-    if value.starts_with(['-', '+']) {
+    // `date -u +%H:%M`.
+    if value.starts_with('+') {
         return None;
     }
     let (user, password) = value.split_once(':')?;
@@ -112,8 +156,7 @@ fn password_of(text: &str, word: Range<usize>) -> Option<Range<usize>> {
 /// Whether the name says secret, leaving out `author` and its like: asked of the forms where prose is common.
 fn says_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name == REDACTED
-        || ["token", "secret", "key", "password", "credential"].iter().any(|k| name.contains(k))
+    ["token", "secret", "key", "password", "credential"].iter().any(|k| name.contains(k))
         || name.match_indices("auth").any(|(i, _)| {
             let after = &name[i + 4..];
             !after.starts_with("or") || after.starts_with("oriz") || after.starts_with("oris")
@@ -125,7 +168,8 @@ fn spaces(text: &str) -> usize {
 }
 
 /// What follows a name: an operator and a value, a flag's value, or nothing of interest.
-fn after_name(text: &str, name: Range<usize>) -> Option<Announced> {
+/// A `hidden` name is one that was blanked, so it counts as saying secret.
+fn after_name(text: &str, name: Range<usize>, hidden: bool) -> Option<Announced> {
     let word = &text[name.clone()];
     let mut i = name.end;
     // The name may be quoted itself: `"password": x`, `'PASSWORD'=x`.
@@ -134,6 +178,14 @@ fn after_name(text: &str, name: Range<usize>) -> Option<Announced> {
     let before = spaces(&text[i..]);
     let rest = &text[i + before..];
 
+    // Ruby's and PHP's `'password' => x`.
+    // `NAME=>file` is a redirect, not one of these.
+    if let Some(after) = rest.strip_prefix("=>")
+        && (quote.is_some() || before > 0 || spaces(after) > 0)
+    {
+        let value = i + before + 2 + spaces(after);
+        return (hidden || says_secret(word)).then_some(Announced { value, kind: Kind::Keyed });
+    }
     if let Some(operator) = ["+=", ":=", "?=", "==", "="].iter().find(|o| rest.starts_with(**o)) {
         let after = i + before + operator.len();
         let gap = spaces(&text[after..]);
@@ -146,7 +198,7 @@ fn after_name(text: &str, name: Range<usize>) -> Option<Announced> {
         let key = quote.is_some() || text[..name.start].ends_with(['"', '\'']);
         // Not `auth::tests`, `auth://` or `auth.rs:42`.
         let apart = (gap > 0 || key) && !after.starts_with([':', '/']);
-        return (apart && says_secret(word)).then(|| Announced { value: i + before + 1 + gap, kind: Kind::Keyed });
+        return (apart && (hidden || says_secret(word))).then(|| Announced { value: i + before + 1 + gap, kind: Kind::Keyed });
     }
     let flag = word.starts_with("--") && before > 0 && !rest.starts_with("--") && says_secret(word);
     flag.then(|| Announced { value: i + before, kind: Kind::Flag })
@@ -232,12 +284,11 @@ fn ends_word(after: &str) -> bool {
 }
 
 /// Whether a `;` or `&` followed by `after`, inside a quoted argument, parts two settings rather than being part of a
-/// password.
+/// password: only a `name=` after it says so.
 fn parts_settings(after: &str) -> bool {
+    let after = after.trim_start_matches(' ');
     let name = after.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'));
-    after.chars().next().is_none_or(|c| c.is_whitespace() || "\"';&".contains(c))
-        || after.starts_with(r#"\""#)
-        || (name.len() < after.len() && name.starts_with('='))
+    name.len() < after.len() && name.starts_with('=')
 }
 
 /// Where the value that starts at `start`, enclosed by `outer`, ends.
@@ -295,9 +346,6 @@ fn value_end(text: &str, start: usize, outer: Option<Frame>, kind: Kind) -> usiz
                 break;
             }
             i = step(text, i, &mut open, true);
-            if kind == Kind::Keyed && open.is_empty() && text[i..].starts_with([',', '}', ']']) {
-                break;
-            }
         }
     }
     i
