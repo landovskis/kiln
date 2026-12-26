@@ -39,6 +39,7 @@ use docker_net::DockerNetworks;
 use stale::DockerStale;
 
 pub use kiln_core::sandbox::Caller;
+use kiln_core::sandbox::Guarded;
 pub use kiln_core::sandbox::{ExecOutput, ExecUser, Network, Sandbox, SandboxError, SandboxSpec, Watch};
 pub(crate) use worktree::{clone_worktree, worktree_common_dir};
 
@@ -102,6 +103,7 @@ pub trait CommandRunner {
     /// for runners that cannot stream (the test fakes), hands over the lines once the program has ended.
     fn run_watched(&self, program: &str, args: &[String], timeout: Duration, watch: &mut dyn Watch) -> Result<ExecOutput, SandboxError> {
         let output = self.run_interruptible(program, args, None, timeout)?;
+        let mut watch = Guarded::new(watch);
         output.stdout.lines().for_each(|line| watch.line(line));
         Ok(output)
     }
@@ -179,7 +181,7 @@ impl Process {
         stdin: Option<&str>,
         timeout: Duration,
         interrupted: &dyn Fn() -> bool,
-        mut watch: Option<&mut dyn Watch>,
+        watch: Option<&mut dyn Watch>,
     ) -> Result<ExecOutput, SandboxError> {
         if interrupted() {
             return Err(SandboxError::Interrupted);
@@ -206,6 +208,7 @@ impl Process {
         let deadline = Instant::now() + timeout;
         // How much of standard output `watch` has had.
         let mut delivered = 0;
+        let mut watch = watch.map(Guarded::new);
         let mut was_interrupted = false;
         let status = loop {
             match child.try_wait() {
@@ -217,7 +220,7 @@ impl Process {
                 Ok(None) if Instant::now() >= deadline => break None,
                 Ok(None) => {
                     if let Some(watch) = &mut watch {
-                        delivered = deliver_lines(&stdout.bytes, delivered, &mut **watch);
+                        delivered = deliver_lines(&stdout.bytes, delivered, watch);
                         watch.tick();
                     }
                     thread::sleep(Duration::from_millis(10));
@@ -230,7 +233,7 @@ impl Process {
             let _ = child.wait();
             kill_leftovers(program, pid);
             // What arrived since the last poll; an unfinished last line is not a line.
-            if let Some(watch) = watch {
+            if let Some(watch) = &mut watch {
                 deliver_lines(&stdout.bytes, delivered, watch);
             }
             return Err(if was_interrupted { SandboxError::Interrupted } else { SandboxError::TimedOut });
@@ -249,7 +252,7 @@ impl Process {
         // The program has ended, so what follows its last newline is a whole line too. Taken from one copy of the
         // buffer: a leftover child may still be writing.
         let stdout = stdout.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(watch) = watch {
+        if let Some(watch) = &mut watch {
             String::from_utf8_lossy(&stdout[delivered..]).lines().for_each(|line| watch.line(line));
         }
         // A signal gives no code; -1 keeps it distinct from a command's own statuses.
@@ -677,6 +680,62 @@ mod tests {
             assert_eq!(result, Err(SandboxError::Interrupted));
             assert_eq!(seen.texts(), ["a"]);
         });
+    }
+
+    /// Panics at the first call of the kind asked for, and counts the calls it gets.
+    struct Panics {
+        on_tick: bool,
+        lines: usize,
+        ticks: usize,
+    }
+
+    impl Watch for Panics {
+        fn line(&mut self, _line: &str) {
+            self.lines += 1;
+            assert!(self.on_tick, "a watcher's own bug, in line");
+        }
+        fn tick(&mut self) {
+            self.ticks += 1;
+            assert!(!self.on_tick, "a watcher's own bug, in tick");
+        }
+    }
+
+    #[test]
+    fn a_panicking_watcher_changes_nothing_and_is_not_called_again() {
+        for on_tick in [false, true] {
+            let mut seen = Panics { on_tick, lines: 0, ticks: 0 };
+            let script = strings(&["-c", "echo a; sleep 1; echo b; exit 3"]);
+            let result = Process.run_watched("sh", &script, Duration::from_secs(20), &mut seen);
+            assert_eq!(result, Ok(ExecOutput { status: 3, stdout: "a\nb\n".into(), stderr: String::new() }), "on_tick {on_tick}");
+            if on_tick {
+                // The first tick may come before or after `a` is read.
+                assert!(seen.ticks == 1 && seen.lines <= 1, "{} ticks, {} lines", seen.ticks, seen.lines);
+            } else {
+                assert_eq!(seen.lines, 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_panicking_watcher_does_not_hide_a_timeout() {
+        let mut seen = Panics { on_tick: false, lines: 0, ticks: 0 };
+        let result = Process.run_watched("sh", &strings(&["-c", "echo a; sleep 30"]), Duration::from_secs(1), &mut seen);
+        assert_eq!(result, Err(SandboxError::TimedOut));
+        assert_eq!(seen.lines, 1);
+    }
+
+    #[test]
+    fn a_runner_that_cannot_stream_guards_its_watcher_too() {
+        struct Ended;
+        impl CommandRunner for Ended {
+            fn run(&self, _program: &str, _args: &[String], _stdin: Option<&str>, _timeout: Duration) -> Result<ExecOutput, SandboxError> {
+                Ok(ExecOutput { status: 0, stdout: "a\nb\n".into(), stderr: String::new() })
+            }
+        }
+        let mut seen = Panics { on_tick: false, lines: 0, ticks: 0 };
+        let result = Ended.run_watched("x", &[], Duration::from_secs(1), &mut seen);
+        assert_eq!(result.unwrap().stdout, "a\nb\n");
+        assert_eq!(seen.lines, 1);
     }
 
     #[test]
