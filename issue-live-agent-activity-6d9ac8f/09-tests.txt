@@ -1,0 +1,116 @@
+# Recording never fails or slows a run; locked database
+
+$ cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::recorder:: store::feed::
+running 21 tests
+test store::feed::tests::a_run_noted_briefly_is_noted ... ok
+test sandbox::recorder::tests::a_message_says_which_run_it_is_about_and_nothing_the_run_did ... ok
+test store::feed::tests::a_capped_feed_stays_capped_and_keeps_its_last_action ... ok
+test sandbox::recorder::tests::actions_are_written_at_most_once_a_second ... ok
+test store::feed::tests::actions_are_numbered_across_batches ... ok
+test store::feed::tests::beginning_a_feed_drops_what_is_older_than_seven_days ... ok
+test store::feed::tests::beginning_the_same_key_again_starts_the_feed_over ... ok
+test store::feed::tests::old_actions_and_a_run_s_attempt_are_found_by_an_index ... ok
+test store::feed::tests::the_last_action_time_is_the_newest_batchs ... ok
+test store::feed::tests::withholding_deletes_the_actions_and_says_so ... ok
+test sandbox::recorder::tests::a_withheld_run_whose_feed_was_never_begun_still_says_so ... ok
+test sandbox::recorder::tests::a_feed_that_could_not_be_begun_is_begun_before_the_first_add ... ok
+test sandbox::recorder::tests::withholding_drops_what_is_pending_and_tries_again_until_it_is_done ... ok
+test sandbox::recorder::tests::the_last_batch_is_tried_again_until_it_is_stored ... ok
+test sandbox::recorder::tests::a_batch_that_could_not_be_written_goes_with_the_next ... ok
+test store::feed::tests::noting_a_run_briefly_fails_within_a_second_too ... ok
+test sandbox::recorder::tests::a_feed_never_begun_is_tried_again_at_the_end_until_it_says_it_is_withheld ... ok
+test sandbox::recorder::tests::a_feed_never_begun_keeps_no_more_than_a_run_keeps ... ok
+test sandbox::recorder::tests::a_feed_that_could_not_be_begun_is_tried_again_at_most_once_a_second ... ok
+test sandbox::recorder::tests::a_feed_withheld_after_failed_writes_stores_nothing ... ok
+test store::feed::tests::a_locked_database_fails_within_a_second ... ok
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 2089 filtered out; finished in 1.80s
+
+$ cargo test -p kiln-runtime --bin kiln-runtime -- actions_are_stored_while a_timeout_an_interrupt_and a_panic_while_the_station after_five_thousand_actions the_long_commands_are_noted clearing_a_note_outlasts
+running 6 tests
+test merge::integrate::tests::the_long_commands_are_noted_around_each_run ... ok
+test sandbox::runner::tests::recording::a_panic_while_the_station_runs_still_stores_what_was_seen ... ok
+test sandbox::runner::tests::recording::actions_are_stored_while_the_station_runs ... ok
+test sandbox::runner::tests::recording::a_timeout_an_interrupt_and_a_failed_answer_keep_the_feed ... ok
+test merge::integrate::tests::clearing_a_note_outlasts_a_lock_held_for_half_a_second ... ok
+test sandbox::runner::tests::recording::after_five_thousand_actions_the_feed_is_capped ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 2104 filtered out; finished in 0.61s
+
+# Withheld feeds are deleted
+
+$ cargo test -p kiln-runtime --bin kiln-runtime -- withh a_refused_scan a_scan_that_cannot_run the_key_in_an_output outputs_refused_for_another the_provider_keys_forms
+running 11 tests
+test store::feed::tests::withholding_deletes_the_actions_and_says_so ... ok
+test sandbox::runner_provision::tests::the_provider_keys_forms_are_masked_in_the_feed ... ok
+test sandbox::runner_provision::tests::a_scan_that_cannot_run_refuses_the_run ... ok
+test sandbox::runner_provision::tests::a_refused_scan_withholds_the_feed ... ok
+test sandbox::runner_owner::tests::the_key_in_an_output_withholds_the_feed ... ok
+test sandbox::runner_provision::tests::a_scan_that_cannot_run_keeps_the_feed ... ok
+test sandbox::runner_owner::tests::outputs_refused_for_another_reason_keep_the_feed ... ok
+test sandbox::recorder::tests::a_withheld_run_whose_feed_was_never_begun_still_says_so ... ok
+test sandbox::recorder::tests::withholding_drops_what_is_pending_and_tries_again_until_it_is_done ... ok
+test sandbox::recorder::tests::a_feed_never_begun_is_tried_again_at_the_end_until_it_says_it_is_withheld ... ok
+test sandbox::recorder::tests::a_feed_withheld_after_failed_writes_stores_nothing ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 2099 filtered out; finished in 1.42s
+$ cargo test -p kiln-gui-server --lib -- withheld
+running 1 test
+test views::activity::tests::a_withheld_feed_says_so_and_has_no_actions ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 98 filtered out; finished in 0.01s
+
+# Masking shapes
+
+$ cargo test -p kiln-core --lib -- activity::
+running 44 tests
+test activity::tests::a_flag_value_may_start_with_one_dash ... ok
+test activity::tests::a_captured_stream_yields_its_read ... ok
+test activity::tests::a_cookie_header_is_hidden_whole_and_a_private_key_by_its_body ... ok
+test activity::tests::a_hash_rocket_announces_the_value_not_its_own_head ... ok
+test activity::tests::a_hash_rocket_after_a_name_that_says_no_secret_is_read_as_equals ... ok
+test activity::tests::a_line_continuation_is_spacing ... ok
+test activity::tests::a_name_that_redact_hides_still_masks_its_value ... ok
+test activity::tests::a_keyword_before_a_flag_does_not_save_its_value ... ok
+test activity::tests::a_quote_that_closes_the_name_leaves_no_value ... ok
+test activity::tests::a_quote_around_the_whole_assignment_bounds_its_value ... ok
+test activity::tests::a_secret_across_the_cut_is_masked_first ... ok
+test activity::tests::a_spaced_value_inside_a_quoted_argument_is_masked_whole ... ok
+test activity::tests::a_subagent_event_counts_and_other_lines_do_not ... ok
+test activity::tests::a_separator_inside_quotes_ends_a_value_only_before_another_setting ... ok
+test activity::tests::a_quoted_name_still_announces_its_value ... ok
+test activity::tests::a_tool_name_is_masked_and_cut ... ok
+test activity::tests::a_subscript_and_a_proxy_user_leave_the_rest_alone ... ok
+test activity::tests::a_user_and_password_flag_loses_the_password ... ok
+test activity::tests::a_user_value_too_long_for_a_password_is_hidden_whole ... ok
+test activity::tests::awkward_quoting_does_not_leave_a_tail ... ok
+test activity::tests::bundled_short_flags_of_curl_lose_the_password ... ok
+test activity::tests::an_unterminated_value_is_masked_to_the_end ... ok
+test activity::tests::a_url_password_survives_no_redacted_scheme_and_no_slash ... ok
+test activity::tests::each_tool_records_its_main_argument ... ok
+test activity::tests::every_known_secret_is_masked_in_any_tool ... ok
+test activity::tests::credentials_are_masked_and_long_commands_cut ... ok
+test activity::tests::glob_records_the_pattern_and_path ... ok
+test activity::tests::every_extra_pattern_is_masked_whatever_its_quoting ... ok
+test activity::tests::masking_keeps_the_rest_of_the_command ... ok
+test activity::tests::keys_with_colons_and_spaced_equals_are_masked ... ok
+test activity::tests::names_and_shapes_that_only_look_like_a_credential_stay_visible ... ok
+test activity::tests::odd_lines_do_not_panic ... ok
+test activity::tests::odd_text_does_not_panic ... ok
+test activity::tests::one_event_keeps_the_order_of_its_tool_uses ... ok
+test activity::tests::other_tools_arguments_are_masked_too ... ok
+test activity::tests::overlapping_matches_give_one_mark_and_an_empty_value_none ... ok
+test activity::tests::every_secret_word_is_announced_in_every_form ... ok
+test activity::tests::substitutions_and_lists_are_part_of_the_value ... ok
+test activity::tests::the_cut_starts_one_char_over_the_limit ... ok
+test activity::tests::secret_flags_are_masked ... ok
+test activity::tests::the_window_leaves_no_half_seen_secret ... ok
+test activity::tests::the_edges_of_a_user_flag_and_the_window ... ok
+test activity::tests::no_credential_shape_reaches_an_action ... ok
+test activity::tests::a_huge_command_is_quick_and_short ... ok
+test result: ok. 44 passed; 0 failed; 0 ignored; 0 measured; 675 filtered out; finished in 1.13s
+
+# Keyed rows keep identity
+
+$ cargo test -p kiln-gui --lib -- a_row_keeps_its_key running_rows_link a_row_says_what_runs
+running 3 tests
+test overview::running::tests::a_row_keeps_its_key_while_its_ages_change ... ok
+test overview::running::tests::a_row_says_what_runs_for_how_long_and_when_it_last_acted ... ok
+test overview::running::tests::running_rows_link_agents_to_their_activity ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 235 filtered out; finished in 0.01s

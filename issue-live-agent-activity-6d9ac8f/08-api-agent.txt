@@ -1,0 +1,56 @@
+$ curl -s http://127.0.0.1:8788/api/agent/CLM-104/implement/1798322826
+{
+    "issue": "CLM-104",
+    "station": "implement",
+    "state": "Running",
+    "withheld": false,
+    "capped": false,
+    "earlier_not_shown": 0,
+    "last_action_age_secs": 53,
+    "actions": [
+        {
+            "seq": 1,
+            "at": 1798322838,
+            "tool": "Read",
+            "text": "crates/kiln-runtime/src/store/mod.rs"
+        },
+        {
+            "seq": 2,
+            "at": 1798322898,
+            "tool": "Bash",
+            "text": "cargo test -p kiln-runtime --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed --test store::feed -- --nocapture 2>&1 | tee target/test.log"
+        },
+        {
+            "seq": 3,
+            "at": 1798322988,
+            "tool": "Grep",
+            "text": "<img src=x onerror=alert(1)>"
+        },
+        {
+            "seq": 4,
+            "at": 1798323048,
+            "tool": "Bash",
+            "text": "GITHUB_TOKEN=[redacted] gh api repos/o/r && curl -u deploy:[redacted] https://example.invalid"
+        },
+        {
+            "seq": 5,
+            "at": 1798323072,
+            "tool": "Edit",
+            "text": "crates/kiln-runtime/src/store/feed.rs"
+        }
+    ]
+}
+
+$ curl -s http://127.0.0.1:8788/api/agent/CLM-106/productowner/1798317678
+{
+    "issue": "CLM-106",
+    "station": "productowner",
+    "state": {
+        "Ended": "Failed"
+    },
+    "withheld": true,
+    "capped": false,
+    "earlier_not_shown": 0,
+    "last_action_age_secs": null,
+    "actions": []
+}

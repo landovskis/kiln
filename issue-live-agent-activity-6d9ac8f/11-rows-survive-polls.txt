@@ -1,0 +1,30 @@
+Headless Google Chrome driven over DevTools against a fixture server; focus and selection set from script.
+
+OVERVIEW, Running now: focused activity link of CLM-104 implement
+  before: focused=true row="CLM-104 implement running 4 min 38 s last action 32 s ago"
+  before: rows in list: TRD-21 red gate | batch 20261226-0900 just test | CLM-104 | CLM-103 green gate
+  change: added a CLM-101 plan run older than every row (sorts above CLM-104), and a new action for CLM-104
+  waited 17 s after the change; GET /api/running requests in that time: 4
+  PASS  at least two polls
+  after:  row="CLM-104 implement running 4 min 58 s last action 17 s ago"
+  after:  rows in list: CLM-101 plan | TRD-21 red gate | batch 20261226-0900 just test | CLM-104 | CLM-103 green gate
+  PASS  new data appeared (new row)
+  PASS  ages in the kept row changed
+  PASS  link is the very same DOM node
+  PASS  its row is the very same DOM node
+  PASS  node still connected
+  PASS  link still focused (document.activeElement)
+
+ACTIVITY PAGE, CLM-104 implement: text selected in the first action row
+  before: row element <li>, selection="crates/kiln-runtime/src/store/mod.rs"
+  change: added a new action 'cargo fmt --check'
+  waited 17 s after the change; GET /api/agent/... requests in that time: 3
+  PASS  at least two polls
+  PASS  new data appeared (new action)
+  PASS  header ages changed
+  PASS  row is the very same DOM node
+  PASS  text node inside it is the very same node
+  PASS  nodes still connected
+  PASS  text still selected, inside that row : selection="crates/kiln-runtime/src/store/mod.rs"
+
+all checks passed

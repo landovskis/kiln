@@ -1,0 +1,4 @@
+$ cargo test -p kiln-runtime --bin kiln-runtime -- --exact sandbox::runner::tests::recording::a_store_that_cannot_write_leaves_the_run_unchanged
+running 1 test
+test sandbox::runner::tests::recording::a_store_that_cannot_write_leaves_the_run_unchanged ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2109 filtered out; finished in 0.62s

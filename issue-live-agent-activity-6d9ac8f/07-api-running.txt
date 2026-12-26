@@ -1,0 +1,41 @@
+$ curl -s http://127.0.0.1:8788/api/running
+{
+    "items": [
+        {
+            "issue": "TRD-21",
+            "name": "red",
+            "kind": "Gate",
+            "started_at": 1798322358,
+            "age_secs": 767,
+            "last_action_age_secs": null,
+            "finished_waiting": true
+        },
+        {
+            "issue": "batch 20261226-0900",
+            "name": "just test",
+            "kind": "Command",
+            "started_at": 1798322558,
+            "age_secs": 567,
+            "last_action_age_secs": null,
+            "finished_waiting": false
+        },
+        {
+            "issue": "CLM-104",
+            "name": "implement",
+            "kind": "Agent",
+            "started_at": 1798322826,
+            "age_secs": 299,
+            "last_action_age_secs": 53,
+            "finished_waiting": false
+        },
+        {
+            "issue": "CLM-103",
+            "name": "green",
+            "kind": "Gate",
+            "started_at": 1798323015,
+            "age_secs": 110,
+            "last_action_age_secs": null,
+            "finished_waiting": false
+        }
+    ]
+}
