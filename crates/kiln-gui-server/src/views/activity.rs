@@ -155,6 +155,23 @@ mod tests {
     }
 
     #[test]
+    fn another_repository_s_run_of_the_same_key_is_not_read() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        feed(&db, "CLM-1", true, true, Some(NOW - 6));
+        actions(&db, "CLM-1", 2);
+        note(&db, "CLM-1", STARTED, NOW + 100);
+        db.execute_batch("UPDATE station_feeds SET repo = 'o/other'; UPDATE station_actions SET repo = 'o/other'; UPDATE station_runs SET repo = 'o/other'")
+            .unwrap();
+        assert_eq!(get(&app(&dir), &format!("/api/agent/CLM-1/implement/{STARTED}")).0, 404);
+        // Its own run, noted and never fed, takes nothing from the other's feed.
+        note(&db, "CLM-1", STARTED, NOW + 100);
+        let got = activity(&dir, &format!("CLM-1/implement/{STARTED}"));
+        assert_eq!((got.withheld, got.capped, got.last_action_age_secs, got.actions.len()), (false, false, None, 0));
+        assert_eq!(get(&app(&dir), "/api/running").1["items"][0]["kind"], "Command");
+    }
+
+    #[test]
     fn a_database_without_the_feed_tables_reads_as_empty() {
         let dir = TempDir::new();
         let db = db(&dir);

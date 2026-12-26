@@ -353,7 +353,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
