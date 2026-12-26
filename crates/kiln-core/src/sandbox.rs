@@ -14,6 +14,8 @@ pub enum Network {
     None,
     /// Exactly these package-registry hosts (`host` or `host:port`), for the fetch step.
     Registries(Vec<String>),
+    /// The model provider and the two crates.io download hosts, for the implementer's run: it may add a crate.
+    ProviderAndCrates,
     /// The model provider only, as the station sandboxes have it. As a `set_network` target: from a sandbox created with `Registries`, the registry rules removed
     /// and the provider still allowed (RULING 12).
     #[default]

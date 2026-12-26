@@ -2,7 +2,7 @@
 //! tools (cargo, node, just) and need a database (the sandbox's own on the shared Postgres, which `Sandbox::create` makes), so
 //! their sandbox is made the way a gate's is: created with the package
 //! registries, provisioned (`provision.sh <role>`), the locked dependencies fetched by the restricted user, and then the registries
-//! taken away again so that the provider is the only site left (RULING 12 of the task 12 report: `set_network(Provider)` from a
+//! taken away again so that the provider is the only site left (for the implementer, the two crates.io download hosts too) (RULING 12 of the task 12 report: `set_network(Provider)` from a
 //! sandbox created with registries). Only then does the model run.
 //!
 //! The provider's API key is in no sandbox (the proxy adds it). `runner_scan` still looks for its values in what leaves, so the key's
@@ -19,10 +19,13 @@ use crate::gates::sandbox::{
     place_workspace,
 };
 use crate::gates::sandbox::{BUILD_ENV, CARGO_HOME, RUSTUP_HOME, Stop};
+use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
+use crate::sandbox::docker_net::PROXY_CONTAINER;
 use crate::sandbox::runner::{StationJob, clip, describe, interrupted_run, setup_commands, work_item};
 use crate::sandbox::runner_scan::{KeyForms, refused_run};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
+use kiln_core::provider::Station;
 
 /// The role `provision.sh` is given: which tools the sandbox gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,8 +143,11 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     if interrupted() {
         return Err(interrupted_run());
     }
-    // From here the provider is the only site reachable. If that cannot be shown, the model never runs.
-    if let Err(e) = sandbox.set_network(name, &Network::Provider) {
+    // From here the provider is the only site reachable, and for the implementer the two crates.io download hosts as well: a
+    // plan may name a crate the lock does not have yet. If that cannot be shown, the model never runs.
+    let crates = job.station == Station::Implement;
+    let network = if crates { Network::ProviderAndCrates } else { Network::Provider };
+    if let Err(e) = sandbox.set_network(name, &network) {
         return Err(
             stopped(&e).unwrap_or_else(|| refuse("the network", &format!("the network could not be limited to the provider: {}", describe(&e)), secrets))
         );
@@ -155,6 +161,10 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
         ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
     ];
     env.extend(BUILD_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
+    // Cargo alone is pointed at the proxy: nothing else the model runs is told of a way out.
+    if crates {
+        env.push(("CARGO_HTTP_PROXY".to_string(), format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}")));
+    }
     // The scratch folder of a station that returns pictures: new, owned by the model's user, before the model runs.
     if let Some(dir) = provisioning.out_dir {
         crate::sandbox::runner_owner::make_dir(sandbox, name, uid, dir).map_err(|r| match r {
@@ -176,7 +186,7 @@ mod tests {
     use crate::store::Store;
     use kiln_core::accept_verdict::OWNER_SCHEMA;
     use kiln_core::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
-    use kiln_core::provider::{Outcome, Station};
+    use kiln_core::provider::Outcome;
     use std::cell::RefCell;
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -254,6 +264,7 @@ mod tests {
             Call::Create(_) => "create".into(),
             Call::SetNetwork(_, Network::Registries(_)) => "network registries".into(),
             Call::SetNetwork(_, Network::Provider) => "network provider".into(),
+            Call::SetNetwork(_, Network::ProviderAndCrates) => "network provider and crates".into(),
             Call::SetNetwork(_, Network::None) => "network none".into(),
             Call::Exec { user, argv, .. } => {
                 let who = match user {
@@ -323,7 +334,7 @@ mod tests {
             "root find".into(),
             "user cargo".into(),
             "user npm".into(),
-            "network provider".into(),
+            "network provider and crates".into(),
             "root pg_isready".into(),
             "user claude".into(),
         ];
@@ -398,7 +409,7 @@ mod tests {
             ("find", Box::new(|f| f.exec_fails = Some(("find".into(), 1)))),
             ("cargo fetch", Box::new(|f| f.exec_fails = Some(("cargo".into(), 101)))),
             ("npm ci", Box::new(|f| f.exec_fails = Some(("npm".into(), 1)))),
-            ("the provider-only network", Box::new(|f| f.network_fails = vec![Network::Provider])),
+            ("the provider-only network", Box::new(|f| f.network_fails = vec![Network::ProviderAndCrates])),
             ("the database is not reached", Box::new(|f| f.exec_fails = Some(("pg_isready".into(), 2)))),
         ];
         for (what, set) in failures {
@@ -527,17 +538,42 @@ mod tests {
         }
     }
 
+    /// The `CARGO_HTTP_PROXY` of the model's run, if it has one.
+    fn cargo_proxy(fake: &Fake) -> Option<String> {
+        let env = fake.calls().into_iter().find_map(|c| match c {
+            Call::Exec { argv, env, .. } if argv[0] == "timeout" => Some(env),
+            _ => None,
+        });
+        env.expect("the model ran").into_iter().find(|(k, _)| k == "CARGO_HTTP_PROXY").map(|(_, v)| v)
+    }
+
+    #[test]
+    fn only_the_implementer_keeps_the_crate_hosts_and_cargos_way_to_them() {
+        let (_dir, store) = new_store();
+        let fake = implementer_fake();
+        run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        assert_eq!(cargo_proxy(&fake).as_deref(), Some("http://kiln-proxy:3128"));
+        for (station, role) in [(Station::TestWriter, Role::Gate), (Station::ProductOwner, Role::App)] {
+            let fake = Fake::answering(done(stream("{}", "[]", false, "ok")));
+            run_provisioned(&fake, &store, station, role);
+            let last = fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).next_back();
+            assert_eq!(last, Some(Network::Provider), "{station:?}");
+            assert_eq!(cargo_proxy(&fake), None, "{station:?}");
+        }
+    }
+
     #[test]
     fn the_provider_is_the_only_site_reachable_after_fetching() {
         let (_dir, store) = new_store();
         let fake = implementer_fake();
         run_provisioned(&fake, &store, Station::Implement, Role::Gate);
         let networks: Vec<Network> = fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).collect();
-        // Registries while fetching, then the provider alone: never `none` (the provider would be cut) and never a way back.
-        assert_eq!(networks, [Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()), Network::Provider]);
+        // Registries while fetching, then the provider and the crate hosts: never `none` (the provider would be cut) and never a
+        // way back.
+        assert_eq!(networks, [Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()), Network::ProviderAndCrates]);
         let list = labels(&fake);
         let (cargo, npm, provider, claude) =
-            (position(&list, "user cargo"), position(&list, "user npm"), position(&list, "network provider"), position(&list, "user claude"));
+            (position(&list, "user cargo"), position(&list, "user npm"), position(&list, "network provider and crates"), position(&list, "user claude"));
         assert!(cargo < provider && npm < provider && provider < claude, "{list:#?}");
         // The names the transition is asked about are the sandbox's own.
         let names: std::collections::HashSet<String> =
@@ -581,7 +617,8 @@ mod tests {
                 "RUSTUP_HOME",
                 "CARGO_INCREMENTAL",
                 "CARGO_PROFILE_DEV_DEBUG",
-                "CARGO_PROFILE_TEST_DEBUG"
+                "CARGO_PROFILE_TEST_DEBUG",
+                "CARGO_HTTP_PROXY"
             ]
         );
         assert!(without.iter().all(|e| with.contains(e)));

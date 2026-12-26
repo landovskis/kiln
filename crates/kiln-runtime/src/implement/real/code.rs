@@ -2,7 +2,8 @@
 //! child module.
 //!
 //! The red test-writer runs the branch's code (it compiles it and sees its tests fail), so its sandbox is provisioned like the
-//! gate's, with the gate's role: registries and fetch first, then the model's provider alone. What provisioning needs of the
+//! gate's, with the gate's role: registries and fetch first, then the model's provider alone (the implementer, whose sandbox is made the same way, keeps the crates.io download
+//! hosts too). What provisioning needs of the
 //! host is the gate sandbox's settings (`[implement.gate_sandbox]`), the main checkout (mounted read-only) and the issue's port.
 
 use std::path::Path;
@@ -435,7 +436,7 @@ mod tests {
         assert!(written.bundle.is_some());
         let calls = fake.calls();
         let networks: Vec<&Network> = calls.iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).collect();
-        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::Provider), "{networks:?}");
+        assert!(matches!(networks.first(), Some(Network::Registries(_))) && networks.last() == Some(&&Network::ProviderAndCrates), "{networks:?}");
         let claude = calls
             .iter()
             .find_map(|c| match c {

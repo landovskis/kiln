@@ -5,7 +5,7 @@
 #
 # Input: {
 #   caller:  {work_item, role ("gate" | "station"), name, container},
-#   request: {state ("Registries" | "Provider" | "None"), host, port, method, path},
+#   request: {state ("Registries" | "Provider" | "ProviderAndCrates" | "None"), host, port, method, path},
 #   usage:   {container: {requests_hour, tokens_day}, work_item: {requests_hour, tokens_day}},
 # }
 # `work_item` is null, absent or empty for a caller with no work item; only the container's usage is then judged.
@@ -40,12 +40,29 @@ permitted if {
 	input.request.host in data.registries
 }
 
+# The implementer's run may add a crate. Both hosts only serve downloads.
 permitted if {
-	input.request.state == "Provider"
+	input.request.state == "ProviderAndCrates"
+	input.caller.role == "station"
+	input.request.method == "CONNECT"
+	input.request.port == 443
+	input.request.host in data.crate_hosts
+}
+
+provider_states := {"Provider", "ProviderAndCrates"}
+
+permitted if {
+	input.request.state in provider_states
 	input.caller.role == "station"
 	input.request.host == data.provider_host
 	input.request.port == 443
 	sprintf("%s %s", [input.request.method, input.request.path]) in data.provider_paths
+}
+
+crate_download if {
+	input.request.state == "ProviderAndCrates"
+	input.request.method == "CONNECT"
+	input.request.host in data.crate_hosts
 }
 
 # The first reason that applies: quotas, then the state's own rules. None when the request is not refused for a specific cause.
@@ -67,14 +84,19 @@ refusal := "usage unavailable" if {
 } else := "registry request must be a CONNECT to port 443" if {
 	input.request.state == "Registries"
 	not permitted
+} else := "host not in registries" if {
+	input.request.state == "ProviderAndCrates"
+	input.request.method == "CONNECT"
+	not input.request.host in data.crate_hosts
 } else := "provider not allowed for a gate" if {
-	input.request.state == "Provider"
+	input.request.state in provider_states
 	input.caller.role == "gate"
 } else := "host not allowed for the provider state" if {
-	input.request.state == "Provider"
+	input.request.state in provider_states
 	input.request.host != data.provider_host
+	not crate_download
 } else := "provider request not allowed" if {
-	input.request.state == "Provider"
+	input.request.state in provider_states
 	not permitted
 } else := "not allowed" if {
 	not permitted

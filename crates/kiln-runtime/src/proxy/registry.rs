@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum State {
     Registries,
     Provider,
+    ProviderAndCrates,
     None,
 }
 

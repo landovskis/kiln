@@ -569,6 +569,11 @@ deploy loops read them unchanged.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
+  **Crates:** the implementer alone also reaches `crate_hosts` in the policy's `data.json` (`index.crates.io` and
+  `static.crates.io`, which only serve downloads), and Cargo is pointed at the proxy (`CARGO_HTTP_PROXY`), so it can add a
+  crate its plan names. The proxy checks only the host a connection asks for, not what is sent inside it, so this is one more
+  way out of a sandbox that runs the model. The policy is read from `[sandbox] policy_dir`: it must be as new as the daemon,
+  or the implementer's sandbox is refused.
   **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value in
   the exported commits, the answer and the product owner's files, and the run fails if it is there. It finds the value as it
   is, reversed, in hex (upper or lower case) and in base64 at any alignment. It cannot see a value that is split up,

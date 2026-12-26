@@ -125,7 +125,7 @@ fn serve(
     let Some(reg) = registry.by_address(peer.ip()) else {
         return refuse(stream, 403, "Forbidden", "the caller is not registered");
     };
-    if reg.state != State::Provider {
+    if !matches!(reg.state, State::Provider | State::ProviderAndCrates) {
         return refuse(stream, 403, "Forbidden", "the caller may not reach the provider now");
     }
     if !head.target.starts_with('/') {
@@ -751,6 +751,14 @@ mod tests {
         assert_eq!(decider.asked().len(), 1);
         assert_untouched(&provider);
         assert_eq!(counts(&outcome.usage, &gate), Counts::default());
+    }
+
+    #[test]
+    fn a_caller_in_provider_and_crates_reaches_the_provider_as_the_policy_says() {
+        let provider = closed_port();
+        let decider = Fake::allowing();
+        ask(&registry(State::ProviderAndCrates), &decider, &upstream(provider), &post("/v1/messages", "", "{}"));
+        assert_eq!(decider.asked().iter().map(|r| r.state).collect::<Vec<_>>(), [State::ProviderAndCrates]);
     }
 
     #[test]
