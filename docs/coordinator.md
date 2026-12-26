@@ -467,8 +467,8 @@ The daemon records where every issue is (the shadow pass, `shadow once`, in ever
 `kiln-gui` is a read-only view of the stored line: overview, attention list, a project's pipeline (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
-deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order)
-and health. Old `#/line/...` links open the pipeline. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
+deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
+an agent run's activity (below) and health. Old `#/line/...` links open the pipeline. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
 `kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
 
@@ -504,12 +504,82 @@ launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui
 Then open `http://127.0.0.1:<port>/`.
 
 To look at the GUI without a real store, write a fixture database and a matching config (it refuses to overwrite a file,
-reads nothing real, and `--stale` makes the newest decision two hours old):
+reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
+withheld feed, whose leases last six hours:
 
 ```
 cargo run -p kiln-gui-server --example make_fixture --features test-support -- /path/fixture.db
 kiln-gui --config /path/kiln-gui.fixture.toml
 ```
+
+### Running now and agent activity
+
+**This has not yet been proven on a real agent run.** It is tested with fakes and looked at over the fixture database.
+That output streams through `docker exec` was checked with `sh`, not with Claude Code.
+
+The overview starts with "Running now", oldest first:
+
+- each agent run of the configured repository, with how long it has been running and the age of its last action;
+- each gate or build step of the implement loop. A step's record names no repository, so every step is listed. A
+  background step that has ended but has not been collected says "finished, waiting to be collected";
+- the merge loop's `just db`, `npm ci`, `just test` and `just format-check`, as `batch <stamp>`.
+
+Other short work (pushes, API calls, deploy probes) is not listed. A row comes from a lease, not from a look at the
+process: an agent's or a merge command's lasts its timeout plus 5 minutes (an agent's is renewed about once a minute), so
+one whose Kiln died stays listed until then. If clearing the note fails, the list can show a run that its activity page
+already reports as ended.
+
+An agent's name in the list, and "Actions" beside each attempt on the issue page, open its activity page
+(`#/agent/<issue>/<station>/<started_at>`): the run's state, then its actions, oldest first, with times in UTC (no date).
+An action is a tool name with its main argument: the whole command for Bash, the path for Read, Edit, Write and
+NotebookEdit, the pattern and path for Grep and Glob, the URL or query for WebFetch and WebSearch, and nothing for other
+tools. Command output, agent messages and tool results are not recorded; text written inside a command (a heredoc, say)
+is part of the command and is. Gate, build and merge commands have no feed. Both pages refresh every 5 seconds and say
+when what they show has stopped updating.
+
+How much is kept:
+
+- A feed is kept for at least 7 days from the run's start, including failed, timed-out and interrupted runs. Older feeds
+  are deleted only when another agent run starts, so a quiet Kiln keeps them longer.
+- A run keeps its first 5000 actions, and the page says when later ones were left out. The page shows the newest 500 and
+  says how many earlier ones it does not show.
+- An action's text is cut at 2000 characters. Of a command over 16 KiB, only the start is examined and kept.
+- Recording never fails or changes a run. A write waits only briefly for the database, so actions can be lost; the run's
+  first failed write is reported on stderr.
+
+A feed is **withheld** (its actions deleted, and the page says why) when a station that runs with the provider's API key
+has its answer or commits refused by the credential scan, or the key is found in one of its output files. The scan does
+not examine the commands themselves, and a run that times out or is interrupted is not scanned. The check of output files
+stops at the first file it refuses: if that is for another reason (not a picture, too large), a key in a later file is
+not looked for and the feed is kept. If deleting a withheld feed fails five times, stderr says it may still be shown.
+
+#### Masking
+
+Actions are masked before they are stored. **Masking works by pattern and cannot catch every secret. Treat the pages, and
+Kiln's database, as able to contain one.** It replaces with `[redacted]`:
+
+- the secrets Kiln knows for the job, and the provider key's forms, as they are when the agent starts;
+- `sk-` keys, and any run of 32 or more of letters, digits, `.`, `_` and `-` that holds both a letter and a digit (so
+  full commit ids and long dated file names are hidden too);
+- `ghp_`, `ghs_`, `gho_`, `ghu_`, `github_pat_` and `lin_api_` tokens;
+- the value given to a name or long flag containing token, secret, key, password, credential or auth (`NAME=value`,
+  `"key": value`, `--password value`), and what follows words such as `Bearer`;
+- the password in `curl -u user:password` and in `scheme://user:password@host`.
+
+Known to stay visible:
+
+- short options of other programs: `mysql -p`, `sshpass -p`, `redis-cli -a`, `lftp -uadmin,password`, and a password
+  attached to bundled curl flags (`curl -suabu1:1234`);
+- names without those words: `PGPASS=`, `MYSQL_PWD=`, `DB_PASS=`, `PASSPHRASE=`, `--passphrase`, `-pass pass:...`;
+- a secret that nothing announces: piped or positional (`echo hunter2 | docker login --password-stdin`,
+  `vault login s.abc123`), in a cookie header, a `?sig=` query or a webhook address;
+- an unannounced value that is short or letters only, an AWS access key id, `curl -u` with digits for both user and
+  password, and a key split by `/` or `+` into pieces under 32 characters;
+- `AUTHORITY => value`;
+- a password in an address that reads like a port and path (`https://user:12/ab@host`);
+- the rest of a value after a space in `PASSWORD=${X:-a b}`, or after a comment or `case` inside `$(...)`;
+- a provider key replaced while the run is going (only the value known at its start is matched);
+- the tool's name, which is stored unmasked and uncut.
 
 Security:
 

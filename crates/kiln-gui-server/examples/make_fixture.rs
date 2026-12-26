@@ -10,12 +10,16 @@
 //! decision two hours old instead (the GUI then warns that its data may be old). The config has three projects (one
 //! paused), port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `kiln-gui/dist`.
 //! Nothing is read from a real database and nothing touches the network.
+//!
+//! For "Running now" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
+//! to be collected, a merge command and a run whose feed is withheld. Their leases last six hours.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kiln_core::activity::actions_in;
 use kiln_gui_server::testdb;
 use rusqlite::{Connection, params};
 
@@ -197,6 +201,7 @@ fn attempts() -> Vec<Attempt> {
         ("CLM-105", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built and gated.".into(), 16 * HOUR),
         ("CLM-105", "review", "claude", Some("claude-opus-4-7"), "succeeded", "No findings at the head.".into(), 3 * HOUR),
         ("CLM-106", "build", "claude", Some("claude-sonnet-5-5"), "failed", HOSTILE_IMG.into(), 100 * MIN),
+        ("CLM-106", "productowner", "claude", Some("claude-sonnet-5-5"), "failed", "the outputs were refused (outputs)".into(), 80 * MIN),
         ("TRD-21", "build", "claude", Some("claude-sonnet-5-5"), "succeeded", "Built.".into(), 22 * HOUR),
         ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "Rejected: the limits row hides the merge note.".into(), 10 * HOUR),
         ("TRD-21", "review", "claude", Some("claude-opus-4-7"), "failed", "\"quoted\" & <b>bold</b> notes in the finding.".into(), 9 * HOUR),
@@ -363,6 +368,62 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
     .unwrap();
 }
 
+/// A token of no use to anyone, long enough to be taken for one: it shows what masking looks like.
+const FAKE_TOKEN: &str = "ghp_fixtureFIXTUREfixtureFIXTURE1234";
+
+/// What is running at `now`, and one ended run whose feed was withheld. `existing` is a file that exists: it stands for
+/// the exit file of a gate that has finished.
+fn write_running(db: &Connection, now: i64, newest: i64, existing: &Path) {
+    let lease = now + 6 * HOUR;
+    for (issue, station, age) in [("CLM-104", "implement", 4 * MIN + 12), ("batch 20261226-0900", "just test", 8 * MIN + 40)] {
+        db.execute(
+            "INSERT INTO station_runs (repo, issue, station, started_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![REPO, issue, station, now - age, lease],
+        )
+        .unwrap();
+    }
+    for (issue, gate, age, verdict) in [("CLM-103", "green", MIN + 3, None), ("TRD-21", "red", 12 * MIN, Some(existing.display().to_string()))] {
+        db.execute(
+            "INSERT INTO steps (issue, step, head, pid, started_at, expires_at, heavy, verdict_path) VALUES (?1, ?2, '9f3c2ab41d', 0, ?3, ?4, 1, ?5)",
+            params![issue, gate, now - age, lease, verdict],
+        )
+        .unwrap();
+    }
+
+    let long = format!("cargo test -p kiln-runtime {}-- --nocapture 2>&1 | tee target/test.log", "--test store::feed ".repeat(12));
+    let secret = format!("GITHUB_TOKEN={FAKE_TOKEN} gh api repos/o/r && curl -u deploy:{FAKE_TOKEN} https://example.invalid");
+    let actions = [
+        (240, "Read", "file_path", "crates/kiln-runtime/src/store/mod.rs".to_string()),
+        (180, "Bash", "command", long),
+        (90, "Grep", "pattern", "<img src=x onerror=alert(1)>".to_string()),
+        (30, "Bash", "command", secret),
+        (6, "Edit", "file_path", "crates/kiln-runtime/src/store/feed.rs".to_string()),
+    ];
+    let started = now - (4 * MIN + 12);
+    db.execute(
+        "INSERT INTO station_feeds (repo, issue, station, run_started_at, withheld, capped, last_action_at) VALUES (?1, 'CLM-104', 'implement', ?2, 0, 0, ?3)",
+        params![REPO, started, now - 6],
+    )
+    .unwrap();
+    for (seq, (ago, tool, key, text)) in (1i64..).zip(&actions) {
+        let line = serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": tool, "input": {*key: text}}]}});
+        // Masked by the code the runner uses, so the page shows what it would really show.
+        let action = actions_in(&line.to_string(), &[]).remove(0);
+        db.execute(
+            "INSERT INTO station_actions (repo, issue, station, run_started_at, seq, at, tool, text) VALUES (?1, 'CLM-104', 'implement', ?2, ?3, ?4, ?5, ?6)",
+            params![REPO, started, seq, now - ago, action.tool, action.text],
+        )
+        .unwrap();
+    }
+
+    // `attempts` holds the matching attempt, which links the issue page to this run.
+    db.execute(
+        "INSERT INTO station_feeds (repo, issue, station, run_started_at, withheld, capped) VALUES (?1, 'CLM-106', 'productowner', ?2, 1, 0)",
+        params![REPO, newest - 80 * MIN - 8 * MIN],
+    )
+    .unwrap();
+}
+
 fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
         "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
@@ -404,6 +465,7 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
     let db = testdb::full(&db_path);
     db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
     write_rows(&db, now, newest);
+    write_running(&db, now, newest, &std::path::absolute(&db_path).map_err(|e| e.to_string())?);
     db.execute_batch("COMMIT").map_err(|e| e.to_string())?;
     drop(db);
 
