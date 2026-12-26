@@ -184,20 +184,23 @@ fn feed_row(db: &Connection, repo: &str, issue: &str, station: &str, started_at:
     .optional()
 }
 
-/// The run's newest `limit` actions, oldest first, and how many it has in all.
+const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
+    WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5";
+
+/// The run's newest `limit` actions, oldest first, and how many it has in all. Call inside a transaction, so that the
+/// two agree.
 fn newest_actions(db: &Connection, repo: &str, issue: &str, station: &str, started_at: i64, limit: u32) -> rusqlite::Result<(Vec<StoredAction>, u32)> {
-    let mut stmt = db.prepare(
-        "SELECT seq, at, tool, text, COUNT(*) OVER () FROM station_actions \
-         WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5",
-    )?;
-    let mut total = 0;
+    let mut stmt = db.prepare(NEWEST_ACTIONS)?;
     let mut actions = stmt
-        .query_map(params![repo, issue, station, started_at, limit], |r| {
-            total = r.get(4)?;
-            Ok(StoredAction { seq: r.get(0)?, at: r.get(1)?, tool: r.get(2)?, text: r.get(3)? })
-        })?
+        .query_map(params![repo, issue, station, started_at, limit], |r| Ok(StoredAction { seq: r.get(0)?, at: r.get(1)?, tool: r.get(2)?, text: r.get(3)? }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     actions.reverse();
+    // Counted on its own: the key's index answers it without reading an action.
+    let total = db.query_row(
+        "SELECT COUNT(*) FROM station_actions WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4",
+        params![repo, issue, station, started_at],
+        |r| r.get(0),
+    )?;
     Ok((actions, total))
 }
 
@@ -566,6 +569,18 @@ mod tests {
         let reader = Reader::open(&dir.db());
         let attempts = reader.recent_attempts("o/r", 2).unwrap();
         assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![30, 20]);
+    }
+
+    /// A poll holds the writers' lock out while it reads, so the newest actions must come straight off the key's index:
+    /// a sort or a window over the whole feed reads every action's text first.
+    #[test]
+    fn the_newest_actions_are_read_without_going_through_the_whole_feed() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {NEWEST_ACTIONS}")).unwrap();
+        let plan: Vec<String> = stmt.query_map(params!["o/r", "CLM-1", "implement", 1, 500], |r| r.get(3)).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert!(plan[0].starts_with("SEARCH station_actions USING INDEX"), "{plan:?}");
     }
 
     #[test]

@@ -15,7 +15,9 @@ pub fn activity(app: &App, issue: &str, station: &str, started_at: i64) -> Resul
     let Some(run) = app.reader.agent_run(&app.config.repo, issue, station, started_at, SHOWN)? else {
         return Ok(None);
     };
-    // The attempt is recorded before the note is cleared, so it wins over a note still there.
+    // The attempt is recorded before the note is cleared, so it wins over a note still there. A run started again within
+    // the same second has the same key and reads as ended until its own attempt is recorded. Letting the note win instead
+    // would show a finished run whose note could not be cleared as running until the note expires.
     let state = match (&run.outcome, run.noted_until) {
         (Some(text), _) => AgentState::Ended(outcome(text)),
         (None, Some(expires_at)) if expires_at > now => AgentState::Running,
@@ -138,8 +140,7 @@ mod tests {
         note(&db, "CLM-4", STARTED + 1, NOW + 100);
         assert_eq!(state("CLM-4"), AgentState::Unknown);
         // A command: noted, never fed.
-        note(&db, "batch%201", STARTED, NOW + 100);
-        db.execute("UPDATE station_runs SET issue = 'batch 1' WHERE issue = 'batch%201'", []).unwrap();
+        note(&db, "batch 1", STARTED, NOW + 100);
         assert_eq!(state("batch%201"), AgentState::Running);
     }
 
