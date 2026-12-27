@@ -1,4 +1,4 @@
-//! "Running now" on the Overview: agent runs, gate steps and the merge loop's long commands.
+//! The "Running" card of the Overview: agent runs, gate steps and the merge loop's long commands.
 
 use kiln_api::{Running, RunningItem, RunningKind};
 use kiln_ui::{Record, RecordList};
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn a_row_says_what_runs_for_how_long_and_when_it_last_acted() {
         let h = render(&feed(&sample::running()));
-        assert!(said(&h).starts_with("Running now"), "{h}");
+        assert!(said(&h).starts_with("Running"), "{h}");
         let rows = rows(&h);
         assert_eq!(rows.len(), 3);
         for (row, wanted) in rows.iter().zip([

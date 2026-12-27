@@ -467,13 +467,23 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-gui` is a read-only view of the stored line: overview (what waits for you and what to check first), a project's pipeline (its
+`kiln-gui` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), a project's pipeline (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
 an agent run's activity (below) and health. Old `#/line/...` links open the pipeline. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
 `kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
+
+The overview has three cards:
+
+- **Recently Completed**: the configured projects' issues that reached Done in the last 7 days, newest first. The time is
+  when a shadow pass first saw the issue done, so it is only as precise as the recording above. An issue the store never
+  saw unfinished is not listed, as when it was done is not known: so one done before the store existed, or between two
+  passes after it was created. An issue with a merged PR waits for its deploy before it is listed. Canceled and
+  duplicate issues are not read, though one changed to either after it was listed as done stays for the 7 days.
+- **Needs Attention**: what waits for your decision or approval, then what to check.
+- **Running**: below.
 
 Build the front end (once: `cargo install trunk --locked`), from the repository root:
 
@@ -515,12 +525,12 @@ cargo run -p kiln-gui-server --example make_fixture --features test-support -- /
 kiln-gui --config /path/kiln-gui.fixture.toml
 ```
 
-### Running now and agent activity
+### Running and agent activity
 
 **This has not yet been proven on a real agent run.** It is tested with fakes and looked at over the fixture database.
 That output streams through `docker exec` was checked with `sh`, not with Claude Code.
 
-Near the top of the overview, under when the line last recorded anything, "Running now" lists, oldest first:
+The overview's "Running" card lists, oldest first:
 
 - each agent run of the configured repository, with how long it has been running and the age of its last action;
 - each gate or build step of the implement loop, only while the step's own lease is unexpired. A step's record names no

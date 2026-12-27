@@ -1,6 +1,7 @@
 //! Reads the coordinator's SQLite store without ever writing to it. Every call opens the file read-only, so a
 //! file that is not there yet is an empty state, and nothing here can create or change it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -286,6 +287,22 @@ impl Reader {
                  ORDER BY d.project_id, d.identifier",
                 &[&repo],
             )
+        })
+    }
+
+    /// The issues of `repo` whose newest decision is `Closed`, each with the time of the first `Closed` one since it
+    /// was last anywhere else. One only ever seen `Closed` is left out: when it was done is not known.
+    pub fn completed_at(&self, repo: &str) -> Result<BTreeMap<String, i64>, ReadError> {
+        self.read(|db| {
+            // Grouped once: the table grows with every pass.
+            let mut stmt = db.prepare(
+                "WITH l AS (SELECT identifier, MAX(CASE WHEN place <> 'Closed' THEN at END) AS open_at \
+                            FROM decisions WHERE repo = ?1 GROUP BY identifier) \
+                 SELECT d.identifier, MIN(d.at) FROM decisions d JOIN l ON l.identifier = d.identifier \
+                 WHERE d.repo = ?1 AND d.at > l.open_at GROUP BY d.identifier",
+            )?;
+            let rows = stmt.query_map(params![repo], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect()
         })
     }
 
@@ -590,6 +607,32 @@ mod tests {
         assert_eq!(rows[1].identifier, "CLM-2");
         assert_eq!(rows[1].pr, None);
         assert_eq!(Reader::open(&dir.db()).newest_decision_at("o/r"), Ok(Some(300)));
+    }
+
+    #[test]
+    fn completed_at_is_the_first_closed_time_of_the_latest_closed_run() {
+        let dir = TempDir::new();
+        assert_eq!(Reader::open(&dir.db()).completed_at("o/r"), Ok(Default::default()));
+        let db = testdb::full(&dir.db());
+        for (issue, place, at) in [
+            ("CLM-1", "Plan", 10),
+            ("CLM-1", "Closed", 20),
+            ("CLM-1", "Closed", 30),
+            ("CLM-2", "Closed", 10),
+            ("CLM-2", "Plan", 20),
+            ("CLM-2", "Closed", 40),
+            ("CLM-2", "Closed", 50),
+            ("CLM-3", "Closed", 10),
+            ("CLM-3", "Plan", 20),
+        ] {
+            testdb::decision(&db, "o/r", issue, place, "—", at);
+        }
+        // Done before the store first saw it, then read again after an edit: when it was done is not known.
+        testdb::decision(&db, "o/r", "CLM-4", "Closed", "—", 60);
+        testdb::decision(&db, "o/r", "CLM-4", "Closed", "—", 70);
+        testdb::decision(&db, "o/other", "CLM-9", "Closed", "—", 10);
+        let got = Reader::open(&dir.db()).completed_at("o/r").unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), [("CLM-1".to_string(), 20), ("CLM-2".to_string(), 40)]);
     }
 
     #[test]

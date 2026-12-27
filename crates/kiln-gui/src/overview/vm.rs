@@ -1,12 +1,13 @@
 //! The Overview view-model: plain strings and flags, no DOM.
 
-use kiln_api::{AttentionRow, Counted, Overview, Waiting};
+use kiln_api::{Overview, Waiting};
 
 use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
-use crate::shared::limits::{LimitsVm, limits_vm};
 use crate::shared::router::Route;
 use crate::shared::rows::{RowVm, row_vm};
+use crate::shared::strings;
+use crate::shared::time::utc_text;
 
 /// Shown on rows that wait for an approval. Plain text: nothing here approves anything.
 pub const APPROVE_ON_GITHUB: &str = "Approve on GitHub";
@@ -22,13 +23,12 @@ pub struct OverviewPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverviewVm {
     pub freshness: Freshness,
-    pub projects: Vec<ProjectCard>,
-    pub limits: LimitsVm,
+    /// Issues done lately, newest first.
+    pub completed: Vec<CompletedItem>,
+    /// What waits for a person.
     pub waiting: Vec<WaitingItem>,
-    /// What a person should look at; `None` when there is nothing.
-    pub check: Option<GroupVm>,
-    /// What is held up and needs nobody; `None` when there is nothing.
-    pub no_action: Option<GroupVm>,
+    /// What a person should look at.
+    pub check: Vec<RowVm>,
     /// Said when issues belong to projects the GUI configuration does not list.
     pub unlisted: Option<String>,
     /// Said when no project is configured.
@@ -36,28 +36,14 @@ pub struct OverviewVm {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct ProjectCard {
-    pub name: String,
-    /// `#/pipeline/<name>`.
-    pub href: String,
-    /// "Active" or "Paused", always written.
-    pub state: &'static str,
-    /// "2/5".
-    pub loops_in_flight: String,
-    pub prs_awaiting: String,
-    pub waiting: String,
-    pub now: Vec<NowRow>,
-}
-
-/// One issue a loop is working on: its key and title (the key again when there is no title), where it links, and where it is.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NowRow {
+pub struct CompletedItem {
     pub key: String,
+    /// The title, or the key when there is none.
     pub title: String,
     pub href: String,
-    pub what: String,
-    /// The task within the phase, when one is known ("green gate running", "testwriter failed").
-    pub task: Option<String>,
+    pub project: String,
+    /// "completed 2024-02-29 13:40 UTC".
+    pub when: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,25 +60,9 @@ pub struct WaitingItem {
     pub approve_note: Option<&'static str>,
 }
 
-/// A titled list of rows that point somewhere.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GroupVm {
-    /// "Check (2)".
-    pub title: String,
-    pub rows: Vec<RowVm>,
-}
-
-fn group(name: &str, rows: &[AttentionRow]) -> Option<GroupVm> {
-    (!rows.is_empty()).then(|| GroupVm { title: format!("{name} ({})", rows.len()), rows: rows.iter().map(row_vm).collect() })
-}
-
 /// What the screen shows for the feed's current state.
 pub fn page(feed: &Feed<Overview>) -> OverviewPage {
     OverviewPage { notice: feed.notice(), overview: feed.data().map(|o| OverviewVm::from_api(o).aged(feed.aged())) }
-}
-
-fn ratio(c: Counted) -> String {
-    format!("{}/{}", c.used, c.of)
 }
 
 impl OverviewVm {
@@ -103,8 +73,6 @@ impl OverviewVm {
     }
 
     pub fn from_api(overview: &Overview) -> OverviewVm {
-        // Each project's loops count against the shared in-flight limit.
-        let of = overview.limits.in_flight.of;
         OverviewVm {
             unlisted: match overview.unlisted_issues {
                 0 => None,
@@ -113,32 +81,18 @@ impl OverviewVm {
             },
             no_projects: overview.projects.is_empty().then_some("No projects are set up in kiln-gui.toml."),
             freshness: freshness(&overview.fresh),
-            projects: overview
-                .projects
+            completed: overview
+                .completed
                 .iter()
-                .map(|p| ProjectCard {
-                    name: p.name.clone(),
-                    href: Route::Pipeline(p.name.clone()).href(),
-                    state: if p.paused { "Paused" } else { "Active" },
-                    loops_in_flight: ratio(Counted { used: p.in_flight, of }),
-                    prs_awaiting: p.prs_awaiting.to_string(),
-                    waiting: p.waiting.to_string(),
-                    now: p
-                        .now
-                        .iter()
-                        .map(|n| NowRow {
-                            key: n.key.clone(),
-                            title: n.title.clone().unwrap_or_else(|| n.key.clone()),
-                            href: Route::Issue(n.key.clone()).href(),
-                            what: n.what.clone(),
-                            task: n.task.clone(),
-                        })
-                        .collect(),
+                .map(|row| CompletedItem {
+                    key: row.key.clone(),
+                    title: row.title.clone().unwrap_or_else(|| row.key.clone()),
+                    href: Route::Issue(row.key.clone()).href(),
+                    project: row.project.clone(),
+                    when: strings::COMPLETED_AT.fill("time", &utc_text(row.at)),
                 })
                 .collect(),
-            limits: limits_vm(&overview.limits),
-            check: group("Check", &overview.check),
-            no_action: group("No action", &overview.no_action),
+            check: overview.check.iter().map(row_vm).collect(),
             waiting: overview
                 .waiting
                 .iter()
@@ -170,32 +124,10 @@ mod tests {
     use crate::shared::testing::{FakeApi, FakeClock, block_on};
 
     #[test]
-    fn overview_vm_shows_loops_limits_and_waiting() {
+    fn overview_vm_shows_freshness_and_waiting() {
         let vm = OverviewVm::from_api(&sample::overview());
         assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         assert_eq!(vm.freshness.warning, None);
-
-        let names: Vec<_> = vm.projects.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["cityloom", "forge", "tools"]);
-        let city = &vm.projects[0];
-        assert_eq!((city.state, city.loops_in_flight.as_str(), city.prs_awaiting.as_str()), ("Active", "2/5", "1"));
-        let now: Vec<(&str, &str, &str, &str)> = city.now.iter().map(|n| (n.key.as_str(), n.title.as_str(), n.href.as_str(), n.what.as_str())).collect();
-        assert_eq!(city.now[0].task.as_deref(), Some("testwriter failed"));
-        assert_eq!(city.now[1].task, None);
-        assert_eq!(
-            now,
-            [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],
-            "the title, or the key when there is none"
-        );
-        assert_eq!(city.href, "#/pipeline/cityloom");
-        assert_eq!(vm.projects[1].state, "Paused");
-        assert_eq!(vm.projects[1].loops_in_flight, "0/5");
-
-        assert_eq!(vm.limits.in_flight, "3/5");
-        assert_eq!(vm.limits.prs_awaiting, "4/5");
-        assert_eq!((vm.limits.merging, vm.limits.merging_reason.as_str()), ("Held", "deploy pending"));
-        assert_eq!(vm.limits.heavy_builds, "1/2");
-
         assert_eq!(vm.waiting.len(), 3);
         let first = &vm.waiting[0];
         assert_eq!((first.title.as_str(), first.href.as_str(), first.kind), ("Widen the street editor", "#/issue/CLM-904", "Decide"));
@@ -205,6 +137,29 @@ mod tests {
         assert_eq!(untitled.title, "CLM-901");
         assert_eq!((untitled.kind, untitled.approve_note), ("Approve", Some("Approve on GitHub")));
         assert_eq!(vm.waiting[2].title, HOSTILE);
+    }
+
+    #[test]
+    fn completed_rows_show_title_or_key_project_and_time() {
+        let vm = OverviewVm::from_api(&sample::overview());
+        let got: Vec<_> = vm.completed.iter().map(|c| (c.key.as_str(), c.title.as_str(), c.href.as_str(), c.project.as_str(), c.when.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("CLM-890", "Done thing", "#/issue/CLM-890", "cityloom", "completed 2024-02-29 13:40 UTC"),
+                ("TOOLS-2", "TOOLS-2", "#/issue/TOOLS-2", "tools", "completed 2024-02-29 12:33 UTC"),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_rows_are_carried_and_a_bad_link_is_not_rebuilt() {
+        let mut overview = sample::overview();
+        assert_eq!(OverviewVm::from_api(&overview).check, vec![]);
+        overview.check = vec![sample::row(Some("CLM-7"), "a", "#/issue/CLM-7"), sample::row(Some("CLM-8"), "c", "javascript:alert(1)")];
+        let check = OverviewVm::from_api(&overview).check;
+        assert_eq!(check.len(), 2);
+        assert_eq!(check[1].link, crate::shared::rows::RowLink::Text("Open c".into()));
     }
 
     #[test]
@@ -224,18 +179,6 @@ mod tests {
         let vm = OverviewVm::from_api(&overview);
         assert_eq!(vm.no_projects, Some("No projects are set up in kiln-gui.toml."));
         assert_eq!(OverviewVm::from_api(&sample::overview()).no_projects, None);
-    }
-
-    #[test]
-    fn limits_that_are_not_recorded_say_so() {
-        let mut overview = sample::overview();
-        overview.limits.merging = None;
-        overview.limits.heavy_builds = None;
-        let vm = OverviewVm::from_api(&overview);
-        assert_eq!(vm.limits.merging, "Not recorded yet");
-        assert_eq!(vm.limits.heavy_builds, "Not recorded yet");
-        overview.limits.merging = Some(kiln_api::MergingNote { held: false, reason: String::new() });
-        assert_eq!(OverviewVm::from_api(&overview).limits.merging, "Clear");
     }
 
     #[test]
@@ -289,19 +232,5 @@ mod tests {
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(STALE_WARNING));
-    }
-
-    #[test]
-    fn check_and_no_action_carry_their_counts_and_are_none_when_empty() {
-        let mut overview = sample::overview();
-        let vm = OverviewVm::from_api(&overview);
-        assert_eq!((vm.check, vm.no_action), (None, None));
-        overview.check = vec![sample::row(Some("CLM-7"), "a", "#/issue/CLM-7"), sample::row(None, "b", "#/health")];
-        overview.no_action = vec![sample::row(Some("CLM-8"), "c", "javascript:alert(1)")];
-        let vm = OverviewVm::from_api(&overview);
-        let (check, no_action) = (vm.check.unwrap(), vm.no_action.unwrap());
-        assert_eq!((check.title.as_str(), check.rows.len()), ("Check (2)", 2));
-        assert_eq!(no_action.title, "No action (1)");
-        assert_eq!(no_action.rows[0].link, crate::shared::rows::RowLink::Text("Open c".into()), "a bad link is not rebuilt from the key");
     }
 }

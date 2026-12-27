@@ -1,11 +1,14 @@
 //! `GET /api/overview`.
 
-use kiln_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use kiln_api::{CompletedRow, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
 
 use super::attention::{check_rows, no_action_rows};
 use super::{in_flight, limits, project_name, waiting_detail};
-use crate::reader::ReadError;
+use crate::reader::{DecisionRow, ReadError};
 use crate::router::App;
+
+/// How far back "Recently Completed" looks.
+const COMPLETED_WINDOW_SECS: i64 = 7 * 86_400;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let rows = app.reader.latest_decisions(&app.config.repo)?;
@@ -59,7 +62,28 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let configured: Vec<_> = rows.iter().filter(|r| project_name(app, r).is_some()).collect();
     let check = check_rows(app, &configured);
     let no_action = no_action_rows(app, &configured)?;
-    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, unlisted_issues })
+    let completed = completed(app, &rows)?;
+    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, completed, unlisted_issues })
+}
+
+/// The configured projects' issues done within the window, newest first. An issue that moved between projects counts
+/// once, under the project of its newest decision.
+fn completed(app: &App, rows: &[DecisionRow]) -> Result<Vec<CompletedRow>, ReadError> {
+    let since = app.now() - COMPLETED_WINDOW_SECS;
+    let mut completed: Vec<CompletedRow> = app
+        .reader
+        .completed_at(&app.config.repo)?
+        .into_iter()
+        .filter(|(_, at)| *at >= since)
+        .filter_map(|(key, at)| {
+            let row = rows.iter().filter(|r| r.identifier == key).max_by_key(|r| r.at)?;
+            let project = project_name(app, row)?.to_string();
+            Some(CompletedRow { key, project, title: row.title.clone(), at })
+        })
+        .collect();
+    // The map came in key order, and the sort keeps it among equal times.
+    completed.sort_by_key(|c| std::cmp::Reverse(c.at));
+    Ok(completed)
 }
 
 #[cfg(test)]
@@ -67,6 +91,8 @@ mod tests {
     use kiln_api::{Owner, PlaceName, Waiting, waits_for_person};
     use serde_json::json;
 
+    use crate::reader::Reader;
+    use crate::router::App;
     use crate::router::support::*;
     use crate::testdb::TempDir;
 
@@ -132,6 +158,29 @@ mod tests {
         assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");
         assert_eq!(task("CLM-2").as_deref(), Some("green gate running"), "a running gate wins");
         assert_eq!(task("CLM-3"), None, "an expired lease is not running");
+    }
+
+    #[test]
+    fn completed_lists_the_last_seven_days_newest_first() {
+        const AT: i64 = 1_000_000;
+        let edge = AT - 7 * 86_400;
+        let dir = TempDir::new();
+        let db = db(&dir);
+        for (project, key) in [("p1", "CLM-1"), ("p1", "CLM-2"), ("p1", "CLM-3"), ("gone", "CLM-4")] {
+            put(&db, project, key, "Plan", "intake", edge - 10, None);
+        }
+        put(&db, "p1", "CLM-1", "Closed", "—", edge - 1, Some("too old"));
+        put(&db, "p1", "CLM-2", "Closed", "—", edge, None);
+        put(&db, "p1", "CLM-3", "Closed", "—", AT - 10, Some("moved"));
+        put(&db, "p2", "CLM-3", "Closed", "—", AT - 5, Some("moved"));
+        put(&db, "gone", "CLM-4", "Closed", "—", AT - 1, Some("unlisted"));
+        put(&db, "p1", "CLM-5", "Plan", "intake", AT - 1, Some("open"));
+        let app = App::new(Reader::open(&dir.db()), config(), 4321, Box::new(|| AT));
+        let got: Vec<_> = body(&app).completed.into_iter().map(|c| (c.key, c.project, c.title, c.at)).collect();
+        assert_eq!(
+            got,
+            [("CLM-3".to_string(), "my site".to_string(), Some("moved".to_string()), AT - 10), ("CLM-2".to_string(), "cityloom".to_string(), None, edge),]
+        );
     }
 
     #[test]

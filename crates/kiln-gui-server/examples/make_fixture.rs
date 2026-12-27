@@ -175,7 +175,14 @@ fn issues() -> Vec<Issue> {
             pr: Some((405, "a14d90f6e8")),
             steps: vec![step(8 * HOUR, "InReview", "merge"), step(5 * HOUR, "WatchDeploy", "—")],
         },
-        Issue { key: "DOC-8", project: DOCS, title: "Fix the broken links".into(), state: "Done", pr: None, steps: vec![step(17 * HOUR, "Closed", "—")] },
+        Issue {
+            key: "DOC-8",
+            project: DOCS,
+            title: "Fix the broken links".into(),
+            state: "Done",
+            pr: None,
+            steps: vec![step(18 * HOUR, "BuildImplement", "implement"), step(17 * HOUR, "Closed", "—")],
+        },
         // Other: a place this build does not know, and an issue not placed
         Issue {
             key: "TRD-24",
