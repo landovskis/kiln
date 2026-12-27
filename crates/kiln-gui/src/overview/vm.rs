@@ -33,7 +33,8 @@ pub struct OverviewVm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectCard {
     pub name: String,
-    /// `#/pipeline/<name>`.
+    pub product: String,
+    /// `#/pipeline/<product>`.
     pub href: String,
     /// "Active" or "Paused", always written.
     pub state: &'static str,
@@ -86,8 +87,8 @@ impl OverviewVm {
     }
 
     pub fn from_api(overview: &Overview) -> OverviewVm {
-        // Each project's loops count against the shared in-flight limit.
-        let of = overview.limits.in_flight.of;
+        // Each project's loops count against its product's in-flight limit.
+        let of = |product: &str| overview.limits.products.iter().find(|p| p.product == product).map_or(0, |p| p.in_flight.of);
         OverviewVm {
             unlisted: match overview.unlisted_issues {
                 0 => None,
@@ -101,9 +102,10 @@ impl OverviewVm {
                 .iter()
                 .map(|p| ProjectCard {
                     name: p.name.clone(),
-                    href: Route::Pipeline(p.name.clone()).href(),
+                    product: p.product.clone(),
+                    href: Route::Pipeline(p.product.clone()).href(),
                     state: if p.paused { "Paused" } else { "Active" },
-                    loops_in_flight: ratio(Counted { used: p.in_flight, of }),
+                    loops_in_flight: ratio(Counted { used: p.in_flight, of: of(&p.product) }),
                     prs_awaiting: p.prs_awaiting.to_string(),
                     waiting: p.waiting.to_string(),
                     now: p
@@ -168,12 +170,14 @@ mod tests {
             [("CLM-904", "Widen the street editor", "#/issue/CLM-904", "building"), ("CLM-901", "CLM-901", "#/issue/CLM-901", "reviewing")],
             "the title, or the key when there is none"
         );
-        assert_eq!(city.href, "#/pipeline/cityloom");
+        assert_eq!(city.href, "#/pipeline/Cityloom");
         assert_eq!(vm.projects[1].state, "Paused");
         assert_eq!(vm.projects[1].loops_in_flight, "0/5");
+        assert_eq!(vm.projects[2].loops_in_flight, "1/3", "against its own product's limit");
+        assert_eq!((vm.projects[2].product.as_str(), vm.projects[2].href.as_str()), ("Tools", "#/pipeline/Tools"));
 
-        assert_eq!(vm.limits.in_flight, "3/5");
-        assert_eq!(vm.limits.prs_awaiting, "4/5");
+        let products: Vec<_> = vm.limits.products.iter().map(|p| (p.product.as_str(), p.in_flight.as_str(), p.prs_awaiting.as_str())).collect();
+        assert_eq!(products, [("Cityloom", "2/5", "1/5"), ("Tools", "1/3", "3/4")]);
         assert_eq!((vm.limits.merging, vm.limits.merging_reason.as_str()), ("Held", "deploy pending"));
         assert_eq!(vm.limits.heavy_builds, "1/2");
 

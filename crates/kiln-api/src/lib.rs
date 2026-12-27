@@ -47,8 +47,7 @@ mod tests {
 
     fn limits() -> Limits {
         Limits {
-            in_flight: Counted { used: 2, of: 5 },
-            prs_awaiting: Counted { used: 1, of: 5 },
+            products: vec![ProductLimits { product: "Cityloom".into(), in_flight: Counted { used: 2, of: 5 }, prs_awaiting: Counted { used: 1, of: 5 } }],
             merging: Some(MergingNote { held: true, reason: "deploy pending".into() }),
             heavy_builds: None,
         }
@@ -71,6 +70,7 @@ mod tests {
         round_trips(Overview {
             fresh: fresh_sample(),
             projects: vec![ProjectSummary {
+                product: "Cityloom".into(),
                 name: "cityloom".into(),
                 paused: false,
                 in_flight: 1,

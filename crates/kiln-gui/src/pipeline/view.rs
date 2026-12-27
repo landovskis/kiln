@@ -48,6 +48,7 @@ pub fn PipelineView(page: PipelinePage) -> AnyView {
 fn PipelineBody(vm: PipelineVm) -> impl IntoView {
     view! {
         <Filter links=vm.filters />
+        {vm.none.map(|text| view! { <Empty text=text /> })}
         <FreshnessLine freshness=vm.freshness />
         <ol class="columns">{vm.columns.into_iter().map(|c| view! { <ColumnView column=c /> }).collect_view()}</ol>
     }

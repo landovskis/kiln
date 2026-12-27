@@ -10,11 +10,11 @@ pub mod run;
 pub mod running;
 
 use chrono::DateTime;
-use kiln_api::{Counted, Fresh, Limits, MergingNote, Owner, PlaceName, Waiting, fresh};
+use kiln_api::{Counted, Fresh, Limits, MergingNote, Owner, PlaceName, ProductLimits, ProjectSummary, Waiting, fresh};
 
 use crate::catalog::Catalog;
 use crate::reader::{DecisionRow, ReadError};
-use crate::router::{App, IN_FLIGHT_LIMIT, PR_LIMIT};
+use crate::router::{App, IN_FLIGHT_LIMIT};
 
 /// What a person waits for, in plain English.
 pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
@@ -29,16 +29,26 @@ pub(crate) fn in_flight(row: &DecisionRow) -> bool {
     row.owner != Owner::None && !matches!(row.place, PlaceName::Closed | PlaceName::WaitingForPerson)
 }
 
-/// The limits shown on the overview, from the counts of configured projects.
-pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Limits, ReadError> {
+/// The limits shown on the overview: each product's counts against its caps.
+pub(crate) fn limits(app: &App, catalog: &Catalog, projects: &[ProjectSummary]) -> Result<Limits, ReadError> {
+    let products = catalog
+        .products()
+        .into_iter()
+        .map(|product| {
+            let (in_flight_cap, prs_cap) = catalog.caps(&product);
+            let sum = |count: fn(&ProjectSummary) -> u32| projects.iter().filter(|p| p.product == product).map(count).sum();
+            let in_flight = Counted { used: sum(|p| p.in_flight), of: in_flight_cap };
+            let prs_awaiting = Counted { used: sum(|p| p.prs_awaiting), of: prs_cap };
+            ProductLimits { product, in_flight, prs_awaiting }
+        })
+        .collect();
     let merging = match app.reader.open_merge_stop()? {
         Some(stop) => Some(MergingNote { held: true, reason: stop.reason }),
         None if !app.reader.merge_passes(1)?.is_empty() => Some(MergingNote { held: false, reason: String::new() }),
         None => None,
     };
     Ok(Limits {
-        in_flight: Counted { used: in_flight, of: IN_FLIGHT_LIMIT },
-        prs_awaiting: Counted { used: prs_awaiting, of: PR_LIMIT },
+        products,
         merging,
         heavy_builds: app.config.heavy_builds.map(|used| Counted { used, of: IN_FLIGHT_LIMIT }),
     })

@@ -11,10 +11,8 @@ use crate::judging::{JudgingSource, Unavailable};
 use crate::reader::{ReadError, Reader};
 use crate::views;
 
-/// The shared limit of issues in flight.
+/// What heavy builds, when known, are counted against.
 pub const IN_FLIGHT_LIMIT: u32 = 5;
-/// The shared limit of open pull requests.
-pub const PR_LIMIT: u32 = 5;
 /// Longest route key accepted, in bytes.
 const MAX_KEY: usize = 100;
 
@@ -357,7 +355,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
+        for path in ["/api/overview", "/api/pipeline", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");

@@ -32,7 +32,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     }
     let mut projects: Vec<ProjectSummary> = listed
         .iter()
-        .map(|p| ProjectSummary { name: p.name.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
+        .map(|p| ProjectSummary { name: p.name.clone(), product: p.product.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
         .collect();
     let mut waiting = Vec::new();
     let mut unlisted_issues = 0;
@@ -60,7 +60,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
             });
         }
     }
-    let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
+    let limits = limits(app, &catalog, &projects)?;
     Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, unlisted_issues })
 }
 
@@ -103,8 +103,7 @@ mod tests {
         let b = by("my site");
         assert_eq!((b.in_flight, b.prs_awaiting, b.waiting, b.paused), (2, 1, 1, true));
         assert_eq!(by("third").in_flight, 1);
-        assert_eq!(o.limits.in_flight, kiln_api::Counted { used: 5, of: 5 });
-        assert_eq!(o.limits.prs_awaiting, kiln_api::Counted { used: 2, of: 5 });
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (5, 5), (2, 5))]);
     }
 
     #[test]
@@ -147,8 +146,7 @@ mod tests {
         assert_eq!(names, [("cityloom", false), ("my site", true), ("third", false)]);
         assert_eq!(o.projects[1].in_flight, 0);
         assert_eq!(o.projects[2].in_flight, 0);
-        assert_eq!(o.limits.in_flight, kiln_api::Counted { used: 1, of: 5 });
-        assert_eq!(o.limits.prs_awaiting, kiln_api::Counted { used: 0, of: 5 });
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (1, 5), (0, 5))]);
     }
 
     #[test]
@@ -278,7 +276,7 @@ mod tests {
         put(&db, "other", "CLM-2", "InReview", "merge", 100, Some("t"));
         let o = body(&app(&dir));
         assert!(o.waiting.is_empty());
-        assert_eq!(o.limits.in_flight.used + o.limits.prs_awaiting.used, 0);
+        assert!(o.limits.products.iter().all(|p| p.in_flight.used + p.prs_awaiting.used == 0));
         assert_eq!(o.unlisted_issues, 2);
     }
 
@@ -288,5 +286,27 @@ mod tests {
         let db = db(&dir);
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         assert_eq!(body(&app(&dir)).unlisted_issues, 0);
+    }
+
+    fn product_limits(product: &str, in_flight: (u32, u32), prs: (u32, u32)) -> kiln_api::ProductLimits {
+        let counted = |(used, of)| kiln_api::Counted { used, of };
+        kiln_api::ProductLimits { product: product.into(), in_flight: counted(in_flight), prs_awaiting: counted(prs) }
+    }
+
+    #[test]
+    fn each_product_is_counted_against_its_primary_s_caps() {
+        use crate::testdb::{catalog_project, catalog_repo};
+        let dir = TempDir::new();
+        let db = db(&dir);
+        catalog_repo(&db, "o/e", true, (4, 2), Some(NOW));
+        catalog_repo(&db, "o/f", false, (9, 9), Some(NOW));
+        for repo in ["o/e", "o/f"] {
+            catalog_project(&db, repo, "e1", "Energy", "grid", false);
+        }
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", NOW, None);
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/f', 'e1', 'ENG-1', 'InReview', 'merge', 100)", []).unwrap();
+        let o = body(&app(&dir));
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (1, 5), (0, 5)), product_limits("Energy", (1, 4), (1, 2))]);
+        assert_eq!(o.projects.iter().find(|p| p.name == "grid").map(|p| p.product.as_str()), Some("Energy"));
     }
 }

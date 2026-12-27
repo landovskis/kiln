@@ -83,6 +83,7 @@ fn ProjectCardView(card: ProjectCard) -> impl IntoView {
             <h3 class="title">
                 <a href=card.href.clone()>{show(&card.name)}</a>
             </h3>
+            <p class="detail">{show(&card.product)}</p>
             <StatusTag>{card.state}</StatusTag>
             <FactList>
                 <FactItem label="Loops in flight">
@@ -248,7 +249,7 @@ mod tests {
     fn each_project_name_links_to_its_line() {
         let h = render(&sample::overview());
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/pipeline/")).collect();
-        assert_eq!(hrefs, ["#/pipeline/cityloom", "#/pipeline/forge", "#/pipeline/tools"]);
+        assert_eq!(hrefs, ["#/pipeline/Cityloom", "#/pipeline/Cityloom", "#/pipeline/Tools"]);
     }
 
     #[test]
@@ -266,7 +267,7 @@ mod tests {
     #[test]
     fn the_limits_row_shows_all_four_limits() {
         let text = said(&render(&sample::overview()));
-        for want in ["In flight", "3/5", "4/5", "Merging", "Held", "deploy pending", "Heavy builds", "1/2"] {
+        for want in ["Cityloom", "Tools", "In flight", "2/5", "1/3", "3/4", "Merging", "Held", "deploy pending", "Heavy builds", "1/2"] {
             assert!(text.contains(want), "{want}: {text}");
         }
     }

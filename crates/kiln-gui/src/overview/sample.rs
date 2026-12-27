@@ -1,6 +1,6 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
-use kiln_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow};
+use kiln_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProductLimits, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
@@ -11,6 +11,7 @@ pub fn overview() -> Overview {
         projects: vec![
             ProjectSummary {
                 name: "cityloom".into(),
+                product: "Cityloom".into(),
                 paused: false,
                 in_flight: 2,
                 prs_awaiting: 1,
@@ -25,9 +26,10 @@ pub fn overview() -> Overview {
                     NowItem { key: "CLM-901".into(), title: None, what: "reviewing".into(), task: None },
                 ],
             },
-            ProjectSummary { name: "forge".into(), paused: true, in_flight: 0, prs_awaiting: 0, waiting: 0, now: vec![] },
+            ProjectSummary { name: "forge".into(), product: "Cityloom".into(), paused: true, in_flight: 0, prs_awaiting: 0, waiting: 0, now: vec![] },
             ProjectSummary {
                 name: "tools".into(),
+                product: "Tools".into(),
                 paused: false,
                 in_flight: 1,
                 prs_awaiting: 3,
@@ -36,8 +38,10 @@ pub fn overview() -> Overview {
             },
         ],
         limits: Limits {
-            in_flight: Counted { used: 3, of: 5 },
-            prs_awaiting: Counted { used: 4, of: 5 },
+            products: vec![
+                ProductLimits { product: "Cityloom".into(), in_flight: Counted { used: 2, of: 5 }, prs_awaiting: Counted { used: 1, of: 5 } },
+                ProductLimits { product: "Tools".into(), in_flight: Counted { used: 1, of: 3 }, prs_awaiting: Counted { used: 3, of: 4 } },
+            ],
             merging: Some(MergingNote { held: true, reason: "deploy pending".into() }),
             heavy_builds: Some(Counted { used: 1, of: 2 }),
         },

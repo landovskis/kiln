@@ -10,6 +10,7 @@ use crate::shared::runs::{RunLineVm, column_heading, owner, phase_loop};
 pub const NOTHING_WAITING: &str = "Nothing waiting here.";
 pub const NO_SUCH_PRODUCT: &str = "No product is called that.";
 pub const ALL_PRODUCTS: &str = "All products";
+pub const NO_PRODUCTS: &str = "No products are recorded yet.";
 pub const DECIDE_WAIT: &str = "Waiting for you: decide whether the code, the plan or a test is wrong";
 pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
 
@@ -34,6 +35,8 @@ pub enum PipelineState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineVm {
     pub filters: Vec<FilterLink>,
+    /// Said when the store holds no product.
+    pub none: Option<&'static str>,
     pub freshness: Freshness,
     pub columns: Vec<ColumnVm>,
 }
@@ -108,6 +111,7 @@ impl PipelineVm {
 
     pub fn from_api(line: &Pipeline) -> PipelineVm {
         PipelineVm {
+            none: line.products.is_empty().then_some(NO_PRODUCTS),
             filters: std::iter::once(None)
                 .chain(line.products.iter().map(Some))
                 .map(|product| FilterLink {
@@ -354,5 +358,13 @@ mod tests {
     #[test]
     fn the_board_of_all_products_has_its_own_path() {
         assert_eq!(pipeline_path(""), "/api/pipeline");
+    }
+
+    #[test]
+    fn a_board_with_no_product_says_none_is_recorded() {
+        let mut line = sample::pipeline();
+        assert_eq!(PipelineVm::from_api(&line).none, None);
+        line.products.clear();
+        assert_eq!(PipelineVm::from_api(&line).none, Some("No products are recorded yet."));
     }
 }
