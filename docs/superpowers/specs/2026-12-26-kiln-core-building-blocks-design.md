@@ -1,6 +1,6 @@
 # kiln-core holds the loop building blocks: design
 
-Date: 2026-12-26. Status: draft, waiting for the owner's approval.
+Date: 2026-12-26. Status: draft, waiting for the owner's approval of the whole document.
 
 Changes what `docs/design.md` says kiln-core is for. Builds on `2026-12-17-tasks-gates-guards-design.md`.
 
@@ -54,7 +54,7 @@ and chose to move the loop rules already in kiln-core out to `kiln-runtime`. For
 ## What stays in kiln-core
 
 `activity`, `agent`, `approval`, `claude`, `code_host`, `facts`, `hooks`, `hooks_map`, `place`, `provider`, `record`,
-`run`, `sandbox`, `secret_scan`, `task`, `tracker`, `trust`, `wake`, and the new `station`.
+`run`, `sandbox`, `secret_scan`, `task`, `tracker`, `trust`, `wake`, and the new `station` and `faults`.
 
 Two types move within kiln-core, because a staying interface needs them and their module leaves:
 
@@ -96,6 +96,10 @@ The test for a building block: at least two loops use it.
   `Wasted`; where they match, both are treated as `Failed`.
 - **Saving a loop's run.** A `RunRecorder` trait in `kiln_core::run` with `record_run(repo, phase, at, &RunView)`,
   implemented by `Store`. `main.rs`'s `PassLog` keeps its other two methods and requires it.
+- **`FaultsCheck`**, with `FaultsOutcome`, moves to a new `kiln_core::faults`. The intake or plan loop and the implement
+  loop both use it. `GateFaults`, which runs `gate.py`, stays in `gates/faults.rs`.
+- **`StaleInfra`**, with `Swept`, moves to `kiln_core::sandbox`. Intake's triage command and the implement loop both use
+  it. `DockerStale` stays in `sandbox/stale.rs`. Both traits keep their signatures. The owner chose to move both.
 
 Checked and left in `kiln-runtime`, although an earlier message in the conversation proposed them:
 
@@ -105,10 +109,6 @@ Checked and left in `kiln-runtime`, although an earlier message in the conversat
   of the outside world;
 - the clock: only the daemon uses it;
 - the pass locks: passes do not take them through an interface, the wiring around them does.
-
-**Open, for the owner:** `FaultsCheck` (`gates/faults.rs`) and `StaleInfra` (`sandbox/stale.rs`) are each used by both
-the intake or plan loop and the implement loop, so they pass the test above. Whether they move to kiln-core is not yet
-decided.
 
 ## Documents to update
 
