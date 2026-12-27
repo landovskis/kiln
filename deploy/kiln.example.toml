@@ -156,7 +156,7 @@ paused = false
 # token_file = "/etc/kiln/sonar-token"
 # pull_requests = true
 
-# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
+# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate (that flow is off) execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
 # code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with a
 # database of its own on the shared Postgres; a pass removes the stale ones of that name when it starts.

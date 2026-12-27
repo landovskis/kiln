@@ -43,6 +43,7 @@ use crate::gates::cmd_accept::AcceptGates;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
+use crate::intake::intake_text::TESTS_FLOW_OFF;
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
@@ -505,7 +506,17 @@ fn dry_line(env: &ImplementEnv, raw: &RawIssue) -> Result<Option<String>, String
     let (facts, _) = read_facts(env, raw)?;
     let id = &raw.key.identifier;
     let flow = issue_flow(&facts, env.trust);
-    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(step, flow))))
+    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(allowed(step, flow), flow))))
+}
+
+/// The step the pass takes: the `tests` flow is off, so whatever its issue would do next is a hand-back instead. The
+/// flow's own steps stay, unreached.
+fn allowed(step: Step, flow: Flow) -> Step {
+    match step {
+        Step::Skip(_) | Step::HandBack(_) => step,
+        _ if flow == Flow::Tests => Step::HandBack(TESTS_FLOW_OFF),
+        _ => step,
+    }
 }
 
 fn describe(step: Step, flow: Flow) -> String {
@@ -567,7 +578,7 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             } else {
                 step
             };
-        match act(env, raw, &facts, &text, step, flow, &hooked) {
+        match act(env, raw, &facts, &text, allowed(step, flow), flow, &hooked) {
             Next::Again(what) => actions.push(what),
             Next::Moved(what) => {
                 actions.push(what);

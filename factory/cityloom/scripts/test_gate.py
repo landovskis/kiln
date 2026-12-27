@@ -276,3 +276,13 @@ def test_bind_gives_the_checkouts_rules() -> None:
     assert ci.glob("a/**", "a/b/c")
     assert ci.rule_for({"rules": [{"paths": ["*.md"], "docs": True}]}, "x.md") == {"paths": ["*.md"], "docs": True}
     assert ci.root() == CHECKOUT
+
+
+@pytest.mark.parametrize("name", ["tests", "faults"])
+def test_gate_has_no_tests_or_faults_step(name: str, repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.commit({"a.txt": "a"})
+    args = [name, "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "plan.md"]
+    with pytest.raises(SystemExit) as stopped:
+        gate.main(args)
+    assert stopped.value.code == 2
+    assert f"invalid choice: '{name}'" in capsys.readouterr().err

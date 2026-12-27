@@ -38,7 +38,7 @@ pub const GUARDED: &[&str] = &[
 pub const SITE_CONFIGURATION: &[&str] =
     &["website/docusaurus.config.ts", "website/package.json", "website/package-lock.json", "website/tsconfig.json", "website/src/**"];
 
-/// What the tests flow may change besides test files (`gate.py` `TESTS_FLOW_FILES`).
+/// What the tests flow may change besides test files. `gate.py` has no such list while the flow is off.
 pub const TESTS_FLOW_FILES: &[&str] =
     &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_editor/src/shared/contrast.rs"];
 
@@ -851,9 +851,7 @@ mod tests {
 
     fn drift(gate_py: &str) -> Vec<String> {
         let mut faults = Vec::new();
-        for (name, ours) in
-            [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION), ("TESTS_FLOW_FILES", TESTS_FLOW_FILES)]
-        {
+        for (name, ours) in [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION)] {
             match python_tuple(gate_py, name) {
                 Ok(theirs) if theirs == ours => {}
                 Ok(theirs) => faults.push(format!("{name} drifted: gate.py has {theirs:?}, Kiln has {ours:?}")),
@@ -885,7 +883,6 @@ mod tests {
             ("\"tests/e2e/tiers.json\",\n    \"scripts/ci/spec-map.json\",\n)", "\"tests/e2e/tiers.json\",\n)"),
             ("    \".claude/**\",\n", "    \".claude/**\",\n    \"extra/**\",\n"),
             ("\"website/src/**\",", "\"website/src/**\",\n    \"website/more/**\","),
-            ("\"scripts/ci/features.json\",", "\"scripts/ci/other.json\","),
         ] {
             assert!(text.contains(from), "{from}");
             std::fs::write(&copy, text.replacen(from, to, 1)).unwrap();

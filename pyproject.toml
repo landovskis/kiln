@@ -36,7 +36,7 @@ exclude = [
     "factory/cityloom/scripts/accept.py",
     "factory/cityloom/scripts/app_token.py",
     "factory/cityloom/scripts/batch.py",
-    "factory/cityloom/scripts/faults.py",
+    "factory/cityloom/scripts/rust_text.py",
     "factory/cityloom/scripts/gate.py",
     "factory/cityloom/scripts/test_app_token.py",
     "factory/cityloom/scripts/test_batch.py",

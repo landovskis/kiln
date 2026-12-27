@@ -1,5 +1,7 @@
 //! The faults gate, run on the coordinator's source clone: `gate.py faults` for one plan. The gate's report is data;
 //! only its exit code and the one `cargo-mutants` refusal are read.
+//!
+//! Unreached while the `tests` flow is off: `gate.py` has no `faults` gate, and no loop asks for this check.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

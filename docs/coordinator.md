@@ -195,8 +195,6 @@ site = "https://site.example.com"
   product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
   back. A single-repository product needs no line, and an older plan with no line belongs to the primary. The implement, merge
   and deploy loops run once per repository, and each takes only the issues whose plan names it.
-  A tests-flow plan for a secondary repository is handed back at once (its faults check cannot run in the primary's tree
-  yet), with the text "tests-flow plans for a secondary repository are not supported yet".
 - An issue whose newest counting plan names a repository the product no longer lists is skipped by every repository's loops,
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
@@ -325,12 +323,18 @@ the key only when it starts, and a running station loses its access).
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
 
+## The `tests` flow is off
+
+It stays off until it can prove tests under Bazel: its proof puts faults into the code with cargo-mutants, which needs a
+Cargo manifest. An issue that triage judges to be of this flow (it asks only for tests) is labelled for review instead,
+with a comment saying why, and the plan and implement loops hand back, the same way, one that is already marked.
+`gate.py` has no `tests` or `faults` gate. What this guide says of the flow elsewhere describes code that is not reached.
+
 ## Running the plan loop
 
 `kiln-runtime plan once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
 runs one pass of the plan loop: for every issue in the working state that carries the feasible label, waits on no person
-and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan (the faults
-gate for the tests flow) and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
+and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
 state only and takes no new issue.
 
 - It has its own switch: live by default, it refuses (exit 2) unless the configuration has `[plan] enabled = true`,
@@ -637,7 +641,7 @@ columns existed show their keys only.
 ## Running the implement loop
 
 `kiln-runtime implement once [--dry-run] [--max N] --config <kiln.toml> --root <repository>` runs one pass of the implement
-loop for **all three flows** (docs, tests and code; the `factory-implement` skill's job, with its stations'
+loop for **all three flows** (docs, tests, which is off (above), and code; the `factory-implement` skill's job, with its stations'
 runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
 worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
 skill's records in the skill's shapes. The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
@@ -708,7 +712,7 @@ deploy loops read them unchanged.
   CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
   key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
   answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
-  failure refuses with exit 2. The tests gate finds its pinned `cargo-mutants` itself and refuses when it is missing.
+  failure refuses with exit 2. The `tests` flow is off (above).
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
