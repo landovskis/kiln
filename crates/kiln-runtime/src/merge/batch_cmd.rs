@@ -333,6 +333,13 @@ mod tests {
         let shell = crate::shared::shell::RealShell { interrupted: || false };
         let b = BatchPy { shell: &shell, scripts_dir, checkout };
         assert_eq!(b.conflicts(repo, "HEAD", "HEAD"), ConflictOutcome::Clean);
+        let body = repo.join(".git/body");
+        std::fs::write(&body, "Release: patch\n").unwrap();
+        assert_eq!(b.level(repo, "HEAD", "HEAD", &body), LevelOutcome::Level(Level::Patch));
+        let head = std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(repo).output().unwrap().stdout;
+        let head = String::from_utf8(head).unwrap().trim().to_string();
+        // A head the branch already has adds no commit.
+        assert_eq!(b.merge(repo, &head, "Merge #1"), MergeOutcome::Merged(head.clone()));
         assert_eq!(b.bump(repo, "HEAD", &[Level::Patch]), BumpOutcome::Version("1.2.4".to_string()));
         assert_eq!(std::fs::read_to_string(repo.join("version.bzl")).unwrap(), "VERSION = \"1.2.4\"\n");
     }

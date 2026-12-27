@@ -25,7 +25,7 @@ pub use kiln_core::code_host::{IntegrationPr, MergeRead, PrBranch, PrReads as IG
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
-const CARGO_TIMEOUT: Duration = Duration::from_secs(900);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(900);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long after a long command's timeout its note in the store still counts, in seconds.
 const RUN_LEASE_MARGIN: i64 = 300;
@@ -831,7 +831,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     let label = format!("batch {}", b.stamp);
 
     // 5.1 The setup.
-    let mut db = Cmd::new("just", &["db"], CARGO_TIMEOUT);
+    let mut db = Cmd::new("just", &["db"], SETUP_TIMEOUT);
     db.env_remove = no_secrets();
     db.cwd = Some(m.clone());
     let db = env.run_noted(&label, &db);
@@ -847,7 +847,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
             ));
         }
     };
-    let mut npm = Cmd::new("npm", &["ci"], CARGO_TIMEOUT);
+    let mut npm = Cmd::new("npm", &["ci"], SETUP_TIMEOUT);
     npm.env_remove = no_secrets();
     npm.cwd = Some(w.join("tests/e2e"));
     let npm = env.run_noted(&label, &npm);
@@ -2749,10 +2749,9 @@ mod tests {
         let prs = [approved(5, 'a', None)];
         let r = run(&prs, |l| (l.ends_with("diff --numstat") || l.ends_with("diff -U0")).then(|| Recorder::ok("")));
         assert!(r.result.is_ok());
-        for cmd in [r.cmds.iter().find(|c| c.program.ends_with("check-version.sh")).unwrap()] {
-            for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
-                assert!(cmd.env_remove.contains(&name.to_string()), "{} keeps {name}", cmd.program);
-            }
+        let cmd = r.cmds.iter().find(|c| c.program.ends_with("check-version.sh")).unwrap();
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
+            assert!(cmd.env_remove.contains(&name.to_string()), "{} keeps {name}", cmd.program);
         }
     }
 
@@ -3111,6 +3110,17 @@ mod tests {
             .over(|l| (l == "just test-wasm --config=ci").then(|| status(1, "error[E0308]: mismatched types\n", "")))
             .go(test_and_push);
         assert!(matches!(&r.result, Err(Progress::Red(red)) if red.what.contains("just test-wasm")), "{:?}", r.result);
+    }
+
+    #[test]
+    fn a_wasm_check_cut_off_with_no_failing_line_is_a_stop_that_names_it() {
+        let r = setup(batch(Some("0.38.0")))
+            .over(|l| (l == "just test-wasm --config=ci").then(|| CmdOut { stdout: "analyzing\n".into(), stderr: String::new(), status: None }))
+            .go(test_and_push);
+        let Err(p) = &r.result else { panic!("{:?}", r.result) };
+        let why = &stopped(p).why;
+        assert!(why.contains("just test-wasm") && why.contains("analyzing") && !why.contains("just test-host"), "{why}");
+        assert!(!r.has("git -C /w/integration push"));
     }
 
     #[test]

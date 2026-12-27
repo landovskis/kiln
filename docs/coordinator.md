@@ -279,8 +279,8 @@ Exit codes:
 
 ### The loop switches
 
-Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln no longer reads
-`.claude/factory/owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
+Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln does not read
+`owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
 `enabled` to false (or unload its job), between passes. The served repository's skills may still read the file, so
 before enabling a loop here, make sure its skill stands down, or both will act. When upgrading, add `[deploy]
 enabled = true` to keep deploying: a configuration without it refuses `--apply` and the daemon skips the deploy loop.
@@ -732,7 +732,7 @@ deploy loops read them unchanged.
   the merge station and the merge loop then neither require the `SonarCloud analysis` check nor read findings for a PR's
   head. A Sonar check that is still listed and fails stops them as any failing check does.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
-  `.claude/factory/config.json`.
+  the factory's `config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
   `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge` and
   `product_owner`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
