@@ -144,8 +144,7 @@ impl LiveRig {
 
     /// `docker run` options of a container that works in the stub's folder as this user.
     fn in_stub_dir(&self) -> [String; 4] {
-        // SAFETY: getuid and getgid cannot fail and touch no memory.
-        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let (uid, gid) = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
         ["--user".into(), format!("{uid}:{gid}"), "-v".into(), format!("{}:/stub", self.stub_dir().display())]
     }
 

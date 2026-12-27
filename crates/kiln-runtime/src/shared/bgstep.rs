@@ -8,6 +8,8 @@
 //! the two (`Store::begin_step` replaces a row, and the count of heavy steps is read separately). They are safe
 //! only under the pass lock (`implement.lock`), which allows one pass at a time; nothing else may call them.
 
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, getpgid, getpgrp, getpid, getsid, kill_process_group, setsid, test_kill_process, test_kill_process_group};
 use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
@@ -84,9 +86,7 @@ impl Spawner for RealSpawner {
         // step can be stopped through its group.
         unsafe {
             command.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
+                setsid()?;
                 Ok(())
             });
         }
@@ -260,14 +260,10 @@ pub fn poll(store: &Store, issue: &str, step: &str, now: i64) -> Result<StepStat
 /// Whether a process with this pid exists (a process of another user counts: `EPERM`). Pid 0 is "not started yet"
 /// and never signalled, since `kill(0, …)` would reach Kiln's own group.
 fn alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+    let Some(process) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
         return false;
     };
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: signal 0 checks that the process exists and sends nothing.
-    unsafe { libc::kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) }
+    matches!(test_kill_process(process), Ok(()) | Err(Errno::PERM))
 }
 
 /// How long a killed group may take to be gone.
@@ -279,13 +275,13 @@ const GONE_WITHIN: Duration = Duration::from_secs(5);
 /// The group exists as long as such a child does, so the signal is sent again until there is no group. A leader that is
 /// this process's own child must have been waited for: as a zombie it keeps the group in existence.
 pub(crate) fn kill_group(pid: u32) -> Result<(), String> {
-    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 1) else {
+    let Some(group) = i32::try_from(pid).ok().filter(|pid| *pid > 1).and_then(Pid::from_raw) else {
         return Ok(());
     };
     let deadline = Instant::now() + GONE_WITHIN;
     loop {
-        // SAFETY: kill(2) takes only numbers; the caller has shown the group is its own.
-        if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        // The caller has shown the group is its own.
+        if kill_process_group(group, Signal::KILL) == Err(Errno::SRCH) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -339,27 +335,23 @@ fn command_line(mut ask: impl FnMut() -> Option<String>) -> String {
 /// that was not started with it; the working directory is the one thing every member of a gate shares.
 pub(crate) fn stop(lease: &Step, worktree: Option<&Path>) -> Result<(), String> {
     let pid = libc::pid_t::try_from(lease.pid).map_err(|_| "the lease's pid is out of range".to_string())?;
-    if pid == 0 {
-        return Ok(()); // the process never started
-    }
-    // SAFETY: getpid, getpgrp, getpgid, getsid take no memory.
-    let (me, my_group) = unsafe { (libc::getpid(), libc::getpgrp()) };
-    if pid <= 1 || pid == me || pid == my_group {
+    let Some(process) = Pid::from_raw(pid) else {
+        return Ok(()); // pid 0: the process never started
+    };
+    let my_group = getpgrp();
+    if pid <= 1 || process == getpid() || process == my_group {
         return Err(format!("the lease's pid {pid} is Kiln's own or the system's"));
     }
-    // SAFETY: signal 0 only asks whether the group exists.
-    let group_exists = unsafe { libc::kill(-pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) };
+    let group_exists = matches!(test_kill_process_group(process), Ok(()) | Err(Errno::PERM));
     if !group_exists {
         return Ok(());
     }
-    // SAFETY: as above.
-    if unsafe { libc::getpgid(pid) } == my_group {
+    if getpgid(Some(process)) == Ok(my_group) {
         return Err(format!("process {pid} is in Kiln's own process group"));
     }
     let ours = if alive(lease.pid) {
         let command = command_line(|| ps(&["-ww", "-o", "command=", "-p", &pid.to_string()]));
-        // SAFETY: as above.
-        let leader = unsafe { libc::getsid(pid) } == pid;
+        let leader = getsid(Some(process)) == Ok(process);
         let exit = lease.verdict_path.as_deref().unwrap_or_default();
         leader && !exit.is_empty() && command.contains(MARKER) && command.contains(exit)
     } else {
@@ -740,6 +732,24 @@ mod tests {
         assert!(stranger.try_wait().unwrap().is_none(), "the stranger still runs");
         stranger.kill().unwrap();
         let _ = stranger.wait();
+    }
+
+    #[test]
+    fn a_pid_is_alive_when_a_process_has_it_even_one_of_another_user() {
+        assert!(super::alive(std::process::id()));
+        assert!(super::alive(1), "init or launchd: a signal to it may not be permitted");
+        for none in [0, i32::MAX as u32, u32::MAX] {
+            assert!(!super::alive(none), "{none}");
+        }
+        let mut child = Command::new("true").spawn().unwrap();
+        child.wait().unwrap();
+        assert!(!super::alive(child.id()), "a child that has been waited for");
+    }
+
+    #[test]
+    fn killing_a_group_that_does_not_exist_succeeds() {
+        assert_eq!(super::kill_group(i32::MAX as u32), Ok(()));
+        assert_eq!(super::kill_group(u32::MAX), Ok(()));
     }
 
     #[test]

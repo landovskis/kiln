@@ -20,6 +20,7 @@
 //! No secret is ever in an argument vector: the proxy reads the key and the admin token from files mounted read-only, and
 //! Postgres its superuser's password from a file (`POSTGRES_PASSWORD_FILE`).
 
+use rustix::process::{getgid, getuid};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder};
@@ -187,8 +188,7 @@ struct Plan {
 
 impl Plan {
     fn kiln() -> Plan {
-        // SAFETY: getuid and getgid cannot fail and touch no memory.
-        let user = unsafe { (libc::getuid(), libc::getgid()) };
+        let user = (getuid().as_raw(), getgid().as_raw());
         Plan {
             names: Names::kiln(),
             proxy_image: format!("kiln-proxy:{PROXY_VERSION}"),
@@ -1384,5 +1384,14 @@ mod tests {
         assert_eq!(roles, (0, "1".to_string()), "the role made before is still there: the volume was kept");
         assert_eq!(infra.proxy.health().unwrap(), proxy_version);
         assert_eq!([&n.opa, &n.proxy].map(|name| id(name)).to_vec(), [ids[0].clone(), ids[2].clone()], "the others are left alone");
+    }
+
+    #[test]
+    fn the_sandbox_runs_as_the_user_and_group_kiln_runs_as() {
+        let id = |flag| {
+            let out = std::process::Command::new("id").arg(flag).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().parse::<u32>().unwrap()
+        };
+        assert_eq!(Plan::kiln().user, (id("-u"), id("-g")));
     }
 }
