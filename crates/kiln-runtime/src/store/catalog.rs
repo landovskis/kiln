@@ -1,5 +1,5 @@
-//! What the GUI shows the line as made of: each repository, its caps and when it was last recorded, and the projects and
-//! products the recording pass read there. The GUI has no other source for them.
+//! What the workbench shows the line as made of: each repository, its caps and when it was last recorded, and the projects and
+//! products the recording pass read there. The workbench has no other source for them.
 
 use rusqlite::{TransactionBehavior, params};
 
@@ -45,7 +45,7 @@ impl Store {
         Ok(())
     }
 
-    /// Catalogues each `(repo, product)` not there yet as never recorded, so that the GUI reads its product as stale
+    /// Catalogues each `(repo, product)` not there yet as never recorded, so that the workbench reads its product as stale
     /// until a pass reaches it.
     pub fn add_unrecorded_repos(&self, repos: &[(String, String)]) -> Result<(), StoreError> {
         for (repo, product) in repos {

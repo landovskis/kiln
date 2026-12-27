@@ -1,4 +1,4 @@
-//! The store's tables, as the coordinator writes them and the GUI server reads them: both make them from here. Only
+//! The store's tables, as the coordinator writes them and the workbench server reads them: both make them from here. Only
 //! what the server reads is here, and each batch is safe to run on a database that has the tables already. Columns
 //! added to older databases are the coordinator's to migrate.
 
@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS station_attempts (
     started_at INTEGER NOT NULL,
     ended_at INTEGER NOT NULL
 );
--- The GUI looks up one run's attempt on every poll.
+-- The workbench looks up one run's attempt on every poll.
 CREATE INDEX IF NOT EXISTS station_attempts_by_run ON station_attempts (repo, issue, station, started_at);
 CREATE TABLE IF NOT EXISTS station_runs (
     repo TEXT NOT NULL,
@@ -231,10 +231,10 @@ CREATE TABLE IF NOT EXISTS daemon_meta (
 /// Every batch.
 pub const ALL: [&str; 6] = [CATALOG, DECISIONS, PIPELINE, FEEDS, RUNS, DAEMON];
 
-/// The outcome of the run's newest attempt. Here for the same reason as [`NEWEST_ACTIONS`].
+/// The outcome of the run's newest attempt. Here so that `kiln-runtime`'s store tests and the reader use the same SQL.
 pub const ATTEMPT_OUTCOME: &str = "SELECT outcome FROM station_attempts \
     WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4 ORDER BY id DESC LIMIT 1";
 
-/// Here so that the store's own tests can check its plan against the real tables.
+/// Here so that `kiln-runtime`'s store tests can check its plan against the real tables.
 pub const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
     WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5";

@@ -29,7 +29,7 @@ pub struct OverviewVm {
     pub waiting: Vec<WaitingItem>,
     /// What a person should look at.
     pub check: Vec<RowVm>,
-    /// Said when issues belong to projects the GUI configuration does not list.
+    /// Said when issues belong to projects the workbench configuration does not list.
     pub unlisted: Option<String>,
     /// Said when no project is configured.
     pub no_projects: Option<&'static str>,

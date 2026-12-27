@@ -53,7 +53,7 @@ pub trait RerunLog {
     fn note(&self, pr: u64) -> Result<(), String>;
 }
 
-/// Where the run's long commands are listed while they run, for the GUI. A note that fails changes nothing in the run.
+/// Where the run's long commands are listed while they run, for the workbench. A note that fails changes nothing in the run.
 pub trait RunNotes {
     /// `command` of `label` started; it runs for at most `timeout`.
     fn begin(&self, label: &str, command: &str, timeout: Duration);
@@ -707,7 +707,7 @@ impl RerunLog for StoreRerun<'_> {
     }
 }
 
-/// The run notes kept in the store's `station_runs`, which only the GUI reads: the issue is the label, the station the
+/// The run notes kept in the store's `station_runs`, which only the workbench reads: the issue is the label, the station the
 /// command. The note is written waiting only briefly for the lock, and cleared with the usual wait: the command is over by
 /// then, and a note left behind lists it as running until its lease has passed. A failure is only printed.
 pub struct StoreRuns<'a> {

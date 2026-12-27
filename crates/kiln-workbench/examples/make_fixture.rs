@@ -1,4 +1,4 @@
-//! Writes a fixture database for looking at the GUI, and a `kiln-workbench.fixture.toml` that points at it.
+//! Writes a fixture database for looking at the workbench, and a `kiln-workbench.fixture.toml` that points at it.
 //!
 //! ```text
 //! cargo run -p kiln-workbench --example make_fixture --features test-support -- /path/fixture.db [/path/config.toml] [--stale]
@@ -7,7 +7,7 @@
 //! The config defaults to `kiln-workbench.fixture.toml` next to the database. Both files must not exist yet; nothing is
 //! overwritten and nothing but those two paths is written. The tables are the store's own, made by the `testdb`
 //! helpers. All times are relative to the moment this runs, so the store reads as recent; `--stale` makes the newest
-//! decision two hours old instead (the GUI then warns that its data may be old). The store catalogs two products in
+//! decision two hours old instead (the workbench then warns that its data may be old). The store catalogs two products in
 //! two repositories, with three projects (one paused). The config has port 8788, no `hidden_token_file`, and `static_dir` is this crate's `dist`.
 //! Nothing is read from a real database and nothing touches the network.
 //!
@@ -450,7 +450,7 @@ fn write_running(db: &Connection, now: i64, newest: i64, existing: &Path) {
 
 fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
-        "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
+        "# A fixture for looking at the workbench: made by `make_fixture`, which reads nothing real.\n\
          db_path = {}\nport = 8788\nstatic_dir = {}\n",
         toml_str(&db.display().to_string()),
         toml_str(&static_dir.display().to_string()),
@@ -481,7 +481,7 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
     // The newest decision: two minutes old, or two hours with --stale.
     let newest = now - if stale { 2 * HOUR } else { 2 * MIN };
 
-    // The database is written in a transaction, so a failure leaves a file no GUI could mistake for a full one.
+    // The database is written in a transaction, so a failure leaves a file no workbench could mistake for a full one.
     let db = testdb::full(&db_path);
     db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
     write_catalog(&db, newest);

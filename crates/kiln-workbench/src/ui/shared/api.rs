@@ -1,4 +1,4 @@
-//! The port to the GUI server: one read-only GET that returns the JSON body.
+//! The port to the workbench server: one read-only GET that returns the JSON body.
 
 use std::future::Future;
 

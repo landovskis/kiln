@@ -1,4 +1,4 @@
-//! What each station run's agent did, kept for the GUI to show while it runs: one row per run (`station_feeds`) and one
+//! What each station run's agent did, kept for the workbench to show while it runs: one row per run (`station_feeds`) and one
 //! per action (`station_actions`). A run is (repo, issue, station, started_at), which `station_runs` and
 //! `station_attempts` already carry. Every write here waits only briefly for the database lock, so that showing a run
 //! never holds it up.

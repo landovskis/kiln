@@ -1,4 +1,4 @@
-//! `kiln-gui.toml`: what the GUI server needs to find the store, the front end and the projects.
+//! `kiln-workbench.toml`: what the workbench server needs to find the store and the front end.
 
 use std::path::PathBuf;
 

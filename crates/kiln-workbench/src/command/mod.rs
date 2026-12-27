@@ -1,4 +1,4 @@
-//! The `kiln-gui` program's parts: its configuration and the request handler it serves.
+//! The `kiln-workbench` program's parts: its configuration and the request handler it serves.
 
 pub mod config;
 
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::server::hidden::load_token;
 use crate::server::http::{Req, Resp};
 use crate::server::reader::Reader;
-use crate::server::router::{App, GuiConfig};
+use crate::server::router::{App, WorkbenchConfig};
 use crate::server::static_files::static_response;
 
 use config::{BIND_ADDRESS, Config};
@@ -33,13 +33,13 @@ pub fn ignored_keys(config: &Config) -> Option<String> {
 /// Builds the app over the read-only store; a configured token file must load.
 pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<App, String> {
     if let Some(said) = ignored_keys(config) {
-        eprintln!("kiln-gui: {said}");
+        eprintln!("kiln-workbench: {said}");
     }
-    let gui = GuiConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
+    let workbench = WorkbenchConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
     // The reader opens nothing here: a missing database reads as empty and is never created.
     // Phase 3 (the daemon) supplies the real judging and hidden-test sources; until then the
     // defaults (judging unavailable, no hidden reports) stay.
-    let mut app = App::new(Reader::open(&config.db_path), gui, config.port, now);
+    let mut app = App::new(Reader::open(&config.db_path), workbench, config.port, now);
     if let Some(file) = &config.hidden_token_file {
         let token = load_token(file).map_err(|e| format!("hidden_token_file {}: {e}", file.display()))?;
         app = app.with_hidden_token(token);
@@ -125,6 +125,18 @@ mod tests {
         let readme = include_str!("../../../../docs/coordinator.md");
         assert!(readme.contains("other than the webhook listener's"), "docs/coordinator.md no longer says the API port differs from the webhook listener's");
         assert!(readme.contains("There is no bind option"), "docs/coordinator.md no longer says there is no bind option");
+    }
+
+    #[test]
+    fn the_guide_says_how_to_leave_the_old_names() {
+        let guide = include_str!("../../../../docs/coordinator.md");
+        for said in
+            ["launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui", "kiln-workbench.toml", "crates/kiln-workbench/dist", "deploy/kiln.workbench.plist.example"]
+        {
+            assert!(guide.contains(said), "docs/coordinator.md does not say {said}");
+        }
+        let plist = include_str!("../../../../deploy/kiln.workbench.plist.example");
+        assert!(plist.contains("<string>app.cityloom.kiln.workbench</string>"), "{plist}");
     }
 
     #[test]

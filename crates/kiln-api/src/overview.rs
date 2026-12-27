@@ -20,7 +20,7 @@ pub struct Overview {
     /// Issues that reached Done lately, newest first. Older JSON without it reads as empty.
     #[serde(default)]
     pub completed: Vec<CompletedRow>,
-    /// Issues of projects the GUI configuration does not list. Older JSON without it reads as 0.
+    /// Issues of projects the workbench configuration does not list. Older JSON without it reads as 0.
     #[serde(default)]
     pub unlisted_issues: u32,
 }

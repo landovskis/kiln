@@ -81,7 +81,7 @@ pub trait RunRecorder {
 pub trait AnyLoopRun {
     fn item(&self) -> &Item;
     fn ended(&self) -> &Ended;
-    /// The run by names, for the store and the GUI: it borrows the run, so how it ended still lives on the run alone.
+    /// The run by names, for the store and the workbench: it borrows the run, so how it ended still lives on the run alone.
     fn view(&self) -> RunView<'_>;
 }
 

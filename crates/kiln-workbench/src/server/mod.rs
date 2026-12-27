@@ -1,4 +1,4 @@
-//! The Kiln GUI server: reads the coordinator store and answers the browser.
+//! The Kiln workbench server: reads the coordinator store and answers the browser.
 
 pub mod catalog;
 pub mod daemon;

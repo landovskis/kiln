@@ -376,7 +376,7 @@ impl Store {
     }
 
     /// Notes that a station is running for an issue, until `expires_at` (a run that dies without ending leaves its row, which
-    /// readers ignore once it has expired). The GUI reads it to show the task in progress.
+    /// readers ignore once it has expired). The workbench reads it to show the task in progress.
     pub fn begin_run(&self, repo: &str, issue: &str, station: &str, started_at: i64, expires_at: i64) -> Result<(), StoreError> {
         self.db.execute(
             "INSERT OR REPLACE INTO station_runs (repo, issue, station, started_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1707,7 +1707,7 @@ mod tests {
     }
 
     #[test]
-    fn the_decisions_are_indexed_by_issue_for_the_gui() {
+    fn the_decisions_are_indexed_by_issue_for_the_workbench() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         Store::open(&path).unwrap();

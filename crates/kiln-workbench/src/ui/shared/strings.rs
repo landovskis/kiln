@@ -1,4 +1,4 @@
-//! The catalogue of the page's strings, in English and French. Only the English renders until the whole GUI gets a
+//! The catalogue of the page's strings, in English and French. Only the English renders until the whole workbench gets a
 //! language switch.
 
 /// One string in both languages. A placeholder is written `{name}`.

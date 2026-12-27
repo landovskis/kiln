@@ -1,4 +1,4 @@
-//! The wire types shared by the Kiln GUI server and its browser client.
+//! The wire types shared by the Kiln workbench server and its browser client.
 
 pub mod activity;
 pub mod fresh;

@@ -16,7 +16,7 @@ pub const HEAVY_BUILD_LIMIT: u32 = 5;
 /// Longest route key accepted, in bytes.
 const MAX_KEY: usize = 100;
 
-pub struct GuiConfig {
+pub struct WorkbenchConfig {
     /// Default 1800.
     pub stale_after_secs: i64,
     pub heavy_builds: Option<u32>,
@@ -26,7 +26,7 @@ pub struct GuiConfig {
 
 pub struct App {
     pub(crate) reader: Reader,
-    pub(crate) config: GuiConfig,
+    pub(crate) config: WorkbenchConfig,
     guard: Guard,
     now: Box<dyn Fn() -> i64 + Send + Sync>,
     pub(crate) judging: Box<dyn JudgingSource>,
@@ -35,7 +35,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(reader: Reader, config: GuiConfig, port: u16, now: Box<dyn Fn() -> i64 + Send + Sync>) -> App {
+    pub fn new(reader: Reader, config: WorkbenchConfig, port: u16, now: Box<dyn Fn() -> i64 + Send + Sync>) -> App {
         App { reader, config, guard: Guard { port }, now, judging: Box::new(Unavailable), hidden: Box::new(hidden::Unavailable), hidden_token: None }
     }
 
@@ -168,8 +168,8 @@ pub(crate) mod support {
     pub const REPO: &str = "o/r";
     pub const NOW: i64 = 10_000;
 
-    pub fn config() -> GuiConfig {
-        GuiConfig { stale_after_secs: 1800, heavy_builds: None, hidden_token_file: None }
+    pub fn config() -> WorkbenchConfig {
+        WorkbenchConfig { stale_after_secs: 1800, heavy_builds: None, hidden_token_file: None }
     }
 
     pub fn app(dir: &TempDir) -> App {

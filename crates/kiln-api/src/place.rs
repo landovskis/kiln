@@ -179,7 +179,7 @@ impl Owner {
 }
 
 impl Owner {
-    /// The owner the GUI shows for a stored owner at `place`: a work item waiting for its plan is the plan loop's,
+    /// The owner the workbench shows for a stored owner at `place`: a work item waiting for its plan is the plan loop's,
     /// although the coordinator stores intake there (the name its status table compares with the factory's).
     pub fn of_place(stored: &str, place: &PlaceName) -> Owner {
         match (Owner::parse(stored), place) {

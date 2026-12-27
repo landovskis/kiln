@@ -448,7 +448,7 @@ fn run_with(
     // The station's own model, memory and timeout (`[runner.stations.<name>]`) on top of the shared settings.
     let cfg = &cfg.for_station(job.station);
     let started_at = now();
-    // Noted while it runs, for the GUI; the note outlives a run that dies only until the lease has passed: the run's timeout and
+    // Noted while it runs, for the workbench; the note outlives a run that dies only until the lease has passed: the run's timeout and
     // five minutes' slack for the sandbox's setup and removal, renewed while Claude runs.
     let (repo, issue, station) = (job.issue.repo.as_str(), job.issue.identifier.as_str(), station_name(job.station));
     let lease_secs = i64::try_from(cfg.timeout_seconds).unwrap_or(i64::MAX / 2).saturating_add(300);

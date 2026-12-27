@@ -132,7 +132,7 @@ pub fn shadow_once(
     Ok(ShadowReport { decisions, unplaced, errors, at: now })
 }
 
-/// This repository, its caps and its projects, as the GUI reads them. A project's product is its team's `[[products]]`
+/// This repository, its caps and its projects, as the workbench reads them. A project's product is its team's `[[products]]`
 /// entry, or without one the team itself.
 fn catalog(cfg: &Config) -> CatalogEntry {
     let product = |team: &str| cfg.products.iter().find(|p| p.team == team).map_or_else(|| team.to_string(), |p| p.name.clone());

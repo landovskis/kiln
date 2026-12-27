@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  An example, not loaded by anything: keeps the Kiln GUI server running (it listens on 127.0.0.1 only; the port is
-  in kiln-gui.toml). Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
+  An example, not loaded by anything: keeps the Kiln workbench server running (it listens on 127.0.0.1 only; the port is
+  in kiln-workbench.toml). Copy it to ~/Library/LaunchAgents/, replace the placeholders, then
   `launchctl bootstrap gui/$(id -u) <file>` to start it.
 -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>app.cityloom.kiln.gui</string>
+  <string>app.cityloom.kiln.workbench</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/path/to/kiln-gui</string>
+    <string>/path/to/kiln-workbench</string>
     <string>--config</string>
-    <string>/path/to/kiln-gui.toml</string>
+    <string>/path/to/kiln-workbench.toml</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
@@ -22,8 +22,8 @@
   <key>WorkingDirectory</key>
   <string>/path/to/cityloom</string>
   <key>StandardOutPath</key>
-  <string>/path/to/kiln-gui.log</string>
+  <string>/path/to/kiln-workbench.log</string>
   <key>StandardErrorPath</key>
-  <string>/path/to/kiln-gui.log</string>
+  <string>/path/to/kiln-workbench.log</string>
 </dict>
 </plist>
