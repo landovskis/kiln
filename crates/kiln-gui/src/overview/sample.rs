@@ -1,8 +1,19 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
-use kiln_api::{Counted, Fresh, Limits, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow};
+use kiln_api::{
+    AttentionRow, Counted, Fresh, Limits, Link, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow,
+};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
+
+pub fn row(key: Option<&str>, title: &str, href: &str) -> AttentionRow {
+    AttentionRow {
+        key: key.map(str::to_string),
+        title: title.into(),
+        detail: format!("detail of {title}"),
+        link: Link { label: format!("Open {title}"), href: href.into() },
+    }
+}
 
 /// Three projects, one paused; a decide row, an approve row, and a row with no title.
 pub fn overview() -> Overview {
@@ -58,6 +69,8 @@ pub fn overview() -> Overview {
                 detail: "PR 9 is awaiting approval".into(),
             },
         ],
+        check: vec![],
+        no_action: vec![],
         unlisted_issues: 0,
     }
 }

@@ -3,7 +3,6 @@
 use leptos::prelude::*;
 
 use crate::activity::view::ActivityScreen;
-use crate::attention::view::AttentionScreen;
 use crate::health::view::HealthScreen;
 use crate::issue::view::IssueScreen;
 use crate::overview::view::OverviewScreen;
@@ -30,7 +29,6 @@ pub fn screen(route: &Route) -> AnyView {
         Route::Agent { issue, station, started_at } => {
             view! { <ActivityScreen issue=issue.clone() station=station.clone() started_at=*started_at /> }.into_any()
         }
-        Route::Attention => view! { <AttentionScreen /> }.into_any(),
         Route::Pipeline(project) => view! { <PipelineScreen project=project.clone() /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
