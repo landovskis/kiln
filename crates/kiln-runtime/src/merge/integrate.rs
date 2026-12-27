@@ -4607,6 +4607,27 @@ mod tests {
         assert!(pushes >= 1 && merges == 1, "{pushes} pushes, {merges} merges");
     }
 
+    #[test]
+    fn a_batch_still_waiting_for_ci_is_already_recorded_as_opened_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(&dir);
+        let mut s = setup(batch(Some("0.38.0")));
+        s.gh.checks = Seq::new(vec![Ok((vec![check("pending", "CI", 76), check("pass", "SonarCloud analysis", 77)], String::new()))]);
+        let list = s.approved.clone();
+        let n = Rc::new(Cell::new(0));
+        let r = s
+            .over(move |l| {
+                (l == format!("git -C {W} rev-parse HEAD")).then(|| {
+                    n.set(n.get() + 1);
+                    Recorder::ok(&format!("{}\n", if n.get() == 1 { START } else { TIP }))
+                })
+            })
+            .go(|env, _| run_dispatch(env, &mut store, Dispatch::Batch(list)));
+        assert_eq!(r.result, Progress::Waiting { pr: B, tip: TIP.to_string() });
+        // The next pass resumes it only because of this record.
+        assert!(store.lineage_for(B).unwrap().is_some());
+    }
+
     // ---- Fix round 1 ----------------------------------------------------------------------------
 
     #[test]

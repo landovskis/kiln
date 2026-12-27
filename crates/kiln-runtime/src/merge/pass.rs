@@ -2316,6 +2316,27 @@ mod tests {
         assert_eq!(*w.calls.borrow(), [Dispatch::NothingApproved(50)]);
     }
 
+    #[test]
+    fn an_integration_pr_is_left_alone_when_the_record_of_it_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        rusqlite::Connection::open(dir.path().join("db")).unwrap().execute_batch("DROP TABLE merge_batches").unwrap();
+        let w = World::new();
+        *w.open.borrow_mut() = OpenIntegration::One(50);
+        let r = run_with(&w, Some(&store), false);
+        assert!(w.calls.borrow().is_empty(), "{:?}", w.calls.borrow());
+        assert!(r.errors.iter().any(|e| e.contains("#50") && e.contains("could not be read")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn a_dry_run_says_it_did_not_check_who_opened_the_integration_pr() {
+        let w = World::new();
+        *w.open.borrow_mut() = OpenIntegration::One(50);
+        let r = run_with(&w, None, true);
+        assert!(w.calls.borrow().is_empty(), "{:?}", w.calls.borrow());
+        assert!(r.notes.iter().any(|n| n.contains("not checked") && n.contains("#50")), "{:?}", r.notes);
+    }
+
     // ---- fix round 1: a failed read never lets a dispatch happen ----
 
     /// One approved PR and an open integration PR #50: a pass that wrongly emptied the list would
