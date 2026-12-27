@@ -50,6 +50,8 @@ an image warmed from `main`.
 
 ### Task 1: Spike (throwaway), then stop
 
+**Done** (commits 6a4d8fa, 2c05f9f, 1fc1a5c). Results: `specs/2026-12-27-gates-under-bazel-spike.md`.
+
 Nothing from this task is merged except the recorded Bazel output and the notes.
 
 **Files:**
@@ -82,12 +84,13 @@ Downloads are several GB: ask the user before starting.
 ### Task 2: CityLoom builds on Linux arm64 (pull request in CityLoom)
 
 **Files (in `landovskis/cityloom`):** `third_party/crates.MODULE.bazel`, `third_party/*.lock`, `MODULE.bazel`,
-`MODULE.bazel.lock`, `bazel/BUILD.bazel`
+`MODULE.bazel.lock`, `bazel/BUILD.bazel`, `bazel/triples/BUILD.bazel`
 
 - [ ] **Step 1:** Add `"aarch64-unknown-linux-gnu"` to `supported_platform_triples` of the three hubs.
 - [ ] **Step 2:** Add the `aarch64-unknown-linux-musl` wasm-bindgen 0.2.130 archive (sha256 from the release's
   `.sha256sum`) to `MODULE.bazel`, and its toolchain (`cpu:aarch64`, `os:linux`) to `bazel/BUILD.bazel` and
-  `register_toolchains`.
+  `register_toolchains`. Add `config_setting(name = "aarch64-unknown-linux-gnu")` (`cpu:aarch64`, `os:linux`,
+  `:gnu`) to `bazel/triples/BUILD.bazel`; without it the server hub fails analysis.
 - [ ] **Step 3:** `just repin`, then `just test-host --config=ci && just test-wasm --config=ci`. Expected: pass.
 - [ ] **Step 4:** In an arm64 container, `bazel build --config=release-quick //crates/cityloom_editor:bindgen`. Expected:
   builds.
@@ -180,6 +183,8 @@ new `factory/cityloom/scripts/test_paths.py`
 - Produces: `class Rejected(Exception)` (its text is the problem);
   `checked_module(base: str, branch: str) -> str`; `checked_lock(base: str, branch: str) -> str`;
   `forbidden(changed: list[tuple[str, str]]) -> list[str]` (git status letter, path);
+  `drifted(out: Path) -> list[str]` (locks whose parsed values differ from what was written, kept in
+  `<out>/.kiln-locks.json`), run as `check_fetch.py --verify <dir>`: exit 1 `FAIL fetch: ... run just repin`;
   command `check_fetch.py --repo <clone> --base <rev> --out <dir>`: writes `<dir>` as the base's tree with the checked
   dependency files, exit 0; exit 1 `FAIL fetch: <problem>`; exit 2 when it cannot read.
 
@@ -194,7 +199,10 @@ new `factory/cityloom/scripts/test_paths.py`
   `forbidden`: `MODULE.bazel`, `bazel/crate.bzl`, `.bazelrc`, `.bazelversion`, `.bazelignore`, `REPO.bazel`,
   `third_party/BUILD.bazel`, `tools/bazel`, `user.bazelrc`, a new `x/y.bzl`; but not `bazel/slices.bzl`,
   a `BUILD.bazel` or a `.rs` file. With `CITYLOOM_ROOT`: `main`'s three locks and module file check against
-  themselves.
+  themselves. Also: a lock's root `direct-cargo-bazel-deps` with a changed dependency list is accepted; a second
+  sourceless package, a root with a source or another version, or a root dependency naming no package is rejected;
+  `package_alias = "a b"` or one starting with `-` is rejected; the written lock of `main`'s is byte for byte
+  `main`'s (cargo's layout); `drifted` names a lock given one added package and ignores a re-laid-out one.
 - [ ] **Step 2:** `just test`. Expected: FAIL, no module.
 - [ ] **Step 3:** Implement. Compare `ast.dump` of each module with its `crate.spec` expression statements removed.
   The output is the base's text with its specs' line spans removed and specs generated from the parsed values inserted
@@ -212,14 +220,18 @@ new `factory/cityloom/scripts/test_paths.py`
 **Interfaces:**
 - Produces: `@dataclass(frozen=True) class Target: label: str; status: str; log: Path | None` with status one of
   `passed, failed, not_built, skipped`;
-  `read_events(events: Path) -> dict[str, Target]`;
+  `read_events(events: Path, expected: set[str]) -> dict[str, Target]` (`expected`: the test labels from `bazel query`);
   `listed(target: Target) -> set[str]`; `results(target: Target) -> dict[str, str]` (`ok, failed, ignored`);
   test ids are `<label>::<name>`.
 
 - [ ] **Step 1: Write the failing tests** over the fixtures: passing and failing targets give those statuses and names;
   `timeout` is `failed`; a build error is `not_built`; an incompatible target is `skipped`; a `failed` target whose log
   holds only `... ok` lines stays `failed` and gives a `<label>::(the target itself)` result `failed`; a target in the
-  events with no result is `not_built`; a `passed` target with no readable log raises.
+  events with no result is `not_built`; a `passed` target with no readable log raises; an expected label missing from
+  the events, or aborted `ANALYSIS_FAILURE` with no `targetKind` (`analysis-failure.json`), is `not_built`; an
+  unexpected skipped library is not reported; `should-panic.json` and `should-panic-list.json` give the same name;
+  `ignored.json` gives `ignored` with and without a reason; `abort.json` is `failed` with the target itself as the
+  failed result.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement against the recorded events. A target's status comes from the events, never from its log.
 - [ ] **Step 4:** Run. Expected: PASS.
@@ -240,7 +252,9 @@ new `factory/cityloom/scripts/test_paths.py`
   and `_Resolution._switches_kept` are removed. `_ready` asks for `DATABASE_URL` as before.
 
 - [ ] **Step 1: Write the failing tests** with a fake runner that writes recorded events:
-  red lists base and head with `--test_arg=--list` and `--test_arg=--ignored`; a build error gives the "do not compile"
+  red lists base and head with `--test_arg=--list` and `--test_arg=--ignored`; the expected test labels come from
+  `bazel query 'tests(//crates/... + //bazel:all)'`, and a label gone at head fails even with no test names; green
+  lists before it runs tests; every Bazel command carries `--config=erase`; logs are read before the next Bazel run; a build error gives the "do not compile"
   problem; a skipped target fails red and green; green passes `--config=ci --config=erase`, then the wasm build with
   `--config=ci --platforms=//bazel/triples:wasm`, `just format-check`, `check-version.sh --unchanged`; both run
   `scripts/ci/bazel_complete.py` and report its failure; with `--lockfile`, Bazel sees that lock and the worktree is
@@ -320,7 +334,8 @@ new `factory/cityloom/scripts/test_paths.py`
   nothing and removes the sandbox; an interrupt commits nothing; two concurrent `ensure` calls for one key build once
   (a file lock in the state folder); after a build only the two last-used tags remain.
 - [ ] **Step 2:** `cargo test -p kiln-runtime warm_image`. Expected: FAIL.
-- [ ] **Step 3:** Implement. The build list is `bazel build --config=erase //crates/... //bazel:all`, the same with
+- [ ] **Step 3:** Implement. The fetch is Task 12's commands, all before the network closes; `~/.bazelrc` of the sandbox user sets
+  `startup --output_base=<one path>`, used by the fetch tree and every clone. The build list is `bazel build --config=erase //crates/... //bazel:all`, the same with
   `--config=ci`, the wasm type-check, `--config=rustfmt //...`, `--config=release-wasm` of the two `bindgen` targets
   and `--config=erase` of the server and model builder, with the flags Task 1 recorded. `data.json` gains a list for
   this caller alone: `bcr.bazel.build`, `releases.bazel.build`, `static.rust-lang.org`, `github.com`,
@@ -342,9 +357,11 @@ new `factory/cityloom/scripts/test_paths.py`
 
 - [ ] **Step 1: Write the failing tests:** the job's sandbox is created from `ensure`'s tag for the job's base; the
   exec order is npm ci (as today), `check_fetch.py ... --out /work/fetch`, `bazel fetch ...` with workdir `/work/fetch`,
-  the lock comparison, network none, then `common --nofetch` written to the user's home bazelrc, then the gate with
+  then `bazel build --nobuild` for rustfmt, wasm, release-wasm and every hub target (labels from `bazel query`,
+  matched against `@crates[_web|_server]//:[A-Za-z0-9_.+-]+`, passed by `--target_pattern_file`), then
+  `check_fetch.py --verify /work/fetch`, network none, then `common --nofetch` written to the user's home bazelrc, then the gate with
   `--lockfile /work/fetch/MODULE.bazel.lock`; a checker exit 1 ends the job with its
-  `FAIL fetch:` line and exit 1; a lock the fetch changed or could not use fails saying `just repin`; no `bazel` runs
+  `FAIL fetch:` line and exit 1; a `--verify` exit 1 ends the job with its line; no `bazel` runs
   with workdir `/work/repo` before the network is closed. Stations: same order; the implementer keeps the crate hosts
   and only Bazel is given the proxy (a `--repo_env` and `--host_jvm_args` rc in the station's home, not `HTTPS_PROXY`
   in the model's environment).
@@ -388,7 +405,7 @@ new `factory/cityloom/scripts/test_paths.py`
 
 Each loop acts on real issues and pull requests: ask the user before each step's live run.
 
-- [ ] **Step 1:** Document the warm image, its disk use (Task 1's figures) and the sandbox sizes in `docs/coordinator.md`;
+- [ ] **Step 1:** Document the warm image, its disk use (20 GB an image, two kept, up to 11 GB a running job) and the sandbox sizes in `docs/coordinator.md`;
   commit.
 - [ ] **Step 2:** Enable `plan`. One dry run, then one small `code` issue. Expected: a plan naming no Cargo file.
 - [ ] **Step 3:** Enable `implement` on that issue. Expected: red and green pass in the sandbox, a pull request whose

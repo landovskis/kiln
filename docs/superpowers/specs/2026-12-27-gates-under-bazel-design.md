@@ -1,6 +1,6 @@
 # Gates, sandbox and prompts under Bazel (phase 2)
 
-Status: approved 2026-12-27. Builds on phase 1 (`2026-12-27-factory-settings-in-kiln-design.md`, PR 63).
+Status: approved 2026-12-27; amended the same day after the spike (amendments not yet approved). Builds on phase 1 (`2026-12-27-factory-settings-in-kiln-design.md`, PR 63).
 Facts about CityLoom are as of its `main` at `fe3ce8c8`.
 
 ## Intent
@@ -76,7 +76,8 @@ On top of it, Kiln builds a **warm image** from a commit of `main`. In a contain
 that commit's dependencies and nothing is compiled. The network is then closed, so that no build script or macro of any
 crate runs with it, and each configuration the gates use is compiled (tests, tests with `--config=ci`, the wasm
 type-check, the format check, the browser build). The container is committed with its repository cache, disk cache and
-output base. Every gate and station sandbox starts from such an image, and Docker's copy-on-write gives each its own
+output base. The analysis fetches of the checked fetch's step 6 run before the network closes. The fetch tree and the
+branch share one output base, set in the sandbox user's bazelrc. Every gate and station sandbox starts from such an image, and Docker's copy-on-write gives each its own
 copy, so no branch can change what another job reads.
 
 An image is keyed by a hash of what decides dependencies and toolchains: `.bazelversion`, `.bazelrc`, `MODULE.bazel`,
@@ -95,22 +96,28 @@ For each job, before the network is closed:
 2. Read the branch's `third_party/crates.MODULE.bazel` with Python's `ast`. With every `crate.spec(...)` statement taken
    out, it must equal the base's. A spec the branch adds or changes takes only literal arguments: `package`, `version`
    (exact, `=x.y.z`), `features`, `default_features`, `repositories` (hubs the base has), `package_alias`. No `git`,
-   `path` or registry argument. A carriage return anywhere in the file is refused.
+   `path` or registry argument. `package` and `package_alias` match strict name patterns, since labels made from them reach
+   a command line. A carriage return anywhere in the file is refused.
 3. Read the branch's `third_party/*.lock` as TOML, with only the keys cargo writes. A package is either from the
    crates.io registry with a checksum, or identical to an entry the base has (the git dependencies). Each name, version,
-   feature, checksum and dependency must match a strict pattern.
+   feature, checksum and dependency must match a strict pattern. The one exception to the first rule is the lock's root,
+   `direct-cargo-bazel-deps`: one entry with the base's name and version, no source or checksum, and dependencies that
+   name packages of the same lock.
 4. Refuse if the branch changes `MODULE.bazel`, `bazel/**` (except `slices.bzl`, below), `.bazelrc`, `.bazelversion`,
    `.bazelignore`, `REPO.bazel`, `third_party/BUILD.bazel`, `tools/**`, adds a `.bzl` file anywhere, or tracks a
    `user.bazelrc`. The message says that a person has to make this change.
 5. **Write** the dependency files into the fetch tree from the parsed values: the base's `crates.MODULE.bazel` with its
-   specs replaced by generated ones, and lock files serialized anew. No byte of the branch is copied. Python and Starlark
+   specs replaced by generated ones, and lock files serialized anew in cargo's own layout. No byte of the branch is copied. Python and Starlark
    do not lex alike, and a rule of `main`'s may read a lock as text; both then see only what Kiln wrote.
-6. Run `bazel fetch //... @crates//... @crates_web//... @crates_server//...` there, as the restricted user. If Bazel
-   changes a lock file, or cannot use it, the branch's locks do not match its specs: the job fails and says to run
-   `just repin`.
+6. There, as the restricted user: `bazel fetch //... @crates//... @crates_web//... @crates_server//...`; then
+   `bazel build --nobuild`, which analyses without running actions, for the rustfmt, wasm and release configurations;
+   then the same over every target of the three crate hubs, the labels checked against a pattern and passed in a
+   `--target_pattern_file` (without it an added crate is never fetched). A forgotten repin does not fail: Bazel rewrites
+   the lock and exits 0. So if the parsed values of any `third_party/*.lock` differ from what Kiln wrote, the job fails
+   and says to run `just repin`.
 
 The branch's `MODULE.bazel.lock` is not used: it records extension results that Bazel would trust. The run uses the one
-the fetch wrote.
+the fetch wrote, which differs from the base's after every dependency change.
 
 `npm ci --ignore-scripts` for the two `package-lock.json` files stays as it is today: it runs on the branch's files, with
 `.npmrc` removed, and runs no package code.
@@ -126,14 +133,24 @@ Every test is named `<label>::<name>`, for example `//crates/cityloom_sync:unit:
 Bazel's build event file for each test target's result and log, not its console output. Exit 1 is a failed build and exit
 3 a failed test.
 
-A test target that is skipped or reports no result fails the gate. Red and green also run `scripts/ci/bazel_complete.py`,
+The test targets expected are those `bazel query` names; one that is skipped, not built or without a result fails the
+gate, though Bazel exits 0 on a skip. Targets that are not tests may be skipped (the wasm libraries are). Red and green also run `scripts/ci/bazel_complete.py`,
 which fails on tests that no Bazel target runs; the branch cannot have changed it, since `scripts/` is guarded. A crate
 that would need its first test target goes to a person.
+
+A run log names a `#[should_panic]` test with ` - should panic`, which the listing does not: it is cut. A test binary that
+aborts fails its target and names no test. Each run overwrites its logs, so they are read before the next. The listing
+compares test target labels as well as names, because the tests of `//bazel:all` have no names. Every Bazel command of a
+gate passes `--config=erase`, as `scripts/ci/bazel.sh` does, and green lists before it runs.
+
+Bazel's `linux-sandbox` does not work in the container, so tests run under `processwrapper-sandbox` and the container is
+the only boundary. A branch's tests can write their own job's output base, caches and clone, and so affect its later
+steps, as they can under Cargo. No other job sees what they write.
 
 | Gate | Under Bazel |
 |---|---|
 | red | At the base and at HEAD, lists tests with `bazel test --test_arg=--list` (and again with `--ignored`) over `//crates/... //bazel:all`, then runs them at HEAD. The rules of `judge_red` are unchanged. |
-| green | `bazel test --config=ci --config=erase` over the same targets; the wasm type-check with `--config=ci`; `just format-check`; `check-version.sh --unchanged`; the listing against the red commit's; the changed specs. |
+| green | The listing against the red commit's; `bazel test --config=ci --config=erase` over the same targets; the wasm type-check with `--config=ci`; `just format-check`; `check-version.sh --unchanged`; the changed specs. |
 | docs, verdict | Unchanged. |
 | accept-scope | Path lists rewritten (below). |
 | resolved | The Cargo.toml test-switch comparison goes. `BUILD.bazel`, `*.bzl`, `.bazelrc`, `.bazelversion`, `MODULE.bazel`, `MODULE.bazel.lock` and `third_party/**` join `RESOLVED_CHECKS`, compared whole. |
@@ -205,23 +222,17 @@ pattern of `GUARDED`, `PROTECTED`, `RISKY` or the red additions matches no file 
 ### A change CityLoom needs first
 
 A pull request there for Linux arm64: `aarch64-unknown-linux-gnu` in the three hubs' `supported_platform_triples`
-(with the repin that follows), and a wasm-bindgen archive and toolchain in `MODULE.bazel` and `bazel/BUILD.bazel`.
+(with the repin that follows), a `config_setting` for that triple in `bazel/triples/BUILD.bazel`, and a wasm-bindgen
+archive and toolchain in `MODULE.bazel` and `bazel/BUILD.bazel`.
 
-## Unverified, so proved first
+## What the spike showed
 
-None of the Bazel mechanics above has been run in a sandbox. Before any port, a throwaway spike on this host must show:
+`2026-12-27-gates-under-bazel-spike.md` has the commands and figures. Fetch and offline tests work, an added crate builds
+once every hub target is analysed in the fetch, locks written in cargo's layout are accepted byte for byte, tests reach
+Postgres, and 4 CPUs with 8 GB suffice. A warm image takes about 20 minutes and 20 GB, a running job up to 11 GB more.
 
-0. With the CityLoom change applied, no test target is skipped on Linux arm64.
-1. After the fetch, `crate_universe`'s extension and a full test run work with no network. If the fetch tree cannot be a
-   separate folder, the fetch runs in `/work/repo` with the fetch tree checked out, and the branch is checked out after
-   the network closes.
-2. A crate added by the checked fetch builds offline.
-3. Bazel's own sandboxing works inside the container, and tests reach Postgres.
-4. Listing and running through the build event file gives the names above.
-5. Time, memory and disk for the warm image and for one gate job. The sandbox's defaults (4 CPUs, 8 GB) may need
-   raising.
-
-If 1 or 2 cannot be made to work, this design comes back for a decision; the fallback is approach 2.
+Not tried: the fetch through Kiln's proxy and the hosts it needs, the browser tests, a change low in the crate tree, two
+jobs side by side, and a lock with an unneeded package, a hand-edited version or checksum, or a removed dependency.
 
 ## Order of work
 
