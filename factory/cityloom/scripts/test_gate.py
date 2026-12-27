@@ -577,9 +577,9 @@ def test_green_passes_and_runs_what_ci_runs(repo: Repo, bazel: FakeBazel) -> Non
     run = bazel.of("test")[-1]
     assert len(listings) == 4 and "--test_arg=--list" not in run
     assert {"--config=ci", "--config=erase", "--nocache_test_results"} <= set(run)
-    wasm = ["bazel", "build", "--config=ci", "--config=erase", "--platforms=//bazel/triples:wasm", *gate.WASM_TARGETS]
-    assert bazel.of("build") == [wasm]
-    assert all("--config=erase" in cmd for cmd in bazel.of("test") + bazel.of("build"))
+    wasm = ["bazel", "build", "--config=ci", "--platforms=//bazel/triples:wasm", *gate.WASM_TARGETS]
+    assert bazel.of("build") == [wasm]  # no `--config=erase`, as CI's wasm job has none: it can hide a type error
+    assert all("--config=erase" in cmd for cmd in bazel.of("test"))
     assert ["just", "format-check"] in bazel.calls
     assert ["scripts/check-version.sh", "--unchanged", base] in bazel.calls
     assert [cmd for cmd in bazel.calls if cmd[-1] == "scripts/ci/bazel_complete.py"]
@@ -633,7 +633,7 @@ def test_resolved_reports_a_build_file_changed_by_more_than_the_branchs_change(r
     assert resolved(repo, base, old) == ["crates/x/BUILD.bazel: differs from main by more than the branch's own change"]
 
 
-def test_gate_targets_match_bazel_sh() -> None:
+def test_gate_targets_match_bazel_sh(repo: Repo, bazel: FakeBazel) -> None:
     root = os.environ.get("CITYLOOM_ROOT")
     if not root:
         pytest.skip("set CITYLOOM_ROOT to a cityloom checkout to run this test")
@@ -643,7 +643,11 @@ def test_gate_targets_match_bazel_sh() -> None:
     wasm = script.split("  wasm)", 1)[1].split(";;", 1)[0]
     listed = re.search(r"targets=\((//[^)]*)\)", wasm)
     assert tuple(listed.group(1).split()) == gate.WASM_TARGETS
-    assert "--platforms=//bazel/triples:wasm" in wasm
+    # The wasm command's flags are those bazel.sh writes itself, and the `--config=ci` that CI passes it as an option.
+    written = re.search(r"^\s*bazel build (.*)$", wasm, re.MULTILINE).group(1).split()
+    green_report(repo, bazel, NEW_FAILING, NEW_PASSING)
+    (command,) = bazel.of("build")
+    assert [arg for arg in command if arg.startswith("-")] == ["--config=ci", *(arg for arg in written if arg.startswith("-"))]
 
 
 def test_green_refuses_a_guarded_file_and_a_test_block_changed_since_the_red_commit(repo: Repo, bazel: FakeBazel) -> None:

@@ -29,9 +29,10 @@ commit: no test file (`is_test_file`), no `#[cfg(test)]` block, and nothing else
 checks and the factory itself). Text alone cannot show a test switched off from outside it, so it also lists the tests at
 the red commit and asks that the head have every test target and run every test, none ignored that was not ignored there.
 
-Red and green also run `scripts/ci/bazel_complete.py`, which finds tests that no Bazel target runs, and pass
-`--config=erase` to every Bazel build and test (`bazel query` knows no such config). With `--lockfile <file>` that file is
-MODULE.bazel.lock while Bazel runs, the `just` recipes too, and the commit's is put back after each run.
+Red and green also run `scripts/ci/bazel_complete.py`, which finds tests that no Bazel target runs. Their `bazel test`
+commands pass `--config=erase` and the wasm type-check does not, each as `scripts/ci/bazel.sh` does (`bazel query` knows
+no such config). With `--lockfile <file>` that file is MODULE.bazel.lock while Bazel runs, the `just` recipes too, and
+the commit's is put back after each run.
 
 The docs gate is the documentation flow's, which has no red commit: it passes a head when every file the branch changes
 is documentation (the `docs` rule of scripts/ci/spec-map.json) and none is guarded or the site's configuration,
@@ -889,9 +890,8 @@ class Gate:
         except _Unjudged as why:
             report.problems += why.said("Rust: the tests do not compile with warnings denied")
         else:
-            code, out = self._bazel(
-                "build", "--config=ci", "--config=erase", "--platforms=//bazel/triples:wasm", *WASM_TARGETS
-            )
+            # Without `--config=erase`, as CI's wasm job: boxed views can let through a type error that what ships has.
+            code, out = self._bazel("build", "--config=ci", "--platforms=//bazel/triples:wasm", *WASM_TARGETS)
             if code != 0:
                 report.problems.append("the wasm32 build fails: " + _last_error(out))
         for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
