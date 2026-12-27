@@ -195,7 +195,7 @@ pub fn product_of(repos: &[&str]) -> crate::config::ProductConfig {
 
 /// A plan record's comment body: the header, then the plan.
 pub fn plan_body(plan: &str) -> String {
-    kiln_core::intake_text::plan(plan)
+    crate::intake::intake_text::plan(plan)
 }
 
 /// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,

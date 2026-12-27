@@ -2,8 +2,8 @@
 //! issue that belongs to another repository of their product, so exactly one repository's loops take it.
 
 use crate::implement::rules::latest_plan;
+use crate::intake::plan_repo::plan_repo_for;
 use kiln_core::facts::RawIssue;
-use kiln_core::plan_repo::plan_repo_for;
 use kiln_core::trust::Trust;
 
 use crate::config::Config;

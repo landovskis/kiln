@@ -1,6 +1,6 @@
 //! What the host adds to `crate::implement::import_check` for the red and green import modes: the old and new content of a
 //! path, read from the host's own repository (never from a station's clone, and nothing from it is run), the plan's
-//! `## Dependencies` section, and which paths are manifests or locks. The rules themselves are in kiln-core.
+//! `## Dependencies` section, and which paths are manifests or locks. The rules themselves are in `implement::import_check` and `implement::import_rules`.
 
 use crate::implement::import_check::RawEntry;
 use crate::implement::import_rules::VERSION_MANIFEST;

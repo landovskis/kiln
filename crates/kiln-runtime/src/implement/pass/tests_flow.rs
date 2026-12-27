@@ -15,8 +15,8 @@
 //! - The `tests` record holds the full report, the notes and the issues filed; the PR's Proof table lists test -> fault caught
 //!   and its Unknowns the faults nothing caught and the bugs filed.
 
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use kiln_core::facts::IssueFacts;
-use kiln_core::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use kiln_core::record::Record;
 use kiln_core::station::Reply;
 use serde::{Deserialize, Serialize};
@@ -385,7 +385,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
         }
         Ok(PlanReply::Plan(plan)) => plan,
     };
-    let problems = check_plan(kiln_core::triage::Flow::Tests, &plan);
+    let problems = check_plan(crate::intake::triage::Flow::Tests, &plan);
     if !problems.is_empty() {
         return hand(&format!("The planner's revised plan fails its checks:\n- {}", problems.join("\n- ")));
     }

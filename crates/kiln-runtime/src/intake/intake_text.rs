@@ -1,6 +1,6 @@
 //! The texts of the records the intake posts, laid out as the skills post them.
 
-use crate::triage::{Flow, TriageResult};
+use crate::intake::triage::{Flow, TriageResult};
 
 /// The feasible record: `Flow:` is its second non-blank line and `From:` its
 /// third, as the triage skill's **Reading `From:`** demands. A newline or CR
@@ -56,11 +56,11 @@ pub fn plan(plan: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Comment, Flow as RFlow, RecordKind, parse_record};
+    use kiln_core::record::{Comment, Flow as RFlow, RecordKind, parse_record};
 
     fn result(flow: Flow) -> TriageResult {
         TriageResult {
-            verdict: crate::triage::Verdict::Feasible,
+            verdict: crate::intake::triage::Verdict::Feasible,
             flow,
             how_to_build: "build it".into(),
             how_to_test: "test it".into(),

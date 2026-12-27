@@ -1,7 +1,7 @@
 //! One ideate pass for one product: read the team's issues, ask the station for proposals when there is room, and
 //! write the ones Kiln accepts into the `Proposed` state. Everything the pass touches is passed in, so the tests use fakes.
 
-use kiln_core::ideate::{Proposal, description, select};
+use crate::ideate::proposals::{Proposal, description, select};
 
 use crate::ideate::{IdeateInput, IdeateRunner, run_ideate};
 use crate::linear::write::ProposalWriter;

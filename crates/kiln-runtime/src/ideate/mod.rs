@@ -2,9 +2,10 @@
 //! writes the ones Kiln accepts into Linear's `Proposed` state.
 
 pub(crate) mod pass;
+pub(crate) mod proposals;
 
+use crate::ideate::proposals::{IDEATE_SCHEMA, Proposal, parse_proposals};
 use kiln_core::facts::IssueKey;
-use kiln_core::ideate::{IDEATE_SCHEMA, Proposal, parse_proposals};
 use kiln_core::provider::{Outcome, Station};
 
 use crate::config::RunnerConfig;
@@ -97,9 +98,9 @@ pub(crate) fn run_ideate(r: &IdeateRunner, input: &IdeateInput) -> Reply<Vec<Pro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ideate::proposals::IDEATE_SCHEMA;
     use crate::sandbox::ExecUser;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
-    use kiln_core::ideate::IDEATE_SCHEMA;
     use kiln_core::station::Reply;
 
     const ANSWER: &str = r#"{"proposals":[{"title":"Add a map test","why":"src/map.rs","done_when":["it passes"],"repo":null,"project":"Maps"}]}"#;

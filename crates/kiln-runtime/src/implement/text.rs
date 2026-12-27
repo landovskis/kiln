@@ -267,7 +267,7 @@ pub fn handed_back_implement(station: &str, round: Option<u32>, text: &str) -> S
         Some(r) => format!("Round {r}.\n\n{text}"),
         None => text.to_string(),
     };
-    kiln_core::intake_text::handed_back(station.trim(), &text)
+    crate::intake::intake_text::handed_back(station.trim(), &text)
 }
 
 #[cfg(test)]

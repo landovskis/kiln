@@ -9,17 +9,17 @@ use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use std::path::Path;
 
+use crate::intake::intake_text::{self, handed_back, parse_feasible, triage_feasible};
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
+use crate::intake::plan_repo::{plan_repo, plan_repo_for};
+use crate::intake::queue_rules::QueueConfig;
+use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use kiln_core::claude::redact;
 use kiln_core::facts::{IssueFacts, IssueKey};
-use kiln_core::intake_text::{self, handed_back, parse_feasible, triage_feasible};
 use kiln_core::place::{Place, place};
-use kiln_core::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
-use kiln_core::plan_repo::{plan_repo, plan_repo_for};
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::queue::QueueConfig;
 use kiln_core::record::{Record, RecordKind, parse_record};
 use kiln_core::tracker::Candidate;
-use kiln_core::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use kiln_core::trust::Trust;
 use serde_json::Value;
 
@@ -960,7 +960,7 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
 
-    use kiln_core::intake_text;
+    use crate::intake::intake_text;
     use kiln_core::record::Comment;
 
     use super::*;

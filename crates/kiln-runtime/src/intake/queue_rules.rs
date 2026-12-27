@@ -1,7 +1,7 @@
 //! The intake queue's rules: factory-queue's Room, Pick and ranking, without
 //! the reading of Linear or GitHub.
 
-use crate::tracker::Candidate;
+use kiln_core::tracker::Candidate;
 
 /// The names and caps the rules compare with.
 #[derive(Debug, Clone, PartialEq, Eq)]

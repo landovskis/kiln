@@ -8,10 +8,10 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::intake::triage::TRIAGE_SCHEMA;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::Comment;
-use kiln_core::triage::TRIAGE_SCHEMA;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};

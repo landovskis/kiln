@@ -396,7 +396,7 @@ mod tests {
         // The API refuses `oneOf`, `allOf` and `anyOf` at the top of a tool's input schema; the code's own validation of the
         // answer stays the authority on what those rules said.
         for station in [Station::Triage] {
-            let cmd = build(station, "p", Some(kiln_core::triage::TRIAGE_SCHEMA), &cfg(), "r1", NONCE).unwrap();
+            let cmd = build(station, "p", Some(crate::intake::triage::TRIAGE_SCHEMA), &cfg(), "r1", NONCE).unwrap();
             let at = cmd.argv.iter().position(|a| a == "--json-schema").unwrap();
             let schema: serde_json::Value = serde_json::from_str(&cmd.argv[at + 1]).unwrap();
             for key in ["oneOf", "allOf", "anyOf"] {
@@ -452,8 +452,9 @@ mod tests {
 
     #[test]
     fn no_station_is_sent_a_schema_without_fields() {
+        use crate::ideate::proposals as ideate;
         use crate::implement::{accept_verdict, answers as implement_answers, code_answers};
-        use kiln_core::{ideate, triage};
+        use crate::intake::triage;
         for text in [
             triage::TRIAGE_SCHEMA,
             ideate::IDEATE_SCHEMA,

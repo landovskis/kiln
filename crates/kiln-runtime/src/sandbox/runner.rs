@@ -10,14 +10,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::ideate::proposals as ideate;
 use crate::implement::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
 use crate::implement::answers;
 use crate::implement::code_answers;
+use crate::intake::triage;
 use kiln_core::claude::{StreamResult, classify_redacting, parse_stream, sanitise};
 use kiln_core::facts::IssueKey;
-use kiln_core::ideate;
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::triage;
 use serde_json::Value;
 
 use crate::config::RunnerConfig;

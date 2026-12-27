@@ -11,9 +11,9 @@ use std::collections::BTreeSet;
 
 use crate::implement::accept_verdict::{OwnerKind, OwnerVerdict};
 use crate::implement::text::parse_changes_stored_data;
+use crate::intake::plan_check::change_section;
 use kiln_core::approval::{Approval, Review, Wait, approval};
 use kiln_core::facts::IssueFacts;
-use kiln_core::plan_check::change_section;
 use kiln_core::record::{Comment, Record, RecordKind, Verdict};
 use kiln_core::trust::Trust;
 

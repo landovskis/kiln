@@ -212,7 +212,7 @@ fn ideate_product(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut dyn
 struct NoStation;
 
 impl IdeateStation for NoStation {
-    fn propose(&self, _: &IdeateInput) -> Reply<Vec<kiln_core::ideate::Proposal>> {
+    fn propose(&self, _: &IdeateInput) -> Reply<Vec<crate::ideate::proposals::Proposal>> {
         Reply::Failed("a dry run calls no station".to_string())
     }
 }

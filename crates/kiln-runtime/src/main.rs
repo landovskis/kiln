@@ -574,14 +574,14 @@ fn begin_live_pass_with(lock: &Path, db_path: &Path, out: &mut dyn Write) -> Res
 struct NoStation;
 
 impl intake::pass::Stations for NoStation {
-    fn triage(&self, _: &shared::source::IssueText) -> kiln_core::station::Reply<Option<kiln_core::triage::TriageResult>> {
+    fn triage(&self, _: &shared::source::IssueText) -> kiln_core::station::Reply<Option<crate::intake::triage::TriageResult>> {
         kiln_core::station::Reply::Failed("a dry run calls no station".to_string())
     }
     fn plan(
         &self,
         _: &shared::source::IssueText,
         _: &intake::pass::TriageTexts,
-        _: kiln_core::triage::Flow,
+        _: crate::intake::triage::Flow,
         _: Option<&str>,
     ) -> kiln_core::station::Reply<String> {
         kiln_core::station::Reply::Failed("a dry run calls no station".to_string())
