@@ -177,10 +177,10 @@ def test_the_implementer_may_not_change_the_build_or_the_guards(path: str) -> No
     assert gate.is_guarded(path)
 
 
-def test_the_red_commit_may_not_change_the_slices() -> None:
-    # Until a rule admits an entry of DEPENDS and nothing else, the crate rules are a check like any other.
+def test_the_red_commit_may_only_add_to_the_slices() -> None:
+    # A check like any other to every station but the test-writer, whose new entries of DEPENDS Kiln's import judges.
     assert gate.is_guarded("bazel/slices.bzl")
-    assert "bazel/slices.bzl" not in gate.RED_ADDITIONS
+    assert "bazel/slices.bzl" in gate.RED_ADDITIONS
 
 
 @pytest.mark.parametrize(

@@ -111,9 +111,17 @@ fn is_site_configuration(path: &str) -> bool {
 }
 
 /// Guarded files the red commit may add to, and only add to (`gate.py` `RED_ADDITIONS`; `test-writer.md` step 2: the
-/// tables the new code's guards need, and the feature list a new test file goes in): the caller proves
-/// the additions with `stub_only`.
-pub const RED_ADDITIONS: &[&str] = &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
+/// slices' dependencies and the tables the new code's guards need, and the feature list a new test file goes in): the
+/// caller proves the additions with `stub_only`.
+pub const RED_ADDITIONS: &[&str] =
+    &["bazel/slices.bzl", "crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
+
+/// A file that makes its folder a package of Bazel's, and says what is built there; by any case, since the host's file
+/// system may ignore it.
+pub fn is_build_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.eq_ignore_ascii_case("BUILD.bazel") || name.eq_ignore_ascii_case("BUILD")
+}
 
 /// A Fluent resource of a slice: a new message goes in both languages, additions only.
 fn is_fluent_resource(path: &str) -> bool {
@@ -241,15 +249,24 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
                 Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
             } else if is_build_script(path) {
                 Some("a build script, which runs when the crate is built, which the red commit may not add or change")
+            } else if is_build_file(path) && !is_check(path) {
+                // Before the test files: a build file in a tests folder is no test.
+                if deleted {
+                    Some("a build file, which the red commit may add to but not delete")
+                } else if stub_only(path) {
+                    None
+                } else {
+                    Some("a build file changed beyond added dependencies on crates of this repository, which the red commit may only add")
+                }
             } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
             } else if RED_ADDITIONS.contains(&path) || is_fluent_resource(path) {
                 if deleted {
-                    Some("a guard table, feature list or message file, which the red commit may add to but not delete")
+                    Some("a guard table, slice list, feature list or message file, which the red commit may add to but not delete")
                 } else if stub_only(path) {
                     None
                 } else {
-                    Some("a guard table, feature list or message file changed beyond additions, which the red commit may only add to")
+                    Some("a guard table, slice list, feature list or message file changed beyond additions, which the red commit may only add to")
                 }
             } else if is_check(path) {
                 Some("a check or the factory's own file, which the red commit may not change")
@@ -778,11 +795,21 @@ mod tests {
         }
     }
     #[test]
-    fn red_refuses_any_change_to_the_slices() {
-        // Whatever the caller would prove of its lines: no rule yet admits an entry of DEPENDS and nothing else.
-        let faults = red(&[modified("bazel/slices.bzl")], &|_| true).unwrap_err();
-        assert_eq!(faults.len(), 1, "{faults:?}");
-        assert!(faults[0].contains("red commit"), "{faults:?}");
+    fn red_takes_the_slices_only_with_a_proof_of_their_additions() {
+        assert_eq!(red(&[modified("bazel/slices.bzl")], &|_| true), Ok(()));
+        for entry in [modified("bazel/slices.bzl"), entry("100644", "000000", 'D', "bazel/slices.bzl")] {
+            let faults = red(std::slice::from_ref(&entry), &|_| false).unwrap_err();
+            assert!(faults.len() == 1 && faults[0].contains("red commit"), "{faults:?}");
+        }
+        assert_eq!(refused(Mode::Green, &[modified("bazel/slices.bzl")]).len(), 1);
+        assert!(red(&[modified("Bazel/slices.bzl")], &|p| p == "bazel/slices.bzl").is_err());
+    }
+    #[test]
+    fn a_build_file_in_a_tests_folder_is_not_a_test_to_the_red_commit() {
+        for path in ["crates/x/tests/BUILD.bazel", "crates/x/tests/BUILD", "crates/x/tests/build.bazel", "tests/e2e/tests/BUILD.bazel"] {
+            assert!(red(&[added(path)], &|_| false).is_err(), "{path}");
+            assert!(red(&[entry("100644", "000000", 'D', path)], &|_| true).is_err(), "{path}");
+        }
     }
     #[test]
     fn a_case_variant_of_a_check_with_capitals_is_refused() {

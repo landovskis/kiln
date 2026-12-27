@@ -156,6 +156,7 @@ GUARDED = TEST_FILES + (
 )
 # The guarded files the red commit may add to, and only add to (Kiln's import rules judge what it adds).
 RED_ADDITIONS = (
+    "bazel/slices.bzl",  # only new entries of DEPENDS
     "crates/cityloom_editor/src/dependency_guard.rs",
     "crates/cityloom_editor/src/i18n_guard.rs",
     "scripts/ci/features.json",

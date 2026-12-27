@@ -1,10 +1,10 @@
 //! What the host adds to `crate::implement::import_check` for the red and green import modes: the old and new content of a
 //! path, read from the host's own repository (never from a station's clone, and nothing from it is run), the plan's
-//! `## Dependencies` section, and which paths are manifests or locks.
+//! `## Dependencies` section, and which paths are dependency files.
 //! The rules themselves are in `implement::import_check` and `implement::import_rules`.
 
-use crate::implement::import_check::RawEntry;
-use crate::implement::import_rules::VERSION_MANIFEST;
+use crate::implement::import_check::{RawEntry, glob, is_build_file};
+use crate::implement::starlark_text::is_string_entry_change;
 
 use crate::git::host::GitHost;
 
@@ -15,7 +15,7 @@ const MAX_CONTENT: u64 = 512 * 1024;
 const NO_FILE: &str = "000000";
 
 /// The text of the plan's `## Dependencies` section: after that heading line up to the next `## ` heading (or the end).
-/// Empty when the plan has no such section, which names no manifest.
+/// Empty when the plan has no such section, which names no file.
 pub fn dependencies_section(plan: &str) -> String {
     let mut lines = plan.lines().skip_while(|l| l.trim_end() != "## Dependencies").skip(1);
     let mut section = String::new();
@@ -26,23 +26,16 @@ pub fn dependencies_section(plan: &str) -> String {
     section
 }
 
-/// A dependency manifest or lock file (Rust and npm), wherever it is in the tree.
+/// A file that says what the code depends on, which the implementer changes only as the plan says: Bazel's build files,
+/// its third-party crates and their locks, and npm's.
 ///
-/// `check_green_extras` compares at the level of paths: a manifest is allowed when the plan names it. Whether the
-/// dependencies it adds are the ones the plan names, by crate or package name, is not compared here (a later step may
-/// read the added lines of the manifest against the section's names).
-pub fn is_manifest_or_lock(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock" | "package.json" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml"))
-}
-
-/// The value of `package.version` as TOML reads it, however it is written: comments and layout are not part of it.
-/// A manifest that is not TOML is an error, never "no version".
-fn package_version(manifest: &str) -> Result<Option<toml::Value>, String> {
-    let mut table: toml::Table = manifest.parse().map_err(|e: toml::de::Error| {
-        let line = e.span().map_or(1, |span| manifest.bytes().take(span.start).filter(|&b| b == b'\n').count() + 1);
-        format!("it is not valid TOML (line {line}): {}", e.message())
-    })?;
-    Ok(table.remove("package").and_then(|mut package| package.as_table_mut()?.remove("version")))
+/// `check_green_extras` compares at the level of paths. `build_file_faults` reads what changes in a build file; the
+/// content of the others is judged by the checked fetch.
+pub fn is_dependency_file(path: &str) -> bool {
+    is_build_file(path)
+        || matches!(path, "third_party/crates.MODULE.bazel" | "MODULE.bazel.lock")
+        || glob("third_party/*.lock", path)
+        || matches!(path.rsplit('/').next(), Some("package.json" | "package-lock.json"))
 }
 
 /// The content of `path` before (at `from`) and after (at `to`) the change; empty for the side where the file is absent. Errors
@@ -62,15 +55,20 @@ pub fn read_change(git: &GitHost, entries: &[RawEntry], from: &str, to: &str, pa
     Ok((side(from, &entry.old_mode)?, side(to, &entry.new_mode)?))
 }
 
-/// Whether the change moves the `version` of the editor's manifest: false when it is not in the change. A manifest that
-/// cannot be read is an error with its reason (the caller refuses on it), never a pass.
-pub fn version_line_changed(git: &GitHost, entries: &[RawEntry], from: &str, to: &str) -> Result<bool, String> {
-    if !entries.iter().any(|e| e.path == VERSION_MANIFEST) {
-        return Ok(false);
-    }
-    let (old, new) = read_change(git, entries, from, to, VERSION_MANIFEST).map_err(|why| format!("{VERSION_MANIFEST}: {why}"))?;
-    let version = |manifest: &str, side: &str| package_version(manifest).map_err(|why| format!("{VERSION_MANIFEST}: {side} the change {why}"));
-    Ok(version(&old, "before")? != version(&new, "after")?)
+/// Why the build files of the change are more than changes to the entries of their dependency lists. One that cannot be
+/// read is refused with its reason.
+pub fn build_file_faults(git: &GitHost, entries: &[RawEntry], from: &str, to: &str) -> Vec<String> {
+    let judge = |entry: &RawEntry| {
+        if entry.old_mode == NO_FILE || entry.new_mode == NO_FILE {
+            return Some("the implementer may not add or remove a build file".to_string());
+        }
+        match read_change(git, entries, from, to, &entry.path) {
+            Ok((old, new)) if is_string_entry_change(&old, &new) => None,
+            Ok(_) => Some("changed beyond the entries of a dependency list, one string to a line".to_string()),
+            Err(why) => Some(why),
+        }
+    };
+    entries.iter().filter(|e| is_build_file(&e.path)).filter_map(|e| Some(format!("{}: {}", e.path, judge(e)?))).collect()
 }
 
 #[cfg(test)]
@@ -78,21 +76,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_package_version_is_the_one_of_the_package_table() {
-        let manifest = "[package]\nname = \"x\"\nversion = \"0.37.0\"\n\n[dependencies]\nversion = \"9\"\n";
-        assert_eq!(package_version(manifest), Ok(Some("0.37.0".into())));
-        assert_eq!(package_version("[package]\nversion=\"1\"\n"), package_version("[package]\n version = \"1\"\n"));
-        assert_eq!(package_version("[dependencies]\nversion = \"9\"\n"), Ok(None));
-        assert_eq!(package_version(""), Ok(None));
-    }
-
-    #[test]
-    fn manifests_and_locks_are_found_by_file_name_anywhere() {
-        for path in ["Cargo.toml", "crates/a/Cargo.toml", "Cargo.lock", "website/package.json", "website/package-lock.json", "yarn.lock", "pnpm-lock.yaml"] {
-            assert!(is_manifest_or_lock(path), "{path}");
+    fn dependency_files_are_bazels_and_npms() {
+        for path in [
+            "BUILD.bazel",
+            "crates/a/BUILD.bazel",
+            "crates/a/BUILD",
+            "crates/a/Build.Bazel",
+            "third_party/crates.MODULE.bazel",
+            "third_party/crates.lock",
+            "third_party/crates_web.lock",
+            "MODULE.bazel.lock",
+            "website/package.json",
+            "tests/e2e/package-lock.json",
+        ] {
+            assert!(is_dependency_file(path), "{path}");
         }
-        for path in ["src/Cargo.toml.bak", "docs/package.json.md", "src/lib.rs", "Cargo"] {
-            assert!(!is_manifest_or_lock(path), "{path}");
+        for path in ["Cargo.toml", "Cargo.lock", "third_party/sub/x.lock", "x/crates.MODULE.bazel", "src/lib.rs", "docs/package.json.md", "a/BUILD.bazel.bak"] {
+            assert!(!is_dependency_file(path), "{path}");
         }
     }
 }

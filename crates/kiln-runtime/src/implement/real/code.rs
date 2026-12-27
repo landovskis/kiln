@@ -37,19 +37,14 @@ as many lines as formatting gives them. No `match`, no logic, no finished test d
 through new items, and leave the wiring to the implementer; name it in your notes.
 - No file under `scripts/`, `.github/` or `.claude/`, but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`.
 - Besides stubs, you may add to the tables of `dependency_guard.rs` and `i18n_guard.rs`, and add messages to `.ftl` files.
-- For a new crate: its `crates/<name>/Cargo.toml`, and the `Cargo.lock` entry that adds. The manifest is like this, with no other table or key \
-(`version`, `publish`, `description` and `license` may also be in `[package]`):
-```toml
-[package]
-name = \"name\"
-version = \"0.1.0\"
-edition = \"2024\"
-
-[dependencies]
-other = { path = \"../other\" }
+- A dependency on a crate of this repository that is not there yet: a `\"//crates/...\",` line in a dependency list (`deps`, or a list \
+it is built from) of a `BUILD.bazel` that is already there, and its entry in `DEPENDS` of `bazel/slices.bzl`, one to a line, such as:
+```starlark
+BUILD: \"//crates/cityloom_city:lib\",
+DEPENDS: \"city\": \"Why the slice needs it.\",
 ```
-A dependency is `{ path = \"../<crate>\" }` or `{ workspace = true }`, with nothing else beside it. No other change to a manifest or lock file, \
-and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so name them in your notes.
+No new crate and no third-party crate, and no other change to a `BUILD.bazel`, a `.bzl` file, `MODULE.bazel`, a manifest or a lock \
+file: the implementer writes those a plan allows, so name them in your notes.
 ";
 
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
@@ -279,8 +274,9 @@ mod tests {
             "only stubs",
             "one line",
             "under `tests/`",
-            "crates/<name>/Cargo.toml",
+            "No new crate",
             "BUILD.bazel",
+            "`DEPENDS`",
             "MODULE.bazel",
             "#[async_trait]",
             "#[error(",
@@ -593,11 +589,16 @@ mod tests {
     }
 
     #[test]
-    fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
-        let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
-        let commit = crate::implement::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
-        assert!(commit, "{manifest}");
-        for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
+    fn the_test_writer_is_shown_bazel_lines_and_arithmetic_the_import_takes() {
+        use crate::implement::import_rules::is_red_change;
+        let shown = |start: &str| RED_IMPORT_RULES.lines().find_map(|l| l.strip_prefix(start)).expect("an example line");
+        let build = "cityloom_library(\n    deps = [\n    ],\n)\n";
+        let new = build.replace("[\n", &format!("[\n        {}\n", shown("BUILD: ")));
+        assert!(is_red_change("crates/x/BUILD.bazel", build, &new), "{new}");
+        let slices = "DEPENDS = {\n    \"map\": {\n    },\n}\n";
+        let new = slices.replace("\"map\": {\n", &format!("\"map\": {{\n        {}\n", shown("DEPENDS: ")));
+        assert!(is_red_change("bazel/slices.bzl", slices, &new), "{new}");
+        for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "`#[from]`"] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
         }
     }
