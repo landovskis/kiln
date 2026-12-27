@@ -19,6 +19,7 @@ just build         # cargo build --workspace
 just test          # cargo test --workspace
 just lint          # clippy, warnings fail
 just mutants       # cargo-mutants on kiln-core: bugs no test catches; slow, not in CI or `just check`
+just mutants-rules # the same on the loops' rules in kiln-runtime
 just format        # rustfmt; `just format-check` only checks, as CI does
 just build-wasm    # type-check of the GUI's wasm-only code
 just build-gui     # trunk, into crates/kiln-gui/dist

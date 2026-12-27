@@ -18,6 +18,10 @@ test:
 mutants *args:
     cargo mutants -p kiln-core {{args}}
 
+# The loops' rules in kiln-runtime, which `mutants` does not reach (slower still: every mutant runs the runtime's tests).
+mutants-rules *args:
+    cargo mutants -p kiln-runtime -f crates/kiln-runtime/src/deploy/rules.rs -f crates/kiln-runtime/src/merge/plan.rs -f crates/kiln-runtime/src/merge/gates.rs -f crates/kiln-runtime/src/merge/ci.rs -f crates/kiln-runtime/src/implement/rules.rs -f crates/kiln-runtime/src/implement/answers.rs -f crates/kiln-runtime/src/implement/text.rs -f crates/kiln-runtime/src/implement/code_answers.rs -f crates/kiln-runtime/src/implement/accept.rs -f crates/kiln-runtime/src/implement/accept_record.rs -f crates/kiln-runtime/src/implement/accept_verdict.rs -f crates/kiln-runtime/src/implement/pr_text.rs -f crates/kiln-runtime/src/implement/pr_text/owner.rs -f crates/kiln-runtime/src/implement/import_check.rs -f crates/kiln-runtime/src/implement/import_rules.rs -f crates/kiln-runtime/src/implement/rust_text.rs -f crates/kiln-runtime/src/intake/triage.rs -f crates/kiln-runtime/src/intake/intake_text.rs -f crates/kiln-runtime/src/intake/plan_check.rs -f crates/kiln-runtime/src/intake/plan_repo.rs -f crates/kiln-runtime/src/intake/queue_rules.rs -f crates/kiln-runtime/src/ideate/proposals.rs {{args}}
+
 # Clippy over every target; a warning fails.
 lint:
     cargo clippy --all-targets -- -D warnings
