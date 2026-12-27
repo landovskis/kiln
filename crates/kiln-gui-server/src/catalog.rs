@@ -19,6 +19,8 @@ pub struct CatalogRepo {
     pub cap_awaiting_approval: u32,
     /// The last pass that read everything; `None` before the first.
     pub recorded_at: Option<i64>,
+    /// Set only on a repository no pass has reached: it has no project to tell its product by.
+    pub product: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,10 +45,10 @@ impl Catalog {
         self.repos.iter().map(|r| r.repo.clone()).collect()
     }
 
-    /// The repositories the product has a project in.
+    /// The repositories the product has a project in, and its own that no pass has reached.
     pub fn repos_of(&self, product: &str) -> Vec<String> {
         let has = |repo: &str| self.projects.iter().any(|p| p.product == product && p.repo.eq_ignore_ascii_case(repo));
-        self.repos.iter().filter(|r| has(&r.repo)).map(|r| r.repo.clone()).collect()
+        self.repos.iter().filter(|r| has(&r.repo) || r.product.as_deref() == Some(product)).map(|r| r.repo.clone()).collect()
     }
 
     pub fn project(&self, project_id: &str) -> Option<&CatalogProject> {
@@ -56,7 +58,8 @@ impl Catalog {
     /// `(in flight, awaiting approval)` of the product's primary repository; zeros for an unknown product.
     pub fn caps(&self, product: &str) -> (u32, u32) {
         let repos = self.repos_of(product);
-        let mine = |r: &&CatalogRepo| repos.contains(&r.repo);
+        // A repository no pass has reached has no caps to give.
+        let mine = |r: &&CatalogRepo| r.product.is_none() && repos.contains(&r.repo);
         let chosen = self.repos.iter().filter(mine).find(|r| r.primary).or_else(|| self.repos.iter().find(mine));
         chosen.map_or((0, 0), |r| (r.cap_in_flight, r.cap_awaiting_approval))
     }
@@ -72,10 +75,10 @@ impl Reader {
     /// A store made before the catalog has none.
     pub fn catalog(&self) -> Result<Catalog, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at FROM catalog_repos ORDER BY repo")?;
+            let mut stmt = db.prepare("SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at, product FROM catalog_repos ORDER BY repo")?;
             let repos = stmt
                 .query_map(params![], |r| {
-                    Ok(CatalogRepo { repo: r.get(0)?, primary: r.get(1)?, cap_in_flight: r.get(2)?, cap_awaiting_approval: r.get(3)?, recorded_at: r.get(4)? })
+                    Ok(CatalogRepo { repo: r.get(0)?, primary: r.get(1)?, cap_in_flight: r.get(2)?, cap_awaiting_approval: r.get(3)?, recorded_at: r.get(4)?, product: r.get(5)? })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut stmt = db.prepare("SELECT repo, project_id, product, project, paused FROM catalog_projects ORDER BY product, project, project_id")?;
@@ -119,5 +122,18 @@ mod tests {
         let dir = TempDir::new();
         testdb::old(&dir.db());
         assert_eq!(Reader::open(&dir.db()).catalog(), Ok(Catalog::default()));
+    }
+
+    #[test]
+    fn a_repository_never_recorded_belongs_to_its_product_and_makes_it_stale() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::unrecorded_repo(&db, "o/a", "Shop");
+        testdb::catalog_repo(&db, "o/b", false, (4, 2), Some(50));
+        testdb::catalog_project(&db, "o/b", "p1", "Shop", "web", false);
+        let catalog = Reader::open(&dir.db()).catalog().unwrap();
+        assert_eq!(catalog.repos_of("Shop"), ["o/a", "o/b"]);
+        assert_eq!(catalog.recorded_at(&catalog.repos_of("Shop")), None);
+        assert_eq!(catalog.caps("Shop"), (4, 2), "a placeholder's caps are not the product's");
     }
 }

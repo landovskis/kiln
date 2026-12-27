@@ -10,7 +10,8 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS catalog_repos (
         is_primary INTEGER NOT NULL,
         cap_in_flight INTEGER NOT NULL,
         cap_awaiting_approval INTEGER NOT NULL,
-        recorded_at INTEGER
+        recorded_at INTEGER,
+        product TEXT
     );
     CREATE TABLE IF NOT EXISTS catalog_projects (
         repo TEXT NOT NULL COLLATE NOCASE,
@@ -47,7 +48,7 @@ impl Store {
         tx.execute(
             "INSERT INTO catalog_repos (repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT (repo) DO UPDATE SET repo = ?1, is_primary = ?2, cap_in_flight = ?3, cap_awaiting_approval = ?4, \
-             recorded_at = COALESCE(?5, recorded_at)",
+             recorded_at = COALESCE(?5, recorded_at), product = NULL",
             params![entry.repo, entry.primary, entry.cap_in_flight, entry.cap_awaiting_approval, recorded_at],
         )?;
         tx.execute("DELETE FROM catalog_projects WHERE repo = ?1", params![entry.repo])?;
@@ -58,6 +59,19 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Catalogues each `(repo, product)` not there yet as never recorded, so that the GUI reads its product as stale
+    /// until a pass reaches it.
+    pub fn add_unrecorded_repos(&self, repos: &[(String, String)]) -> Result<(), StoreError> {
+        for (repo, product) in repos {
+            self.db.execute(
+                "INSERT INTO catalog_repos (repo, is_primary, cap_in_flight, cap_awaiting_approval, product) VALUES (?1, 0, 0, 0, ?2) \
+                 ON CONFLICT (repo) DO NOTHING",
+                params![repo, product],
+            )?;
+        }
         Ok(())
     }
 
@@ -152,5 +166,18 @@ mod tests {
         let project: (String, String, bool) =
             store.db.query_row("SELECT product, project, paused FROM catalog_projects", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(project, ("Other".to_string(), "renamed".to_string(), true));
+    }
+
+    #[test]
+    fn a_placeholder_is_added_only_for_a_repository_not_catalogued() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.replace_catalog(&entry("o/a", &["p1"]), Some(100)).unwrap();
+        store.add_unrecorded_repos(&[("O/A".into(), "Shop".into()), ("o/b".into(), "Shop".into())]).unwrap();
+        assert_eq!(times(&store), [("o/a".to_string(), Some(100)), ("o/b".to_string(), None)]);
+        assert_eq!(projects(&store), ["o/a:p1"]);
+        store.replace_catalog(&entry("o/b", &[]), None).unwrap();
+        let product: Option<String> = store.db.query_row("SELECT product FROM catalog_repos WHERE repo = 'o/b'", [], |r| r.get(0)).unwrap();
+        assert_eq!(product, None, "a pass that reached it tells its product by its projects");
     }
 }

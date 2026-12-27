@@ -56,6 +56,8 @@ pub struct WorkspaceConfig {
 pub struct Pairings {
     pub dir: PathBuf,
     pub repos: Vec<String>,
+    /// The product of each of `repos`, in the same order; the first that lists a repository.
+    pub products: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1230,12 +1232,14 @@ pub fn pairings(kiln_toml: &Path) -> Result<Option<Pairings>, Vec<String>> {
     }
     Ok(workspace.map(|w| {
         let mut repos: Vec<String> = Vec::new();
-        for r in products.into_iter().flat_map(|p| p.repos).map(|r| r.repo) {
+        let mut names = Vec::new();
+        for (r, product) in products.into_iter().flat_map(|p| p.repos.into_iter().map(move |r| (r.repo, p.name.clone()))) {
             if !repos.iter().any(|known| known.eq_ignore_ascii_case(&r)) {
                 repos.push(r);
+                names.push(product);
             }
         }
-        Pairings { dir: w.dir, repos }
+        Pairings { dir: w.dir, repos, products: names }
     }))
 }
 

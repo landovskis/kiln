@@ -152,7 +152,7 @@ CREATE TABLE station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station T
 /// The catalog, as `kiln`'s store makes it.
 const CATALOG_TABLES: &str = "CREATE TABLE catalog_repos (
     repo TEXT PRIMARY KEY COLLATE NOCASE, is_primary INTEGER NOT NULL, cap_in_flight INTEGER NOT NULL,
-    cap_awaiting_approval INTEGER NOT NULL, recorded_at INTEGER
+    cap_awaiting_approval INTEGER NOT NULL, recorded_at INTEGER, product TEXT
 );
 CREATE TABLE catalog_projects (
     repo TEXT NOT NULL COLLATE NOCASE, project_id TEXT NOT NULL, product TEXT NOT NULL, project TEXT NOT NULL,
@@ -165,7 +165,12 @@ pub fn add_catalog(db: &Connection) {
 }
 
 pub fn catalog_repo(db: &Connection, repo: &str, primary: bool, caps: (u32, u32), recorded_at: Option<i64>) {
-    db.execute("INSERT OR REPLACE INTO catalog_repos VALUES (?1, ?2, ?3, ?4, ?5)", params![repo, primary, caps.0, caps.1, recorded_at]).unwrap();
+    db.execute("INSERT OR REPLACE INTO catalog_repos VALUES (?1, ?2, ?3, ?4, ?5, NULL)", params![repo, primary, caps.0, caps.1, recorded_at]).unwrap();
+}
+
+/// A paired repository no pass has reached: only its product is known.
+pub fn unrecorded_repo(db: &Connection, repo: &str, product: &str) {
+    db.execute("INSERT INTO catalog_repos VALUES (?1, 0, 0, 0, NULL, ?2)", params![repo, product]).unwrap();
 }
 
 pub fn catalog_project(db: &Connection, repo: &str, project_id: &str, product: &str, name: &str, paused: bool) {

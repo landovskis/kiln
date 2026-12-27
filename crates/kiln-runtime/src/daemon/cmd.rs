@@ -475,11 +475,14 @@ fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: 
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
 }
 
-/// Drops from the catalog every repository that is no longer paired; without a `[workspace]`, every one but `own`.
+/// Matches the catalog to the pairing: drops every repository no longer paired (without a `[workspace]`, every one but
+/// `own`), and adds as never recorded each paired one no pass has reached yet.
 fn prune_catalog(db: &Path, config: &Path, root: &Path, own: &str) -> Result<(), String> {
-    let keep = crate::git::repos::paired(config, root)?.map_or_else(|| vec![own.to_string()], |p| p.repos);
+    let pairs = crate::git::repos::paired(config, root)?;
+    let keep = pairs.as_ref().map_or_else(|| vec![own.to_string()], |p| p.repos.clone());
+    let unrecorded: Vec<(String, String)> = pairs.map(|p| p.repos.into_iter().zip(p.products).collect()).unwrap_or_default();
     let store = crate::store::Store::open(db).map_err(|e| e.to_string())?;
-    store.prune_catalog(&keep).map_err(|e| e.to_string())
+    store.prune_catalog(&keep).and_then(|()| store.add_unrecorded_repos(&unrecorded)).map_err(|e| e.to_string())
 }
 
 /// How many repositories a recording reads: the paired ones, whether or not each can be prepared just now.
@@ -2083,5 +2086,20 @@ mod tests {
         std::fs::write(&args.config, "").unwrap();
         prune_catalog(&db, &args.config, &args.root, &paired[0]).unwrap();
         assert_eq!(left(), [paired[0].clone()], "without a workspace only the one repository stays");
+    }
+
+    #[test]
+    fn a_paired_repository_no_pass_has_reached_is_catalogued_as_never_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db).unwrap();
+        let entry = CatalogEntry { repo: "o/one".into(), primary: true, cap_in_flight: 1, cap_awaiting_approval: 1, projects: vec![] };
+        store.replace_catalog(&entry, Some(1)).unwrap();
+        prune_catalog(&db, &args.config, &args.root, "o/one").unwrap();
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        let row: (Option<String>, Option<i64>) =
+            raw.query_row("SELECT product, recorded_at FROM catalog_repos WHERE repo = 'o/two'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, (Some("A".to_string()), None));
     }
 }
