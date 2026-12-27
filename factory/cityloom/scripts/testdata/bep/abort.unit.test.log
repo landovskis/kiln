@@ -1,0 +1,5 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+
+running 4 tests
