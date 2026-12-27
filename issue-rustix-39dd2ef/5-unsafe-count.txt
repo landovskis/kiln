@@ -1,0 +1,31 @@
+head 39dd2ef
+origin/main: lines with an unsafe block, fn, impl or extern in kiln-runtime/src: 39
+HEAD: lines with an unsafe block, fn, impl or extern in kiln-runtime/src: 31
+libc calls of the replaced kinds still at HEAD (each is in test code if the replacement is complete):
+crates/kiln-runtime/src/daemon/equivalence_tests.rs:976:        let alive = unsafe { libc::kill(pid, 0) } == 0;
+crates/kiln-runtime/src/implement/evidence.rs:1437:            unsafe { libc::kill(-(pid as libc::pid_t), 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+crates/kiln-runtime/src/implement/real.rs:816:        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+crates/kiln-runtime/src/sandbox/mod.rs:475:            if unsafe { libc::kill(pid, 0) } != 0 {
+crates/kiln-runtime/src/shared/bgstep.rs:631:        unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+crates/kiln-runtime/src/shared/bgstep.rs:658:        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+crates/kiln-runtime/src/shared/bgstep.rs:661:        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the old process is gone");
+crates/kiln-runtime/src/shared/bgstep.rs:696:        unsafe { libc::kill(-pid, 0) == 0 }
+crates/kiln-runtime/src/shared/bgstep.rs:724:        unsafe { stranger.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }) };
+crates/kiln-runtime/src/shared/bgstep.rs:760:        let (me, group) = unsafe { (libc::getpid() as u32, libc::getpgrp() as u32) };
+crates/kiln-runtime/src/shared/bgstep.rs:781:        unsafe { libc::kill(pid, libc::SIGKILL) };
+crates/kiln-runtime/src/shared/bgstep.rs:838:        unsafe { libc::kill(pid, libc::SIGKILL) };
+crates/kiln-runtime/src/shared/bgstep.rs:847:        unsafe { libc::kill(-pid, libc::SIGKILL) };
+crates/kiln-runtime/src/shared/lock.rs:139:        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGKILL) };
+crates/kiln-runtime/src/shared/testutil.rs:245:        let signal = |signal| unsafe { libc::kill(-pid, signal) == 0 };
+first test-module line of those files:
+crates/kiln-runtime/src/daemon/equivalence_tests.rs: 
+crates/kiln-runtime/src/implement/evidence.rs: 904:#[cfg(test)]
+crates/kiln-runtime/src/implement/real.rs: 737:#[cfg(test)]
+crates/kiln-runtime/src/sandbox/mod.rs: 10:#[cfg(test)]
+crates/kiln-runtime/src/shared/bgstep.rs: 380:#[cfg(test)]
+crates/kiln-runtime/src/shared/lock.rs: 60:#[cfg(test)]
+crates/kiln-runtime/src/shared/testutil.rs: 279:#[cfg(test)]
+crates/kiln-runtime/src/shared/mod.rs-8-#[cfg(test)]
+crates/kiln-runtime/src/shared/mod.rs:9:pub(crate) mod testutil;
+crates/kiln-runtime/src/daemon/mod.rs-4-#[cfg(test)]
+crates/kiln-runtime/src/daemon/mod.rs:5:pub(crate) mod equivalence_tests;

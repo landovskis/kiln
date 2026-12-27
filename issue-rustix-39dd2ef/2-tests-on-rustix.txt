@@ -1,0 +1,9 @@
+head 39dd2ef
+test sandbox::infra::tests::the_sandbox_runs_as_the_user_and_group_kiln_runs_as ... ok
+test shared::bgstep::tests::a_pid_is_alive_when_a_process_has_it_even_one_of_another_user ... ok
+test shared::bgstep::tests::killing_a_group_that_does_not_exist_succeeds ... ok
+test shared::bgstep::tests::a_restart_reaches_what_a_dead_wrapper_left_behind ... ok
+test shared::bgstep::tests::kilns_own_process_and_group_and_the_system_are_never_stopped ... ok
+test shared::bgstep::tests::leftovers_of_a_group_that_is_not_in_the_worktree_are_left_alone ... ok
+test result: ok. 2091 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 47.61s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s

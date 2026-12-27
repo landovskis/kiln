@@ -1,0 +1,15 @@
+head 39dd2ef
+$ just format-check
+cargo fmt --all --check
+exit 0
+$ just lint
+   Compiling kiln-runtime v0.1.0 (<repo>/crates/kiln-runtime)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.64s
+exit 0
+$ just build-wasm
+   Compiling kiln-gui v0.1.0 (<repo>/crates/kiln-gui)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 47.53s
+exit 0
+$ cargo clippy -p kiln-runtime --all-targets --target x86_64-unknown-linux-musl -- -D warnings   # zig as the C compiler
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 18.54s
+exit 0
