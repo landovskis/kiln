@@ -487,7 +487,7 @@ fn recorded(env: &IntakeEnv, issue: &IssueText) -> Result<(Flow, TriageTexts), S
 
 /// The run of an issue whose `task` stopped the pass.
 fn stopped_run(id: &str, task: &'static str, stop: &Stop) -> IssueRun {
-    let stop = kiln_core::task::Stop { phrase: stop.phrase, detail: stop.detail.clone() };
+    let stop = stop.clone();
     IssueRun { item: id.to_string(), task, ran: kiln_core::task::Ran::Stop(stop.clone()), ended: kiln_core::run::Ended::Stopped(stop) }
 }
 

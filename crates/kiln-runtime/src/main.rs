@@ -15,6 +15,7 @@ mod shadow;
 mod shared;
 mod store;
 
+use kiln_core::run::RunRecorder;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -452,10 +453,9 @@ fn stopped_on(report: &intake::pass::IntakeReport, interrupted: bool) -> Option<
 }
 
 /// Where a finished pass is recorded and read back: the `Store`, or a fake in the tests.
-trait PassLog {
+trait PassLog: RunRecorder {
     fn record(&self, pass: &store::IntakePass) -> Result<(), String>;
     fn last(&self) -> Result<Option<store::IntakePass>, String>;
-    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String>;
 }
 
 impl PassLog for store::Store {
@@ -464,9 +464,6 @@ impl PassLog for store::Store {
     }
     fn last(&self) -> Result<Option<store::IntakePass>, String> {
         self.last_intake_pass().map_err(|e| e.to_string())
-    }
-    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String> {
-        self.record_loop_run(repo, phase, at, run).map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -1162,6 +1159,9 @@ mod tests {
         fn last(&self) -> Result<Option<store::IntakePass>, String> {
             Ok(self.rows.borrow().last().cloned())
         }
+    }
+
+    impl RunRecorder for FakeLog {
         fn record_run(&self, repo: &str, phase: &str, at: i64, run: &kiln_core::run::RunView) -> Result<(), String> {
             self.runs.borrow_mut().push((repo.into(), phase.into(), run.item.into(), at, run.ended.clone()));
             Ok(())
