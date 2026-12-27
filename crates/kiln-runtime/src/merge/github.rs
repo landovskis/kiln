@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use kiln_core::approval::{Review, parse_reviews};
 use kiln_core::claude::redact;
-use kiln_core::gates::CheckLine;
+use kiln_core::code_host::CheckLine;
 use kiln_core::merge_plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_batch_body};
 use serde_json::Value;
 

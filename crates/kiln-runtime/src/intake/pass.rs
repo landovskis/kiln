@@ -16,8 +16,9 @@ use kiln_core::place::{Place, place};
 use kiln_core::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use kiln_core::plan_repo::{plan_repo, plan_repo_for};
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::queue::{Candidate, QueueConfig};
+use kiln_core::queue::QueueConfig;
 use kiln_core::record::{Record, RecordKind, parse_record};
+use kiln_core::tracker::Candidate;
 use kiln_core::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
 use kiln_core::trust::Trust;
 use serde_json::Value;
@@ -1482,7 +1483,7 @@ mod tests {
 
     use std::collections::HashMap;
 
-    use kiln_core::queue::Candidate;
+    use kiln_core::tracker::Candidate;
 
     use crate::intake::queue::WorkingIssue;
     use crate::shared::source::{BranchPrs, PrSource};

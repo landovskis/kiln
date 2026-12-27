@@ -1,7 +1,8 @@
 //! The intake queue: factory-queue's Room and Pick over read-only sources.
 //! Every trait here has read methods only.
 
-use kiln_core::queue::{Candidate, QueueConfig, Room, Skip, rank, room, skip_reason};
+use kiln_core::queue::{QueueConfig, Room, Skip, rank, room, skip_reason};
+use kiln_core::tracker::Candidate;
 
 use crate::shared::source::{PrSource, SourceError};
 pub use kiln_core::code_host::OpenPrs;

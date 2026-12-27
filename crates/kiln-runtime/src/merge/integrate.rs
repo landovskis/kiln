@@ -14,7 +14,8 @@ use kiln_core::ci::{
     CiState, FailedCheck, classify_failed_log, failed_test_names, judge_ci, local_failure, may_rerun, only_ci_summary_failed, required_checks, run_id_of,
 };
 use kiln_core::claude::redact;
-use kiln_core::gates::{CheckLine, Level, LevelOutcome};
+use kiln_core::code_host::CheckLine;
+use kiln_core::gates::{Level, LevelOutcome};
 use kiln_core::merge_plan::{ApprovedPr, Dispatch, parse_batch_body};
 
 use crate::merge::batch_cmd::{BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout};

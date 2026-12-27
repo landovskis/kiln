@@ -1,6 +1,8 @@
 //! The intake queue's rules: factory-queue's Room, Pick and ranking, without
 //! the reading of Linear or GitHub.
 
+use crate::tracker::Candidate;
+
 /// The names and caps the rules compare with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueConfig {
@@ -11,26 +13,6 @@ pub struct QueueConfig {
     pub feasible_label: String,
     pub caps_in_flight: u32,
     pub caps_awaiting_approval: u32,
-}
-
-/// An issue in a state the queue reads, with what the rules need of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub identifier: String,
-    pub title: String,
-    pub branch: String,
-    pub status: String,
-    /// Linear's priority: 0 none, 1 urgent to 4 low.
-    pub priority: u8,
-    pub labels: Vec<String>,
-    /// The Linear project of the issue, if it has one.
-    pub project_id: Option<String>,
-    pub created_at: i64,
-    pub has_sub_issues: bool,
-    /// The blockers that are not completed.
-    pub open_blockers: Vec<String>,
-    /// A blocker whose state could not be read.
-    pub unreadable_blocker: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -159,7 +159,7 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use kiln_core::gates::CheckLine;
+    use kiln_core::code_host::CheckLine;
 
     use super::*;
     use crate::config::{Config, SonarConfig};

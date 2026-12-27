@@ -2,7 +2,7 @@
 //! Ported from the `integrate` runbook: step 5.4 (the local failure grep), 6.1 (the required
 //! checks), 6.3 (the judgment of the list, in order) and "A failed check".
 
-use crate::gates::CheckLine;
+use crate::code_host::CheckLine;
 use regex::Regex;
 use std::sync::LazyLock;
 

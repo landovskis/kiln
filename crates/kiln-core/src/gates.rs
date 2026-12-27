@@ -2,14 +2,7 @@
 //! Ported from the `factory-merge` skill, section 3, steps 1 to 5.
 
 use crate::approval::{Approval, Wait};
-
-/// One line of `gh pr checks`, `bucket\tname\tlink`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CheckLine {
-    pub bucket: String,
-    pub name: String,
-    pub link: String,
-}
+use crate::code_host::CheckLine;
 
 /// Reads tab-separated check lines. Empty lines are skipped; a line that is not three fields
 /// becomes an `unparsed line: <raw>` bucket, so that `judge_checks` cannot read it as a pass.

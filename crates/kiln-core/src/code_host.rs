@@ -7,8 +7,15 @@
 
 use crate::approval::Review;
 use crate::facts::PrFacts;
-use crate::gates::CheckLine;
 use crate::tracker::SourceError;
+
+/// One line of `gh pr checks`, `bucket\tname\tlink`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckLine {
+    pub bucket: String,
+    pub name: String,
+    pub link: String,
+}
 
 /// Everything Kiln asks of a code host. Implemented for every type that has each part.
 pub trait CodeHost: PrSource + OpenPrs + BranchHasPr + PrReads + PrHost {}

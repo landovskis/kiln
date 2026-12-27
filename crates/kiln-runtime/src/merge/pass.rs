@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use kiln_core::approval::{Approval, Review, Wait, approval};
 use kiln_core::claude::redact;
-use kiln_core::gates::{CheckLine, ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
+use kiln_core::code_host::CheckLine;
+use kiln_core::gates::{ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
 use kiln_core::merge_plan::{
     ApprovedPr, ClosedBatch, Dispatch, HandBack, IssueView, MergedBatch, MergedIssue, MissingRecord, OpenIntegration, PostsubmitRun, decide_dispatch,
     deploy_clear, handed_back_merge_body, merged_record_body, missing_records, red_hand_backs,

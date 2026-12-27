@@ -6,7 +6,7 @@
 //! an error text. A call that fails, answers something unreadable or is cut off is an `Err`, never "nothing there".
 
 use kiln_core::approval::{Review, parse_reviews};
-use kiln_core::gates::CheckLine;
+use kiln_core::code_host::CheckLine;
 use serde_json::Value;
 
 use crate::git::host::GitHost;

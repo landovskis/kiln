@@ -13,7 +13,7 @@ use kiln_core::facts::{IssueKey, RawIssue};
 use kiln_core::record::Comment;
 use serde_json::{Value, json};
 
-use kiln_core::queue::Candidate;
+use kiln_core::tracker::Candidate;
 
 use crate::intake::queue::{QueueSource, WorkingIssue};
 use crate::shared::source::{IssueReader, IssueSource, IssueText, SecretString, SourceError, TeamIssue, TeamLister};
