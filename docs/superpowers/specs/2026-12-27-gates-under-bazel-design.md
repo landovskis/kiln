@@ -142,8 +142,9 @@ that would need its first test target goes to a person.
 
 A run log names a `#[should_panic]` test with ` - should panic`, which the listing does not: it is cut. A test binary that
 aborts fails its target and names no test. Each run overwrites its logs, so they are read before the next. The listing
-compares test target labels as well as names, because the tests of `//bazel:all` have no names. Every Bazel command of a
-gate passes `--config=erase`, as `scripts/ci/bazel.sh` does, and green lists before it runs.
+compares test target labels as well as names, because the tests of `//bazel:all` have no names. The gates' host test
+commands pass `--config=erase` and the wasm type-check does not, each as `scripts/ci/bazel.sh` does, and green lists
+before it runs.
 
 Bazel's `linux-sandbox` does not work in the container, so tests run under `processwrapper-sandbox` and the container is
 the only boundary. A branch's tests can write their own job's output base, caches and clone, and so affect its later
