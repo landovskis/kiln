@@ -118,6 +118,20 @@ RISKY = (
     # The offline copies the worker answers from, and the script that reads the browser's storage when a page fails.
     ("web/sw.js", _STORED),
     ("web/boot.js", _STORED),
+    # What keeps a person's work, signs them in, shares it or carries it to the sync: the browser's storage and the
+    # ports to it, the header's sign-in and share menus, a project's context and copies, and each slice's records.
+    ("crates/cityloom_shared/src/shared/platform.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/scoped.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/offline.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/keeper.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/ports.rs", _STORED),
+    ("crates/cityloom_shell/src/shell/session.rs", _ACCOUNTS),
+    ("crates/cityloom_shell/src/shell/session_view.rs", _ACCOUNTS),
+    ("crates/cityloom_shell/src/shell/share_view.rs", _ACCOUNTS),
+    ("crates/cityloom_project/src/project/copies.rs", _ACCOUNTS),
+    ("crates/cityloom_project/src/project/context.rs", _ACCOUNTS),
+    ("crates/cityloom_presentation/src/presentation/offline.rs", _STORED),
+    ("crates/*/src/*/records.rs", _ACCOUNTS),
     # The street model builder and the crates it is built from: their code runs in the deploy job.
     ("crates/streets/cityloom_streetmodel_builder/**", _DEPLOYMENT),
     ("crates/streets/cityloom_streetsmodel/**", _DEPLOYMENT),

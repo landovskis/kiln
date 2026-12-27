@@ -108,6 +108,23 @@ def _scope(path: str, before: Optional[str] = "a\n", after: Optional[str] = "b\n
         ("web/sw.js", "stored data"),
         ("web/boot.js", "stored data"),
         (".kiln/hooks/pre-implement.d/10-tiles", "protected"),
+        ("crates/cityloom_shared/src/shared/platform.rs", "stored data"),
+        ("crates/cityloom_shared/src/shared/scoped.rs", "stored data"),
+        ("crates/cityloom_shared/src/shared/offline.rs", "stored data"),
+        ("crates/cityloom_shared/src/shared/keeper.rs", "stored data"),
+        ("crates/cityloom_shared/src/shared/ports.rs", "stored data"),
+        ("crates/cityloom_shell/src/shell/session.rs", "accounts"),
+        ("crates/cityloom_shell/src/shell/session_view.rs", "accounts"),
+        ("crates/cityloom_shell/src/shell/share_view.rs", "accounts"),
+        ("crates/cityloom_project/src/project/copies.rs", "accounts"),
+        ("crates/cityloom_project/src/project/context.rs", "accounts"),
+        ("crates/cityloom_presentation/src/presentation/offline.rs", "stored data"),
+        ("crates/cityloom_city/src/city/records.rs", "accounts"),
+        ("crates/cityloom_presentation/src/presentation/records.rs", "accounts"),
+        ("crates/cityloom_project/src/project/records.rs", "accounts"),
+        ("crates/cityloom_restriction/src/restriction/records.rs", "accounts"),
+        ("crates/cityloom_standards/src/standards/records.rs", "accounts"),
+        ("crates/cityloom_timeline/src/timeline/records.rs", "accounts"),
     ],
 )
 def test_accept_refuses_what_needs_the_user(path: str, reason: str) -> None:
@@ -160,8 +177,10 @@ def test_the_implementer_may_not_change_the_build_or_the_guards(path: str) -> No
     assert gate.is_guarded(path)
 
 
-def test_the_red_commit_may_add_to_the_slices() -> None:
-    assert "bazel/slices.bzl" in gate.RED_ADDITIONS
+def test_the_red_commit_may_not_change_the_slices() -> None:
+    # Until a rule admits an entry of DEPENDS and nothing else, the crate rules are a check like any other.
+    assert gate.is_guarded("bazel/slices.bzl")
+    assert "bazel/slices.bzl" not in gate.RED_ADDITIONS
 
 
 @pytest.mark.parametrize(

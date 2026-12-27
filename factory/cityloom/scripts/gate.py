@@ -147,7 +147,6 @@ RED_ADDITIONS = (
     "crates/cityloom_editor/src/dependency_guard.rs",
     "crates/cityloom_editor/src/i18n_guard.rs",
     "scripts/ci/features.json",
-    "bazel/slices.bzl",
 )
 
 # What else decides what a check runs or lets pass. Only a conflict's resolution is held to these (`resolved`): a branch's

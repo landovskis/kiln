@@ -111,10 +111,9 @@ fn is_site_configuration(path: &str) -> bool {
 }
 
 /// Guarded files the red commit may add to, and only add to (`gate.py` `RED_ADDITIONS`; `test-writer.md` step 2: the
-/// tables the new code's guards and crate rules need, and the feature list a new test file goes in): the caller proves
+/// tables the new code's guards need, and the feature list a new test file goes in): the caller proves
 /// the additions with `stub_only`.
-pub const RED_ADDITIONS: &[&str] =
-    &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json", "bazel/slices.bzl"];
+pub const RED_ADDITIONS: &[&str] = &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
 
 /// A Fluent resource of a slice: a new message goes in both languages, additions only.
 fn is_fluent_resource(path: &str) -> bool {
@@ -777,7 +776,13 @@ mod tests {
         ] {
             assert_eq!(refused(Mode::Green, &[modified(path)]).len(), 1, "{path}");
         }
-        assert_eq!(red(&[modified("bazel/slices.bzl")], &|_| true), Ok(()));
+    }
+    #[test]
+    fn red_refuses_any_change_to_the_slices() {
+        // Whatever the caller would prove of its lines: no rule yet admits an entry of DEPENDS and nothing else.
+        let faults = red(&[modified("bazel/slices.bzl")], &|_| true).unwrap_err();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("red commit"), "{faults:?}");
     }
     #[test]
     fn a_case_variant_of_a_check_with_capitals_is_refused() {
