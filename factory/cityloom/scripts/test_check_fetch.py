@@ -639,14 +639,13 @@ def test_a_tree_that_multiplies_itself(repo: Path, tmp_path: Path) -> None:
     assert "holds more than" in refused(fetch_tree(repo, base, out), out)
 
 
-@pytest.mark.parametrize("target", ["/etc", "../..", "a/../../../x", "hop/.."])
+@pytest.mark.parametrize("target", ["/etc", "../..", "a/../../../x", "../hop/.."])
 def test_a_link_of_the_base_that_leaves_out(repo: Path, tmp_path: Path, target: str) -> None:
     (repo / "hop").symlink_to(".")
-    (repo / "scripts/out").symlink_to(target if target != "hop/.." else "../hop/..")
+    (repo / "scripts/out").symlink_to(target)
     base = commit(repo)
     out = tmp_path / "out"
-    done = fetch_tree(repo, base, out)
-    assert done.returncode == 1, done.stdout + done.stderr
+    assert "leads out" in refused(fetch_tree(repo, base, out), out)
 
 
 def test_links_of_the_base_that_go_round_are_refused(repo: Path, tmp_path: Path) -> None:
@@ -667,7 +666,9 @@ def test_a_link_of_the_base_that_goes_up_and_stays_inside(repo: Path, tmp_path: 
 
 
 def test_verify_takes_no_other_argument(tmp_path: Path) -> None:
-    assert run("--verify", tmp_path, "--out", tmp_path).returncode == 2
+    done = run("--verify", tmp_path, "--out", tmp_path)
+    assert done.returncode == 2
+    assert "--verify alone" in done.stderr
 
 
 def test_a_gitlink_is_an_empty_folder(repo: Path, tmp_path: Path) -> None:
