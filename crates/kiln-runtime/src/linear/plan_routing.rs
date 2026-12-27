@@ -36,6 +36,17 @@ pub fn takes(cfg: &Config, raw: &RawIssue) -> bool {
     }
 }
 
+/// Whether this repository's recording places the issue: as [`takes`], but a plan naming no repository of the product is
+/// the primary's, so that the issue stays visible on one board rather than on none.
+pub fn records(cfg: &Config, raw: &RawIssue) -> bool {
+    let repos = cfg.product_repos();
+    if repos.len() < 2 {
+        return true;
+    }
+    let repo = issue_repo(raw, &Trust::new(cfg.allowed_authors.clone()), &repos).unwrap_or_else(|_| repos[0].clone());
+    repo.eq_ignore_ascii_case(&cfg.repo)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +89,25 @@ mod tests {
     fn a_foreign_repo_is_an_error() {
         let plan = comment("a", "bot", 1, plan_body("Repo: x/y\n## Change\n"));
         assert!(issue_repo(&with(vec![plan]), &trust(), &repos()).is_err());
+    }
+
+    #[test]
+    fn the_recording_takes_an_issue_in_one_repository_only() {
+        use crate::config::{ProductConfig, ProductRepo};
+        let product_repo = |r: &str| ProductRepo { repo: r.into(), site: None };
+        let mut cfg = crate::shared::testutil::config(vec![]);
+        cfg.allowed_authors = vec!["bot".into()];
+        cfg.products =
+            vec![ProductConfig { name: "Shop".into(), team: "T".into(), paused_projects: vec![], repos: vec![product_repo("o/App"), product_repo("o/site")] }];
+        let taken = |cfg: &mut Config, raw: &RawIssue| {
+            ["o/App", "o/site"].map(|r| {
+                cfg.repo = r.into();
+                records(cfg, raw)
+            })
+        };
+        let planned = |repo_line: &str| with(vec![comment("a", "bot", 1, plan_body(&format!("{repo_line}## Change\n")))]);
+        assert_eq!(taken(&mut cfg, &planned("Repo: o/site\n")), [false, true]);
+        assert_eq!(taken(&mut cfg, &with(vec![])), [true, false]);
+        assert_eq!(taken(&mut cfg, &planned("Repo: x/y\n")), [true, false], "a foreign plan stays with the primary, so it stays visible");
     }
 }

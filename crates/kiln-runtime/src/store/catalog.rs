@@ -129,4 +129,25 @@ mod tests {
         assert_eq!(projects(&store), ["o/a:p1"]);
         assert_eq!(times(&store), [("o/a".to_string(), Some(1))]);
     }
+
+    #[test]
+    fn a_later_pass_overwrites_every_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(&dir);
+        store.replace_catalog(&entry("o/a", &["p1"]), Some(1)).unwrap();
+        let mut next = entry("O/A", &["p1"]);
+        (next.primary, next.cap_in_flight, next.cap_awaiting_approval) = (false, 9, 8);
+        next.projects[0] = CatalogProjectEntry { project_id: "p1".into(), product: "Other".into(), name: "renamed".into(), paused: true };
+        store.replace_catalog(&next, Some(2)).unwrap();
+        let row: (String, bool, u32, u32, i64) = store
+            .db
+            .query_row("SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at FROM catalog_repos", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("O/A".to_string(), false, 9, 8, 2));
+        let project: (String, String, bool) =
+            store.db.query_row("SELECT product, project, paused FROM catalog_projects", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(project, ("Other".to_string(), "renamed".to_string(), true));
+    }
 }

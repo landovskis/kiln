@@ -10,9 +10,10 @@ use kiln_core::place::place;
 use kiln_core::trust::Trust;
 
 use crate::config::Config;
+use crate::linear::plan_routing;
 use crate::linear::projects::Projects;
 use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError, to_facts};
-use crate::store::{Decision, Store, StoreError};
+use crate::store::{CatalogEntry, CatalogProjectEntry, Decision, Store, StoreError};
 
 /// A project whose issues could not be read, or one issue (named first in the
 /// message) that could not; the rest went on.
@@ -101,6 +102,9 @@ pub fn shadow_once(
             let Some(project) = routes.route(raw.project_id.as_deref()) else {
                 continue;
             };
+            if !plan_routing::records(cfg, raw) {
+                continue;
+            }
             match read_issue(raw, prs, git) {
                 Ok(facts) => {
                     let placement = place(&facts, &cfg.place, &trust);
@@ -123,7 +127,26 @@ pub fn shadow_once(
     for d in &decisions {
         store.record(d)?;
     }
+    // The time advances only for a pass that read everything, so a repository that stops reading shows as stale.
+    store.replace_catalog(&catalog(cfg), errors.is_empty().then_some(now))?;
     Ok(ShadowReport { decisions, unplaced, errors, at: now })
+}
+
+/// This repository, its caps and its projects, as the GUI reads them. A project's product is its team's `[[products]]`
+/// entry, or without one the team itself.
+fn catalog(cfg: &Config) -> CatalogEntry {
+    let product = |team: &str| cfg.products.iter().find(|p| p.team == team).map_or_else(|| team.to_string(), |p| p.name.clone());
+    CatalogEntry {
+        repo: cfg.repo.clone(),
+        primary: cfg.product_repos().first().is_none_or(|first| first.eq_ignore_ascii_case(&cfg.repo)),
+        cap_in_flight: cfg.caps_in_flight,
+        cap_awaiting_approval: cfg.caps_awaiting_approval,
+        projects: cfg
+            .projects
+            .iter()
+            .map(|p| CatalogProjectEntry { project_id: p.tracker_project_id.clone(), product: product(&p.team), name: p.name.clone(), paused: p.paused })
+            .collect(),
+    }
 }
 
 /// One issue with what the other sources know of it.
@@ -356,5 +379,73 @@ mod tests {
         assert_eq!(report.decisions[0].owner, Loop::Intake);
         assert_eq!(report.decisions[0].place, Place::TriageQueue);
         assert_eq!(report.decisions[0].at, NOW);
+    }
+
+    fn shop(repos: &[&str]) -> Config {
+        use crate::config::{ProductConfig, ProductRepo};
+        let mut cfg = config(vec![project("p1", false), project("p2", true)]);
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        cfg.products = vec![ProductConfig { name: "Shop".into(), team: "Cityloom".into(), paused_projects: vec![], repos }];
+        cfg.allowed_authors = vec!["bot".into()];
+        cfg
+    }
+
+    fn catalog_rows(path: &std::path::Path, sql: &str) -> Vec<String> {
+        let db = rusqlite::Connection::open(path).unwrap();
+        let mut stmt = db.prepare(sql).unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    }
+
+    const PROJECTS: &str = "SELECT repo || '|' || project_id || '|' || product || '|' || project || '|' || paused FROM catalog_projects ORDER BY 1";
+    const REPOS: &str = "SELECT repo || '|' || is_primary || '|' || cap_in_flight || '|' || cap_awaiting_approval || '|' || COALESCE(recorded_at, 'never') FROM catalog_repos ORDER BY 1";
+
+    #[test]
+    fn shadow_once_records_only_this_repository_s_issues() {
+        let cfg = shop(&["o/r", "o/site"]);
+        let elsewhere = RawIssue {
+            comments: vec![Comment { id: "c".into(), author: "bot".into(), created_at: 1, body: crate::shared::testutil::plan_body("Repo: o/site\n## Change\n") }],
+            ..issue(2, "In Progress", Some("p1"))
+        };
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![issue(1, "Todo", Some("p1")), elsewhere]));
+        let dir = tempfile::tempdir().unwrap();
+        let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        assert_eq!(report.decisions.iter().map(|d| d.key.identifier.as_str()).collect::<Vec<_>>(), ["CLM-1"]);
+    }
+
+    #[test]
+    fn shadow_once_writes_the_catalog() {
+        let cfg = shop(&["o/r"]);
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        let path = dir.path().join("t.db");
+        assert_eq!(catalog_rows(&path, PROJECTS), ["o/r|p1|Shop|name-p1|0", "o/r|p2|Shop|name-p2|1"]);
+        assert_eq!(catalog_rows(&path, REPOS), [format!("o/r|1|5|3|{NOW}")]);
+    }
+
+    #[test]
+    fn without_a_product_the_team_is_the_product() {
+        let cfg = config(vec![project("p1", false), project_in("p9", "Tools")]);
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![]));
+        issues.by_team.insert("Tools".into(), Ok(vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+        assert_eq!(catalog_rows(&dir.path().join("t.db"), PROJECTS), ["o/r|p1|Cityloom|name-p1|0", "o/r|p9|Tools|name-p9|0"]);
+    }
+
+    #[test]
+    fn a_pass_with_read_errors_keeps_the_last_time() {
+        let cfg = shop(&["o/r"]);
+        let mut issues = FakeIssues::default();
+        issues.by_team.insert("Cityloom".into(), Ok(vec![]));
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_in(&dir);
+        run(&cfg, &issues, &FakeOthers::default(), &store);
+        issues.by_team.insert("Cityloom".into(), Err(SourceError::Command("down".into())));
+        shadow_once(&cfg, &issues, &FakeOthers::default(), &FakeOthers::default(), &store, NOW + 10).unwrap();
+        assert_eq!(catalog_rows(&dir.path().join("t.db"), REPOS), [format!("o/r|1|5|3|{NOW}")]);
     }
 }
