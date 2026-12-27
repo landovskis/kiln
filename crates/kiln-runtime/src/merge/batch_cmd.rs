@@ -1,5 +1,5 @@
-//! `batch.py` and `factory.py token` as commands (the runbook's steps 3.3, 3.4, 4.1). They are
-//! run from `<M>/.claude/factory`, never from the integration worktree, whose files come from the
+//! `batch.py` and `app_token.py` as commands (the runbook's steps 3.3, 3.4, 4.1). They are
+//! run from `<factory_dir>/scripts` in the main checkout, never in the integration worktree, whose files come from the
 //! PRs; the worktree is only `--repo`.
 
 use std::path::{Path, PathBuf};
@@ -130,19 +130,21 @@ fn with_stderr(message: String, stderr: &str) -> String {
 
 pub struct BatchPy<'a> {
     pub shell: &'a dyn Shell,
-    /// `<M>/.claude/factory`
-    pub factory_dir: PathBuf,
+    /// `<factory_dir>/scripts`: where the scripts Kiln runs are.
+    pub scripts_dir: PathBuf,
+    /// The main checkout, which the scripts read the repository's own rules and settings from.
+    pub checkout: PathBuf,
 }
 
 impl BatchPy<'_> {
     fn cmd(&self, script: &str, args: &[&str], timeout: Duration) -> Cmd {
-        let script_path = self.factory_dir.join(script);
+        let script_path = self.scripts_dir.join(script);
         let mut argv = vec![script_path.to_string_lossy().into_owned()];
         argv.extend(args.iter().map(|a| a.to_string()));
         Cmd {
             program: "python3".to_string(),
             args: argv,
-            cwd: Some(self.factory_dir.clone()),
+            cwd: Some(self.checkout.clone()),
             env_remove: Vec::new(),
             env: Vec::new(),
             timeout,
@@ -208,13 +210,13 @@ impl BatchPy<'_> {
         }
     }
 
-    /// An installation token of the GitHub App (`factory.py token`). The error never holds the output's stdout.
+    /// An installation token of the GitHub App (`app_token.py`). The error never holds the output's stdout.
     pub fn app_token(&self) -> Result<Secret, String> {
-        let out = self.shell.run(&self.cmd("factory.py", &["token"], TOKEN_TIMEOUT));
+        let out = self.shell.run(&self.cmd("app_token.py", &[], TOKEN_TIMEOUT));
         let token = out.stdout.trim();
         match out.status {
             Some(0) if !token.is_empty() && !token.contains(char::is_whitespace) => Ok(Secret(token.to_string())),
-            status => Err(format!("factory.py token failed (status {status:?}): {}", redact(out.stderr.trim(), &[token.to_string()]))),
+            status => Err(format!("app_token.py failed (status {status:?}): {}", redact(out.stderr.trim(), &[token.to_string()]))),
         }
     }
 }
@@ -227,11 +229,11 @@ mod tests {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn batch(shell: &Recorder) -> BatchPy<'_> {
-        BatchPy { shell, factory_dir: PathBuf::from("/m/.claude/factory") }
+        BatchPy { shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") }
     }
 
     #[test]
-    fn batch_py_is_run_from_the_factory_dir_not_the_worktree() {
+    fn batch_py_runs_from_the_factory_folder_in_the_main_checkout() {
         let shell = Recorder::new(vec![Recorder::ok("clean"), Recorder::ok("patch"), Recorder::ok(&format!("merged {SHA}")), Recorder::ok("1.2.3")]);
         let b = batch(&shell);
         let w = Path::new("/w/integration");
@@ -243,8 +245,8 @@ mod tests {
         assert_eq!(calls.len(), 4);
         for call in calls.iter() {
             assert_eq!(call.program, "python3");
-            assert_eq!(call.cwd.as_deref(), Some(Path::new("/m/.claude/factory")));
-            assert_eq!(call.args[0], "/m/.claude/factory/batch.py");
+            assert_eq!(call.cwd.as_deref(), Some(Path::new("/m")));
+            assert_eq!(call.args[0], "/f/scripts/batch.py");
             let at = call.args.iter().position(|a| a == "--repo").unwrap();
             assert_eq!(call.args[at + 1], "/w/integration");
         }
@@ -323,8 +325,7 @@ mod tests {
         b.conflicts(Path::new("/w"), "a", "b");
         let all = format!("{:?}", shell.calls.borrow());
         assert!(!all.contains(token));
-        assert_eq!(shell.calls.borrow()[0].args[1..], ["token"]);
-        assert_eq!(shell.calls.borrow()[0].args[0], "/m/.claude/factory/factory.py");
+        assert_eq!(shell.calls.borrow()[0].args, ["/f/scripts/app_token.py"]);
     }
 
     #[test]
@@ -333,6 +334,7 @@ mod tests {
         let shell = Recorder::new(vec![failed, Recorder::ok(""), Recorder::ok("two words")]);
         let b = batch(&shell);
         let err = b.app_token().err().unwrap();
+        assert!(err.starts_with("app_token.py failed"), "{err}");
         assert!(err.contains("boom") && !err.contains("ghs_LEAK"));
         assert!(b.app_token().is_err());
         assert!(b.app_token().is_err());

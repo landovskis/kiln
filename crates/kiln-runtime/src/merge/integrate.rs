@@ -473,7 +473,7 @@ pub fn build_batch(env: &Env, approved: &[ApprovedPr]) -> Result<Batch, Stop> {
     if branch.trim() != "main" {
         return Err(early("step 1", format!("the main checkout is on `{}`, not `main`", branch.trim())));
     }
-    let script = m.join(".claude/factory/batch.py");
+    let script = env.batch.scripts_dir.join("batch.py");
     let found = env.shell.run(&Cmd::new("test", &["-f", &script.to_string_lossy()], GIT_TIMEOUT));
     if found.status != Some(0) {
         return Err(early("step 1", format!("{} is not found", script.display())));
@@ -2129,7 +2129,7 @@ mod tests {
             let ok = Recorder::ok;
             let in_w = format!("git -C {W} ");
             match line.as_str() {
-                "test -f /m/.claude/factory/batch.py" => ok(""),
+                "test -f /f/scripts/batch.py" => ok(""),
                 "git -C /m rev-parse --abbrev-ref HEAD" => ok("main\n"),
                 "git -C /m fetch -q origin" => ok(""),
                 "git -C /m worktree list --porcelain" => ok("worktree /m\nHEAD aaaa\nbranch refs/heads/main\n\n"),
@@ -2301,7 +2301,7 @@ mod tests {
 
     fn run_with_clock(prs: &[ApprovedPr], gh: FakeGh, shell: Sim, clock: impl Fn() -> i64) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let slept = RefCell::new(Vec::new());
         let sleep = |d: Duration| slept.borrow_mut().push(d);
         let rerun = FakeRerun { used: RefCell::new(false), at: None, notes: RefCell::new(Vec::new()) };
@@ -2387,7 +2387,7 @@ mod tests {
         for m in merges {
             let repo = m.args.iter().position(|a| a == "--repo").unwrap();
             assert_eq!(m.args[repo + 1], W);
-            assert_eq!(m.args[0], "/m/.claude/factory/batch.py");
+            assert_eq!(m.args[0], "/f/scripts/batch.py");
         }
         assert_eq!(batch.stamp, STAMP);
         assert_eq!(batch.start, START);
@@ -2651,9 +2651,9 @@ mod tests {
             } else {
                 assert!(matches!(cmd.program.as_str(), "python3" | "test" | "cargo") || cmd.program.ends_with("check-version.sh"), "{cmd:?}");
             }
-            // batch.py is run from the main checkout's factory directory, never from the worktree.
+            // batch.py is the factory folder's, run in the main checkout, never in the worktree.
             if cmd.program == "python3" {
-                assert!(cmd.args[0].starts_with("/m/") && cmd.cwd.as_deref() == Some(Path::new("/m/.claude/factory")), "{cmd:?}");
+                assert!(cmd.args[0].starts_with("/f/scripts/") && cmd.cwd.as_deref() == Some(Path::new("/m")), "{cmd:?}");
             }
         }
     }
@@ -2864,7 +2864,7 @@ mod tests {
         Some(match l {
             "just db" => ok("export DATABASE_URL=postgres://u:p@127.0.0.1:55432/d\n"),
             "npm ci" | "just test" | "just format-check" => ok(""),
-            "python3 /m/.claude/factory/factory.py token" => ok(&format!("{TOKEN}\n")),
+            "python3 /f/scripts/app_token.py" => ok(&format!("{TOKEN}\n")),
             "git -C /m rev-parse origin/main" => ok(&format!("{START}\n")),
             l if l == format!("{w}log --first-parent --format=%P | %s {START}..HEAD") => {
                 let mut lines = Vec::new();
@@ -2993,7 +2993,7 @@ mod tests {
             let runs = FakeRuns { events };
             let dir = tempfile::tempdir().unwrap();
             let scratch = private_scratch(dir.path()).unwrap();
-            let batch_py = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+            let batch_py = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
             let slept = RefCell::new(Vec::new());
             let sleep = |d: Duration| slept.borrow_mut().push(d);
             let rerun = FakeRerun { used: RefCell::new(rerun_used), at: rerun_at, notes: RefCell::new(Vec::new()) };
@@ -3336,7 +3336,7 @@ mod tests {
         assert!(!format!("{stop:?}").contains(TOKEN), "{stop:?}");
         // Without the App's token nothing is opened.
         let none = setup(batch(Some("0.38.0")))
-            .over(|l| (l.starts_with("python3 ") && l.ends_with("token")).then(|| status(1, "", "no key")))
+            .over(|l| (l.starts_with("python3 ") && l.ends_with("app_token.py")).then(|| status(1, "", "no key")))
             .go(|env, b| open_pr(env, b, &Tip(TIP.to_string())));
         assert!(none.result.is_err() && !none.has("gh pr create"));
         // Anything but one PR URL is a stop.
@@ -4184,7 +4184,7 @@ mod tests {
     }
 
     fn nothing_changed(r: &Out<Progress>) {
-        for bad in ["git -C /m worktree add", "git -C /m worktree remove", "gh pr close", "python3 /m/.claude/factory/batch.py", "git -C /w/integration push"] {
+        for bad in ["git -C /m worktree add", "git -C /m worktree remove", "gh pr close", "python3 /f/scripts/batch.py", "git -C /w/integration push"] {
             assert!(!r.has(bad), "`{bad}` ran: {:?}", r.calls);
         }
     }
@@ -4250,7 +4250,7 @@ mod tests {
         let Progress::Merged(m) = &r.result else { panic!("{:?}", r.result) };
         assert_eq!((m.pr, m.version.as_str()), (B, "0.38.0"));
         assert_eq!(m.included.iter().map(|i| (i.pr, i.level)).collect::<Vec<_>>(), [(5, Level::Patch), (7, Level::Minor)]);
-        let batch_py = "python3 /m/.claude/factory/batch.py";
+        let batch_py = "python3 /f/scripts/batch.py";
         let add = r.index(&format!("git -C /m worktree add --detach {W} {START}"));
         let m5 = r.index(&format!("{batch_py} merge --repo {W} --head {} --message Merge #5 (CLM-1)", head('a')));
         let m7 = r.index(&format!("{batch_py} merge --repo {W} --head {} --message Merge #7", head('b')));
@@ -4406,7 +4406,7 @@ mod tests {
         assert_eq!(r.cmd("gh pr close").args, ["pr", "close", "49", "--repo", REPO, "--delete-branch"]);
         assert!(r.has(&format!("git -C /m worktree remove --force {W}")) && r.has("git -C /m branch -D integration/20261204-0900"));
         assert!(r.index("gh pr close") < r.index("git -C /m worktree remove"));
-        for bad in ["git -C /m worktree add", "python3 /m/.claude/factory/batch.py", "gh pr create", "just test"] {
+        for bad in ["git -C /m worktree add", "python3 /f/scripts/batch.py", "gh pr create", "just test"] {
             assert!(!r.has(bad), "{bad}: {:?}", r.calls);
         }
         assert_eq!(store.lineage_for(OLD).unwrap().unwrap().rebuilds, 3, "a refused rebuild is not counted");

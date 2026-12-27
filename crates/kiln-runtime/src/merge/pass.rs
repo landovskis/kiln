@@ -2105,7 +2105,7 @@ mod tests {
         let mut issues = crate::shared::testutil::FakeIssues::default();
         issues.by_team.insert("Cityloom".into(), Ok(vec![raw(1, Some("p")), raw(2, Some("q")), raw(3, Some("nobody")), raw(4, None)]));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
         let read = live.issues().unwrap();
@@ -2141,7 +2141,7 @@ mod tests {
         ];
         issues.by_team.insert("Cityloom".into(), Ok(all));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
         live.issues().unwrap().into_iter().map(|i| i.view.identifier).collect()
@@ -2168,7 +2168,7 @@ mod tests {
         let mut issues = crate::shared::testutil::FakeIssues::default();
         issues.by_team.insert("Cityloom".into(), Ok(vec![r]));
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let prs = Prs(None);
         let live = live(&batch, &issues, &prs, &cfg);
         assert!(live.issue("CLM-1").is_err(), "an old plan is the primary's, so the secondary does not find it");
@@ -2179,7 +2179,7 @@ mod tests {
         let cfg = cfg();
         let issues = crate::shared::testutil::FakeIssues::default();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let facts = |open| crate::shared::source::BranchPrs { pr: Some(kiln_core::facts::PrFacts { number: 7, open, head: H1.into() }), merged: false };
         let open = Prs(Some(facts(true)));
         assert_eq!(live(&batch, &issues, &open, &cfg).open_pr("b").unwrap(), Some(OpenPr { number: 7, head: H1.into() }));
@@ -2216,7 +2216,7 @@ mod tests {
     fn the_real_run_of_no_dispatch_runs_nothing_and_opens_no_database() {
         let dir = tempfile::tempdir().unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let gh =
             MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
                 .unwrap();
@@ -2232,7 +2232,7 @@ mod tests {
         let blocker = dir.path().join("file");
         std::fs::write(&blocker, "x").unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let gh =
             MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
                 .unwrap();
@@ -2250,7 +2250,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let shell =
             crate::shared::shell::Recorder::new(vec![crate::shared::shell::CmdOut { stdout: String::new(), stderr: "boom".into(), status: Some(1) }; 8]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let gh =
             MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
                 .unwrap();
@@ -2268,7 +2268,7 @@ mod tests {
         // they differ (a PR, or a head) the run stops at "Dispatch" before it runs a command.
         let dir = tempfile::tempdir().unwrap();
         let shell = crate::shared::shell::Recorder::new(vec![]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let gh =
             MergeReads::new("o/r".into(), "main".into(), |_: &[String]| -> Result<String, SourceError> { panic!("no gh call") }, PathBuf::from("/nonexistent"))
                 .unwrap();

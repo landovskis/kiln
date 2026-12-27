@@ -360,7 +360,7 @@ pub fn run_end<R: GhRunner>(
     require_main_checkout(deps.shell, root)?;
     // A station, a gate or a push is running when an interrupt comes: the handlers let the pass end between two steps.
     (deps.install_handlers)();
-    let batch = BatchPy { shell: deps.shell, factory_dir: root.join(".claude").join("factory") };
+    let batch = BatchPy { shell: deps.shell, scripts_dir: cfg.factory_dir.join("scripts"), checkout: root.to_path_buf() };
     preflight(&batch, deps.shell)?;
     let runner = cfg.runner().map_err(|problems| problems.join("; "))?;
     (deps.prepare_host)(runner, err)?;
@@ -486,7 +486,7 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let limits = ImportLimits { max_bytes: implement.max_import_bytes, max_files: 500 };
 
     // The App's installation token is fetched afresh by every command that needs it and is in that command's environment alone.
-    let batch = BatchPy { shell, factory_dir: live.root.join(".claude").join("factory") };
+    let batch = BatchPy { shell, scripts_dir: cfg.factory_dir.join("scripts"), checkout: live.root.to_path_buf() };
     let token = || batch.app_token();
     let main_git = || GitHost { shell, repo: live.root.to_path_buf() };
 
@@ -858,7 +858,7 @@ mod tests {
         fn new() -> Fixture {
             let tmp = tempfile::tempdir().unwrap();
             let root = std::fs::canonicalize(tmp.path()).unwrap().join("main");
-            std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
+            std::fs::create_dir_all(&root).unwrap();
             let base = std::fs::canonicalize(tmp.path()).unwrap();
             let mut cfg = test_config(vec![project("p1", false)]);
             cfg.allowed_authors = vec!["u-1".into()];
