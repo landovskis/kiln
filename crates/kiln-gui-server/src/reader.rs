@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kiln_api::store::{ATTEMPT_OUTCOME, NEWEST_ACTIONS};
 pub use kiln_api::{Owner, PlaceName, PrRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
@@ -194,14 +195,6 @@ fn feed_row(db: &Connection, repo: &str, issue: &str, station: &str, started_at:
     )
     .optional()
 }
-
-/// The outcome of the run's newest attempt. Public for the same reason as [`NEWEST_ACTIONS`].
-pub const ATTEMPT_OUTCOME: &str = "SELECT outcome FROM station_attempts \
-    WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND started_at = ?4 ORDER BY id DESC LIMIT 1";
-
-/// Public so that the store's own tests can check its plan against the real tables.
-pub const NEWEST_ACTIONS: &str = "SELECT seq, at, tool, text FROM station_actions \
-    WHERE repo = ?1 AND issue = ?2 AND station = ?3 AND run_started_at = ?4 ORDER BY seq DESC LIMIT ?5";
 
 /// The run's newest `limit` actions, oldest first, and how many it has in all. Call inside a transaction, so that the
 /// two agree.

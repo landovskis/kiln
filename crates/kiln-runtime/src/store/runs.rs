@@ -14,61 +14,7 @@ use crate::store::{Store, StoreError};
 const WHY_LIMIT: usize = 1000;
 
 pub(crate) fn create_tables(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS loop_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            repo TEXT NOT NULL,
-            phase TEXT NOT NULL,
-            item TEXT NOT NULL,
-            at INTEGER NOT NULL,
-            -- finished, blocked, failed, refused or stopped
-            ended TEXT NOT NULL,
-            task TEXT,
-            gate TEXT,
-            guard TEXT,
-            check_kind TEXT,
-            phrase TEXT,
-            why TEXT
-        );
-        CREATE INDEX IF NOT EXISTS loop_runs_item ON loop_runs (repo, item, at);
-        CREATE TABLE IF NOT EXISTS task_runs (
-            run_id INTEGER NOT NULL,
-            seq INTEGER NOT NULL,
-            task TEXT NOT NULL,
-            PRIMARY KEY (run_id, seq)
-        );
-        CREATE TABLE IF NOT EXISTS task_rounds (
-            run_id INTEGER NOT NULL,
-            seq INTEGER NOT NULL,
-            round INTEGER NOT NULL,
-            -- ran, failed, refused or stop
-            outcome TEXT NOT NULL,
-            detail TEXT NOT NULL,
-            PRIMARY KEY (run_id, seq, round)
-        );
-        CREATE TABLE IF NOT EXISTS gate_runs (
-            run_id INTEGER NOT NULL,
-            seq INTEGER NOT NULL,
-            n INTEGER NOT NULL,
-            gate TEXT NOT NULL,
-            round INTEGER NOT NULL,
-            -- passed, not_passed, running or hand_back
-            check_kind TEXT NOT NULL,
-            why TEXT,
-            PRIMARY KEY (run_id, seq, n)
-        );
-        CREATE TABLE IF NOT EXISTS guard_runs (
-            run_id INTEGER NOT NULL,
-            seq INTEGER NOT NULL,
-            n INTEGER NOT NULL,
-            guard TEXT NOT NULL,
-            round INTEGER NOT NULL,
-            -- allow, refuse or retry
-            verdict TEXT NOT NULL,
-            why TEXT,
-            PRIMARY KEY (run_id, seq, n)
-        );",
-    )
+    db.execute_batch(kiln_api::store::RUNS)
 }
 
 fn cut(s: &str) -> String {

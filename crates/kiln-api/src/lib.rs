@@ -9,6 +9,7 @@ pub mod overview;
 pub mod pipeline;
 pub mod place;
 pub mod run;
+pub mod store;
 
 pub use activity::*;
 pub use fresh::*;
