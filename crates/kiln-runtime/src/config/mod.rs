@@ -1684,10 +1684,31 @@ fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option
         return None;
     }
     match std::fs::canonicalize(value) {
-        Ok(dir) if dir.is_dir() => Some(dir),
+        Ok(dir) if dir.is_dir() => {
+            // A link could lead into a checkout, where a branch could change what is read or run through it.
+            let before = problems.len();
+            refuse_links(&dir, problems);
+            (problems.len() == before).then_some(dir)
+        }
         _ => {
             problems.push(format!("{key} {value} is not a folder"));
             None
+        }
+    }
+}
+
+/// Says every symbolic link at or below `dir`, and what could not be looked at.
+fn refuse_links(dir: &Path, problems: &mut Vec<String>) {
+    let entries = match std::fs::read_dir(dir).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>()) {
+        Ok(entries) => entries,
+        Err(e) => return problems.push(format!("{} cannot be read: {e}", dir.display())),
+    };
+    for entry in entries {
+        match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => problems.push(format!("{} is a link: factory_dir holds files and folders only", entry.path().display())),
+            Ok(kind) if kind.is_dir() => refuse_links(&entry.path(), problems),
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{} cannot be read: {e}", entry.path().display())),
         }
     }
 }
@@ -1821,7 +1842,7 @@ mod tests {
             &path,
             format!(
                 "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
-                 [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nfactory_dir = \"{}\"\n\
+                 [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"O/App\"\nfactory_dir = \"{}\"\n\
                  [[products.repos]]\nrepo = \"o/site\"\nfactory_dir = \"{}\"\n[[products.repos]]\nrepo = \"o/none\"\n",
                 token.display(),
                 ws.display(),
@@ -1834,6 +1855,74 @@ mod tests {
         assert_eq!(load(&ws.join("o/site/main"), &path).expect("loads").caps_in_flight, 2);
         let problems = load(&ws.join("o/none/main"), &path).unwrap_err().join("\n");
         assert!(problems.contains("factory_dir") && problems.contains("o/none") && problems.contains("is missing"), "{problems}");
+    }
+
+    fn refusal(root: &Path, path: &Path) -> String {
+        load(root, path).unwrap_err().join("\n")
+    }
+
+    #[test]
+    fn a_link_inside_factory_dir_is_refused() {
+        let (dir, token) = setup();
+        let theirs = dir.path().join("config.json");
+        fs::write(&theirs, FIXTURE).unwrap();
+        let folder = factory_of(dir.path());
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        // config.json itself, then a file further down, which the prompts and scripts are read from.
+        fs::remove_file(folder.join("config.json")).unwrap();
+        std::os::unix::fs::symlink(&theirs, folder.join("config.json")).unwrap();
+        let problems = refusal(dir.path(), &toml);
+        assert!(problems.contains("is a link"), "{problems}");
+        fs::remove_file(folder.join("config.json")).unwrap();
+        fs::write(folder.join("config.json"), FIXTURE).unwrap();
+        fs::create_dir_all(folder.join("agents")).unwrap();
+        std::os::unix::fs::symlink(&theirs, folder.join("agents/triage.md")).unwrap();
+        let problems = refusal(dir.path(), &toml);
+        assert!(problems.contains("agents/triage.md is a link"), "{problems}");
+    }
+
+    #[test]
+    fn a_factory_dir_under_a_workspace_or_the_worktrees_folder_is_refused() {
+        let (dir, token) = setup();
+        let beside = dir.path().with_file_name("worktrees").join("factory");
+        fs::create_dir_all(&beside).unwrap();
+        fs::write(beside.join("config.json"), FIXTURE).unwrap();
+        let problems = refusal(dir.path(), &toml_naming(dir.path(), &token, beside.to_str().unwrap()));
+        assert!(problems.contains("is inside a checkout"), "{problems}");
+        // Under the workspace, in no repository's clone.
+        let ws = dir.path().with_file_name("ws");
+        fs::create_dir_all(ws.join("factory")).unwrap();
+        fs::write(ws.join("factory/config.json"), FIXTURE).unwrap();
+        let body = format!(
+            "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nfactory_dir = \"{}\"\n",
+            ws.display(),
+            ws.join("factory").display()
+        );
+        let problems = refusal(&ws.join("o/app/main"), &toml_for(dir.path(), &ws_body(&token, &body)));
+        assert!(problems.contains("is inside a checkout"), "{problems}");
+    }
+
+    #[test]
+    fn a_top_level_factory_dir_with_a_workspace_is_refused() {
+        let (dir, token) = setup();
+        let body = format!("factory_dir = \"/f\"\n{}", ws_body(&token, "[workspace]\ndir = \"/srv/ws\"\n"));
+        let problems = refusal(Path::new("/srv/ws/o/app/main"), &toml_for(dir.path(), &body));
+        assert!(problems.contains("give it on each [[products.repos]]"), "{problems}");
+    }
+
+    #[test]
+    fn a_factory_dir_that_is_a_file_or_has_no_readable_config_is_refused_by_path() {
+        let (dir, token) = setup();
+        let config = factory_of(dir.path()).join("config.json");
+        let problems = refusal(dir.path(), &toml_naming(dir.path(), &token, config.to_str().unwrap()));
+        assert!(problems.contains("is not a folder"), "{problems}");
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        fs::write(&config, "{").unwrap();
+        let problems = refusal(dir.path(), &toml);
+        assert!(problems.contains(&format!("{} is not valid JSON", config.display())), "{problems}");
+        fs::remove_file(&config).unwrap();
+        let problems = refusal(dir.path(), &toml);
+        assert!(problems.contains(&format!("{} cannot be read", config.display())), "{problems}");
     }
 
     fn good_toml(token: &Path) -> String {
