@@ -11,7 +11,7 @@
 //! two repositories, with three projects (one paused). The config has port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `kiln-gui/dist`.
 //! Nothing is read from a real database and nothing touches the network.
 //!
-//! For "Running now" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
+//! For "Running" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
 //! to be collected, a merge command and a run whose feed is withheld. Their leases last six hours.
 
 use std::io::Write;
@@ -179,7 +179,14 @@ fn issues() -> Vec<Issue> {
             pr: Some((405, "a14d90f6e8")),
             steps: vec![step(8 * HOUR, "InReview", "merge"), step(5 * HOUR, "WatchDeploy", "—")],
         },
-        Issue { key: "DOC-8", project: DOCS, title: "Fix the broken links".into(), state: "Done", pr: None, steps: vec![step(17 * HOUR, "Closed", "—")] },
+        Issue {
+            key: "DOC-8",
+            project: DOCS,
+            title: "Fix the broken links".into(),
+            state: "Done",
+            pr: None,
+            steps: vec![step(18 * HOUR, "BuildImplement", "implement"), step(17 * HOUR, "Closed", "—")],
+        },
         // Other: a place this build does not know, and an issue not placed
         Issue {
             key: "TRD-24",
