@@ -1,4 +1,4 @@
-//! The read-only views the router serves, one module per page.
+//! The read-only views the router serves, one module per page; `attention` builds some of the overview's rows.
 
 pub mod activity;
 pub mod attention;
@@ -46,12 +46,6 @@ pub(crate) fn limits(app: &App, in_flight: u32, prs_awaiting: u32) -> Result<Lim
 /// The name of the configured project a row belongs to; `None` for a project this GUI is not set up for.
 pub(crate) fn project_name<'a>(app: &'a App, row: &DecisionRow) -> Option<&'a str> {
     app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id).map(|p| p.name.as_str())
-}
-
-/// How many issues (latest decision of each) belong to a project this GUI is not set up for.
-pub(crate) fn unlisted_issues(app: &App) -> Result<u32, ReadError> {
-    let rows = app.reader.latest_decisions(&app.config.repo)?;
-    Ok(rows.iter().filter(|r| project_name(app, r).is_none()).count() as u32)
 }
 
 /// A moment as `YYYY-MM-DD HH:MM UTC`.

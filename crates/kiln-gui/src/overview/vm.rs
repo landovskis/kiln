@@ -1,11 +1,12 @@
 //! The Overview view-model: plain strings and flags, no DOM.
 
-use kiln_api::{Counted, Overview, Waiting};
+use kiln_api::{AttentionRow, Counted, Overview, Waiting};
 
 use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
 use crate::shared::limits::{LimitsVm, limits_vm};
 use crate::shared::router::Route;
+use crate::shared::rows::{RowVm, row_vm};
 
 /// Shown on rows that wait for an approval. Plain text: nothing here approves anything.
 pub const APPROVE_ON_GITHUB: &str = "Approve on GitHub";
@@ -24,6 +25,10 @@ pub struct OverviewVm {
     pub projects: Vec<ProjectCard>,
     pub limits: LimitsVm,
     pub waiting: Vec<WaitingItem>,
+    /// What a person should look at; `None` when there is nothing.
+    pub check: Option<GroupVm>,
+    /// What is held up and needs nobody; `None` when there is nothing.
+    pub no_action: Option<GroupVm>,
     /// Said when issues belong to projects the GUI configuration does not list.
     pub unlisted: Option<String>,
     /// Said when no project is configured.
@@ -67,6 +72,18 @@ pub struct WaitingItem {
     pub detail: String,
     /// `Some("Approve on GitHub")` on approve rows.
     pub approve_note: Option<&'static str>,
+}
+
+/// A titled list of rows that point somewhere.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupVm {
+    /// "Check (2)".
+    pub title: String,
+    pub rows: Vec<RowVm>,
+}
+
+fn group(name: &str, rows: &[AttentionRow]) -> Option<GroupVm> {
+    (!rows.is_empty()).then(|| GroupVm { title: format!("{name} ({})", rows.len()), rows: rows.iter().map(row_vm).collect() })
 }
 
 /// What the screen shows for the feed's current state.
@@ -120,6 +137,8 @@ impl OverviewVm {
                 })
                 .collect(),
             limits: limits_vm(&overview.limits),
+            check: group("Check", &overview.check),
+            no_action: group("No action", &overview.no_action),
             waiting: overview
                 .waiting
                 .iter()
@@ -270,5 +289,19 @@ mod tests {
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(STALE_WARNING));
+    }
+
+    #[test]
+    fn check_and_no_action_carry_their_counts_and_are_none_when_empty() {
+        let mut overview = sample::overview();
+        let vm = OverviewVm::from_api(&overview);
+        assert_eq!((vm.check, vm.no_action), (None, None));
+        overview.check = vec![sample::row(Some("CLM-7"), "a", "#/issue/CLM-7"), sample::row(None, "b", "#/health")];
+        overview.no_action = vec![sample::row(Some("CLM-8"), "c", "javascript:alert(1)")];
+        let vm = OverviewVm::from_api(&overview);
+        let (check, no_action) = (vm.check.unwrap(), vm.no_action.unwrap());
+        assert_eq!((check.title.as_str(), check.rows.len()), ("Check (2)", 2));
+        assert_eq!(no_action.title, "No action (1)");
+        assert_eq!(no_action.rows[0].link, crate::shared::rows::RowLink::Text("Open c".into()), "a bad link is not rebuilt from the key");
     }
 }

@@ -6,10 +6,11 @@ use kiln_ui::{FactItem, FactList, Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::overview::running::{self, RunningView};
-use crate::overview::vm::{NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
+use crate::overview::vm::{GroupVm, NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
 use crate::shared::banner::Freshness;
 use crate::shared::browser::use_feed;
 use crate::shared::limits::LimitsRow;
+use crate::shared::rows::RowView;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
@@ -27,8 +28,9 @@ pub fn OverviewScreen() -> impl IntoView {
     }
 }
 
-/// The page; its children are the "Running now" section, which has its own feed. They are drawn once: a new reading of
-/// the overview changes what is around them and leaves them, and a reader's focus among them, alone.
+/// The page: what needs a person, then "Running now", then the rest. Its children are the "Running now" section, which
+/// has its own feed. They are drawn once: a new reading of the overview changes what is around them and leaves them, and
+/// a reader's focus among them, alone.
 #[component]
 pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children) -> impl IntoView {
     let notice = Memo::new(move |_| page.with(|p| p.notice.clone()));
@@ -39,6 +41,7 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
             <h1 id="overview-title">"Overview"</h1>
             {move || view! { <Notice text=notice.get() /> }}
             {move || recorded.get().map(|(freshness, unlisted)| view! { <Recorded freshness=freshness unlisted=unlisted /> })}
+            {move || overview.get().map(|vm| view! { <NeedsYou items=vm.waiting check=vm.check /> })}
             {children()}
             {move || match overview.get() {
                 Some(vm) => view! { <OverviewBody vm=vm /> }.into_any(),
@@ -66,8 +69,25 @@ fn OverviewBody(vm: OverviewVm) -> impl IntoView {
         <ul class="cards">{vm.projects.into_iter().map(|p| view! { <ProjectCardView card=p /> }).collect_view()}</ul>
         <h2>"Limits"</h2>
         <LimitsRow limits=vm.limits />
+        {vm.no_action.map(|group| view! { <GroupView group=group /> })}
+    }
+}
+
+/// What needs a person, above everything that only reports.
+#[component]
+fn NeedsYou(items: Vec<WaitingItem>, check: Option<GroupVm>) -> impl IntoView {
+    view! {
         <h2>"Waiting for you"</h2>
-        <WaitingList items=vm.waiting />
+        <WaitingList items=items />
+        {check.map(|group| view! { <GroupView group=group /> })}
+    }
+}
+
+#[component]
+fn GroupView(group: GroupVm) -> impl IntoView {
+    view! {
+        <h2>{group.title}</h2>
+        <RecordList>{group.rows.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}</RecordList>
     }
 }
 
@@ -275,7 +295,7 @@ mod tests {
     fn waiting_rows_link_to_the_issue_and_show_title_or_key() {
         let h = render(&sample::overview());
         let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/issue/")).collect();
-        // The Now lists first (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools), then the waiting rows.
+        // The waiting rows first, then the Now lists (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools).
         assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
         let text = said(&h);
         assert!(text.contains("CLM-904 Widen the street editor"), "{text}");
@@ -338,5 +358,77 @@ mod tests {
         assert!(text.contains("Nothing is waiting for you."));
         let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
+    }
+
+    fn with_rows() -> Overview {
+        let mut o = sample::overview();
+        o.check = vec![sample::row(Some("CLM-7"), "Unknown place", "#/issue/CLM-7")];
+        o.no_action = vec![sample::row(Some("CLM-8"), "Waiting for the provider", "#/issue/CLM-8")];
+        o
+    }
+
+    #[test]
+    fn what_needs_a_person_is_at_the_top_and_no_action_at_the_bottom() {
+        let mut feed = Feed::<Overview>::default();
+        feed.apply(Ok(serde_json::to_string(&with_rows()).unwrap()), 1_709_214_800);
+        let page = page(&feed);
+        let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
+        let order = [">Waiting for you</h2>", ">Check (1)</h2>", "the running list", ">Projects</h2>", ">Limits</h2>", ">No action (1)</h2>"];
+        let at: Vec<usize> = order.iter().map(|part| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"))).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?} {h}");
+        let text = said(&h);
+        for want in ["CLM-7", "detail of Unknown place", "Open Waiting for the provider"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+    }
+
+    #[test]
+    fn check_and_no_action_are_hidden_when_empty() {
+        let text = said(&render(&sample::overview()));
+        assert!(!text.contains("Check (") && !text.contains("No action"), "{text}");
+    }
+
+    #[test]
+    fn a_row_link_that_is_not_a_route_never_becomes_an_anchor_and_row_text_stays_text() {
+        let mut o = sample::overview();
+        o.waiting.clear();
+        o.projects.clear();
+        o.check = vec![
+            sample::row(None, "a", "javascript:alert(1)"),
+            sample::row(None, "b", "https://evil.example/"),
+            sample::row(None, "c", "//evil.example"),
+            sample::row(None, "<script>x</script>", "data:text/html,x"),
+        ];
+        o.no_action = vec![sample::row(None, "h", " #/overview"), sample::row(None, "j", "\" onmouseover=\"x")];
+        let h = render(&o);
+        assert!(tags(&h, "a").is_empty(), "{h}");
+        assert!(tags(&h, "script").is_empty(), "{h}");
+        assert!(said(&h).contains("Open a"), "{h}");
+    }
+
+    #[test]
+    fn hostile_and_very_long_text_in_every_row_field_stays_text_and_wraps() {
+        let mut o = sample::overview();
+        let mut hostile = sample::row(None, "t", "#/health");
+        hostile.title = sample::HOSTILE.into();
+        hostile.detail = "<script>alert(1)</script>".into();
+        hostile.link.label = "<b onclick=x>go</b>".into();
+        let mut long = sample::row(Some("K"), "t", "#/health");
+        long.key = Some("W".repeat(5_000));
+        long.detail = "D".repeat(5_000);
+        o.check = vec![hostile];
+        o.no_action = vec![long];
+        o.waiting.clear();
+        o.projects.clear();
+        let h = render(&o);
+        for tag in ["img", "script", "b"] {
+            assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
+        }
+        assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"D".repeat(5_000)));
+        for class in ["record__title", "record__detail", "record__code"] {
+            assert!(shared_rule(class).unwrap().contains("overflow-wrap: anywhere"), "{class}");
+        }
+        assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("record__detail")), "{h}");
+        assert!(tags(&h, "span").iter().any(|t| attr(t, "class") == Some("record__code")), "{h}");
     }
 }
