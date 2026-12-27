@@ -202,6 +202,19 @@ pub trait Sandbox {
     }
 }
 
+/// What a sweep removed, and what it could not do. Nothing in it stops the caller.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Swept {
+    pub removed: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+/// The part of a command's or a gate job's stale sweep that is not the containers; run after them, so that their networks
+/// are idle by then. It never touches the database roles (see `sandbox/stale.rs` in kiln-runtime).
+pub trait StaleInfra {
+    fn sweep(&self) -> Swept;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

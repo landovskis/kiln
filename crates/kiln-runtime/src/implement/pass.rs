@@ -40,7 +40,6 @@ use serde::{Deserialize, Serialize};
 use crate::config::Config;
 use crate::gates::cmd::{GateVerdict, needs_setup};
 use crate::gates::cmd_accept::AcceptGates;
-use crate::gates::faults::FaultsCheck;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
@@ -51,6 +50,7 @@ use crate::merge::integrate::pr_number_of;
 use crate::merge::station::PrepOutcome;
 use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
+use kiln_core::faults::FaultsCheck;
 use kiln_core::task::Stop;
 use to_review::ReviewReads;
 

@@ -15,25 +15,14 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use kiln_core::sandbox::{StaleInfra, Swept};
+
 use super::db::{Db, LiveWorkItems};
 use super::docker_net::{DockerNetworks, ProxyAdmin};
 use super::{CommandRunner, Process, SandboxError};
 use crate::config::SandboxConfig;
 use crate::implement::workspace::worktree_issue;
 use crate::proxy::client::ProxyClient;
-
-/// What a sweep removed, and what it could not do. Nothing in it stops the caller.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Swept {
-    pub removed: Vec<String>,
-    pub problems: Vec<String>,
-}
-
-/// The part of a command's or a gate job's stale sweep that is not the containers; run after them, so that their networks
-/// are idle by then. It never touches the database roles (see the module's text).
-pub(crate) trait StaleInfra {
-    fn sweep(&self) -> Swept;
-}
 
 /// `StaleInfra` over Docker: the work-item networks no sandbox is on.
 pub(crate) struct DockerStale<R: CommandRunner, P: ProxyAdmin> {

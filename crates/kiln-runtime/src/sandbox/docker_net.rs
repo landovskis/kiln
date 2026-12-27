@@ -20,11 +20,11 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use super::docker::{NetworkControl, check_name, daemon_says, failure, label_value, strings};
-use super::stale::Swept;
 use super::{CommandRunner, ExecOutput, Network, QUICK_TIMEOUT, SandboxError};
 use crate::proxy::client::ProxyClient;
 use crate::proxy::registry::{Registration, State};
 use crate::proxy::{DEFAULT_PROVIDER_PORT, DEFAULT_TUNNEL_PORT};
+use kiln_core::sandbox::Swept;
 use kiln_core::sandbox::{Caller, CallerRole};
 
 /// The proxy's container: the name the sandboxes reach it by on their network.

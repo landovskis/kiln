@@ -588,9 +588,9 @@ impl intake::pass::Stations for NoStation {
     }
 }
 
-impl gates::faults::FaultsCheck for NoStation {
-    fn check(&self, _: &str, _: bool) -> gates::faults::FaultsOutcome {
-        gates::faults::FaultsOutcome::Unavailable("a dry run checks no plan".to_string())
+impl kiln_core::faults::FaultsCheck for NoStation {
+    fn check(&self, _: &str, _: bool) -> kiln_core::faults::FaultsOutcome {
+        kiln_core::faults::FaultsOutcome::Unavailable("a dry run checks no plan".to_string())
     }
 }
 

@@ -17,10 +17,10 @@ use super::*;
 use crate::config::{ImplementConfig, SonarConfig};
 use crate::gates::cmd::GateVerdict;
 use crate::gates::cmd_accept::AcceptGates;
-use crate::gates::faults::FaultsOutcome;
 use crate::intake::queue::OpenPrs;
 use crate::shared::source::SourceError;
 use crate::shared::testutil::{config, project};
+use kiln_core::faults::FaultsOutcome;
 
 const BRANCH: &str = "clm-7-docs-page";
 const ID: &str = "CLM-7";
@@ -631,7 +631,7 @@ impl AcceptGates for World {
     }
 }
 
-impl crate::gates::faults::FaultsCheck for World {
+impl kiln_core::faults::FaultsCheck for World {
     fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
         self.call("faults_check");
         self.plan_checked.borrow_mut().push(plan.to_string());

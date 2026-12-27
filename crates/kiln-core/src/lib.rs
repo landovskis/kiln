@@ -12,6 +12,7 @@ pub mod code_answers;
 pub mod code_host;
 pub mod deploy;
 pub mod facts;
+pub mod faults;
 pub mod gates;
 pub mod hooks;
 pub mod ideate;

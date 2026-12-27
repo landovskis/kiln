@@ -22,9 +22,9 @@ use kiln_core::station::Reply;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::gates::faults::FaultsOutcome;
 use crate::sandbox::runner::plan_without_faults;
 use crate::shared::source::IssueText;
+use kiln_core::faults::FaultsOutcome;
 
 /// The first words of a revised plan, after its header.
 const REVISED: &str = "The faults were revised.";

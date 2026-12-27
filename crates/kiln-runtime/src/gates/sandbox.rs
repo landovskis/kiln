@@ -27,8 +27,8 @@ use crate::sandbox::claude_cmd::new_nonce;
 use crate::sandbox::db::POSTGRES_PORT;
 use crate::sandbox::docker_net::{POSTGRES_CONTAINER, PROXY_CONTAINER};
 use crate::sandbox::runner::{HOME, RUNTIME_DIR, describe, named};
-use crate::sandbox::stale::{StaleInfra, Swept};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, backends, install_signal_handlers, interrupted};
+use kiln_core::sandbox::{StaleInfra, Swept};
 
 /// The prefix of every gate sandbox's name; the sweep at the start of a job removes the stale ones.
 pub const GATE_PREFIX: &str = "kiln-gate-";

@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use kiln_core::faults::{FaultsCheck, FaultsOutcome};
+
 use crate::sandbox::{CommandRunner, SandboxError};
 
 /// The faults run builds and tests every mutant, so it takes a long time.
@@ -11,20 +13,6 @@ const FAULTS_TIMEOUT: Duration = Duration::from_secs(7200);
 /// How much of the gate's report is kept.
 const REPORT_LIMIT: usize = 4000;
 const DEFAULT_SETUP: &str = "cargo install cargo-mutants --version 27.1.0 --locked --root .tools";
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum FaultsOutcome {
-    Passed,
-    /// The gate's report: the plan's tests did not catch the faults.
-    Failed(String),
-    /// The command that installs what the gate needs.
-    NeedsSetup(String),
-    Unavailable(String),
-}
-
-pub trait FaultsCheck {
-    fn check(&self, plan: &str, browser: bool) -> FaultsOutcome;
-}
 
 pub struct GateFaults<'a> {
     pub runner: &'a dyn CommandRunner,

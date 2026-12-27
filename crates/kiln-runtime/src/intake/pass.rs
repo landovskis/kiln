@@ -23,7 +23,6 @@ use kiln_core::trust::Trust;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
-use crate::gates::faults::{FaultsCheck, FaultsOutcome};
 use crate::intake::queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
 use crate::intake::triage_cmd::{issue_block_all, read_texts, run_result};
 use crate::linear::projects::Scope;
@@ -32,6 +31,7 @@ use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, run_station};
 use crate::shared::source::{IssueReader, IssueText, PrSource, SourceError};
 use crate::store::Store;
+use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 
 pub(crate) const STOP_LOGIN: &str = "Claude login failed";
 pub(crate) const STOP_LIMIT: &str = "Claude limit reached";
@@ -963,9 +963,9 @@ mod tests {
     use kiln_core::record::Comment;
 
     use super::*;
-    use crate::gates::faults::FaultsOutcome;
     use crate::shared::source::SourceError;
     use crate::shared::testutil::config;
+    use kiln_core::faults::FaultsOutcome;
 
     const TRUSTED: &str = "u-1";
 

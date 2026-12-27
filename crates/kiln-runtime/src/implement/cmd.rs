@@ -26,7 +26,7 @@ use crate::config::{Config, GateSandboxConfig, RunnerConfig};
 use crate::gates::cmd::{GateCmd, GateVerdict};
 use crate::gates::cmd_accept::{AcceptGates, HostAccept};
 use crate::gates::cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
-use crate::gates::faults::{FaultsCheck, FaultsOutcome, GateFaults};
+use crate::gates::faults::GateFaults;
 use crate::gates::sandbox::sweep_stale;
 use crate::git::facts::GitFacts;
 use crate::git::github::{GhRunner, GitHub, ShellGh};
@@ -49,13 +49,14 @@ use crate::merge::batch_cmd::BatchPy;
 use crate::merge::real::RealPreparer;
 use crate::merge::sonar::SonarReads;
 use crate::merge::station::PrepOutcome;
-use crate::sandbox::stale::{StaleInfra, Swept};
 use crate::sandbox::{Process, Sandbox};
 use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
 use crate::{shadow::status, shared::lock};
+use kiln_core::faults::{FaultsCheck, FaultsOutcome};
+use kiln_core::sandbox::{StaleInfra, Swept};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
