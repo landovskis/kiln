@@ -1,0 +1,27 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+
+running 5 tests
+test schedule::tests::period_windows_and_day_kinds ... ok
+test tests::retention_is_24_calendar_months ... ok
+test spike_fail::this_one_passes ... ok
+test spike_fail::this_one_fails ... FAILED
+test schedule::tests::periods_have_names_and_hourly_rates ... ok
+
+failures:
+
+---- spike_fail::this_one_fails stdout ----
+
+thread 'spike_fail::this_one_fails' (1394) panicked at crates/transit/cityloom_transitmodel/src/lib.rs:74:9:
+assertion `left == right` failed: spike
+  left: 2
+ right: 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    spike_fail::this_one_fails
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

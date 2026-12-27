@@ -1,0 +1,6 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+spike_ignored::this_one_is_ignored: test
+
+1 test, 0 benchmarks
