@@ -51,6 +51,14 @@ def test_the_merge_station_is_told_of_the_mode_kiln_gives_it() -> None:
     assert "treadle" not in text.lower()
 
 
+def test_the_merge_station_commits_nothing_where_its_final_tests_cannot_run() -> None:
+    text = (FACTORY / "agents" / "merge.md").read_text(encoding="utf-8")
+    kiln = text[text.index("## Kiln mode") : text.index("## What you are given")]
+    rule = "cannot run (as opposed to a test that fails), reply `stop` and commit nothing"
+    assert rule in kiln
+    assert kiln.index(rule) < kiln.index("commit each fix on its own"), "it is checked before the first commit"
+
+
 def test_the_app_is_built_with_cityloom_recipes_and_its_server_started() -> None:
     text = CAPTURE.read_text(encoding="utf-8")
     for needed in ("\njust build ", "\njust server ", "target/e2e/cityloom_api "):

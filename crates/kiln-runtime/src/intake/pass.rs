@@ -872,7 +872,10 @@ too. Where something cannot be tested within this, leave its line out of `## Cha
 ## Dependencies
 
 The red commit may add a dependency on a crate of this repository: a `\"//crates/...\",` line in a dependency list of a `BUILD.bazel` that \
-is already there, and its entry in `DEPENDS` of `bazel/slices.bzl`. The implementer may change the dependency lists of a `BUILD.bazel`, or a \
+is already there. A new such line from one slice's crate to another slice's (not to `cityloom_shared` or a crate that is no slice) also needs \
+its entry in `DEPENDS` of `bazel/slices.bzl`, both in the red commit: the implementer may not change that file, and the crate's build fails on \
+the line without the entry, or on an entry used by no target. For such an edge `## Dependencies` names `bazel/slices.bzl` too, with the reason \
+its entry gives. A slice depends only on one before it in `ORDER` there. The implementer may change the dependency lists of a `BUILD.bazel`, or a \
 `package.json`, only if the plan names its path. When the change needs that, add a `## Dependencies` section after `## Slice dependencies`, one \
 line per file: its full path and what it gains. A lock file follows its `package.json`.
 
@@ -1502,6 +1505,9 @@ mod tests {
         let first = planner_instructions("AGENT", Flow::Code, None);
         for rule in ["third_party/crates.MODULE.bazel", "`BUILD.bazel`", "`bazel/slices.bzl`", "one entry per line", "`replaced = {}`", "`data`", "`QUESTION:`"]
         {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for rule in ["both in the red commit", "`## Dependencies` names `bazel/slices.bzl`", "used by no target"] {
             assert!(first.contains(rule), "{rule}: {first}");
         }
         for gone in ["Cargo", "repin"] {
