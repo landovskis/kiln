@@ -125,10 +125,28 @@ GUARDED = TEST_FILES + (
     ".github/**",
     "scripts/**",
     ".claude/**",
-    "crates/cityloom_editor/src/i18n_guard.rs",
-    "crates/cityloom_editor/src/layout_guard.rs",
+    # What Bazel builds with, and the recipes the gates run.
+    "bazel/**",
+    ".bazelrc",
+    ".bazelversion",
+    ".bazelignore",
+    "REPO.bazel",
+    "user.bazelrc",
+    "MODULE.bazel",
+    "third_party/BUILD.bazel",
+    "tools/**",
+    "justfile",
+    # The guards.
+    "crates/cityloom_editor/src/*_guard.rs",
+    "crates/cityloom_editor/src/guard_sources.rs",
+    "crates/cityloom_shared/src/shared/contrast.rs",
+)
+# The guarded files the red commit may add to, and only add to (Kiln's import rules judge what it adds).
+RED_ADDITIONS = (
     "crates/cityloom_editor/src/dependency_guard.rs",
-    "crates/cityloom_editor/src/shared/contrast.rs",
+    "crates/cityloom_editor/src/i18n_guard.rs",
+    "scripts/ci/features.json",
+    "bazel/slices.bzl",
 )
 
 # What else decides what a check runs or lets pass. Only a conflict's resolution is held to these (`resolved`): a branch's
@@ -147,6 +165,13 @@ RESOLVED_CHECKS = (
     "**/rust-toolchain*",
     "**/rustfmt.toml",
     "**/.rustfmt.toml",
+    "**/BUILD.bazel",
+    "**/*.bzl",
+    ".bazelrc",
+    ".bazelversion",
+    "MODULE.bazel",
+    "MODULE.bazel.lock",
+    "third_party/**",
 )
 
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
@@ -569,15 +594,15 @@ def playwright_tests(src: str) -> List[Tuple[str, str]]:
     return found
 
 
+# The one line of `version.bzl` that changes with a release. Strict: what it does not match is compared as it stands.
+_VERSION_BZL = re.compile(r'(?m)^VERSION = "[0-9]+\.[0-9]+\.[0-9]+"$')
+
+
 def version_only(path: str, before: str, after: str) -> bool:
-    """Whether a version file changed in the editor's version line alone."""
-
-    def strip(text: str) -> str:
-        if path == "Cargo.lock":
-            return re.sub(r'(name = "cityloom_editor"\r?\nversion = )"[^"]*"', r'\1""', text)
-        return re.sub(r'(?m)^version\s*=\s*"[^"]*"', 'version = ""', text, count=1)
-
-    return strip(before) == strip(after)
+    """Whether a version file changed in its one version line alone."""
+    if len(_VERSION_BZL.findall(before)) != 1 or len(_VERSION_BZL.findall(after)) != 1:
+        return False
+    return _VERSION_BZL.sub("", before) == _VERSION_BZL.sub("", after)
 
 
 class Refused(Exception):

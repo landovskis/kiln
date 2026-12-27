@@ -28,10 +28,19 @@ pub const GUARDED: &[&str] = &[
     ".github/**",
     "scripts/**",
     ".claude/**",
-    "crates/cityloom_editor/src/i18n_guard.rs",
-    "crates/cityloom_editor/src/layout_guard.rs",
-    "crates/cityloom_editor/src/dependency_guard.rs",
-    "crates/cityloom_editor/src/shared/contrast.rs",
+    "bazel/**",
+    ".bazelrc",
+    ".bazelversion",
+    ".bazelignore",
+    "REPO.bazel",
+    "user.bazelrc",
+    "MODULE.bazel",
+    "third_party/BUILD.bazel",
+    "tools/**",
+    "justfile",
+    "crates/cityloom_editor/src/*_guard.rs",
+    "crates/cityloom_editor/src/guard_sources.rs",
+    "crates/cityloom_shared/src/shared/contrast.rs",
 ];
 
 /// The documentation site's configuration, code and dependencies (`gate.py` `SITE_CONFIGURATION`).
@@ -40,7 +49,7 @@ pub const SITE_CONFIGURATION: &[&str] =
 
 /// What the tests flow may change besides test files. `gate.py` has no such list while the flow is off.
 pub const TESTS_FLOW_FILES: &[&str] =
-    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_editor/src/shared/contrast.rs"];
+    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_shared/src/shared/contrast.rs"];
 
 /// The paths of the first rule of `scripts/ci/spec-map.json`, the one marked `docs`: documentation as CI counts it.
 pub const DOCUMENTATION: &[&str] = &["website/**", "docs/**", "**/*.md", "LICENSE*"];
@@ -89,13 +98,22 @@ pub fn is_documentation(path: &str) -> bool {
     any_glob(DOCUMENTATION, path)
 }
 
+/// Whether a path is a check but for the case of its letters: `repo.bazel` is read as `REPO.bazel` on a file system that
+/// ignores case, and lowercasing the path alone does not find a pattern that has capitals.
+fn is_check_by_another_case(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !is_check(path) && GUARDED.iter().filter(|p| !TEST_FILES.contains(p)).any(|p| glob(&p.to_ascii_lowercase(), &lower))
+}
+
 fn is_site_configuration(path: &str) -> bool {
     any_glob(SITE_CONFIGURATION, path)
 }
 
-/// Guarded files the red commit may add to, and only add to (`test-writer.md` step 2: the tables the new code's guards
-/// need, and the feature list a new test file goes in): the caller proves the additions with `stub_only`.
-pub const RED_ADDITIONS: &[&str] = &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
+/// Guarded files the red commit may add to, and only add to (`gate.py` `RED_ADDITIONS`; `test-writer.md` step 2: the
+/// tables the new code's guards and crate rules need, and the feature list a new test file goes in): the caller proves
+/// the additions with `stub_only`.
+pub const RED_ADDITIONS: &[&str] =
+    &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json", "bazel/slices.bzl"];
 
 /// A Fluent resource of a slice: a new message goes in both languages, additions only.
 fn is_fluent_resource(path: &str) -> bool {
@@ -348,6 +366,9 @@ pub fn check_import(
         {
             faults.push(format!("{path}: a case variant of {lower}, which is refused ({why})"));
         }
+        if is_check_by_another_case(path) {
+            faults.push(format!("{path}: a case variant of a check or the factory's own file"));
+        }
     }
     if faults.is_empty() { Ok(()) } else { Err(faults) }
 }
@@ -526,7 +547,7 @@ mod tests {
             "scripts/x.py",
             ".claude/x",
             "crates/cityloom_editor/src/layout_guard.rs",
-            "crates/cityloom_editor/src/shared/contrast.rs",
+            "crates/cityloom_shared/src/shared/contrast.rs",
             "scripts/include/tests/x.py",
         ] {
             let faults = red(&[modified(path)], &|_| true).unwrap_err();
@@ -716,7 +737,7 @@ mod tests {
     }
     #[test]
     fn deleting_a_tests_flow_file_is_refused_in_the_tests_flow() {
-        for path in ["scripts/ci/spec-map.json", "tests/e2e/tiers.json", "scripts/ci/features.json", "crates/cityloom_editor/src/shared/contrast.rs"] {
+        for path in ["scripts/ci/spec-map.json", "tests/e2e/tiers.json", "scripts/ci/features.json", "crates/cityloom_shared/src/shared/contrast.rs"] {
             let gone = entry("100644", "000000", 'D', path);
             assert_eq!(refused(Mode::Tests, &[gone]).len(), 1, "{path}");
         }
@@ -733,6 +754,37 @@ mod tests {
         let kind = entry("100644", "100755", 'T', ".github/x.yml");
         for mode in [Mode::Green, Mode::Docs, Mode::Tests] {
             assert_eq!(refused(mode, std::slice::from_ref(&kind)).len(), 2, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_build_and_the_guards_are_checks() {
+        for path in [
+            "bazel/crate.bzl",
+            ".bazelrc",
+            ".bazelversion",
+            ".bazelignore",
+            "REPO.bazel",
+            "user.bazelrc",
+            "MODULE.bazel",
+            "third_party/BUILD.bazel",
+            "tools/bazel",
+            "justfile",
+            "crates/cityloom_editor/src/figures_guard.rs",
+            "crates/cityloom_editor/src/guard_sources.rs",
+            "crates/cityloom_shared/src/shared/contrast.rs",
+        ] {
+            assert_eq!(refused(Mode::Green, &[modified(path)]).len(), 1, "{path}");
+        }
+        assert_eq!(red(&[modified("bazel/slices.bzl")], &|_| true), Ok(()));
+    }
+    #[test]
+    fn a_case_variant_of_a_check_with_capitals_is_refused() {
+        for mode in [Mode::Green, Mode::Docs, Mode::Tests, Mode::Red] {
+            for path in ["repo.bazel", "module.bazel", "Module.Bazel", "third_party/build.bazel"] {
+                let faults = check_import(mode, &[added(path)], 10, true, &LIMITS, &|_| true).expect_err(path);
+                assert!(faults.iter().any(|f| f.contains("case variant")), "{mode:?} {path}: {faults:?}");
+            }
         }
     }
 
@@ -851,7 +903,7 @@ mod tests {
 
     fn drift(gate_py: &str) -> Vec<String> {
         let mut faults = Vec::new();
-        for (name, ours) in [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION)] {
+        for (name, ours) in [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION), ("RED_ADDITIONS", RED_ADDITIONS)] {
             match python_tuple(gate_py, name) {
                 Ok(theirs) if theirs == ours => {}
                 Ok(theirs) => faults.push(format!("{name} drifted: gate.py has {theirs:?}, Kiln has {ours:?}")),
@@ -862,7 +914,7 @@ mod tests {
     }
 
     #[test]
-    fn the_path_lists_match_gate_py() {
+    fn the_guarded_set_is_gate_pys() {
         let text = std::fs::read_to_string(GATE_PY).expect("the gate is at factory/cityloom/scripts/gate.py");
         assert_eq!(drift(&text), Vec::<String>::new());
     }
