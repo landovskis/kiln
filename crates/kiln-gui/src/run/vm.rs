@@ -117,7 +117,7 @@ impl RunVm {
             title: format!("{} run #{}", phase_word(&s.phase), s.id),
             item: s.item.clone(),
             item_href: run.project.as_ref().map(|_| Route::Issue(s.item.clone()).href()),
-            project: run.project.clone().zip(run.product.clone()).map(|(name, product)| (name, Route::Pipeline(product).href())),
+            project: run.project.clone().zip(run.product.clone()).map(|(name, product)| (format!("{product} · {name}"), Route::Pipeline(product).href())),
             at: utc_text(s.at),
             end: end_text(&s.end),
             tone: end_tone(&s.end),
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(run_path(41), "/api/run/41");
         assert_eq!(vm.title, "Deploy run #41");
         assert_eq!((vm.item.as_str(), vm.item_href.as_deref()), ("CLM-906", Some("#/issue/CLM-906")));
-        assert_eq!(vm.project, Some(("cityloom".into(), "#/pipeline/Cityloom".into())));
+        assert_eq!(vm.project, Some(("Cityloom · cityloom".into(), "#/pipeline/Cityloom".into())));
         assert_eq!(vm.at, "2024-02-29 13:50 UTC");
         assert_eq!(vm.end, "blocked at wait for the deploy: deployed still running (CI pending)");
         assert_eq!(vm.tone, EndTone::Waiting);
@@ -203,6 +203,6 @@ mod tests {
     #[test]
     fn the_project_link_opens_its_product_s_board() {
         let vm = RunVm::from_api(&crate::run::sample::run());
-        assert_eq!(vm.project, Some(("cityloom".to_string(), "#/pipeline/Cityloom".to_string())));
+        assert_eq!(vm.project, Some(("Cityloom · cityloom".to_string(), "#/pipeline/Cityloom".to_string())));
     }
 }

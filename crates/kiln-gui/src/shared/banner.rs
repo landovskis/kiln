@@ -4,13 +4,13 @@ use kiln_api::Fresh;
 
 use crate::shared::time;
 
-/// The warning shown when the line has recorded nothing for a while.
-pub const STALE_WARNING: &str = "The line has not recorded anything for a while. What you see may be old.";
+/// The warning shown when a repository shown has not been recorded without errors for a while.
+pub const STALE_WARNING: &str = "Not all of the line has been recorded lately. What you see may be old; Health says which repository.";
 
 /// What the banner says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Freshness {
-    /// "Last recorded 2024-02-29 13:52 UTC" (UTC) or "Nothing recorded yet".
+    /// "Last recorded 2024-02-29 13:52 UTC" (UTC) or "Not fully recorded yet".
     pub text: String,
     /// Present when the data is stale.
     pub warning: Option<&'static str>,
@@ -29,7 +29,7 @@ impl Freshness {
 pub fn freshness(fresh: &Fresh) -> Freshness {
     let text = match fresh.as_of {
         Some(at) => format!("Last recorded {}", time::utc_text(at)),
-        None => "Nothing recorded yet".to_string(),
+        None => "Not fully recorded yet".to_string(),
     };
     Freshness { text, warning: fresh.stale.then_some(STALE_WARNING) }
 }
@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn nothing_recorded_is_stale_and_says_so() {
         let f = freshness(&Fresh { as_of: None, stale: true });
-        assert_eq!(f.text, "Nothing recorded yet");
+        assert_eq!(f.text, "Not fully recorded yet");
         assert_eq!(f.warning, Some(STALE_WARNING));
     }
 

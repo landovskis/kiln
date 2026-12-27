@@ -1,6 +1,6 @@
 //! Fixtures `Health` shared by the vm and view tests.
 
-use kiln_api::{Fresh, Health, JudgingRun, PassNote, ProviderState, QueueRow, SweepState, WebhookState};
+use kiln_api::{Fresh, Health, JudgingRun, PassNote, ProviderState, QueueRow, RepositoryRecording, SweepState, WebhookState};
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 pub const REASON: &str = "No daemon has started on this database yet.";
@@ -9,6 +9,10 @@ pub const REASON: &str = "No daemon has started on this database yet.";
 pub fn unrecorded() -> Health {
     Health {
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
+        repositories: vec![
+            RepositoryRecording { repo: "o/r".into(), recorded_at: Some(1_709_214_720) },
+            RepositoryRecording { repo: "o/site".into(), recorded_at: None },
+        ],
         providers: vec![],
         queue: vec![],
         webhooks: vec![],

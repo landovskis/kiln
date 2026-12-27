@@ -62,6 +62,7 @@ pub fn LimitsRow(limits: LimitsVm) -> impl IntoView {
         }
     };
     view! {
+        <div class="cards">
         {limits.products.into_iter().map(product).collect_view()}
         <div class="card">
             <FactList>
@@ -74,6 +75,7 @@ pub fn LimitsRow(limits: LimitsVm) -> impl IntoView {
                     <span class="mono">{limits.heavy_builds}</span>
                 </FactItem>
             </FactList>
+        </div>
         </div>
     }
 }

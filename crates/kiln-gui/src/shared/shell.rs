@@ -77,6 +77,7 @@ mod tests {
         }
 
         let owner = Owner::new();
+        owner.set();
         let overview = crate::overview::sample::overview();
         let overview_page = crate::overview::vm::page(&feed(&overview));
         let running_page = crate::overview::running::page(&feed(&crate::overview::sample::running()));
@@ -98,7 +99,13 @@ mod tests {
                     .into_any(),
                 ),
             ),
-            ("pipeline", shell(&Route::Pipeline("cityloom".into()), view! { <crate::pipeline::view::PipelineView page=pipeline_page /> }.into_any())),
+            (
+                "pipeline",
+                shell(&Route::Pipeline("cityloom".into()), {
+                    owner.set();
+                    view! { <crate::pipeline::view::PipelineView page=pipeline_page /> }.into_any()
+                }),
+            ),
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
             ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
             (

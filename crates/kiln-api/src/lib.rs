@@ -144,6 +144,7 @@ mod tests {
         round_trips(JudgingRun { key: "CLM-5".into(), project: "cityloom".into(), at: 9, reason: "r".into(), attempt: 1, of: 3 });
         round_trips(Health {
             fresh: fresh_sample(),
+            repositories: vec![RepositoryRecording { repo: "o/r".into(), recorded_at: None }],
             providers: vec![ProviderState { name: "claude".into(), state: "ok".into(), until: Some(10), note: "".into() }],
             queue: vec![QueueRow { key: "CLM-6".into(), project: "cityloom".into(), next_step: "plan".into(), why: "w".into() }],
             webhooks: vec![WebhookState { source: "linear".into(), last_delivery: None, state: "idle".into() }],

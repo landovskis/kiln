@@ -82,6 +82,18 @@ pub struct FilterLink {
     pub current: bool,
 }
 
+/// The filter over `products` with `current` chosen; `""` is all of them.
+pub fn filters(products: &[String], current: &str) -> Vec<FilterLink> {
+    std::iter::once("")
+        .chain(products.iter().map(String::as_str))
+        .map(|product| FilterLink {
+            label: if product.is_empty() { ALL_PRODUCTS.to_string() } else { product.to_string() },
+            href: Route::Pipeline(product.to_string()).href(),
+            current: product == current,
+        })
+        .collect()
+}
+
 /// The API path of a product's pipeline, or for `""` of all of them; the name is percent-encoded.
 pub fn pipeline_path(product: &str) -> String {
     if product.is_empty() { "/api/pipeline".to_string() } else { format!("/api/pipeline/{}", encode(product)) }
@@ -112,14 +124,7 @@ impl PipelineVm {
     pub fn from_api(line: &Pipeline) -> PipelineVm {
         PipelineVm {
             none: line.products.is_empty().then_some(NO_PRODUCTS),
-            filters: std::iter::once(None)
-                .chain(line.products.iter().map(Some))
-                .map(|product| FilterLink {
-                    label: product.map_or_else(|| ALL_PRODUCTS.to_string(), Clone::clone),
-                    href: Route::Pipeline(product.cloned().unwrap_or_default()).href(),
-                    current: product == line.product.as_ref(),
-                })
-                .collect(),
+            filters: filters(&line.products, line.product.as_deref().unwrap_or_default()),
             freshness: freshness(&line.fresh),
             columns: line
                 .columns

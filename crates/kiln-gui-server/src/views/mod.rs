@@ -14,7 +14,7 @@ use kiln_api::{Counted, Fresh, Limits, MergingNote, Owner, PlaceName, ProductLim
 
 use crate::catalog::Catalog;
 use crate::reader::{DecisionRow, ReadError};
-use crate::router::{App, IN_FLIGHT_LIMIT};
+use crate::router::{App, HEAVY_BUILD_LIMIT};
 
 /// What a person waits for, in plain English.
 pub(crate) fn waiting_detail(what: Waiting) -> &'static str {
@@ -47,7 +47,7 @@ pub(crate) fn limits(app: &App, catalog: &Catalog, projects: &[ProjectSummary]) 
         None if !app.reader.merge_passes(1)?.is_empty() => Some(MergingNote { held: false, reason: String::new() }),
         None => None,
     };
-    Ok(Limits { products, merging, heavy_builds: app.config.heavy_builds.map(|used| Counted { used, of: IN_FLIGHT_LIMIT }) })
+    Ok(Limits { products, merging, heavy_builds: app.config.heavy_builds.map(|used| Counted { used, of: HEAVY_BUILD_LIMIT }) })
 }
 
 /// The name of the catalogued project a row belongs to; `None` for a project Kiln does not run.

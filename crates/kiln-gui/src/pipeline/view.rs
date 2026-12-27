@@ -5,7 +5,7 @@ use kiln_api::Pipeline;
 use kiln_ui::StatusTag;
 use leptos::prelude::*;
 
-use crate::pipeline::vm::{CardVm, ColumnVm, FilterLink, PipelinePage, PipelineState, PipelineVm, page, pipeline_path};
+use crate::pipeline::vm::{CardVm, ColumnVm, FilterLink, PipelinePage, PipelineState, PipelineVm, filters, page, pipeline_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting};
@@ -13,16 +13,62 @@ use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting};
 const NO_RUN: &str = "no run recorded yet";
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 
-/// The Pipeline screen: every product's pipeline, or for `#/pipeline/<product>` that product's.
+/// The Pipeline screen: every product's pipeline, or for `#/pipeline/<product>` that product's. The heading and filter
+/// stay while the product changes; the board under them is read anew.
 #[component]
-pub fn PipelineScreen(product: String) -> impl IntoView {
+pub fn PipelineScreen(#[prop(into)] product: Signal<String>) -> impl IntoView {
+    let products = RwSignal::new(Vec::<String>::new());
+    let links = Memo::new(move |_| filters(&products.get(), &product.get()));
+    view! {
+        <PipelineFrame links=links>
+            {move || view! { <LiveBoard product=product.get() products=products /> }}
+        </PipelineFrame>
+    }
+}
+
+/// One product's board, polled for as long as it is shown. It tells the filter what products there are.
+#[component]
+fn LiveBoard(product: String, products: RwSignal<Vec<String>>) -> impl IntoView {
     let feed = use_feed::<Pipeline>(pipeline_path(&product));
     let current = Memo::new(move |_| feed.with(page));
-    move || view! { <PipelineView page=current.get() /> }
+    Effect::new(move |_| {
+        if let Some(line) = feed.with(|f| f.data().map(|line| line.products.clone())) {
+            products.set(line);
+        }
+    });
+    move || view! { <PipelineBoard page=current.get() /> }
+}
+
+/// The screen for one reading, as tests render it.
+#[component]
+pub fn PipelineView(page: PipelinePage) -> impl IntoView {
+    let links = match &page.state {
+        PipelineState::Ready(vm) => vm.filters.clone(),
+        _ => Vec::new(),
+    };
+    view! {
+        <PipelineFrame links=Signal::stored(links)>
+            <PipelineBoard page=page />
+        </PipelineFrame>
+    }
+}
+
+/// The heading, the filter and the chosen name over whatever board is read.
+#[component]
+fn PipelineFrame(#[prop(into)] links: Signal<Vec<FilterLink>>, children: Children) -> impl IntoView {
+    let chosen = move || links.with(|links| links.iter().find(|l| l.current).map(|l| show(&l.label)));
+    view! {
+        <section aria-labelledby="line-title">
+            <h1 id="line-title">"Pipeline"</h1>
+            <Filter links=links />
+            <h2>{chosen}</h2>
+            {children()}
+        </section>
+    }
 }
 
 #[component]
-pub fn PipelineView(page: PipelinePage) -> AnyView {
+fn PipelineBoard(page: PipelinePage) -> AnyView {
     let body = match page.state {
         PipelineState::Ready(vm) => view! { <PipelineBody vm=vm /> }.into_any(),
         PipelineState::NotFound { back } => view! {
@@ -35,11 +81,8 @@ pub fn PipelineView(page: PipelinePage) -> AnyView {
         PipelineState::Loading => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
-        <section aria-labelledby="line-title">
-            <h1 id="line-title">"Pipeline"</h1>
-            <Notice text=page.notice />
-            {body}
-        </section>
+        <Notice text=page.notice />
+        {body}
     }
     .into_any()
 }
@@ -47,25 +90,28 @@ pub fn PipelineView(page: PipelinePage) -> AnyView {
 #[component]
 fn PipelineBody(vm: PipelineVm) -> impl IntoView {
     view! {
-        <Filter links=vm.filters />
         {vm.none.map(|text| view! { <Empty text=text /> })}
         <FreshnessLine freshness=vm.freshness />
         <ol class="columns">{vm.columns.into_iter().map(|c| view! { <ColumnView column=c /> }).collect_view()}</ol>
     }
 }
 
+/// Keyed by address, so a choice stays the same element, and keeps focus, as the board under it changes.
 #[component]
-fn Filter(links: Vec<FilterLink>) -> impl IntoView {
-    let choice = |link: FilterLink| {
-        view! {
-            <a class="choice-switch__choice" href=link.href aria-current=link.current.then_some("true")>
-                {show(&link.label)}
-            </a>
-        }
-    };
+fn Filter(#[prop(into)] links: Signal<Vec<FilterLink>>) -> impl IntoView {
     view! {
         <nav class="choice-switch choice-switch--pills" aria-label="Product">
-            {links.into_iter().map(choice).collect_view()}
+            <For each=move || links.get() key=|link| link.href.clone() let:link>
+                {
+                    let href = link.href.clone();
+                    let current = move || links.with(|all| all.iter().any(|l| l.current && l.href == href)).then_some("true");
+                    view! {
+                        <a class="choice-switch__choice" href=link.href.clone() aria-current=current>
+                            {show(&link.label)}
+                        </a>
+                    }
+                }
+            </For>
         </nav>
     }
 }
@@ -278,5 +324,12 @@ mod tests {
         let current: Vec<_> = tags(&h, "a").into_iter().filter(|t| attr(t, "aria-current") == Some("true")).filter_map(|t| attr(t, "href")).collect();
         assert_eq!(current, ["#/pipeline/Cityloom"]);
         assert!(said(&h).contains("Cityloom · web"), "{h}");
+    }
+
+    #[test]
+    fn a_heading_over_the_columns_names_the_selection() {
+        let h = render(&sample::pipeline());
+        assert_eq!(tags(&h, "h2").len(), 1);
+        assert!(said(&h[h.find("<h2").unwrap()..h.find("</h2>").unwrap()]).contains("Cityloom"), "{h}");
     }
 }

@@ -12,7 +12,7 @@ use crate::reader::{ReadError, Reader};
 use crate::views;
 
 /// What heavy builds, when known, are counted against.
-pub const IN_FLIGHT_LIMIT: u32 = 5;
+pub const HEAVY_BUILD_LIMIT: u32 = 5;
 /// Longest route key accepted, in bytes.
 const MAX_KEY: usize = 100;
 

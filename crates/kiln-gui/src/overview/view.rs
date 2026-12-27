@@ -321,7 +321,7 @@ mod tests {
         o.fresh.stale = true;
         let text = said(&render(&o));
         assert!(text.contains("Last recorded 2024-02-29 13:52 UTC"));
-        assert!(text.contains("The line has not recorded anything for a while. What you see may be old."));
+        assert!(text.contains("Not all of the line has been recorded lately. What you see may be old; Health says which repository."));
         let fresh = said(&render(&sample::overview()));
         assert!(!fresh.contains("may be old"));
     }
@@ -431,5 +431,13 @@ mod tests {
         }
         assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("record__detail")), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class") == Some("record__code")), "{h}");
+    }
+
+    #[test]
+    fn the_limit_cards_are_laid_out_apart() {
+        let h = render(&sample::overview());
+        let limits = &h[h.find(">Limits</h2>").unwrap()..];
+        let grid = limits.find("class=\"cards\"").unwrap_or_else(|| panic!("{limits}"));
+        assert!(grid < limits.find(">Cityloom</h3>").unwrap(), "{limits}");
     }
 }

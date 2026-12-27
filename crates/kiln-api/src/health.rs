@@ -7,6 +7,9 @@ use crate::{Fresh, JudgingRun};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub fresh: Fresh,
+    /// Each repository shown, so that a stale screen can be traced to one. Older JSON without it reads as none.
+    #[serde(default)]
+    pub repositories: Vec<RepositoryRecording>,
     pub providers: Vec<ProviderState>,
     pub queue: Vec<QueueRow>,
     pub webhooks: Vec<WebhookState>,
@@ -15,6 +18,13 @@ pub struct Health {
     pub judging: Vec<JudgingRun>,
     /// Panels with no stored source, each with its reason.
     pub unrecorded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepositoryRecording {
+    pub repo: String,
+    /// The last pass that read everything; `None` before the first.
+    pub recorded_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

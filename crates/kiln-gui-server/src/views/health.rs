@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 
-use kiln_api::{Health, PassNote, QueueRow, SweepState, WebhookState};
+use kiln_api::{Health, PassNote, QueueRow, RepositoryRecording, SweepState, WebhookState};
 
 use super::{freshness, intake_summary, merge_summary, plan_summary, utc};
 use crate::catalog::Catalog;
@@ -111,6 +111,7 @@ pub fn health(app: &App) -> Result<Health, ReadError> {
         (Vec::new(), Vec::new(), None)
     };
     Ok(Health {
+        repositories: catalog.repos.iter().map(|r| RepositoryRecording { repo: r.repo.clone(), recorded_at: r.recorded_at }).collect(),
         fresh: freshness(app, &catalog, &catalog.repos()),
         providers: Vec::new(),
         queue,
@@ -287,5 +288,15 @@ mod tests {
             assert_eq!(resp.status, 500, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");
         }
+    }
+
+    #[test]
+    fn every_catalogued_repository_is_listed_with_its_last_clean_recording() {
+        let dir = TempDir::new();
+        let db = crate::router::support::db(&dir);
+        crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
+        crate::testdb::unrecorded_repo(&db, "o/site", "Cityloom");
+        let h = body(&crate::router::support::app(&dir));
+        assert_eq!(h.repositories.iter().map(|r| (r.repo.as_str(), r.recorded_at.is_some())).collect::<Vec<_>>(), [("o/r", true), ("o/site", false)]);
     }
 }

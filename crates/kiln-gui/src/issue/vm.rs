@@ -206,7 +206,7 @@ impl IssueVm {
         IssueVm {
             key: issue.key.clone(),
             title: issue.title.clone(),
-            project: issue.project.clone(),
+            project: format!("{} · {}", issue.product, issue.project),
             project_href: Route::Pipeline(issue.product.clone()).href(),
             state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
             freshness: freshness(&issue.fresh),
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn the_header_has_key_title_project_link_and_state() {
         let vm = ready(&sample::issue());
-        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "cityloom"));
+        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "Cityloom · cityloom"));
         assert_eq!(vm.project_href, "#/pipeline/Cityloom");
         assert_eq!(vm.state, "implementing");
         let mut i = sample::issue();
@@ -804,6 +804,6 @@ mod tests {
     #[test]
     fn the_project_link_opens_its_product_s_board() {
         let vm = IssueVm::from_api(&crate::issue::sample::issue());
-        assert_eq!((vm.project.as_str(), vm.project_href.as_str()), ("cityloom", "#/pipeline/Cityloom"));
+        assert_eq!((vm.project.as_str(), vm.project_href.as_str()), ("Cityloom · cityloom", "#/pipeline/Cityloom"));
     }
 }
