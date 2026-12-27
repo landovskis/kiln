@@ -1,0 +1,9 @@
+$ cargo test --workspace -- <routing and config tests>, at ba08551
+test config::tests::old_keys_still_load_and_are_named ... ok
+test config::tests::the_old_project_id_name_is_still_read_but_not_beside_the_new_one ... ok
+test linear::projects::tests::a_scope_admits_by_issue_and_by_routed_project ... ok
+test linear::projects::tests::an_issue_in_no_configured_project_is_unplaced_never_routed ... ok
+test merge::pass::tests::the_issue_read_again_is_routed_the_same_way ... ok
+test linear::plan_routing::tests::the_recording_takes_an_issue_in_one_repository_only ... ok
+test implement::evidence_app::tests::the_routed_capturer_sends_the_code_flow_to_the_app_sandbox_and_the_rest_to_the_host ... ok
+test shadow::tests::shadow_once_records_only_this_repository_s_issues ... ok

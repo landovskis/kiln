@@ -1,0 +1,3 @@
+$ kiln-gui --config old-config.toml   # still has the old repo and [[projects]] keys
+kiln-gui: repo and projects no longer used: the repositories and projects come from the store
+kiln-gui listening on http://127.0.0.1:8798/
