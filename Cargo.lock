@@ -1138,6 +1138,7 @@ name = "kiln-gui-server"
 version = "0.1.0"
 dependencies = [
  "kiln-api",
+ "kiln-core",
  "rusqlite",
  "serde",
  "serde_json",

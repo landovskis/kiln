@@ -28,7 +28,7 @@ use crate::linear::projects::Projects;
 use crate::linear::write::IssueWriter;
 use crate::merge::batch_cmd::BatchPy;
 use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
-use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Stop, StoreRerun, note_stop, run_dispatch, write_private};
+use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Stop, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
@@ -1077,12 +1077,12 @@ impl<R: GhRunner> MergeSources for LiveSources<'_, R> {
 
 /// The real integration run: `integrate::run_dispatch` over the real shell and `gh`.
 ///
-/// The run needs two views of the one database at once: `Env::rerun` (`StoreRerun`, which only
-/// notes and reads the one re-run) and `run_dispatch`'s `&mut Store` (rebuilds, stops). One
-/// `Store` behind a `RefCell` cannot serve both (the run would hold the mutable borrow while the
-/// re-run log borrows it), and an `Env` built for each phase is not possible: `run_dispatch` is
-/// one call. So each gets its own connection to the same file: SQLite serialises their writes,
-/// each statement commits at once, and each waits for the other's lock (`busy_timeout`).
+/// The run needs two views of the one database at once: `Env::rerun` and `Env::runs` (`StoreRerun`, which only
+/// notes and reads the one re-run, and `StoreRuns`, which only lists the long commands while they run) and
+/// `run_dispatch`'s `&mut Store` (rebuilds, stops). One `Store` behind a `RefCell` cannot serve both (the run would
+/// hold the mutable borrow while the re-run log borrows it), and an `Env` built for each phase is not possible:
+/// `run_dispatch` is one call. So each gets its own connection to the same file: SQLite serialises their writes,
+/// each statement commits at once, and each waits for the other's lock (`busy_timeout`, briefly for the notes).
 pub struct RealIntegrate<'a> {
     pub shell: &'a dyn Shell,
     pub gh: &'a dyn IGh,
@@ -1115,6 +1115,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
             }
         };
         let rerun = StoreRerun { store: &log, clock: self.clock };
+        let runs = StoreRuns { store: &log, repo: self.repo, clock: self.clock };
         let env = Env {
             shell: self.shell,
             gh: self.gh,
@@ -1128,6 +1129,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
             repo: self.repo,
             approved,
             rerun: &rerun,
+            runs: &runs,
             test_timeout: self.test_timeout,
         };
         run_dispatch(&env, &mut work, d)

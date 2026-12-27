@@ -181,7 +181,7 @@ mod tests {
     use super::*;
     use crate::sandbox::runner::{StationRun, run_station};
     use crate::sandbox::runner_testkit::{
-        API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, job as base_job, key, new_store, reason, stream,
+        API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
     use crate::store::Store;
     use kiln_core::accept_verdict::OWNER_SCHEMA;
@@ -1038,5 +1038,68 @@ mod tests {
         run_station(&fake, &store, &cfg(), &job, &|| 100);
         assert!(scan_labels(&labels(&fake)).is_empty(), "{:#?}", labels(&fake));
         assert!(!fake.calls().iter().any(|c| matches!(c, Call::Put { .. })));
+    }
+
+    // ---- the feed of a provisioned station
+
+    /// `fake`, its agent printing `line` before it answers as scripted.
+    fn after_line(mut fake: Fake, line: &str) -> Fake {
+        fake.claude = fake.claude.map(|mut output| {
+            output.stdout = format!("{line}\n{}", output.stdout);
+            output
+        });
+        fake
+    }
+
+    /// `fake`, its agent reading a file before it answers as scripted.
+    fn after_reading(fake: Fake) -> Fake {
+        after_line(fake, &tool_line("Read", &serde_json::json!({ "file_path": "a.rs" })))
+    }
+
+    #[test]
+    fn a_refused_scan_withholds_the_feed() {
+        let answer = format!(r#"{{"head":"{HEAD}","commits":["{HEAD} {API_KEY}"],"checks":"ok","notes":""}}"#);
+        let in_answer = Fake::answering(done(stream(&answer, "[]", false, "ok")));
+        let mut in_bundle = implementer_fake();
+        in_bundle.files = vec![("/opt/kiln/scan/objects.txt".into(), API_KEY.into())];
+        for fake in [in_answer, in_bundle] {
+            let (dir, store) = new_store();
+            let run = run_provisioned(&after_reading(fake), &store, Station::Implement, Role::Gate);
+            assert!(reason(&run).starts_with("REFUSED credential scan: "), "{}", reason(&run));
+            assert_eq!(feed_of(&dir), (true, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_scan_that_cannot_run_keeps_the_feed() {
+        // `Refusal::Fault`: a tool is not in the sandbox.
+        let mut fault = implementer_fake();
+        fault.exec_error = Some(("pkill".into(), SandboxError::NotFound));
+        fault.tools_missing = vec!["pkill"];
+        let (dir, store) = new_store();
+        let run = run_provisioned(&after_reading(fault), &store, Station::Implement, Role::Gate);
+        assert!(reason(&run).starts_with("sandbox fault"), "{}", reason(&run));
+        assert_eq!(feed_of(&dir), (false, vec!["a.rs".to_string()]));
+        // `Refusal::Key`: the key file is gone once the station has run.
+        let settings = tempfile::tempdir().unwrap();
+        let file = api_key_file(settings.path());
+        let mut gone = implementer_fake();
+        let removed = file.clone();
+        gone.meanwhile = Box::new(move || std::fs::remove_file(&removed).unwrap());
+        let (dir, store) = new_store();
+        let run = run_provisioned_with(&after_reading(gone), &store, Station::Implement, Role::Gate, Path::new(WORKSPACE), &file);
+        assert!(reason(&run).starts_with("the API key cannot be looked for"), "{}", reason(&run));
+        assert_eq!(feed_of(&dir), (false, vec!["a.rs".to_string()]));
+    }
+
+    #[test]
+    fn the_provider_keys_forms_are_masked_in_the_feed() {
+        let reversed: String = API_KEY.chars().rev().collect();
+        let line = tool_line("Bash", &serde_json::json!({ "command": format!("echo {reversed}") }));
+        let fake = after_line(implementer_fake(), &line);
+        let (dir, store) = new_store();
+        assert_eq!(run_provisioned(&fake, &store, Station::Implement, Role::Gate).outcome, Outcome::Succeeded);
+        let (_, texts) = feed_of(&dir);
+        assert!(texts.len() == 1 && !texts[0].contains(&reversed[..16]), "{texts:?}");
     }
 }

@@ -8,6 +8,7 @@
 
 use crate::provider::Outcome;
 use serde_json::Value;
+use std::ops::Range;
 
 /// Token counts reported by the result event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,7 +188,7 @@ fn failed(reason: String, secrets: &[String]) -> Outcome {
     Outcome::Failed { reason: sanitise(&reason, secrets) }
 }
 
-const REDACTED: &str = "[redacted]";
+pub(crate) const REDACTED: &str = "[redacted]";
 
 /// Words that announce a secret value right after them.
 const SECRET_KEYWORDS: [&str; 8] = ["bearer", "basic", "token", "api_key", "apikey", "api-key", "x-api-key", "authorization"];
@@ -225,36 +226,47 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
 /// a record whose own commit is blanked is one Kiln cannot read back. Only these exact ids stay, and not one that is a known
 /// secret or follows a secret's keyword.
 pub fn redact_except(text: &str, secrets: &[String], commits: &[&str]) -> String {
+    let text = replace_known(text, secrets);
+    let mut out = String::new();
+    let mut done = 0;
+    for span in redact_spans(&text, commits) {
+        out.push_str(&text[done..span.start]);
+        out.push_str(REDACTED);
+        done = span.end;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Replaces each known secret value exactly.
+pub(crate) fn replace_known(text: &str, secrets: &[String]) -> String {
     let mut text = text.to_string();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
         text = text.replace(secret.as_str(), REDACTED);
     }
+    text
+}
 
-    let mut out = String::new();
+/// The byte ranges [`redact_except`] hides by their shape or the keyword before them, in order.
+pub(crate) fn redact_spans(text: &str, commits: &[&str]) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
     let mut pending = false;
-    let mut chars = text.chars().peekable();
-    while let Some(&c) = chars.peek() {
+    let mut start = 0;
+    while let Some(c) = text[start..].chars().next() {
         let token = is_token_char(c);
-        let mut run = String::new();
-        while let Some(&n) = chars.peek() {
-            if is_token_char(n) != token {
-                break;
-            }
-            run.push(n);
-            chars.next();
-        }
+        let end = text[start..].find(|n| is_token_char(n) != token).map_or(text.len(), |i| start + i);
+        let run = &text[start..end];
         if !token {
             pending = pending && run.chars().all(is_separator);
-            out.push_str(&run);
-        } else if pending || (looks_secret(&run) && !commits.contains(&run.as_str())) {
-            out.push_str(REDACTED);
-            pending = SECRET_KEYWORDS.iter().any(|k| run.eq_ignore_ascii_case(k));
         } else {
+            if pending || (looks_secret(run) && !commits.contains(&run)) {
+                spans.push(start..end);
+            }
             pending = SECRET_KEYWORDS.iter().any(|k| run.eq_ignore_ascii_case(k));
-            out.push_str(&run);
         }
+        start = end;
     }
-    out
+    spans
 }
 
 #[cfg(test)]

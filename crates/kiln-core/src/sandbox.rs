@@ -4,6 +4,7 @@
 //! Every branch and every station output is untrusted, so the contract fails closed: a sandbox that cannot change its
 //! network refuses to, and the caller then runs no branch code in it.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -90,6 +91,49 @@ pub enum SandboxError {
     Failed(String),
 }
 
+/// Follows a command while it runs. It only looks: it is given nothing that could change the command, its timeout or what
+/// an interrupt does to it. Both methods are called on the thread that asked for the command, though, so they must be
+/// quick: while one runs nothing checks on the command, a kill that falls due waits for it, and a command that ends
+/// meanwhile counts as finished even if that was after its deadline. A panic in either stops delivery: the watcher is not
+/// called again for that command, which runs on and gives its result as if nothing had happened.
+pub trait Watch {
+    /// One whole line of the command's standard output, without its line ending (`\n` or `\r\n`). A command that is killed
+    /// (timeout, interrupt) may leave a last line unfinished; that one is not delivered.
+    fn line(&mut self, line: &str);
+    /// Called at every poll, about every 10 ms while the command runs, with output or without.
+    fn tick(&mut self);
+}
+
+/// A watcher as whoever runs a command calls it: its first panic ends the calls instead of unwinding through the run,
+/// which would leave the command's process running. Every implementation of `exec_watched` calls its watcher through one.
+pub struct Guarded<'a> {
+    /// `None` once it has panicked.
+    watch: Option<&'a mut dyn Watch>,
+}
+
+impl<'a> Guarded<'a> {
+    pub fn new(watch: &'a mut dyn Watch) -> Guarded<'a> {
+        Guarded { watch: Some(watch) }
+    }
+
+    fn call(&mut self, call: impl FnOnce(&mut dyn Watch)) {
+        if let Some(watch) = &mut self.watch
+            && catch_unwind(AssertUnwindSafe(|| call(&mut **watch))).is_err()
+        {
+            self.watch = None;
+        }
+    }
+}
+
+impl Watch for Guarded<'_> {
+    fn line(&mut self, line: &str) {
+        self.call(|watch| watch.line(line));
+    }
+    fn tick(&mut self) {
+        self.call(|watch| watch.tick());
+    }
+}
+
 pub trait Sandbox {
     fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError>;
     /// Changes what a sandbox can reach, after the fetch step (`Network::None`, or `Network::Provider` for a model sandbox created with
@@ -111,6 +155,24 @@ pub trait Sandbox {
         argv: &[String],
         timeout: Duration,
     ) -> Result<ExecOutput, SandboxError>;
+    /// `exec` that shows `watch` the standard output as it arrives; all of it is still returned. The default, for an
+    /// implementation that cannot stream, runs `exec` and then hands over the lines: no ticks, and none on an error.
+    #[allow(clippy::too_many_arguments)]
+    fn exec_watched(
+        &self,
+        name: &str,
+        user: ExecUser,
+        env: &[(String, String)],
+        workdir: Option<&str>,
+        argv: &[String],
+        timeout: Duration,
+        watch: &mut dyn Watch,
+    ) -> Result<ExecOutput, SandboxError> {
+        let output = self.exec(name, user, env, workdir, argv, timeout)?;
+        let mut watch = Guarded::new(watch);
+        output.stdout.lines().for_each(|line| watch.line(line));
+        Ok(output)
+    }
     /// `exec` that an interrupt of Kiln does not cut short: for the cleanup after an interrupt (the stop signal to
     /// Claude), which must still run. Implementations that cannot be interrupted need not override it.
     fn exec_shielded(
@@ -202,6 +264,37 @@ mod tests {
         let out = fake.exec_shielded("s", ExecUser::Uid(1001), &[], None, &argv, Duration::from_secs(5)).unwrap();
         assert_eq!(out.stdout, "ran");
         assert_eq!(*fake.execs.borrow(), [("s".to_string(), ExecUser::Uid(1001), argv)]);
+    }
+
+    #[test]
+    fn a_watched_exec_is_an_exec_then_its_lines_unless_the_sandbox_says_otherwise() {
+        struct Lines(Vec<String>);
+        impl Watch for Lines {
+            fn line(&mut self, line: &str) {
+                self.0.push(line.to_string());
+            }
+            fn tick(&mut self) {}
+        }
+        let fake = Fake::default();
+        let mut seen = Lines(Vec::new());
+        let argv = vec!["claude".to_string()];
+        let out = fake.exec_watched("s", ExecUser::Uid(1001), &[], None, &argv, Duration::from_secs(5), &mut seen).unwrap();
+        assert_eq!(out.stdout, "ran");
+        assert_eq!(seen.0, ["ran"]);
+        assert_eq!(*fake.execs.borrow(), [("s".to_string(), ExecUser::Uid(1001), argv)]);
+    }
+
+    #[test]
+    fn a_panicking_watcher_leaves_the_default_watched_exec_as_it_was() {
+        struct Panics;
+        impl Watch for Panics {
+            fn line(&mut self, _line: &str) {
+                panic!("a watcher's own bug");
+            }
+            fn tick(&mut self) {}
+        }
+        let out = Fake::default().exec_watched("s", ExecUser::Root, &[], None, &[], Duration::from_secs(5), &mut Panics).unwrap();
+        assert_eq!(out.stdout, "ran");
     }
 
     #[test]

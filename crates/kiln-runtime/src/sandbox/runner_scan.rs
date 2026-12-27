@@ -77,6 +77,11 @@ impl KeyForms {
         Ok(())
     }
 
+    /// The forms themselves, for masking them where the run is recorded.
+    pub(crate) fn forms(&self) -> &[String] {
+        &self.forms
+    }
+
     /// Whether any form is in `bytes`.
     pub(crate) fn found_in(&self, bytes: &[u8]) -> bool {
         // One pass, looking closer only where a form could start: the objects can be hundreds of megabytes.

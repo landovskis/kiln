@@ -26,6 +26,8 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 const CARGO_TIMEOUT: Duration = Duration::from_secs(900);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long after a long command's timeout its note in the store still counts, in seconds.
+const RUN_LEASE_MARGIN: i64 = 300;
 /// The runbook's "wait a minute".
 const MINUTE: Duration = Duration::from_secs(60);
 /// The runbook's "at most five times".
@@ -48,6 +50,27 @@ pub trait RerunLog {
     /// Marks it used. Called before the re-run is asked for: a re-run that fails to start costs
     /// the batch its one re-run (fail closed), and one that starts is never forgotten.
     fn note(&self, pr: u64) -> Result<(), String>;
+}
+
+/// Where the run's long commands are listed while they run, for the GUI. A note that fails changes nothing in the run.
+pub trait RunNotes {
+    /// `command` of `label` started; it runs for at most `timeout`.
+    fn begin(&self, label: &str, command: &str, timeout: Duration);
+    /// It is over, however it ended.
+    fn end(&self, label: &str, command: &str);
+}
+
+/// Ends a command's note when dropped, so that no path out of the command leaves it listed.
+struct Noted<'a> {
+    runs: &'a dyn RunNotes,
+    label: &'a str,
+    command: &'a str,
+}
+
+impl Drop for Noted<'_> {
+    fn drop(&mut self) {
+        self.runs.end(self.label, self.command);
+    }
 }
 
 /// The runbook's repository, for tests that name it; the run takes it from `Env::repo`.
@@ -77,6 +100,7 @@ pub struct Env<'a> {
     /// The approved list of this run, read fresh just before it (step 7.4 checks the batch against it).
     pub approved: &'a [ApprovedPr],
     pub rerun: &'a dyn RerunLog,
+    pub runs: &'a dyn RunNotes,
     /// The configured limit of `just test` (`test_timeout_minutes`).
     pub test_timeout: Duration,
 }
@@ -250,6 +274,14 @@ impl Env<'_> {
     /// Whether Kiln was asked to stop.
     fn signalled(&self) -> bool {
         (self.interrupted)()
+    }
+
+    /// Runs a long command, listed under `label` while it runs.
+    fn run_noted(&self, label: &str, cmd: &Cmd) -> CmdOut {
+        let command = format!("{} {}", cmd.program, cmd.args.join(" "));
+        self.runs.begin(label, &command, cmd.timeout);
+        let _noted = Noted { runs: self.runs, label, command: &command };
+        self.shell.run(cmd)
     }
 
     fn git(&self, dir: &Path, args: &[&str], timeout: Duration) -> CmdOut {
@@ -672,6 +704,31 @@ impl RerunLog for StoreRerun<'_> {
     }
 }
 
+/// The run notes kept in the store's `station_runs`, which only the GUI reads: the issue is the label, the station the
+/// command. The note is written waiting only briefly for the lock, and cleared with the usual wait: the command is over by
+/// then, and a note left behind lists it as running until its lease has passed. A failure is only printed.
+pub struct StoreRuns<'a> {
+    pub store: &'a crate::store::Store,
+    pub repo: &'a str,
+    /// Read when a command starts.
+    pub clock: &'a dyn Fn() -> i64,
+}
+
+impl RunNotes for StoreRuns<'_> {
+    fn begin(&self, label: &str, command: &str, timeout: Duration) {
+        let now = (self.clock)();
+        let expires_at = now.saturating_add_unsigned(timeout.as_secs()).saturating_add(RUN_LEASE_MARGIN);
+        if let Err(e) = self.store.begin_run_briefly(self.repo, label, command, now, expires_at) {
+            eprintln!("cannot note that {command} of {label} runs: {e}");
+        }
+    }
+    fn end(&self, label: &str, command: &str) {
+        if let Err(e) = self.store.end_run(self.repo, label, command) {
+            eprintln!("cannot clear the note of {command} of {label}: {e}");
+        }
+    }
+}
+
 /// The last lines of a log, redacted and cut short.
 fn tail(log: &str) -> String {
     let lines: Vec<&str> = log.lines().collect();
@@ -778,11 +835,13 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     // A signal ends the run before anything is pushed: nothing is wrong, so no stop is recorded.
     let signalled = || Progress::Idle { why: format!("stopped by signal, nothing merged: {}", c.local_state()) };
 
+    let label = format!("batch {}", b.stamp);
+
     // 5.1 The setup.
     let mut db = Cmd::new("just", &["db"], CARGO_TIMEOUT);
     db.env_remove = no_secrets();
     db.cwd = Some(m.clone());
-    let db = env.shell.run(&db);
+    let db = env.run_noted(&label, &db);
     if env.signalled() {
         return Err(signalled());
     }
@@ -798,7 +857,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     let mut npm = Cmd::new("npm", &["ci"], CARGO_TIMEOUT);
     npm.env_remove = no_secrets();
     npm.cwd = Some(w.join("tests/e2e"));
-    let npm = env.shell.run(&npm);
+    let npm = env.run_noted(&label, &npm);
     if env.signalled() {
         return Err(signalled());
     }
@@ -823,8 +882,8 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     let mut format = Cmd::new("just", &["format-check"], env.test_timeout);
     format.cwd = Some(w.clone());
     format.env_remove = no_secrets();
-    let test_out = env.shell.run(&test);
-    let format_out = env.shell.run(&format);
+    let test_out = env.run_noted(&label, &test);
+    let format_out = env.run_noted(&label, &format);
     // A test run that was stopped by the signal has failed nothing: it is not read as a failure.
     if env.signalled() {
         return Err(signalled());
@@ -2167,6 +2226,21 @@ mod tests {
         }
     }
 
+    /// Notes each begin and end in `events`, where a test's shell may note its commands too.
+    #[derive(Default)]
+    struct FakeRuns {
+        events: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl RunNotes for FakeRuns {
+        fn begin(&self, label: &str, command: &str, timeout: Duration) {
+            self.events.borrow_mut().push(format!("begin {label} | {command} | {}", timeout.as_secs()));
+        }
+        fn end(&self, label: &str, command: &str) {
+            self.events.borrow_mut().push(format!("end {label} | {command}"));
+        }
+    }
+
     struct FakeRerun {
         used: RefCell<bool>,
         at: Option<i64>,
@@ -2241,6 +2315,7 @@ mod tests {
             repo: REPO,
             approved: prs,
             rerun: &rerun,
+            runs: &FakeRuns::default(),
             test_timeout: Duration::from_secs(180 * 60),
         };
         let result = build_batch(&env, prs);
@@ -2865,6 +2940,8 @@ mod tests {
         clock: Rc<Cell<i64>>,
         /// Whether Kiln was asked to stop: a test sets it from `over`, as a signal arrives during a step.
         signalled: Rc<Cell<bool>>,
+        /// The commands (`run <line>`) and the run notes, in the order they happened.
+        events: Rc<RefCell<Vec<String>>>,
     }
 
     fn setup(b: Batch) -> Setup {
@@ -2886,6 +2963,7 @@ mod tests {
             over: Box::new(|_| None),
             clock: Rc::new(Cell::new(NOW)),
             signalled: Rc::new(Cell::new(false)),
+            events: Rc::default(),
         }
     }
 
@@ -2896,12 +2974,17 @@ mod tests {
         }
 
         fn go<T>(self, f: impl FnOnce(&Env, &Batch) -> T) -> Out<T> {
-            let Setup { b, gh, rerun_used, rerun_at, approved, over, clock, signalled } = self;
+            let Setup { b, gh, rerun_used, rerun_at, approved, over, clock, signalled, events } = self;
             let clock_now = move || clock.get();
             let asked = signalled.clone();
             let interrupted = move || asked.get();
             let batch_for_defaults = b.clone();
-            let shell = sim(move |l| over(l).or_else(|| flow_defaults(l, &batch_for_defaults)));
+            let ran = events.clone();
+            let shell = sim(move |l| {
+                ran.borrow_mut().push(format!("run {l}"));
+                over(l).or_else(|| flow_defaults(l, &batch_for_defaults))
+            });
+            let runs = FakeRuns { events };
             let dir = tempfile::tempdir().unwrap();
             let scratch = private_scratch(dir.path()).unwrap();
             let batch_py = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
@@ -2921,6 +3004,7 @@ mod tests {
                 repo: REPO,
                 approved: &approved,
                 rerun: &rerun,
+                runs: &runs,
                 test_timeout: Duration::from_secs(180 * 60),
             };
             let result = f(&env, &b);
@@ -3001,6 +3085,87 @@ mod tests {
                 && r.index("npm ci") < r.index("git -C /w/integration log")
                 && r.index("just test") < r.index("just format-check")
         );
+    }
+
+    /// The notes and the commands they are around, leaving every other command out.
+    fn noted(events: &Rc<RefCell<Vec<String>>>) -> Vec<String> {
+        let long = ["run just db", "run npm ci", "run just test", "run just format-check"];
+        events.borrow().iter().filter(|e| !e.starts_with("run ") || long.contains(&e.as_str())).cloned().collect()
+    }
+
+    fn around(command: &str, timeout: u64) -> [String; 3] {
+        [format!("begin batch {STAMP} | {command} | {timeout}"), format!("run {command}"), format!("end batch {STAMP} | {command}")]
+    }
+
+    #[test]
+    fn the_long_commands_are_noted_around_each_run() {
+        let s = setup(batch(Some("0.38.0")));
+        let events = s.events.clone();
+        assert_eq!(s.go(test_and_push).result, Ok(Tip(TIP.to_string())));
+        let configured = 180 * 60;
+        let all = [around("just db", 900), around("npm ci", 900), around("just test", configured), around("just format-check", configured)];
+        assert_eq!(noted(&events), all.concat());
+    }
+
+    #[test]
+    fn a_long_command_that_fails_or_is_cut_off_still_ends_its_note() {
+        let failing = setup(batch(Some("0.38.0"))).over(|l| (l == "npm ci").then(|| status(1, "", "ERESOLVE")));
+        let events = failing.events.clone();
+        assert!(failing.go(test_and_push).result.is_err());
+        assert_eq!(noted(&events), [around("just db", 900), around("npm ci", 900)].concat());
+
+        let signalled = signalled_at(setup(batch(Some("0.38.0"))), "just db");
+        let events = signalled.events.clone();
+        assert!(matches!(signalled.go(test_and_push).result, Err(Progress::Idle { .. })));
+        assert_eq!(noted(&events), around("just db", 900));
+
+        let panicking = setup(batch(Some("0.38.0"))).over(|l| {
+            assert!(l != "just db", "the shell panics");
+            None
+        });
+        let events = panicking.events.clone();
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| panicking.go(test_and_push))).is_err());
+        assert_eq!(noted(&events), around("just db", 900));
+    }
+
+    #[test]
+    fn the_store_notes_a_run_with_its_timeout_and_five_minutes_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = crate::store::Store::open(&path).unwrap();
+        let runs = StoreRuns { store: &store, repo: REPO, clock: &|| NOW };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let rows = || -> Vec<(String, String, String, i64, i64)> {
+            let mut all = db.prepare("SELECT repo, issue, station, started_at, expires_at FROM station_runs").unwrap();
+            all.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect()
+        };
+        runs.begin("batch x", "just test", Duration::from_secs(900));
+        assert_eq!(rows(), [(REPO.to_string(), "batch x".to_string(), "just test".to_string(), NOW, NOW + 1200)]);
+        runs.end("batch x", "just test");
+        assert!(rows().is_empty());
+        // A note that cannot be written is only printed.
+        db.execute_batch("DROP TABLE station_runs").unwrap();
+        runs.begin("batch x", "just test", Duration::from_secs(900));
+        runs.end("batch x", "just test");
+    }
+
+    #[test]
+    fn clearing_a_note_outlasts_a_lock_held_for_half_a_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = crate::store::Store::open(&path).unwrap();
+        let runs = StoreRuns { store: &store, repo: REPO, clock: &|| NOW };
+        runs.begin("batch x", "just test", Duration::from_secs(900));
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(450));
+            other.execute_batch("ROLLBACK").unwrap();
+            other
+        });
+        runs.end("batch x", "just test");
+        let db = release.join().unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM station_runs", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

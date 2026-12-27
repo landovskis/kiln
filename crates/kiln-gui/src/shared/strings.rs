@@ -1,0 +1,119 @@
+//! The catalogue of the page's strings, in English and French. Only the English renders until the whole GUI gets a
+//! language switch.
+
+/// One string in both languages. A placeholder is written `{name}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Text {
+    pub en: &'static str,
+    pub fr: &'static str,
+}
+
+impl Text {
+    /// The English text with `{name}` replaced by `value`.
+    pub fn fill(&self, name: &str, value: &str) -> String {
+        self.en.replace(&format!("{{{name}}}"), value)
+    }
+}
+
+/// The form of a counted string for `count`, each language by its own rule: English takes `one` for 1 only, French for
+/// 0 and 1.
+pub fn plural(count: u32, one: Text, other: Text) -> Text {
+    Text { en: if count == 1 { one.en } else { other.en }, fr: if count <= 1 { one.fr } else { other.fr } }
+}
+
+/// Declares each string as a constant and lists it in `CATALOGUE`, so none can be left out of it.
+macro_rules! catalogue {
+    ($($name:ident = $key:literal: $en:literal, $fr:literal;)*) => {
+        $(pub const $name: Text = Text { en: $en, fr: $fr };)*
+        /// Every string, by key.
+        pub const CATALOGUE: &[(&str, Text)] = &[$(($key, $name)),*];
+    };
+}
+
+catalogue! {
+    RUNNING_NOW = "running_now": "Running now", "En cours";
+    NOTHING_RUNNING = "nothing_running": "Nothing is running.", "Rien n\u{2019}est en cours.";
+    READING_RUNNING = "reading_running": "Waiting for the first reading of what is running.", "En attente du premier relev\u{e9} de ce qui est en cours.";
+    RUNNING_OLD = "running_old": "This list has not updated for a while. It may be old.", "Cette liste n'a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";
+    GATE_NAME = "gate_name": "{name} gate", "contr\u{f4}le {name}";
+    RUNNING_FOR = "running_for": "running {time}", "en cours depuis {time}";
+    LAST_ACTION = "last_action": "last action {time} ago", "derni\u{e8}re action il y a {time}";
+    FINISHED_WAITING = "finished_waiting": "finished, waiting to be collected", "termin\u{e9}, en attente de collecte";
+    ACTIVITY = "activity": "Activity", "Activit\u{e9}";
+    ACTIONS_LINK = "actions_link": "Actions", "Actions";
+    READING_ACTIVITY = "reading_activity": "Waiting for the first reading of this run.", "En attente du premier relev\u{e9} de cette ex\u{e9}cution.";
+    NO_SUCH_RUN = "no_such_run": "No such run is recorded.", "Aucune ex\u{e9}cution de ce type n\u{2019}est enregistr\u{e9}e.";
+    BACK_TO_OVERVIEW = "back_to_overview": "Back to the overview", "Retour \u{e0} la vue d\u{2019}ensemble";
+    ACTIVITY_OLD = "activity_old": "This page has not updated for a while. It may be old.", "Cette page n\u{2019}a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";
+    STARTED = "started": "Started {time}", "D\u{e9}marr\u{e9}e le {time}";
+    TIMES_UTC = "times_utc": "Times are UTC.", "Les heures sont en UTC.";
+    WITHHELD = "withheld": "The credential scan refused this run\u{2019}s output, so its actions were removed.", "L\u{2019}analyse des identifiants a refus\u{e9} la sortie de cette ex\u{e9}cution\u{a0}; ses actions ont donc \u{e9}t\u{e9} supprim\u{e9}es.";
+    CAPPED = "capped": "This run did more than is kept. Its later actions were not recorded.", "Cette ex\u{e9}cution a d\u{e9}pass\u{e9} ce qui est conserv\u{e9}. Ses derni\u{e8}res actions n\u{2019}ont pas \u{e9}t\u{e9} enregistr\u{e9}es.";
+    EARLIER_ONE_NOT_SHOWN = "earlier_one_not_shown": "{count} earlier action not shown", "{count} action ant\u{e9}rieure non affich\u{e9}e";
+    EARLIER_NOT_SHOWN = "earlier_not_shown": "{count} earlier actions not shown", "{count} actions ant\u{e9}rieures non affich\u{e9}es";
+    NO_ACTIONS = "no_actions": "No actions are recorded for this run.", "Aucune action n\u{2019}est enregistr\u{e9}e pour cette ex\u{e9}cution.";
+    STATE_RUNNING = "state_running": "running", "en cours";
+    STATE_INTERRUPTED = "state_interrupted": "interrupted", "interrompue";
+    STATE_SUCCEEDED = "state_succeeded": "succeeded", "r\u{e9}ussie";
+    STATE_LIMIT_REACHED = "state_limit_reached": "limit reached", "limite atteinte";
+    STATE_LOGIN_ERROR = "state_login_error": "login error", "erreur de connexion";
+    STATE_FAILED = "state_failed": "failed", "\u{e9}chou\u{e9}e";
+    STATE_NO_RESULT = "state_no_result": "no result", "aucun r\u{e9}sultat";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `{name}`s of a text, sorted.
+    fn placeholders(text: &str) -> Vec<&str> {
+        let mut names: Vec<&str> = text.split('{').skip(1).map(|part| part.split_once('}').expect("a closed placeholder").0).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn every_text_has_both_languages_with_the_same_placeholders() {
+        for (key, text) in CATALOGUE {
+            assert!(key.is_ascii() && !key.is_empty(), "{key}");
+            assert!(!text.en.trim().is_empty() && !text.fr.trim().is_empty(), "{key}");
+            assert_eq!(placeholders(text.en), placeholders(text.fr), "{key}");
+        }
+        let mut keys: Vec<_> = CATALOGUE.iter().map(|(key, _)| *key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), CATALOGUE.len(), "a key is used twice");
+        for key in ["running_now", "nothing_running", "running_for", "last_action", "finished_waiting"].into_iter().chain([
+            "activity",
+            "withheld",
+            "capped",
+            "earlier_not_shown",
+            "no_actions",
+            "no_such_run",
+            "actions_link",
+            "started",
+        ]) {
+            assert!(keys.contains(&key), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_count_takes_each_language_s_own_singular() {
+        let form = |count| {
+            let text = plural(count, EARLIER_ONE_NOT_SHOWN, EARLIER_NOT_SHOWN);
+            let n = count.to_string();
+            (text.fill("count", &n), text.fr.replace("{count}", &n))
+        };
+        let both = |en: &str, fr: &str| (en.to_string(), fr.to_string());
+        // English counts 0 as a plural, French as a singular.
+        assert_eq!(form(0), both("0 earlier actions not shown", "0 action ant\u{e9}rieure non affich\u{e9}e"));
+        assert_eq!(form(1), both("1 earlier action not shown", "1 action ant\u{e9}rieure non affich\u{e9}e"));
+        assert_eq!(form(2), both("2 earlier actions not shown", "2 actions ant\u{e9}rieures non affich\u{e9}es"));
+    }
+
+    #[test]
+    fn filling_replaces_the_placeholder_in_the_english_text() {
+        let text = Text { en: "last action {time} ago", fr: "il y a {time}" };
+        assert_eq!(text.fill("time", "6 s"), "last action 6 s ago");
+    }
+}

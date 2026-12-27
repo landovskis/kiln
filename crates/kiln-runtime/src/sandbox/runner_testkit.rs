@@ -294,6 +294,20 @@ pub(crate) fn stream(structured: &str, denials: &str, is_error: bool, text: &str
     )
 }
 
+/// The stream line of one tool use.
+pub(crate) fn tool_line(tool: &str, input: &serde_json::Value) -> String {
+    serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "name": tool, "input": input }] } }).to_string()
+}
+
+/// What is stored of the one feed in `dir`'s database: its `withheld` flag and its action texts.
+pub(crate) fn feed_of(dir: &tempfile::TempDir) -> (bool, Vec<String>) {
+    let db = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+    let withheld = db.query_row("SELECT withheld FROM station_feeds", [], |r| r.get(0)).unwrap();
+    let mut statement = db.prepare("SELECT text FROM station_actions ORDER BY seq").unwrap();
+    let texts = statement.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    (withheld, texts)
+}
+
 pub(crate) fn done(stdout: String) -> Result<ExecOutput, SandboxError> {
     Ok(ExecOutput { status: 0, stdout, stderr: String::new() })
 }

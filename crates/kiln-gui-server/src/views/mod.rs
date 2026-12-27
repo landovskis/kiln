@@ -1,11 +1,13 @@
 //! The read-only views the router serves, one module per page.
 
+pub mod activity;
 pub mod attention;
 pub mod health;
 pub mod issue;
 pub mod overview;
 pub mod pipeline;
 pub mod run;
+pub mod running;
 
 use kiln_api::{Counted, Limits, MergingNote, Owner, PlaceName, Waiting};
 

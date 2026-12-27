@@ -141,7 +141,13 @@ CREATE TABLE merge_passes (
     handed_back INTEGER NOT NULL,
     errors INTEGER NOT NULL,
     stopped_on TEXT
-);";
+);
+CREATE TABLE station_feeds (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
+    run_started_at INTEGER NOT NULL, withheld INTEGER NOT NULL, capped INTEGER NOT NULL, last_action_at INTEGER,
+    PRIMARY KEY (repo, issue, station, run_started_at));
+CREATE TABLE station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
+    run_started_at INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,
+    text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));";
 
 /// The task runner's tables, as `kiln/src/store/runs.rs` makes them.
 /// The daemon's tables, as `kiln`'s store makes them.

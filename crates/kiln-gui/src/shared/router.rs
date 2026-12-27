@@ -9,6 +9,12 @@ pub enum Route {
     Issue(String),
     /// One loop run, by its stored id.
     Run(i64),
+    /// One station run's actions.
+    Agent {
+        issue: String,
+        station: String,
+        started_at: i64,
+    },
     Health,
 }
 
@@ -29,8 +35,11 @@ impl Route {
             // `line` is the page's old name: its links still open the pipeline.
             ["pipeline"] | ["line"] => Route::Pipeline(String::new()),
             ["pipeline", name] | ["line", name] => named(name).map_or(Route::Overview, Route::Pipeline),
-            // Only the id's own digits: no sign, no leading zero, nothing a number parse would also take.
-            ["run", text] => text.parse::<i64>().ok().filter(|id| *id > 0 && id.to_string() == *text).map_or(Route::Overview, Route::Run),
+            ["run", text] => number(text).map_or(Route::Overview, Route::Run),
+            ["agent", issue, station, started] => match (named(issue), named(station), number(started)) {
+                (Some(issue), Some(station), Some(started_at)) => Route::Agent { issue, station, started_at },
+                _ => Route::Overview,
+            },
             ["issue", key] => named(key).map_or(Route::Overview, Route::Issue),
             _ => Route::Overview,
         }
@@ -46,8 +55,14 @@ impl Route {
             Route::Pipeline(name) => format!("#/pipeline/{}", encode(name)),
             Route::Run(id) => format!("#/run/{id}"),
             Route::Issue(key) => format!("#/issue/{}", encode(key)),
+            Route::Agent { issue, station, started_at } => format!("#/agent/{}/{}/{started_at}", encode(issue), encode(station)),
         }
     }
+}
+
+/// A positive number written as its own digits only: no sign, no leading zero, nothing a number parse would also take.
+fn number(text: &str) -> Option<i64> {
+    text.parse::<i64>().ok().filter(|n| *n > 0 && n.to_string() == text)
 }
 
 /// Percent-encodes everything but the unreserved characters, so a segment never holds `/`, `#`, `?` or `%`.
@@ -86,7 +101,19 @@ mod tests {
     use super::*;
 
     fn all() -> Vec<Route> {
-        vec![Route::Overview, Route::Attention, Route::Pipeline("cityloom".into()), Route::Issue("CLM-904".into()), Route::Run(12), Route::Health]
+        vec![
+            Route::Overview,
+            Route::Attention,
+            Route::Pipeline("cityloom".into()),
+            Route::Issue("CLM-904".into()),
+            Route::Run(12),
+            Route::Health,
+            agent("CLM-904", "implement", 100),
+        ]
+    }
+
+    fn agent(issue: &str, station: &str, started_at: i64) -> Route {
+        Route::Agent { issue: issue.into(), station: station.into(), started_at }
     }
 
     #[test]
@@ -97,6 +124,14 @@ mod tests {
         assert_eq!(Route::parse("#/pipeline/street%20editor"), Route::Pipeline("street editor".into()));
         assert_eq!(Route::Pipeline("street editor".into()).href(), "#/pipeline/street%20editor");
         assert_eq!(Route::parse(&Route::Pipeline(String::new()).href()), Route::Pipeline(String::new()));
+    }
+
+    #[test]
+    fn an_agent_route_round_trips() {
+        let route = agent("batch 1227/09", "just test", 1_709_214_720);
+        assert_eq!(route.href(), "#/agent/batch%201227%2F09/just%20test/1709214720");
+        assert_eq!(Route::parse(&route.href()), route);
+        assert_eq!(Route::parse("#/run/12"), Route::Run(12));
     }
 
     #[test]
@@ -142,6 +177,16 @@ mod tests {
             "#/issue/%ff",
             "#/morning",
             "#/morning/extra",
+            "#/agent",
+            "#/agent/CLM-1",
+            "#/agent/CLM-1/implement",
+            "#/agent//implement/100",
+            "#/agent/CLM-1//100",
+            "#/agent/CLM-1/implement/0",
+            "#/agent/CLM-1/implement/-1",
+            "#/agent/CLM-1/implement/0100",
+            "#/agent/CLM-1/implement/x",
+            "#/agent/CLM-1/implement/100/x",
             "overview",
         ] {
             assert_eq!(Route::parse(hash), Route::Overview, "{hash:?}");

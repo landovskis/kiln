@@ -2,6 +2,7 @@
 //! stands is never read back from here; losing the file changes no placement.
 
 pub(crate) mod daemon;
+pub(crate) mod feed;
 pub(crate) mod loops;
 pub(crate) mod runs;
 pub(crate) mod status;
@@ -266,6 +267,8 @@ impl Store {
                 started_at INTEGER NOT NULL,
                 ended_at INTEGER NOT NULL
             );
+            -- The GUI looks up one run's attempt on every poll.
+            CREATE INDEX IF NOT EXISTS station_attempts_by_run ON station_attempts (repo, issue, station, started_at);
             CREATE TABLE IF NOT EXISTS station_runs (
                 repo TEXT NOT NULL,
                 issue TEXT NOT NULL,
@@ -401,6 +404,7 @@ impl Store {
         }
         crate::store::daemon::create_tables(&db)?;
         crate::store::runs::create_tables(&db)?;
+        crate::store::feed::create_tables(&db)?;
         Ok(Store { db, repo: String::new() })
     }
 
@@ -1443,6 +1447,32 @@ mod tests {
         assert_eq!(b.open_stop().unwrap().unwrap().id, id);
         assert!(b.clear_stop(200).unwrap());
         assert!(a.record_stop(&stop(300)).is_ok());
+    }
+
+    /// The GUI server's own tests make the feed tables by hand: this checks that it reads the real ones, and that its newest
+    /// actions are found by an index.
+    #[test]
+    fn the_gui_reader_still_understands_the_feeds() {
+        use kiln_gui_server::reader::{NEWEST_ACTIONS, Reader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let store = Store::open(&path).unwrap();
+        let key = feed::RunKey { repo: "o/r", issue: "CLM-7", station: "implement", started_at: 100 };
+        store.begin_feed(&key, 100).unwrap();
+        store.add_actions(&key, &[(101, kiln_core::activity::Action { tool: "Bash".into(), text: "ls".into() })], true).unwrap();
+        store.begin_run("o/r", "CLM-7", "implement", 100, 500).unwrap();
+
+        let run = Reader::open(&path).agent_run("o/r", "CLM-7", "implement", 100, 500).unwrap().expect("the run");
+        assert_eq!((run.noted_until, run.total_actions, run.outcome.as_deref()), (Some(500), 1, None));
+        assert_eq!(run.feed.map(|f| (f.withheld, f.capped, f.last_action_at)), Some((false, true, Some(101))));
+        assert_eq!(run.actions.iter().map(|a| (a.seq, a.at, a.tool.as_str(), a.text.as_str())).collect::<Vec<_>>(), [(1, 101, "Bash", "ls")]);
+
+        let db = Connection::open(&path).unwrap();
+        let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {NEWEST_ACTIONS}")).unwrap();
+        let plan: Vec<String> = statement.query_map(params!["o/r", "CLM-7", "implement", 100, 500], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(plan.len(), 1, "{plan:?}");
+        assert!(plan[0].starts_with("SEARCH station_actions USING INDEX"), "{plan:?}");
     }
 
     /// The GUI server reads this file with its own SQL; renaming or dropping a column it needs fails here.

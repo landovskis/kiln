@@ -1,5 +1,6 @@
 //! The wire types shared by the Kiln GUI server and its browser client.
 
+pub mod activity;
 pub mod attention;
 pub mod fresh;
 pub mod health;
@@ -10,6 +11,7 @@ pub mod pipeline;
 pub mod place;
 pub mod run;
 
+pub use activity::*;
 pub use attention::*;
 pub use fresh::*;
 pub use health::*;
@@ -149,6 +151,49 @@ mod tests {
                 guards: vec![GuardVerdict { guard: "paths".into(), round: 1, verdict: "allow".into(), why: None }],
             }],
         });
+        round_trips(Running {
+            items: vec![
+                RunningItem {
+                    issue: "CLM-7".into(),
+                    name: "implement".into(),
+                    kind: RunningKind::Agent,
+                    started_at: 1,
+                    age_secs: 2,
+                    last_action_age_secs: Some(1),
+                    finished_waiting: false,
+                },
+                RunningItem {
+                    issue: "CLM-8".into(),
+                    name: "green".into(),
+                    kind: RunningKind::Gate,
+                    started_at: 1,
+                    age_secs: 2,
+                    last_action_age_secs: None,
+                    finished_waiting: true,
+                },
+                RunningItem {
+                    issue: "batch 1227-09".into(),
+                    name: "just test".into(),
+                    kind: RunningKind::Command,
+                    started_at: 1,
+                    age_secs: 2,
+                    last_action_age_secs: None,
+                    finished_waiting: false,
+                },
+            ],
+        });
+        for state in [AgentState::Running, AgentState::Ended(AttemptOutcome::Failed), AgentState::Unknown] {
+            round_trips(Activity {
+                issue: "CLM-9".into(),
+                station: "implement".into(),
+                state,
+                withheld: false,
+                capped: true,
+                earlier_not_shown: 3,
+                last_action_age_secs: Some(6),
+                actions: vec![ActionRow { seq: 4, at: 9, tool: "Bash".into(), text: "ls".into() }],
+            });
+        }
         round_trips(ApiError { error: "nope".into() });
     }
 }

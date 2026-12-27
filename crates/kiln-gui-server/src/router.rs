@@ -89,6 +89,11 @@ impl App {
                 Ok(id) if id > 0 => self.respond(views::run::run(self, id)),
                 _ => not_found(),
             },
+            ["", "api", "running"] => self.respond(views::running::running(self).map(Some)),
+            ["", "api", "agent", issue, station, started_at] => match (route_key(issue), route_key(station), timestamp(started_at)) {
+                (Some(issue), Some(station), Some(started_at)) => self.respond(views::activity::activity(self, &issue, &station, started_at)),
+                _ => not_found(),
+            },
             ["", "api", "issue", raw, "hidden-tests"] => hidden::respond(self, raw, req),
             ["", "api", "issue", raw] => match route_key(raw) {
                 Some(key) => self.respond(views::issue::issue(self, &key)),
@@ -134,6 +139,12 @@ pub(crate) fn route_key(raw: &str) -> Option<String> {
     let ok = !text.is_empty() && text.len() <= MAX_KEY && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
     // Dots are allowed in names, but a bare dot segment is a path trick.
     (ok && text != "." && text != "..").then_some(text)
+}
+
+/// A path segment that is a time: digits only, within `i64`.
+fn timestamp(raw: &str) -> Option<i64> {
+    // The digits are checked first: `parse` alone would take a leading `+`.
+    raw.bytes().all(|b| b.is_ascii_digit()).then(|| raw.parse().ok())?
 }
 
 pub(crate) fn json(status: u16, body: Vec<u8>) -> Resp {
@@ -236,6 +247,32 @@ mod tests {
     }
 
     #[test]
+    fn hostile_agent_paths_are_404() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        db.execute("INSERT INTO station_runs (repo, issue, station, started_at, expires_at) VALUES (?1, 'CLM-1', 'implement', 100, 20000)", [REPO]).unwrap();
+        let app = app(&dir);
+        assert_eq!(get(&app, "/api/agent/CLM-1/implement/100").0, 200);
+        let long = "A".repeat(5000);
+        let mut paths = Vec::new();
+        for key in ["../x", "%2e%2e%2fx", "%00", "%27%20OR%201%3D1", "'%20OR%201=1", "", "%", "%zz", "a%2Fb", "..", ".", "%22", long.as_str()] {
+            paths.push(format!("/api/agent/{key}/implement/100"));
+            paths.push(format!("/api/agent/CLM-1/{key}/100"));
+        }
+        for started_at in ["x", "-1", "+100", "", "100.0", "1%30", "9223372036854775808", long.as_str()] {
+            paths.push(format!("/api/agent/CLM-1/implement/{started_at}"));
+        }
+        for path in ["/api/agent", "/api/agent/CLM-1", "/api/agent/CLM-1/implement", "/api/agent/CLM-1/implement/100/x", "/api/running/x"] {
+            paths.push(path.to_string());
+        }
+        for path in paths {
+            let (status, body) = get(&app, &path);
+            assert_eq!(status, 404, "{path:.60}");
+            assert_eq!(body["error"], "not found");
+        }
+    }
+
+    #[test]
     fn route_key_decodes_once_and_validates() {
         let hundred = "k".repeat(100);
         let accepted = [("CLM-1", "CLM-1"), ("CLM%2D1", "CLM-1"), ("my%20site", "my site"), ("a.b_c", "a.b_c"), (hundred.as_str(), hundred.as_str())];
@@ -316,7 +353,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");

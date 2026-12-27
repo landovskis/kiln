@@ -3,6 +3,7 @@
 pub mod accept;
 pub mod accept_record;
 pub mod accept_verdict;
+pub mod activity;
 pub mod agent;
 pub mod approval;
 pub mod ci;
@@ -31,6 +32,7 @@ pub mod record;
 pub mod run;
 pub mod rust_text;
 pub mod sandbox;
+mod secret_scan;
 pub mod task;
 pub mod tracker;
 pub mod triage;

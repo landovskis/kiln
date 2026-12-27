@@ -1,4 +1,4 @@
-//! UTC time text from Unix seconds. No time zone data: the line records UTC.
+//! UTC time text from Unix seconds, and lengths of time. No time zone data: the line records UTC.
 
 /// A civil UTC date and time, to the minute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,11 @@ pub fn hhmm(secs: i64) -> String {
     format!("{:02}:{:02}", t.hour, t.minute)
 }
 
+/// "14:02:11".
+pub fn hhmmss(secs: i64) -> String {
+    format!("{}:{:02}", hhmm(secs), secs.rem_euclid(60))
+}
+
 /// "2024-02-29 13:52".
 pub fn date_hhmm(secs: i64) -> String {
     let t = Utc::from_unix(secs);
@@ -46,6 +51,17 @@ pub fn utc_text(secs: i64) -> String {
     format!("{} UTC", date_hhmm(secs))
 }
 
+/// A length of time in words: "6 s", "4 min 12 s", "1 h 03 min". The units read the same in French. A negative one is
+/// none.
+pub fn duration(secs: i64) -> String {
+    let secs = secs.max(0);
+    match (secs / 3_600, secs % 3_600 / 60, secs % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s:02} s"),
+        (h, m, _) => format!("{h} h {m:02} min"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +70,32 @@ mod tests {
     fn a_moment_is_shown_with_its_date_and_the_word_utc() {
         assert_eq!(utc_text(1_709_214_720), "2024-02-29 13:52 UTC");
         assert_eq!(utc_text(0), "1970-01-01 00:00 UTC");
+    }
+
+    #[test]
+    fn a_time_of_day_to_the_second() {
+        assert_eq!(hhmmss(1_709_215_331), "14:02:11");
+        assert_eq!(hhmmss(0), "00:00:00");
+        assert_eq!(hhmmss(-1), "23:59:59");
+    }
+
+    #[test]
+    fn durations_read_as_words() {
+        for (secs, text) in [
+            (6, "6 s"),
+            (252, "4 min 12 s"),
+            (3780, "1 h 03 min"),
+            (0, "0 s"),
+            (59, "59 s"),
+            (60, "1 min 00 s"),
+            (63, "1 min 03 s"),
+            (3_599, "59 min 59 s"),
+            (3_600, "1 h 00 min"),
+            (90_000, "25 h 00 min"),
+            (-5, "0 s"),
+        ] {
+            assert_eq!(duration(secs), text, "{secs}");
+        }
     }
 
     #[test]
