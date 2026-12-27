@@ -23,7 +23,7 @@ names (command, config, launchd service, docs) takes that name.
 - Server dependencies are declared for `cfg(not(target_arch = "wasm32"))`, and `server` and `command` are compiled
   only there. On wasm32, `main` is empty.
 - `index.html` names the library target for Trunk. The `test-support` feature and the `make_fixture` example stay.
-- `kiln-runtime`'s tests depend on `kiln-workbench`. They then also compile the front end's dependencies.
+- `kiln-runtime` does not depend on `kiln-workbench`; see below.
 
 | Today | Becomes |
 |---|---|
@@ -33,12 +33,27 @@ names (command, config, launchd service, docs) takes that name.
 | `scripts/build-gui.sh`, `just build-gui` | `scripts/build-workbench.sh`, `just build-workbench` |
 | `GuiConfig`, "the Kiln GUI" in comments and docs | `WorkbenchConfig`, "the Kiln workbench" |
 
+## The store contract
+
+Today `kiln-runtime`'s tests open the server's reader on a database the real store wrote, which needs a dependency on
+the server. `kiln-runtime` is to depend on `kiln-api` instead. It is a binary with no library target.
+
+1. **Schema in `kiln-api` (proposed):** `kiln_api::store` holds, as plain strings, the table definitions the server
+   reads and the two queries whose index use is tested. The store creates its tables from them, and so does the
+   server's `testdb`. `kiln-api` gains no dependency. Tables cannot drift apart. What is lost: no test writes with the
+   real store and reads with the real reader, so a disagreement about what a column holds could go unnoticed. Tests on
+   each side of the written and read values narrow that gap without closing it.
+2. Move those tests to `kiln-workbench`: keeps the round trip, but `kiln-runtime` needs a new library target and the
+   workbench's tests then depend on it.
+
+The index tests stay in `kiln-runtime`, against the real store and the shared queries.
+
 No fallback to the old names. `docs/coordinator.md` gets the upgrade steps: stop the old service, rename the config,
 point `static_dir` at `crates/kiln-workbench/dist`, rebuild, load the new plist.
 
 ## Checks
 
-`just check`, with the same number of tests passing before and after; `just policy-test` is unaffected. The built
+`just check`; every test that passes today is kept, or replaced as above; `just policy-test` is unaffected. The built
 page is opened from `kiln-workbench` on a fixture database.
 
 ## Left to the builder
