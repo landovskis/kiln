@@ -13,8 +13,8 @@ test:
     cargo test --workspace
 
 # Plants bugs and lists those no test catches (needs cargo-mutants; slow). `just mutants -f crates/kiln-core/src/claude.rs`
-mutants *args="-p kiln-core":
-    cargo mutants {{args}}
+mutants *args:
+    cargo mutants -p kiln-core {{args}}
 
 # Clippy over every target; a warning fails.
 lint:

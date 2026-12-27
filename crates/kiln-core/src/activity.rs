@@ -823,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_nothing_after_it_inside_quotes_or_backticks_hides_nothing() {
+    fn a_name_with_nothing_after_it_inside_quotes_or_brackets_hides_nothing() {
         for cmd in [
             r#"grep "(Cookie:" src"#,
             "-u``: ",
@@ -852,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn a_value_in_a_quoted_argument_stops_at_the_quote_that_closes_it() {
+    fn a_value_stops_where_its_quoting_or_word_ends() {
         shows(&[
             (r#"sh -c "x --password '" y"#, r#"sh -c "x --password [redacted]" y"#),
             (r#"sh -c "x --password (" y"#, r#"sh -c "x --password [redacted]" y"#),
@@ -874,6 +874,8 @@ mod tests {
 
     #[test]
     fn an_awkward_value_is_hidden_to_its_exact_end() {
+        // These record where hiding starts and stops today, so that a change to it is noticed. They are not all chosen
+        // behaviour: hiding more or less can be right, as long as no part of a secret shows.
         shows(&[
             ("$'-u: ", "$'-u: "),
             ("$'-u:: ", "$'-u:[redacted] "),
