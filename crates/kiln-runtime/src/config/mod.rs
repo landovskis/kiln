@@ -67,6 +67,9 @@ pub struct Config {
     pub caps_awaiting_approval: u32,
     pub rounds_accept: u32,
     pub worktrees: PathBuf,
+    /// The factory folder of this repository: `config.json`, the station prompts and the merge scripts. Canonical, and outside
+    /// every checkout, so that nothing a branch holds can change what Kiln reads or runs.
+    pub factory_dir: PathBuf,
     /// The repository's main checkout (the `--root`), where git's worktrees and branches are managed.
     pub main_checkout: PathBuf,
     /// `linear.states.done`.
@@ -507,6 +510,8 @@ use serde_json::Value;
 
 #[derive(Deserialize)]
 struct RawToml {
+    /// The factory folder of the one repository; with a `[workspace]` each `[[products.repos]]` names its own.
+    factory_dir: Option<String>,
     allowed_authors: Option<Vec<String>>,
     db_path: Option<PathBuf>,
     tracker_token_file: Option<PathBuf>,
@@ -550,6 +555,7 @@ struct RawProduct {
 struct RawProductRepo {
     repo: Option<String>,
     site: Option<String>,
+    factory_dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1425,16 +1431,36 @@ fn check_secret_file(key: &str, path: &Path, problems: &mut Vec<String>) {
 pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut problems = Vec::new();
 
-    let factory_path = root.join(".claude").join("factory").join("config.json");
-    let factory: Value = match std::fs::read_to_string(&factory_path) {
+    let raw: Option<RawToml> = match std::fs::read_to_string(kiln_toml) {
         Err(e) => {
-            problems.push(format!("{} cannot be read: {e}", factory_path.display()));
-            Value::Null
+            problems.push(format!("{} cannot be read: {e}", kiln_toml.display()));
+            None
         }
-        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
-            problems.push(format!("{} is not valid JSON: {e}", factory_path.display()));
-            Value::Null
-        }),
+        Ok(s) => match toml::from_str(&s) {
+            Ok(raw) => Some(raw),
+            Err(e) => {
+                problems.push(format!("{} is not valid: {e}", kiln_toml.display()));
+                None
+            }
+        },
+    };
+
+    let factory_dir = raw.as_ref().and_then(|raw| factory_dir(raw, root, &mut problems));
+    let factory: Value = match &factory_dir {
+        None => Value::Null,
+        Some(dir) => {
+            let path = dir.join("config.json");
+            match std::fs::read_to_string(&path) {
+                Err(e) => {
+                    problems.push(format!("{} cannot be read: {e}", path.display()));
+                    Value::Null
+                }
+                Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                    problems.push(format!("{} is not valid JSON: {e}", path.display()));
+                    Value::Null
+                }),
+            }
+        }
     };
     let f = &factory;
 
@@ -1480,20 +1506,6 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         implement_keys.push("linear.fallback must name the triage state first".to_string());
     }
     let states = StateNames { working: working.clone(), review: review.clone(), triage, done: done_state.clone() };
-
-    let raw: Option<RawToml> = match std::fs::read_to_string(kiln_toml) {
-        Err(e) => {
-            problems.push(format!("{} cannot be read: {e}", kiln_toml.display()));
-            None
-        }
-        Ok(s) => match toml::from_str(&s) {
-            Ok(raw) => Some(raw),
-            Err(e) => {
-                problems.push(format!("{} is not valid: {e}", kiln_toml.display()));
-                None
-            }
-        },
-    };
 
     let mut allowed_authors = Vec::new();
     let mut db_path = PathBuf::new();
@@ -1589,6 +1601,18 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         }
     }
 
+    // A folder inside a checkout is only known once `worktrees` has been read.
+    if let Some(dir) = &factory_dir {
+        let mut checkouts = vec![root.to_path_buf(), worktrees_dir(root, BESIDE_MAIN)];
+        checkouts.extend(workspace.as_ref().map(|w: &WorkspaceConfig| w.dir.clone()));
+        if !worktrees.is_empty() {
+            checkouts.push(worktrees_dir(root, &worktrees));
+        }
+        if checkouts.iter().any(|c| dir.starts_with(std::fs::canonicalize(c).unwrap_or_else(|_| c.clone()))) {
+            problems.push(format!("factory_dir {} is inside a checkout: a branch could change what Kiln reads and runs", dir.display()));
+        }
+    }
+
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -1600,6 +1624,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         caps_awaiting_approval,
         rounds_accept,
         worktrees: worktrees_dir(root, &worktrees),
+        factory_dir: factory_dir.unwrap_or_default(),
         main_checkout: root.to_path_buf(),
         done_state,
         feasible_label,
@@ -1632,6 +1657,41 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     })
 }
 
+/// The factory folder for the checkout at `root`: the top-level `factory_dir`, or with a `[workspace]` the one of the
+/// `[[products.repos]]` that `root` is a clone of. Canonical; `None` with the problem said.
+fn factory_dir(raw: &RawToml, root: &Path, problems: &mut Vec<String>) -> Option<PathBuf> {
+    let (key, value) = match &raw.workspace {
+        None => ("factory_dir".to_string(), raw.factory_dir.as_deref()),
+        Some(workspace) => {
+            let dir = workspace.dir.as_deref().unwrap_or_default();
+            if raw.factory_dir.is_some() {
+                problems.push("factory_dir: with a [workspace] give it on each [[products.repos]]".to_string());
+            }
+            let Some(repo) = crate::git::repos::repo_of_root(Path::new(dir), root) else {
+                problems.push(format!("{} is not a clone under the workspace {dir} (<dir>/<owner>/<name>/main), so it has no factory_dir", root.display()));
+                return None;
+            };
+            let entry = raw.products.iter().flat_map(|p| &p.repos).find(|r| r.repo.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&repo)));
+            (format!("factory_dir of the repository {repo} ([[products.repos]])"), entry.and_then(|r| r.factory_dir.as_deref()))
+        }
+    };
+    let Some(value) = value else {
+        problems.push(format!("{key} is missing"));
+        return None;
+    };
+    if !Path::new(value).is_absolute() {
+        problems.push(format!("{key} must be an absolute path"));
+        return None;
+    }
+    match std::fs::canonicalize(value) {
+        Ok(dir) if dir.is_dir() => Some(dir),
+        _ => {
+            problems.push(format!("{key} {value} is not a folder"));
+            None
+        }
+    }
+}
+
 /// Checks that the token file exists and that only its owner can use it. The
 /// token itself is never read here.
 fn check_token_file(path: &Path, problems: &mut Vec<String>) {
@@ -1648,6 +1708,7 @@ fn check_token_file(path: &Path, problems: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shared::testutil::{Fixture, factory_of};
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1678,11 +1739,8 @@ mod tests {
 }"#;
 
     /// A root holding the factory's config.json, and a token file with mode 0600.
-    fn setup() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let factory = dir.path().join(".claude/factory");
-        fs::create_dir_all(&factory).unwrap();
-        fs::write(factory.join("config.json"), FIXTURE).unwrap();
+    fn setup() -> (Fixture, PathBuf) {
+        let dir = Fixture::new(FIXTURE);
         let token = dir.path().join("token");
         fs::write(&token, "secret").unwrap();
         fs::set_permissions(&token, fs::Permissions::from_mode(0o600)).unwrap();
@@ -1691,8 +1749,91 @@ mod tests {
 
     fn toml_for(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("kiln.toml");
+        // A body with no factory_dir of its own names the fixture's; with a [workspace] each repository names one.
+        let named = body.contains("factory_dir") || body.contains("[workspace]");
+        let body = if named { body.to_string() } else { format!("factory_dir = \"{}\"\n{body}", factory_of(dir).display()) };
         fs::write(&path, body).unwrap();
         path
+    }
+
+    /// `kiln.toml` for `root` with `factory_dir` at `folder`.
+    fn toml_naming(root: &Path, token: &Path, folder: &str) -> PathBuf {
+        let path = root.join("kiln.toml");
+        fs::write(&path, format!("factory_dir = \"{folder}\"\n{}", good_toml(token))).unwrap();
+        path
+    }
+
+    #[test]
+    fn config_json_is_read_from_factory_dir_not_the_checkout() {
+        let (dir, token) = setup();
+        fs::create_dir_all(dir.path().join(".claude/factory")).unwrap();
+        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 9")).unwrap();
+        let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
+        assert_eq!(cfg.caps_in_flight, 5);
+        assert_eq!(cfg.factory_dir, factory_of(dir.path()).canonicalize().unwrap());
+    }
+
+    #[test]
+    fn a_missing_factory_dir_is_refused_by_name() {
+        let (dir, token) = setup();
+        let path = dir.path().join("kiln.toml");
+        fs::write(&path, good_toml(&token)).unwrap();
+        let problems = load(dir.path(), &path).unwrap_err().join("\n");
+        assert!(problems.contains("factory_dir is missing"), "{problems}");
+    }
+
+    #[test]
+    fn a_factory_dir_that_is_relative_or_no_folder_is_refused() {
+        let (dir, token) = setup();
+        let problems = load(dir.path(), &toml_naming(dir.path(), &token, "factory")).unwrap_err().join("\n");
+        assert!(problems.contains("factory_dir must be an absolute path"), "{problems}");
+        let problems = load(dir.path(), &toml_naming(dir.path(), &token, "/nowhere/at/all")).unwrap_err().join("\n");
+        assert!(problems.contains("is not a folder"), "{problems}");
+    }
+
+    #[test]
+    fn a_factory_dir_inside_a_checkout_is_refused() {
+        let (dir, token) = setup();
+        let inside = dir.path().join("inside");
+        fs::create_dir_all(&inside).unwrap();
+        fs::write(inside.join("config.json"), FIXTURE).unwrap();
+        // Named directly, and through a link that lies outside the checkout.
+        let link = factory_of(dir.path()).with_file_name("link");
+        std::os::unix::fs::symlink(&inside, &link).unwrap();
+        for folder in [&inside, &link] {
+            let problems = load(dir.path(), &toml_naming(dir.path(), &token, folder.to_str().unwrap())).unwrap_err().join("\n");
+            assert!(problems.contains("is inside a checkout"), "{problems}");
+        }
+    }
+
+    #[test]
+    fn a_workspace_takes_factory_dir_from_the_repository_of_the_root() {
+        let (dir, token) = setup();
+        let ws = dir.path().join("ws");
+        for repo in ["o/app", "o/site", "o/none"] {
+            fs::create_dir_all(ws.join(repo).join("main")).unwrap();
+        }
+        let other = factory_of(dir.path()).with_file_name("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 2")).unwrap();
+        let path = dir.path().join("kiln.toml");
+        fs::write(
+            &path,
+            format!(
+                "allowed_authors = [\"alex\"]\ndb_path = \"/var/kiln.db\"\ntracker_token_file = \"{}\"\n[workspace]\ndir = \"{}\"\n\
+                 [[products]]\nname = \"C\"\nteam = \"C\"\n[[products.repos]]\nrepo = \"o/app\"\nfactory_dir = \"{}\"\n\
+                 [[products.repos]]\nrepo = \"o/site\"\nfactory_dir = \"{}\"\n[[products.repos]]\nrepo = \"o/none\"\n",
+                token.display(),
+                ws.display(),
+                factory_of(dir.path()).display(),
+                other.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(load(&ws.join("o/app/main"), &path).expect("loads").caps_in_flight, 5);
+        assert_eq!(load(&ws.join("o/site/main"), &path).expect("loads").caps_in_flight, 2);
+        let problems = load(&ws.join("o/none/main"), &path).unwrap_err().join("\n");
+        assert!(problems.contains("factory_dir") && problems.contains("o/none") && problems.contains("is missing"), "{problems}");
     }
 
     fn good_toml(token: &Path) -> String {
@@ -1716,11 +1857,9 @@ mod tests {
     #[test]
     fn loads_the_committed_factory_config() {
         // The real file, not a copy.
-        let root = crate::shared::testutil::committed_root();
-        assert!(root.join(".claude/factory/config.json").is_file());
         let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &good_toml(&token));
-        let cfg = load(&root, &toml).expect("loads");
+        let body = format!("factory_dir = \"{}\"\n{}", crate::shared::testutil::committed_factory().display(), good_toml(&token));
+        let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
         assert_eq!(cfg.rounds_accept, 3);
         assert_eq!(cfg.caps_in_flight, 5);
     }
@@ -1745,9 +1884,10 @@ mod tests {
         let body = ws_body(
             &token,
             "[workspace]\ndir = \"/srv/ws\"\n[[products]]\nname = \"Cityloom\"\nteam = \"Cityloom\"\npaused_projects = [\"Docs\"]\n\
-             [[products.repos]]\nrepo = \"o/app\"\n[[products.repos]]\nrepo = \"o/site\"\nsite = \"https://a.example.org/\"\n",
-        );
-        let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("loads");
+             [[products.repos]]\nrepo = \"o/app\"\nfactory_dir = \"FACTORY\"\n[[products.repos]]\nrepo = \"o/site\"\nsite = \"https://a.example.org/\"\n",
+        )
+        .replace("FACTORY", factory_of(dir.path()).to_str().unwrap());
+        let cfg = load(Path::new("/srv/ws/o/app/main"), &toml_for(dir.path(), &body)).expect("loads");
         assert!(cfg.projects.is_empty(), "load reads no Linear: resolving is a later step");
         assert_eq!(cfg.workspace.unwrap().dir, PathBuf::from("/srv/ws"));
         assert_eq!(
@@ -1957,7 +2097,7 @@ mod tests {
     #[test]
     fn a_missing_feasible_label_is_a_problem() {
         let (dir, token) = setup();
-        let factory = dir.path().join(".claude/factory/config.json");
+        let factory = factory_of(dir.path()).join("config.json");
         fs::write(&factory, FIXTURE.replace("\"feasible\": \"feasible\",", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let problems = load(dir.path(), &toml).unwrap_err();
@@ -1967,7 +2107,7 @@ mod tests {
     #[test]
     fn a_missing_deploy_failed_label_is_one_problem_not_an_empty_name() {
         let (dir, token) = setup();
-        let factory = dir.path().join(".claude/factory/config.json");
+        let factory = factory_of(dir.path()).join("config.json");
         fs::write(&factory, FIXTURE.replace("\"deployFailed\": \"deploy-failed\",", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let problems = load(dir.path(), &toml).unwrap_err();
@@ -2035,7 +2175,7 @@ mod tests {
     #[test]
     fn every_problem_is_reported() {
         let (dir, _token) = setup();
-        let factory = dir.path().join(".claude/factory/config.json");
+        let factory = factory_of(dir.path()).join("config.json");
         let without_repo = FIXTURE.replace("\"repo\": \"alandovskis/cityloom\",", "");
         fs::write(&factory, without_repo).unwrap();
         let toml = toml_for(dir.path(), "allowed_authors = []\ndb_path = \"/var/kiln.db\"\n");
@@ -2471,7 +2611,7 @@ mod tests {
     #[test]
     fn a_missing_rounds_green_is_one_problem_for_the_implement_loop_only() {
         let (dir, token) = setup();
-        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"green\": 3, ", "")).unwrap();
+        fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"green\": 3, ", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("the other commands still load");
         assert_eq!(cfg.implement().unwrap_err(), ["rounds.green is missing"]);
@@ -2494,7 +2634,7 @@ mod tests {
     #[test]
     fn a_missing_rounds_red_is_reported() {
         let (dir, token) = setup();
-        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"red\": 3, ", "")).unwrap();
+        fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"red\": 3, ", "")).unwrap();
         let toml = toml_for(dir.path(), &good_toml(&token));
         let cfg = load(dir.path(), &toml).expect("the other commands still load");
         assert_eq!(cfg.implement().unwrap_err(), ["rounds.red is missing"]);
@@ -2559,7 +2699,7 @@ mod tests {
     #[test]
     fn a_bad_section_and_a_missing_key_are_both_reported() {
         let (dir, token) = setup();
-        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"evidenceBranch\": \"factory-evidence\"", "\"x\": 1")).unwrap();
+        fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"evidenceBranch\": \"factory-evidence\"", "\"x\": 1")).unwrap();
         let toml = toml_for(dir.path(), &implement_toml(&token, "heavy_limit = 0\n"));
         let cfg = load(dir.path(), &toml).expect("loads");
         assert_eq!(cfg.implement().unwrap_err(), ["implement.heavy_limit must be a whole number above 0", "github.evidenceBranch is missing"]);
@@ -2650,13 +2790,16 @@ mod tests {
         let files = sandbox_files();
         let f = files.path().display().to_string();
         let example = example_uncommented()
+            .replace("/srv/kiln/factory/cityloom-site", factory_of(dir.path()).to_str().unwrap())
+            .replace("/srv/kiln/factory/cityloom", factory_of(dir.path()).to_str().unwrap())
             .replace("/etc/kiln/tracker-token", &token.display().to_string())
             .replace("/etc/kiln/api-key", &format!("{f}/api-key"))
             .replace("/etc/kiln/proxy-admin-token", &format!("{f}/admin-token"))
             .replace("/etc/kiln/db-secret", &format!("{f}/db-secret"))
             .replace("/srv/kiln/policy", &format!("{f}/policy"));
         let toml = toml_for(dir.path(), &example);
-        let cfg = load(dir.path(), &toml).expect("the example loads");
+        let clone = Path::new("/srv/kiln/workspace/alandovskis/cityloom/main");
+        let cfg = load(clone, &toml).expect("the example loads");
         let sandbox = cfg.sandbox().expect("sandbox").expect("the example sets [sandbox]");
         assert_eq!(
             (sandbox.image.as_str(), sandbox.admin_port, sandbox.db_connection_limit, sandbox.db_statement_timeout_secs),

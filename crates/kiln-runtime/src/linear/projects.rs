@@ -65,6 +65,7 @@ mod tests {
     fn config(projects: Vec<ProjectConfig>) -> Config {
         Config {
             repo: "o/r".to_string(),
+            factory_dir: PathBuf::from("/f"),
             allowed_authors: vec![],
             place: PlaceConfig {
                 intake: "Todo".to_string(),

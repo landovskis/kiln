@@ -24,6 +24,7 @@ pub fn project_in(id: &str, team: &str) -> ProjectConfig {
 pub fn config(projects: Vec<ProjectConfig>) -> Config {
     Config {
         repo: "o/r".to_string(),
+        factory_dir: PathBuf::from("/f"),
         allowed_authors: vec![],
         place: PlaceConfig {
             intake: "Todo".to_string(),
@@ -196,6 +197,38 @@ pub fn product_of(repos: &[&str]) -> crate::config::ProductConfig {
 /// A plan record's comment body: the header, then the plan.
 pub fn plan_body(plan: &str) -> String {
     crate::intake::intake_text::plan(plan)
+}
+
+/// A checkout for a test and, beside it, its factory folder: a factory folder inside a checkout is refused.
+pub struct Fixture {
+    _outer: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Fixture {
+    pub fn new(config_json: &str) -> Fixture {
+        let outer = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(outer.path()).unwrap().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(factory_of(&root)).unwrap();
+        std::fs::write(factory_of(&root).join("config.json"), config_json).unwrap();
+        Fixture { _outer: outer, root }
+    }
+
+    /// The checkout.
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+}
+
+/// The factory folder beside the checkout at `root`.
+pub fn factory_of(root: &Path) -> PathBuf {
+    root.with_file_name("factory")
+}
+
+/// The factory folder this repository commits for CityLoom.
+pub fn committed_factory() -> PathBuf {
+    std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/cityloom")).unwrap()
 }
 
 /// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,

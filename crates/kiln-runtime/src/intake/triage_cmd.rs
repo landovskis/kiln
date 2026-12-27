@@ -470,18 +470,15 @@ mod tests {
     /// A repository root with the committed config.json (read by the real loader), a Kiln toml with `[runner]`,
     /// the triage agent file and the issue flow's texts.
     struct Fixture {
-        dir: tempfile::TempDir,
+        dir: crate::shared::testutil::Fixture,
         cfg: Config,
         store: Store,
     }
 
     fn fixture() -> Fixture {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let committed = crate::shared::testutil::committed_root();
-        let factory = dir.path().join(".claude/factory");
-        std::fs::create_dir_all(&factory).unwrap();
-        std::fs::copy(committed.join(".claude/factory/config.json"), factory.join("config.json")).unwrap();
+        let committed = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("config.json")).unwrap();
+        let dir = crate::shared::testutil::Fixture::new(&committed);
         std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
         std::fs::write(dir.path().join(AGENT_FILE), "---\nname: triage\n---\nJudge the issue.\n").unwrap();
         std::fs::create_dir_all(dir.path().join(".github")).unwrap();
@@ -490,12 +487,13 @@ mod tests {
         std::fs::write(&token, "lin_api_SECRET").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let toml = format!(
-            "allowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\ntracker_token_file = \"{1}\"\n\
+            "factory_dir = \"{2}\"\nallowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\ntracker_token_file = \"{1}\"\n\
              [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\n\
              [runner]\nmodel = \"claude-sonnet-5-5\"\ncpus = 2\nmemory = \"4g\"\ntimeout_seconds = 900\nsource_repo = \"/srv/repo\"\n\
              source_remote = \"https://example.com/o/r.git\"\nrestricted_uid = 2001\n",
             dir.path().display(),
-            token.display()
+            token.display(),
+            crate::shared::testutil::factory_of(dir.path()).display()
         );
         let toml_path = dir.path().join("kiln.toml");
         std::fs::write(&toml_path, toml).unwrap();
@@ -714,7 +712,7 @@ mod tests {
     fn compare_maps_feasible_needs_review_needs_setup_to_the_factory_labels() {
         let f = fixture();
         // The names are the committed config.json's, not literals of this program.
-        let committed: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.path().join(".claude/factory/config.json")).unwrap()).unwrap();
+        let committed: Value = serde_json::from_str(&std::fs::read_to_string(f.cfg.factory_dir.join("config.json")).unwrap()).unwrap();
         let name = |k: &str| committed["linear"]["labels"][k].as_str().unwrap().to_string();
         let (feasible, review, setup) = (name("feasible"), name("needsReview"), name("needsSetup"));
         let issues = FakeIssues { issues: vec![issue(1, &[&feasible]), issue(2, &[&review]), issue(3, &[&setup])], ..Default::default() };

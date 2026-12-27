@@ -574,9 +574,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(dir.path()).unwrap();
             let root = base.join("repo");
-            let factory = root.join(".claude/factory");
+            std::fs::create_dir_all(&root).unwrap();
+            let factory = crate::shared::testutil::factory_of(&root);
             std::fs::create_dir_all(&factory).unwrap();
-            let committed = crate::shared::testutil::committed_root().join(".claude/factory/config.json");
+            let committed = crate::shared::testutil::committed_factory().join("config.json");
             std::fs::copy(committed, factory.join("config.json")).unwrap();
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
@@ -585,8 +586,9 @@ mod tests {
             std::fs::write(
                 &config,
                 format!(
-                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\ntracker_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
+                    "factory_dir = \"{}\"\nallowed_authors = [\"u-1\"]\ndb_path = \"{}\"\ntracker_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
                      [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
+                    factory.display(),
                     base.join("state/kiln.db").display(),
                     token.display(),
                     base.join("integration").display()
@@ -716,7 +718,7 @@ mod tests {
         // The pass stops at the missing configuration, which a dry run reaches whatever holds the lock; it never
         // answers LockBusy and never creates the database.
         let w = World::new(true);
-        std::fs::remove_file(w.args.root.join(".claude/factory/config.json")).unwrap();
+        std::fs::remove_file(crate::shared::testutil::factory_of(&w.args.root).join("config.json")).unwrap();
         std::fs::create_dir_all(w.state()).unwrap();
         let _held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
