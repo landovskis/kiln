@@ -200,7 +200,8 @@ new `factory/cityloom/scripts/test_paths.py`
   an unchanged lock → the written lock parses equal to the base's;
   `forbidden`: `MODULE.bazel`, `bazel/crate.bzl`, `.bazelrc`, `.bazelversion`, `.bazelignore`, `REPO.bazel`,
   `third_party/BUILD.bazel`, `tools/bazel`, `user.bazelrc`, a new `x/y.bzl`; but not `bazel/slices.bzl`,
-  a `BUILD.bazel` or a `.rs` file. With `CITYLOOM_ROOT`: `main`'s three locks and module file check against
+  a `BUILD.bazel` or a `.rs` file; an added or renamed `x/y.scl` is forbidden too. A crates.io package is refused
+  when another lock or a base spec takes that name from git, or the module annotates it (`-` and `_` alike). With `CITYLOOM_ROOT`: `main`'s three locks and module file check against
   themselves. Also: a lock's root `direct-cargo-bazel-deps` with a changed dependency list is accepted; a second
   sourceless package, a root with a source or another version, or a root dependency naming no package is rejected;
   `package_alias = "a b"` or one starting with `-` is rejected; the written lock of `main`'s is byte for byte
@@ -361,6 +362,8 @@ new `factory/cityloom/scripts/test_paths.py`
   exec order is npm ci (as today), `check_fetch.py ... --out /work/fetch`, `bazel mod deps` and `check_fetch.py --verify /work/fetch` (prove live that
   this rewrites a stale lock and runs no crate's patch; if it does not, stop and report), then `bazel fetch ...` with
   workdir `/work/fetch`,
+  (a failing `mod deps` or first `--verify` ends the job before any fetch, in stations too; a branch with a forgotten
+  repin that adds a patched name is the repeatable live check, with a marker showing no patch ran),
   then `bazel build --nobuild` for rustfmt, wasm, release-wasm and every hub target (labels from `bazel query`,
   matched against `@crates[_web|_server]//:[A-Za-z0-9_.+-]+`, passed by `--target_pattern_file`), then
   `check_fetch.py --verify /work/fetch`, network none, then `common --nofetch` written to the user's home bazelrc, then the gate with

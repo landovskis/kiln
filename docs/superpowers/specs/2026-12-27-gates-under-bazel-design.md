@@ -105,7 +105,7 @@ For each job, before the network is closed:
    name packages of the same lock. No crates.io package may have the name of a crate that any base lock or spec takes
    from git, or that the module file annotates: `main`'s patch scripts run on a crate chosen by name.
 4. Refuse if the branch changes `MODULE.bazel`, `bazel/**` (except `slices.bzl`, below), `.bazelrc`, `.bazelversion`,
-   `.bazelignore`, `REPO.bazel`, `third_party/BUILD.bazel`, `tools/**`, adds a `.bzl` file anywhere, or tracks a
+   `.bazelignore`, `REPO.bazel`, `third_party/BUILD.bazel`, `tools/**`, adds a `.bzl` or `.scl` file anywhere, or tracks a
    `user.bazelrc`. The message says that a person has to make this change.
 5. **Write** the dependency files into the fetch tree from the parsed values: the base's `crates.MODULE.bazel` with its
    specs replaced by generated ones, and lock files serialized anew in cargo's own layout. No byte of the branch is copied. Python and Starlark
