@@ -238,13 +238,35 @@ pub fn redact_except(text: &str, secrets: &[String], commits: &[&str]) -> String
     out
 }
 
-/// Replaces each known secret value exactly.
+/// Replaces each known secret value exactly. All are found in the text as it stands before any is replaced, so that
+/// secrets inside or across one another leave no part behind.
 pub(crate) fn replace_known(text: &str, secrets: &[String]) -> String {
-    let mut text = text.to_string();
+    let mut spans = Vec::new();
     for secret in secrets.iter().filter(|s| !s.is_empty()) {
-        text = text.replace(secret.as_str(), REDACTED);
+        // A secret can start again inside its own occurrence, so the search goes on one character further.
+        let step = secret.chars().next().map_or(1, char::len_utf8);
+        let mut from = 0;
+        while let Some(at) = text[from..].find(secret.as_str()).map(|i| from + i) {
+            spans.push(at..at + secret.len());
+            from = at + step;
+        }
     }
-    text
+    spans.sort_by_key(|span| span.start);
+
+    let mut out = String::new();
+    let mut done = 0;
+    let mut spans = spans.into_iter().peekable();
+    while let Some(mut span) = spans.next() {
+        // Only what overlaps is one secret on the screen: two that merely touch stay two.
+        while let Some(next) = spans.next_if(|next| next.start < span.end) {
+            span.end = span.end.max(next.end);
+        }
+        out.push_str(&text[done..span.start]);
+        out.push_str(REDACTED);
+        done = span.end;
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 /// The byte ranges [`redact_except`] hides by their shape or the keyword before them, in order.
@@ -466,6 +488,15 @@ mod tests {
             let wrapped = format!(r#"{{"type":"result","is_error":true,"result":{text:?}}}"#);
             assert!(!reason_of(&wrapped).contains(secret), "{wrapped}");
         }
+    }
+
+    #[test]
+    fn known_secrets_inside_or_across_one_another_leave_no_part_behind() {
+        let hidden = |text: &str, secrets: &[&str]| redact(text, &secrets.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(hidden("run zz-abcdEFGH-yy now", &["abcdEFGH", "zz-abcdEFGH-yy"]), "run [redacted] now");
+        assert_eq!(hidden("run abcdEFGHijkl now", &["abcdEFGH", "EFGHijkl"]), "run [redacted] now");
+        assert_eq!(hidden("run abababababab! now", &["abababab"]), "run [redacted]! now");
+        assert_eq!(hidden("run abcdEFGHabcdEFGH now", &["abcdEFGH"]), "run [redacted][redacted] now");
     }
 
     #[test]
