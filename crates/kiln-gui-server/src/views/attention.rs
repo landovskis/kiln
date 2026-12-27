@@ -40,8 +40,7 @@ pub(crate) fn check_rows(app: &App, rows: &[&DecisionRow]) -> Vec<AttentionRow> 
 pub(crate) fn no_action_rows(app: &App, rows: &[&DecisionRow]) -> Result<Vec<AttentionRow>, ReadError> {
     let mut no_action = Vec::new();
     for row in rows.iter().filter(|r| super::in_flight(r) && r.owner == Owner::Implement) {
-        let latest = app.reader.attempts(&app.config.repo, &row.identifier)?.pop();
-        if latest.is_some_and(|a| a.outcome == "limit_reached") {
+        if app.reader.latest_outcome(&app.config.repo, &row.identifier)?.as_deref() == Some("limit_reached") {
             no_action.push(AttentionRow {
                 key: Some(row.identifier.clone()),
                 title: "Waiting for the provider".into(),

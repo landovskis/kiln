@@ -319,6 +319,15 @@ impl Reader {
         })
     }
 
+    /// How the issue's attempt that started last ended.
+    pub fn latest_outcome(&self, repo: &str, key: &str) -> Result<Option<String>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db.prepare("SELECT outcome FROM station_attempts WHERE repo = ?1 AND issue = ?2 ORDER BY started_at DESC, id DESC LIMIT 1")?;
+            let mut rows = stmt.query_map(params![repo, key], |r| r.get(0))?;
+            rows.next().transpose()
+        })
+    }
+
     /// The newest `limit` attempts of any issue of `repo`, newest first.
     pub fn recent_attempts(&self, repo: &str, limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -533,6 +542,23 @@ mod tests {
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
         assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
+    }
+
+    #[test]
+    fn latest_outcome_is_that_of_the_attempt_started_last_in_this_repo() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        let reader = Reader::open(&dir.db());
+        assert_eq!(reader.latest_outcome("o/r", "CLM-1"), Ok(None));
+        for (repo, outcome, started) in [("o/r", "failed", 10), ("o/r", "limit_reached", 30), ("o/r", "succeeded", 20), ("x/y", "failed", 40)] {
+            db.execute(
+                "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+                 VALUES (?1, 'CLM-1', 'implement', 'p', 'x', ?2, 'd', ?3, ?3)",
+                rusqlite::params![repo, outcome, started],
+            )
+            .unwrap();
+        }
+        assert_eq!(reader.latest_outcome("o/r", "CLM-1"), Ok(Some("limit_reached".to_string())));
     }
 
     #[test]

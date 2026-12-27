@@ -108,8 +108,8 @@ impl OverviewVm {
         OverviewVm {
             unlisted: match overview.unlisted_issues {
                 0 => None,
-                1 => Some("1 issue is in a project this GUI is not set up for.".to_string()),
-                n => Some(format!("{n} issues are in projects this GUI is not set up for.")),
+                1 => Some("1 issue is in a project that is not listed in kiln-gui.toml.".to_string()),
+                n => Some(format!("{n} issues are in projects that are not listed in kiln-gui.toml.")),
             },
             no_projects: overview.projects.is_empty().then_some("No projects are set up in kiln-gui.toml."),
             freshness: freshness(&overview.fresh),
@@ -212,9 +212,9 @@ mod tests {
         let mut overview = sample::overview();
         assert_eq!(OverviewVm::from_api(&overview).unlisted, None);
         overview.unlisted_issues = 1;
-        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project this GUI is not set up for."));
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project that is not listed in kiln-gui.toml."));
         overview.unlisted_issues = 3;
-        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects this GUI is not set up for."));
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects that are not listed in kiln-gui.toml."));
     }
 
     #[test]
