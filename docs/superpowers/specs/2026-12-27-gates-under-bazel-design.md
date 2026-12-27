@@ -169,7 +169,8 @@ Implement and plan refuse a `tests` issue that is already marked. Kiln's Rust co
 
 ### Import rules
 
-`GUARDED` (in `gate.py` and `import_check.rs`) becomes: the test files as now; `.github/**`, `scripts/**`, `.claude/**`;
+`GUARDED` (in `gate.py` and `import_check.rs`) becomes: the test files as now; `.github/**`, `scripts/**`, `.claude/**`,
+`.kiln/**` (Kiln runs its hooks on the host);
 `bazel/**`, `.bazelrc`, `.bazelversion`, `.bazelignore`, `REPO.bazel`, `user.bazelrc`, `MODULE.bazel`,
 `third_party/BUILD.bazel`, `tools/**`, `justfile`;
 `crates/cityloom_editor/src/*_guard.rs`, `crates/cityloom_editor/src/guard_sources.rs` and
