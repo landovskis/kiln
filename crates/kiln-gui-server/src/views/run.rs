@@ -1,25 +1,22 @@
 //! `GET /api/run/{id}`.
 
-use kiln_api::{Run, fresh};
+use kiln_api::Run;
 
+use super::{freshness, project_name};
 use crate::reader::ReadError;
 use crate::router::App;
 
-/// `Ok(None)` when the store holds no run of this repository with that id.
+/// `Ok(None)` when the store holds no run of a catalogued repository with that id.
 pub fn run(app: &App, id: i64) -> Result<Option<Run>, ReadError> {
-    let repo = &app.config.repo;
-    let Some(summary) = app.reader.run(std::slice::from_ref(repo), id)? else {
+    let catalog = app.reader.catalog()?;
+    let repos = catalog.repos();
+    let Some(summary) = app.reader.run(&repos, id)? else {
         return Ok(None);
     };
     let tasks = app.reader.run_tasks(id)?;
-    let project = app
-        .reader
-        .decision_history(std::slice::from_ref(repo), &summary.item)?
-        .last()
-        .and_then(|row| app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id))
-        .map(|p| p.name.clone());
-    let newest = app.reader.newest_decision_at(repo)?;
-    Ok(Some(Run { fresh: fresh(newest, app.now(), app.config.stale_after_secs), summary, project, tasks }))
+    let history = app.reader.decision_history(&repos, &summary.item)?;
+    let project = history.last().and_then(|row| project_name(&catalog, row)).map(str::to_string);
+    Ok(Some(Run { fresh: freshness(app, &catalog, &repos), summary, project, tasks }))
 }
 
 #[cfg(test)]

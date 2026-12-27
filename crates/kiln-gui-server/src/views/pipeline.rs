@@ -1,30 +1,31 @@
 //! `GET /api/pipeline/{project}`.
 
-use kiln_api::{Column, IssueCard, Pipeline, PipelineColumn, fresh, waits_for_person};
+use kiln_api::{Column, IssueCard, Pipeline, PipelineColumn, waits_for_person};
 
-use super::waiting_detail;
+use super::{freshness, waiting_detail};
 use crate::reader::ReadError;
 use crate::router::App;
 
 const COLUMNS: [Column; 8] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy, Column::HandedBack, Column::Done, Column::Other];
 
-/// `Ok(None)` when no configured project has that name.
+/// `Ok(None)` when no catalogued project has that name.
 pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError> {
-    let Some(entry) = app.config.projects.iter().find(|p| p.name == project) else {
+    let catalog = app.reader.catalog()?;
+    let Some(entry) = catalog.projects.iter().find(|p| p.name == project) else {
         return Ok(None);
     };
-    let repo = &app.config.repo;
-    let rows = app.reader.latest_decisions(std::slice::from_ref(repo))?;
-    let mut last_runs = app.reader.latest_run_per_item(std::slice::from_ref(repo))?;
+    let repos = catalog.repos_of(&entry.product);
+    let rows = app.reader.latest_decisions(&catalog.repos())?;
+    let mut last_runs = app.reader.latest_run_per_item(&repos)?;
     let mut columns = Vec::new();
     for column in COLUMNS {
         let last_run = match column.phase() {
-            Some(phase) => app.reader.latest_run_of_phase(std::slice::from_ref(repo), phase)?,
+            Some(phase) => app.reader.latest_run_of_phase(&repos, phase)?,
             None => None,
         };
         columns.push(PipelineColumn { column, last_run, cards: Vec::new() });
     }
-    for row in rows.into_iter().filter(|r| r.project_id == entry.tracker_project_id) {
+    for row in rows.into_iter().filter(|r| r.project_id == entry.project_id) {
         let column = row.place.column();
         let card = IssueCard {
             waits_for: waits_for_person(&row.place, row.owner).map(|w| waiting_detail(w).to_string()),
@@ -40,8 +41,7 @@ pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError>
             c.cards.push(card);
         }
     }
-    let newest = app.reader.newest_decision_at(repo)?;
-    Ok(Some(Pipeline { fresh: fresh(newest, app.now(), app.config.stale_after_secs), project: entry.name.clone(), columns }))
+    Ok(Some(Pipeline { fresh: freshness(app, &catalog, &repos), project: entry.name.clone(), columns }))
 }
 
 #[cfg(test)]

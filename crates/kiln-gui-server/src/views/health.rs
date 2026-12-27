@@ -2,9 +2,10 @@
 
 use std::cmp::Reverse;
 
-use kiln_api::{Health, PassNote, QueueRow, SweepState, WebhookState, fresh};
+use kiln_api::{Health, PassNote, QueueRow, SweepState, WebhookState};
 
-use super::{intake_summary, merge_summary, plan_summary, utc};
+use super::{freshness, intake_summary, merge_summary, plan_summary, utc};
+use crate::catalog::Catalog;
 use crate::daemon::{DaemonMeta, LoopRow, SourceRow, WakeRow};
 use crate::reader::ReadError;
 use crate::router::App;
@@ -53,9 +54,9 @@ fn reason_words(reason: &str) -> String {
     }
 }
 
-fn queue_row(app: &App, w: &WakeRow) -> QueueRow {
+fn queue_row(catalog: &Catalog, w: &WakeRow) -> QueueRow {
     let project = match &w.project {
-        Some(id) => app.config.projects.iter().find(|p| &p.tracker_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
+        Some(id) => catalog.project(id).map_or_else(|| id.clone(), |p| p.name.clone()),
         None => "every project".to_string(),
     };
     let when = match w.taken_at {
@@ -96,20 +97,21 @@ pub fn health(app: &App) -> Result<Health, ReadError> {
         .collect();
     passes.sort_by_key(|p| Reverse(p.ended_at));
     passes.truncate(PASS_LIMIT);
+    let catalog = app.reader.catalog()?;
     let meta = app.reader.daemon_meta()?;
     let loops = app.reader.daemon_loops()?;
     // The daemon writes `started_at` when it starts; a loop row alone also shows one ran here.
     let ran = meta.started_at.is_some() || !loops.is_empty();
     let mut unrecorded = vec![NO_PROVIDERS.to_string()];
     let (queue, webhooks, sweep) = if ran {
-        let queue = app.reader.pending_wakeups(QUEUE_LIMIT)?.iter().map(|w| queue_row(app, w)).collect();
+        let queue = app.reader.pending_wakeups(QUEUE_LIMIT)?.iter().map(|w| queue_row(&catalog, w)).collect();
         (queue, webhooks(&app.reader.hook_sources()?), Some(sweep(&meta, &loops)))
     } else {
         unrecorded.extend(["Queue", "Webhooks", "Sweep"].iter().map(|name| format!("{name}: {NO_DAEMON}")));
         (Vec::new(), Vec::new(), None)
     };
     Ok(Health {
-        fresh: fresh(app.reader.newest_decision_at(&app.config.repo)?, app.now(), app.config.stale_after_secs),
+        fresh: freshness(app, &catalog, &catalog.repos()),
         providers: Vec::new(),
         queue,
         webhooks,

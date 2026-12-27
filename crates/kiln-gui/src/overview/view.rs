@@ -187,7 +187,7 @@ mod tests {
         let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
         let at = |part: &str| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"));
         assert!(at("Last recorded") < at("the running list"), "{h}");
-        assert!(at("not set up for") < at("the running list"), "{h}");
+        assert!(at("Kiln does not run") < at("the running list"), "{h}");
     }
 
     #[test]
@@ -319,14 +319,14 @@ mod tests {
     #[test]
     fn the_unlisted_note_and_the_no_projects_text_show_only_when_they_apply() {
         let plain = said(&render(&sample::overview()));
-        assert!(!plain.contains("not set up for") && !plain.contains("No projects are set up"), "{plain}");
+        assert!(!plain.contains("Kiln does not run") && !plain.contains("No products are recorded"), "{plain}");
         let mut o = sample::overview();
         o.unlisted_issues = 2;
         let text = said(&render(&o));
-        assert!(text.contains("2 issues are in projects this GUI is not set up for."), "{text}");
+        assert!(text.contains("2 issues are in projects Kiln does not run."), "{text}");
         o.projects.clear();
         let text = said(&render(&o));
-        assert!(text.contains("No projects are set up in kiln-gui.toml."), "{text}");
+        assert!(text.contains("No products are recorded yet."), "{text}");
     }
 
     #[test]

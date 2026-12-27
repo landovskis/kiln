@@ -1,8 +1,9 @@
 //! `GET /api/attention`.
 
-use kiln_api::{Attention, AttentionRow, Link, Owner, PlaceName, Waiting, fresh, waits_for_person};
+use kiln_api::{Attention, AttentionRow, Link, Owner, PlaceName, Waiting, waits_for_person};
 
-use super::{project_name, unlisted_issues, utc, waiting_detail};
+use super::{freshness, project_name, utc, waiting_detail};
+use crate::catalog::Catalog;
 use crate::reader::{DecisionRow, ReadError};
 use crate::router::App;
 
@@ -14,9 +15,10 @@ fn issue_link(key: &str) -> Link {
     link("Open issue", format!("#/issue/{key}"))
 }
 
-/// The latest decision of each issue of a configured project.
-pub(crate) fn configured_rows(app: &App) -> Result<Vec<DecisionRow>, ReadError> {
-    Ok(app.reader.latest_decisions(std::slice::from_ref(&app.config.repo))?.into_iter().filter(|r| project_name(app, r).is_some()).collect())
+/// The latest decision of each issue of a catalogued project, and how many issues belong to none.
+fn catalogued_rows(app: &App, catalog: &Catalog) -> Result<(Vec<DecisionRow>, usize), ReadError> {
+    let (rows, unlisted): (Vec<_>, Vec<_>) = app.reader.latest_decisions(&catalog.repos())?.into_iter().partition(|r| project_name(catalog, r).is_some());
+    Ok((rows, unlisted.len()))
 }
 
 /// The rows of everything handed back or awaiting approval, as the attention page lists them.
@@ -34,8 +36,9 @@ pub(crate) fn decide_rows(rows: &[DecisionRow]) -> Vec<AttentionRow> {
 }
 
 pub fn attention(app: &App) -> Result<Attention, ReadError> {
-    let rows = configured_rows(app)?;
-    let fresh = fresh(app.reader.newest_decision_at(&app.config.repo)?, app.now(), app.config.stale_after_secs);
+    let catalog = app.reader.catalog()?;
+    let (rows, unlisted) = catalogued_rows(app, &catalog)?;
+    let fresh = freshness(app, &catalog, &catalog.repos());
     let decide = decide_rows(&rows);
 
     let mut check: Vec<AttentionRow> = rows
@@ -56,15 +59,14 @@ pub fn attention(app: &App) -> Result<Attention, ReadError> {
             link: link("Open health", "#/health".into()),
         });
     }
-    let unlisted = unlisted_issues(app)?;
     if unlisted > 0 {
         check.push(AttentionRow {
             key: None,
-            title: "Issues in a project this GUI is not set up for".into(),
+            title: "Issues in a project Kiln does not run".into(),
             detail: if unlisted == 1 {
-                "1 issue belongs to a project that is not listed in kiln-gui.toml. It is not shown anywhere else.".into()
+                "1 issue belongs to a project Kiln does not run. It is not shown anywhere else.".into()
             } else {
-                format!("{unlisted} issues belong to a project that is not listed in kiln-gui.toml. They are not shown anywhere else.")
+                format!("{unlisted} issues belong to a project Kiln does not run. They are not shown anywhere else.")
             },
             link: link("Open health", "#/health".into()),
         });
@@ -79,7 +81,8 @@ pub fn attention(app: &App) -> Result<Attention, ReadError> {
 
     let mut no_action = Vec::new();
     for row in rows.iter().filter(|r| super::in_flight(r) && r.owner == Owner::Implement) {
-        let latest = app.reader.attempts(std::slice::from_ref(&app.config.repo), &row.identifier)?.pop();
+        let product = catalog.project(&row.project_id).map(|p| p.product.as_str()).unwrap_or_default();
+        let latest = app.reader.attempts(&catalog.repos_of(product), &row.identifier)?.pop();
         if latest.is_some_and(|a| a.outcome == "limit_reached") {
             no_action.push(AttentionRow {
                 key: Some(row.identifier.clone()),
@@ -184,8 +187,8 @@ mod tests {
         assert!(a.decide.is_empty() && a.no_action.is_empty());
         assert_eq!(a.check.len(), 1);
         let row = &a.check[0];
-        assert_eq!(row.title, "Issues in a project this GUI is not set up for");
-        assert_eq!(row.detail, "2 issues belong to a project that is not listed in kiln-gui.toml. They are not shown anywhere else.");
+        assert_eq!(row.title, "Issues in a project Kiln does not run");
+        assert_eq!(row.detail, "2 issues belong to a project Kiln does not run. They are not shown anywhere else.");
         assert_eq!((row.key.as_deref(), row.link.href.as_str()), (None, "#/health"));
         let text = serde_json::to_string(&a).unwrap();
         assert!(!text.contains("other") && !text.contains("secret title") && !text.contains("CLM-1"), "{text}");
@@ -202,7 +205,7 @@ mod tests {
         put(&db, "other", "CLM-1", "Plan", "intake", 9_000, None);
         let a = body(&app(&dir));
         assert_eq!(a.check.len(), 1);
-        assert_eq!(a.check[0].detail, "1 issue belongs to a project that is not listed in kiln-gui.toml. It is not shown anywhere else.");
+        assert_eq!(a.check[0].detail, "1 issue belongs to a project Kiln does not run. It is not shown anywhere else.");
         assert_eq!(a.decide.len(), 1, "waiting rows of configured projects stay");
     }
 }

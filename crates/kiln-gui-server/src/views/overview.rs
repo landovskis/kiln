@@ -1,16 +1,18 @@
 //! `GET /api/overview`.
 
-use kiln_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use kiln_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, waits_for_person};
 
-use super::{in_flight, limits, waiting_detail};
+use super::{freshness, in_flight, limits, waiting_detail};
 use crate::reader::ReadError;
 use crate::router::App;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
-    let rows = app.reader.latest_decisions(std::slice::from_ref(&app.config.repo))?;
+    let catalog = app.reader.catalog()?;
+    let repos = catalog.repos();
+    let rows = app.reader.latest_decisions(&repos)?;
     let running = app.reader.running_steps(app.now())?;
-    let stations = app.reader.running_stations(std::slice::from_ref(&app.config.repo), app.now())?;
-    let attempts = app.reader.recent_attempts(std::slice::from_ref(&app.config.repo), 500)?;
+    let stations = app.reader.running_stations(&repos, app.now())?;
+    let attempts = app.reader.recent_attempts(&repos, 500)?;
     // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
     let task_of = |key: &str| -> Option<String> {
         if let Some(run) = stations.iter().find(|s| s.issue == key) {
@@ -21,16 +23,21 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
         attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
     };
-    let mut projects: Vec<ProjectSummary> = app
-        .config
-        .projects
+    // A product of several repositories has each project once per repository.
+    let mut listed: Vec<&crate::catalog::CatalogProject> = Vec::new();
+    for p in &catalog.projects {
+        if !listed.iter().any(|l| l.project_id == p.project_id) {
+            listed.push(p);
+        }
+    }
+    let mut projects: Vec<ProjectSummary> = listed
         .iter()
         .map(|p| ProjectSummary { name: p.name.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
         .collect();
     let mut waiting = Vec::new();
     let mut unlisted_issues = 0;
     for row in &rows {
-        let Some(i) = app.config.projects.iter().position(|p| p.tracker_project_id == row.project_id) else {
+        let Some(i) = listed.iter().position(|p| p.project_id == row.project_id) else {
             unlisted_issues += 1;
             continue;
         };
@@ -54,8 +61,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
     }
     let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
-    let newest = app.reader.newest_decision_at(&app.config.repo)?;
-    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, unlisted_issues })
+    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, unlisted_issues })
 }
 
 #[cfg(test)]
@@ -207,7 +213,7 @@ mod tests {
         assert_eq!(o.limits.merging, None);
         assert_eq!(o.limits.heavy_builds, None);
         assert!(o.waiting.is_empty());
-        assert_eq!(o.projects.len(), 3);
+        assert!(o.projects.is_empty());
         assert_eq!(o.fresh, kiln_api::Fresh { as_of: None, stale: true });
     }
 
@@ -239,6 +245,9 @@ mod tests {
     fn an_old_row_without_a_title_still_lists() {
         let dir = TempDir::new();
         let db = crate::testdb::old(&dir.db());
+        crate::testdb::add_catalog(&db);
+        crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
+        crate::testdb::catalog_project(&db, "o/r", "p1", "Cityloom", "cityloom", false);
         db.execute(
             "INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'WaitingForPerson', 'implement', 100)",
             [],

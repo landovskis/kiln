@@ -19,19 +19,11 @@ pub const PR_LIMIT: u32 = 5;
 const MAX_KEY: usize = 100;
 
 pub struct GuiConfig {
-    pub repo: String,
-    pub projects: Vec<ProjectEntry>,
     /// Default 1800.
     pub stale_after_secs: i64,
     pub heavy_builds: Option<u32>,
     /// Where the hidden-test token is read from; the binary calls `hidden::load_token` on it.
     pub hidden_token_file: Option<PathBuf>,
-}
-
-pub struct ProjectEntry {
-    pub name: String,
-    pub tracker_project_id: String,
-    pub paused: bool,
 }
 
 pub struct App {
@@ -173,12 +165,6 @@ pub(crate) mod support {
 
     pub fn config() -> GuiConfig {
         GuiConfig {
-            repo: REPO.into(),
-            projects: vec![
-                ProjectEntry { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false },
-                ProjectEntry { name: "my site".into(), tracker_project_id: "p2".into(), paused: true },
-                ProjectEntry { name: "third".into(), tracker_project_id: "p3".into(), paused: false },
-            ],
             stale_after_secs: 1800,
             heavy_builds: None,
             hidden_token_file: None,
@@ -189,8 +175,14 @@ pub(crate) mod support {
         App::new(Reader::open(&dir.db()), config(), 4321, Box::new(|| NOW))
     }
 
+    /// A full store with the catalog the tests share: one repository, the product `Cityloom` and its three projects.
     pub fn db(dir: &TempDir) -> rusqlite::Connection {
-        testdb::full(&dir.db())
+        let db = testdb::full(&dir.db());
+        testdb::catalog_repo(&db, REPO, true, (5, 5), None);
+        for (id, name, paused) in [("p1", "cityloom", false), ("p2", "my site", true), ("p3", "third", false)] {
+            testdb::catalog_project(&db, REPO, id, "Cityloom", name, paused);
+        }
+        db
     }
 
     pub fn put(db: &rusqlite::Connection, project: &str, key: &str, place: &str, owner: &str, at: i64, title: Option<&str>) {
@@ -200,6 +192,8 @@ pub(crate) mod support {
             rusqlite::params![REPO, project, key, place, owner, at, title],
         )
         .unwrap();
+        // The recording pass that wrote the row also recorded its repository.
+        db.execute("UPDATE catalog_repos SET recorded_at = MAX(COALESCE(recorded_at, 0), ?1)", [at]).unwrap();
     }
 
     pub fn put_attempt(db: &rusqlite::Connection, issue: &str, outcome: &str, ended: i64) {

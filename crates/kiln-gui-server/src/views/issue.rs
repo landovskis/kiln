@@ -1,7 +1,8 @@
 //! `GET /api/issue/{key}`.
 
-use kiln_api::{Attempt, AttemptOutcome, DeployStep, HiddenTestsAccess, Issue, PlacePoint, fresh};
+use kiln_api::{Attempt, AttemptOutcome, DeployStep, HiddenTestsAccess, Issue, PlacePoint};
 
+use super::freshness;
 use crate::reader::ReadError;
 use crate::router::App;
 
@@ -17,21 +18,23 @@ pub(crate) fn outcome(text: &str) -> AttemptOutcome {
     }
 }
 
-/// `Ok(None)` when no configured project has a decision for that key.
+/// `Ok(None)` when no catalogued project has a decision for that key.
 pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
-    let repo = &app.config.repo;
-    let history: Vec<_> =
-        app.reader.decision_history(std::slice::from_ref(repo), key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.tracker_project_id == r.project_id)).collect();
-    let Some(latest) = history.last() else {
+    let catalog = app.reader.catalog()?;
+    let mut history: Vec<_> = app.reader.decision_history(&catalog.repos(), key)?.into_iter().filter(|r| catalog.project(&r.project_id).is_some()).collect();
+    let Some(latest) = history.last().cloned() else {
         return Ok(None);
     };
-    let entry = app.config.projects.iter().find(|p| p.tracker_project_id == latest.project_id);
+    let entry = catalog.project(&latest.project_id);
     let project = entry.map(|p| p.name.clone()).unwrap_or_default();
-    let place_history =
-        history.iter().filter(|r| r.project_id == latest.project_id).map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
+    // Intake and plan run in the primary, the rest wherever the plan says: the whole story is all the product's.
+    let repos = catalog.repos_of(entry.map_or("", |p| p.product.as_str()));
+    history.retain(|r| repos.contains(&r.repo) && r.project_id == latest.project_id);
+    let place_history = history.iter().map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
+    let repos = repos.as_slice();
     let attempts = app
         .reader
-        .attempts(std::slice::from_ref(repo), key)?
+        .attempts(repos, key)?
         .into_iter()
         .map(|a| Attempt {
             station: a.station,
@@ -43,10 +46,9 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
             ended_at: a.ended_at,
         })
         .collect();
-    let deploy_actions = app.reader.deploy_actions(std::slice::from_ref(repo), key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
-    let newest = app.reader.newest_decision_at(repo)?;
+    let deploy_actions = app.reader.deploy_actions(repos, key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
     Ok(Some(Issue {
-        fresh: fresh(newest, app.now(), app.config.stale_after_secs),
+        fresh: freshness(app, &catalog, repos),
         key: key.to_string(),
         project,
         title: latest.title.clone(),
@@ -54,7 +56,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         place_history,
         attempts,
         deploy_actions,
-        runs: app.reader.runs_of(std::slice::from_ref(repo), key)?,
+        runs: app.reader.runs_of(repos, key)?,
         records_note: RECORDS_NOTE.to_string(),
         hidden_tests: if app.hidden_token.is_some() && app.hidden.available(key) { HiddenTestsAccess::NeedsToken } else { HiddenTestsAccess::Unavailable },
     }))

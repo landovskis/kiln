@@ -159,6 +159,11 @@ CREATE TABLE catalog_projects (
     paused INTEGER NOT NULL, PRIMARY KEY (repo, project_id)
 );";
 
+/// The catalog's tables, for a database made without them.
+pub fn add_catalog(db: &Connection) {
+    db.execute_batch(CATALOG_TABLES).unwrap();
+}
+
 pub fn catalog_repo(db: &Connection, repo: &str, primary: bool, caps: (u32, u32), recorded_at: Option<i64>) {
     db.execute("INSERT OR REPLACE INTO catalog_repos VALUES (?1, ?2, ?3, ?4, ?5)", params![repo, primary, caps.0, caps.1, recorded_at]).unwrap();
 }

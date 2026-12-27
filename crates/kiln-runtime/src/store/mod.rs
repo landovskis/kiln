@@ -1772,4 +1772,18 @@ mod tests {
         assert_eq!(b.port_for("OTH-500", 20000, &|_| Ok(false)).unwrap(), 20501);
         a.join().unwrap();
     }
+
+    #[test]
+    fn the_gui_reads_the_catalog_this_store_writes() {
+        use kiln_gui_server::reader::Reader;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let project = CatalogProjectEntry { project_id: "p1".into(), product: "Shop".into(), name: "web".into(), paused: true };
+        let entry = CatalogEntry { repo: "o/r".into(), primary: true, cap_in_flight: 4, cap_awaiting_approval: 2, projects: vec![project] };
+        Store::open(&path).unwrap().replace_catalog(&entry, Some(7)).unwrap();
+        let catalog = Reader::open(&path).catalog().unwrap();
+        assert_eq!(catalog.products(), ["Shop"]);
+        assert_eq!((catalog.caps("Shop"), catalog.recorded_at(&catalog.repos())), ((4, 2), Some(7)));
+        assert_eq!(catalog.project("p1").map(|p| (p.name.as_str(), p.paused)), Some(("web", true)));
+    }
 }
