@@ -45,7 +45,8 @@ sys.path.insert(0, str(Path.cwd() / "scripts" / "ci"))
 
 try:
     import ci_changes  # noqa: E402
-except ImportError as why:
+# Whatever stops the import, a syntax error included: a traceback would exit 1, which reads as a "no".
+except Exception as why:
     print(f"REFUSED scripts/ci/ci_changes.py cannot be read from {Path.cwd()}: {why}")
     sys.exit(2)
 
@@ -419,6 +420,9 @@ def main(argv: list[str] | None = None) -> int:
     # A crash would exit 1, which reads as a "no": what cannot be judged is refused.
     except (Refused, OSError, ValueError) as why:
         print(f"REFUSED {why}")
+        return 2
+    except Exception as why:
+        print(f"REFUSED {type(why).__name__}: {why}")
         return 2
 
 

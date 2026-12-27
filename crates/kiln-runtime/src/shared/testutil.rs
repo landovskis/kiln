@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kiln_core::facts::{IssueKey, PrFacts, RawIssue, WorktreeFacts};
 use kiln_core::place::PlaceConfig;
 
-use crate::config::{Config, ProjectConfig, StateNames};
+use crate::config::{Config, ImplementConfig, ProjectConfig, StateNames};
 use crate::shared::source::{BranchPrs, GitSource, IssueSource, PrSource, SourceError};
 
 pub fn project(id: &str, paused: bool) -> ProjectConfig {
@@ -19,6 +19,22 @@ pub fn project(id: &str, paused: bool) -> ProjectConfig {
 
 pub fn project_in(id: &str, team: &str) -> ProjectConfig {
     ProjectConfig { team: team.to_string(), ..project(id, false) }
+}
+
+/// An `[implement]` section that is on or off, with nothing else the loop would need.
+pub fn implement_config(enabled: bool) -> ImplementConfig {
+    ImplementConfig {
+        enabled,
+        scratch_dir: "s".into(),
+        logs_dir: "l".into(),
+        heavy_limit: 5,
+        gate_docs_timeout_min: 30,
+        gate_tests_timeout_min: 60,
+        pre_implement_timeout_min: 30,
+        max_import_bytes: 1 << 20,
+        sonar: None,
+        gate_sandbox: None,
+    }
 }
 
 pub fn config(projects: Vec<ProjectConfig>) -> Config {

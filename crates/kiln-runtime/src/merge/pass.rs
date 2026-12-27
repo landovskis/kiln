@@ -574,8 +574,15 @@ impl Pass<'_, '_> {
             Gate::BackToImplement(reason) => {
                 // The caller names the checks that failed: the gate's reason does not.
                 let reason = if notes.failing.is_empty() { reason } else { format!("{reason}: {}", notes.failing.join(", ")) };
-                self.send_back(&id, &reason)?;
-                format!("sent back to the implement loop: {reason}")
+                if self.env.cfg.implement_on() {
+                    self.send_back(&id, &reason)?;
+                    format!("sent back to the implement loop: {reason}")
+                } else {
+                    // Nothing would pick the issue up in the working state, and no person would be told.
+                    let reason = format!("{reason}\nthe implement loop is off, so a person takes it from here");
+                    self.hand_back(&id, &format!("#{pr}"), &reason, None)?;
+                    format!("handed back: {reason}")
+                }
             }
             Gate::HandBack(reason) => {
                 // The words `batch.py level` decided with.
@@ -1168,7 +1175,7 @@ mod tests {
     use crate::merge::integrate::{Included, LeftOut, LeftReason, Merged, Red, Stop};
     use crate::merge::plan::BatchLine;
     use crate::shared::source::SourceError;
-    use crate::shared::testutil::{config, project};
+    use crate::shared::testutil::{config, implement_config, project};
     use kiln_core::approval::ReviewState;
     use kiln_core::record::{Comment, parse_record};
     use std::cell::{Cell, RefCell};
@@ -1476,6 +1483,7 @@ mod tests {
     fn cfg() -> Config {
         let mut c = config(vec![project("p", false)]);
         c.allowed_authors = vec!["bot".into()];
+        c.implement = Ok(implement_config(true));
         c
     }
 
@@ -2036,6 +2044,40 @@ mod tests {
         assert_eq!(writes(&w), ["state CLM-1: In Progress"]);
         assert!(r.sent_back[0].contains("build") && !r.sent_back[0].contains("lint"), "{:?}", r.sent_back);
         assert!(w.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn with_the_implement_loop_off_a_pr_that_needs_preparing_is_handed_to_a_person_once() {
+        let mut w = World::new().with_pr(1);
+        w.prs.get_mut(&10).unwrap().lines = vec![CheckLine { bucket: "fail".into(), name: "build".into(), link: "https://x/1".into() }];
+        for implement in [Ok(implement_config(false)), Err(Vec::new())] {
+            w.writes.borrow_mut().clear();
+            w.edit_issue(1, |v| v.labels.clear());
+            let mut cfg = cfg();
+            cfg.implement = implement;
+            let never = || false;
+            let pass = || {
+                merge_once(&MergeEnv {
+                    cfg: &cfg,
+                    reads: &w,
+                    writer: &w,
+                    integrate: &w,
+                    store: None,
+                    now: 1_000,
+                    interrupted: &never,
+                    dry_run: false,
+                    preflight: &|| Ok(()),
+                })
+            };
+            let r = pass();
+            let written = writes(&w);
+            assert_eq!(written[0], "label CLM-1: S-needs-review", "{written:?}");
+            assert!(written[1].contains("build") && written[1].contains("the implement loop is off"), "{written:?}");
+            assert_eq!(written.len(), 2, "the state is not moved: {written:?}");
+            assert!(r.sent_back.is_empty(), "{:?}", r.sent_back);
+            pass();
+            assert_eq!(writes(&w).len(), 2, "a labelled issue is left alone");
+        }
     }
 
     #[test]

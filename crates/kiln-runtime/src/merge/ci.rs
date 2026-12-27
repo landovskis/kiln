@@ -18,7 +18,7 @@ const MAX_RUN_LINES: usize = 20;
 // The runbook's grep patterns, verbatim (the `grep -E` alternations; the regex crate reads these
 // the same way, line by line).
 static LOCAL_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"test result: FAILED|FAILED \(|✘|Error: expect|^[[:space:]]*[1-9][0-9]* (failed|flaky)|error\[E[0-9]+\]|^[[:space:]]*--> [^ ]+\.rs:[0-9]+:[0-9]+|Diff in |Code style issues")
+    Regex::new(r"test result: FAILED|^FAIL: //|^//[^ ]+ +FAILED in |the crate rules \(bazel/slices\.bzl\)|FAILED \(|✘|Error: expect|^[[:space:]]*[1-9][0-9]* (failed|flaky)|error\[E[0-9]+\]|^[[:space:]]*--> [^ ]+\.rs:[0-9]+:[0-9]+|Diff in |Code style issues")
         .expect("the 5.4 pattern")
 });
 static FAILED_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^test .* FAILED$|^---- ").expect("the test-name pattern"));
@@ -27,7 +27,7 @@ static INFRASTRUCTURE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the infrastructure pattern")
 });
 static THE_BATCH: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"test result: FAILED|panicked at|error\[E[0-9]+\]|could not compile|Diff in |Code style issues|AssertionError|FAILED \(|✘|Error: expect|[1-9][0-9]* (failed|flaky)")
+    Regex::new(r"test result: FAILED|FAIL: //|the crate rules \(bazel/slices\.bzl\)|panicked at|error\[E[0-9]+\]|could not compile|Compiling Rust .* failed|Diff in |Code style issues|AssertionError|FAILED \(|✘|Error: expect|[1-9][0-9]* (failed|flaky)")
         .expect("the batch pattern")
 });
 
@@ -215,6 +215,34 @@ mod tests {
     #[test]
     fn a_clean_log_and_a_broken_setup_show_no_failure() {
         assert_eq!(local_failure("could not compile alone\nconnection refused\n", ""), None);
+    }
+
+    #[test]
+    fn a_bazel_failure_with_no_libtest_summary_is_the_batch_s() {
+        // A test that aborts, and Bazel's own rule tests, print no `test result:` line: only these.
+        let captured = include_str!("testdata/bazel-test-failure.log");
+        let bazel_only: String = captured.lines().filter(|l| l.starts_with("FAIL: //") || l.starts_with("//")).map(|l| format!("{l}\n")).collect();
+        for log in [
+            bazel_only.as_str(),
+            "FAIL: //bazel:all_test_0 (Exit 1) (see /w/test.log)\n",
+            "//bazel:all_test_0                                              FAILED in 0.1s\n",
+            "Error in fail: the crate rules (bazel/slices.bzl):\n",
+        ] {
+            assert!(local_failure(log, "").is_some(), "{log}");
+        }
+        assert_eq!(local_failure("//crates/x:unit    FAILED TO BUILD\nERROR: Build did NOT complete successfully\n", ""), None);
+    }
+
+    #[test]
+    fn a_failed_check_with_a_bazel_failure_is_not_put_down_to_infrastructure() {
+        for line in [
+            "FAIL: //bazel:all_test_0 (Exit 1)",
+            "the crate rules (bazel/slices.bzl):",
+            "ERROR: /w/BUILD.bazel:72:19: Compiling Rust bin //crates/x:unit (Rustc) failed: (Exit 1)",
+        ] {
+            let log = format!("Connection timed out\n{line}\n");
+            assert!(matches!(classify_failed_log(Some(&log), 1), FailedCheck::Red(_)), "{line}");
+        }
     }
 
     #[test]

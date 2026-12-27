@@ -427,8 +427,9 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   `just test-wasm --config=ci` if the host's tests passed, then `just format-check`. The trial merge, the release level,
   the merge and the version are `<factory_dir>/scripts/batch.py`, run in the main checkout; the GitHub App's token is
   `<factory_dir>/scripts/app_token.py`.
-- Preparing a pull request that is behind or red still runs the Cargo gates, which cannot run for this repository:
-  such a pull request is handed back.
+- Only the implement loop prepares a pull request that is behind, red or in conflict, and its gates are still Cargo's,
+  which cannot run for this repository. With the implement loop off, merge hands such a pull request back to a person
+  (the needs-review label and a comment) and leaves its state alone.
 - A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.

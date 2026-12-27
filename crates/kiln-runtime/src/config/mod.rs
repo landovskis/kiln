@@ -215,6 +215,11 @@ impl Config {
         self.sandbox.as_ref().map(Option::as_ref).map_err(Vec::as_slice)
     }
 
+    /// Whether the implement loop is on. It alone prepares a pull request that is behind, red or in conflict.
+    pub fn implement_on(&self) -> bool {
+        self.implement().is_ok_and(|i| i.enabled)
+    }
+
     /// The `[implement]` settings and the factory keys the loop needs, or one problem per bad or missing key.
     pub fn implement(&self) -> Result<&ImplementConfig, &[String]> {
         self.implement.as_ref().map_err(Vec::as_slice)

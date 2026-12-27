@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import batch
 
@@ -158,6 +159,33 @@ class Conflicts(Repo):
         head = self.branch("pr", {"version.bzl": bzl("1.2.4")})
         ours = self.commit({"version.bzl": bzl("1.3.0")})
         self.assertEqual(self.conflicts(ours, head), (0, "clean"))
+
+
+class Crash(Repo):
+    """A crash would exit 1, which the loop reads as a "no" about the pull request."""
+
+    def test_a_crash_while_judging_is_refused(self) -> None:
+        def boom(*_args: object) -> str:
+            raise TypeError("changed_files() takes 2 positional arguments")
+
+        with mock.patch.object(batch, "bump", boom):
+            code, out = self.run_batch("bump", "--base", self.start, "--level", "patch")
+        self.assertEqual(code, 2)
+        self.assertTrue(out.startswith("REFUSED TypeError"), out)
+
+    def test_a_ci_changes_that_does_not_parse_is_refused(self) -> None:
+        scripts = self.repo / "scripts" / "ci"
+        scripts.mkdir(parents=True)
+        (scripts / "ci_changes.py").write_text("def (\n", encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-B", batch.__file__, "conflicts", "--repo", str(self.repo), "--ours", "HEAD", "--theirs", "HEAD"],
+            cwd=self.repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertTrue(done.stdout.startswith("REFUSED "), done.stdout)
 
 
 class PastConflict(Repo):

@@ -115,7 +115,8 @@ pub fn parse_level(stdout: &str, exit: i32) -> LevelOutcome {
             _ => {}
         }
     }
-    if exit == 1 && !stdout.contains("Traceback") {
+    // A "no" says why: nothing printed is a script that did not get as far as judging.
+    if exit == 1 && !trimmed.is_empty() && !stdout.contains("Traceback") {
         let first = stdout.lines().next().unwrap_or("");
         if first.starts_with("the release level is none") {
             return LevelOutcome::NoneForProductCode;
@@ -406,6 +407,11 @@ mod tests {
     #[test]
     fn parse_level_other_exit_1_is_refused() {
         assert_eq!(parse_level("REFUSED bad body\n", 1), LevelOutcome::Refused("REFUSED bad body".into()));
+    }
+
+    #[test]
+    fn parse_level_a_crash_that_printed_nothing_is_no_refusal_of_the_pr() {
+        assert!(matches!(parse_level("", 1), LevelOutcome::Unreadable(_)));
     }
 
     #[test]
