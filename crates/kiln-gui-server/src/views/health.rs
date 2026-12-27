@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 
-use kiln_api::{Health, PassNote, QueueRow, RepositoryRecording, SweepState, WebhookState};
+use kiln_api::{Health, PassNote, QueueRow, RepositoryRecording, SweepState, WebhookState, fresh};
 
 use super::{freshness, intake_summary, merge_summary, plan_summary, utc};
 use crate::catalog::Catalog;
@@ -111,7 +111,15 @@ pub fn health(app: &App) -> Result<Health, ReadError> {
         (Vec::new(), Vec::new(), None)
     };
     Ok(Health {
-        repositories: catalog.repos.iter().map(|r| RepositoryRecording { repo: r.repo.clone(), recorded_at: r.recorded_at }).collect(),
+        repositories: catalog
+            .repos
+            .iter()
+            .map(|r| RepositoryRecording {
+                repo: r.repo.clone(),
+                recorded_at: r.recorded_at,
+                stale: fresh(r.recorded_at, app.now(), app.config.stale_after_secs).stale,
+            })
+            .collect(),
         fresh: freshness(app, &catalog, &catalog.repos()),
         providers: Vec::new(),
         queue,
@@ -297,6 +305,10 @@ mod tests {
         crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
         crate::testdb::unrecorded_repo(&db, "o/site", "Cityloom");
         let h = body(&crate::router::support::app(&dir));
-        assert_eq!(h.repositories.iter().map(|r| (r.repo.as_str(), r.recorded_at.is_some())).collect::<Vec<_>>(), [("o/r", true), ("o/site", false)]);
+        assert_eq!(
+            h.repositories.iter().map(|r| (r.repo.as_str(), r.recorded_at, r.stale)).collect::<Vec<_>>(),
+            // The test's clock is far past 100.
+            [("o/r", Some(100), true), ("o/site", None, true)]
+        );
     }
 }

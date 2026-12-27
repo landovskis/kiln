@@ -24,6 +24,8 @@ pub struct RepositoryRecording {
     pub repo: String,
     /// The last pass that read everything; `None` before the first.
     pub recorded_at: Option<i64>,
+    /// That pass is longer ago than the server allows, or there was none.
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -6,6 +6,7 @@ use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
 use crate::shared::router::Route;
 use crate::shared::runs::{EndTone, check_text, end_text, end_tone, phase_word};
+use crate::shared::text::project_label;
 use crate::shared::time::utc_text;
 
 pub const NO_SUCH_RUN: &str = "No run has that number.";
@@ -117,7 +118,7 @@ impl RunVm {
             title: format!("{} run #{}", phase_word(&s.phase), s.id),
             item: s.item.clone(),
             item_href: run.project.as_ref().map(|_| Route::Issue(s.item.clone()).href()),
-            project: run.project.clone().zip(run.product.clone()).map(|(name, product)| (format!("{product} · {name}"), Route::Pipeline(product).href())),
+            project: run.project.clone().zip(run.product.clone()).map(|(name, product)| (project_label(&product, &name), Route::Pipeline(product).href())),
             at: utc_text(s.at),
             end: end_text(&s.end),
             tone: end_tone(&s.end),

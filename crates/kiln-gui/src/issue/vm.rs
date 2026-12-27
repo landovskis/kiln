@@ -12,6 +12,7 @@ use crate::shared::feed::{Feed, UNREACHABLE};
 use crate::shared::router::{Route, encode};
 use crate::shared::runs::{PHASES, RunLineVm, column_heading, owner};
 use crate::shared::strings;
+use crate::shared::text::project_label;
 use crate::shared::time::utc_text;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
@@ -206,7 +207,7 @@ impl IssueVm {
         IssueVm {
             key: issue.key.clone(),
             title: issue.title.clone(),
-            project: format!("{} · {}", issue.product, issue.project),
+            project: project_label(&issue.product, &issue.project),
             project_href: Route::Pipeline(issue.product.clone()).href(),
             state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
             freshness: freshness(&issue.fresh),
@@ -778,7 +779,7 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_000);
@@ -797,7 +798,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             .warning,
-            Some(STALE_WARNING)
+            Some(AGED_WARNING)
         );
     }
 

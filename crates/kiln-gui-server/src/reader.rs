@@ -223,7 +223,7 @@ fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
 }
 
 /// The newest row of each issue in the repositories of `?1`. `decisions` keeps every pass and is never trimmed, so this
-/// steps from issue to issue of each repository through `decisions_by_issue`, reading neither the history nor a
+/// steps from issue to issue of each repository through `decisions_by_repo_issue`, reading neither the history nor a
 /// repository not asked for, then keeps the newest of an issue's rows across repositories.
 const NEWEST: &str = "(WITH RECURSIVE heads(source, name) AS (
         SELECT value, (SELECT MIN(identifier) FROM decisions WHERE repo = value) FROM json_each(?1)
@@ -768,7 +768,7 @@ mod tests {
         let mut stmt = db.prepare(&sql).unwrap();
         let plan: Vec<String> = stmt.query_map(["[\"o/r\"]"], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
         let reads: Vec<&String> = plan.iter().filter(|step| step.contains("decisions")).collect();
-        assert!(!reads.is_empty() && reads.iter().all(|step| step.starts_with("SEARCH") && step.contains("decisions_by_issue")), "{plan:#?}");
+        assert!(!reads.is_empty() && reads.iter().all(|step| step.starts_with("SEARCH") && step.contains("decisions_by_repo_issue")), "{plan:#?}");
         assert!(plan.iter().all(|step| !step.starts_with("SCAN n")), "{plan:#?}");
         assert!(reads.iter().all(|step| step.contains("(repo=?")), "another repository's history is never walked: {plan:#?}");
     }

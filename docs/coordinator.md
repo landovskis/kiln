@@ -493,7 +493,7 @@ other than the webhook listener's. There is no bind option, and a `bind` key is 
 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
 `stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
-others record. Health lists each repository with its last such recording. When upgrading, restart the daemon before
+others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
 `kiln-gui` (or run `shadow once`): until a pass has written the catalog, the GUI shows no projects and nothing waiting.
 
 The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording

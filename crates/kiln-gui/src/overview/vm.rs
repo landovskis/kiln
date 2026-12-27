@@ -286,13 +286,13 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_000);
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(STALE_WARNING));
+        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(AGED_WARNING));
     }
 
     #[test]

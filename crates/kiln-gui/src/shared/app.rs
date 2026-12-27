@@ -24,10 +24,7 @@ pub fn App() -> impl IntoView {
     });
     view! {
         <Shell nav=nav>
-            {move || match shown.get() {
-                Route::Pipeline(_) => view! { <PipelineScreen product=product /> }.into_any(),
-                other => screen(&other),
-            }}
+            {move || screen(&shown.get(), product.into())}
         </Shell>
     }
 }
@@ -41,17 +38,15 @@ fn screen_of(route: &Route) -> Route {
     }
 }
 
-/// The screen for a route.
-pub fn screen(route: &Route) -> AnyView {
+/// The screen for a route. The Pipeline's product is read from `product`, not from `route`, so that it can change under
+/// the screen.
+fn screen(route: &Route, product: Signal<String>) -> AnyView {
     match route {
         Route::Overview => view! { <OverviewScreen /> }.into_any(),
         Route::Agent { issue, station, started_at } => {
             view! { <ActivityScreen issue=issue.clone() station=station.clone() started_at=*started_at /> }.into_any()
         }
-        Route::Pipeline(product) => {
-            let product = product.clone();
-            view! { <PipelineScreen product=Signal::derive(move || product.clone()) /> }.into_any()
-        }
+        Route::Pipeline(_) => view! { <PipelineScreen product=product /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
         Route::Health => view! { <HealthScreen /> }.into_any(),

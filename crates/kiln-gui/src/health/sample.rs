@@ -10,8 +10,8 @@ pub fn unrecorded() -> Health {
     Health {
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
         repositories: vec![
-            RepositoryRecording { repo: "o/r".into(), recorded_at: Some(1_709_214_720) },
-            RepositoryRecording { repo: "o/site".into(), recorded_at: None },
+            RepositoryRecording { repo: "o/r".into(), recorded_at: Some(1_709_214_720), stale: false },
+            RepositoryRecording { repo: "o/site".into(), recorded_at: None, stale: true },
         ],
         providers: vec![],
         queue: vec![],

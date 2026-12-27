@@ -250,7 +250,7 @@ impl Store {
                 at INTEGER NOT NULL,
                 PRIMARY KEY (repo, project_id, identifier, at)
             );
-            CREATE INDEX IF NOT EXISTS decisions_by_issue ON decisions (repo, identifier, at);
+            CREATE INDEX IF NOT EXISTS decisions_by_repo_issue ON decisions (repo, identifier, at);
             CREATE TABLE IF NOT EXISTS deploy_actions (
                 repo TEXT NOT NULL,
                 identifier TEXT NOT NULL,
@@ -1780,7 +1780,7 @@ mod tests {
         Store::open(&path).unwrap();
         let db = rusqlite::Connection::open(&path).unwrap();
         let columns: Vec<String> = db
-            .prepare("SELECT name FROM pragma_index_info('decisions_by_issue') ORDER BY seqno")
+            .prepare("SELECT name FROM pragma_index_info('decisions_by_repo_issue') ORDER BY seqno")
             .unwrap()
             .query_map([], |r| r.get(0))
             .unwrap()

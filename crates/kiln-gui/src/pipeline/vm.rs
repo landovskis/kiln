@@ -6,6 +6,7 @@ use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
 use crate::shared::router::{Route, encode};
 use crate::shared::runs::{RunLineVm, column_heading, owner, phase_loop};
+use crate::shared::text::project_label;
 
 pub const NOTHING_WAITING: &str = "Nothing waiting here.";
 pub const NO_SUCH_PRODUCT: &str = "No product is called that.";
@@ -154,7 +155,7 @@ impl CardVm {
         };
         CardVm {
             key: card.key.clone(),
-            source: format!("{} · {}", card.product, card.project),
+            source: project_label(&card.product, &card.project),
             href: Route::Issue(card.key.clone()).href(),
             title: card.title.clone(),
             owner: owner(card.owner).to_string(),
@@ -313,7 +314,7 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::pipeline()).unwrap()), 1_000);
@@ -332,7 +333,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             .warning,
-            Some(STALE_WARNING)
+            Some(AGED_WARNING)
         );
     }
 

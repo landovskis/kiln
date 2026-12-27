@@ -103,7 +103,7 @@ impl HealthVm {
             .iter()
             .map(|r| ItemVm {
                 title: r.repo.clone(),
-                chip: None,
+                chip: r.stale.then(|| "Stale".to_string()),
                 lines: vec![r.recorded_at.map_or_else(|| NEVER_RECORDED.to_string(), |at| format!("Last recorded {}", utc(at)))],
             })
             .collect();
@@ -276,13 +276,13 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::recorded()).unwrap()), 1_000);
         assert_eq!(page(&feed).data.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(STALE_WARNING));
+        assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(AGED_WARNING));
     }
 
     #[test]
@@ -290,5 +290,12 @@ mod tests {
         let mut health = sample::recorded();
         health.repositories.clear();
         assert_eq!(panel(&HealthVm::from_api(&health), "Repositories").body, PanelBody::Empty(NO_REPOSITORIES));
+    }
+
+    #[test]
+    fn only_a_stale_repository_is_marked() {
+        let vm = HealthVm::from_api(&sample::recorded());
+        let PanelBody::Items(items) = &panel(&vm, "Repositories").body else { panic!("no items") };
+        assert_eq!(items.iter().map(|i| i.chip.as_deref()).collect::<Vec<_>>(), [None, Some("Stale")]);
     }
 }

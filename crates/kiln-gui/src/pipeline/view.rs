@@ -61,7 +61,7 @@ fn PipelineFrame(#[prop(into)] links: Signal<Vec<FilterLink>>, children: Childre
         <section aria-labelledby="line-title">
             <h1 id="line-title">"Pipeline"</h1>
             <Filter links=links />
-            <h2>{chosen}</h2>
+            {move || chosen().map(|name| view! { <h2>{name}</h2> })}
             {children()}
         </section>
     }
@@ -331,5 +331,12 @@ mod tests {
         let h = render(&sample::pipeline());
         assert_eq!(tags(&h, "h2").len(), 1);
         assert!(said(&h[h.find("<h2").unwrap()..h.find("</h2>").unwrap()]).contains("Cityloom"), "{h}");
+    }
+
+    #[test]
+    fn there_is_no_empty_heading_when_nothing_is_chosen() {
+        let page = page(&Feed::<Pipeline>::default());
+        let h = html(move || view! { <PipelineView page=page /> }.into_any());
+        assert!(tags(&h, "h2").is_empty(), "{h}");
     }
 }
