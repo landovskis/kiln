@@ -262,8 +262,10 @@ struct Split<'a> {
 /// An entry is a line that is one string of a dependency list and its comma, the string a label or a crate's name.
 fn split(text: &str) -> Option<Split<'_>> {
     static ENTRY: LazyLock<Regex> = LazyLock::new(|| {
-        let label = r"//[A-Za-z0-9_./-]+(?::[A-Za-z0-9_.-]+)?|(?://)?:[A-Za-z0-9_.-]+";
-        Regex::new(&format!(r#"^"({label}|[A-Za-z0-9_-]+)",$"#)).expect("a fixed pattern")
+        // A part of a label: not empty, and not only dots, which would climb out of where it seems to be.
+        let part = r"[A-Za-z0-9_.-]*[A-Za-z0-9_-][A-Za-z0-9_.-]*";
+        let path = format!("{part}(?:/{part})*");
+        Regex::new(&format!(r#"^"(//{path}(?::{part})?|(?://)?:{part}|[A-Za-z0-9_-]+)",$"#)).expect("a fixed pattern")
     });
     let elements = dependency_elements(text, &lex(text)?);
     let mut split = Split { rest: Vec::new(), entries: vec![Vec::new()] };
@@ -541,6 +543,46 @@ cityloom_unit_test(
         }
     }
     #[test]
+    fn a_label_that_climbs_out_of_crates_is_refused() {
+        for entry in ["//crates/../tools:x", "//crates/./x:lib", "//crates//x:lib", "//crates/x/..:lib", "//crates/x:.."] {
+            both_refuse(&put(BUILD, "    deps = [", &format!("        \"{entry}\",\n")));
+        }
+    }
+    #[test]
+    fn what_makes_a_list_a_dependency_list_is_exact() {
+        let accepts = |old: &str, after: &str| is_string_entry_change(old, &put(old, after, DEP));
+        for attribute in ["proc_macro_crates", "dev_proc_macro_crates", "proc_macro_deps"] {
+            assert!(accepts(&format!("x(\n    {attribute} = [\n    ],\n)\n"), &format!("    {attribute} = [")), "{attribute}");
+        }
+        for (old, after) in [
+            // A call within a call, and a select.
+            ("x(\n    y = z(\n        deps = [\n        ],\n    ),\n)\n", "        deps = ["),
+            ("x(\n    deps = select({\n        \"a\": [\n        ],\n    }),\n)\n", "        \"a\": ["),
+            // A constant defined twice, one that another package could load, and one not at the margin.
+            ("_X = [\n]\n_X = []\ny(deps = _X)\n", "_X = ["),
+            ("X = [\n]\ny(deps = X)\n", "X = ["),
+            ("  _X = [\n]\ny(deps = _X)\n", "  _X = ["),
+            // `_A` feeds `_B`, which is data too: neither lists dependencies only.
+            ("_A = [\n]\n_B = _A + []\ny(\n    data = _B,\n    deps = _B,\n)\n", "_A = ["),
+            // A prefixed string is a string, whatever it holds.
+            ("x(a = r\"\"\"\ndeps = [\n\"\"\")\n", "deps = ["),
+            ("x(a = b\"\"\"\ny(deps = [\n])\n\"\"\")\n", "y(deps = ["),
+        ] {
+            assert!(!accepts(old, after), "{old}");
+        }
+    }
+    #[test]
+    fn red_adds_beside_old_entries_and_reorders_none() {
+        let old = "x(\n    deps = [\n        \"//crates/a\",\n        \"//crates/b\",\n    ],\n)\n";
+        let again = put(old, "        \"//crates/b\",", "        \"//crates/a\",\n");
+        assert!(is_string_entry_addition(old, &again), "a duplicate fails Bazel, and hides nothing");
+        let swapped = put(&without(old, "        \"//crates/a\","), "        \"//crates/b\",", "        \"//crates/a\",\n");
+        assert!(is_string_entry_change(old, &swapped));
+        let third = old.replace("//crates/b", "//third:b");
+        let moved = put(&without(&third, "        \"//third:b\","), "    deps = [", "        \"//third:b\",\n");
+        assert!(!is_string_entry_addition(&third, &moved));
+    }
+    #[test]
     fn a_line_that_is_not_one_string_entry_is_refused() {
         for line in [
             "        \"//crates/a:lib\", \"//crates/b:lib\",\n",
@@ -657,6 +699,12 @@ def editor_faults(crate, depends = DEPENDS):
             "        \"sync\": \"why\",\r        \"x\": fail(),\n",
         ] {
             assert!(!accepts(&put(SLICES, "    \"street\": {", line)), "{line:?}");
+        }
+    }
+    #[test]
+    fn a_file_without_one_depends_is_refused() {
+        for text in ["ORDER = []\n", "DEPENDS = {\n}\nDEPENDS = {\n}\n"] {
+            assert!(!is_depends_addition(text, text), "{text}");
         }
     }
     #[test]

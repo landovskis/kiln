@@ -1181,6 +1181,21 @@ mod tests {
     }
 
     #[test]
+    fn a_named_build_file_may_gain_and_lose_third_party_crates() {
+        let mut w = World::new();
+        w.rebase_on("crates/x/BUILD.bazel", "x(\n    crates = [\n        \"serde\",\n    ],\n)\n");
+        commit_file(&w.station, "crates/x/BUILD.bazel", "x(\n    crates = [\n        \"toml\",\n    ],\n)\n", "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)).unwrap();
+    }
+
+    #[test]
+    fn a_build_file_that_cannot_be_read_is_refused() {
+        let w = with_build();
+        commit_file(&w.station, "crates/x/BUILD.bazel", &format!("{BUILD}{}", "#\n".repeat(300 * 1024)), "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)), "bytes, over"));
+    }
+
+    #[test]
     fn a_new_or_removed_build_file_is_refused_even_when_named() {
         let w = World::new();
         commit_file(&w.station, "crates/x/BUILD.bazel", "", "green");
