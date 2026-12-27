@@ -173,7 +173,7 @@ mod owner;
 pub struct ClaudeImplementStations<'a> {
     pub cfg: &'a Config,
     pub runner: &'a RunnerConfig,
-    /// The repository root: it holds `.claude/agents/*.md`.
+    /// The repository root.
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
     pub store: &'a Store,
@@ -197,8 +197,8 @@ enum Failure {
 impl ClaudeImplementStations<'_> {
     #[allow(clippy::too_many_arguments)]
     fn run(&self, station: Station, brief: &Brief, block: &str, schema: Option<&str>, writes: bool, files: &[(String, Vec<u8>)]) -> StationOutput {
-        let agent = format!(".claude/agents/{}.md", agent_name(station));
-        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+        let agent = format!("agents/{}.md", agent_name(station));
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(&agent)) {
             Ok(text) => text,
             Err(e) => {
                 return StationOutput { value: Err(Failure::Failed(format!("{agent} cannot be read: {e}"))), bundle: None };
@@ -290,9 +290,9 @@ fn merge_result(reply: StationOutput) -> StationResult {
 
 impl MergeRunner for ClaudeImplementStations<'_> {
     fn run(&self, issue: &str, dir: &Path, given: &str, head: &str) -> StationResult {
-        let agent = ".claude/agents/merge.md";
+        let agent = "agents/merge.md";
         let fail = |why: String| StationResult { answer: Err(why), bundle: None, halt: None };
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(agent)) {
             Ok(text) => text,
             Err(e) => return fail(format!("{agent} cannot be read: {e}")),
         };
@@ -389,8 +389,8 @@ impl ImplementStations for ClaudeImplementStations<'_> {
     }
 
     fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Reply<Written<TestWriterAnswer>> {
-        let agent = ".claude/agents/test-writer.md";
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent = "agents/test-writer.md";
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(agent)) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
@@ -410,8 +410,8 @@ impl ImplementStations for ClaudeImplementStations<'_> {
     }
 
     fn replan(&self, brief: &Brief, full_report: &str) -> Reply<String> {
-        let agent = ".claude/agents/planner.md";
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent = "agents/planner.md";
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(agent)) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };

@@ -795,7 +795,7 @@ pub fn render_plan_report(r: &IntakeReport, dry_run: bool) -> (String, bool) {
 pub struct ClaudeStations<'a> {
     pub cfg: &'a Config,
     pub runner: &'a RunnerConfig,
-    /// The repository root: it holds `.claude/agents/*.md` and `.github/issue-flow.json`.
+    /// The repository root: it holds `.github/issue-flow.json`.
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
     pub store: &'a Store,
@@ -927,7 +927,7 @@ impl ClaudeStations<'_> {
 
 impl Stations for ClaudeStations<'_> {
     fn triage(&self, issue: &IssueText) -> Reply<Option<TriageResult>> {
-        let texts = match read_texts(self.root) {
+        let texts = match read_texts(&self.cfg.factory_dir, self.root) {
             Ok(texts) => texts,
             Err(e) => return Reply::Failed(e),
         };
@@ -936,7 +936,7 @@ impl Stations for ClaudeStations<'_> {
     }
 
     fn plan(&self, issue: &IssueText, triage_texts: &TriageTexts, flow: Flow, returned_with: Option<&str>) -> Reply<String> {
-        let path = self.root.join(PLANNER_FILE);
+        let path = self.cfg.factory_dir.join(PLANNER_FILE);
         let agent_file = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{} cannot be read: {e}", path.display())),
@@ -952,8 +952,8 @@ impl Stations for ClaudeStations<'_> {
     }
 }
 
-/// The planner's prompt file, under the repository root.
-const PLANNER_FILE: &str = ".claude/agents/planner.md";
+/// The planner's prompt file, under `factory_dir`.
+const PLANNER_FILE: &str = "agents/planner.md";
 
 #[cfg(test)]
 mod tests {
@@ -2707,10 +2707,12 @@ mod tests {
     #[test]
     fn the_claude_planner_runs_in_a_sandbox_and_carries_the_returned_report() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
-        std::fs::write(dir.path().join(PLANNER_FILE), "---\nname: planner\n---\nPlan it.\n").unwrap();
+        let factory = dir.path().join("factory");
+        std::fs::create_dir_all(factory.join("agents")).unwrap();
+        std::fs::write(factory.join(PLANNER_FILE), "---\nname: planner\n---\nPlan it.\n").unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
-        let cfg = config(vec![]);
+        let mut cfg = config(vec![]);
+        cfg.factory_dir = factory;
         let runner = RunnerConfig {
             model: "claude-sonnet-5-5".to_string(),
             cpus: 2,
@@ -2740,7 +2742,8 @@ mod tests {
             assert!(!prompts[1].contains("## Faults"), "{}", prompts[1]);
         }
         // A product of several repositories: the first prompt lists them, primary first, as the planner prompt says.
-        let multi_cfg = product_config(&["o/r", "o/site"]);
+        let mut multi_cfg = product_config(&["o/r", "o/site"]);
+        multi_cfg.factory_dir = cfg.factory_dir.clone();
         let multi_sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
         let multi = ClaudeStations { cfg: &multi_cfg, runner: &runner, root: dir.path(), sandbox: &multi_sandbox, store: &store, now: &now, secrets: &[] };
         assert_eq!(multi.plan(&i, &texts(), Flow::Code, None), Reply::Done(CODE.to_string()));

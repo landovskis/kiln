@@ -19,14 +19,14 @@ use crate::sandbox::runner::{StationJob, StationMode, run_station};
 use crate::store::Store;
 
 /// The ideate station's prompt file, under the served repository's root.
-pub(crate) const IDEATE_AGENT_FILE: &str = ".claude/agents/ideate.md";
+pub(crate) const IDEATE_AGENT_FILE: &str = "agents/ideate.md";
 
 /// The run's marker and attempt row carry this in place of an issue's identifier: the station works on no issue.
 const RUN_ID: &str = "IDEATE-0";
 
 /// What the station is handed.
 pub(crate) struct IdeateInput<'a> {
-    /// The text of `.claude/agents/ideate.md`.
+    /// The text of `agents/ideate.md`.
     pub agent_file: &'a str,
     /// The team's issues' titles and states, as data.
     pub issues_block: &'a str,

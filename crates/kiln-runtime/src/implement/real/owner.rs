@@ -81,8 +81,8 @@ pub(super) fn owner_ran(run: StationRun) -> Reply<OwnerRun> {
 impl ClaudeImplementStations<'_> {
     /// `ImplementStations::product_owner`: `dir` is the issue's worktree on the host, `scratch` the new folder in the sandbox.
     pub(super) fn owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun> {
-        let agent = format!(".claude/agents/{}.md", agent_name(Station::ProductOwner));
-        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+        let agent = format!("agents/{}.md", agent_name(Station::ProductOwner));
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(&agent)) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };

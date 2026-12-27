@@ -34,8 +34,8 @@ pub const EXIT_REFUSED: u8 = 2;
 /// How many issues `triage compare` looks at unless `--limit` says otherwise.
 pub const DEFAULT_LIMIT: usize = 10;
 /// The station prompt file, under the repository root.
-const AGENT_FILE: &str = ".claude/agents/triage.md";
-/// The texts `.claude/agents/triage.md` says the station receives.
+const AGENT_FILE: &str = "agents/triage.md";
+/// The texts `agents/triage.md` says the station receives.
 const FLOW_FILE: &str = ".github/issue-flow.json";
 /// The factory's own records (`**Factory · triage: feasible**`, ...) start with this. They hold a verdict, so a
 /// station is never shown one: it would be handed the answer.
@@ -62,7 +62,7 @@ pub fn valid_identifier(text: &str) -> bool {
 pub struct Env<'a> {
     pub cfg: &'a Config,
     pub runner: &'a RunnerConfig,
-    /// The repository root: it holds `.claude/agents/triage.md` and `.github/issue-flow.json`.
+    /// The repository root: it holds `.github/issue-flow.json`.
     pub root: &'a Path,
     pub issues: &'a dyn IssueReader,
     pub sandbox: &'a dyn Sandbox,
@@ -85,8 +85,8 @@ pub(crate) struct Texts {
     pub(crate) evidence: String,
 }
 
-pub(crate) fn read_texts(root: &Path) -> Result<Texts, String> {
-    let agent_path = root.join(AGENT_FILE);
+pub(crate) fn read_texts(factory_dir: &Path, root: &Path) -> Result<Texts, String> {
+    let agent_path = factory_dir.join(AGENT_FILE);
     let agent_file = std::fs::read_to_string(&agent_path).map_err(|e| format!("{} cannot be read: {e}", agent_path.display()))?;
     let flow_path = root.join(FLOW_FILE);
     let flow: Value = serde_json::from_str(&std::fs::read_to_string(&flow_path).map_err(|e| format!("{} cannot be read: {e}", flow_path.display()))?)
@@ -222,7 +222,7 @@ pub fn station_run(env: &Env, identifier: &str, out: &mut dyn Write, err: &mut d
             return EXIT_REFUSED;
         }
     };
-    let texts = match read_texts(env.root) {
+    let texts = match read_texts(&env.cfg.factory_dir, env.root) {
         Ok(texts) => texts,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -282,7 +282,7 @@ pub fn compare(env: &Env, limit: usize, out: &mut dyn Write, err: &mut dyn Write
     let (ambiguous, comparable): (Vec<&IssueText>, Vec<&IssueText>) =
         issues.iter().partition(|i| i.labels.iter().filter(|l| verdict_of_label(env.cfg, l).is_some()).count() != 1);
     if !comparable.is_empty() {
-        let texts = match read_texts(env.root) {
+        let texts = match read_texts(&env.cfg.factory_dir, env.root) {
             Ok(texts) => texts,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
@@ -479,8 +479,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let committed = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("config.json")).unwrap();
         let dir = crate::shared::testutil::Fixture::new(&committed);
-        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
-        std::fs::write(dir.path().join(AGENT_FILE), "---\nname: triage\n---\nJudge the issue.\n").unwrap();
+        let agents = crate::shared::testutil::factory_of(dir.path()).join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("triage.md"), "---\nname: triage\n---\nJudge the issue.\n").unwrap();
         std::fs::create_dir_all(dir.path().join(".github")).unwrap();
         std::fs::write(dir.path().join(FLOW_FILE), r#"{"run": "RUN-TEXT", "evidence": "EVIDENCE-TEXT"}"#).unwrap();
         let token = dir.path().join("token");
@@ -706,6 +707,27 @@ mod tests {
         // One refresh and one self-check for the whole comparison.
         assert_eq!(sandbox.creates.borrow().iter().filter(|n| n.starts_with("kiln-selfcheck-")).count(), 1);
         assert_eq!(f.store.attempts().len(), 3);
+    }
+
+    #[test]
+    fn the_prompt_comes_from_factory_dir_and_issue_flow_from_the_checkout() {
+        let f = fixture();
+        std::fs::create_dir_all(f.dir.path().join(".claude/agents")).unwrap();
+        std::fs::write(f.dir.path().join(".claude/agents/triage.md"), "the branch's own prompt").unwrap();
+        let texts = read_texts(&f.cfg.factory_dir, f.dir.path()).unwrap();
+        assert!(texts.agent_file.contains("Judge the issue."), "{}", texts.agent_file);
+        assert_eq!(texts.run, "RUN-TEXT");
+    }
+
+    #[test]
+    fn the_committed_triage_prompt_names_nothing_that_was_removed() {
+        let text = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("agents/triage.md")).unwrap();
+        for gone in [".claude/factory", "gate.py"] {
+            assert!(!text.contains(gone), "{gone}");
+        }
+        for flow in ["**docs**", "**tests**", "**code**"] {
+            assert!(text.contains(flow), "{flow}");
+        }
     }
 
     #[test]

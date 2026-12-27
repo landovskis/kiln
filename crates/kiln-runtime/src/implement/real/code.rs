@@ -160,8 +160,8 @@ fn red_job<'a>(
 impl ClaudeImplementStations<'_> {
     /// The code flow's red test-writer (`ImplementStations::red_test_writer`).
     pub(super) fn red(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<RedAnswer>> {
-        let agent = format!(".claude/agents/{}.md", agent_name(Station::TestWriter));
-        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+        let agent = format!("agents/{}.md", agent_name(Station::TestWriter));
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(&agent)) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
@@ -186,8 +186,8 @@ impl ClaudeImplementStations<'_> {
 
     /// The code flow's implementer (`ImplementStations::implement`).
     pub(super) fn green(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Reply<Written<ImplementAnswer>> {
-        let agent = format!(".claude/agents/{}.md", agent_name(Station::Implement));
-        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+        let agent = format!("agents/{}.md", agent_name(Station::Implement));
+        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(&agent)) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
@@ -328,11 +328,14 @@ mod tests {
     /// The config and the main checkout of a station run: the agents' files, and the gate sandbox's settings unless `without`.
     fn setup(tmp: &Path, with_gate_settings: bool) -> (crate::config::Config, PathBuf) {
         let root = tmp.join("main");
-        std::fs::create_dir_all(root.join(".claude/agents")).unwrap();
-        std::fs::write(root.join(".claude/agents/test-writer.md"), "---\nname: test-writer\n---\nWrite the red tests.\n").unwrap();
-        std::fs::write(root.join(".claude/agents/reviewer.md"), "---\nname: reviewer\n---\nReview the change.\n").unwrap();
-        std::fs::write(root.join(".claude/agents/implement.md"), "---\nname: implement\n---\nFill in the stubs.\n").unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let agents = tmp.join("factory/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("test-writer.md"), "---\nname: test-writer\n---\nWrite the red tests.\n").unwrap();
+        std::fs::write(agents.join("reviewer.md"), "---\nname: reviewer\n---\nReview the change.\n").unwrap();
+        std::fs::write(agents.join("implement.md"), "---\nname: implement\n---\nFill in the stubs.\n").unwrap();
         let mut config = config(vec![project("p1", false)]);
+        config.factory_dir = tmp.join("factory");
         config.sandbox = Ok(Some(sandbox_settings(tmp)));
         config.implement = Ok(ImplementConfig {
             enabled: true,
