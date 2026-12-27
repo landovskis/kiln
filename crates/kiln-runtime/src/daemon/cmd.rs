@@ -442,7 +442,17 @@ const RECORD_EVERY_MAX_SECS: i64 = 900;
 /// Kiln's own store.
 fn record_decisions(args: &LoopArgs) -> Result<(), String> {
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
-    record_each(args, &shell, &mut std::io::stderr(), &mut |a| crate::shadow_pass_in(&a.config, &a.root).and_then(|(_, report)| recorded(&report)))
+    let mut read = None;
+    let outcome = record_each(args, &shell, &mut std::io::stderr(), &mut |a| {
+        let (cfg, report) = crate::shadow_pass_in(&a.config, &a.root)?;
+        read = Some((cfg.db_path, cfg.repo));
+        recorded(&report)
+    });
+    // Pruned even when a repository failed: what is no longer paired is gone either way.
+    if let Some((db, repo)) = read {
+        prune_catalog(&db, &args.config, &args.root, &repo)?;
+    }
+    outcome
 }
 
 /// Whether a shadow pass read everything it needed: the pass itself answers `Ok` when a read fails and lists it.
@@ -463,6 +473,13 @@ fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: 
         .filter_map(|a| record(a).err().map(|e| format!("{}: {}", a.root.display(), e.lines().next().unwrap_or_default())))
         .collect();
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Drops from the catalog every repository that is no longer paired; without a `[workspace]`, every one but `own`.
+fn prune_catalog(db: &Path, config: &Path, root: &Path, own: &str) -> Result<(), String> {
+    let keep = crate::git::repos::paired(config, root)?.map_or_else(|| vec![own.to_string()], |p| p.repos);
+    let store = crate::store::Store::open(db).map_err(|e| e.to_string())?;
+    store.prune_catalog(&keep).map_err(|e| e.to_string())
 }
 
 /// How many repositories a recording reads: the paired ones, whether or not each can be prepared just now.
@@ -940,6 +957,7 @@ mod tests {
 
     use super::*;
     use crate::shared::lock;
+    use crate::store::{CatalogEntry, Store};
     use crate::shared::testutil;
 
     fn v(a: &[&str]) -> Vec<String> {
@@ -2040,5 +2058,30 @@ mod tests {
         assert_eq!(paired_count(&args.config, &args.root), 2);
         std::fs::write(&args.config, "").unwrap();
         assert_eq!(paired_count(&args.config, &args.root), 1);
+    }
+
+    #[test]
+    fn recording_keeps_only_the_paired_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let paired = crate::git::repos::paired(&args.config, &args.root).unwrap().unwrap().repos;
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db).unwrap();
+        for repo in [paired[0].as_str(), paired[1].as_str(), "o/gone"] {
+            let entry = CatalogEntry { repo: repo.into(), primary: true, cap_in_flight: 1, cap_awaiting_approval: 1, projects: vec![] };
+            store.replace_catalog(&entry, Some(1)).unwrap();
+        }
+        let left = || {
+            let raw = rusqlite::Connection::open(&db).unwrap();
+            let mut stmt = raw.prepare("SELECT repo FROM catalog_repos ORDER BY 1").unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        prune_catalog(&db, &args.config, &args.root, "o/ignored").unwrap();
+        let mut want = paired.clone();
+        want.sort();
+        assert_eq!(left(), want);
+        std::fs::write(&args.config, "").unwrap();
+        prune_catalog(&db, &args.config, &args.root, &paired[0]).unwrap();
+        assert_eq!(left(), [paired[0].clone()], "without a workspace only the one repository stays");
     }
 }
