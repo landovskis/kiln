@@ -1,0 +1,18 @@
+test approval::tests::a_time_is_read_only_in_the_one_shape ... FAILED
+test approval::tests::a_time_that_is_no_date_on_the_calendar_is_refused ... FAILED
+---- approval::tests::a_time_is_read_only_in_the_one_shape stdout ----
+thread 'approval::tests::a_time_is_read_only_in_the_one_shape' (1431877) panicked at crates/kiln-core/src/approval.rs:156:13:
+---- approval::tests::a_time_that_is_no_date_on_the_calendar_is_refused stdout ----
+thread 'approval::tests::a_time_that_is_no_date_on_the_calendar_is_refused' (1431878) panicked at crates/kiln-core/src/approval.rs:148:13:
+test result: FAILED. 12 passed; 2 failed; 0 ignored; 0 measured; 708 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p kiln-core --lib`
+test deploy::github::tests::a_github_time_must_be_a_real_utc_time ... FAILED
+test linear::tests::a_linear_time_must_be_a_real_utc_time ... FAILED
+---- deploy::github::tests::a_github_time_must_be_a_real_utc_time stdout ----
+thread 'deploy::github::tests::a_github_time_must_be_a_real_utc_time' (1432054) panicked at crates/kiln-runtime/src/deploy/github.rs:347:13:
+---- linear::tests::a_linear_time_must_be_a_real_utc_time stdout ----
+thread 'linear::tests::a_linear_time_must_be_a_real_utc_time' (1432222) panicked at crates/kiln-runtime/src/linear/mod.rs:490:13:
+test result: FAILED. 77 passed; 2 failed; 0 ignored; 0 measured; 2034 filtered out; finished in 2.95s
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

@@ -1,0 +1,128 @@
+head e50b2f2
+     Running unittests src/lib.rs (target/debug/deps/kiln_core-bdd54d2607f9f45e)
+test approval::tests::a_leap_second_reads_as_the_second_before_it ... ok
+test approval::tests::a_time_is_read_only_in_the_one_shape ... ok
+test approval::tests::a_time_that_is_no_date_on_the_calendar_is_refused ... ok
+test accept::tests::a_comment_date_is_the_utc_day_of_its_millisecond ... ok
+test record::tests::the_record_keeps_the_comments_id_author_and_time ... ok
+test deploy::tests::a_cancelled_deploys_later_run_is_still_timed_from_the_merge ... ok
+test deploy::tests::a_run_still_going_is_pending_until_120_minutes_then_timed_out ... ok
+test queue::tests::a_ready_candidate_is_not_skipped ... ok
+test hooks::signature::tests::signature_is_checked_before_the_timestamp_is_parsed ... ok
+test approval::tests::a_pending_review_may_have_no_submission_time ... ok
+test hooks::signature::tests::extreme_timestamps_are_stale_not_overflow ... ok
+test hooks::signature::tests::linear_timestamp_boundary_60s_ok_61s_stale_in_past_and_future ... ok
+test hooks::map::tests::linear_issue_update_wakes_intake_plan_and_implement ... ok
+test hooks::signature::tests::linear_missing_timestamp_is_bad_body ... ok
+test triage::tests::the_schema_and_validate_agree_on_ten_samples ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 708 filtered out; finished in 0.01s
+     Running unittests src/lib.rs (target/debug/deps/kiln_gui-05ed313245fd5468)
+test shared::time::tests::a_time_of_day_to_the_second ... ok
+test shared::time::tests::a_century_year_that_is_not_a_leap_year_has_no_29_february ... ok
+test shared::time::tests::durations_read_as_words ... ok
+test shared::time::tests::a_moment_is_shown_with_its_date_and_the_word_utc ... ok
+test shared::time::tests::negative_timestamps_count_back_from_the_epoch ... ok
+test shared::time::tests::leap_day_midnight_and_the_epoch ... ok
+test shared::time::tests::seconds_are_dropped_not_rounded ... ok
+test issue::vm::tests::a_past_event_gives_its_time_to_machines_too ... ok
+test health::vm::tests::the_provider_reset_time_is_shown_when_recorded ... ok
+test activity::vm::tests::the_head_says_when_the_run_started_with_its_date ... ok
+test activity::vm::tests::old_data_says_the_page_has_not_updated ... ok
+test activity::vm::tests::actions_show_oldest_first_with_utc_time_tool_and_text ... ok
+test issue::vm::tests::the_place_history_is_newest_first_with_utc_time_owner_and_place ... ok
+test issue::vm::tests::deploy_actions_say_time_action_and_detail ... ok
+test health::view::tests::the_provider_reset_time_is_shown_when_recorded ... ok
+test overview::running::tests::a_finished_gate_shows_no_running_time ... ok
+test issue::view::tests::attempts_table_has_time_station_provider_model_outcome ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 221 filtered out; finished in 0.02s
+     Running unittests src/lib.rs (target/debug/deps/kiln_gui_server-2ca36993f3a5560a)
+test views::tests::a_moment_reads_to_the_minute_in_utc ... ok
+test router::tests::route_key_decodes_once_and_validates ... ok
+test router::tests::every_success_carries_the_newest_decision_time ... ok
+test reader::tests::a_write_lock_gives_busy_after_the_timeout ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 96 filtered out; finished in 2.13s
+     Running unittests src/main.rs (target/debug/deps/kiln_runtime-a3cb3484a6e91d89)
+test daemon::silent::tests::outcome_found_changes_only_for_changed_runs ... ok
+test daemon::cmd::tests::the_age_of_a_time_is_said_in_one_unit ... ok
+test deploy::github::tests::a_github_time_must_be_a_real_utc_time ... ok
+test daemon::scheduler::tests::the_system_clock_reads_real_time ... ok
+test deploy::github::tests::a_merged_pr_without_a_merge_time_is_an_error ... ok
+test deploy::github::tests::a_merged_pr_gives_its_commit_and_time_and_an_open_one_none ... ok
+test gates::faults::tests::a_timeout_is_unavailable ... ok
+test daemon::worker::tests::wait_since_times_out_without_a_notify ... ok
+test gates::cmd_accept::tests::pass_fail_refused_map_to_the_three_outcomes ... ok
+test implement::evidence::tests::a_deleted_or_missing_changed_path_is_a_gap_at_plan_time ... ok
+test git::github::tests::a_gh_read_that_times_out_is_a_failed_read_with_the_limit_set ... ok
+test gates::sandbox::tests::the_sandbox_is_destroyed_after_a_timeout ... ok
+test implement::hooks::tests::a_hook_that_times_out_or_cannot_start_is_a_failure ... ok
+test config::tests::product_site_validated_like_before ... ok
+test implement::real::tests::a_merge_reply_is_the_validated_answer_or_the_reason_there_is_none ... ok
+test deploy::cleanup::tests::a_lock_error_is_retried_up_to_five_times_then_reported ... ok
+test intake::queue::tests::a_candidate_with_another_status_is_dropped ... ok
+test intake::triage_cmd::tests::the_intake_block_shows_every_comment_with_author_and_date_and_no_labels ... ok
+test linear::tests::a_linear_time_must_be_a_real_utc_time ... ok
+test linear::tests::a_time_is_formatted_for_a_linear_filter ... ok
+test deploy::pass::tests::a_failing_batch_read_still_takes_an_issue_with_a_merged_record_by_its_record_time ... ok
+test implement::pass::tests::accept::a_moved_head_after_the_reply_posts_no_outcome ... ok
+test linear::tests::times_are_read_as_epoch_milliseconds ... ok
+test linear::tests::two_records_a_millisecond_apart_order_by_time_not_by_comment_id ... ok
+test daemon::worker::tests::a_backed_off_loop_takes_no_row_until_the_time_passes ... ok
+test daemon::worker::tests::outcomes_map_to_ran_and_finish_the_row ... ok
+test merge::batch_cmd::tests::a_timed_out_batch_command_is_unreadable ... ok
+test implement::real::code::tests::the_red_test_writer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_red_answer ... ok
+test merge::github::tests::a_git_read_has_a_limit_and_one_that_times_out_is_a_failed_read ... ok
+test merge::github::tests::an_integration_pr_with_a_deleted_fork_or_a_bad_time_is_an_error_not_a_pr_that_looks_right ... ok
+test merge::integrate::tests::a_fetch_lock_error_is_retried_a_minute_later_at_most_five_times ... ok
+test merge::integrate::tests::a_pr_create_that_timed_out_or_printed_no_url_is_not_said_to_be_unopened ... ok
+test linear::write::tests::adding_a_label_the_issue_holds_sends_no_update ... ok
+test linear::tests::candidates_read_priority_labels_children_and_blockers_from_the_graphql_shape ... ok
+test merge::integrate::tests::no_check_line_is_read_again_five_times_and_then_a_stop_that_never_rebuilds ... ok
+test merge::integrate::tests::the_cargo_update_and_the_version_check_run_without_the_tokens_of_the_factory ... ok
+test merge::integrate::tests::the_tests_run_with_the_configured_timeout_in_the_worktree_with_the_database ... ok
+test merge::integrate::tests::the_pr_fetch_has_the_fetch_timeout_and_stops_say_where_things_are ... ok
+test linear::tests::the_queue_reads_the_project_of_candidates_and_working_issues ... ok
+test merge::integrate::tests::a_push_that_timed_out_is_not_said_to_be_unpushed ... ok
+test merge::pass::tests::live_issues_are_those_of_configured_projects_with_paused_marked_and_read_again_each_time ... ok
+test linear::write::filing_tests::a_match_on_the_second_page_of_candidates_is_found ... ok
+test sandbox::claude_cmd::tests::a_new_nonce_is_32_hex_characters_and_differs_each_time ... ok
+test proxy::usage::tests::hourly_counts_reset_on_the_hour_and_daily_at_midnight_utc ... ok
+test sandbox::runner::tests::a_name_carries_its_start_time_and_parses_back ... ok
+test implement::pass::tests::accept::a_person_approval_during_judging_stops_the_outcome ... ok
+test implement::real::code::tests::a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one ... ok
+test merge::integrate::tests::the_store_notes_a_run_with_its_timeout_and_five_minutes_until_it_ends ... ok
+test sandbox::runner::tests::a_login_error_and_a_nonzero_exit_keep_their_outcomes ... ok
+test sandbox::runner::tests::the_backstop_timeout_is_the_run_timeout_plus_a_minute ... ok
+test implement::real::code::tests::the_implementer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_implement_answer ... ok
+test sandbox::runner::tests::a_timeout_signals_claude_inside_then_removes_the_sandbox ... ok
+test sandbox::runner::tests::claude_runs_behind_timeout_and_env_unsetting_the_host_credential_variables_and_pkill_still_matches_it ... ok
+test sandbox::runner::tests::per_station_model_and_timeout_are_used ... ok
+test sandbox::runner_provision::tests::an_interrupt_during_provisioning_is_the_interrupted_outcome_not_a_refusal ... ok
+test shadow::status::tests::utc_time_is_civil_time ... ok
+test daemon::receiver::tests::stale_linear_timestamp_is_401 ... ok
+test sandbox::runner::tests::recording::a_timeout_an_interrupt_and_a_failed_answer_keep_the_feed ... ok
+test sandbox::tests::process_kills_at_the_timeout_including_its_children ... ok
+test store::feed::tests::the_last_action_time_is_the_newest_batchs ... ok
+test store::loops::tests::timeouts_count_up_and_back_off_up_to_ten_minutes ... ok
+test store::tests::a_second_decision_at_another_time_is_a_second_row ... ok
+test store::tests::an_older_database_without_the_rerun_time_opens_and_keeps_its_rerun ... ok
+test tests::a_stopped_outcome_is_exit_1 ... ok
+test implement::workspace::tests::a_setup_command_that_times_out_is_a_failed_setup_too ... ok
+test tests::the_rows_outcome_is_cut_to_200_characters_whole ... ok
+test daemon::watchdog::tests::the_watchdog_calls_exit_70_and_records_the_timeout ... ok
+test merge::real::tests::a_pr_that_is_up_to_date_green_and_clean_is_ready_not_waiting ... ok
+test sandbox::tests::a_panicking_watcher_does_not_hide_a_timeout ... ok
+test sandbox::tests::a_timeout_still_delivers_what_arrived ... ok
+test shared::shell::tests::real_shell_kills_a_command_that_times_out ... ok
+test merge::station::tests::main_moving_four_times_is_a_hand_back ... ok
+test shared::shell::tests::real_shell_kills_the_children_of_a_command_that_times_out ... ok
+test proxy::forward::tests::a_provider_that_does_not_answer_in_time_gets_502 ... ok
+test sandbox::tests::a_timeout_reaches_the_children_a_program_is_starting ... ok
+test shared::shell::tests::a_timeout_reaches_the_children_a_command_is_starting ... ok
+test git::write::tests::the_evidence_push_retries_five_times_then_fails ... ok
+test daemon::receiver::tests::a_trickling_client_is_cut_off_at_the_lifetime_and_frees_the_handler ... ok
+test result: ok. 78 passed; 0 failed; 0 ignored; 0 measured; 2034 filtered out; finished in 3.03s
+     Running tests/live_image.rs (target/debug/deps/live_image-e422aad9c39bcf4c)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

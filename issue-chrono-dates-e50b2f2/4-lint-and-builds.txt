@@ -1,0 +1,14 @@
+$ just format-check lint
+cargo fmt --all --check
+cargo clippy --all-targets -- -D warnings
+   Compiling kiln-runtime v0.1.0 (<repo>/crates/kiln-runtime)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.58s
+exit 0
+$ just build-wasm
+cargo build --target wasm32-unknown-unknown -p kiln-gui
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.59s
+$ just build-gui
+2026-12-27T01:14:21.165071Z  INFO node packages []
+    Finished `release` profile [optimized] target(s) in 0.46s
+2026-12-27T01:14:24.359431Z  INFO applying new distribution
+2026-12-27T01:14:24.361513Z  INFO ✅ success
