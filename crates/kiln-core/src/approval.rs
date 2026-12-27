@@ -136,6 +136,11 @@ mod tests {
     }
 
     #[test]
+    fn a_leap_second_reads_as_the_second_before_it() {
+        assert_eq!(parse_time("2016-12-31T23:59:60Z"), parse_time("2016-12-31T23:59:59Z"));
+    }
+
+    #[test]
     fn a_time_is_read_only_in_the_one_shape() {
         assert_eq!(parse_time("2024-02-29T12:00:01Z"), Ok(1_709_208_001));
         for bad in [

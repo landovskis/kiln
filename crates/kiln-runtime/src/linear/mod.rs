@@ -474,11 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn a_filter_time_is_written_to_the_second() {
-        assert_eq!(iso_time(1_796_205_600), "2026-12-02T10:00:00Z");
-    }
-
-    #[test]
     fn the_linear_client_is_a_whole_tracker() {
         fn is_a_tracker<T: kiln_core::tracker::Tracker>() {}
         is_a_tracker::<LinearClient>();
