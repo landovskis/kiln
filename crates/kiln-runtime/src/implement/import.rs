@@ -1212,9 +1212,14 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_that_is_not_toml_is_refused() {
-        let refusal = import_of_manifest_edit("[package]\nversion = \"1\"\n", "[package]\nversion = \"1\"\n[broken\n").expect_err("accepted");
-        assert!(mentions(&refusal.0, "not valid TOML"), "{:?}", refusal.0);
+    fn a_manifest_that_is_not_toml_is_refused_naming_the_side_and_line() {
+        let good = "[package]\nversion = \"1\"\n";
+        let broken = "[package]\nversion = \"1\"\n[broken\n";
+        for (old, new, side) in [(good, broken, "after"), (broken, good, "before")] {
+            let refusal = import_of_manifest_edit(old, new).expect_err("accepted");
+            let want = format!("{side} the change it is not valid TOML (line 3)");
+            assert!(mentions(&refusal.0, &want), "{:?}", refusal.0);
+        }
     }
 
     #[test]

@@ -37,7 +37,10 @@ pub fn is_manifest_or_lock(path: &str) -> bool {
 /// The value of `package.version` as TOML reads it, however it is written: comments and layout are not part of it.
 /// A manifest that is not TOML is an error, never "no version".
 fn package_version(manifest: &str) -> Result<Option<toml::Value>, String> {
-    let mut table: toml::Table = manifest.parse().map_err(|e: toml::de::Error| format!("it is not valid TOML: {}", e.message()))?;
+    let mut table: toml::Table = manifest.parse().map_err(|e: toml::de::Error| {
+        let line = e.span().map_or(1, |span| manifest.bytes().take(span.start).filter(|&b| b == b'\n').count() + 1);
+        format!("it is not valid TOML (line {line}): {}", e.message())
+    })?;
     Ok(table.remove("package").and_then(|mut package| package.as_table_mut()?.remove("version")))
 }
 
@@ -65,8 +68,8 @@ pub fn version_line_changed(git: &GitHost, entries: &[RawEntry], from: &str, to:
         return Ok(false);
     }
     let (old, new) = read_change(git, entries, from, to, VERSION_MANIFEST).map_err(|why| format!("{VERSION_MANIFEST}: {why}"))?;
-    let version = |manifest: &str| package_version(manifest).map_err(|why| format!("{VERSION_MANIFEST}: {why}"));
-    Ok(version(&old)? != version(&new)?)
+    let version = |manifest: &str, side: &str| package_version(manifest).map_err(|why| format!("{VERSION_MANIFEST}: {side} the change {why}"));
+    Ok(version(&old, "before")? != version(&new, "after")?)
 }
 
 #[cfg(test)]
