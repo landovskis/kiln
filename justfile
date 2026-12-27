@@ -13,6 +13,7 @@ test:
     cargo test --workspace
 
 # Plants bugs and lists those no test catches (needs cargo-mutants; slow). `just mutants -f crates/kiln-core/src/claude.rs`
+# kiln-core only: a file of another crate matches nothing here, so run `cargo mutants` itself for those.
 mutants *args:
     cargo mutants -p kiln-core {{args}}
 
