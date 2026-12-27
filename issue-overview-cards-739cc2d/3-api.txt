@@ -1,0 +1,36 @@
+{
+  "completed": [
+    {
+      "key": "DOC-8",
+      "project": "Docs",
+      "title": "Fix the broken links",
+      "at": 1798339478
+    },
+    {
+      "key": "CLM-107",
+      "project": "CityLoom",
+      "title": "Fix the bridge tiles",
+      "at": 1798319678
+    }
+  ],
+  "check": [
+    {
+      "key": null,
+      "title": "Merging is stopped",
+      "detail": "Stopped at deploy: deploy pending",
+      "link": {
+        "label": "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>",
+        "href": ""
+      }
+    },
+    {
+      "key": "TRD-24",
+      "title": "Unknown place",
+      "detail": "This build does not know the place the line recorded",
+      "link": {
+        "label": "Open issue",
+        "href": "#/issue/TRD-24"
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+test tests::an_overview_without_completed_still_parses_as_empty ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+test overview::vm::tests::completed_rows_show_title_or_key_project_and_time ... ok
+test overview::view::tests::empty_cards_say_so ... ok
+test overview::view::tests::needs_attention_holds_waiting_then_check_rows ... ok
+test overview::view::tests::the_page_is_three_cards_in_order_and_nothing_else ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s
+test reader::tests::completed_at_is_the_first_closed_time_of_the_latest_closed_run ... ok
+test views::overview::tests::completed_lists_the_last_seven_days_newest_first ... ok
+test views::overview::tests::an_open_merge_stop_is_something_to_check ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 102 filtered out; finished in 0.06s

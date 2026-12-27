@@ -1,0 +1,5 @@
+Focus across a new reading (the browser, over the fixture database):
+before: Last recorded 2026-12-27 19:44 UTC, focused link #/issue/CLM-105
+(a newer decision row is inserted; the page polls)
+after:  Last recorded 2026-12-27 19:48 UTC, focused link #/issue/CLM-105
+        same element: true, still in the page: true
