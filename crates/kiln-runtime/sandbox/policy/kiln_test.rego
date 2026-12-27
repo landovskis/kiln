@@ -286,3 +286,9 @@ test_the_warm_build_keeps_the_rules_of_a_registry_request if {
 	f := kiln.decision with input as object.union(warm_fetch("bcr.bazel.build"), {"request": {"state": "None"}})
 	f == {"allow": false, "reason": "no network in this state"}
 }
+
+test_a_warm_named_caller_with_a_work_item_is_refused_the_warm_hosts if {
+	i := object.union(warm_fetch("bcr.bazel.build"), {"caller": {"work_item": "WI-12"}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "host not in registries"}
+}

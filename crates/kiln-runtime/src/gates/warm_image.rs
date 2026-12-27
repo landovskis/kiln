@@ -47,9 +47,10 @@ pub(crate) const REGISTRIES: &[&str] = &[
 const REPO: &str = "kiln-warm";
 /// How many images are kept.
 const KEPT: usize = 2;
-/// The caller the policy allows the warm hosts (`kiln.rego`), and the prefix of its containers' names.
+/// The caller the policy allows the warm hosts (`kiln.rego`), and the prefix of its containers' names, which the station
+/// sweep leaves alone.
 const CALLER: &str = "warm-image";
-const PREFIX: &str = "kiln-warm-";
+pub(crate) const WARM_PREFIX: &str = "kiln-warm-";
 /// How much of a key names its lock file and its containers.
 const KEY_DIGITS: usize = 16;
 
@@ -99,6 +100,9 @@ pub struct WarmJob<'a> {
     pub git: &'a GitHost<'a>,
     /// The commit of main: a job's base.
     pub rev: &'a str,
+    /// The ref `rev` must be in the history of (`origin/<github.base>`): a warm build runs its repository rules with the
+    /// network open and its image serves other jobs.
+    pub main_ref: &'a str,
     /// The toolchain image (`[sandbox].image`).
     pub toolchain: &'a str,
     pub cpus: u32,
@@ -110,13 +114,17 @@ pub struct WarmJob<'a> {
     pub interrupted: &'a dyn Fn() -> bool,
 }
 
-/// The key of the image of `rev`: a hash of the git object of each of `KEY_PATHS` there, the toolchain image and the
-/// layout of the build. A path the commit lacks is an error.
-pub fn image_key(git: &GitHost, rev: &str, toolchain_image_id: &str) -> Result<String, String> {
+/// The key of the image of `rev`: a hash of the git object of each of `KEY_PATHS` there, the toolchain image and every
+/// command of the build (`recipe`, which holds the uid). A path the commit lacks is an error.
+pub fn image_key(git: &GitHost, rev: &str, toolchain_image_id: &str, uid: u32) -> Result<String, String> {
+    key_with(git, rev, toolchain_image_id, &recipe(uid))
+}
+
+fn key_with(git: &GitHost, rev: &str, toolchain_image_id: &str, recipe: &[Vec<String>]) -> Result<String, String> {
     let commit = git.rev_parse(&format!("{rev}^{{commit}}")).map_err(|e| e.to_string())?;
     let mut hash = Sha256::new();
-    // What the build makes of them, so that a Kiln that lays the image out differently does not take an old one.
-    hash.update(format!("{toolchain_image_id}\n{FETCH_TREE} {OUTPUT_BASE}\n{:?}\n", builds()));
+    // What the build does with them, so that a Kiln that builds differently does not take an old image.
+    hash.update(format!("{toolchain_image_id}\n{recipe:?}\n"));
     for path in KEY_PATHS {
         let object = git.rev_parse(&format!("{commit}:{path}")).map_err(|e| format!("{path} of {commit} cannot be read: {e}"))?;
         hash.update(format!("{path} {object}\n"));
@@ -129,8 +137,12 @@ pub fn image_key(git: &GitHost, rev: &str, toolchain_image_id: &str) -> Result<S
 pub fn ensure(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob) -> Result<String, String> {
     check_interrupt(job)?;
     let commit = job.git.rev_parse(&format!("{}^{{commit}}", job.rev)).map_err(|e| e.to_string())?;
+    // Fails closed: what git cannot answer is not main's.
+    if !job.git.is_ancestor(&commit, job.main_ref) {
+        return Err(format!("{commit} is not a commit of main ({}): no warm image is made or used for it", job.main_ref));
+    }
     let toolchain = images.id(job.toolchain).map_err(|e| format!("the toolchain image {}: {}", job.toolchain, describe(&e)))?;
-    let key = image_key(job.git, &commit, &toolchain)?;
+    let key = image_key(job.git, &commit, &toolchain, job.uid)?;
     let tag = format!("{REPO}:{key}");
     if use_existing(images, job, &tag)? {
         return Ok(tag);
@@ -143,7 +155,7 @@ pub fn ensure(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob) -> 
     }
     remove_left_over(sandbox, job, key16)?;
     build(sandbox, images, job, &commit, &toolchain, &tag, key16)?;
-    if let Err(why) = prune(images, job) {
+    if let Err(why) = prune(images, job, &tag) {
         eprintln!("kiln: old warm images were not removed: {why}");
     }
     Ok(tag)
@@ -205,9 +217,11 @@ fn use_existing(images: &dyn ImageStore, job: &WarmJob, tag: &str) -> Result<boo
     Ok(there)
 }
 
-/// Removes every image but the `KEPT` last used.
-fn prune(images: &dyn ImageStore, job: &WarmJob) -> Result<(), String> {
+/// Records `tag`, just committed, as used again (others may have been while the commit ran), then removes every image
+/// but the `KEPT` last used.
+fn prune(images: &dyn ImageStore, job: &WarmJob, tag: &str) -> Result<(), String> {
     let _record = record_lock(job)?;
+    record(job, tag)?;
     let tagged = images.tagged(REPO).map_err(|e| describe(&e))?;
     let kept: Vec<String> = used(job)?.into_iter().filter(|t| tagged.contains(t)).take(KEPT).collect();
     for tag in tagged.iter().filter(|t| !kept.contains(t)) {
@@ -221,9 +235,9 @@ fn prune(images: &dyn ImageStore, job: &WarmJob) -> Result<(), String> {
 
 /// Removes the containers of warm builds that died: those whose key's lock nobody holds (this call holds `key16`'s).
 fn remove_left_over(sandbox: &dyn Sandbox, job: &WarmJob, key16: &str) -> Result<(), String> {
-    let names = sandbox.list_named(PREFIX).map_err(|e| format!("the sandboxes cannot be listed: {}", describe(&e)))?;
+    let names = sandbox.list_named(WARM_PREFIX).map_err(|e| format!("the sandboxes cannot be listed: {}", describe(&e)))?;
     for name in names {
-        let Some(other) = name.strip_prefix(PREFIX).and_then(|rest| rest.split_once('-')).map(|(key, _)| key) else { continue };
+        let Some(other) = name.strip_prefix(WARM_PREFIX).and_then(|rest| rest.split_once('-')).map(|(key, _)| key) else { continue };
         if other.len() != KEY_DIGITS || !other.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
@@ -300,20 +314,50 @@ fn hub_label(hub: &str, label: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b)))
 }
 
+const HUBS: [&str; 3] = ["crates", "crates_web", "crates_server"];
+
+/// `bazel fetch` and the analyses of the other configurations.
+fn configuration_fetches() -> Vec<Vec<String>> {
+    let bazel = |args: &[&str]| argv(&[&["bazel"], args].concat());
+    vec![
+        bazel(&["fetch", "//...", "@crates//...", "@crates_web//...", "@crates_server//..."]),
+        bazel(&["build", "--nobuild", "--config=rustfmt", "//..."]),
+        bazel(&[&["build", "--nobuild", WASM_PLATFORM][..], &WASM_TARGETS].concat()),
+        bazel(&[&["build", "--nobuild", "--config=release-wasm"][..], &BINDGEN].concat()),
+    ]
+}
+
+fn hub_query(hub: &str) -> Vec<String> {
+    argv(&["bazel", "query", &format!("kind(alias, @{hub}//:all)")])
+}
+
+fn labels_folder() -> Vec<String> {
+    argv(&["mkdir", "-p", LABELS_DIR])
+}
+
+/// The two label files (`host`, then `web` for the wasm platform) and the analysis of each.
+fn hub_analyses() -> [(String, Vec<String>); 2] {
+    [("host", None), ("web", Some(WASM_PLATFORM))].map(|(file, platform)| {
+        let path = format!("{LABELS_DIR}/{file}");
+        let mut command = argv(&["bazel", "build", "--nobuild"]);
+        command.extend(platform.map(str::to_string));
+        command.push(format!("--target_pattern_file={path}"));
+        (path, command)
+    })
+}
+
 /// Fetches what every gate configuration of the workspace `tree` needs, with the network open and nothing compiled.
 /// `bazel fetch` alone misses the toolchains of the other configurations and every crate no target uses (the hubs' targets
 /// are tagged `manual`), so each configuration and every hub target is then analysed (`--nobuild`). `env` carries the
 /// proxy, unless the user's bazelrc does. It runs the tree's repository rules: a job's tree must have been checked.
 pub(crate) fn bazel_fetch(sandbox: &dyn Sandbox, name: &str, uid: u32, env: &[(String, String)], tree: &str) -> Result<(), Stop> {
-    let user = ExecUser::Uid(uid);
-    let bazel = |args: &[&str]| run(sandbox, name, user, env, tree, &argv(&[&["bazel"], args].concat()), FETCH_TIMEOUT);
-    bazel(&["fetch", "//...", "@crates//...", "@crates_web//...", "@crates_server//..."])?;
-    bazel(&["build", "--nobuild", "--config=rustfmt", "//..."])?;
-    bazel(&[&["build", "--nobuild", WASM_PLATFORM][..], &WASM_TARGETS].concat())?;
-    bazel(&[&["build", "--nobuild", "--config=release-wasm"][..], &BINDGEN].concat())?;
+    let bazel = |command: &[String]| run(sandbox, name, ExecUser::Uid(uid), env, tree, command, FETCH_TIMEOUT);
+    for command in configuration_fetches() {
+        bazel(&command)?;
+    }
 
     let labels = |hub: &str| -> Result<String, Stop> {
-        let listed = bazel(&["query", &format!("kind(alias, @{hub}//:all)")])?;
+        let listed = bazel(&hub_query(hub))?;
         let mut checked = String::new();
         for label in listed.lines() {
             if !hub_label(hub, label) {
@@ -327,18 +371,68 @@ pub(crate) fn bazel_fetch(sandbox: &dyn Sandbox, name: &str, uid: u32, env: &[(S
         }
         Ok(checked)
     };
-    let (host, web, server) = (labels("crates")?, labels("crates_web")?, labels("crates_server")?);
-    must(sandbox, name, ExecUser::Root, &[], None, &argv(&["mkdir", "-p", LABELS_DIR]), SETUP_TIMEOUT)?;
-    for (file, text, platform) in [("host", host + &server, None), ("web", web, Some(WASM_PLATFORM))] {
-        let path = format!("{LABELS_DIR}/{file}");
+    let [crates, crates_web, crates_server] = HUBS;
+    let (host, web, server) = (labels(crates)?, labels(crates_web)?, labels(crates_server)?);
+    must(sandbox, name, ExecUser::Root, &[], None, &labels_folder(), SETUP_TIMEOUT)?;
+    for ((path, command), text) in hub_analyses().into_iter().zip([host + &server, web]) {
         sandbox.put_file(name, &path, text.as_bytes()).map_err(|e| Stop::Failed(format!("the hubs' labels could not be written: {}", describe(&e))))?;
-        let mut args = vec!["build", "--nobuild"];
-        args.extend(platform);
-        let pattern = format!("--target_pattern_file={path}");
-        args.push(&pattern);
-        bazel(&args)?;
+        bazel(&command)?;
     }
     Ok(())
+}
+
+/// What makes the fetch tree of the clone `Sandbox::create` made (`repo`), and the restricted user. As root.
+fn setup(repo: &Path, linked_worktree: bool, commit: &str, uid: u32) -> Vec<Vec<String>> {
+    let owner = format!("{uid}:{uid}");
+    // The main checkout's clone becomes the fetch tree, at the commit; the commit may be one no local branch has.
+    let mut setup = vec![argv(&["mkdir", "-p", "/work"])];
+    if linked_worktree {
+        setup.extend(clone_worktree(FETCH_TREE));
+    } else {
+        setup.push(argv(&["mv", &repo.to_string_lossy(), FETCH_TREE]));
+    }
+    setup.extend([
+        argv(&["git", "-C", FETCH_TREE, "fetch", "--quiet", "origin", commit]),
+        argv(&["git", "-C", FETCH_TREE, "checkout", "--quiet", "--detach", commit]),
+        argv(&["useradd", "-u", &uid.to_string(), "-m", "-d", HOME, "-s", "/bin/sh", "station"]),
+        argv(&["chown", "-R", "-h", &owner, FETCH_TREE]),
+    ]);
+    setup
+}
+
+fn write_bazelrc() -> Vec<String> {
+    argv(&["sh", "-c", &format!("echo 'startup --output_base={OUTPUT_BASE}' > {HOME}/.bazelrc")])
+}
+
+fn npm_fetches() -> Vec<Vec<String>> {
+    [FETCH_TREE.to_string(), format!("{FETCH_TREE}/tests/e2e")].iter().map(|tree| argv(&["npm", "ci", "--ignore-scripts", "--prefix", tree])).collect()
+}
+
+/// After the compiles. The server's files are committed; a running one's would be stale in every sandbox.
+fn shutdown() -> Vec<String> {
+    argv(&["bazel", "shutdown"])
+}
+
+/// The image keeps the caches and the output base, not the tree: a job writes its own fetch tree there.
+fn remove_tree() -> Vec<String> {
+    argv(&["rm", "-rf", FETCH_TREE])
+}
+
+/// Every command of a warm build, what differs from job to job as placeholders: what the image's key covers. A command
+/// the build runs belongs here (a test holds them together).
+fn recipe(uid: u32) -> Vec<Vec<String>> {
+    let repo = Path::new("<repo>");
+    let mut commands = setup(repo, false, "<commit>", uid);
+    commands.extend(setup(repo, true, "<commit>", uid));
+    commands.push(write_bazelrc());
+    commands.extend(npm_fetches());
+    commands.extend(configuration_fetches());
+    commands.extend(HUBS.map(hub_query));
+    commands.push(labels_folder());
+    commands.extend(hub_analyses().map(|(_, command)| command));
+    commands.extend(builds());
+    commands.extend([shutdown(), remove_tree()]);
+    commands
 }
 
 /// Everything between the sandbox's creation and its commit.
@@ -348,29 +442,14 @@ fn warm(sandbox: &dyn Sandbox, job: &WarmJob, commit: &str, name: &str) -> Resul
     sandbox.set_network(name, &open).map_err(|e| failed("the registries could not be allowed", e))?;
 
     let (uid, user) = (job.uid, ExecUser::Uid(job.uid));
-    let owner = format!("{uid}:{uid}");
-    // The main checkout's clone becomes the fetch tree, at the commit; the commit may be one no local branch has.
-    let mut setup = vec![argv(&["mkdir", "-p", "/work"])];
-    if worktree_common_dir(&job.git.repo).is_some() {
-        setup.extend(clone_worktree(FETCH_TREE));
-    } else {
-        setup.push(argv(&["mv", &job.git.repo.to_string_lossy(), FETCH_TREE]));
+    for command in setup(&job.git.repo, worktree_common_dir(&job.git.repo).is_some(), commit, uid) {
+        run(sandbox, name, ExecUser::Root, &[], "/", &command, SETUP_TIMEOUT)?;
     }
-    setup.extend([
-        argv(&["git", "-C", FETCH_TREE, "fetch", "--quiet", "origin", commit]),
-        argv(&["git", "-C", FETCH_TREE, "checkout", "--quiet", "--detach", commit]),
-        argv(&["useradd", "-u", &uid.to_string(), "-m", "-d", HOME, "-s", "/bin/sh", "station"]),
-        argv(&["chown", "-R", "-h", &owner, FETCH_TREE]),
-    ]);
-    for command in &setup {
-        run(sandbox, name, ExecUser::Root, &[], "/", command, SETUP_TIMEOUT)?;
-    }
-    let bazelrc = format!("echo 'startup --output_base={OUTPUT_BASE}' > {HOME}/.bazelrc");
-    run(sandbox, name, user, &[], "/", &argv(&["sh", "-c", &bazelrc]), SETUP_TIMEOUT)?;
+    run(sandbox, name, user, &[], "/", &write_bazelrc(), SETUP_TIMEOUT)?;
 
     let env = fetch_env();
-    for tree in [FETCH_TREE.to_string(), format!("{FETCH_TREE}/tests/e2e")] {
-        run(sandbox, name, user, &env, "/", &argv(&["npm", "ci", "--ignore-scripts", "--prefix", &tree]), FETCH_TIMEOUT)?;
+    for command in npm_fetches() {
+        run(sandbox, name, user, &env, "/", &command, FETCH_TIMEOUT)?;
     }
     bazel_fetch(sandbox, name, uid, &env, FETCH_TREE)?;
 
@@ -380,16 +459,14 @@ fn warm(sandbox: &dyn Sandbox, job: &WarmJob, commit: &str, name: &str) -> Resul
     for command in builds() {
         run(sandbox, name, user, &env, FETCH_TREE, &command, BUILD_TIMEOUT)?;
     }
-    // Its files are committed; a running server's would be stale in every sandbox.
-    run(sandbox, name, user, &env, FETCH_TREE, &argv(&["bazel", "shutdown"]), SETUP_TIMEOUT)?;
-    // The image keeps the caches and the output base, not the tree: a job writes its own fetch tree there.
-    run(sandbox, name, ExecUser::Root, &[], "/", &argv(&["rm", "-rf", FETCH_TREE]), SETUP_TIMEOUT)?;
+    run(sandbox, name, user, &env, FETCH_TREE, &shutdown(), SETUP_TIMEOUT)?;
+    run(sandbox, name, ExecUser::Root, &[], "/", &remove_tree(), SETUP_TIMEOUT)?;
     Ok(())
 }
 
 /// Builds `tag` in a sandbox of its own and commits it.
 fn build(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob, commit: &str, toolchain: &str, tag: &str, key16: &str) -> Result<(), String> {
-    let name = format!("{PREFIX}{key16}-{}", new_nonce()?.chars().take(8).collect::<String>());
+    let name = format!("{WARM_PREFIX}{key16}-{}", new_nonce()?.chars().take(8).collect::<String>());
     let spec = SandboxSpec {
         name: name.clone(),
         source_repo: job.git.repo.clone(),
@@ -431,6 +508,7 @@ fn build(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob, commit: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::Mutex;
 
     use kiln_core::sandbox::ExecOutput;
@@ -488,7 +566,7 @@ mod tests {
         }
 
         fn key(&self) -> String {
-            image_key(&self.host(), "HEAD", "sha256:t").unwrap()
+            image_key(&self.host(), "HEAD", "sha256:t", 2001).unwrap()
         }
     }
 
@@ -504,6 +582,8 @@ mod tests {
         fail: Option<(&'static str, Result<i32, SandboxError>)>,
         fail_network: Option<Network>,
         fail_commit: bool,
+        /// The state folder whose record other calls write two tags into while the commit runs.
+        used_during_commit: Option<PathBuf>,
         /// What each hub query answers instead of two good labels.
         labels: Option<&'static str>,
         /// How long each build takes.
@@ -605,6 +685,11 @@ mod tests {
                 return Err(SandboxError::TimedOut);
             }
             self.tags.lock().unwrap().push(tag.to_string());
+            if let Some(state) = &self.used_during_commit {
+                let others = ["kiln-warm:x", "kiln-warm:y"];
+                self.tags.lock().unwrap().extend(others.map(String::from));
+                std::fs::write(state.join("warm-images"), format!("{}\n{}\n{tag}\n", others[0], others[1])).unwrap();
+            }
             Ok(())
         }
         fn tagged(&self, repo: &str) -> Result<Vec<String>, SandboxError> {
@@ -620,7 +705,8 @@ mod tests {
     fn run(fake: &Fake, main: &Main, state: &Path, interrupted: &dyn Fn() -> bool) -> Result<String, String> {
         let host = main.host();
         let rev = main.head();
-        let job = WarmJob { git: &host, rev: &rev, toolchain: "kiln-toolchain:3", cpus: 4, memory: "8g", uid: 2001, state_dir: state, interrupted };
+        let job =
+            WarmJob { git: &host, rev: &rev, toolchain: "kiln-toolchain:3", main_ref: "main", cpus: 4, memory: "8g", uid: 2001, state_dir: state, interrupted };
         ensure(fake, fake, &job)
     }
 
@@ -640,7 +726,7 @@ mod tests {
             assert!(!seen.contains(&key), "{path}");
             seen.push(key);
         }
-        assert_ne!(image_key(&main.host(), "HEAD", "sha256:other").unwrap(), main.key());
+        assert_ne!(image_key(&main.host(), "HEAD", "sha256:other", 2001).unwrap(), main.key());
         assert!(main.key().len() == 64 && main.key().bytes().all(|b| b.is_ascii_hexdigit()));
     }
 
@@ -658,7 +744,7 @@ mod tests {
         let main = Main::new();
         main.git(&["rm", "-q", ".bazelversion"]);
         main.commit();
-        assert!(image_key(&main.host(), "HEAD", "sha256:t").is_err());
+        assert!(image_key(&main.host(), "HEAD", "sha256:t", 2001).is_err());
     }
 
     #[test]
@@ -858,6 +944,7 @@ mod tests {
             git: &host,
             rev: &old_rev,
             toolchain: "kiln-toolchain:3",
+            main_ref: "main",
             cpus: 4,
             memory: "8g",
             uid: 2001,
@@ -873,6 +960,61 @@ mod tests {
         let mut want = vec![first, third];
         want.sort();
         assert_eq!(tags, want, "{second} goes");
+    }
+
+    #[test]
+    fn a_commit_that_main_does_not_have_is_refused() {
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
+        main.git(&["checkout", "-q", "-b", "work"]);
+        main.write("src/lib.rs", "two");
+        main.commit();
+        let why = warm(&fake, &main, state.path()).unwrap_err();
+        assert!(why.contains("not a commit of main"), "{why}");
+        // Not even when an image of the same key is there.
+        fake.tags.lock().unwrap().push(format!("kiln-warm:{}", main.key()));
+        assert!(warm(&fake, &main, state.path()).is_err());
+        assert_eq!(fake.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_key_changes_with_the_uid_and_with_any_command_of_the_build() {
+        let main = Main::new();
+        let host = main.host();
+        assert_ne!(image_key(&host, "HEAD", "sha256:t", 2002).unwrap(), main.key());
+        let commands = recipe(2001);
+        assert_eq!(key_with(&host, "HEAD", "sha256:t", &commands).unwrap(), main.key());
+        for at in 0..commands.len() {
+            let mut changed = commands.clone();
+            changed[at].push("--more".into());
+            assert_ne!(key_with(&host, "HEAD", "sha256:t", &changed).unwrap(), main.key(), "{:?}", commands[at]);
+        }
+    }
+
+    #[test]
+    fn every_command_of_a_build_is_in_what_the_key_hashes() {
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
+        warm(&fake, &main, state.path()).unwrap();
+        let (sha, repo) = (main.head(), main.dir.path().to_string_lossy().into_owned());
+        let hashed: Vec<String> = recipe(2001).iter().map(|c| c.join(" ")).collect();
+        let ran: Vec<String> = fake
+            .log()
+            .iter()
+            .filter(|l| l.starts_with("exec "))
+            .map(|l| l.split_once("] ").unwrap().1.replace(&sha, "<commit>").replace(&repo, "<repo>"))
+            .collect();
+        assert!(ran.len() > 20);
+        for command in ran {
+            assert!(hashed.contains(&command), "{command}");
+        }
+    }
+
+    #[test]
+    fn an_image_others_were_used_after_while_it_was_committed_is_kept() {
+        let (main, state) = (Main::new(), tempfile::tempdir().unwrap());
+        let fake = Fake { used_during_commit: Some(state.path().to_path_buf()), ..Fake::default() };
+        let tag = warm(&fake, &main, state.path()).unwrap();
+        let tags = fake.tags();
+        assert!(tags.contains(&tag) && tags.len() == KEPT, "{tags:?}");
     }
 
     #[test]

@@ -1106,8 +1106,10 @@ pub fn remove_stale(sandbox: &dyn Sandbox, now: i64, max_age_secs: i64) -> Sweep
             return sweep;
         }
     };
-    // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age.
-    for name in names.into_iter().filter(|n| n.starts_with(SANDBOX_PREFIX) && !n.starts_with(crate::gates::sandbox::GATE_PREFIX)) {
+    // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age. A warm
+    // build's (`gates::warm_image`) has no start time in its name: its key's lock says whether it is running.
+    let others = [crate::gates::sandbox::GATE_PREFIX, crate::gates::warm_image::WARM_PREFIX];
+    for name in names.into_iter().filter(|n| n.starts_with(SANDBOX_PREFIX) && !others.iter().any(|p| n.starts_with(p))) {
         if started_at_of(&name).is_some_and(|started| started >= now.saturating_sub(max_age_secs)) {
             sweep.skipped.push(name);
             continue;
@@ -1567,6 +1569,16 @@ mod tests {
         let sweep = remove_stale(&fake, 10_000_000, 1_200);
         assert_eq!(sweep.removed, ["kiln-triage-1-bbbbbbbb"]);
         assert!(sweep.skipped.is_empty());
+    }
+
+    #[test]
+    fn the_station_sweep_spares_a_warm_build_whatever_its_key_looks_like() {
+        let mut fake = Fake::answering(done(String::new()));
+        // A key of hex digits, and one of digits alone, which reads as a start time.
+        fake.listing = vec!["kiln-warm-abcdef0123456789-aaaaaaaa".into(), "kiln-warm-1111111111111111-bbbbbbbb".into()];
+        let sweep = remove_stale(&fake, i64::MAX, 1_200);
+        assert!(sweep.removed.is_empty() && sweep.skipped.is_empty(), "{sweep:?}");
+        assert!(fake.removed().is_empty());
     }
 
     #[test]

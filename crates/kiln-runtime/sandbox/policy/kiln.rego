@@ -39,6 +39,7 @@ registry_host if input.request.host in data.registries
 registry_host if {
 	input.caller.role == "gate"
 	input.caller.name == "warm-image"
+	not has_work_item
 	input.request.host in data.warm_image_hosts
 }
 
