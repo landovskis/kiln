@@ -316,6 +316,28 @@ mod tests {
     }
 
     #[test]
+    fn the_carried_batch_py_answers_the_command_lines_built_here() {
+        // The real script, run as the loops run it, on a repository of its own.
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git").args(args).current_dir(repo).output().unwrap();
+            assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("version.bzl"), "VERSION = \"1.2.3\"\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "c"]);
+        let scripts_dir = crate::shared::testutil::committed_factory().join("scripts");
+        let checkout = scripts_dir.join("testdata/checkout");
+        let shell = crate::shared::shell::RealShell { interrupted: || false };
+        let b = BatchPy { shell: &shell, scripts_dir, checkout };
+        assert_eq!(b.conflicts(repo, "HEAD", "HEAD"), ConflictOutcome::Clean);
+        assert_eq!(b.bump(repo, "HEAD", &[Level::Patch]), BumpOutcome::Version("1.2.4".to_string()));
+        assert_eq!(std::fs::read_to_string(repo.join("version.bzl")).unwrap(), "VERSION = \"1.2.4\"\n");
+    }
+
+    #[test]
     fn the_app_token_is_never_in_any_recorded_argv_or_debug_output() {
         let token = "ghs_TOPSECRET";
         let shell = Recorder::new(vec![Recorder::ok(&format!("{token}\n")), Recorder::ok("clean")]);
