@@ -3,10 +3,10 @@
 `read_events` gives each expected test target a status, from the events alone: `passed`, `failed`, `not_built` or
 `skipped`. `listed` and `results` read the names of a target's tests from its log. Test ids are `<label>::<name>`.
 
-The branch under test is untrusted and its tests can print into their own logs, so a log never changes a status, and one
-that does not agree with libtest's own count is refused. A test that sets out to forge the whole of a log, count and all,
-is not told apart. Everything not understood raises ValueError. Read the logs before the next Bazel run: it writes over
-them.
+The branch under test is untrusted and its tests can print into their own logs, so a log never changes a status, and that
+of a passed target is refused when it does not agree with libtest's own counts. A test that sets out to forge the whole of
+a log, counts and all, is not told apart. Whatever else is not understood raises ValueError, save in the log of a target
+that already failed: that one fails as itself. Read the logs before the next Bazel run: it writes over them.
 
 Standard library only; test_bazel_results.py tests it, over output recorded from Bazel.
 """
@@ -28,9 +28,10 @@ _PASSED = "PASSED"
 _FAILED = {"FAILED", "TIMEOUT", "FLAKY"}
 _NO_RESULT = {"NO_STATUS", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD", "TOOL_HALTED_BEFORE_TESTING"}
 
-_RUNNING = re.compile(r"running \d+ tests?")
+# Counts are bounded: int() itself refuses a few thousand digits, which a test can print.
+_RUNNING = re.compile(r"running (\d{1,9}) tests?")
 _RESULT = re.compile(r"test (.+?) \.\.\. (ok|FAILED|ignored(?:, .*)?)")
-_SUMMARY = re.compile(r"test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;.*")
+_SUMMARY = re.compile(r"test result: (ok|FAILED)\. (\d{1,9}) passed; (\d{1,9}) failed; (\d{1,9}) ignored; (\d{1,9}) measured;.*")
 _LISTED = re.compile(r"(.+): (test|benchmark)")
 _LIST_TOTAL = re.compile(r"(\d+) tests?, (\d+) benchmarks?")
 _WORSE = {"ok": 0, "ignored": 1, "failed": 2}
@@ -198,10 +199,16 @@ def listed(target: Target) -> set[str]:
 
 
 def _run(target: Target) -> tuple[dict[str, str], bool]:
-    """A run log's results by name, and whether it is a whole libtest report (or that of no libtest binary)."""
+    """A run log's results by name, and whether it is a whole libtest report (or that of no libtest binary). Only the log of
+    a passed target is refused."""
     if target.log is None:
         return {}, False
-    lines = _lines(target.log)
+    try:
+        lines = _lines(target.log)
+    except ValueError:
+        if target.status == "failed":
+            return {}, False
+        raise
     summaries = [(at, found) for at, line in enumerate(lines) if (found := _SUMMARY.fullmatch(line))]
     # libtest prints every result before `failures:`; what follows is what the failed tests printed.
     end = lines.index("failures:") if "failures:" in lines else len(lines)
@@ -218,10 +225,13 @@ def _run(target: Target) -> tuple[dict[str, str], bool]:
             raise ValueError(f"{target.label}: passed, but its tests did not report to the end (did one exit?)")
         return results, not started
     at, summary = summaries[-1]  # the last: what a failed test printed may look like one
-    verdict, passed, failed, ignored = summary.group(1), *map(int, summary.group(2, 3, 4))
-    if len(found_results) != passed + failed + ignored or (target.status == "passed" and (verdict != "ok" or failed)):
-        raise ValueError(f"{target.label}: the log's results do not agree with its summary, line {at + 1}")
-    return results, True
+    verdict, passed, failed, ignored, measured = summary.group(1), *map(int, summary.group(2, 3, 4, 5))
+    ran = passed + failed + ignored  # a benchmark's line is no result here
+    running = next((int(found.group(1)) for line in lines if (found := _RUNNING.fullmatch(line))), None)
+    agrees = len(found_results) == ran and running == ran + measured
+    if target.status == "passed" and (not agrees or verdict != "ok" or failed):
+        raise ValueError(f"{target.label}: the log's lines and counts do not agree with its summary, line {at + 1}")
+    return results, agrees
 
 
 def results(target: Target) -> dict[str, str]:

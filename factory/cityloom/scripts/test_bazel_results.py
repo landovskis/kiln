@@ -214,7 +214,7 @@ def test_what_a_failed_test_printed_is_not_read_as_results(tmp_path: Path) -> No
 
 
 def test_of_two_outcomes_of_one_name_the_worse_is_kept(tmp_path: Path) -> None:
-    log = "running 2 tests\ntest a ... FAILED\ntest a ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured\n"
+    log = "running 2 tests\ntest a ... FAILED\ntest a ... ok\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
     assert results(unit(tmp_path, "fail", log=log)) == {f"{UNIT}::a": "failed"}
 
 
@@ -319,11 +319,10 @@ def test_a_failed_target_with_no_log_fails_as_itself(tmp_path: Path) -> None:
     assert (target.log, results(target)) == (None, {ITSELF: "failed"})
 
 
-def test_a_failed_target_whose_named_log_is_missing_raises(tmp_path: Path) -> None:
+def test_a_failed_target_whose_named_log_is_missing_fails_as_itself(tmp_path: Path) -> None:
     target = unit(tmp_path, "fail")
     (tmp_path / "fail.log").unlink()
-    with pytest.raises(ValueError, match="log"):
-        results(target)
+    assert results(target) == {ITSELF: "failed"}
 
 
 def test_a_log_path_with_escaped_characters_is_read_and_one_on_a_host_is_not(tmp_path: Path) -> None:
@@ -346,7 +345,7 @@ def test_a_listing_that_started_a_run_and_has_no_total_raises(tmp_path: Path) ->
 
 
 def test_a_passed_target_whose_summary_counts_a_failure_raises(tmp_path: Path) -> None:
-    log = "running 1 test\ntest a ... FAILED\ntest result: ok. 0 passed; 1 failed; 0 ignored;\n"
+    log = "running 1 test\ntest a ... FAILED\ntest result: ok. 0 passed; 1 failed; 0 ignored; 0 measured;\n"
     with pytest.raises(ValueError):
         results(unit(tmp_path, "pass", log=log))
 
@@ -377,3 +376,42 @@ def test_a_failed_summary_with_no_result_fails_as_itself(tmp_path: Path) -> None
 
     target = unit(tmp_path, "pass", edit=edit)
     assert (target.status, target.log, results(target)) == ("failed", None, {ITSELF: "failed"})
+
+
+SUMMARY = "test result: ok. {} passed; {} failed; 0 ignored; {} measured; 0 filtered out; finished in 0.00s\n"
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "running 50 tests\n" + SUMMARY.format(0, 0, 0),
+        "running 2 tests\ntest a ... ok\n" + SUMMARY.format(1, 0, 0),
+        "test a ... ok\n" + SUMMARY.format(1, 0, 0),  # no `running` line
+        "running 0 tests\nrunning 1 test\ntest a ... ok\n" + SUMMARY.format(1, 0, 0),  # the first counts
+    ],
+    ids=["none-ran", "one-short", "no-running", "second-running"],
+)
+def test_a_passed_report_that_ran_other_than_it_started_raises(tmp_path: Path, log: str) -> None:
+    with pytest.raises(ValueError):
+        results(unit(tmp_path, "pass", log=log))
+
+
+def test_benchmarks_count_among_the_running(tmp_path: Path) -> None:
+    log = "running 2 tests\ntest a ... ok\ntest b ... bench: 1 ns/iter\n" + SUMMARY.format(1, 0, 1)
+    assert results(unit(tmp_path, "pass", log=log)) == {f"{UNIT}::a": "ok"}
+
+
+@pytest.mark.parametrize(
+    "log",
+    [
+        "running 1 test\ntest a ... hello\nFAILED\n" + SUMMARY.format(0, 1, 0),  # output between name and outcome
+        "running 1 test\nhellotest a ... FAILED\n" + SUMMARY.format(0, 1, 0),  # a write with no newline
+        "running 2 tests\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured;\n",  # printed, then an abort
+        "running 1 test\nfailures:\ntest a ... FAILED\n" + SUMMARY.format(0, 1, 0),
+        "running 5 tests\ntest a ... FAILED\n" + SUMMARY.format(0, 1, 0),
+        "running 2 tests\nfoo: test\n",  # a script's own output
+    ],
+    ids=["split-line", "prefixed-line", "printed-summary", "bare-failures", "running", "script"],
+)
+def test_the_log_of_a_failed_target_never_raises(tmp_path: Path, log: str) -> None:
+    assert results(unit(tmp_path, "fail", log=log))[ITSELF] == "failed"
