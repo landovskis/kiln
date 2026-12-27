@@ -6,7 +6,7 @@ use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, P
 
 use super::attention::{check_rows, no_action_rows};
 use super::{in_flight, limits, project_name, waiting_detail};
-use crate::reader::{DecisionRow, ReadError};
+use crate::reader::{DecisionRow, ReadError, StopRow};
 use crate::router::App;
 
 /// How far back "Recently Completed" looks.
@@ -64,8 +64,8 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let configured: Vec<_> = rows.iter().filter(|r| project_name(app, r).is_some()).collect();
     let mut check = check_rows(app, &configured);
     // A stop holds every merge until a person clears it, so it comes first.
-    if let Some(note) = limits.merging.as_ref().filter(|note| note.held) {
-        check.insert(0, merge_stop_row(&note.reason));
+    if let Some(stop) = app.reader.open_merge_stop()? {
+        check.insert(0, merge_stop_row(&stop));
     }
     let no_action = no_action_rows(app, &configured)?;
     let completed = completed(app, &rows)?;
@@ -73,12 +73,12 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
 }
 
 /// The row for the merge loop's open stop. No page shows more of it, so it links nowhere and names the command.
-fn merge_stop_row(reason: &str) -> AttentionRow {
+fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
         title: "Merging is stopped".into(),
-        detail: reason.to_string(),
-        link: Link { label: "Clear it with: kiln-runtime merge clear".into(), href: String::new() },
+        detail: format!("Stopped at {}: {}", stop.step, stop.reason),
+        link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
     }
 }
 
@@ -218,8 +218,11 @@ mod tests {
         db.execute("INSERT INTO merge_stops (step, reason, at) VALUES ('deploy', 'deploy pending', 10)", []).unwrap();
         let check = body(&app(&dir)).check;
         assert_eq!(check.len(), 1);
-        assert_eq!((check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()), (None, "Merging is stopped", "deploy pending"));
-        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Clear it with: kiln-runtime merge clear", ""));
+        assert_eq!(
+            (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
+            (None, "Merging is stopped", "Stopped at deploy: deploy pending")
+        );
+        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Put it right, then run: kiln-runtime merge clear --config <kiln.toml>", ""));
         db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
         assert_eq!(body(&app(&dir)).check, vec![]);
     }
