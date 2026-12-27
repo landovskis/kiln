@@ -16,7 +16,7 @@ fn issue_link(key: &str) -> Link {
 
 /// The latest decision of each issue of a configured project.
 pub(crate) fn configured_rows(app: &App) -> Result<Vec<DecisionRow>, ReadError> {
-    Ok(app.reader.latest_decisions(&app.config.repo)?.into_iter().filter(|r| project_name(app, r).is_some()).collect())
+    Ok(app.reader.latest_decisions(std::slice::from_ref(&app.config.repo))?.into_iter().filter(|r| project_name(app, r).is_some()).collect())
 }
 
 /// The rows of everything handed back or awaiting approval, as the attention page lists them.
@@ -79,7 +79,7 @@ pub fn attention(app: &App) -> Result<Attention, ReadError> {
 
     let mut no_action = Vec::new();
     for row in rows.iter().filter(|r| super::in_flight(r) && r.owner == Owner::Implement) {
-        let latest = app.reader.attempts(&app.config.repo, &row.identifier)?.pop();
+        let latest = app.reader.attempts(std::slice::from_ref(&app.config.repo), &row.identifier)?.pop();
         if latest.is_some_and(|a| a.outcome == "limit_reached") {
             no_action.push(AttentionRow {
                 key: Some(row.identifier.clone()),

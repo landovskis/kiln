@@ -21,7 +21,7 @@ pub(crate) fn outcome(text: &str) -> AttemptOutcome {
 pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     let repo = &app.config.repo;
     let history: Vec<_> =
-        app.reader.decision_history(repo, key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.tracker_project_id == r.project_id)).collect();
+        app.reader.decision_history(std::slice::from_ref(repo), key)?.into_iter().filter(|r| app.config.projects.iter().any(|p| p.tracker_project_id == r.project_id)).collect();
     let Some(latest) = history.last() else {
         return Ok(None);
     };
@@ -31,7 +31,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         history.iter().filter(|r| r.project_id == latest.project_id).map(|r| PlacePoint { at: r.at, place: r.place.clone(), owner: r.owner }).collect();
     let attempts = app
         .reader
-        .attempts(repo, key)?
+        .attempts(std::slice::from_ref(repo), key)?
         .into_iter()
         .map(|a| Attempt {
             station: a.station,
@@ -43,7 +43,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
             ended_at: a.ended_at,
         })
         .collect();
-    let deploy_actions = app.reader.deploy_actions(repo, key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
+    let deploy_actions = app.reader.deploy_actions(std::slice::from_ref(repo), key)?.into_iter().map(|d| DeployStep { at: d.at, action: d.action, detail: d.detail }).collect();
     let newest = app.reader.newest_decision_at(repo)?;
     Ok(Some(Issue {
         fresh: fresh(newest, app.now(), app.config.stale_after_secs),
@@ -54,7 +54,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         place_history,
         attempts,
         deploy_actions,
-        runs: app.reader.runs_of(repo, key)?,
+        runs: app.reader.runs_of(std::slice::from_ref(repo), key)?,
         records_note: RECORDS_NOTE.to_string(),
         hidden_tests: if app.hidden_token.is_some() && app.hidden.available(key) { HiddenTestsAccess::NeedsToken } else { HiddenTestsAccess::Unavailable },
     }))

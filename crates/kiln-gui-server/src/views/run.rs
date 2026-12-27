@@ -8,13 +8,13 @@ use crate::router::App;
 /// `Ok(None)` when the store holds no run of this repository with that id.
 pub fn run(app: &App, id: i64) -> Result<Option<Run>, ReadError> {
     let repo = &app.config.repo;
-    let Some(summary) = app.reader.run(repo, id)? else {
+    let Some(summary) = app.reader.run(std::slice::from_ref(repo), id)? else {
         return Ok(None);
     };
     let tasks = app.reader.run_tasks(id)?;
     let project = app
         .reader
-        .decision_history(repo, &summary.item)?
+        .decision_history(std::slice::from_ref(repo), &summary.item)?
         .last()
         .and_then(|row| app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id))
         .map(|p| p.name.clone());

@@ -21,6 +21,8 @@ pub enum ReadError {
 /// A decision as stored: the issue's latest placement, or one of its history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecisionRow {
+    /// The repository that recorded it.
+    pub repo: String,
     pub project_id: String,
     pub identifier: String,
     pub title: Option<String>,
@@ -106,6 +108,7 @@ pub struct StopRow {
 /// A station run noted as running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRow {
+    pub repo: String,
     pub issue: String,
     pub station: String,
     pub started_at: i64,
@@ -165,6 +168,11 @@ fn classify(e: rusqlite::Error) -> ReadError {
 
 fn missing_table(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(_, Some(m)) if m.contains("no such table"))
+}
+
+/// The repositories as one parameter, for `repo IN (SELECT value FROM json_each(?))`.
+pub(crate) fn repo_list(repos: &[String]) -> String {
+    serde_json::to_string(repos).unwrap_or_default()
 }
 
 /// A missing table reads as nothing, so that it does not hide what the other tables hold.
@@ -252,18 +260,20 @@ impl Reader {
         let col = |n: &str| {
             if names.iter().any(|x| x == n) { n.to_string() } else { format!("NULL AS {n}") }
         };
-        Ok(Some(format!("project_id, identifier, {}, {}, place, owner, {}, {}, at", col("title"), col("state"), col("pr_number"), col("pr_head"))))
+        Ok(Some(format!("project_id, identifier, {}, {}, place, owner, {}, {}, at, repo", col("title"), col("state"), col("pr_number"), col("pr_head"))))
     }
 
-    fn decisions(db: &Connection, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Vec<DecisionRow>> {
+    /// `from` is the table, or a query of it; it is read as `d`.
+    fn decisions(db: &Connection, from: &str, tail: &str, binds: &[&dyn rusqlite::ToSql]) -> rusqlite::Result<Vec<DecisionRow>> {
         let Some(cols) = Self::decision_columns(db)? else {
             return Ok(Vec::new());
         };
-        let mut stmt = db.prepare(&format!("SELECT {cols} FROM decisions d {tail}"))?;
+        let mut stmt = db.prepare(&format!("SELECT {cols} FROM {from} d {tail}"))?;
         let rows = stmt.query_map(binds, |r| {
             let place: String = r.get(4)?;
             let owner: String = r.get(5)?;
             Ok(DecisionRow {
+                repo: r.get(9)?,
                 project_id: r.get(0)?,
                 identifier: r.get(1)?,
                 title: r.get(2)?,
@@ -277,30 +287,28 @@ impl Reader {
         rows.collect()
     }
 
-    /// The newest row of each issue of `repo`.
-    pub fn latest_decisions(&self, repo: &str) -> Result<Vec<DecisionRow>, ReadError> {
+    /// The newest row of each issue across `repos`, whichever of them or of the projects it was recorded under.
+    pub fn latest_decisions(&self, repos: &[String]) -> Result<Vec<DecisionRow>, ReadError> {
+        const NEWEST: &str = "(SELECT *, ROW_NUMBER() OVER (PARTITION BY identifier ORDER BY at DESC, rowid DESC) AS n \
+            FROM decisions WHERE repo IN (SELECT value FROM json_each(?1)))";
+        self.read(|db| Self::decisions(db, NEWEST, "WHERE d.n = 1 ORDER BY d.project_id, d.identifier", &[&repo_list(repos)]))
+    }
+
+    /// Every row of one issue in `repos`, oldest first.
+    pub fn decision_history(&self, repos: &[String], key: &str) -> Result<Vec<DecisionRow>, ReadError> {
         self.read(|db| {
-            Self::decisions(
-                db,
-                "WHERE d.repo = ?1 AND d.at = (SELECT MAX(at) FROM decisions WHERE repo = d.repo AND project_id = d.project_id AND identifier = d.identifier) \
-                 ORDER BY d.project_id, d.identifier",
-                &[&repo],
-            )
+            let tail = "WHERE d.repo IN (SELECT value FROM json_each(?1)) AND d.identifier = ?2 ORDER BY d.at, d.project_id";
+            Self::decisions(db, "decisions", tail, &[&repo_list(repos), &key])
         })
     }
 
-    /// Every row of one issue, oldest first.
-    pub fn decision_history(&self, repo: &str, key: &str) -> Result<Vec<DecisionRow>, ReadError> {
-        self.read(|db| Self::decisions(db, "WHERE d.repo = ?1 AND d.identifier = ?2 ORDER BY d.at, d.project_id", &[&repo, &key]))
-    }
-
-    pub fn attempts(&self, repo: &str, key: &str) -> Result<Vec<AttemptRow>, ReadError> {
+    pub fn attempts(&self, repos: &[String], key: &str) -> Result<Vec<AttemptRow>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare(
                 "SELECT id, repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at \
-                 FROM station_attempts WHERE repo = ?1 AND issue = ?2 ORDER BY started_at, id",
+                 FROM station_attempts WHERE repo IN (SELECT value FROM json_each(?1)) AND issue = ?2 ORDER BY started_at, id",
             )?;
-            let rows = stmt.query_map(params![repo, key], |r| {
+            let rows = stmt.query_map(params![repo_list(repos), key], |r| {
                 Ok(AttemptRow {
                     id: r.get(0)?,
                     repo: r.get(1)?,
@@ -320,14 +328,14 @@ impl Reader {
     }
 
     /// The newest `limit` attempts of any issue of `repo`, newest first.
-    pub fn recent_attempts(&self, repo: &str, limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
+    pub fn recent_attempts(&self, repos: &[String], limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         self.read(|db| {
             let mut stmt = db.prepare(
                 "SELECT id, repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at \
-                 FROM station_attempts WHERE repo = ?1 ORDER BY ended_at DESC, id DESC LIMIT ?2",
+                 FROM station_attempts WHERE repo IN (SELECT value FROM json_each(?1)) ORDER BY ended_at DESC, id DESC LIMIT ?2",
             )?;
-            let rows = stmt.query_map(params![repo, limit], |r| {
+            let rows = stmt.query_map(params![repo_list(repos), limit], |r| {
                 Ok(AttemptRow {
                     id: r.get(0)?,
                     repo: r.get(1)?,
@@ -348,14 +356,14 @@ impl Reader {
 
     /// The stations running now for `repo`: each note not yet expired at `now`, oldest first. A note whose run already has
     /// its attempt row was left behind by a failed clearing, and is skipped.
-    pub fn running_stations(&self, repo: &str, now: i64) -> Result<Vec<RunRow>, ReadError> {
+    pub fn running_stations(&self, repos: &[String], now: i64) -> Result<Vec<RunRow>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare(
-                "SELECT issue, station, started_at FROM station_runs r WHERE repo = ?1 AND expires_at > ?2 AND NOT EXISTS \
+                "SELECT issue, station, started_at, repo FROM station_runs r WHERE repo IN (SELECT value FROM json_each(?1)) AND expires_at > ?2 AND NOT EXISTS \
                  (SELECT 1 FROM station_attempts a WHERE a.repo = r.repo AND a.issue = r.issue AND a.station = r.station AND a.started_at = r.started_at) \
                  ORDER BY started_at",
             )?;
-            let rows = stmt.query_map(params![repo, now], |r| Ok(RunRow { issue: r.get(0)?, station: r.get(1)?, started_at: r.get(2)? }))?;
+            let rows = stmt.query_map(params![repo_list(repos), now], |r| Ok(RunRow { repo: r.get(3)?, issue: r.get(0)?, station: r.get(1)?, started_at: r.get(2)? }))?;
             rows.collect()
         })
     }
@@ -398,11 +406,11 @@ impl Reader {
         })
     }
 
-    pub fn deploy_actions(&self, repo: &str, key: &str) -> Result<Vec<DeployRow>, ReadError> {
+    pub fn deploy_actions(&self, repos: &[String], key: &str) -> Result<Vec<DeployRow>, ReadError> {
         self.read(|db| {
             let mut stmt = db
-                .prepare("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions WHERE repo = ?1 AND identifier = ?2 ORDER BY at, rowid")?;
-            let rows = stmt.query_map(params![repo, key], |r| {
+                .prepare("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions WHERE repo IN (SELECT value FROM json_each(?1)) AND identifier = ?2 ORDER BY at, rowid")?;
+            let rows = stmt.query_map(params![repo_list(repos), key], |r| {
                 Ok(DeployRow { repo: r.get(0)?, identifier: r.get(1)?, merge_sha: r.get(2)?, action: r.get(3)?, detail: r.get(4)?, at: r.get(5)? })
             })?;
             rows.collect()
@@ -505,11 +513,11 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.path().join("nothing").join("t.db");
         let reader = Reader::open(&path);
-        assert_eq!(reader.latest_decisions("o/r"), Ok(vec![]));
-        assert_eq!(reader.decision_history("o/r", "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.recent_attempts("o/r", 5), Ok(vec![]));
+        assert_eq!(reader.latest_decisions(&["o/r".to_string()]), Ok(vec![]));
+        assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.attempts(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.recent_attempts(&["o/r".to_string()], 5), Ok(vec![]));
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
@@ -525,9 +533,9 @@ mod tests {
         drop(Connection::open(dir.db()).unwrap());
         rusqlite::Connection::open(dir.db()).unwrap().execute_batch("PRAGMA user_version = 1").unwrap();
         let reader = Reader::open(&dir.db());
-        assert_eq!(reader.latest_decisions("o/r"), Ok(vec![]));
-        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.latest_decisions(&["o/r".to_string()]), Ok(vec![]));
+        assert_eq!(reader.attempts(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
@@ -544,7 +552,7 @@ mod tests {
         testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
         testdb::decision(&db, "o/r", "CLM-2", "TriageQueue", "intake", 50);
         db.execute("UPDATE decisions SET pr_number = 9, pr_head = 'abc' WHERE at = 300", []).unwrap();
-        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].identifier, "CLM-1");
         assert_eq!(rows[0].at, 300);
@@ -570,7 +578,7 @@ mod tests {
             .unwrap();
         }
         let reader = Reader::open(&dir.db());
-        let attempts = reader.recent_attempts("o/r", 2).unwrap();
+        let attempts = reader.recent_attempts(&["o/r".to_string()], 2).unwrap();
         assert_eq!(attempts.iter().map(|a| a.ended_at).collect::<Vec<_>>(), vec![30, 20]);
     }
 
@@ -594,7 +602,7 @@ mod tests {
         testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
         testdb::decision(&db, "o/r", "CLM-1", "Review", "implement", 200);
         testdb::decision(&db, "o/r", "CLM-2", "Plan", "intake", 150);
-        let rows = Reader::open(&dir.db()).decision_history("o/r", "CLM-1").unwrap();
+        let rows = Reader::open(&dir.db()).decision_history(&["o/r".to_string()], "CLM-1").unwrap();
         assert_eq!(rows.iter().map(|r| r.at).collect::<Vec<_>>(), vec![100, 200, 300]);
     }
 
@@ -612,11 +620,11 @@ mod tests {
         db.execute("INSERT INTO deploy_actions (repo, identifier, merge_sha, action, detail, at) VALUES ('o/other', 'CLM-1', 'sha', 'deployed', 'd', 1)", [])
             .unwrap();
         let reader = Reader::open(&dir.db());
-        assert_eq!(reader.latest_decisions("o/r").unwrap().len(), 1);
-        assert_eq!(reader.latest_decisions("o/r").unwrap()[0].at, 100);
-        assert_eq!(reader.decision_history("o/r", "CLM-1").unwrap().len(), 1);
-        assert_eq!(reader.attempts("o/r", "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.deploy_actions("o/r", "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.latest_decisions(&["o/r".to_string()]).unwrap().len(), 1);
+        assert_eq!(reader.latest_decisions(&["o/r".to_string()]).unwrap()[0].at, 100);
+        assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-1").unwrap().len(), 1);
+        assert_eq!(reader.attempts(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
+        assert_eq!(reader.deploy_actions(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
         assert_eq!(reader.newest_decision_at("o/r"), Ok(Some(100)));
     }
 
@@ -625,7 +633,7 @@ mod tests {
         let dir = TempDir::new();
         let db = testdb::old(&dir.db());
         db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'Plan', 'intake', 100)", []).unwrap();
-        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].title.clone(), rows[0].state.clone(), rows[0].pr.clone()), (None, None, None));
         assert_eq!(rows[0].place, PlaceName::Plan);
@@ -639,11 +647,11 @@ mod tests {
         // An exclusive lock keeps even a reader out in rollback-journal mode.
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let started = std::time::Instant::now();
-        let result = Reader::open(&dir.db()).latest_decisions("o/r");
+        let result = Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]);
         assert_eq!(result, Err(ReadError::Busy));
         assert!(started.elapsed() >= Duration::from_millis(1500), "waited {:?}", started.elapsed());
         db.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(Reader::open(&dir.db()).latest_decisions("o/r").unwrap().len(), 1);
+        assert_eq!(Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]).unwrap().len(), 1);
     }
 
     #[test]
@@ -651,7 +659,7 @@ mod tests {
         let dir = TempDir::new();
         let db = testdb::full(&dir.db());
         testdb::decision(&db, "o/r", "CLM-1", "Bogus", "somebody", 100);
-        let rows = Reader::open(&dir.db()).latest_decisions("o/r").unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]).unwrap();
         assert_eq!(rows[0].place, PlaceName::Unknown("Bogus".into()));
         assert_eq!(rows[0].owner, Owner::None);
     }
@@ -663,5 +671,43 @@ mod tests {
         let db = Reader::open(&dir.db()).connect().unwrap().unwrap();
         let err = db.execute("INSERT INTO intake_passes (started_at, ended_at, taken, planned, handed_back) VALUES (1, 2, 0, 0, 0)", []).unwrap_err();
         assert!(err.to_string().contains("readonly"), "{err}");
+    }
+
+    fn repos(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn the_newest_row_per_identifier_wins_across_repositories_and_projects() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::decision(&db, "o/a", "CLM-1", "Plan", "intake", 100);
+        testdb::decision(&db, "o/b", "CLM-1", "InReview", "merge", 200);
+        db.execute("UPDATE decisions SET project_id = 'p2' WHERE repo = 'o/b'", []).unwrap();
+        let rows = Reader::open(&dir.db()).latest_decisions(&repos(&["o/a", "o/b"])).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.repo.as_str(), r.project_id.as_str(), r.at)).collect::<Vec<_>>(), [("o/b", "p2", 200)]);
+    }
+
+    #[test]
+    fn history_attempts_and_deploys_merge_the_repositories_asked_for_in_time_order() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        for (repo, at) in [("o/b", 200), ("o/a", 100), ("o/other", 150)] {
+            testdb::decision(&db, repo, "CLM-1", "Plan", "intake", at);
+            db.execute(
+                "INSERT INTO station_attempts (repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at) \
+                 VALUES (?1, 'CLM-1', 's', 'p', 'm', 'x', 'succeeded', '', ?2, ?2)",
+                params![repo, at],
+            )
+            .unwrap();
+            db.execute("INSERT INTO deploy_actions VALUES (?1, 'CLM-1', 'sha', 'Wait', '', ?2)", params![repo, at]).unwrap();
+        }
+        let reader = Reader::open(&dir.db());
+        let both = repos(&["o/a", "o/b"]);
+        assert_eq!(reader.decision_history(&both, "CLM-1").unwrap().iter().map(|r| r.at).collect::<Vec<_>>(), [100, 200]);
+        assert_eq!(reader.attempts(&both, "CLM-1").unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [100, 200]);
+        assert_eq!(reader.deploy_actions(&both, "CLM-1").unwrap().iter().map(|r| r.at).collect::<Vec<_>>(), [100, 200]);
+        assert_eq!(reader.recent_attempts(&both, 9).unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [200, 100]);
+        assert_eq!(reader.latest_decisions(&[]), Ok(vec![]));
     }
 }

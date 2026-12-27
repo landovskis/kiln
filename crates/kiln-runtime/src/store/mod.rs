@@ -1534,7 +1534,7 @@ mod tests {
         store.record_stop(&stop(120)).unwrap();
 
         let reader = Reader::open(&path);
-        let latest = reader.latest_decisions("o/r").unwrap();
+        let latest = reader.latest_decisions(&["o/r".to_string()]).unwrap();
         assert_eq!(latest.len(), 1);
         assert_eq!(
             (latest[0].identifier.as_str(), latest[0].title.as_deref(), latest[0].state.as_deref(), latest[0].at),
@@ -1542,12 +1542,12 @@ mod tests {
         );
         assert_eq!(latest[0].pr.as_ref().map(|p| (p.number, p.head.as_str())), Some((12, "abc")));
         assert_eq!((latest[0].place.clone(), latest[0].owner), (kiln_gui_server::reader::PlaceName::InReview, kiln_gui_server::reader::Owner::Merge));
-        assert_eq!(reader.decision_history("o/r", "CLM-7").unwrap().len(), 1);
-        let attempts = reader.attempts("o/r", "CLM-7").unwrap();
+        assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-7").unwrap().len(), 1);
+        let attempts = reader.attempts(&["o/r".to_string()], "CLM-7").unwrap();
         assert_eq!(attempts.len(), 1);
         assert_eq!((attempts[0].station.as_str(), attempts[0].provider.as_str(), attempts[0].model.as_deref()), ("build", "claude", Some("m")));
         assert_eq!((attempts[0].sandbox.as_str(), attempts[0].outcome.as_str(), attempts[0].started_at, attempts[0].ended_at), ("sb", "succeeded", 1, 2));
-        let deploys = reader.deploy_actions("o/r", "CLM-7").unwrap();
+        let deploys = reader.deploy_actions(&["o/r".to_string()], "CLM-7").unwrap();
         assert_eq!(deploys.len(), 1);
         assert_eq!((deploys[0].merge_sha.as_str(), deploys[0].action.as_str(), deploys[0].detail.as_str(), deploys[0].at), ("sha", "deployed", "ok", 110));
         let intake = reader.intake_passes(5).unwrap();

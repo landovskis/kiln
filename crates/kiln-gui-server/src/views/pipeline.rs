@@ -14,12 +14,12 @@ pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError>
         return Ok(None);
     };
     let repo = &app.config.repo;
-    let rows = app.reader.latest_decisions(repo)?;
-    let mut last_runs = app.reader.latest_run_per_item(repo)?;
+    let rows = app.reader.latest_decisions(std::slice::from_ref(repo))?;
+    let mut last_runs = app.reader.latest_run_per_item(std::slice::from_ref(repo))?;
     let mut columns = Vec::new();
     for column in COLUMNS {
         let last_run = match column.phase() {
-            Some(phase) => app.reader.latest_run_of_phase(repo, phase)?,
+            Some(phase) => app.reader.latest_run_of_phase(std::slice::from_ref(repo), phase)?,
             None => None,
         };
         columns.push(PipelineColumn { column, last_run, cards: Vec::new() });

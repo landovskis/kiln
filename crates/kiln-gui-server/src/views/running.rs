@@ -13,7 +13,7 @@ pub fn running(app: &App) -> Result<Running, ReadError> {
     let (repo, now) = (&app.config.repo, app.now());
     let age = |at: i64| now.saturating_sub(at).max(0);
     let mut items = Vec::new();
-    for run in app.reader.running_stations(repo, now)? {
+    for run in app.reader.running_stations(std::slice::from_ref(repo), now)? {
         let feed = app.reader.feed(repo, &run.issue, &run.station, run.started_at)?;
         items.push(RunningItem {
             issue: run.issue,

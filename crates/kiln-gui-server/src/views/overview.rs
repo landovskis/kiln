@@ -7,10 +7,10 @@ use crate::reader::ReadError;
 use crate::router::App;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
-    let rows = app.reader.latest_decisions(&app.config.repo)?;
+    let rows = app.reader.latest_decisions(std::slice::from_ref(&app.config.repo))?;
     let running = app.reader.running_steps(app.now())?;
-    let stations = app.reader.running_stations(&app.config.repo, app.now())?;
-    let attempts = app.reader.recent_attempts(&app.config.repo, 500)?;
+    let stations = app.reader.running_stations(std::slice::from_ref(&app.config.repo), app.now())?;
+    let attempts = app.reader.recent_attempts(std::slice::from_ref(&app.config.repo), 500)?;
     // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
     let task_of = |key: &str| -> Option<String> {
         if let Some(run) = stations.iter().find(|s| s.issue == key) {

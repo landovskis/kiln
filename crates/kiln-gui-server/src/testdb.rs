@@ -149,6 +149,24 @@ CREATE TABLE station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station T
     run_started_at INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,
     text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));";
 
+/// The catalog, as `kiln`'s store makes it.
+const CATALOG_TABLES: &str = "CREATE TABLE catalog_repos (
+    repo TEXT PRIMARY KEY COLLATE NOCASE, is_primary INTEGER NOT NULL, cap_in_flight INTEGER NOT NULL,
+    cap_awaiting_approval INTEGER NOT NULL, recorded_at INTEGER
+);
+CREATE TABLE catalog_projects (
+    repo TEXT NOT NULL COLLATE NOCASE, project_id TEXT NOT NULL, product TEXT NOT NULL, project TEXT NOT NULL,
+    paused INTEGER NOT NULL, PRIMARY KEY (repo, project_id)
+);";
+
+pub fn catalog_repo(db: &Connection, repo: &str, primary: bool, caps: (u32, u32), recorded_at: Option<i64>) {
+    db.execute("INSERT OR REPLACE INTO catalog_repos VALUES (?1, ?2, ?3, ?4, ?5)", params![repo, primary, caps.0, caps.1, recorded_at]).unwrap();
+}
+
+pub fn catalog_project(db: &Connection, repo: &str, project_id: &str, product: &str, name: &str, paused: bool) {
+    db.execute("INSERT OR REPLACE INTO catalog_projects VALUES (?1, ?2, ?3, ?4, ?5)", params![repo, project_id, product, name, paused]).unwrap();
+}
+
 /// The task runner's tables, as `kiln/src/store/runs.rs` makes them.
 /// The daemon's tables, as `kiln`'s store makes them.
 const DAEMON_TABLES: &str = "CREATE TABLE wakeups (
@@ -199,6 +217,7 @@ pub fn full(path: &Path) -> Connection {
     db.execute_batch(OTHER_TABLES).unwrap();
     db.execute_batch(RUN_TABLES).unwrap();
     db.execute_batch(DAEMON_TABLES).unwrap();
+    db.execute_batch(CATALOG_TABLES).unwrap();
     db
 }
 

@@ -50,7 +50,7 @@ pub(crate) fn project_name<'a>(app: &'a App, row: &DecisionRow) -> Option<&'a st
 
 /// How many issues (latest decision of each) belong to a project this GUI is not set up for.
 pub(crate) fn unlisted_issues(app: &App) -> Result<u32, ReadError> {
-    let rows = app.reader.latest_decisions(&app.config.repo)?;
+    let rows = app.reader.latest_decisions(std::slice::from_ref(&app.config.repo))?;
     Ok(rows.iter().filter(|r| project_name(app, r).is_none()).count() as u32)
 }
 
