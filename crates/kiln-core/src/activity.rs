@@ -763,4 +763,133 @@ mod tests {
         // The short words change nothing about an author's name.
         assert_eq!(bash("author_pass =>x:cd9"), "author_pass =[redacted]");
     }
+
+    /// Each command must be shown exactly so: what is hidden, and what stays readable around it.
+    fn shows(cases: &[(&str, &str)]) {
+        for (cmd, want) in cases {
+            assert_eq!(bash(cmd), *want, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn a_user_flag_far_into_a_command_still_hides_only_the_password() {
+        // The limit on a `-u` value is on its length, not on where in the command it ends.
+        let before = "x".repeat(1100);
+        assert_eq!(bash(&format!("{before}; curl -u me:hunter2 h")), format!("{before}; curl -u me:[redacted] h"));
+    }
+
+    #[test]
+    fn a_name_inside_an_over_long_user_value_still_hides_what_follows_it() {
+        // The `-u` value ends at the space, the password's at the closing quote.
+        let long = "x".repeat(1100);
+        assert_eq!(bash(&format!(r#"sh -c "x -u {long}password=ab cd9" y"#)), r#"sh -c "x -u [redacted]" y"#);
+    }
+
+    #[test]
+    fn a_url_password_may_start_with_a_slash_and_an_empty_one_is_not_marked() {
+        shows(&[("psql postgres://kiln:/hunter2@db", "psql postgres://kiln:[redacted]@db"), ("psql postgres://kiln:@db", "psql postgres://kiln:@db")]);
+    }
+
+    #[test]
+    fn a_user_flag_value_is_hidden_from_its_colon_to_its_end() {
+        shows(&[
+            // A password that ends in the letter the user starts with is not a quoted pair.
+            ("curl -u admin:pizza h", "curl -u admin:[redacted] h"),
+            // No user, and a password of digits, is not a `uid:gid` pair.
+            ("curl -u :8675309 h", "curl -u :[redacted] h"),
+            ("curl -u $U:hunter2 h", "curl -u $U:[redacted] h"),
+            ("curl -u $'me:hunter2' h", "curl -u $'me:[redacted] h"),
+        ]);
+    }
+
+    #[test]
+    fn an_arrow_announces_a_value_after_a_quoted_name_or_a_space() {
+        shows(&[
+            ("h = {'password'=>'hunter2'}", "h = {'password'=>[redacted]}"),
+            ("password =>hunter2 run", "password =>[redacted] run"),
+            ("password=> hunter2 run", "password=> [redacted] run"),
+            // Attached on both sides it reads as `=`: the value starts at the `>`.
+            ("echo sig=>out.txt", "echo sig=[redacted]"),
+            ("(sig=>", "(sig=[redacted]"),
+            ("`sig=>", "`sig=[redacted]"),
+            // Nothing follows, so nothing is hidden.
+            ("sig =>", "sig =>"),
+        ]);
+    }
+
+    #[test]
+    fn a_colon_or_a_flag_needs_the_value_apart_from_the_name() {
+        shows(&[("password : hunter2", "password : [redacted]"), ("x --password;ls", "x --password;ls")]);
+    }
+
+    #[test]
+    fn a_name_with_nothing_after_it_inside_quotes_or_backticks_hides_nothing() {
+        for cmd in [
+            r#"grep "(Cookie:" src"#,
+            "-u``: ",
+            "x=`id -u`: ok",
+            "`auth=`",
+            "x=`echo sig=` y",
+            "(password=)",
+            r#"printf $'a' 'sig=' x"#,
+            r#"echo 'a' $'b' 'sig=' x"#,
+        ] {
+            assert_eq!(bash(cmd), cmd);
+        }
+    }
+
+    #[test]
+    fn a_bracket_or_an_ansi_quote_does_not_move_where_quoting_ends() {
+        shows(&[
+            ("echo $x 'sig=' src", "echo $x 'sig=' src"),
+            ("grep '(sig=' src", "grep '(sig=' src"),
+            (r"echo $'it\'s' 'sig=' src", r"echo $'it\'s' 'sig=' src"),
+            ("password => $'ab' next", "password => [redacted] next"),
+            (r"password => $'ab\'cd9' next", "password => [redacted] next"),
+            ("$'$'sig=$'", "$'$'sig=[redacted]"),
+            ("sig=>$'$'\t", "sig=[redacted]\t"),
+        ]);
+    }
+
+    #[test]
+    fn a_value_in_a_quoted_argument_stops_at_the_quote_that_closes_it() {
+        shows(&[
+            (r#"sh -c "x --password '" y"#, r#"sh -c "x --password [redacted]" y"#),
+            (r#"sh -c "x --password (" y"#, r#"sh -c "x --password [redacted]" y"#),
+            (r#"sh -c "x --password=(" y"#, r#"sh -c "x --password=[redacted]" y"#),
+            (r#"sh -c "x --password $'" y"#, r#"sh -c "x --password [redacted]" y"#),
+            (r#"h="password==$'" y"#, r#"h="password==[redacted]" y"#),
+            ("sh -c \"x --user\t:$'\t\" y", "sh -c \"x --user\t:[redacted]\t\" y"),
+            (r#"echo "PASSWORD:=\"" done"#, r#"echo "PASSWORD:=[redacted]" done"#),
+            (r#"curl -H "Cookie: a=\"" h"#, r#"curl -H "Cookie: [redacted]" h"#),
+            (r#"bash -c "curl -u me:hunter2 h""#, r#"bash -c "curl -u me:[redacted] h""#),
+            (r#"echo "-u$:pw ""#, r#"echo "-u$:[redacted] ""#),
+            (r#"(env 'PASSWORD=it'\''s hunter2') && ls"#, r#"(env 'PASSWORD=[redacted]') && ls"#),
+            ("( sig=hunter2)", "( sig=[redacted])"),
+            ("`sig=hunter2` x", "`sig=[redacted]` x"),
+            // A `;` parts two settings only when a name and `=` follow it: a bare `=` is still the password.
+            (r#"sh -c "PASSWORD=ab;=cd9" x"#, r#"sh -c "PASSWORD=[redacted]" x"#),
+        ]);
+    }
+
+    #[test]
+    fn an_awkward_value_is_hidden_to_its_exact_end() {
+        shows(&[
+            ("$'-u: ", "$'-u: "),
+            ("$'-u:: ", "$'-u:[redacted] "),
+            ("$'--user=\t:--user", "$'--user=\t:[redacted]"),
+            ("$'-u\n:-", "$'-u\n:-"),
+            ("$'-u:$'", "$'-u:[redacted]'"),
+            ("-u::", "-u:[redacted]"),
+            ("-u'::,", "-u':[redacted]"),
+            (r#"'-u":='"#, r#"'-u":[redacted]'"#),
+            (r#"\"-u:\""#, r#"\"-u:[redacted]"#),
+            (r#"echo ""Cookie:="\"" x"#, r#"echo ""Cookie:[redacted]"#),
+            (r#"pass:=\"\_ "#, "pass:=[redacted]"),
+            (r#""secret="+= "#, r#""secret=[redacted] "#),
+            ("\"sig='\n", "\"sig=[redacted]"),
+            (r#"key'=>`'"#, r#"key'=>[redacted]'"#),
+            ("pass\"=>x\\\n", "pass\"=>[redacted]"),
+        ]);
+    }
 }

@@ -491,6 +491,15 @@ mod tests {
     }
 
     #[test]
+    fn an_sk_key_is_hidden_from_eight_characters_after_its_prefix() {
+        assert_eq!(redact("k sk-1234567 end", &[]), "k sk-1234567 end");
+        assert_eq!(redact("k sk-12345678 end", &[]), "k [redacted] end");
+        // What comes before the prefix does not count towards the eight.
+        assert_eq!(redact("k abcdef-sk-1234567 end", &[]), "k abcdef-sk-1234567 end");
+        assert_eq!(redact("k abcdef-sk-12345678 end", &[]), "k [redacted] end");
+    }
+
+    #[test]
     fn known_secrets_inside_or_across_one_another_leave_no_part_behind() {
         let hidden = |text: &str, secrets: &[&str]| redact(text, &secrets.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(hidden("run zz-abcdEFGH-yy now", &["abcdEFGH", "zz-abcdEFGH-yy"]), "run [redacted] now");
