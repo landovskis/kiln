@@ -139,11 +139,14 @@ paused = false
 
 # Where the implement loop reads SonarCloud. Required while the loop is enabled: the merge station reads Sonar for the PR's
 # head, and without it a PR could be ready on CI alone, so the pass refuses. The calls are the unauthenticated GETs merge.md
-# makes, so no token is needed; token_file (an absolute path) is there for a host that wants one.
+# makes, so no token is needed; token_file (an absolute path) is there for a host that wants one. Set pull_requests to false
+# when Sonar no longer analyses pull requests (only pushes to the base branch): neither merge path then requires the
+# `SonarCloud analysis` check or reads findings for a PR's head.
 # [implement.sonar]
 # base_url = "https://sonarcloud.io"
 # project_key = "alandovskis_cityloom"
 # token_file = "/etc/kiln/sonar-token"
+# pull_requests = true
 
 # The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's

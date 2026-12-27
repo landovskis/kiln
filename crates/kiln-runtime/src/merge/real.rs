@@ -138,6 +138,7 @@ impl Preparer for RealPreparer<'_> {
             git: &git,
             pr: self.pr,
             sonar: self.sonar,
+            pr_analysis: self.cfg.pr_analysis(),
             pusher: &pusher,
             importer: &importer,
             station: &station,
@@ -161,6 +162,7 @@ mod tests {
     use kiln_core::gates::CheckLine;
 
     use super::*;
+    use crate::config::{Config, SonarConfig};
     use crate::implement::pass::GreenReq;
     use crate::merge::batch_cmd::Secret;
     use crate::merge::github::PrState;
@@ -495,12 +497,23 @@ mod tests {
 
     /// Prepares PR 7 of the world's worktree with the given Sonar report and station answer.
     fn prepare(world: &World, report: SonarReport, answer: Result<MergeAnswer, String>) -> (PrepOutcome, Vec<(String, PathBuf, String, String)>) {
+        prepare_with(world, report, answer, vec![pass_line("CI"), pass_line("SonarCloud analysis")], |_| {})
+    }
+
+    fn prepare_with(
+        world: &World,
+        report: SonarReport,
+        answer: Result<MergeAnswer, String>,
+        lines: Vec<CheckLine>,
+        settings: impl FnOnce(&mut Config),
+    ) -> (PrepOutcome, Vec<(String, PathBuf, String, String)>) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("t.db")).unwrap();
         let shell = RealShell { interrupted: || false };
         let mut cfg = crate::shared::testutil::config(vec![]);
         cfg.github_base = "main".into();
         cfg.repo = "o/r".into();
+        settings(&mut cfg);
         let publisher = Pub {
             git: GitHost { shell: &shell, repo: world.work.clone() },
             shell: &shell,
@@ -509,7 +522,7 @@ mod tests {
             base: "main",
             evidence_branch: "factory-evidence",
         };
-        let pr = Pr { head: world.head.clone(), checks: vec![pass_line("CI"), pass_line("SonarCloud analysis")] };
+        let pr = Pr { head: world.head.clone(), checks: lines };
         let sonar = Sonar(report);
         let runner = Runner { seen: RefCell::default(), answer };
         let gates = FakeGates::default();
@@ -532,6 +545,18 @@ mod tests {
         let outcome = preparer.prepare(&req);
         let seen = runner.seen.borrow().clone();
         (outcome, seen)
+    }
+
+    #[test]
+    fn a_config_with_pull_request_analysis_off_readies_a_pr_on_ci_alone() {
+        let world = World::new();
+        let off = |cfg: &mut Config| {
+            let mut implement = crate::config::parse_implement(None, &cfg.main_checkout).expect("defaults");
+            implement.sonar = Some(SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None, pull_requests: false });
+            cfg.implement = Ok(implement);
+        };
+        let (outcome, _) = prepare_with(&world, clean(), Err("not asked".into()), vec![pass_line("CI")], off);
+        assert_eq!(outcome, PrepOutcome::Ready);
     }
 
     #[test]

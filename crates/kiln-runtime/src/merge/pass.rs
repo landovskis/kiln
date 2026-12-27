@@ -1118,6 +1118,8 @@ pub struct RealIntegrate<'a> {
     pub interrupted: &'a dyn Fn() -> bool,
     pub sleep: &'a dyn Fn(Duration),
     pub test_timeout: Duration,
+    /// `Config::pr_analysis`.
+    pub pr_analysis: bool,
     pub db_path: PathBuf,
 }
 
@@ -1152,6 +1154,7 @@ impl IntegrateRunner for RealIntegrate<'_> {
             rerun: &rerun,
             runs: &runs,
             test_timeout: self.test_timeout,
+            pr_analysis: self.pr_analysis,
         };
         run_dispatch(&env, &mut work, d)
     }
@@ -2203,6 +2206,7 @@ mod tests {
             interrupted: &|| false,
             sleep,
             test_timeout: Duration::from_secs(1),
+            pr_analysis: true,
             db_path: db,
         }
     }

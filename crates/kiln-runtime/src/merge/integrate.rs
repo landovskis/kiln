@@ -103,6 +103,8 @@ pub struct Env<'a> {
     pub runs: &'a dyn RunNotes,
     /// The configured limit of `just test` (`test_timeout_minutes`).
     pub test_timeout: Duration,
+    /// Whether Sonar analyses pull requests: when not, step 6 does not require its check.
+    pub pr_analysis: bool,
 }
 
 /// The integration branch's tested and pushed commit: the runbook's `<tip>`.
@@ -1042,7 +1044,7 @@ pub fn wait_ci(env: &Env, b: &Batch, pr: u64, tip: &str, since: i64) -> Progress
         Ok(out) => out.lines().map(str::to_string).collect::<Vec<_>>(),
         Err(e) => return stop("step 6.1", e),
     };
-    let required = required_checks(&files);
+    let required = required_checks(&files, env.pr_analysis);
     let rerun_used = match env.rerun.used(pr) {
         Ok(used) => used,
         Err(e) => return stop("step 6.2", e),
@@ -2317,6 +2319,7 @@ mod tests {
             rerun: &rerun,
             runs: &FakeRuns::default(),
             test_timeout: Duration::from_secs(180 * 60),
+            pr_analysis: true,
         };
         let result = build_batch(&env, prs);
         let cmds = shell.calls.borrow().clone();
@@ -2934,6 +2937,7 @@ mod tests {
         gh: FakeGh,
         rerun_used: bool,
         rerun_at: Option<i64>,
+        pr_analysis: bool,
         approved: Vec<ApprovedPr>,
         over: Over,
         /// The clock of the run: a test advances it from `over`, as time passes during a long step.
@@ -2959,6 +2963,7 @@ mod tests {
             gh,
             rerun_used: false,
             rerun_at: None,
+            pr_analysis: true,
             approved,
             over: Box::new(|_| None),
             clock: Rc::new(Cell::new(NOW)),
@@ -2974,7 +2979,7 @@ mod tests {
         }
 
         fn go<T>(self, f: impl FnOnce(&Env, &Batch) -> T) -> Out<T> {
-            let Setup { b, gh, rerun_used, rerun_at, approved, over, clock, signalled, events } = self;
+            let Setup { b, gh, rerun_used, rerun_at, pr_analysis, approved, over, clock, signalled, events } = self;
             let clock_now = move || clock.get();
             let asked = signalled.clone();
             let interrupted = move || asked.get();
@@ -3006,6 +3011,7 @@ mod tests {
                 rerun: &rerun,
                 runs: &runs,
                 test_timeout: Duration::from_secs(180 * 60),
+                pr_analysis,
             };
             let result = f(&env, &b);
             let cmds = shell.calls.borrow().clone();
@@ -3365,6 +3371,15 @@ mod tests {
         let mut s = setup(batch(None));
         s.gh.checks = Seq::new(vec![Ok((vec![check("pending", "CI", 76), check("pass", "SonarCloud analysis", 77)], String::new()))]);
         assert!(matches!(s.go(|env, b| wait_ci(env, b, B, TIP, NOW - 119 * 60)).result, Progress::Waiting { .. }));
+    }
+
+    #[test]
+    fn without_pull_request_analysis_a_code_change_merges_on_ci_alone() {
+        let mut s = setup(batch(Some("0.38.0")));
+        s.pr_analysis = false;
+        s.gh.checks = Seq::new(vec![Ok((vec![check("pass", "CI", 76)], String::new()))]);
+        let r = s.go(|env, b| wait_ci(env, b, B, TIP, NOW - 11 * 60));
+        assert!(matches!(r.result, Progress::Merged(_)), "{:?}", r.result);
     }
 
     #[test]

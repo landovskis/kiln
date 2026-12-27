@@ -719,6 +719,9 @@ deploy loops read them unchanged.
   seconds. Kiln does not check this. A program that buffers its output when it is not writing to a terminal must flush it.
   **`[implement.sonar]` is required while the loop is enabled** (`base_url`, `project_key`, optional `token_file`): the
   merge station reads SonarCloud for the PR's head, and without it a PR could be ready on CI alone, so the pass refuses.
+  For a project whose Sonar no longer analyses pull requests, set `pull_requests = false` in that section (default true):
+  the merge station and the merge loop then neither require the `SonarCloud analysis` check nor read findings for a PR's
+  head. A Sonar check that is still listed and fails stops them as any failing check does.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
   `.claude/factory/config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
