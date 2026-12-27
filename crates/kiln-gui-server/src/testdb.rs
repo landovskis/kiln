@@ -52,7 +52,7 @@ const DECISIONS_NEW: &str = "CREATE TABLE decisions (
     pr_head TEXT,
     PRIMARY KEY (repo, project_id, identifier, at)
 );
-CREATE INDEX decisions_by_issue ON decisions (identifier, at);";
+CREATE INDEX decisions_by_issue ON decisions (repo, identifier, at);";
 
 /// The decisions table as it was before it kept title, state and PR: six columns.
 const DECISIONS_OLD: &str = "CREATE TABLE decisions (

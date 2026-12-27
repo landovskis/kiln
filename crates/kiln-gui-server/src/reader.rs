@@ -223,17 +223,22 @@ fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
 }
 
 /// The newest row of each issue in the repositories of `?1`. `decisions` keeps every pass and is never trimmed, so this
-/// steps from issue to issue through `decisions_by_issue` rather than reading the history. `+repo` keeps SQLite off the
-/// primary key, which leads with the repository.
-const NEWEST: &str = "(WITH RECURSIVE issues(name) AS (
-        SELECT MIN(identifier) FROM decisions
+/// steps from issue to issue of each repository through `decisions_by_issue`, reading neither the history nor a
+/// repository not asked for, then keeps the newest of an issue's rows across repositories.
+const NEWEST: &str = "(WITH RECURSIVE heads(source, name) AS (
+        SELECT value, (SELECT MIN(identifier) FROM decisions WHERE repo = value) FROM json_each(?1)
         UNION ALL
-        SELECT (SELECT MIN(identifier) FROM decisions WHERE identifier > name) FROM issues WHERE name IS NOT NULL
+        SELECT source, (SELECT MIN(identifier) FROM decisions WHERE repo = source AND identifier > name)
+        FROM heads WHERE name IS NOT NULL
+    ),
+    newest(id) AS (
+        SELECT (SELECT rowid FROM decisions WHERE repo = source AND identifier = name ORDER BY at DESC, rowid DESC LIMIT 1)
+        FROM heads WHERE name IS NOT NULL
     )
-    SELECT n.* FROM issues CROSS JOIN decisions n ON n.rowid = (
-        SELECT rowid FROM decisions WHERE identifier = issues.name AND +repo IN (SELECT value FROM json_each(?1))
-        ORDER BY at DESC, rowid DESC LIMIT 1
-    ))";
+    SELECT * FROM (
+        SELECT n.*, ROW_NUMBER() OVER (PARTITION BY n.identifier ORDER BY n.at DESC, n.rowid DESC) AS place_in_issue
+        FROM newest CROSS JOIN decisions n ON n.rowid = newest.id
+    ) WHERE place_in_issue = 1)";
 
 impl Reader {
     /// Remembers the path; nothing is opened until a read, and the file need not exist.
@@ -522,11 +527,6 @@ impl Reader {
             rows.next().transpose()
         })
     }
-
-    /// When `repo`'s newest decision was made.
-    pub fn newest_decision_at(&self, repo: &str) -> Result<Option<i64>, ReadError> {
-        self.read(|db| db.query_row("SELECT MAX(at) FROM decisions WHERE repo = ?1", params![repo], |r| r.get::<_, Option<i64>>(0)))
-    }
 }
 
 #[cfg(test)]
@@ -548,7 +548,6 @@ mod tests {
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
-        assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
     }
@@ -566,7 +565,6 @@ mod tests {
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
-        assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
     }
 
     #[test]
@@ -615,7 +613,6 @@ mod tests {
         assert_eq!(rows[0].pr, Some(PrRef { number: 9, head: "abc".into() }));
         assert_eq!(rows[1].identifier, "CLM-2");
         assert_eq!(rows[1].pr, None);
-        assert_eq!(Reader::open(&dir.db()).newest_decision_at("o/r"), Ok(Some(300)));
     }
 
     #[test]
@@ -677,7 +674,6 @@ mod tests {
         assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-1").unwrap().len(), 1);
         assert_eq!(reader.attempts(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
         assert_eq!(reader.deploy_actions(&["o/r".to_string()], "CLM-1"), Ok(vec![]));
-        assert_eq!(reader.newest_decision_at("o/r"), Ok(Some(100)));
     }
 
     #[test]
@@ -774,5 +770,17 @@ mod tests {
         let reads: Vec<&String> = plan.iter().filter(|step| step.contains("decisions")).collect();
         assert!(!reads.is_empty() && reads.iter().all(|step| step.starts_with("SEARCH") && step.contains("decisions_by_issue")), "{plan:#?}");
         assert!(plan.iter().all(|step| !step.starts_with("SCAN n")), "{plan:#?}");
+        assert!(reads.iter().all(|step| step.contains("(repo=?")), "another repository's history is never walked: {plan:#?}");
+    }
+
+    #[test]
+    fn a_newer_row_in_a_repository_not_asked_for_hides_nothing() {
+        let dir = TempDir::new();
+        let db = crate::testdb::full(&dir.db());
+        crate::testdb::decision(&db, "o/r", "CLM-1", "Plan", "intake", 100);
+        crate::testdb::decision(&db, "o/gone", "CLM-1", "Done", "none", 300);
+        crate::testdb::decision(&db, "o/gone", "CLM-2", "Plan", "intake", 300);
+        let rows = Reader::open(&dir.db()).latest_decisions(&["o/r".to_string()]).unwrap();
+        assert_eq!(rows.iter().map(|r| (r.identifier.as_str(), r.at)).collect::<Vec<_>>(), [("CLM-1", 100)]);
     }
 }

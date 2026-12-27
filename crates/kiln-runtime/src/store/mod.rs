@@ -250,7 +250,7 @@ impl Store {
                 at INTEGER NOT NULL,
                 PRIMARY KEY (repo, project_id, identifier, at)
             );
-            CREATE INDEX IF NOT EXISTS decisions_by_issue ON decisions (identifier, at);
+            CREATE INDEX IF NOT EXISTS decisions_by_issue ON decisions (repo, identifier, at);
             CREATE TABLE IF NOT EXISTS deploy_actions (
                 repo TEXT NOT NULL,
                 identifier TEXT NOT NULL,
@@ -1565,7 +1565,6 @@ mod tests {
             (open.step.as_str(), open.reason.as_str(), open.integration_pr, open.head.as_deref(), open.at),
             ("5.1", "just db failed", Some(42), Some("abc"), 120)
         );
-        assert_eq!(reader.newest_decision_at("o/r").unwrap(), Some(100));
     }
 
     fn lease(issue: &str, step: &str, heavy: bool, expires_at: i64) -> Step {
@@ -1787,7 +1786,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(columns, ["identifier", "at"]);
+        assert_eq!(columns, ["repo", "identifier", "at"]);
     }
 
     #[test]
