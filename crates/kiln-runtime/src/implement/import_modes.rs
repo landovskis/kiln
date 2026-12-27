@@ -34,21 +34,11 @@ pub fn is_manifest_or_lock(path: &str) -> bool {
     matches!(path.rsplit('/').next(), Some("Cargo.toml" | "Cargo.lock" | "package.json" | "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml"))
 }
 
-/// The value of the `version` key of the `[package]` table, as written (whitespace around `=` ignored).
-fn package_version(manifest: &str) -> Option<String> {
-    let mut in_package = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_package = line == "[package]";
-        } else if in_package
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "version"
-        {
-            return Some(value.trim().to_string());
-        }
-    }
-    None
+/// The value of `package.version` as TOML reads it, however it is written: comments and layout are not part of it.
+/// A manifest that is not TOML is an error, never "no version".
+fn package_version(manifest: &str) -> Result<Option<toml::Value>, String> {
+    let mut table: toml::Table = manifest.parse().map_err(|e: toml::de::Error| format!("it is not valid TOML: {}", e.message()))?;
+    Ok(table.remove("package").and_then(|mut package| package.as_table_mut()?.remove("version")))
 }
 
 /// The content of `path` before (at `from`) and after (at `to`) the change; empty for the side where the file is absent. Errors
@@ -75,7 +65,8 @@ pub fn version_line_changed(git: &GitHost, entries: &[RawEntry], from: &str, to:
         return Ok(false);
     }
     let (old, new) = read_change(git, entries, from, to, VERSION_MANIFEST).map_err(|why| format!("{VERSION_MANIFEST}: {why}"))?;
-    Ok(package_version(&old) != package_version(&new))
+    let version = |manifest: &str| package_version(manifest).map_err(|why| format!("{VERSION_MANIFEST}: {why}"));
+    Ok(version(&old)? != version(&new)?)
 }
 
 #[cfg(test)]
@@ -85,10 +76,10 @@ mod tests {
     #[test]
     fn the_package_version_is_the_one_of_the_package_table() {
         let manifest = "[package]\nname = \"x\"\nversion = \"0.37.0\"\n\n[dependencies]\nversion = \"9\"\n";
-        assert_eq!(package_version(manifest).as_deref(), Some("\"0.37.0\""));
+        assert_eq!(package_version(manifest), Ok(Some("0.37.0".into())));
         assert_eq!(package_version("[package]\nversion=\"1\"\n"), package_version("[package]\n version = \"1\"\n"));
-        assert_eq!(package_version("[dependencies]\nversion = \"9\"\n"), None);
-        assert_eq!(package_version(""), None);
+        assert_eq!(package_version("[dependencies]\nversion = \"9\"\n"), Ok(None));
+        assert_eq!(package_version(""), Ok(None));
     }
 
     #[test]
