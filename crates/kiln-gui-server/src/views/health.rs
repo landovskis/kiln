@@ -304,11 +304,13 @@ mod tests {
         let db = crate::router::support::db(&dir);
         crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
         crate::testdb::unrecorded_repo(&db, "o/site", "Cityloom");
+        let now = crate::router::support::app(&dir).now();
+        crate::testdb::catalog_repo(&db, "o/new", false, (5, 5), Some(now));
         let h = body(&crate::router::support::app(&dir));
         assert_eq!(
             h.repositories.iter().map(|r| (r.repo.as_str(), r.recorded_at, r.stale)).collect::<Vec<_>>(),
             // The test's clock is far past 100.
-            [("o/r", Some(100), true), ("o/site", None, true)]
+            [("o/new", Some(now), false), ("o/r", Some(100), true), ("o/site", None, true)]
         );
     }
 }

@@ -68,6 +68,7 @@ mod tests {
         assert_eq!(fresh.aged(true).warning, Some(AGED_WARNING));
         assert!(!AGED_WARNING.contains("Health"));
         let stale = freshness(&Fresh { as_of: Some(1_709_214_720), stale: true });
-        assert_eq!(stale.aged(false).warning, Some(STALE_WARNING));
+        assert_eq!(stale.clone().aged(false).warning, Some(STALE_WARNING));
+        assert_eq!(stale.aged(true).warning, Some(AGED_WARNING));
     }
 }
