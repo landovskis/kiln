@@ -1,6 +1,8 @@
 //! `GET /api/overview`.
 
-use kiln_api::{CompletedRow, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use std::collections::BTreeMap;
+
+use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
 
 use super::attention::{check_rows, no_action_rows};
 use super::{in_flight, limits, project_name, waiting_detail};
@@ -60,23 +62,48 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
     let newest = app.reader.newest_decision_at(&app.config.repo)?;
     let configured: Vec<_> = rows.iter().filter(|r| project_name(app, r).is_some()).collect();
-    let check = check_rows(app, &configured);
+    let mut check = check_rows(app, &configured);
+    // A stop holds every merge until a person clears it, so it comes first.
+    if let Some(note) = limits.merging.as_ref().filter(|note| note.held) {
+        check.insert(0, merge_stop_row(&note.reason));
+    }
     let no_action = no_action_rows(app, &configured)?;
     let completed = completed(app, &rows)?;
     Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, completed, unlisted_issues })
 }
 
+/// The row for the merge loop's open stop. No page shows more of it, so it links nowhere and names the command.
+fn merge_stop_row(reason: &str) -> AttentionRow {
+    AttentionRow {
+        key: None,
+        title: "Merging is stopped".into(),
+        detail: reason.to_string(),
+        link: Link { label: "Clear it with: kiln-runtime merge clear".into(), href: String::new() },
+    }
+}
+
 /// The configured projects' issues done within the window, newest first. An issue that moved between projects counts
-/// once, under the project of its newest decision.
+/// once, under the project of its newest decision. `rows` are the newest decision of each (project, issue).
 fn completed(app: &App, rows: &[DecisionRow]) -> Result<Vec<CompletedRow>, ReadError> {
     let since = app.now() - COMPLETED_WINDOW_SECS;
+    let mut newest = BTreeMap::<&str, &DecisionRow>::new();
+    for row in rows {
+        let kept = newest.entry(&row.identifier).or_insert(row);
+        if row.at >= kept.at {
+            *kept = row;
+        }
+    }
+    // An issue done within the window has a newest decision at least that new: the others need no look.
+    newest.retain(|_, row| row.place == PlaceName::Closed && row.at >= since && project_name(app, row).is_some());
+    let pairs: Vec<(&str, &str)> =
+        rows.iter().filter(|r| newest.contains_key(r.identifier.as_str())).map(|r| (r.project_id.as_str(), r.identifier.as_str())).collect();
     let mut completed: Vec<CompletedRow> = app
         .reader
-        .completed_at(&app.config.repo)?
+        .completed_at(&app.config.repo, &pairs)?
         .into_iter()
         .filter(|(_, at)| *at >= since)
         .filter_map(|(key, at)| {
-            let row = rows.iter().filter(|r| r.identifier == key).max_by_key(|r| r.at)?;
+            let row = newest.get(key.as_str())?;
             let project = project_name(app, row)?.to_string();
             Some(CompletedRow { key, project, title: row.title.clone(), at })
         })
@@ -181,6 +208,20 @@ mod tests {
             got,
             [("CLM-3".to_string(), "my site".to_string(), Some("moved".to_string()), AT - 10), ("CLM-2".to_string(), "cityloom".to_string(), None, edge),]
         );
+    }
+
+    #[test]
+    fn an_open_merge_stop_is_something_to_check() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        assert_eq!(body(&app(&dir)).check, vec![]);
+        db.execute("INSERT INTO merge_stops (step, reason, at) VALUES ('deploy', 'deploy pending', 10)", []).unwrap();
+        let check = body(&app(&dir)).check;
+        assert_eq!(check.len(), 1);
+        assert_eq!((check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()), (None, "Merging is stopped", "deploy pending"));
+        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Clear it with: kiln-runtime merge clear", ""));
+        db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
+        assert_eq!(body(&app(&dir)).check, vec![]);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 //! paused), port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `kiln-gui/dist`.
 //! Nothing is read from a real database and nothing touches the network.
 //!
-//! For "Running now" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
+//! For "Running" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
 //! to be collected, a merge command and a run whose feed is withheld. Their leases last six hours.
 
 use std::io::Write;

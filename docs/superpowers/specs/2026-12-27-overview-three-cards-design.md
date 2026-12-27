@@ -9,7 +9,7 @@ In this order, under the "Overview" heading:
 | Card | Rows | When empty |
 |---|---|---|
 | Recently Completed | issues that reached Done in the past 7 days, newest first: key, title, project, completion time | "Nothing completed in the last 7 days." |
-| Needs Attention | today's "Waiting for you" rows, then today's "Check" rows | "Nothing needs your attention." |
+| Needs Attention | today's "Waiting for you" rows, then today's "Check" rows, an open merge stop first (added after review: only the removed Limits row showed it) | "Nothing needs your attention." |
 | Running | today's "Running now" list, unchanged | unchanged |
 
 The "last recorded" line, stale and failed-poll warnings, the unlisted-projects note and the no-projects
@@ -38,7 +38,7 @@ Removed from the page: the Projects cards, Limits and "No action".
 - `kiln-gui`: view-model and view for the three cards; delete GUI code left unused.
 - `docs/coordinator.md`: describe the new Overview.
 
-The `projects`, `limits` and `no_action` API fields stay: the Pipeline page reads the same endpoint, and trimming
-the response is not part of this change.
+The API fields the page no longer draws (`limits`, `no_action`, most of `projects`) stay: trimming the response is not
+part of this change. The Pipeline page reads the same endpoint but only the project names.
 
 Tests come first in each crate.

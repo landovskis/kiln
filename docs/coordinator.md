@@ -480,9 +480,10 @@ The overview has three cards:
 - **Recently Completed**: the configured projects' issues that reached Done in the last 7 days, newest first. The time is
   when a shadow pass first saw the issue done, so it is only as precise as the recording above. An issue the store never
   saw unfinished is not listed, as when it was done is not known: so one done before the store existed, or between two
-  passes after it was created. An issue with a merged PR waits for its deploy before it is listed. Canceled and
+  passes after it was created. An issue with a merged PR waits for its deploy before it is listed, unless it carries a wait label while Done (a failed
+  deploy whose issue could not be moved back): that one is listed. Canceled and
   duplicate issues are not read, though one changed to either after it was listed as done stays for the 7 days.
-- **Needs Attention**: what waits for your decision or approval, then what to check.
+- **Needs Attention**: what waits for your decision or approval, then what to check, an open merge stop first.
 - **Running**: below.
 
 Build the front end (once: `cargo install trunk --locked`), from the repository root:

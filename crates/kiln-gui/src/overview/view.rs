@@ -36,13 +36,16 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
     let notice = Memo::new(move |_| page.with(|p| p.notice.clone()));
     let overview = Memo::new(move |_| page.with(|p| p.overview.clone()));
     let recorded = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.freshness.clone(), vm.unlisted.clone(), vm.no_projects))));
-    let completed = move || match overview.get() {
-        Some(vm) => view! { <CompletedList items=vm.completed /> }.into_any(),
-        None => view! { <Waiting text=strings::READING_OVERVIEW.en /> }.into_any(),
+    // A memo for each card's rows: a new reading that leaves them alone leaves their elements, and a reader's focus.
+    let completed_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| vm.completed.clone())));
+    let attention_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.waiting.clone(), vm.check.clone()))));
+    let completed = move || match completed_rows.get() {
+        Some(items) => view! { <CompletedList items=items /> }.into_any(),
+        None => view! { <Waiting text=strings::READING_COMPLETED.en /> }.into_any(),
     };
-    let attention = move || match overview.get() {
-        Some(vm) => view! { <AttentionList waiting=vm.waiting check=vm.check /> }.into_any(),
-        None => view! { <Waiting text=strings::READING_OVERVIEW.en /> }.into_any(),
+    let attention = move || match attention_rows.get() {
+        Some((waiting, check)) => view! { <AttentionList waiting=waiting check=check /> }.into_any(),
+        None => view! { <Waiting text=strings::READING_ATTENTION.en /> }.into_any(),
     };
     view! {
         <section aria-labelledby="overview-title">
@@ -149,7 +152,7 @@ mod tests {
             .collect()
     }
 
-    /// Above the "Running now" heading, so that neither reads as part of that section.
+    /// Above the "Running" heading, so that neither reads as part of that section.
     #[test]
     fn when_the_line_last_recorded_and_the_unlisted_note_come_before_the_running_section() {
         let mut o = sample::overview();
@@ -361,6 +364,7 @@ mod tests {
         o.check = vec![sample::row(None, "c", "#/health")];
         assert!(!said(&render(&o)).contains("Nothing needs your attention."));
         let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
-        assert!(before.contains("Waiting for the first reading from the line."), "{before}");
+        assert!(before.contains("Waiting for the first reading of completed issues."), "{before}");
+        assert!(before.contains("Waiting for the first reading of what needs attention."), "{before}");
     }
 }

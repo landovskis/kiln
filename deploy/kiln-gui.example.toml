@@ -25,5 +25,5 @@ static_dir = "/path/to/kiln/crates/kiln-gui/dist"
 [[projects]]
 name = "cityloom"
 tracker_project_id = "00000000-0000-0000-0000-000000000000"
-# Optional, default false. true shows the project as paused.
+# Optional, default false. Marks the project as paused in the API; no page shows it.
 paused = false
