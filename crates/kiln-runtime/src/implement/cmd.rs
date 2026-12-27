@@ -19,6 +19,7 @@ use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
 use kiln_core::implement_answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use kiln_core::import_check::{ImportLimits, Mode};
 use kiln_core::pr_text::PrInput;
+use kiln_core::station::Reply;
 use kiln_core::trust::Trust;
 
 use crate::config::{Config, GateSandboxConfig, RunnerConfig};
@@ -38,7 +39,7 @@ use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::pass::to_review::{PrReading, ReviewReads};
 use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementEnv, ImplementOpts, ImplementReport, ImplementStations,
-    OwnerRun, PrepareReq, Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
+    OwnerRun, PrepareReq, Preparer, Publisher, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
 };
 use crate::implement::real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
@@ -595,29 +596,29 @@ fn idle<T>() -> Result<T, String> {
 }
 
 impl ImplementStations for Idle {
-    fn writer(&self, _: &Brief, _: Option<&str>) -> Ran<Written<WriterAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn writer(&self, _: &Brief, _: Option<&str>) -> Reply<Written<WriterAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn reviewer(&self, _: &Brief, _: u32, _: &str) -> Ran<ReviewerAnswer> {
-        Ran::Failed(IDLE.to_string())
+    fn reviewer(&self, _: &Brief, _: u32, _: &str) -> Reply<ReviewerAnswer> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn evidence_check(&self, _: &Brief, _: &Captured) -> Ran<EvidenceAnswer> {
-        Ran::Failed(IDLE.to_string())
+    fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Ran<Written<TestWriterAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Reply<Written<TestWriterAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn replan(&self, _: &Brief, _: &str) -> Ran<String> {
-        Ran::Failed(IDLE.to_string())
+    fn replan(&self, _: &Brief, _: &str) -> Reply<String> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn red_test_writer(&self, _: &Brief, _: Option<&str>) -> Ran<Written<RedAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn red_test_writer(&self, _: &Brief, _: Option<&str>) -> Reply<Written<RedAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn implement(&self, _: &Brief, _: &RedCtx, _: Option<&str>) -> Ran<Written<ImplementAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn implement(&self, _: &Brief, _: &RedCtx, _: Option<&str>) -> Reply<Written<ImplementAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn product_owner(&self, _: &OwnerInputs, _: &str, _: u16, _: &Path, _: &Path) -> Ran<OwnerRun> {
-        Ran::Failed(IDLE.to_string())
+    fn product_owner(&self, _: &OwnerInputs, _: &str, _: u16, _: &Path, _: &Path) -> Reply<OwnerRun> {
+        Reply::Failed(IDLE.to_string())
     }
 }
 

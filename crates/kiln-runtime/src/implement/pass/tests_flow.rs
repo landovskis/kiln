@@ -16,8 +16,9 @@
 //!   and its Unknowns the faults nothing caught and the bugs filed.
 
 use kiln_core::facts::IssueFacts;
-use kiln_core::plan_check::{Reply, check_plan, has_browser_test, parse_reply};
+use kiln_core::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use kiln_core::record::Record;
+use kiln_core::station::Reply;
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -370,19 +371,19 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     issue.comments.retain(|c| !c.body.trim_start().starts_with(RECORD_START));
     let brief = Brief { issue: &issue, plan: &cx.plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     let reply = match env.stations.replan(&brief, full) {
-        Ran::Done(reply) => redact(&reply, env.secrets),
-        Ran::Bad(why) | Ran::Failed(why) | Ran::Wasted(why) => return failed(why),
-        Ran::Stop(stop) => return Err(End::Stop(stop)),
+        Reply::Done(reply) => redact(&reply, env.secrets),
+        Reply::Bad(why) | Reply::Failed(why) | Reply::Wasted(why) => return failed(why),
+        Reply::Stop(stop) => return Err(End::Stop(stop)),
     };
     let hand = |why: &str| handed(env, id, label, None, &format!("{why}\nThe tests gate's full report:\n{full}"));
     let plan = match parse_reply(&reply) {
         Err(why) => {
             return hand(&format!("The planner's reply to the request for new faults cannot be used: {why}."));
         }
-        Ok(Reply::Question(question)) => {
+        Ok(PlanReply::Question(question)) => {
             return hand(&format!("The planner asked instead of replacing the faults: {question}"));
         }
-        Ok(Reply::Plan(plan)) => plan,
+        Ok(PlanReply::Plan(plan)) => plan,
     };
     let problems = check_plan(kiln_core::triage::Flow::Tests, &plan);
     if !problems.is_empty() {

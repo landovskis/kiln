@@ -33,6 +33,7 @@ pub mod run;
 pub mod rust_text;
 pub mod sandbox;
 mod secret_scan;
+pub mod station;
 pub mod task;
 pub mod tracker;
 pub mod triage;

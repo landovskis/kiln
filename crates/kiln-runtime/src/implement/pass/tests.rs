@@ -1,5 +1,6 @@
 //! Tests of the implement pass, over one fake `World` (`fail_at` kills the pass at the nth write).
 
+use kiln_core::station::Reply;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -85,18 +86,18 @@ struct State {
     worktree_fail: bool,
     open_prs: u32,
     gates: VecDeque<GateState>,
-    writers: VecDeque<Ran<Written<WriterAnswer>>>,
-    reviewers: VecDeque<Ran<ReviewerAnswer>>,
-    evidence: VecDeque<Ran<EvidenceAnswer>>,
+    writers: VecDeque<Reply<Written<WriterAnswer>>>,
+    reviewers: VecDeque<Reply<ReviewerAnswer>>,
+    evidence: VecDeque<Reply<EvidenceAnswer>>,
     captures: VecDeque<Result<Captured, CaptureError>>,
     head_lie: bool,
     // The tests flow.
-    test_writers: VecDeque<Ran<Written<TestWriterAnswer>>>,
-    replans: VecDeque<Ran<String>>,
+    test_writers: VecDeque<Reply<Written<TestWriterAnswer>>>,
+    replans: VecDeque<Reply<String>>,
     /// The code flow's red test-writer.
-    red_writers: VecDeque<Ran<Written<RedAnswer>>>,
+    red_writers: VecDeque<Reply<Written<RedAnswer>>>,
     /// The code flow's implementer.
-    implementers: VecDeque<Ran<Written<ImplementAnswer>>>,
+    implementers: VecDeque<Reply<Written<ImplementAnswer>>>,
     /// What the history says of the red commit by its trailer: `None` is the newest red record's sha, `Some(None)` is no such commit.
     trailer: Option<Option<String>>,
     /// The red commits imported so far: each has the trailer from then on, whether or not its gate has passed.
@@ -139,7 +140,7 @@ struct State {
     review_reads_fail: bool,
     // The acceptance step.
     /// What the product owner answers, in turn.
-    owners: VecDeque<Ran<OwnerRun>>,
+    owners: VecDeque<Reply<OwnerRun>>,
     /// What `gate.py accept-scope` and `gate.py verdict` say, in turn (a pass when none is left).
     scopes: VecDeque<GateVerdict>,
     verdicts: VecDeque<GateVerdict>,
@@ -474,7 +475,7 @@ impl IssueCreator for World {
 }
 
 impl ImplementStations for World {
-    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<WriterAnswer>> {
+    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<WriterAnswer>> {
         self.call("writer");
         self.problems_seen.borrow_mut().push(problems.map(str::to_string));
         assert!(!brief.plan.is_empty());
@@ -484,24 +485,24 @@ impl ImplementStations for World {
         }
         let next = sha(s.made + 1);
         let head = if s.head_lie { sha(99) } else { next.clone() };
-        Ran::Done(Written {
+        Reply::Done(Written {
             answer: WriterAnswer::Done(WriterDone { head, commits: vec![next], pages: vec![], checks: String::new(), notes: "wrote it".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
-    fn reviewer(&self, _: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
+    fn reviewer(&self, _: &Brief, k: u32, report: &str) -> Reply<ReviewerAnswer> {
         self.call("reviewer");
         self.reviewer_seen.borrow_mut().push((k, report.to_string()));
-        self.s.borrow_mut().reviewers.pop_front().unwrap_or(Ran::Done(pass_answer()))
+        self.s.borrow_mut().reviewers.pop_front().unwrap_or(Reply::Done(pass_answer()))
     }
 
-    fn evidence_check(&self, _: &Brief, _: &Captured) -> Ran<EvidenceAnswer> {
+    fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
         self.call("evidence_check");
-        self.s.borrow_mut().evidence.pop_front().unwrap_or(Ran::Done(evidence_pass()))
+        self.s.borrow_mut().evidence.pop_front().unwrap_or(Reply::Done(evidence_pass()))
     }
 
-    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Ran<Written<TestWriterAnswer>> {
+    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Reply<Written<TestWriterAnswer>> {
         self.call("test_writer");
         self.problems_seen.borrow_mut().push(Some(format!("{brief_report}|{findings}")));
         // Everything the pass hands over: the pieces themselves, the job the real station builds from them (its text and its
@@ -535,20 +536,20 @@ impl ImplementStations for World {
         }
         let next = sha(s.made + 1);
         let head = if s.head_lie { sha(99) } else { next.clone() };
-        Ran::Done(Written {
+        Reply::Done(Written {
             answer: TestWriterAnswer::Done(TestWriterDone { head, tests: vec!["a_test".into()], bugs: vec![], notes: "wrote the test".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
-    fn replan(&self, brief: &Brief, full: &str) -> Ran<String> {
+    fn replan(&self, brief: &Brief, full: &str) -> Reply<String> {
         self.call("replan");
         self.replan_seen.borrow_mut().push(format!("{}\n{full}", brief.plan));
         let revised = format!("**Factory \u{b7} plan**\n\nThe faults were revised.\n\n{}", tests_plan(&faults_json("REVISED-FAULT")));
-        self.s.borrow_mut().replans.pop_front().unwrap_or(Ran::Done(revised))
+        self.s.borrow_mut().replans.pop_front().unwrap_or(Reply::Done(revised))
     }
 
-    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<RedAnswer>> {
         self.call("red_test_writer");
         self.red_asked.borrow_mut().push((problems.map(str::to_string), brief.head.to_string(), brief.port));
         assert!(!brief.plan.is_empty());
@@ -558,13 +559,13 @@ impl ImplementStations for World {
         }
         let next = sha(s.made + 1);
         let red = if s.head_lie { sha(99) } else { next };
-        Ran::Done(Written {
+        Reply::Done(Written {
             answer: RedAnswer::Done(RedDone { red, tests: vec!["a_test".into()], stubs: vec!["fn a()".into()], notes: "wrote the red tests".into() }),
             bundle: Some(vec![1, 2, 3]),
         })
     }
 
-    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Reply<Written<ImplementAnswer>> {
         self.call("implement");
         self.implement_asked.borrow_mut().push((problems.map(str::to_string), red.sha.to_string(), red.report.to_string()));
         assert!(!brief.plan.is_empty());
@@ -574,7 +575,7 @@ impl ImplementStations for World {
         }
         let next = sha(s.made + 1);
         let head = if s.head_lie { sha(99) } else { next.clone() };
-        Ran::Done(Written {
+        Reply::Done(Written {
             answer: ImplementAnswer::Done(ImplementDone {
                 head,
                 commits: vec![format!("{next} Make it")],
@@ -585,11 +586,11 @@ impl ImplementStations for World {
         })
     }
 
-    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun> {
         self.call("product_owner");
         assert_eq!(dir, self.dir, "the owner is run on the issue's worktree");
         self.owner_asked.borrow_mut().push((inputs.render(), head.to_string(), port, scratch.to_path_buf()));
-        let run = self.s.borrow_mut().owners.pop_front().unwrap_or_else(|| Ran::Failed("no product owner was scripted".into()));
+        let run = self.s.borrow_mut().owners.pop_front().unwrap_or_else(|| Reply::Failed("no product owner was scripted".into()));
         if let Some(hook) = self.on_owner.borrow().as_ref() {
             hook(self);
         }
@@ -1211,7 +1212,7 @@ fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_gre
 #[test]
 fn a_reviewer_reply_without_changes_stored_data_is_re_dispatched_once() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().reviewers.extend([Ran::Bad("invalid result: changesStoredData is missing".into()), Ran::Done(pass_answer())]);
+    rig.w.s.borrow_mut().reviewers.extend([Reply::Bad("invalid result: changesStoredData is missing".into()), Reply::Done(pass_answer())]);
     let report = rig.run();
     assert_eq!(rig.w.called("reviewer"), 2);
     assert!(rig.w.written().contains(&"comment **Factory \u{b7} review 1: pass** `H1`".to_string()));
@@ -1221,7 +1222,7 @@ fn a_reviewer_reply_without_changes_stored_data_is_re_dispatched_once() {
     assert_eq!(body.lines().nth(1), Some("Changes stored data: false"));
 
     let rig = Rig::new();
-    rig.w.s.borrow_mut().reviewers.extend([Ran::Bad("no structured result".into()), Ran::Bad("no structured result".into())]);
+    rig.w.s.borrow_mut().reviewers.extend([Reply::Bad("no structured result".into()), Reply::Bad("no structured result".into())]);
     let report = rig.run();
     assert_eq!(rig.w.called("reviewer"), 2, "once more, not a third time");
     assert_eq!(report.handed_back, 1);
@@ -1232,7 +1233,7 @@ fn a_reviewer_reply_without_changes_stored_data_is_re_dispatched_once() {
 fn a_reviewer_that_never_converges_is_handed_back() {
     let rig = Rig::new();
     for _ in 0..10 {
-        rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(findings_answer()));
+        rig.w.s.borrow_mut().reviewers.push_back(Reply::Done(findings_answer()));
     }
     let report = rig.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
@@ -1243,7 +1244,7 @@ fn a_reviewer_that_never_converges_is_handed_back() {
 #[test]
 fn findings_at_head_goes_back_to_the_writer_not_the_orchestrator() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().reviewers.push_back(Ran::Done(findings_answer()));
+    rig.w.s.borrow_mut().reviewers.push_back(Reply::Done(findings_answer()));
     let report = rig.run();
     let seen = rig.w.problems_seen.borrow().clone();
     assert_eq!(seen.len(), 2);
@@ -1257,7 +1258,7 @@ fn findings_at_head_goes_back_to_the_writer_not_the_orchestrator() {
 fn evidence_gaps_recapture_up_to_rounds_evidence() {
     let rig = Rig::new();
     for _ in 0..10 {
-        rig.w.s.borrow_mut().evidence.push_back(Ran::Done(evidence_gaps()));
+        rig.w.s.borrow_mut().evidence.push_back(Reply::Done(evidence_gaps()));
     }
     let report = rig.run();
     assert_eq!(rig.w.called("capture"), 4, "the first capture and rounds.evidence (3) more");
@@ -1270,12 +1271,12 @@ fn evidence_gaps_recapture_up_to_rounds_evidence() {
 fn evidence_that_names_a_step_never_captured_is_a_bad_reply_asked_once_more() {
     let rig = Rig::new();
     let wild = EvidenceAnswer { verdict: EvidenceVerdict::Pass, gaps: vec![], proof: vec![Proof { behaviour: "b".into(), steps: vec![7] }] };
-    rig.w.s.borrow_mut().evidence.extend([Ran::Done(wild.clone()), Ran::Done(evidence_pass())]);
+    rig.w.s.borrow_mut().evidence.extend([Reply::Done(wild.clone()), Reply::Done(evidence_pass())]);
     rig.run();
     assert_eq!(rig.w.called("evidence_check"), 2);
     assert!(rig.w.written().contains(&"evidence H1".to_string()));
     let rig = Rig::new();
-    rig.w.s.borrow_mut().evidence.extend([Ran::Done(wild.clone()), Ran::Done(wild)]);
+    rig.w.s.borrow_mut().evidence.extend([Reply::Done(wild.clone()), Reply::Done(wild)]);
     let report = rig.run();
     assert_eq!((report.handed_back, rig.w.called("evidence_check")), (1, 2));
     assert!(!rig.w.written().contains(&"evidence H1".to_string()));
@@ -1298,7 +1299,7 @@ fn no_pr_opens_when_awaiting_approval_is_full() {
 #[test]
 fn login_error_stops_the_pass() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Stop(Stop { phrase: "Claude login failed", detail: "Claude is not signed in".into() }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Stop(Stop { phrase: "Claude login failed", detail: "Claude is not signed in".into() }));
     let report = rig.run();
     assert_eq!(report.stopped.as_deref(), Some("Claude login failed"));
     assert!(rig.w.written().is_empty());
@@ -1308,7 +1309,7 @@ fn login_error_stops_the_pass() {
 #[test]
 fn a_failed_station_run_writes_nothing() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Failed("the sandbox timed out".into()));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Failed("the sandbox timed out".into()));
     let report = rig.run();
     assert!(rig.w.written().is_empty());
     assert!(report.errors[0].contains("timed out"));
@@ -1317,14 +1318,14 @@ fn a_failed_station_run_writes_nothing() {
 #[test]
 fn a_writer_question_is_a_hand_back_with_the_question() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     let report = rig.run();
     assert_eq!(report.handed_back, 1);
     assert!(rig.w.s.borrow().comments.last().unwrap().body.contains("Which page?"));
     assert_eq!(rig.w.written().last().map(String::as_str), Some("label+ S-needs-review"));
     // A pass run again (the label lifted by nobody) posts the question once.
     rig.w.s.borrow_mut().labels.clear();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     let asked = rig.w.written().iter().filter(|w| w.starts_with("comment **Factory \u{b7} handed back**")).count();
     assert_eq!(asked, 1, "the same question with no comment since is not posted again");
@@ -1480,7 +1481,7 @@ fn the_merge_station_is_told_how_long_a_head_has_waited() {
 
 #[test]
 fn a_stop_or_an_interrupt_in_the_merge_station_ends_the_issue_with_no_hand_back() {
-    use crate::intake::pass::Stop;
+    use kiln_core::task::Stop;
     // Sign-in or limit: the pass stops (the row says why); no label and no comment is written for the PR.
     let rig = Rig::new();
     let stop = Stop { phrase: "Claude limit reached", detail: "the Claude usage limit was reached".into() };
@@ -1671,7 +1672,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
 #[test]
 fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     for kind in [GREEN, EVIDENCE, "merge-fix", "merge-main", "merge-rerun"] {
@@ -1681,7 +1682,7 @@ fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
     rig.run();
     assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1);
     rig.w.add_comment("bot", "Use the about page; carry on.");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
     for kind in [GREEN, EVIDENCE, "merge-fix", "merge-main", "merge-rerun"] {
         assert_eq!(rig.store.round(ID, kind).unwrap(), 0, "{kind}");
@@ -1696,12 +1697,12 @@ fn a_persons_comment_after_a_hand_back_resets_the_counters_once() {
 #[test]
 fn a_stranger_s_comment_after_a_hand_back_does_not_reset_the_counters() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     rig.store.bump_round(ID, "merge-fix").unwrap();
     rig.w.add_comment("stranger", "Use the about page; carry on.");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
     assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1, "an untrusted author cannot lift the bounds");
 }
@@ -1709,14 +1710,14 @@ fn a_stranger_s_comment_after_a_hand_back_does_not_reset_the_counters() {
 #[test]
 fn the_factorys_own_records_after_a_hand_back_are_not_a_continue() {
     let rig = Rig::new();
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
     rig.run();
     rig.w.s.borrow_mut().labels.clear();
     rig.store.bump_round(ID, "merge-fix").unwrap();
     // Kiln's own account, a record that is not a hand-back: not a person's word.
     rig.w.add_comment("bot", "**Factory \u{b7} PR** https://github.com/o/r/pull/9");
     rig.w.add_comment("bot", "**Factory \u{b7} something new** text");
-    rig.w.s.borrow_mut().writers.push_back(Ran::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page now?".into()), bundle: None }));
     rig.run();
     assert_eq!(rig.store.round(ID, "merge-fix").unwrap(), 1);
 }
@@ -1725,7 +1726,7 @@ fn the_factorys_own_records_after_a_hand_back_are_not_a_continue() {
 fn a_secret_inside_an_evidence_proof_behaviour_never_reaches_the_pr_body() {
     let rig = Rig::new();
     rig.secrets.borrow_mut().push("s3cr3t-token-value".to_string());
-    rig.w.s.borrow_mut().evidence.push_back(Ran::Done(EvidenceAnswer {
+    rig.w.s.borrow_mut().evidence.push_back(Reply::Done(EvidenceAnswer {
         verdict: EvidenceVerdict::Pass,
         gaps: vec![],
         proof: vec![Proof { behaviour: "the page shows s3cr3t-token-value".into(), steps: vec![1, 2] }],

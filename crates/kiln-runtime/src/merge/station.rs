@@ -23,11 +23,11 @@ use kiln_core::record::Flow;
 use crate::git::host::{GitHost, RebaseOutcome};
 use crate::git::write::{Pub, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
-use crate::intake::pass::Stop;
 use crate::merge::github::PrState;
 use crate::merge::sonar::{SonarReads, SonarReport};
 use crate::store::Store;
 pub use kiln_core::code_host::PrHost;
+use kiln_core::task::Stop;
 
 /// Rounds of fixes the station gets per PR.
 pub const MAX_FIX_ROUNDS: u32 = 3;

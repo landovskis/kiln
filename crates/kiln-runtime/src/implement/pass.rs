@@ -20,6 +20,7 @@
 //! comment's time in `implement_marks`. Without that reset, an issue handed back for exhausted rounds would be handed back
 //! again by the first pass after the person lifted the label.
 
+use kiln_core::station::Reply;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
@@ -43,7 +44,6 @@ use crate::gates::faults::FaultsCheck;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
-use crate::intake::pass::Stop;
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
@@ -51,6 +51,7 @@ use crate::merge::integrate::pr_number_of;
 use crate::merge::station::PrepOutcome;
 use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
+use kiln_core::task::Stop;
 use to_review::ReviewReads;
 
 /// Actions one issue gets in one pass; each is a station, a gate poll or a write, followed by a fresh read.
@@ -75,7 +76,7 @@ pub const RED: &str = "red";
 pub const ACCEPT: &str = "accept";
 /// Code flow: green gate failures that say a test or a guarded file changed since the red commit (sent back once, then handed back).
 pub const GREEN_GUARDED: &str = "green-guarded";
-/// The runs of an issue's station that were `Ran::Wasted`, one after the other (the stations `ask` runs). An answer ends the row; at
+/// The runs of an issue's station that were `Reply::Wasted`, one after the other (the stations `ask` runs). An answer ends the row; at
 /// `WASTED_RUNS` the issue is handed back, as each run costs what a good one does and every pass would start another.
 const STATION_WASTED: &str = "station-wasted";
 const WASTED_RUNS: u32 = 3;
@@ -84,19 +85,6 @@ const COUNTERS: [&str; 13] =
     [GREEN, EVIDENCE, SITE_SETUP, NO_VERDICT, NOCATCH, RED, ACCEPT, GREEN_GUARDED, STATION_WASTED, "merge-fix", "merge-main", "merge-rerun", "merge-wait"];
 
 // ------------------------------------------------------------------------------------------------------- the seams
-
-/// What a station run came to. `Bad` is a reply that failed its validator (the runner words it `invalid result: ...` or `no
-/// structured result`): asked once more, then handed back. `Failed` says nothing about the issue (no sandbox, Claude's own
-/// error): nothing is written. `Wasted` is a run in which Claude worked and nothing usable came out (a timeout, refused or unreadable
-/// commits): `WASTED_RUNS` in a row hand the issue back. `Stop` ends the pass (sign-in, limit).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ran<T> {
-    Done(T),
-    Bad(String),
-    Failed(String),
-    Wasted(String),
-    Stop(Stop),
-}
 
 /// A writing station's validated answer and the bundle of its commits (unchecked bytes: the import judges them).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,26 +135,26 @@ pub struct Captured {
 
 pub trait ImplementStations {
     /// The docs flow's writer. `problems` is the failed gate's report or the review's findings, `None` on the first round.
-    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<WriterAnswer>>;
+    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<WriterAnswer>>;
     /// Reads the head against the plan: `report` is the gate's report.
-    fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer>;
-    fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Ran<EvidenceAnswer>;
+    fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Reply<ReviewerAnswer>;
+    fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Reply<EvidenceAnswer>;
     /// The tests flow's test-writer. The pass hands it a `brief` whose plan is cut of its `## Faults` and whose issue text holds
     /// none of the factory's records; `brief_report` is the tests gate's brief report and `findings` the review's, either may
     /// be empty. It is never given the faults or the full report.
-    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Ran<Written<TestWriterAnswer>>;
+    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Reply<Written<TestWriterAnswer>>;
     /// The planner, asked to replace the plan's `## Faults` once: `brief.plan` is the whole plan and `full_report` the tests
     /// gate's full report. Answers the plan text (or `QUESTION: ...`).
-    fn replan(&self, brief: &Brief, full_report: &str) -> Ran<String>;
+    fn replan(&self, brief: &Brief, full_report: &str) -> Reply<String>;
     /// The code flow's red test-writer: writes the failing tests and their stubs as the red commit (`Factory-Red: <key>`).
     /// `problems` is the red gate's report, `None` on the first round.
-    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>>;
+    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<RedAnswer>>;
     /// The code flow's implementer (green): fills in the red commit's stubs. `problems` is the green gate's report or the round's
     /// findings (the review's, the evidence's gaps or a rejection's), `None` on the first round.
-    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>>;
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Reply<Written<ImplementAnswer>>;
     /// The code flow's product owner (`factory-accept` step 6): runs the app built from `head` in a sandbox, on `port`, and writes
     /// into `scratch`, a NEW folder inside that sandbox. `dir` is the issue's worktree. It is given `inputs` and nothing else.
-    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun>;
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun>;
 }
 
 /// What the implementer is given of the red step: the red commit and the red gate's report on it.
@@ -767,18 +755,18 @@ fn interrupted(env: &ImplementEnv) -> Result<(), End> {
 
 /// Asks the station, and once more when its reply was invalid; a second invalid reply, or the `WASTED_RUNS`th wasted run in a
 /// row, is a hand-back.
-fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Ran<T>) -> Result<T, End> {
+fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Reply<T>) -> Result<T, End> {
     let mut last = String::new();
     for _ in 0..2 {
         match call() {
-            Ran::Done(value) => {
+            Reply::Done(value) => {
                 reset(env, id, &[STATION_WASTED]);
                 return Ok(value);
             }
-            Ran::Bad(why) => last = why,
-            Ran::Failed(why) => return failed(why),
-            Ran::Wasted(why) => return Err(wasted(env, id, what, why)?),
-            Ran::Stop(stop) => return Err(End::Stop(stop)),
+            Reply::Bad(why) => last = why,
+            Reply::Failed(why) => return failed(why),
+            Reply::Wasted(why) => return Err(wasted(env, id, what, why)?),
+            Reply::Stop(stop) => return Err(End::Stop(stop)),
         }
     }
     hand_back(env, id, &env.cfg.needs_review_label, None, &format!("The {what} gave no valid answer twice: {last}"))?;
@@ -1229,9 +1217,9 @@ fn capture_and_check(env: &ImplementEnv, cx: &Ctx, path: &Path) -> Result<Result
     interrupted(env)?;
     let brief = cx.brief();
     let answer = ask(env, id, "evidence-check station", || match env.stations.evidence_check(&brief, &captured) {
-        Ran::Done(answer) => match proof_within(&answer, &captured.shots) {
-            Ok(()) => Ran::Done(answer),
-            Err(why) => Ran::Bad(why),
+        Reply::Done(answer) => match proof_within(&answer, &captured.shots) {
+            Ok(()) => Reply::Done(answer),
+            Err(why) => Reply::Bad(why),
         },
         other => other,
     })?;

@@ -8,13 +8,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::Config;
 use crate::ideate::pass::{IdeateEnv, IdeateOpts, IdeateReport, IdeateStation, ideate_once};
 use crate::ideate::{IDEATE_AGENT_FILE, IdeateInput, IdeateRunner};
-use crate::intake::pass::Ran;
 use crate::intake::triage_cmd;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::{RealShell, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::{sandbox, store};
+use kiln_core::station::Reply;
 
 /// Why an ideate pass may not run, or `Ok`. A live pass needs `[ideate] enabled = true`; a dry run writes nothing and
 /// needs only a section that loads (it names the state proposals go to).
@@ -212,8 +212,8 @@ fn ideate_product(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut dyn
 struct NoStation;
 
 impl IdeateStation for NoStation {
-    fn propose(&self, _: &IdeateInput) -> Ran<Vec<kiln_core::ideate::Proposal>> {
-        Ran::Failed("a dry run calls no station".to_string())
+    fn propose(&self, _: &IdeateInput) -> Reply<Vec<kiln_core::ideate::Proposal>> {
+        Reply::Failed("a dry run calls no station".to_string())
     }
 }
 
@@ -283,9 +283,9 @@ mod tests {
     use super::*;
     use crate::config::{Config, ProductConfig, ProductRepo};
     use crate::ideate::pass::IdeateReport;
-    use crate::intake::pass::Stop;
     use crate::shared::shell::Recorder;
     use crate::shared::source::SourceError;
+    use kiln_core::task::Stop;
     use std::cell::RefCell;
     use std::path::Path;
 

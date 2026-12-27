@@ -4,6 +4,7 @@
 
 use kiln_core::approval::ReviewState;
 use kiln_core::implement_text::{deferred_record, judging_record, judging_void_record, rejected_record, review_record};
+use kiln_core::station::Reply;
 
 use super::code_flow::{Scene, green, handed_back_text, pass_at, red, rig_for};
 use super::*;
@@ -51,13 +52,13 @@ fn cannot_json() -> String {
 }
 
 /// What the product owner left: the reply and the pictures and scripts its criteria name.
-pub(super) fn run_of(raw: String) -> Ran<OwnerRun> {
+pub(super) fn run_of(raw: String) -> Reply<OwnerRun> {
     let mut files = Vec::new();
     for id in 1..=4u32 {
         files.push((format!("c{id}.png"), png(id as u8)));
         files.push((format!("c{id}.cjs"), format!("shoot({id})").into_bytes()));
     }
-    Ran::Done(OwnerRun { raw, files })
+    Reply::Done(OwnerRun { raw, files })
 }
 
 /// A code issue whose PR is ready and eligible: red, green and a clean review of the head, the label, the triage's `From:` line, the
@@ -295,12 +296,12 @@ fn an_unreadable_verdict_is_a_failing_one_and_a_gate_that_cannot_run_is_a_hand_b
 
 #[test]
 fn no_reply_posts_judging_void_and_hands_back() {
-    for run in [Ran::Failed("the station timed out".to_string()), Ran::Bad("invalid result: x".to_string())] {
+    for run in [Reply::Failed("the station timed out".to_string()), Reply::Bad("invalid result: x".to_string())] {
         let rig = eligible();
         rig.w.s.borrow_mut().owners.push_back(run.clone());
         let said = ready(&rig);
         // A reply the validator refused is not a reply either way: judged again once, never accepted.
-        if matches!(run, Ran::Failed(_)) {
+        if matches!(run, Reply::Failed(_)) {
             assert!(said.starts_with("handed back: "), "{said}");
             assert_eq!(writes(&rig)[..2], [judging(), format!("comment **Factory \u{b7} judging void** `{}`", head())]);
             assert!(handed_back_text(&rig).contains("timed out"), "{}", handed_back_text(&rig));
@@ -314,8 +315,8 @@ fn no_reply_posts_judging_void_and_hands_back() {
 #[test]
 fn an_interrupted_judging_is_voided_and_the_pass_stops() {
     let rig = eligible();
-    let stop = crate::intake::pass::Stop { phrase: "the Claude usage limit was reached", detail: "x".into() };
-    rig.w.s.borrow_mut().owners.push_back(Ran::Stop(stop));
+    let stop = kiln_core::task::Stop { phrase: "the Claude usage limit was reached", detail: "x".into() };
+    rig.w.s.borrow_mut().owners.push_back(Reply::Stop(stop));
     assert_eq!(ready(&rig), "stop");
     assert_eq!(writes(&rig), vec![judging(), format!("comment **Factory \u{b7} judging void** `{}`", head())]);
 }
@@ -457,7 +458,7 @@ fn a_secret_in_the_owner_outputs_is_refused() {
         let rig = eligible();
         rig.secrets.borrow_mut().push("s3cr3t-value-0123456789".to_string());
         let mut run = run_of(accept_json());
-        if let Ran::Done(owner) = &mut run {
+        if let Reply::Done(owner) = &mut run {
             if in_reply {
                 owner.raw = owner.raw.replace("the street", "s3cr3t-value-0123456789");
             } else {
