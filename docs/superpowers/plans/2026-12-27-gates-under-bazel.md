@@ -358,7 +358,9 @@ new `factory/cityloom/scripts/test_paths.py`
   `BUILD_ENV`, `CARGO_HOME`, `RUSTUP_HOME` removed.
 
 - [ ] **Step 1: Write the failing tests:** the job's sandbox is created from `ensure`'s tag for the job's base; the
-  exec order is npm ci (as today), `check_fetch.py ... --out /work/fetch`, `bazel fetch ...` with workdir `/work/fetch`,
+  exec order is npm ci (as today), `check_fetch.py ... --out /work/fetch`, `bazel mod deps` and `check_fetch.py --verify /work/fetch` (prove live that
+  this rewrites a stale lock and runs no crate's patch; if it does not, stop and report), then `bazel fetch ...` with
+  workdir `/work/fetch`,
   then `bazel build --nobuild` for rustfmt, wasm, release-wasm and every hub target (labels from `bazel query`,
   matched against `@crates[_web|_server]//:[A-Za-z0-9_.+-]+`, passed by `--target_pattern_file`), then
   `check_fetch.py --verify /work/fetch`, network none, then `common --nofetch` written to the user's home bazelrc, then the gate with

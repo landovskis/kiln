@@ -102,14 +102,16 @@ For each job, before the network is closed:
    crates.io registry with a checksum, or identical to an entry the base has (the git dependencies). Each name, version,
    feature, checksum and dependency must match a strict pattern. The one exception to the first rule is the lock's root,
    `direct-cargo-bazel-deps`: one entry with the base's name and version, no source or checksum, and dependencies that
-   name packages of the same lock.
+   name packages of the same lock. No crates.io package may have the name of a crate that any base lock or spec takes
+   from git, or that the module file annotates: `main`'s patch scripts run on a crate chosen by name.
 4. Refuse if the branch changes `MODULE.bazel`, `bazel/**` (except `slices.bzl`, below), `.bazelrc`, `.bazelversion`,
    `.bazelignore`, `REPO.bazel`, `third_party/BUILD.bazel`, `tools/**`, adds a `.bzl` file anywhere, or tracks a
    `user.bazelrc`. The message says that a person has to make this change.
 5. **Write** the dependency files into the fetch tree from the parsed values: the base's `crates.MODULE.bazel` with its
    specs replaced by generated ones, and lock files serialized anew in cargo's own layout. No byte of the branch is copied. Python and Starlark
    do not lex alike, and a rule of `main`'s may read a lock as text; both then see only what Kiln wrote.
-6. There, as the restricted user: `bazel fetch //... @crates//... @crates_web//... @crates_server//...`; then
+6. There, as the restricted user, first resolve without fetching any crate (`bazel mod deps`) and compare the locks as
+   below, so that a lock resolved anew never reaches a crate's patch script unchecked; then `bazel fetch //... @crates//... @crates_web//... @crates_server//...`; then
    `bazel build --nobuild`, which analyses without running actions, for the rustfmt, wasm and release configurations;
    then the same over every target of the three crate hubs, the labels checked against a pattern and passed in a
    `--target_pattern_file` (without it an added crate is never fetched). A forgotten repin does not fail: Bazel rewrites
