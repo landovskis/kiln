@@ -1289,7 +1289,8 @@ mod tests {
         let mut rig = Rig::new();
         rig.pr_analysis = false;
         rig.pr.set_lines(vec![line("pass", "CI", 5), line("fail", "SonarCloud analysis", 9)]);
-        assert_ne!(rig.run(), PrepOutcome::Ready);
+        // Run 9 is the Sonar check's: it is the failure that is taken up.
+        assert!(handed_back(rig.run()).contains("the log of run 9 was not read"));
     }
 
     #[test]

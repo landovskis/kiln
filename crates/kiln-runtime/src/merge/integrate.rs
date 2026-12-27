@@ -3388,7 +3388,8 @@ mod tests {
         s.pr_analysis = false;
         s.gh.checks = Seq::new(vec![Ok((vec![check("pass", "CI", 76), check("fail", "SonarCloud analysis", 77)], String::new()))]);
         let r = s.go(|env, b| wait_ci(env, b, B, TIP, NOW));
-        assert!(!matches!(r.result, Progress::Merged(_)), "{:?}", r.result);
+        // Run 77 is the Sonar check's: it is the failure that stops the batch.
+        assert!(stopped(&r.result).why.contains("the log of run 77 was not read"), "{:?}", r.result);
         assert_eq!(r.merges(), 0);
     }
 
