@@ -1,19 +1,19 @@
-//! How fresh the stored view is, from the newest decision.
+//! How fresh the stored view is, from when its repositories were last recorded.
 
 use serde::{Deserialize, Serialize};
 
 /// When the data was last written, and whether that is too long ago.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fresh {
-    /// The newest `decisions.at`, if any.
+    /// The oldest of the shown repositories' last recording without errors; `None` if one has none.
     pub as_of: Option<i64>,
     pub stale: bool,
 }
 
-/// Stale when the newest decision is older than `stale_after_secs`, or absent.
-pub fn fresh(newest_decision_at: Option<i64>, now: i64, stale_after_secs: i64) -> Fresh {
-    let stale = newest_decision_at.is_none_or(|at| now - at > stale_after_secs);
-    Fresh { as_of: newest_decision_at, stale }
+/// Stale when that recording is older than `stale_after_secs`, or absent.
+pub fn fresh(recorded_at: Option<i64>, now: i64, stale_after_secs: i64) -> Fresh {
+    let stale = recorded_at.is_none_or(|at| now - at > stale_after_secs);
+    Fresh { as_of: recorded_at, stale }
 }
 
 #[cfg(test)]

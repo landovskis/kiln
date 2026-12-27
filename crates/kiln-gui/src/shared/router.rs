@@ -1,6 +1,6 @@
 //! The hash router: one page, deep links without server routes.
 
-/// A screen. `Pipeline("")` is the list of projects (the nav link); the Pipeline screen picks one.
+/// A screen. `Pipeline("")` is every product's board (the nav link); otherwise the named product's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Overview,

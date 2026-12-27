@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, waits_for_person};
 
 use super::attention::{check_rows, no_action_rows};
-use super::{in_flight, limits, project_name, waiting_detail};
+use super::{freshness, in_flight, limits, project_name, waiting_detail};
+use crate::catalog::Catalog;
 use crate::reader::{DecisionRow, ReadError, StopRow};
 use crate::router::App;
 
@@ -13,10 +14,12 @@ use crate::router::App;
 const COMPLETED_WINDOW_SECS: i64 = 7 * 86_400;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
-    let rows = app.reader.latest_decisions(&app.config.repo)?;
+    let catalog = app.reader.catalog()?;
+    let repos = catalog.repos();
+    let rows = app.reader.latest_decisions(&repos)?;
     let running = app.reader.running_steps(app.now())?;
-    let stations = app.reader.running_stations(&app.config.repo, app.now())?;
-    let attempts = app.reader.recent_attempts(&app.config.repo, 500)?;
+    let stations = app.reader.running_stations(&repos, app.now())?;
+    let attempts = app.reader.recent_attempts(&repos, 500)?;
     // The task within the phase: the gate running now, else the issue's last station run (the attempts are newest first).
     let task_of = |key: &str| -> Option<String> {
         if let Some(run) = stations.iter().find(|s| s.issue == key) {
@@ -27,16 +30,29 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
         attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
     };
-    let mut projects: Vec<ProjectSummary> = app
-        .config
-        .projects
+    // A product of several repositories has each project once per repository.
+    let mut listed: Vec<&crate::catalog::CatalogProject> = Vec::new();
+    for p in &catalog.projects {
+        if !listed.iter().any(|l| l.project_id == p.project_id) {
+            listed.push(p);
+        }
+    }
+    let mut projects: Vec<ProjectSummary> = listed
         .iter()
-        .map(|p| ProjectSummary { name: p.name.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
+        .map(|p| ProjectSummary {
+            name: p.name.clone(),
+            product: p.product.clone(),
+            paused: p.paused,
+            in_flight: 0,
+            prs_awaiting: 0,
+            waiting: 0,
+            now: Vec::new(),
+        })
         .collect();
     let mut waiting = Vec::new();
     let mut unlisted_issues = 0;
     for row in &rows {
-        let Some(i) = app.config.projects.iter().position(|p| p.tracker_project_id == row.project_id) else {
+        let Some(i) = listed.iter().position(|p| p.project_id == row.project_id) else {
             unlisted_issues += 1;
             continue;
         };
@@ -59,52 +75,44 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
             });
         }
     }
-    let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
-    let newest = app.reader.newest_decision_at(&app.config.repo)?;
-    let configured: Vec<_> = rows.iter().filter(|r| project_name(app, r).is_some()).collect();
+    let limits = limits(app, &catalog, &projects)?;
+    let configured: Vec<_> = rows.iter().filter(|r| project_name(&catalog, r).is_some()).collect();
     let mut check = check_rows(app, &configured);
-    // A stop holds every merge until a person clears it, so it comes first.
-    if let Some(stop) = app.reader.open_merge_stop()? {
-        check.insert(0, merge_stop_row(&stop));
-    }
-    let no_action = no_action_rows(app, &configured)?;
-    let completed = completed(app, &rows)?;
-    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, completed, unlisted_issues })
+    // A stop holds its repository's merges until a person clears it, so stops come first.
+    check.splice(0..0, app.reader.open_merge_stops(&repos)?.iter().map(merge_stop_row));
+    let no_action = no_action_rows(app, &catalog, &configured)?;
+    let completed = completed(app, &catalog, &repos, &rows)?;
+    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, unlisted_issues })
 }
 
-/// The row for the merge loop's open stop. No page shows more of it, so it links nowhere and names the command.
+/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and names the command.
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
-        title: "Merging is stopped".into(),
+        title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
         link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
     }
 }
 
-/// The configured projects' issues done within the window, newest first. An issue that moved between projects counts
-/// once, under the project of its newest decision. `rows` are the newest decision of each (project, issue).
-fn completed(app: &App, rows: &[DecisionRow]) -> Result<Vec<CompletedRow>, ReadError> {
+/// The catalogued projects' issues done within the window, newest first. `rows` are the newest decision of each issue,
+/// so one that moved between projects or repositories counts once, under where it was last.
+fn completed(app: &App, catalog: &Catalog, repos: &[String], rows: &[DecisionRow]) -> Result<Vec<CompletedRow>, ReadError> {
     let since = app.now() - COMPLETED_WINDOW_SECS;
-    let mut newest = BTreeMap::<&str, &DecisionRow>::new();
-    for row in rows {
-        let kept = newest.entry(&row.identifier).or_insert(row);
-        if row.at >= kept.at {
-            *kept = row;
-        }
-    }
     // An issue done within the window has a newest decision at least that new: the others need no look.
-    newest.retain(|_, row| row.place == PlaceName::Closed && row.at >= since && project_name(app, row).is_some());
-    let pairs: Vec<(&str, &str)> =
-        rows.iter().filter(|r| newest.contains_key(r.identifier.as_str())).map(|r| (r.project_id.as_str(), r.identifier.as_str())).collect();
+    let closed: BTreeMap<&str, &DecisionRow> = rows
+        .iter()
+        .filter(|r| r.place == PlaceName::Closed && r.at >= since && project_name(catalog, r).is_some())
+        .map(|r| (r.identifier.as_str(), r))
+        .collect();
     let mut completed: Vec<CompletedRow> = app
         .reader
-        .completed_at(&app.config.repo, &pairs)?
+        .completed_at(repos, &closed.keys().copied().collect::<Vec<_>>())?
         .into_iter()
         .filter(|(_, at)| *at >= since)
         .filter_map(|(key, at)| {
-            let row = newest.get(key.as_str())?;
-            let project = project_name(app, row)?.to_string();
+            let row = closed.get(key.as_str())?;
+            let project = project_name(catalog, row)?.to_string();
             Some(CompletedRow { key, project, title: row.title.clone(), at })
         })
         .collect();
@@ -154,8 +162,7 @@ mod tests {
         let b = by("my site");
         assert_eq!((b.in_flight, b.prs_awaiting, b.waiting, b.paused), (2, 1, 1, true));
         assert_eq!(by("third").in_flight, 1);
-        assert_eq!(o.limits.in_flight, kiln_api::Counted { used: 5, of: 5 });
-        assert_eq!(o.limits.prs_awaiting, kiln_api::Counted { used: 2, of: 5 });
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (5, 5), (2, 5))]);
     }
 
     #[test]
@@ -228,6 +235,22 @@ mod tests {
     }
 
     #[test]
+    fn every_paired_repository_s_stop_is_listed_by_name_and_no_other_s() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        crate::testdb::catalog_repo(&db, "o/two", false, (5, 5), None);
+        for (repo, reason, at) in [("o/r", "first", 10), ("o/two", "second", 20), ("o/gone", "removed", 30)] {
+            db.execute("INSERT INTO merge_stops (repo, step, reason, at) VALUES (?1, 'deploy', ?2, ?3)", rusqlite::params![repo, reason, at]).unwrap();
+        }
+        let o = body(&app(&dir));
+        assert_eq!(
+            o.check.iter().map(|r| (r.title.as_str(), r.detail.as_str())).collect::<Vec<_>>(),
+            [("Merging is stopped in o/two", "Stopped at deploy: second"), ("Merging is stopped in o/r", "Stopped at deploy: first")]
+        );
+        assert_eq!(o.limits.merging.map(|m| (m.held, m.reason)), Some((true, "second".to_string())));
+    }
+
+    #[test]
     fn every_configured_project_loop_is_listed_even_with_no_issues_beside_the_shared_limits() {
         let dir = TempDir::new();
         let db = db(&dir);
@@ -238,8 +261,7 @@ mod tests {
         assert_eq!(names, [("cityloom", false), ("my site", true), ("third", false)]);
         assert_eq!(o.projects[1].in_flight, 0);
         assert_eq!(o.projects[2].in_flight, 0);
-        assert_eq!(o.limits.in_flight, kiln_api::Counted { used: 1, of: 5 });
-        assert_eq!(o.limits.prs_awaiting, kiln_api::Counted { used: 0, of: 5 });
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (1, 5), (0, 5))]);
     }
 
     #[test]
@@ -304,7 +326,7 @@ mod tests {
         assert_eq!(o.limits.merging, None);
         assert_eq!(o.limits.heavy_builds, None);
         assert!(o.waiting.is_empty());
-        assert_eq!(o.projects.len(), 3);
+        assert!(o.projects.is_empty());
         assert_eq!(o.fresh, kiln_api::Fresh { as_of: None, stale: true });
     }
 
@@ -336,6 +358,9 @@ mod tests {
     fn an_old_row_without_a_title_still_lists() {
         let dir = TempDir::new();
         let db = crate::testdb::old(&dir.db());
+        crate::testdb::add_catalog(&db);
+        crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
+        crate::testdb::catalog_project(&db, "o/r", "p1", "Cityloom", "cityloom", false);
         db.execute(
             "INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p1', 'CLM-1', 'WaitingForPerson', 'implement', 100)",
             [],
@@ -366,7 +391,7 @@ mod tests {
         put(&db, "other", "CLM-2", "InReview", "merge", 100, Some("t"));
         let o = body(&app(&dir));
         assert!(o.waiting.is_empty());
-        assert_eq!(o.limits.in_flight.used + o.limits.prs_awaiting.used, 0);
+        assert!(o.limits.products.iter().all(|p| p.in_flight.used + p.prs_awaiting.used == 0));
         assert_eq!(o.unlisted_issues, 2);
     }
 
@@ -376,5 +401,28 @@ mod tests {
         let db = db(&dir);
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         assert_eq!(body(&app(&dir)).unlisted_issues, 0);
+    }
+
+    fn product_limits(product: &str, in_flight: (u32, u32), prs: (u32, u32)) -> kiln_api::ProductLimits {
+        let counted = |(used, of)| kiln_api::Counted { used, of };
+        kiln_api::ProductLimits { product: product.into(), in_flight: counted(in_flight), prs_awaiting: counted(prs) }
+    }
+
+    #[test]
+    fn each_product_is_counted_against_its_primary_s_caps() {
+        use crate::testdb::{catalog_project, catalog_repo};
+        let dir = TempDir::new();
+        let db = db(&dir);
+        catalog_repo(&db, "o/e", true, (4, 2), Some(NOW));
+        catalog_repo(&db, "o/f", false, (9, 9), Some(NOW));
+        for repo in ["o/e", "o/f"] {
+            catalog_project(&db, repo, "e1", "Energy", "grid", false);
+        }
+        put(&db, "p1", "CLM-1", "BuildImplement", "implement", NOW, None);
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/f', 'e1', 'ENG-1', 'InReview', 'merge', 100)", [])
+            .unwrap();
+        let o = body(&app(&dir));
+        assert_eq!(o.limits.products, [product_limits("Cityloom", (1, 5), (0, 5)), product_limits("Energy", (1, 4), (1, 2))]);
+        assert_eq!(o.projects.iter().find(|p| p.name == "grid").map(|p| p.product.as_str()), Some("Energy"));
     }
 }

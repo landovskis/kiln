@@ -9,6 +9,7 @@ pub struct Issue {
     pub fresh: Fresh,
     pub key: String,
     pub project: String,
+    pub product: String,
     pub title: Option<String>,
     pub state: Option<String>,
     pub place_history: Vec<PlacePoint>,

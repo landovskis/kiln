@@ -51,7 +51,8 @@ const DECISIONS_NEW: &str = "CREATE TABLE decisions (
     pr_number INTEGER,
     pr_head TEXT,
     PRIMARY KEY (repo, project_id, identifier, at)
-);";
+);
+CREATE INDEX decisions_by_repo_issue ON decisions (repo, identifier, at);";
 
 /// The decisions table as it was before it kept title, state and PR: six columns.
 const DECISIONS_OLD: &str = "CREATE TABLE decisions (
@@ -128,7 +129,8 @@ CREATE TABLE merge_stops (
     integration_pr INTEGER,
     head TEXT,
     at INTEGER NOT NULL,
-    cleared_at INTEGER
+    cleared_at INTEGER,
+    repo TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE merge_passes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +150,34 @@ CREATE TABLE station_feeds (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEX
 CREATE TABLE station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
     run_started_at INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,
     text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));";
+
+/// The catalog, as `kiln`'s store makes it.
+const CATALOG_TABLES: &str = "CREATE TABLE catalog_repos (
+    repo TEXT PRIMARY KEY COLLATE NOCASE, is_primary INTEGER NOT NULL, cap_in_flight INTEGER NOT NULL,
+    cap_awaiting_approval INTEGER NOT NULL, recorded_at INTEGER, product TEXT
+);
+CREATE TABLE catalog_projects (
+    repo TEXT NOT NULL COLLATE NOCASE, project_id TEXT NOT NULL, product TEXT NOT NULL, project TEXT NOT NULL,
+    paused INTEGER NOT NULL, PRIMARY KEY (repo, project_id)
+);";
+
+/// The catalog's tables, for a database made without them.
+pub fn add_catalog(db: &Connection) {
+    db.execute_batch(CATALOG_TABLES).unwrap();
+}
+
+pub fn catalog_repo(db: &Connection, repo: &str, primary: bool, caps: (u32, u32), recorded_at: Option<i64>) {
+    db.execute("INSERT OR REPLACE INTO catalog_repos VALUES (?1, ?2, ?3, ?4, ?5, NULL)", params![repo, primary, caps.0, caps.1, recorded_at]).unwrap();
+}
+
+/// A paired repository no pass has reached: only its product is known.
+pub fn unrecorded_repo(db: &Connection, repo: &str, product: &str) {
+    db.execute("INSERT INTO catalog_repos VALUES (?1, 0, 0, 0, NULL, ?2)", params![repo, product]).unwrap();
+}
+
+pub fn catalog_project(db: &Connection, repo: &str, project_id: &str, product: &str, name: &str, paused: bool) {
+    db.execute("INSERT OR REPLACE INTO catalog_projects VALUES (?1, ?2, ?3, ?4, ?5)", params![repo, project_id, product, name, paused]).unwrap();
+}
 
 /// The task runner's tables, as `kiln/src/store/runs.rs` makes them.
 /// The daemon's tables, as `kiln`'s store makes them.
@@ -199,6 +229,7 @@ pub fn full(path: &Path) -> Connection {
     db.execute_batch(OTHER_TABLES).unwrap();
     db.execute_batch(RUN_TABLES).unwrap();
     db.execute_batch(DAEMON_TABLES).unwrap();
+    db.execute_batch(CATALOG_TABLES).unwrap();
     db
 }
 

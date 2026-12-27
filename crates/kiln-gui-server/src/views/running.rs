@@ -7,14 +7,14 @@ use kiln_api::{Running, RunningItem, RunningKind};
 use crate::reader::ReadError;
 use crate::router::App;
 
-/// The configured repository's noted runs and the gates running now, oldest first. A gate's lease names no repository,
+/// The catalogued repositories' noted runs and the gates running now, oldest first. A gate's lease names no repository,
 /// so every gate is listed.
 pub fn running(app: &App) -> Result<Running, ReadError> {
-    let (repo, now) = (&app.config.repo, app.now());
+    let (repos, now) = (app.reader.catalog()?.repos(), app.now());
     let age = |at: i64| now.saturating_sub(at).max(0);
     let mut items = Vec::new();
-    for run in app.reader.running_stations(repo, now)? {
-        let feed = app.reader.feed(repo, &run.issue, &run.station, run.started_at)?;
+    for run in app.reader.running_stations(&repos, now)? {
+        let feed = app.reader.feed(&run.repo, &run.issue, &run.station, run.started_at)?;
         items.push(RunningItem {
             issue: run.issue,
             name: run.station,

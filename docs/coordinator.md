@@ -467,11 +467,12 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-gui` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), a project's pipeline (its
+`kiln-gui` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
-an agent run's activity (below) and health. Old `#/line/...` links open the pipeline. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
+an agent run's activity (below) and health. The pipeline shows all products at once, or one chosen with the filter
+(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
 `kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
 (the Leptos front end, compiled to WebAssembly).
 
@@ -496,10 +497,22 @@ The bundle is written to `crates/kiln-gui/dist` and is not committed. Prefix the
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
 Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
-`db_path` (Kiln's database; a missing file reads as empty and is never created), `repo` (`owner/name`), `port`,
-`static_dir` (the built `dist`; nothing outside it is served), `[[projects]]` (`name`, `tracker_project_id`, `paused`),
+`db_path` (Kiln's database; a missing file reads as empty and is never created), `port`,
+`static_dir` (the built `dist`; nothing outside it is served),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
 other than the webhook listener's. There is no bind option, and a `bind` key is refused.
+
+A screen calls itself stale when a repository it shows has not been recorded without read errors for
+`stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
+others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
+`kiln-gui` (or run `shadow once`): until a pass has written the catalog, the GUI shows no projects and nothing waiting.
+
+The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording
+pass (and `shadow once`) writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
+the `team` of a project. A repository that leaves `[workspace]` leaves the GUI at the next recording. `/api/overview` counts
+each product's issues in flight and PRs awaiting approval against the caps of its primary repository; no page shows
+them. The old `repo`
+and `[[projects]]` keys are ignored, and `kiln-gui` says so when it starts.
 
 Run:
 
@@ -624,7 +637,7 @@ Security:
   otherwise). Leave the key out to turn them off. The page holds the token in memory only, never in storage or a URL.
 - Never tunnel or forward the port, and never log the token.
 
-Health reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
+Health lists each repository's last recording without read errors. It reads the daemon's own records: when it started and each loop's last run and sweep, the wake-ups not yet done
 (the queue), and when each webhook source was last heard. Until a daemon has started on the database those three show
 as not recorded. Providers' limits are not stored yet and always show as not recorded. Judging runs and hidden-test
 reports show as unavailable until a source is wired. Its last panel lists the ten newest intake, plan and merge passes together,

@@ -10,6 +10,11 @@ pub fn show(s: &str) -> impl IntoView + use<> {
     s.to_string()
 }
 
+/// A project as screens name it: "Cityloom · web".
+pub fn project_label(product: &str, project: &str) -> String {
+    format!("{product} · {project}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

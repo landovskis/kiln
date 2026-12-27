@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use kiln_api::{CheckKind, GateCheck, GuardVerdict, Round, RunEnd, RunSummary, TaskRunView};
 use rusqlite::{Connection, Row, params};
 
-use crate::reader::{ReadError, Reader};
+use crate::reader::{ReadError, Reader, repo_list};
 
 const SUMMARY: &str = "SELECT id, phase, item, at, ended, task, gate, guard, check_kind, phrase, why FROM loop_runs";
 
@@ -33,26 +33,29 @@ fn round(n: i64) -> u32 {
 
 impl Reader {
     /// One issue's (or item's) runs, newest first.
-    pub fn runs_of(&self, repo: &str, item: &str) -> Result<Vec<RunSummary>, ReadError> {
-        self.read(|db| summaries(db, "WHERE repo = ?1 AND item = ?2 ORDER BY at DESC, id DESC", &[&repo, &item]))
+    pub fn runs_of(&self, repos: &[String], item: &str) -> Result<Vec<RunSummary>, ReadError> {
+        self.read(|db| summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) AND item = ?2 ORDER BY at DESC, id DESC", &[&repo_list(repos), &item]))
     }
 
     /// The newest run of each item of `repo`.
-    pub fn latest_run_per_item(&self, repo: &str) -> Result<HashMap<String, RunSummary>, ReadError> {
+    pub fn latest_run_per_item(&self, repos: &[String]) -> Result<HashMap<String, RunSummary>, ReadError> {
         self.read(|db| {
-            let rows = summaries(db, "WHERE repo = ?1 ORDER BY at, id", &[&repo])?;
+            let rows = summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) ORDER BY at, id", &[&repo_list(repos)])?;
             Ok(rows.into_iter().map(|r| (r.item.clone(), r)).collect())
         })
     }
 
     /// The newest run of `phase`'s loop in `repo`, of any item.
-    pub fn latest_run_of_phase(&self, repo: &str, phase: &str) -> Result<Option<RunSummary>, ReadError> {
-        self.read(|db| Ok(summaries(db, "WHERE repo = ?1 AND phase = ?2 ORDER BY at DESC, id DESC LIMIT 1", &[&repo, &phase])?.pop()))
+    pub fn latest_run_of_phase(&self, repos: &[String], phase: &str) -> Result<Option<RunSummary>, ReadError> {
+        self.read(|db| {
+            Ok(summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) AND phase = ?2 ORDER BY at DESC, id DESC LIMIT 1", &[&repo_list(repos), &phase])?
+                .pop())
+        })
     }
 
     /// One run of `repo` by its id.
-    pub fn run(&self, repo: &str, id: i64) -> Result<Option<RunSummary>, ReadError> {
-        self.read(|db| Ok(summaries(db, "WHERE repo = ?1 AND id = ?2", &[&repo, &id])?.pop()))
+    pub fn run(&self, repos: &[String], id: i64) -> Result<Option<RunSummary>, ReadError> {
+        self.read(|db| Ok(summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) AND id = ?2", &[&repo_list(repos), &id])?.pop()))
     }
 
     /// A run's tasks in order, each with its rounds, checks and verdicts in order.
@@ -107,18 +110,18 @@ mod tests {
         let c = testdb::loop_run(&db, "o/r", "build", "CLM-2", 150, FINISHED);
         testdb::loop_run(&db, "other/repo", "deploy", "CLM-1", 300, FINISHED);
         let reader = Reader::open(&dir.db());
-        let ids: Vec<_> = reader.runs_of("o/r", "CLM-1").unwrap().iter().map(|r| r.id).collect();
+        let ids: Vec<_> = reader.runs_of(&["o/r".to_string()], "CLM-1").unwrap().iter().map(|r| r.id).collect();
         assert_eq!(ids, [b, a]);
-        let latest = reader.latest_run_per_item("o/r").unwrap();
+        let latest = reader.latest_run_per_item(&["o/r".to_string()]).unwrap();
         assert_eq!((latest["CLM-1"].id, latest["CLM-2"].id, latest.len()), (b, c, 2));
         assert_eq!(
             latest["CLM-1"].end,
             RunEnd::Blocked { task: "wait".into(), gate: "deployed".into(), check: CheckKind::Running, why: Some("CI pending".into()) }
         );
-        assert_eq!(reader.latest_run_of_phase("o/r", "deploy").unwrap().map(|r| r.id), Some(b));
-        assert_eq!(reader.latest_run_of_phase("o/r", "merge").unwrap(), None);
-        assert_eq!(reader.run("o/r", c).unwrap().map(|r| r.phase), Some("build".into()));
-        assert_eq!(reader.run("other/repo", c).unwrap(), None, "another repository's id is not found");
+        assert_eq!(reader.latest_run_of_phase(&["o/r".to_string()], "deploy").unwrap().map(|r| r.id), Some(b));
+        assert_eq!(reader.latest_run_of_phase(&["o/r".to_string()], "merge").unwrap(), None);
+        assert_eq!(reader.run(&["o/r".to_string()], c).unwrap().map(|r| r.phase), Some("build".into()));
+        assert_eq!(reader.run(&["other/repo".to_string()], c).unwrap(), None, "another repository's id is not found");
     }
 
     #[test]
@@ -146,11 +149,11 @@ mod tests {
     fn a_store_without_the_run_tables_or_without_a_file_has_no_runs() {
         let dir = TempDir::new();
         let reader = Reader::open(&dir.db());
-        assert!(reader.runs_of("o/r", "CLM-1").unwrap().is_empty());
+        assert!(reader.runs_of(&["o/r".to_string()], "CLM-1").unwrap().is_empty());
         testdb::old(&dir.db());
-        assert!(reader.runs_of("o/r", "CLM-1").unwrap().is_empty());
-        assert!(reader.latest_run_per_item("o/r").unwrap().is_empty());
-        assert_eq!(reader.run("o/r", 1).unwrap(), None);
+        assert!(reader.runs_of(&["o/r".to_string()], "CLM-1").unwrap().is_empty());
+        assert!(reader.latest_run_per_item(&["o/r".to_string()]).unwrap().is_empty());
+        assert_eq!(reader.run(&["o/r".to_string()], 1).unwrap(), None);
         assert!(reader.run_tasks(1).unwrap().is_empty());
     }
 }

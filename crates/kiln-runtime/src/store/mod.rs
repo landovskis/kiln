@@ -16,6 +16,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::shadow::status::loop_name;
 
+mod catalog;
+pub use catalog::{CatalogEntry, CatalogProjectEntry};
+
 /// One placement, made at `at` (seconds since the Unix epoch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
@@ -236,6 +239,7 @@ impl Store {
         let db = Connection::open(path)?;
         // The intake and deploy passes share this file: wait for the other's write instead of failing at once.
         db.busy_timeout(BUSY_TIMEOUT)?;
+        db.execute_batch(catalog::SCHEMA)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS decisions (
                 repo TEXT NOT NULL,
@@ -246,6 +250,7 @@ impl Store {
                 at INTEGER NOT NULL,
                 PRIMARY KEY (repo, project_id, identifier, at)
             );
+            CREATE INDEX IF NOT EXISTS decisions_by_repo_issue ON decisions (repo, identifier, at);
             CREATE TABLE IF NOT EXISTS deploy_actions (
                 repo TEXT NOT NULL,
                 identifier TEXT NOT NULL,
@@ -1530,7 +1535,7 @@ mod tests {
         store.record_stop(&stop(120)).unwrap();
 
         let reader = Reader::open(&path);
-        let latest = reader.latest_decisions("o/r").unwrap();
+        let latest = reader.latest_decisions(&["o/r".to_string()]).unwrap();
         assert_eq!(latest.len(), 1);
         assert_eq!(
             (latest[0].identifier.as_str(), latest[0].title.as_deref(), latest[0].state.as_deref(), latest[0].at),
@@ -1538,12 +1543,12 @@ mod tests {
         );
         assert_eq!(latest[0].pr.as_ref().map(|p| (p.number, p.head.as_str())), Some((12, "abc")));
         assert_eq!((latest[0].place.clone(), latest[0].owner), (kiln_gui_server::reader::PlaceName::InReview, kiln_gui_server::reader::Owner::Merge));
-        assert_eq!(reader.decision_history("o/r", "CLM-7").unwrap().len(), 1);
-        let attempts = reader.attempts("o/r", "CLM-7").unwrap();
+        assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-7").unwrap().len(), 1);
+        let attempts = reader.attempts(&["o/r".to_string()], "CLM-7").unwrap();
         assert_eq!(attempts.len(), 1);
         assert_eq!((attempts[0].station.as_str(), attempts[0].provider.as_str(), attempts[0].model.as_deref()), ("build", "claude", Some("m")));
         assert_eq!((attempts[0].sandbox.as_str(), attempts[0].outcome.as_str(), attempts[0].started_at, attempts[0].ended_at), ("sb", "succeeded", 1, 2));
-        let deploys = reader.deploy_actions("o/r", "CLM-7").unwrap();
+        let deploys = reader.deploy_actions(&["o/r".to_string()], "CLM-7").unwrap();
         assert_eq!(deploys.len(), 1);
         assert_eq!((deploys[0].merge_sha.as_str(), deploys[0].action.as_str(), deploys[0].detail.as_str(), deploys[0].at), ("sha", "deployed", "ok", 110));
         let intake = reader.intake_passes(5).unwrap();
@@ -1555,12 +1560,11 @@ mod tests {
         let merges = reader.merge_passes(5).unwrap();
         assert_eq!(merges.len(), 1);
         assert_eq!((merges[0].outcome.as_str(), merges[0].dispatched, merges[0].merged, merges[0].records), ("merged", true, 2, 1));
-        let open = reader.open_merge_stop().unwrap().unwrap();
+        let open = reader.open_merge_stops(&["o/r".to_string()]).unwrap().remove(0);
         assert_eq!(
             (open.step.as_str(), open.reason.as_str(), open.integration_pr, open.head.as_deref(), open.at),
             ("5.1", "just db failed", Some(42), Some("abc"), 120)
         );
-        assert_eq!(reader.newest_decision_at("o/r").unwrap(), Some(100));
     }
 
     fn lease(issue: &str, step: &str, heavy: bool, expires_at: i64) -> Step {
@@ -1767,5 +1771,35 @@ mod tests {
         // The allocation reads, then writes: it must wait for the lock, then see the other's row.
         assert_eq!(b.port_for("OTH-500", 20000, &|_| Ok(false)).unwrap(), 20501);
         a.join().unwrap();
+    }
+
+    #[test]
+    fn the_decisions_are_indexed_by_issue_for_the_gui() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        Store::open(&path).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_index_info('decisions_by_repo_issue') ORDER BY seqno")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(columns, ["repo", "identifier", "at"]);
+    }
+
+    #[test]
+    fn the_gui_reads_the_catalog_this_store_writes() {
+        use kiln_gui_server::reader::Reader;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let project = CatalogProjectEntry { project_id: "p1".into(), product: "Shop".into(), name: "web".into(), paused: true };
+        let entry = CatalogEntry { repo: "o/r".into(), primary: true, cap_in_flight: 4, cap_awaiting_approval: 2, projects: vec![project] };
+        Store::open(&path).unwrap().replace_catalog(&entry, Some(7)).unwrap();
+        let catalog = Reader::open(&path).catalog().unwrap();
+        assert_eq!(catalog.products(), ["Shop"]);
+        assert_eq!((catalog.caps("Shop"), catalog.recorded_at(&catalog.repos())), ((4, 2), Some(7)));
+        assert_eq!(catalog.project("p1").map(|p| (p.name.as_str(), p.paused)), Some(("web", true)));
     }
 }

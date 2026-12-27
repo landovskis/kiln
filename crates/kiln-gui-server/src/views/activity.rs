@@ -12,7 +12,14 @@ const SHOWN: u32 = 500;
 /// `Ok(None)` when the store holds no feed, note or attempt of that run.
 pub fn activity(app: &App, issue: &str, station: &str, started_at: i64) -> Result<Option<Activity>, ReadError> {
     let now = app.now();
-    let Some(run) = app.reader.agent_run(&app.config.repo, issue, station, started_at, SHOWN)? else {
+    let mut found = None;
+    for repo in app.reader.catalog()?.repos() {
+        found = app.reader.agent_run(&repo, issue, station, started_at, SHOWN)?;
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some(run) = found else {
         return Ok(None);
     };
     // The attempt is recorded before the note is cleared, so it wins over a note still there. A run started again within

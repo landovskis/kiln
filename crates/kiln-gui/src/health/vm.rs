@@ -7,6 +7,8 @@ use crate::shared::feed::Feed;
 use crate::shared::time::date_hhmm;
 
 pub const NOT_RECORDED: &str = "Not recorded yet";
+const NEVER_RECORDED: &str = "Never recorded without errors";
+const NO_REPOSITORIES: &str = "No repository is recorded yet.";
 pub const JUDGING_HEADING: &str = "Judging with no result";
 pub const JUDGING_NOTE: &str = "These are not counted as failed tests.";
 pub const NO_JUDGING: &str = "No judging runs without a result.";
@@ -20,7 +22,7 @@ pub struct HealthPage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HealthVm {
     pub freshness: Freshness,
-    /// Providers, Queue, Webhooks, Sweep, Intake, plan and merge passes.
+    /// Repositories, Providers, Queue, Webhooks, Sweep, Intake, plan and merge passes.
     pub panels: Vec<PanelVm>,
     pub judging: JudgingVm,
 }
@@ -96,6 +98,15 @@ impl HealthVm {
     }
 
     pub fn from_api(health: &Health) -> HealthVm {
+        let repositories = health
+            .repositories
+            .iter()
+            .map(|r| ItemVm {
+                title: r.repo.clone(),
+                chip: r.stale.then(|| "Stale".to_string()),
+                lines: vec![r.recorded_at.map_or_else(|| NEVER_RECORDED.to_string(), |at| format!("Last recorded {}", utc(at)))],
+            })
+            .collect();
         let providers = health
             .providers
             .iter()
@@ -147,6 +158,7 @@ impl HealthVm {
         HealthVm {
             freshness: freshness(&health.fresh),
             panels: vec![
+                panel(health, "Repositories", repositories, NO_REPOSITORIES),
                 panel(health, "Providers", providers, "No providers recorded."),
                 panel(health, "Queue", queue, "Nothing is queued."),
                 panel(health, "Webhooks", webhooks, "No webhook deliveries recorded."),
@@ -174,7 +186,7 @@ mod tests {
     fn unrecorded_panels_say_not_recorded_yet_with_the_reason() {
         let vm = HealthVm::from_api(&sample::unrecorded());
         let headings: Vec<_> = vm.panels.iter().map(|p| p.heading).collect();
-        assert_eq!(headings, ["Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes"]);
+        assert_eq!(headings, ["Repositories", "Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes"]);
         for name in ["Providers", "Queue", "Webhooks", "Sweep"] {
             assert_eq!(panel(&vm, name).body, PanelBody::Unrecorded { reason: REASON.into() }, "{name}");
         }
@@ -264,12 +276,26 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::recorded()).unwrap()), 1_000);
         assert_eq!(page(&feed).data.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(STALE_WARNING));
+        assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(AGED_WARNING));
+    }
+
+    #[test]
+    fn with_no_repository_catalogued_the_panel_says_so() {
+        let mut health = sample::recorded();
+        health.repositories.clear();
+        assert_eq!(panel(&HealthVm::from_api(&health), "Repositories").body, PanelBody::Empty(NO_REPOSITORIES));
+    }
+
+    #[test]
+    fn only_a_stale_repository_is_marked() {
+        let vm = HealthVm::from_api(&sample::recorded());
+        let PanelBody::Items(items) = &panel(&vm, "Repositories").body else { panic!("no items") };
+        assert_eq!(items.iter().map(|i| i.chip.as_deref()).collect::<Vec<_>>(), [None, Some("Stale")]);
     }
 }

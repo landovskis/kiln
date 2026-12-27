@@ -442,7 +442,31 @@ const RECORD_EVERY_MAX_SECS: i64 = 900;
 /// Kiln's own store.
 fn record_decisions(args: &LoopArgs) -> Result<(), String> {
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
-    record_each(args, &shell, &mut std::io::stderr(), &mut |a| crate::shadow_pass_in(&a.config, &a.root).and_then(|(_, report)| recorded(&report)))
+    record_and_match(args, &shell, &mut std::io::stderr(), &mut |a| {
+        let (cfg, report) = crate::shadow_pass_in(&a.config, &a.root)?;
+        let read = recorded(&report);
+        Ok((cfg.db_path, cfg.repo, read))
+    })
+}
+
+/// What a pass over one repository gives the recording: the database, the repository, and whether it read everything.
+type Passed = (PathBuf, String, Result<(), String>);
+
+/// Runs `pass` in each repository, then matches the catalog to the pairing.
+fn record_and_match(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, pass: &mut dyn FnMut(&LoopArgs) -> Result<Passed, String>) -> Result<(), String> {
+    let mut read = None;
+    let outcome = record_each(args, shell, err, &mut |a| {
+        let (db, repo, all) = pass(a)?;
+        read = Some((db, repo));
+        all
+    });
+    // Matched even when a repository failed: what is no longer paired is gone either way.
+    let matched =
+        read.map_or(Ok(()), |(db, repo)| prune_catalog(&db, &args.config, &args.root, &repo)).map_err(|e| format!("the catalog could not be updated: {e}"));
+    match (outcome, matched) {
+        (Err(recording), Err(catalog)) => Err(format!("{recording}; {catalog}")),
+        (recording, catalog) => recording.and(catalog),
+    }
 }
 
 /// Whether a shadow pass read everything it needed: the pass itself answers `Ok` when a read fails and lists it.
@@ -463,6 +487,16 @@ fn record_each(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write, record: 
         .filter_map(|a| record(a).err().map(|e| format!("{}: {}", a.root.display(), e.lines().next().unwrap_or_default())))
         .collect();
     if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }
+}
+
+/// Matches the catalog to the pairing: drops every repository no longer paired (without a `[workspace]`, every one but
+/// `own`), and adds as never recorded each paired one no pass has reached yet.
+fn prune_catalog(db: &Path, config: &Path, root: &Path, own: &str) -> Result<(), String> {
+    let pairs = crate::git::repos::paired(config, root)?;
+    let keep = pairs.as_ref().map_or_else(|| vec![own.to_string()], |p| p.repos.clone());
+    let unrecorded: Vec<(String, String)> = pairs.map(|p| p.repos.into_iter().zip(p.products).collect()).unwrap_or_default();
+    let store = crate::store::Store::open(db).map_err(|e| e.to_string())?;
+    store.prune_catalog(&keep).and_then(|()| store.add_unrecorded_repos(&unrecorded)).map_err(|e| e.to_string())
 }
 
 /// How many repositories a recording reads: the paired ones, whether or not each can be prepared just now.
@@ -941,6 +975,7 @@ mod tests {
     use super::*;
     use crate::shared::lock;
     use crate::shared::testutil;
+    use crate::store::{CatalogEntry, Store};
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
@@ -2040,5 +2075,76 @@ mod tests {
         assert_eq!(paired_count(&args.config, &args.root), 2);
         std::fs::write(&args.config, "").unwrap();
         assert_eq!(paired_count(&args.config, &args.root), 1);
+    }
+
+    #[test]
+    fn recording_keeps_only_the_paired_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let paired = crate::git::repos::paired(&args.config, &args.root).unwrap().unwrap().repos;
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db).unwrap();
+        for repo in [paired[0].as_str(), paired[1].as_str(), "o/gone"] {
+            let entry = CatalogEntry { repo: repo.into(), primary: true, cap_in_flight: 1, cap_awaiting_approval: 1, projects: vec![] };
+            store.replace_catalog(&entry, Some(1)).unwrap();
+        }
+        let left = || {
+            let raw = rusqlite::Connection::open(&db).unwrap();
+            let mut stmt = raw.prepare("SELECT repo FROM catalog_repos ORDER BY 1").unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        prune_catalog(&db, &args.config, &args.root, "o/ignored").unwrap();
+        let mut want = paired.clone();
+        want.sort();
+        assert_eq!(left(), want);
+        std::fs::write(&args.config, "").unwrap();
+        prune_catalog(&db, &args.config, &args.root, &paired[0]).unwrap();
+        assert_eq!(left(), [paired[0].clone()], "without a workspace only the one repository stays");
+    }
+
+    #[test]
+    fn a_paired_repository_no_pass_has_reached_is_catalogued_as_never_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let db = dir.path().join("t.db");
+        let store = Store::open(&db).unwrap();
+        let entry = CatalogEntry { repo: "o/one".into(), primary: true, cap_in_flight: 1, cap_awaiting_approval: 1, projects: vec![] };
+        store.replace_catalog(&entry, Some(1)).unwrap();
+        prune_catalog(&db, &args.config, &args.root, "o/one").unwrap();
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        let row: (Option<String>, Option<i64>) =
+            raw.query_row("SELECT product, recorded_at FROM catalog_repos WHERE repo = 'o/two'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, (Some("A".to_string()), None));
+    }
+
+    #[test]
+    fn a_recording_matches_the_catalog_even_when_a_repository_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let db = dir.path().join("t.db");
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        let result = record_and_match(&args, &shell, &mut Vec::new(), &mut |a| {
+            if a.root.ends_with("o/two/main") {
+                return Err("no checkout".to_string());
+            }
+            Store::open(&db).unwrap();
+            Ok((db.clone(), "o/one".to_string(), Ok(())))
+        });
+        assert!(result.unwrap_err().contains("no checkout"));
+        let raw = rusqlite::Connection::open(&db).unwrap();
+        let repos: i64 = raw.query_row("SELECT COUNT(*) FROM catalog_repos WHERE recorded_at IS NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(repos, 2);
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_matched_is_named_beside_the_recording_s_own_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = two_repositories(dir.path());
+        let shell = FakeShell::new(vec![FakeShell::ok(""), FakeShell::ok("")]);
+        // A folder where the database should be: it cannot be opened.
+        let db = dir.path().to_path_buf();
+        let result = record_and_match(&args, &shell, &mut Vec::new(), &mut |_| Ok((db.clone(), "o/one".to_string(), Err("read errors".to_string()))));
+        let message = result.unwrap_err();
+        assert!(message.contains("read errors") && message.contains("the catalog could not be updated"), "{message}");
     }
 }

@@ -104,6 +104,8 @@ pub struct Run {
     pub summary: RunSummary,
     /// The configured project of the run's issue, when the item is an issue the store has placed.
     pub project: Option<String>,
+    /// That project's product.
+    pub product: Option<String>,
     pub tasks: Vec<TaskRunView>,
 }
 

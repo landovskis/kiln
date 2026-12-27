@@ -1,11 +1,11 @@
 //! The Pipeline markup: thin functions over the view-model that bind and decide nothing. Every stored
 //! string goes through `shared::text::show`.
 
-use kiln_api::{Overview, Pipeline};
-use kiln_ui::{Record, RecordList, StatusTag};
+use kiln_api::Pipeline;
+use kiln_ui::StatusTag;
 use leptos::prelude::*;
 
-use crate::pipeline::vm::{CardVm, ChoosePage, ChooseVm, ColumnVm, PipelinePage, PipelineState, PipelineVm, choose_page, page, pipeline_path};
+use crate::pipeline::vm::{CardVm, ColumnVm, FilterLink, PipelinePage, PipelineState, PipelineVm, filters, page, pipeline_path};
 use crate::shared::browser::use_feed;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting};
@@ -13,45 +13,76 @@ use crate::shared::widgets::{Empty, FreshnessLine, Notice, RunLine, Waiting};
 const NO_RUN: &str = "no run recorded yet";
 const FIRST_READING: &str = "Waiting for the first reading from the store.";
 
-/// The Pipeline screen: a project's pipeline, or (for `#/pipeline`) the list of projects to choose from.
+/// The Pipeline screen: every product's pipeline, or for `#/pipeline/<product>` that product's. The heading and filter
+/// stay while the product changes; the board under them is read anew.
 #[component]
-pub fn PipelineScreen(project: String) -> AnyView {
-    if project.is_empty() { view! { <ChooseScreen /> }.into_any() } else { view! { <ProjectScreen project=project /> }.into_any() }
+pub fn PipelineScreen(#[prop(into)] product: Signal<String>) -> impl IntoView {
+    let products = RwSignal::new(Vec::<String>::new());
+    let links = Memo::new(move |_| filters(&products.get(), &product.get()));
+    view! {
+        <PipelineFrame links=links>
+            {move || view! { <LiveBoard product=product.get() products=products /> }}
+        </PipelineFrame>
+    }
 }
 
+/// One product's board, polled for as long as it is shown. It tells the filter what products there are.
 #[component]
-fn ProjectScreen(project: String) -> impl IntoView {
-    let feed = use_feed::<Pipeline>(pipeline_path(&project));
+fn LiveBoard(product: String, products: RwSignal<Vec<String>>) -> impl IntoView {
+    let feed = use_feed::<Pipeline>(pipeline_path(&product));
     let current = Memo::new(move |_| feed.with(page));
-    move || view! { <PipelineView page=current.get() /> }
+    Effect::new(move |_| {
+        if let Some(line) = feed.with(|f| f.data().map(|line| line.products.clone())) {
+            products.set(line);
+        }
+    });
+    move || view! { <PipelineBoard page=current.get() /> }
+}
+
+/// The screen for one reading, as tests render it.
+#[component]
+pub fn PipelineView(page: PipelinePage) -> impl IntoView {
+    let links = match &page.state {
+        PipelineState::Ready(vm) => vm.filters.clone(),
+        _ => Vec::new(),
+    };
+    view! {
+        <PipelineFrame links=Signal::stored(links)>
+            <PipelineBoard page=page />
+        </PipelineFrame>
+    }
+}
+
+/// The heading, the filter and the chosen name over whatever board is read.
+#[component]
+fn PipelineFrame(#[prop(into)] links: Signal<Vec<FilterLink>>, children: Children) -> impl IntoView {
+    let chosen = move || links.with(|links| links.iter().find(|l| l.current).map(|l| show(&l.label)));
+    view! {
+        <section aria-labelledby="line-title">
+            <h1 id="line-title">"Pipeline"</h1>
+            <Filter links=links />
+            {move || chosen().map(|name| view! { <h2>{name}</h2> })}
+            {children()}
+        </section>
+    }
 }
 
 #[component]
-fn ChooseScreen() -> impl IntoView {
-    let feed = use_feed::<Overview>("/api/overview");
-    let current = Memo::new(move |_| feed.with(choose_page));
-    move || view! { <ChooseView page=current.get() /> }
-}
-
-#[component]
-pub fn PipelineView(page: PipelinePage) -> AnyView {
+fn PipelineBoard(page: PipelinePage) -> AnyView {
     let body = match page.state {
         PipelineState::Ready(vm) => view! { <PipelineBody vm=vm /> }.into_any(),
         PipelineState::NotFound { back } => view! {
-            <p>{crate::pipeline::vm::NO_SUCH_PROJECT}</p>
+            <p>{crate::pipeline::vm::NO_SUCH_PRODUCT}</p>
             <p>
-                <a href=back>"Choose a project"</a>
+                <a href=back>"Show all products"</a>
             </p>
         }
         .into_any(),
         PipelineState::Loading => view! { <Waiting text=FIRST_READING /> }.into_any(),
     };
     view! {
-        <section aria-labelledby="line-title">
-            <h1 id="line-title">"Pipeline"</h1>
-            <Notice text=page.notice />
-            {body}
-        </section>
+        <Notice text=page.notice />
+        {body}
     }
     .into_any()
 }
@@ -59,9 +90,29 @@ pub fn PipelineView(page: PipelinePage) -> AnyView {
 #[component]
 fn PipelineBody(vm: PipelineVm) -> impl IntoView {
     view! {
-        <h2 class="title">{show(&vm.project)}</h2>
+        {vm.none.map(|text| view! { <Empty text=text /> })}
         <FreshnessLine freshness=vm.freshness />
         <ol class="columns">{vm.columns.into_iter().map(|c| view! { <ColumnView column=c /> }).collect_view()}</ol>
+    }
+}
+
+/// Keyed by address, so a choice stays the same element, and keeps focus, as the board under it changes.
+#[component]
+fn Filter(#[prop(into)] links: Signal<Vec<FilterLink>>) -> impl IntoView {
+    view! {
+        <nav class="choice-switch choice-switch--pills" aria-label="Product">
+            <For each=move || links.get() key=|link| link.href.clone() let:link>
+                {
+                    let href = link.href.clone();
+                    let current = move || links.with(|all| all.iter().any(|l| l.current && l.href == href)).then_some("true");
+                    view! {
+                        <a class="choice-switch__choice" href=link.href.clone() aria-current=current>
+                            {show(&link.label)}
+                        </a>
+                    }
+                }
+            </For>
+        </nav>
     }
 }
 
@@ -104,6 +155,7 @@ fn CardView(card: CardVm) -> impl IntoView {
             <a class="issue-link mono key" href=card.href>
                 {show(&card.key)}
             </a>
+            <p class="detail">{show(&card.source)}</p>
             <p class="detail">{card.owner} ", " {card.place}</p>
             {pr}
             {run}
@@ -112,49 +164,16 @@ fn CardView(card: CardVm) -> impl IntoView {
     }
 }
 
-#[component]
-pub fn ChooseView(page: ChoosePage) -> AnyView {
-    let body = match page.choose {
-        Some(vm) => view! { <ChooseBody vm=vm /> }.into_any(),
-        None => view! { <Waiting text=FIRST_READING /> }.into_any(),
-    };
-    view! {
-        <section aria-labelledby="line-title">
-            <h1 id="line-title">"Pipeline"</h1>
-            <Notice text=page.notice />
-            {body}
-        </section>
-    }
-    .into_any()
-}
-
-#[component]
-fn ChooseBody(vm: ChooseVm) -> impl IntoView {
-    let list = if vm.projects.is_empty() {
-        view! { <Empty text="No projects yet." /> }.into_any()
-    } else {
-        view! {
-            <RecordList>{vm.projects.into_iter().map(|p| view! { <Record title=p.name href=p.href /> }).collect_view()}</RecordList>
-        }
-        .into_any()
-    };
-    view! {
-        <h2>"Choose a project"</h2>
-        <FreshnessLine freshness=vm.freshness />
-        {list}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::pipeline::sample::{self, HOSTILE};
-    use crate::pipeline::vm::{PipelineState, choose_page, page};
+    use crate::pipeline::vm::{PipelineState, page};
     use crate::shared::api::ApiFailure;
     use crate::shared::feed::Feed;
     use crate::shared::testing::{attr, html, said, tags};
     use crate::shared::theme::rule_for;
-    use kiln_api::{Overview, Pipeline};
+    use kiln_api::Pipeline;
 
     fn render(line: &Pipeline) -> String {
         let mut feed = Feed::<Pipeline>::default();
@@ -188,6 +207,8 @@ mod tests {
         assert_eq!(
             hrefs(&h),
             [
+                "#/pipeline",
+                "#/pipeline/Cityloom",
                 "#/issue/CLM-910",
                 "#/issue/CLM-911",
                 "#/issue/CLM-904",
@@ -233,14 +254,14 @@ mod tests {
         assert_eq!(text.matches("Waiting for you: approve the PR on GitHub").count(), 1);
         assert_eq!(text.matches("Waiting for you: decide whether the code, the plan or a test is wrong").count(), 1);
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/issue/") || h.starts_with("#/run/")));
+        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/issue/") || h.starts_with("#/run/") || h.starts_with("#/pipeline")));
         assert!(tags(&h, "a").iter().all(|t| attr(t, "rel").is_none() && attr(t, "target").is_none()));
     }
 
     #[test]
     fn hostile_titles_render_as_text() {
         let mut line = sample::pipeline();
-        line.project = "<script>alert(1)</script>".into();
+        line.products = vec!["<script>alert(1)</script>".into()];
         line.columns[2].cards[0].title = Some(HOSTILE.into());
         line.columns[2].cards[1].key = "<svg onload=x>".into();
         line.columns[0].cards[0].title = Some("<b onclick=x>t</b>&lt;i&gt;".into());
@@ -292,45 +313,30 @@ mod tests {
         let page = page(&feed);
         assert!(matches!(page.state, PipelineState::NotFound { .. }));
         let h = html(move || view! { <PipelineView page=page /> }.into_any());
-        assert!(said(&h).contains("No project is called that."), "{h}");
+        assert!(said(&h).contains("No product is called that."), "{h}");
         assert_eq!(hrefs(&h), ["#/pipeline"]);
     }
 
     #[test]
-    fn choosing_shows_the_projects_as_links_even_when_there_is_only_one() {
-        let render_choose = |o: &Overview| {
-            let mut feed = Feed::<Overview>::default();
-            feed.apply(Ok(serde_json::to_string(o).unwrap()), 1_709_214_800);
-            let page = choose_page(&feed);
-            html(move || view! { <ChooseView page=page /> }.into_any())
-        };
-        let mut o = crate::overview::sample::overview();
-        let h = render_choose(&o);
-        assert!(said(&h).contains("Choose a project"));
-        assert_eq!(hrefs(&h), ["#/pipeline/cityloom", "#/pipeline/forge", "#/pipeline/tools"]);
-        o.projects.truncate(1);
-        let h = render_choose(&o);
-        assert_eq!(hrefs(&h), ["#/pipeline/cityloom"]);
-        o.projects.clear();
-        assert!(said(&render_choose(&o)).contains("No projects yet."));
+    fn the_filter_is_a_labelled_navigation_with_one_choice_current() {
+        let h = render(&sample::pipeline());
+        assert!(tags(&h, "nav").iter().any(|t| attr(t, "aria-label") == Some("Product")), "{h}");
+        let current: Vec<_> = tags(&h, "a").into_iter().filter(|t| attr(t, "aria-current") == Some("true")).filter_map(|t| attr(t, "href")).collect();
+        assert_eq!(current, ["#/pipeline/Cityloom"]);
+        assert!(said(&h).contains("Cityloom · web"), "{h}");
     }
 
     #[test]
-    fn hostile_project_names_in_the_choice_stay_text() {
-        let mut o = crate::overview::sample::overview();
-        o.projects[0].name = HOSTILE.into();
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&o).unwrap()), 1);
-        let page = choose_page(&feed);
-        let h = html(move || view! { <ChooseView page=page /> }.into_any());
-        assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;"), "{h}");
-        assert!(tags(&h, "img").is_empty());
-        assert!(hrefs(&h).iter().all(|h| h.starts_with("#/pipeline/")));
+    fn a_heading_over_the_columns_names_the_selection() {
+        let h = render(&sample::pipeline());
+        assert_eq!(tags(&h, "h2").len(), 1);
+        assert!(said(&h[h.find("<h2").unwrap()..h.find("</h2>").unwrap()]).contains("Cityloom"), "{h}");
     }
 
     #[test]
-    fn nothing_before_the_first_poll_of_the_choice() {
-        let text = said(&html(|| view! { <ChooseView page=choose_page(&Feed::default()) /> }.into_any()));
-        assert!(text.contains("Waiting for the first reading from the store."), "{text}");
+    fn there_is_no_empty_heading_when_nothing_is_chosen() {
+        let page = page(&Feed::<Pipeline>::default());
+        let h = html(move || view! { <PipelineView page=page /> }.into_any());
+        assert!(tags(&h, "h2").is_empty(), "{h}");
     }
 }

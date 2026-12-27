@@ -2,6 +2,7 @@
 
 use kiln_api::{AttentionRow, Link, Owner, PlaceName};
 
+use crate::catalog::Catalog;
 use crate::reader::{DecisionRow, ReadError};
 use crate::router::App;
 
@@ -13,7 +14,7 @@ fn issue_link(key: &str) -> Link {
     link("Open issue", format!("#/issue/{key}"))
 }
 
-/// What a person should look at. `rows` are the latest decisions of the configured projects' issues.
+/// What a person should look at. `rows` are the latest decisions of the catalogued projects' issues.
 pub(crate) fn check_rows(app: &App, rows: &[&DecisionRow]) -> Vec<AttentionRow> {
     let mut check: Vec<AttentionRow> = rows
         .iter()
@@ -37,10 +38,11 @@ pub(crate) fn check_rows(app: &App, rows: &[&DecisionRow]) -> Vec<AttentionRow> 
 }
 
 /// What is held up and needs nobody.
-pub(crate) fn no_action_rows(app: &App, rows: &[&DecisionRow]) -> Result<Vec<AttentionRow>, ReadError> {
+pub(crate) fn no_action_rows(app: &App, catalog: &Catalog, rows: &[&DecisionRow]) -> Result<Vec<AttentionRow>, ReadError> {
     let mut no_action = Vec::new();
     for row in rows.iter().filter(|r| super::in_flight(r) && r.owner == Owner::Implement) {
-        if app.reader.latest_outcome(&app.config.repo, &row.identifier)?.as_deref() == Some("limit_reached") {
+        let product = catalog.project(&row.project_id).map(|p| p.product.as_str()).unwrap_or_default();
+        if app.reader.latest_outcome(&catalog.repos_of(product), &row.identifier)?.as_deref() == Some("limit_reached") {
             no_action.push(AttentionRow {
                 key: Some(row.identifier.clone()),
                 title: "Waiting for the provider".into(),

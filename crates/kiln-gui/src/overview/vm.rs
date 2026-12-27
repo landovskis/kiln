@@ -76,10 +76,10 @@ impl OverviewVm {
         OverviewVm {
             unlisted: match overview.unlisted_issues {
                 0 => None,
-                1 => Some("1 issue is in a project that is not listed in kiln-gui.toml.".to_string()),
-                n => Some(format!("{n} issues are in projects that are not listed in kiln-gui.toml.")),
+                1 => Some("1 issue is in a project Kiln does not run.".to_string()),
+                n => Some(format!("{n} issues are in projects Kiln does not run.")),
             },
-            no_projects: overview.projects.is_empty().then_some("No projects are set up in kiln-gui.toml."),
+            no_projects: overview.projects.is_empty().then_some("No products are recorded yet."),
             freshness: freshness(&overview.fresh),
             completed: overview
                 .completed
@@ -167,9 +167,9 @@ mod tests {
         let mut overview = sample::overview();
         assert_eq!(OverviewVm::from_api(&overview).unlisted, None);
         overview.unlisted_issues = 1;
-        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project that is not listed in kiln-gui.toml."));
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project Kiln does not run."));
         overview.unlisted_issues = 3;
-        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects that are not listed in kiln-gui.toml."));
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects Kiln does not run."));
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
         let mut overview = sample::overview();
         overview.projects.clear();
         let vm = OverviewVm::from_api(&overview);
-        assert_eq!(vm.no_projects, Some("No projects are set up in kiln-gui.toml."));
+        assert_eq!(vm.no_projects, Some("No products are recorded yet."));
         assert_eq!(OverviewVm::from_api(&sample::overview()).no_projects, None);
     }
 
@@ -225,12 +225,12 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_000);
         assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
         feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(STALE_WARNING));
+        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(AGED_WARNING));
     }
 }
