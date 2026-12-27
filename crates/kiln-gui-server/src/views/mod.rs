@@ -42,7 +42,7 @@ pub(crate) fn limits(app: &App, catalog: &Catalog, projects: &[ProjectSummary]) 
             ProductLimits { product, in_flight, prs_awaiting }
         })
         .collect();
-    let merging = match app.reader.open_merge_stop()? {
+    let merging = match app.reader.open_merge_stops(&catalog.repos())?.into_iter().next() {
         Some(stop) => Some(MergingNote { held: true, reason: stop.reason }),
         None if !app.reader.merge_passes(1)?.is_empty() => Some(MergingNote { held: false, reason: String::new() }),
         None => None,

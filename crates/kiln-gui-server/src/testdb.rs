@@ -129,7 +129,8 @@ CREATE TABLE merge_stops (
     integration_pr INTEGER,
     head TEXT,
     at INTEGER NOT NULL,
-    cleared_at INTEGER
+    cleared_at INTEGER,
+    repo TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE merge_passes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

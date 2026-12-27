@@ -78,20 +78,18 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let limits = limits(app, &catalog, &projects)?;
     let configured: Vec<_> = rows.iter().filter(|r| project_name(&catalog, r).is_some()).collect();
     let mut check = check_rows(app, &configured);
-    // A stop holds every merge until a person clears it, so it comes first.
-    if let Some(stop) = app.reader.open_merge_stop()? {
-        check.insert(0, merge_stop_row(&stop));
-    }
+    // A stop holds its repository's merges until a person clears it, so stops come first.
+    check.splice(0..0, app.reader.open_merge_stops(&repos)?.iter().map(merge_stop_row));
     let no_action = no_action_rows(app, &catalog, &configured)?;
     let completed = completed(app, &catalog, &repos, &rows)?;
     Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, unlisted_issues })
 }
 
-/// The row for the merge loop's open stop. No page shows more of it, so it links nowhere and names the command.
+/// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and names the command.
 fn merge_stop_row(stop: &StopRow) -> AttentionRow {
     AttentionRow {
         key: None,
-        title: "Merging is stopped".into(),
+        title: if stop.repo.is_empty() { "Merging is stopped".into() } else { format!("Merging is stopped in {}", stop.repo) },
         detail: format!("Stopped at {}: {}", stop.step, stop.reason),
         link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
     }
@@ -234,6 +232,22 @@ mod tests {
         assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Put it right, then run: kiln-runtime merge clear --config <kiln.toml>", ""));
         db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
         assert_eq!(body(&app(&dir)).check, vec![]);
+    }
+
+    #[test]
+    fn every_paired_repository_s_stop_is_listed_by_name_and_no_other_s() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        crate::testdb::catalog_repo(&db, "o/two", false, (5, 5), None);
+        for (repo, reason, at) in [("o/r", "first", 10), ("o/two", "second", 20), ("o/gone", "removed", 30)] {
+            db.execute("INSERT INTO merge_stops (repo, step, reason, at) VALUES (?1, 'deploy', ?2, ?3)", rusqlite::params![repo, reason, at]).unwrap();
+        }
+        let o = body(&app(&dir));
+        assert_eq!(
+            o.check.iter().map(|r| (r.title.as_str(), r.detail.as_str())).collect::<Vec<_>>(),
+            [("Merging is stopped in o/two", "Stopped at deploy: second"), ("Merging is stopped in o/r", "Stopped at deploy: first")]
+        );
+        assert_eq!(o.limits.merging.map(|m| (m.held, m.reason)), Some((true, "second".to_string())));
     }
 
     #[test]

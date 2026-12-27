@@ -1560,7 +1560,7 @@ mod tests {
         let merges = reader.merge_passes(5).unwrap();
         assert_eq!(merges.len(), 1);
         assert_eq!((merges[0].outcome.as_str(), merges[0].dispatched, merges[0].merged, merges[0].records), ("merged", true, 2, 1));
-        let open = reader.open_merge_stop().unwrap().unwrap();
+        let open = reader.open_merge_stops(&["o/r".to_string()]).unwrap().remove(0);
         assert_eq!(
             (open.step.as_str(), open.reason.as_str(), open.integration_pr, open.head.as_deref(), open.at),
             ("5.1", "just db failed", Some(42), Some("abc"), 120)

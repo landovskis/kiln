@@ -97,6 +97,8 @@ pub struct MergePassRow {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopRow {
+    /// Empty on a stop from before stops named their repository.
+    pub repo: String,
     pub id: i64,
     pub step: String,
     pub reason: String,
@@ -533,12 +535,19 @@ impl Reader {
         })
     }
 
-    /// The merge loop's open stop, if it has one.
-    pub fn open_merge_stop(&self) -> Result<Option<StopRow>, ReadError> {
+    /// The merge loop's open stops in `repos`, at most one each, newest first. A stop from before stops named their
+    /// repository has `repo` empty and is listed too.
+    pub fn open_merge_stops(&self, repos: &[String]) -> Result<Vec<StopRow>, ReadError> {
+        // No catalog means no repositories, and possibly a store whose stops have no `repo` column yet.
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
         self.read(|db| {
-            let mut stmt =
-                db.prepare("SELECT id, step, reason, integration_pr, head, at, cleared_at FROM merge_stops WHERE cleared_at IS NULL ORDER BY id DESC LIMIT 1")?;
-            let mut rows = stmt.query_map([], |r| {
+            let mut stmt = db.prepare(
+                "SELECT id, step, reason, integration_pr, head, at, cleared_at, repo FROM merge_stops \
+                 WHERE cleared_at IS NULL AND (repo = '' OR repo IN (SELECT value FROM json_each(?1))) ORDER BY id DESC",
+            )?;
+            let rows = stmt.query_map(params![repo_list(repos)], |r| {
                 let pr: Option<i64> = r.get(3)?;
                 Ok(StopRow {
                     id: r.get(0)?,
@@ -548,9 +557,10 @@ impl Reader {
                     head: r.get(4)?,
                     at: r.get(5)?,
                     cleared_at: r.get(6)?,
+                    repo: r.get(7)?,
                 })
             })?;
-            rows.next().transpose()
+            rows.collect()
         })
     }
 }
@@ -573,7 +583,7 @@ mod tests {
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
-        assert_eq!(reader.open_merge_stop(), Ok(None));
+        assert_eq!(reader.open_merge_stops(&["o/r".to_string()]), Ok(vec![]));
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
     }
@@ -590,7 +600,7 @@ mod tests {
         assert_eq!(reader.intake_passes(5), Ok(vec![]));
         assert_eq!(reader.plan_passes(5), Ok(vec![]));
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
-        assert_eq!(reader.open_merge_stop(), Ok(None));
+        assert_eq!(reader.open_merge_stops(&["o/r".to_string()]), Ok(vec![]));
     }
 
     #[test]
