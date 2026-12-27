@@ -561,15 +561,47 @@ fn cargo_and_npm_fetch_through_the_proxy_in_registries_and_not_in_none() {
     assert_eq!(live.psql(&name, "SELECT 1").stdout.trim(), "1", "the database answers in None");
 }
 
+/// The version of `tool` the image says it holds, in `/opt/kiln/<tool>-version`.
+fn image_pin(tool: &str) -> String {
+    must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", &format!("/opt/kiln/{tool}-version")]).trim().to_string()
+}
+
+/// The part of `tests/e2e/package-lock.json` that pins Playwright.
+fn playwright_lock(version: &str) -> String {
+    format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{version}\"\n    }}\n  }}\n}}\n")
+}
+
+#[test]
+#[ignore = "live: needs Docker and the toolchain image"]
+fn provisioning_refuses_another_bazel_than_mains_and_needs_no_cargo_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, tiles) = (dir.path().join("main"), dir.path().join("tiles"));
+    std::fs::create_dir_all(main.join("tests/e2e")).unwrap();
+    std::fs::create_dir(&tiles).unwrap();
+    std::fs::write(main.join("MODULE.bazel"), "").unwrap();
+    std::fs::write(main.join("tests/e2e/package-lock.json"), playwright_lock(&image_pin("playwright"))).unwrap();
+    let provision = |bazel: &str| {
+        std::fs::write(main.join(".bazelversion"), format!("{bazel}\n")).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/provision.sh");
+        let mounts = [format!("{}:{MAIN_MOUNT}:ro", main.display()), format!("{}:/opt/kiln/tiles:ro", tiles.display()), format!("{script}:/provision.sh:ro")];
+        let mut args = vec!["run", "--rm", "--network", "none", "--tmpfs", CLONE];
+        args.extend(mounts.iter().flat_map(|m| ["--volume", m.as_str()]));
+        let image = toolchain_image();
+        args.extend([image.as_str(), "bash", "/provision.sh", "app"]);
+        host_docker(&args)
+    };
+    let (status, _, stderr) = provision("0.0.1");
+    assert!(status == 69 && stderr.contains("build the image again"), "{status}: {stderr}");
+    let (status, _, stderr) = provision(&image_pin("bazel"));
+    assert_eq!(status, 0, "{stderr}");
+}
+
 /// `[implement.gate_sandbox]` with the real provisioning script, and the main checkout and tiles it wants, made up but for
-/// the wasm-bindgen and Playwright versions, which are the image's.
+/// the Bazel and Playwright versions, which are the image's.
 fn gate_settings(live: &Live) -> (GateSandboxConfig, PathBuf) {
-    let version = must(&["run", "--rm", "--network", "none", &toolchain_image(), "/opt/kiln/tools/bin/wasm-bindgen", "--version"]);
-    let lock = format!("[[package]]\nname = \"wasm-bindgen\"\nversion = \"{}\"\n", version.split(' ').nth(1).unwrap());
-    let playwright = must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", "/opt/kiln/playwright-version"]);
-    let package_lock =
-        format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{}\"\n    }}\n  }}\n}}\n", playwright.trim());
-    let files = [("Cargo.lock", lock.as_str()), ("tests/e2e/package-lock.json", package_lock.as_str())];
+    let bazel = format!("{}\n", image_pin("bazel"));
+    let playwright = playwright_lock(&image_pin("playwright"));
+    let files = [("MODULE.bazel", ""), (".bazelversion", bazel.as_str()), ("tests/e2e/package-lock.json", playwright.as_str())];
     let main = live.repository("main", &files);
     let tiles_dir = live.dir.path().join("tiles");
     std::fs::create_dir_all(&tiles_dir).unwrap();

@@ -54,13 +54,18 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 `kiln-opa`, `kiln-postgres`) and keeps them running. No sandbox holds a model credential: a station's Claude gets
 `http://kiln-proxy:3129` as its base URL and a placeholder for the key, and the proxy puts the real key in.
 
-1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads the `wasm-bindgen`
-   and Playwright versions there, and the Rust version its `rust-toolchain.toml` pins). Build it again after the `Dockerfile` or
-   one of those versions changes; until then, a sandbox refuses to start:
+1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads Bazel's version
+   in `.bazelversion` and Playwright's in `tests/e2e/package-lock.json`). It holds Bazel, the C toolchain, `just`, Node,
+   Chromium and Claude Code; Bazel fetches compilers and crates itself. Kiln pins the sha256 of each Bazel release it
+   installs (today 9.4.0, on arm64 only), so another version or another architecture stops the build until its hash is in
+   the `Dockerfile`. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
+   refuses to start. Set `[sandbox] image` to the tag (its default, `kiln-toolchain:2`, names the earlier Cargo image):
 
    ```
-   crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:2
+   crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:3
    ```
+
+   The gates and the fetch before them still run Cargo, so they do not work on this image yet.
 
 2. Build the proxy's image from the commit the `kiln-runtime` you run was built from. It is tagged `kiln-proxy:<commit>`, which
    is the version that `kiln-runtime` looks for, so build it again with each new build:

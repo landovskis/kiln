@@ -1471,25 +1471,22 @@ mod tests {
         let script = include_str!("../../sandbox/provision.sh");
         let image = include_str!("../../sandbox/Dockerfile");
         // Only the registries are reachable while provisioning runs, so nothing is installed then: the image holds it all.
-        for install in ["apt-get", "cargo install", "rustup toolchain install", "npx --yes"] {
+        for install in ["apt-get", "curl ", "npx --yes"] {
             assert!(!script.contains(install), "{install} in provision.sh");
         }
         assert!(script.contains("build-image.sh"), "a stale image says how to rebuild it");
-        for tool in
-            ["git python3 lsof", "cargo install just --locked", "cargo install cargo-mutants", "wasm-bindgen-cli", "playwright@$PLAYWRIGHT_VERSION\" install"]
-        {
+        for tool in ["just postgresql-client", "git python3 lsof", "build-essential", "@anthropic-ai/claude-code", "playwright@$PLAYWRIGHT_VERSION\" install"] {
             assert!(image.contains(tool), "{tool} in the Dockerfile");
         }
-        // The browser is the one the served repository's Playwright starts: any other, and every browser test fails.
+        // Bazel fetches Rust and its tools itself: the image and provisioning have nothing of Cargo.
         let build = include_str!("../../sandbox/build-image.sh");
-        assert!(build.contains("tests/e2e/package-lock.json") && build.contains("PLAYWRIGHT_VERSION=$playwright"), "in build-image.sh");
-        assert!(script.contains("$MAIN_MOUNT/tests/e2e/package-lock.json") && script.contains("/opt/kiln/playwright-version"), "in provision.sh");
-        // The Rust the served repository pins: a gate may not download one, so without it no cargo command starts there.
-        assert!(image.contains("rustup toolchain install \"$RUST_VERSION\""), "in the Dockerfile");
-        assert!(build.contains("$main/rust-toolchain.toml") && build.contains("RUST_VERSION=$rust"), "in build-image.sh");
-        assert!(script.contains("$MAIN_MOUNT/rust-toolchain.toml") && script.contains("rustup toolchain list"), "in provision.sh");
+        for (name, text) in [("Dockerfile", image), ("provision.sh", script), ("build-image.sh", build)] {
+            for gone in ["rustup", "cargo", "Cargo", "CARGO", "RUSTUP", "wasm-bindgen", "rust-toolchain"] {
+                assert!(!text.contains(gone), "{gone} in {name}");
+            }
+        }
         let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
-        for tool in ["just", "git", "python3", "lsof", "pkill", "pgrep"] {
+        for tool in ["bazel", "just", "git", "python3", "lsof", "pkill", "pgrep"] {
             assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
         }
         assert!(image.contains("procps"), "pkill and pgrep");
@@ -1498,6 +1495,197 @@ mod tests {
             assert!(!script.contains(gone), "{gone} in provision.sh");
         }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
+    }
+
+    /// An executable shell script `name` in `bin`, to stand for a command.
+    fn stub(bin: &Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = bin.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn put_file(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    const PACKAGE_LOCK: &str = "{\n  \"packages\": {\n    \"node_modules/playwright-core\": {\n      \"version\": \"1.66.1\"\n    }\n  }\n}\n";
+
+    /// What `provision.sh` looks at, made up under a temporary folder: the image's files, the mounts, the clone and the tools.
+    struct FakeSandbox(tempfile::TempDir);
+
+    impl FakeSandbox {
+        fn new() -> FakeSandbox {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            put_file(root, "opt/kiln/bazel-version", "9.4.0\n");
+            put_file(root, "opt/kiln/playwright-version", "1.66.1\n");
+            put_file(root, "opt/kiln/main/MODULE.bazel", "");
+            put_file(root, "opt/kiln/main/.bazelversion", "9.4.0\n");
+            put_file(root, "opt/kiln/main/tests/e2e/package-lock.json", PACKAGE_LOCK);
+            put_file(root, "opt/kiln/factory/scripts/gate.py", "");
+            for folder in ["opt/kiln/browsers", "opt/kiln/tiles", "work/repo", "bin"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            for tool in ["bazel", "just", "node", "npm", "npx", "python3", "git", "lsof", "pkill", "pgrep"] {
+                stub(&root.join("bin"), tool, "exit 0");
+            }
+            stub(&root.join("bin"), "id", "echo 0");
+            FakeSandbox(dir)
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.0.path().join(rel)
+        }
+
+        /// The real script, with its two fixed roots moved under the temporary folder.
+        fn provision(&self, role: &str) -> (Option<i32>, String) {
+            let root = self.0.path().to_str().unwrap();
+            let script = include_str!("../../sandbox/provision.sh")
+                .replace("/opt/kiln", &format!("{root}/opt/kiln"))
+                .replace("/work/repo", &format!("{root}/work/repo"));
+            let out = std::process::Command::new("bash")
+                .args(["-c", &script, "provision.sh", role])
+                .env_clear()
+                .env("PATH", format!("{root}/bin:/usr/bin:/bin"))
+                .output()
+                .unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+        }
+    }
+
+    #[test]
+    fn provision_sh_needs_no_cargo_file_and_links_the_tiles() {
+        for role in ["gate", "app"] {
+            let fake = FakeSandbox::new();
+            let (status, err) = fake.provision(role);
+            assert_eq!(status, Some(0), "{role}: {err}");
+            assert_eq!(std::fs::read_link(fake.path("work/repo/web/data/metro")).unwrap(), fake.path("opt/kiln/tiles"));
+            assert!(!fake.path("work/repo/.tools").exists(), "no tools of Kiln's are linked into the clone");
+        }
+    }
+
+    #[test]
+    fn provision_sh_refuses_an_image_that_is_not_the_one_main_pins() {
+        for (file, text) in [("opt/kiln/main/.bazelversion", "9.5.0\n"), ("opt/kiln/bazel-version", "8.0.0\n"), ("opt/kiln/playwright-version", "1.0.0\n")] {
+            let fake = FakeSandbox::new();
+            put_file(fake.0.path(), file, text);
+            let (status, err) = fake.provision("gate");
+            assert_eq!(status, Some(69), "{file}: {err}");
+            assert!(err.contains("build the image again"), "{err}");
+        }
+        let fake = FakeSandbox::new();
+        std::fs::remove_file(fake.path("opt/kiln/bazel-version")).unwrap();
+        let (status, err) = fake.provision("gate");
+        assert!(status == Some(69) && err.contains("build the image again"), "{status:?} {err}");
+        let fake = FakeSandbox::new();
+        put_file(fake.0.path(), "opt/kiln/main/.bazelversion", "\n");
+        assert_eq!(fake.provision("gate").0, Some(65), "no version to compare");
+    }
+
+    #[test]
+    fn provision_sh_requires_the_module_file_the_pins_and_the_gate() {
+        for missing in ["opt/kiln/main/MODULE.bazel", "opt/kiln/main/.bazelversion", "opt/kiln/factory/scripts/gate.py"] {
+            let fake = FakeSandbox::new();
+            std::fs::remove_file(fake.path(missing)).unwrap();
+            let (status, err) = fake.provision("gate");
+            assert!(status == Some(66) && err.contains(missing), "{missing}: {status:?} {err}");
+        }
+        // A model station's sandbox mounts no factory folder.
+        let fake = FakeSandbox::new();
+        std::fs::remove_dir_all(fake.path("opt/kiln/factory")).unwrap();
+        assert_eq!(fake.provision("app").0, Some(0));
+    }
+
+    #[test]
+    fn provision_sh_writes_nothing_through_a_link_of_the_branch() {
+        for link in ["work/repo/web", "work/repo/web/data", "work/repo/web/data/metro"] {
+            let fake = FakeSandbox::new();
+            let elsewhere = fake.path("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            let at = fake.path(link);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if link.ends_with("metro") {
+                // A real folder where the link goes.
+                std::fs::create_dir(&at).unwrap();
+            } else {
+                std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+            }
+            let (status, err) = fake.provision("gate");
+            assert_eq!(status, Some(73), "{link}: {err}");
+            assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "{link}");
+        }
+    }
+
+    /// `build-image.sh` of a made-up main checkout, with a `docker` that records its arguments.
+    fn build_image(files: &[(&str, &str)]) -> (Option<i32>, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        stub(&bin, "docker", "echo \"$@\" > \"$0.args\"");
+        for (rel, text) in files {
+            put_file(&dir.path().join("main"), rel, text);
+        }
+        let out = std::process::Command::new("bash")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/build-image.sh"))
+            .arg(dir.path().join("main"))
+            .arg("kiln-toolchain:3")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap();
+        let args = std::fs::read_to_string(bin.join("docker.args")).unwrap_or_default();
+        (out.status.code(), args, String::from_utf8_lossy(&out.stderr).into_owned())
+    }
+
+    #[test]
+    fn build_image_sh_takes_the_versions_from_the_main_checkout() {
+        let lock = ("tests/e2e/package-lock.json", PACKAGE_LOCK);
+        let (status, args, err) = build_image(&[(".bazelversion", "9.4.0\n"), lock]);
+        assert_eq!(status, Some(0), "{err}");
+        for part in ["--build-arg BAZEL_VERSION=9.4.0 ", "--build-arg PLAYWRIGHT_VERSION=1.66.1 ", "-t kiln-toolchain:3 "] {
+            assert!(args.contains(part), "{part} in {args}");
+        }
+        for files in [vec![lock], vec![(".bazelversion", "latest\n"), lock], vec![(".bazelversion", "9.4.0\n")]] {
+            let (status, args, err) = build_image(&files);
+            assert_eq!((status, args.as_str()), (Some(65), ""), "{files:?}: {err}");
+        }
+    }
+
+    /// The Dockerfile's step that installs Bazel, run here with stubbed downloads, for an architecture and a version.
+    fn install_bazel(arch: &str, version: &str) -> (bool, String, String) {
+        let image = include_str!("../../sandbox/Dockerfile");
+        let step = image.split("\n\n").find_map(|block| block.split_once("\nRUN arch=").map(|(_, rest)| format!("arch={rest}"))).expect("the Bazel step");
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        stub(&bin, "dpkg", &format!("echo {arch}"));
+        stub(&bin, "curl", "echo \"$@\" >> \"$0.args\"");
+        stub(&bin, "sha256sum", "cat >> \"$0.in\"");
+        stub(&bin, "chmod", "exit 0");
+        let step = step.replace("/opt/kiln", &format!("{}/opt/kiln", dir.path().display()));
+        let out = std::process::Command::new("sh")
+            .args(["-c", &step])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("BAZEL_VERSION", version)
+            .output()
+            .unwrap();
+        let read = |name: &str| std::fs::read_to_string(bin.join(name)).unwrap_or_default();
+        let said = format!("{}{}", read("sha256sum.in"), String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), read("curl.args"), said)
+    }
+
+    #[test]
+    fn the_dockerfile_installs_only_a_bazel_whose_hash_it_pins() {
+        let (ok, fetched, checked) = install_bazel("arm64", "9.4.0");
+        assert!(ok, "{checked}");
+        assert!(fetched.contains("/releases/download/9.4.0/bazel-9.4.0-linux-arm64"), "{fetched}");
+        assert!(checked.starts_with("5d9b8944bccfe51e6de6926299f3f66a7032d02fd8c946a91caf9f3969ed18f1  "), "{checked}");
+        for (arch, version) in [("amd64", "9.4.0"), ("arm64", "9.5.0"), ("arm64", "")] {
+            let (ok, fetched, said) = install_bazel(arch, version);
+            assert!(!ok && fetched.is_empty() && said.contains("no pinned sha256"), "{arch} {version}: {fetched} {said}");
+        }
     }
 
     #[test]
@@ -1565,7 +1753,7 @@ mod tests {
         // The check precedes everything with a side effect.
         let text = std::fs::read_to_string(&script).unwrap();
         let check = text.find("gate | app) ;;").unwrap();
-        for effect in ["rustup", "mkdir", "ln -s", "rm -rf"] {
+        for effect in ["mkdir", "ln -s"] {
             assert!(text.find(effect).unwrap() > check, "{effect} before the role check");
         }
     }
@@ -1582,14 +1770,14 @@ mod tests {
             if code.starts_with('#') {
                 continue;
             }
-            if code.contains("cargo ") || code.contains("npx ") || code.contains("npm ") || code.contains("rustup ") || code.contains("rustc ") {
+            if code.contains("bazel ") || code.contains("npx ") || code.contains("npm ") {
                 seen += 1;
                 assert!(n > cd, "line {} runs a tool before `cd /`: {line}", n + 1);
             }
         }
         assert!(seen >= 1, "expected the tool check, saw {seen}");
         let first_tool = text.lines().position(|l| l.contains("the image's toolchain")).expect("the toolchain check");
-        for var in ["CARGO_HOME", "RUSTUP_HOME", "npm_config_userconfig", "npm_config_cache"] {
+        for var in ["HOME", "npm_config_userconfig", "npm_config_cache"] {
             assert!(text.lines().position(|l| l.starts_with(&format!("export {var}="))).is_some_and(|n| n < first_tool), "{var}");
         }
         // Every write into the clone goes through the checked helpers.
