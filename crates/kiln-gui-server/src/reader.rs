@@ -1,6 +1,7 @@
 //! Reads the coordinator's SQLite store without ever writing to it. Every call opens the file read-only, so a
 //! file that is not there yet is an empty state, and nothing here can create or change it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -214,6 +215,10 @@ fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
     Some(PrRef { number, head: head.unwrap_or_default() })
 }
 
+/// Both name the whole of the primary key's prefix, so that they read one issue's rows and not the history.
+const LAST_OPEN_SQL: &str = "SELECT MAX(at) FROM decisions WHERE repo = ?1 AND project_id = ?2 AND identifier = ?3 AND place <> 'Closed'";
+const FIRST_CLOSED_SQL: &str = "SELECT MIN(at) FROM decisions WHERE repo = ?1 AND project_id = ?2 AND identifier = ?3 AND at > ?4";
+
 impl Reader {
     /// Remembers the path; nothing is opened until a read, and the file need not exist.
     pub fn open(path: &Path) -> Reader {
@@ -286,6 +291,32 @@ impl Reader {
                  ORDER BY d.project_id, d.identifier",
                 &[&repo],
             )
+        })
+    }
+
+    /// When each of `issues`, given as every (project, identifier) pair it has rows under, was done: the first `Closed`
+    /// decision since it was last anywhere else. One only ever seen `Closed` is left out, as when it was done is not
+    /// known, and so is one that is not `Closed` now.
+    pub fn completed_at(&self, repo: &str, issues: &[(&str, &str)]) -> Result<BTreeMap<String, i64>, ReadError> {
+        self.read(|db| {
+            let mut last_open = db.prepare(LAST_OPEN_SQL)?;
+            let mut open_at = BTreeMap::<&str, i64>::new();
+            for (project, identifier) in issues {
+                if let Some(at) = last_open.query_row(params![repo, project, identifier], |r| r.get::<_, Option<i64>>(0))? {
+                    let latest = open_at.entry(identifier).or_insert(at);
+                    *latest = at.max(*latest);
+                }
+            }
+            let mut first_closed = db.prepare(FIRST_CLOSED_SQL)?;
+            let mut done = BTreeMap::<String, i64>::new();
+            for (project, identifier) in issues {
+                let Some(open) = open_at.get(identifier) else { continue };
+                if let Some(at) = first_closed.query_row(params![repo, project, identifier, open], |r| r.get::<_, Option<i64>>(0))? {
+                    let first = done.entry(identifier.to_string()).or_insert(at);
+                    *first = at.min(*first);
+                }
+            }
+            Ok(done)
         })
     }
 
@@ -590,6 +621,49 @@ mod tests {
         assert_eq!(rows[1].identifier, "CLM-2");
         assert_eq!(rows[1].pr, None);
         assert_eq!(Reader::open(&dir.db()).newest_decision_at("o/r"), Ok(Some(300)));
+    }
+
+    #[test]
+    fn completed_at_is_the_first_closed_time_of_the_latest_closed_run() {
+        let dir = TempDir::new();
+        let pairs = [("p1", "CLM-1"), ("p1", "CLM-2"), ("p1", "CLM-3"), ("p1", "CLM-4"), ("p1", "CLM-5"), ("p2", "CLM-5")];
+        assert_eq!(Reader::open(&dir.db()).completed_at("o/r", &pairs), Ok(Default::default()));
+        let db = testdb::full(&dir.db());
+        for (issue, place, at) in [
+            ("CLM-1", "Plan", 10),
+            ("CLM-1", "Closed", 20),
+            ("CLM-1", "Closed", 30),
+            ("CLM-2", "Closed", 10),
+            ("CLM-2", "Plan", 20),
+            ("CLM-2", "Closed", 40),
+            ("CLM-2", "Closed", 50),
+            ("CLM-3", "Closed", 10),
+            ("CLM-3", "Plan", 20),
+        ] {
+            testdb::decision(&db, "o/r", issue, place, "—", at);
+        }
+        // Done before the store first saw it, then read again after an edit: when it was done is not known.
+        testdb::decision(&db, "o/r", "CLM-4", "Closed", "—", 60);
+        testdb::decision(&db, "o/r", "CLM-4", "Closed", "—", 70);
+        // Open in one project, done after it moved to another.
+        testdb::decision(&db, "o/r", "CLM-5", "Plan", "—", 80);
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/r', 'p2', 'CLM-5', 'Closed', '—', 90)", []).unwrap();
+        testdb::decision(&db, "o/other", "CLM-1", "Plan", "—", 25);
+        let got = Reader::open(&dir.db()).completed_at("o/r", &pairs).unwrap();
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), [("CLM-1".to_string(), 20), ("CLM-2".to_string(), 40), ("CLM-5".to_string(), 90)]);
+    }
+
+    /// The table grows with every pass and the Overview asks every few seconds: only the asked issue's rows may be read.
+    #[test]
+    fn completion_times_are_sought_by_issue_and_do_not_scan_the_history() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        for sql in [LAST_OPEN_SQL, FIRST_CLOSED_SQL] {
+            let mut stmt = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let binds = vec![rusqlite::types::Value::Null; stmt.parameter_count()];
+            let plan: Vec<String> = stmt.query_map(rusqlite::params_from_iter(binds), |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+            assert!(plan.iter().all(|step| step.contains("repo=? AND project_id=? AND identifier=?")), "{plan:?}");
+        }
     }
 
     #[test]

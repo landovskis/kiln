@@ -1,7 +1,8 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
 use kiln_api::{
-    AttentionRow, Counted, Fresh, Limits, Link, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting, WaitingRow,
+    AttentionRow, CompletedRow, Counted, Fresh, Limits, Link, MergingNote, NowItem, Overview, ProjectSummary, Running, RunningItem, RunningKind, Waiting,
+    WaitingRow,
 };
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
@@ -71,6 +72,10 @@ pub fn overview() -> Overview {
         ],
         check: vec![],
         no_action: vec![],
+        completed: vec![
+            CompletedRow { key: "CLM-890".into(), project: "cityloom".into(), title: Some("Done thing".into()), at: 1_709_214_000 },
+            CompletedRow { key: "TOOLS-2".into(), project: "tools".into(), title: None, at: 1_709_210_000 },
+        ],
         unlisted_issues: 0,
     }
 }

@@ -1,11 +1,16 @@
 //! `GET /api/overview`.
 
-use kiln_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
+use std::collections::BTreeMap;
+
+use kiln_api::{AttentionRow, CompletedRow, Link, NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, fresh, waits_for_person};
 
 use super::attention::{check_rows, no_action_rows};
 use super::{in_flight, limits, project_name, waiting_detail};
-use crate::reader::ReadError;
+use crate::reader::{DecisionRow, ReadError, StopRow};
 use crate::router::App;
+
+/// How far back "Recently Completed" looks.
+const COMPLETED_WINDOW_SECS: i64 = 7 * 86_400;
 
 pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let rows = app.reader.latest_decisions(&app.config.repo)?;
@@ -57,9 +62,55 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     let limits = limits(app, projects.iter().map(|p| p.in_flight).sum(), projects.iter().map(|p| p.prs_awaiting).sum())?;
     let newest = app.reader.newest_decision_at(&app.config.repo)?;
     let configured: Vec<_> = rows.iter().filter(|r| project_name(app, r).is_some()).collect();
-    let check = check_rows(app, &configured);
+    let mut check = check_rows(app, &configured);
+    // A stop holds every merge until a person clears it, so it comes first.
+    if let Some(stop) = app.reader.open_merge_stop()? {
+        check.insert(0, merge_stop_row(&stop));
+    }
     let no_action = no_action_rows(app, &configured)?;
-    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, unlisted_issues })
+    let completed = completed(app, &rows)?;
+    Ok(Overview { fresh: fresh(newest, app.now(), app.config.stale_after_secs), projects, limits, waiting, check, no_action, completed, unlisted_issues })
+}
+
+/// The row for the merge loop's open stop. No page shows more of it, so it links nowhere and names the command.
+fn merge_stop_row(stop: &StopRow) -> AttentionRow {
+    AttentionRow {
+        key: None,
+        title: "Merging is stopped".into(),
+        detail: format!("Stopped at {}: {}", stop.step, stop.reason),
+        link: Link { label: "Put it right, then run: kiln-runtime merge clear --config <kiln.toml>".into(), href: String::new() },
+    }
+}
+
+/// The configured projects' issues done within the window, newest first. An issue that moved between projects counts
+/// once, under the project of its newest decision. `rows` are the newest decision of each (project, issue).
+fn completed(app: &App, rows: &[DecisionRow]) -> Result<Vec<CompletedRow>, ReadError> {
+    let since = app.now() - COMPLETED_WINDOW_SECS;
+    let mut newest = BTreeMap::<&str, &DecisionRow>::new();
+    for row in rows {
+        let kept = newest.entry(&row.identifier).or_insert(row);
+        if row.at >= kept.at {
+            *kept = row;
+        }
+    }
+    // An issue done within the window has a newest decision at least that new: the others need no look.
+    newest.retain(|_, row| row.place == PlaceName::Closed && row.at >= since && project_name(app, row).is_some());
+    let pairs: Vec<(&str, &str)> =
+        rows.iter().filter(|r| newest.contains_key(r.identifier.as_str())).map(|r| (r.project_id.as_str(), r.identifier.as_str())).collect();
+    let mut completed: Vec<CompletedRow> = app
+        .reader
+        .completed_at(&app.config.repo, &pairs)?
+        .into_iter()
+        .filter(|(_, at)| *at >= since)
+        .filter_map(|(key, at)| {
+            let row = newest.get(key.as_str())?;
+            let project = project_name(app, row)?.to_string();
+            Some(CompletedRow { key, project, title: row.title.clone(), at })
+        })
+        .collect();
+    // The map came in key order, and the sort keeps it among equal times.
+    completed.sort_by_key(|c| std::cmp::Reverse(c.at));
+    Ok(completed)
 }
 
 #[cfg(test)]
@@ -67,6 +118,8 @@ mod tests {
     use kiln_api::{Owner, PlaceName, Waiting, waits_for_person};
     use serde_json::json;
 
+    use crate::reader::Reader;
+    use crate::router::App;
     use crate::router::support::*;
     use crate::testdb::TempDir;
 
@@ -132,6 +185,46 @@ mod tests {
         assert_eq!(task("CLM-1").as_deref(), Some("testwriter running"), "a running station wins over the last run");
         assert_eq!(task("CLM-2").as_deref(), Some("green gate running"), "a running gate wins");
         assert_eq!(task("CLM-3"), None, "an expired lease is not running");
+    }
+
+    #[test]
+    fn completed_lists_the_last_seven_days_newest_first() {
+        const AT: i64 = 1_000_000;
+        let edge = AT - 7 * 86_400;
+        let dir = TempDir::new();
+        let db = db(&dir);
+        for (project, key) in [("p1", "CLM-1"), ("p1", "CLM-2"), ("p1", "CLM-3"), ("gone", "CLM-4")] {
+            put(&db, project, key, "Plan", "intake", edge - 10, None);
+        }
+        put(&db, "p1", "CLM-1", "Closed", "—", edge - 1, Some("too old"));
+        put(&db, "p1", "CLM-2", "Closed", "—", edge, None);
+        put(&db, "p1", "CLM-3", "Closed", "—", AT - 10, Some("moved"));
+        put(&db, "p2", "CLM-3", "Closed", "—", AT - 5, Some("moved"));
+        put(&db, "gone", "CLM-4", "Closed", "—", AT - 1, Some("unlisted"));
+        put(&db, "p1", "CLM-5", "Plan", "intake", AT - 1, Some("open"));
+        let app = App::new(Reader::open(&dir.db()), config(), 4321, Box::new(|| AT));
+        let got: Vec<_> = body(&app).completed.into_iter().map(|c| (c.key, c.project, c.title, c.at)).collect();
+        assert_eq!(
+            got,
+            [("CLM-3".to_string(), "my site".to_string(), Some("moved".to_string()), AT - 10), ("CLM-2".to_string(), "cityloom".to_string(), None, edge),]
+        );
+    }
+
+    #[test]
+    fn an_open_merge_stop_is_something_to_check() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        assert_eq!(body(&app(&dir)).check, vec![]);
+        db.execute("INSERT INTO merge_stops (step, reason, at) VALUES ('deploy', 'deploy pending', 10)", []).unwrap();
+        let check = body(&app(&dir)).check;
+        assert_eq!(check.len(), 1);
+        assert_eq!(
+            (check[0].key.as_deref(), check[0].title.as_str(), check[0].detail.as_str()),
+            (None, "Merging is stopped", "Stopped at deploy: deploy pending")
+        );
+        assert_eq!((check[0].link.label.as_str(), check[0].link.href.as_str()), ("Put it right, then run: kiln-runtime merge clear --config <kiln.toml>", ""));
+        db.execute("UPDATE merge_stops SET cleared_at = 20", []).unwrap();
+        assert_eq!(body(&app(&dir)).check, vec![]);
     }
 
     #[test]

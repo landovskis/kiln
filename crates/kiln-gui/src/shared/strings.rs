@@ -31,7 +31,14 @@ macro_rules! catalogue {
 }
 
 catalogue! {
-    RUNNING_NOW = "running_now": "Running now", "En cours";
+    RUNNING_NOW = "running_now": "Running", "En cours";
+    RECENTLY_COMPLETED = "recently_completed": "Recently Completed", "Termin\u{e9}s r\u{e9}cemment";
+    NEEDS_ATTENTION = "needs_attention": "Needs Attention", "\u{c0} traiter";
+    NOTHING_COMPLETED = "nothing_completed": "Nothing completed in the last 7 days.", "Rien n\u{2019}a \u{e9}t\u{e9} termin\u{e9} au cours des 7 derniers jours.";
+    NOTHING_NEEDS_ATTENTION = "nothing_needs_attention": "Nothing needs your attention.", "Rien ne demande votre attention.";
+    COMPLETED_AT = "completed_at": "completed {time}", "termin\u{e9} le {time}";
+    READING_COMPLETED = "reading_completed": "Waiting for the first reading of completed issues.", "En attente du premier relev\u{e9} des tickets termin\u{e9}s.";
+    READING_ATTENTION = "reading_attention": "Waiting for the first reading of what needs attention.", "En attente du premier relev\u{e9} de ce qui est \u{e0} traiter.";
     NOTHING_RUNNING = "nothing_running": "Nothing is running.", "Rien n\u{2019}est en cours.";
     READING_RUNNING = "reading_running": "Waiting for the first reading of what is running.", "En attente du premier relev\u{e9} de ce qui est en cours.";
     RUNNING_OLD = "running_old": "This list has not updated for a while. It may be old.", "Cette liste n'a pas \u{e9}t\u{e9} actualis\u{e9}e depuis un moment. Elle est peut-\u{ea}tre p\u{e9}rim\u{e9}e.";

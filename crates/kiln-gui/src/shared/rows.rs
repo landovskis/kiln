@@ -19,7 +19,7 @@ pub fn checked_href(href: &str) -> Option<String> {
 pub enum RowLink {
     /// A link inside the app.
     Anchor { label: String, href: String },
-    /// The server's link did not check out: its label, as text.
+    /// A label shown as text: the server's link did not check out, or it sent an empty one for a label that goes nowhere.
     Text(String),
 }
 

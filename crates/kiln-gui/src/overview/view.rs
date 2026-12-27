@@ -2,15 +2,15 @@
 //! string goes through `shared::text::show`.
 
 use kiln_api::{Overview, Running};
-use kiln_ui::{FactItem, FactList, Record, RecordList, StatusTag};
+use kiln_ui::{Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::overview::running::{self, RunningView};
-use crate::overview::vm::{GroupVm, NowRow, OverviewPage, OverviewVm, ProjectCard, WaitingItem, page};
+use crate::overview::vm::{CompletedItem, OverviewPage, WaitingItem, page};
 use crate::shared::banner::Freshness;
 use crate::shared::browser::use_feed;
-use crate::shared::limits::LimitsRow;
-use crate::shared::rows::RowView;
+use crate::shared::rows::{RowView, RowVm};
+use crate::shared::strings;
 use crate::shared::text::show;
 use crate::shared::widgets::{Empty, FreshnessLine, Notice, Waiting};
 
@@ -28,117 +28,88 @@ pub fn OverviewScreen() -> impl IntoView {
     }
 }
 
-/// The page: what needs a person, then "Running now", then the rest. Its children are the "Running now" section, which
-/// has its own feed. They are drawn once: a new reading of the overview changes what is around them and leaves them, and
-/// a reader's focus among them, alone.
+/// The page: three cards, "Recently Completed", "Needs Attention" and "Running". Its children are the "Running" card's
+/// section, which has its own feed. They are drawn once: a new reading of the overview changes what is around them and
+/// leaves them, and a reader's focus among them, alone.
 #[component]
 pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children) -> impl IntoView {
     let notice = Memo::new(move |_| page.with(|p| p.notice.clone()));
     let overview = Memo::new(move |_| page.with(|p| p.overview.clone()));
-    let recorded = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.freshness.clone(), vm.unlisted.clone()))));
+    let recorded = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.freshness.clone(), vm.unlisted.clone(), vm.no_projects))));
+    // A memo for each card's rows: a new reading that leaves them alone leaves their elements, and a reader's focus.
+    let completed_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| vm.completed.clone())));
+    let attention_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| (vm.waiting.clone(), vm.check.clone()))));
+    let completed = move || match completed_rows.get() {
+        Some(items) => view! { <CompletedList items=items /> }.into_any(),
+        None => view! { <Waiting text=strings::READING_COMPLETED.en /> }.into_any(),
+    };
+    let attention = move || match attention_rows.get() {
+        Some((waiting, check)) => view! { <AttentionList waiting=waiting check=check /> }.into_any(),
+        None => view! { <Waiting text=strings::READING_ATTENTION.en /> }.into_any(),
+    };
     view! {
         <section aria-labelledby="overview-title">
             <h1 id="overview-title">"Overview"</h1>
             {move || view! { <Notice text=notice.get() /> }}
-            {move || recorded.get().map(|(freshness, unlisted)| view! { <Recorded freshness=freshness unlisted=unlisted /> })}
-            {move || overview.get().map(|vm| view! { <NeedsYou items=vm.waiting check=vm.check /> })}
-            {children()}
-            {move || match overview.get() {
-                Some(vm) => view! { <OverviewBody vm=vm /> }.into_any(),
-                None => view! { <Waiting text="Waiting for the first reading from the line." /> }.into_any(),
+            {move || {
+                recorded
+                    .get()
+                    .map(|(freshness, unlisted, no_projects)| view! { <Recorded freshness=freshness unlisted=unlisted no_projects=no_projects /> })
             }}
+            <ul class="cards">
+                <li class="card">
+                    <h2>{strings::RECENTLY_COMPLETED.en}</h2>
+                    {completed}
+                </li>
+                <li class="card">
+                    <h2>{strings::NEEDS_ATTENTION.en}</h2>
+                    {attention}
+                </li>
+                <li class="card">{children()}</li>
+            </ul>
         </section>
     }
 }
 
 /// When the line last recorded, and what the configuration leaves out.
 #[component]
-fn Recorded(freshness: Freshness, unlisted: Option<String>) -> impl IntoView {
+fn Recorded(freshness: Freshness, unlisted: Option<String>, no_projects: Option<&'static str>) -> impl IntoView {
     view! {
         <FreshnessLine freshness=freshness />
         {unlisted.map(|text| view! { <p class="note">{text}</p> })}
+        {no_projects.map(|text| view! { <Empty text=text /> })}
     }
 }
 
 #[component]
-fn OverviewBody(vm: OverviewVm) -> impl IntoView {
-    let no_projects = vm.no_projects.map(|text| view! { <Empty text=text /> });
-    view! {
-        <h2>"Projects"</h2>
-        {no_projects}
-        <ul class="cards">{vm.projects.into_iter().map(|p| view! { <ProjectCardView card=p /> }).collect_view()}</ul>
-        <h2>"Limits"</h2>
-        <LimitsRow limits=vm.limits />
-        {vm.no_action.map(|group| view! { <GroupView group=group /> })}
-    }
-}
-
-/// What needs a person, above everything that only reports.
-#[component]
-fn NeedsYou(items: Vec<WaitingItem>, check: Option<GroupVm>) -> impl IntoView {
-    view! {
-        <h2>"Waiting for you"</h2>
-        <WaitingList items=items />
-        {check.map(|group| view! { <GroupView group=group /> })}
-    }
-}
-
-#[component]
-fn GroupView(group: GroupVm) -> impl IntoView {
-    view! {
-        <h2>{group.title}</h2>
-        <RecordList>{group.rows.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}</RecordList>
-    }
-}
-
-#[component]
-fn ProjectCardView(card: ProjectCard) -> impl IntoView {
-    let now = if card.now.is_empty() {
-        view! { <Empty text="Nothing running now." /> }.into_any()
-    } else {
-        view! { <RecordList>{card.now.iter().map(|n| view! { <NowRowView row=n.clone() /> }).collect_view()}</RecordList> }.into_any()
-    };
-    view! {
-        <li class="card">
-            <h3 class="title">
-                <a href=card.href.clone()>{show(&card.name)}</a>
-            </h3>
-            <StatusTag>{card.state}</StatusTag>
-            <FactList>
-                <FactItem label="Loops in flight">
-                    <span class="mono">{card.loops_in_flight}</span>
-                </FactItem>
-                <FactItem label="PRs awaiting">
-                    <span class="mono">{card.prs_awaiting}</span>
-                </FactItem>
-                <FactItem label="Waiting for you">
-                    <span class="mono">{card.waiting}</span>
-                </FactItem>
-            </FactList>
-            <h4>"Now"</h4>
-            {now}
-        </li>
-    }
-}
-
-#[component]
-fn NowRowView(row: NowRow) -> impl IntoView {
-    let detail = move || {
-        let task = row.task.map(|task| view! { <div>{show(&task)}</div> });
-        view! {
-            <div>{show(&row.what)}</div>
-            {task}
-        }
-    };
-    view! { <Record code=row.key title=row.title href=row.href detail=detail /> }
-}
-
-#[component]
-fn WaitingList(items: Vec<WaitingItem>) -> impl IntoView {
+fn CompletedList(items: Vec<CompletedItem>) -> impl IntoView {
     if items.is_empty() {
-        return view! { <Empty text="Nothing is waiting for you." /> }.into_any();
+        return view! { <Empty text=strings::NOTHING_COMPLETED.en /> }.into_any();
     }
-    view! { <RecordList>{items.into_iter().map(|item| view! { <WaitingRowView item=item /> }).collect_view()}</RecordList> }.into_any()
+    view! { <RecordList>{items.into_iter().map(|item| view! { <CompletedRowView item=item /> }).collect_view()}</RecordList> }.into_any()
+}
+
+#[component]
+fn CompletedRowView(item: CompletedItem) -> impl IntoView {
+    let when = item.when;
+    let detail = move || show(&when);
+    let aside = move || view! { <span class="muted mono">{show(&item.project)}</span> };
+    view! { <Record code=item.key title=item.title href=item.href detail=detail aside=aside /> }
+}
+
+/// What waits for a person, then what one should look at.
+#[component]
+fn AttentionList(waiting: Vec<WaitingItem>, check: Vec<RowVm>) -> impl IntoView {
+    if waiting.is_empty() && check.is_empty() {
+        return view! { <Empty text=strings::NOTHING_NEEDS_ATTENTION.en /> }.into_any();
+    }
+    view! {
+        <RecordList>
+            {waiting.into_iter().map(|item| view! { <WaitingRowView item=item /> }).collect_view()}
+            {check.into_iter().map(|row| view! { <RowView row=row /> }).collect_view()}
+        </RecordList>
+    }
+    .into_any()
 }
 
 #[component]
@@ -181,22 +152,7 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn the_running_section_comes_before_the_project_cards() {
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_709_214_800);
-        for page in [page(&feed), OverviewPage { notice: None, overview: None }] {
-            let loaded = page.overview.is_some();
-            let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
-            let at = |part: &str| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"));
-            assert!(at("overview-title") < at("the running list"), "{h}");
-            if loaded {
-                assert!(at("the running list") < at("class=\"cards\""), "{h}");
-            }
-        }
-    }
-
-    /// Above the "Running now" heading, so that neither reads as part of that section.
+    /// Above the "Running" heading, so that neither reads as part of that section.
     #[test]
     fn when_the_line_last_recorded_and_the_unlisted_note_come_before_the_running_section() {
         let mut o = sample::overview();
@@ -212,7 +168,11 @@ mod tests {
 
     #[test]
     fn overview_view_renders_text_not_markup() {
-        let h = render(&sample::overview());
+        let mut o = sample::overview();
+        o.completed[0].title = Some(sample::HOSTILE.into());
+        o.completed[0].project = "<b>p</b>".into();
+        let h = render(&o);
+        assert!(tags(&h, "b").is_empty(), "{h}");
         assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;"), "{h}");
         assert!(!h.contains("<img"), "{h}");
         assert!(tags(&h, "img").is_empty());
@@ -222,17 +182,14 @@ mod tests {
     #[test]
     fn hostile_text_in_every_stored_field_stays_text() {
         let mut o = sample::overview();
-        o.projects[0].name = "<script>alert(1)</script>".into();
-        o.projects[0].now = vec![kiln_api::NowItem {
-            key: "<i>k</i>".into(),
-            title: Some("<b onclick=x>now</b>".into()),
-            what: "<u>w</u>".into(),
-            task: Some("<s>t</s>".into()),
-        }];
+        o.waiting[0].key = "<i>k</i>".into();
+        o.waiting[0].title = Some("<b onclick=x>now</b>".into());
+        o.waiting[0].project = "<u>w</u>".into();
+        o.completed[0].key = "<script>alert(1)</script>".into();
+        o.completed[0].title = Some("<s>t</s>".into());
         o.waiting[0].detail = "&lt;i&gt;<svg onload=x>".into();
-        o.limits.merging = Some(kiln_api::MergingNote { held: true, reason: "<iframe src=x>".into() });
         let h = render(&o);
-        for tag in ["script", "b", "svg", "iframe", "i", "img"] {
+        for tag in ["script", "b", "svg", "u", "s", "i", "img"] {
             // The brand svg is in the shell, not here.
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
         }
@@ -244,10 +201,11 @@ mod tests {
     fn a_long_unbroken_title_or_tag_wraps() {
         let mut o = sample::overview();
         o.waiting[0].title = Some("W".repeat(5_000));
+        o.completed[0].title = Some("C".repeat(5_000));
         let h = render(&o);
         let titles = tags(&h, "a").into_iter().filter(|t| attr(t, "class") == Some("record__title")).count();
         assert!(titles >= 1, "{h}");
-        assert!(h.contains(&"W".repeat(5_000)));
+        assert!(h.contains(&"W".repeat(5_000)) && h.contains(&"C".repeat(5_000)));
         let css = shared_rule("record__title").expect("a title rule");
         assert!(css.contains("overflow-wrap: anywhere"), "{css}");
         let tag = shared_rule("status-tag").expect("a tag rule");
@@ -255,61 +213,12 @@ mod tests {
     }
 
     #[test]
-    fn status_is_written_as_text() {
-        let h = render(&sample::overview());
-        let mut chips = texts(&h, "span", "status-tag");
-        chips.sort();
-        assert_eq!(chips, ["Active", "Active", "Approve", "Approve", "Decide", "Held", "Paused"]);
-        // No tag is told apart by a colour: they are all neutral.
-        assert!(!h.contains("status-tag--"), "{h}");
-    }
-
-    #[test]
-    fn each_project_name_links_to_its_line() {
-        let h = render(&sample::overview());
-        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/pipeline/")).collect();
-        assert_eq!(hrefs, ["#/pipeline/cityloom", "#/pipeline/forge", "#/pipeline/tools"]);
-    }
-
-    #[test]
-    fn each_project_card_shows_its_numbers_and_what_is_running() {
-        let h = render(&sample::overview());
-        assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 3);
-        let text = said(&h);
-        for want in
-            ["cityloom", "forge", "tools", "2/5", "Loops in flight", "PRs awaiting", "CLM-904", "Widen the street editor", "building", "Nothing running now."]
-        {
-            assert!(text.contains(want), "{want}: {text}");
-        }
-    }
-
-    #[test]
-    fn the_limits_row_shows_all_four_limits() {
-        let text = said(&render(&sample::overview()));
-        for want in ["In flight", "3/5", "4/5", "Merging", "Held", "deploy pending", "Heavy builds", "1/2"] {
-            assert!(text.contains(want), "{want}: {text}");
-        }
-    }
-
-    #[test]
-    fn waiting_rows_link_to_the_issue_and_show_title_or_key() {
-        let h = render(&sample::overview());
-        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).filter(|h| h.starts_with("#/issue/")).collect();
-        // The waiting rows first, then the Now lists (CLM-904 and CLM-901 in cityloom, TOOLS-6 in tools).
-        assert_eq!(hrefs, ["#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
-        let text = said(&h);
-        assert!(text.contains("CLM-904 Widen the street editor"), "{text}");
-        assert!(text.contains("CLM-901 CLM-901"), "the key stands in for a missing title: {text}");
-        assert!(said(&h).contains("Handed back: needs a decision"));
-    }
-
-    #[test]
     fn approve_rows_say_approve_on_github_as_plain_text_and_nothing_approves() {
         let h = render(&sample::overview());
         assert_eq!(h.matches("Approve on GitHub").count(), 2);
         assert_eq!(tags(&h, "button").len() + tags(&h, "form").len() + tags(&h, "input").len(), 0);
-        // Every link is an in-app link (an issue or a project's line); none leads away.
-        assert!(tags(&h, "a").iter().all(|t| { attr(t, "href").is_some_and(|h| h.starts_with("#/issue/") || h.starts_with("#/pipeline/")) }));
+        // Every link is an in-app link to an issue; none leads away.
+        assert!(tags(&h, "a").iter().all(|t| attr(t, "href").is_some_and(|h| h.starts_with("#/issue/"))));
         let notes = texts(&h, "span", "note mono");
         assert_eq!(notes, ["Approve on GitHub", "Approve on GitHub"]);
     }
@@ -349,17 +258,6 @@ mod tests {
         assert!(text.contains("No projects are set up in kiln-gui.toml."), "{text}");
     }
 
-    #[test]
-    fn empty_states_are_written_out() {
-        let mut o = sample::overview();
-        o.projects.clear();
-        o.waiting.clear();
-        let text = said(&render(&o));
-        assert!(text.contains("Nothing is waiting for you."));
-        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
-        assert!(before.contains("Waiting for the first reading from the line."));
-    }
-
     fn with_rows() -> Overview {
         let mut o = sample::overview();
         o.check = vec![sample::row(Some("CLM-7"), "Unknown place", "#/issue/CLM-7")];
@@ -368,38 +266,17 @@ mod tests {
     }
 
     #[test]
-    fn what_needs_a_person_is_at_the_top_and_no_action_at_the_bottom() {
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&with_rows()).unwrap()), 1_709_214_800);
-        let page = page(&feed);
-        let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
-        let order = [">Waiting for you</h2>", ">Check (1)</h2>", "the running list", ">Projects</h2>", ">Limits</h2>", ">No action (1)</h2>"];
-        let at: Vec<usize> = order.iter().map(|part| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"))).collect();
-        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?} {h}");
-        let text = said(&h);
-        for want in ["CLM-7", "detail of Unknown place", "Open Waiting for the provider"] {
-            assert!(text.contains(want), "{want}: {text}");
-        }
-    }
-
-    #[test]
-    fn check_and_no_action_are_hidden_when_empty() {
-        let text = said(&render(&sample::overview()));
-        assert!(!text.contains("Check (") && !text.contains("No action"), "{text}");
-    }
-
-    #[test]
     fn a_row_link_that_is_not_a_route_never_becomes_an_anchor_and_row_text_stays_text() {
         let mut o = sample::overview();
         o.waiting.clear();
-        o.projects.clear();
+        o.completed.clear();
         o.check = vec![
             sample::row(None, "a", "javascript:alert(1)"),
             sample::row(None, "b", "https://evil.example/"),
             sample::row(None, "c", "//evil.example"),
             sample::row(None, "<script>x</script>", "data:text/html,x"),
         ];
-        o.no_action = vec![sample::row(None, "h", " #/overview"), sample::row(None, "j", "\" onmouseover=\"x")];
+        o.check.extend([sample::row(None, "h", " #/overview"), sample::row(None, "j", "\" onmouseover=\"x")]);
         let h = render(&o);
         assert!(tags(&h, "a").is_empty(), "{h}");
         assert!(tags(&h, "script").is_empty(), "{h}");
@@ -416,10 +293,9 @@ mod tests {
         let mut long = sample::row(Some("K"), "t", "#/health");
         long.key = Some("W".repeat(5_000));
         long.detail = "D".repeat(5_000);
-        o.check = vec![hostile];
-        o.no_action = vec![long];
+        o.check = vec![hostile, long];
         o.waiting.clear();
-        o.projects.clear();
+        o.completed.clear();
         let h = render(&o);
         for tag in ["img", "script", "b"] {
             assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
@@ -430,5 +306,65 @@ mod tests {
         }
         assert!(tags(&h, "div").iter().any(|t| attr(t, "class") == Some("record__detail")), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class") == Some("record__code")), "{h}");
+    }
+
+    #[test]
+    fn the_page_is_three_cards_in_order_and_nothing_else() {
+        let mut feed = Feed::<Overview>::default();
+        feed.apply(Ok(serde_json::to_string(&with_rows()).unwrap()), 1_709_214_800);
+        for page in [page(&feed), OverviewPage { notice: None, overview: None }] {
+            let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
+            assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 3, "{h}");
+            let order = [">Recently Completed</h2>", ">Needs Attention</h2>", "the running list"];
+            let at: Vec<usize> = order.iter().map(|part| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"))).collect();
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?} {h}");
+            assert_eq!(h.matches("<h2").count(), 2, "{h}");
+            let text = said(&h);
+            for gone in ["Projects", "Limits", "In flight", "No action", "Waiting for you", "Loops in flight", "Waiting for the provider"] {
+                assert!(!text.contains(gone), "{gone}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn needs_attention_holds_waiting_then_check_rows() {
+        let text = said(&render(&with_rows()));
+        let at = |part: &str| text.find(part).unwrap_or_else(|| panic!("{part}: {text}"));
+        assert!(at("Handed back: needs a decision") < at("detail of Unknown place"), "{text}");
+    }
+
+    #[test]
+    fn rows_link_to_the_issue_and_show_title_or_key() {
+        let h = render(&sample::overview());
+        let hrefs: Vec<_> = tags(&h, "a").iter().filter_map(|t| attr(t, "href")).collect();
+        assert_eq!(hrefs, ["#/issue/CLM-890", "#/issue/TOOLS-2", "#/issue/CLM-904", "#/issue/CLM-901", "#/issue/TOOLS-6"]);
+        let text = said(&h);
+        for want in ["CLM-890 Done thing", "TOOLS-2 TOOLS-2", "completed 2024-02-29 13:40 UTC", "CLM-904 Widen the street editor", "CLM-901 CLM-901"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+    }
+
+    #[test]
+    fn status_is_written_as_text() {
+        let h = render(&sample::overview());
+        let mut chips = texts(&h, "span", "status-tag");
+        chips.sort();
+        assert_eq!(chips, ["Approve", "Approve", "Decide"]);
+        assert!(!h.contains("status-tag--"), "{h}");
+    }
+
+    #[test]
+    fn empty_cards_say_so() {
+        let mut o = sample::overview();
+        o.completed.clear();
+        o.waiting.clear();
+        let text = said(&render(&o));
+        assert!(text.contains("Nothing completed in the last 7 days.") && text.contains("Nothing needs your attention."), "{text}");
+        // A check row alone is something to attend to.
+        o.check = vec![sample::row(None, "c", "#/health")];
+        assert!(!said(&render(&o)).contains("Nothing needs your attention."));
+        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
+        assert!(before.contains("Waiting for the first reading of completed issues."), "{before}");
+        assert!(before.contains("Waiting for the first reading of what needs attention."), "{before}");
     }
 }

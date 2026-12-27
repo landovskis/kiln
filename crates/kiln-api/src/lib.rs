@@ -65,12 +65,31 @@ mod tests {
             waiting: vec![],
             check: vec![],
             no_action: vec![],
+            completed: vec![],
             unlisted_issues: 4,
         })
         .unwrap();
         v.as_object_mut().unwrap().remove("unlisted_issues");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.unlisted_issues, 0);
+    }
+
+    #[test]
+    fn an_overview_without_completed_still_parses_as_empty() {
+        let mut v = serde_json::to_value(Overview {
+            fresh: fresh_sample(),
+            projects: vec![],
+            limits: limits(),
+            waiting: vec![],
+            check: vec![],
+            no_action: vec![],
+            completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
+            unlisted_issues: 0,
+        })
+        .unwrap();
+        v.as_object_mut().unwrap().remove("completed");
+        let back: Overview = serde_json::from_value(v).unwrap();
+        assert_eq!(back.completed, vec![]);
     }
 
     #[test]
@@ -89,6 +108,7 @@ mod tests {
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
             check: vec![row()],
             no_action: vec![row()],
+            completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
             unlisted_issues: 2,
         });
         let summary = RunSummary {

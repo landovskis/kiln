@@ -17,6 +17,9 @@ pub struct Overview {
     /// What is held up and needs nobody: a provider's usage limit. Older JSON without it reads as empty.
     #[serde(default)]
     pub no_action: Vec<AttentionRow>,
+    /// Issues that reached Done lately, newest first. Older JSON without it reads as empty.
+    #[serde(default)]
+    pub completed: Vec<CompletedRow>,
     /// Issues of projects the GUI configuration does not list. Older JSON without it reads as 0.
     #[serde(default)]
     pub unlisted_issues: u32,
@@ -73,6 +76,16 @@ pub struct WaitingRow {
     pub title: Option<String>,
     pub what: Waiting,
     pub detail: String,
+}
+
+/// An issue that reached Done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletedRow {
+    pub key: String,
+    pub project: String,
+    pub title: Option<String>,
+    /// When the line first saw it done, in Unix seconds.
+    pub at: i64,
 }
 
 /// A row that points somewhere.
