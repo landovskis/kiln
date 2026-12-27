@@ -33,7 +33,7 @@ Without a `[workspace]` there are no `[[products]]`; a project's product is then
 
 ### Catalog
 
-A new table, one row per repository and project: `catalog (repo, product, project_id, project, paused, recorded_at)`.
+A new table, one row per repository and project: `catalog (repo, product, project_id, project, paused, cap_in_flight, cap_awaiting_approval, recorded_at)`.
 
 - The recording pass (`shadow_once`) replaces its repository's rows in one transaction each time it runs.
   `recorded_at` advances only when the pass had no read errors (builder's call, matching how a recording is failed today).
@@ -61,6 +61,16 @@ use (`linear/plan_routing.rs`). An issue whose plan names no listed repository i
 - A phase's "last run" is the newest among the repositories shown.
 - A screen is stale when the *oldest* `recorded_at` among the repositories shown is too old, so one that stopped
   recording is not hidden by the others, and a quiet one with nothing to record is not called stale.
+
+### Overview limits
+
+Overview shows issues in flight and PRs awaiting approval, used against limit, for each product instead of one pair
+against the built-in 5.
+
+- The catalog records each repository's `caps.inFlight` and `caps.awaitingApproval`.
+- A product's limit is its **primary's** caps: intake, which runs once per product in the primary, is what enforces them.
+- Without a `[workspace]`, teams that share the one repository are each shown that repository's caps (builder's call).
+- The merging note is unchanged.
 
 ### Front end
 
