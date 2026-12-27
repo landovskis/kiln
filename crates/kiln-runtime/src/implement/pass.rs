@@ -31,6 +31,7 @@ use crate::implement::import_check::Mode;
 use crate::implement::pr_text::{PrInput, ProofItem, Release, RiskLevel, evidence_url};
 use crate::implement::rules::{RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round};
 use crate::implement::text::{self as implement_text, Finding};
+use crate::sandbox::runner_provision::FETCH_REFUSED;
 use kiln_core::claude::{redact, redact_except};
 use kiln_core::facts::{IssueFacts, RawIssue};
 use kiln_core::record::{Flow, RecordKind, Verdict, parse_record};
@@ -775,6 +776,11 @@ fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Re
                 return Ok(value);
             }
             Reply::Bad(why) => last = why,
+            // The checker refuses the same head every time: left to itself the pass would ask again for ever.
+            Reply::Failed(why) if why.starts_with(FETCH_REFUSED) => {
+                let text = format!("The {what} could not start on this branch, and would not on a later pass: {}", code_flow::defused(&why));
+                return Err(code_flow::ends(env, id, &env.cfg.needs_review_label, &text));
+            }
             Reply::Failed(why) => return failed(why),
             Reply::Wasted(why) => return Err(wasted(env, id, what, why)?),
             Reply::Stop(stop) => return Err(End::Stop(stop)),

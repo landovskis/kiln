@@ -10,6 +10,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::gates::sandbox::{FETCH_TIMEOUT, NETWORK_SLACK, PROVISION_TIMEOUT};
+use crate::gates::warm_image::WARM_BUILD_TIME;
 use crate::ideate::proposals as ideate;
 use crate::implement::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
 use crate::implement::answers;
@@ -1074,6 +1076,8 @@ const SWEEP_SLACK_SECS: u64 = 300;
 /// never removes a run that is still going. That is the create (`CREATE_TIMEOUT`), each setup step (`STEP_TIMEOUT`, with a
 /// linked worktree's clone steps, since a run's workspace may be one),
 /// Claude's own timeout, the stop signal (`STOP_TIMEOUT`), the removal and its listing (two `QUICK_TIMEOUT`), and slack.
+/// A provisioned station does more before Claude, which a gate's `lease_for` counts too: a warm build, `provision.sh`, the
+/// fetch and the changes of network. It is added for every station, since a name does not say which kind it is.
 pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
     let source = cfg.source_repo.to_string_lossy();
     let steps = (worktree_steps(cfg.restricted_uid, &source).len() + setup_commands(cfg.restricted_uid, &source).len()) as u64;
@@ -1088,7 +1092,10 @@ pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
         .saturating_add(STOP_TIMEOUT.as_secs())
         .saturating_add(2 * QUICK_TIMEOUT.as_secs())
         // A provisioned station's sandbox is named before its warm image is, perhaps, built.
-        .saturating_add(crate::gates::warm_image::WARM_BUILD_TIME.as_secs())
+        .saturating_add(WARM_BUILD_TIME.as_secs())
+        .saturating_add(PROVISION_TIMEOUT.as_secs())
+        .saturating_add(FETCH_TIMEOUT.as_secs())
+        .saturating_add(NETWORK_SLACK.as_secs())
         .saturating_add(SWEEP_SLACK_SECS);
     i64::try_from(total).unwrap_or(i64::MAX)
 }
@@ -1597,6 +1604,7 @@ mod tests {
     #[test]
     fn the_sweep_age_covers_the_longest_possible_run() {
         let c = cfg();
+        use crate::gates::sandbox::{FETCH_TIMEOUT, NETWORK_SLACK, PROVISION_TIMEOUT};
         // The setup and a linked worktree's clone steps (three, and the chown).
         let steps = setup_commands(c.restricted_uid, "/srv/repo").len() as u64 + 4;
         let longest = c.timeout_seconds
@@ -1606,10 +1614,14 @@ mod tests {
             + 2 * QUICK_TIMEOUT.as_secs()
             + 2 * STEP_TIMEOUT.as_secs()
             + TRANSFER_TIMEOUT.as_secs()
-            + crate::gates::warm_image::WARM_BUILD_TIME.as_secs();
+            + crate::gates::warm_image::WARM_BUILD_TIME.as_secs()
+            // What a provisioned station does before Claude, as `lease_for` counts it.
+            + PROVISION_TIMEOUT.as_secs()
+            + FETCH_TIMEOUT.as_secs()
+            + NETWORK_SLACK.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300 + 2 * 3600);
+        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300 + 2 * 3600 + 1800 + 1800 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];

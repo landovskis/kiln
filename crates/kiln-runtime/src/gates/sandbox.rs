@@ -19,7 +19,7 @@
 //! job names are written into the job's `out_dir`, and what was dropped is told on standard error.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -72,8 +72,9 @@ const FAULTS_PATH: &str = "/tmp/gate-in/faults.json";
 pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Provisioning installs packages and compiles tools; fetching downloads the locks' crates and packages.
 pub(crate) const PROVISION_TIMEOUT: Duration = Duration::from_secs(1800);
-const FETCH_TIMEOUT: Duration = Duration::from_secs(1800);
-const NETWORK_SLACK: Duration = Duration::from_secs(300);
+/// The whole fetch of a job, from the checker to the last `npm ci`.
+pub(crate) const FETCH_TIMEOUT: Duration = Duration::from_secs(1800);
+pub(crate) const NETWORK_SLACK: Duration = Duration::from_secs(300);
 pub const MAX_FILE: u64 = 8 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 32 * 1024 * 1024;
 /// How much of a refusal is shown: enough for the longest reason with its remedy at the end, and bounded all the same.
@@ -383,9 +384,9 @@ pub(crate) fn checker_mount(factory: &Path) -> (PathBuf, String) {
 
 /// Runs `check_fetch.py` as the restricted user. It is Kiln's own and judges the branch: exit 1 with a `FAIL fetch:` line
 /// is its refusal, any other failure says nothing about the branch.
-fn checker(sandbox: &dyn Sandbox, name: &str, uid: u32, args: &[&str]) -> Result<(), Stop> {
+fn checker(sandbox: &dyn Sandbox, name: &str, uid: u32, args: &[&str], timeout: Duration) -> Result<(), Stop> {
     let command = argv(&[&["python3", "-I", CHECKER], args].concat());
-    match sandbox.exec(name, ExecUser::Uid(uid), &base_env(), Some("/"), &command, FETCH_TIMEOUT) {
+    match sandbox.exec(name, ExecUser::Uid(uid), &base_env(), Some("/"), &command, timeout) {
         Ok(output) if output.status == 0 => Ok(()),
         Ok(output) => match output.stdout.lines().next().filter(|line| output.status == 1 && line.starts_with("FAIL fetch: ")) {
             Some(line) => Err(Stop::Rejected(line.chars().filter(|c| !c.is_control()).take(REASON_CHARS).collect())),
@@ -396,16 +397,25 @@ fn checker(sandbox: &dyn Sandbox, name: &str, uid: u32, args: &[&str]) -> Result
     }
 }
 
+/// What of the fetch's time is left at `now`.
+fn time_left(deadline: Instant, now: Instant) -> Result<Duration, Stop> {
+    match deadline.checked_duration_since(now) {
+        Some(left) if !left.is_zero() => Ok(left),
+        _ => Err(Stop::Failed("the fetch took longer than it may".to_string())),
+    }
+}
+
 /// The fetch step of a gate, an app and a model station's sandbox alike, with the network open. `base` is the job's base
-/// commit on main. The order is what keeps the branch from choosing what runs:
+/// commit on main. All of it has `FETCH_TIMEOUT`. The order is what keeps the branch from choosing what runs:
 ///
-/// 1. `npm ci --ignore-scripts` on the branch's own files: no package code runs. Its `.npmrc` files are removed first
-///    (a `git=` setting would run a program for a git dependency), and the working directory is `/`.
-/// 2. `check_fetch.py` writes the fetch tree: main's commit with the branch's crate specs and locks, checked and written
+/// 1. `check_fetch.py` writes the fetch tree: main's commit with the branch's crate specs and locks, checked and written
 ///    anew. No Bazel runs in the branch's tree.
-/// 3. `bazel mod deps` there, which resolves and runs no crate's patch, then `--verify`: a lock that was resolved anew
+/// 2. `bazel mod deps` there, which resolves and runs no crate's patch, then `--verify`: a lock that was resolved anew
 ///    (a forgotten repin) never reaches a patch script unchecked.
-/// 4. The fetch of every configuration (`bazel_fetch`), then `--verify` again.
+/// 3. The fetch of every configuration (`bazel_fetch`), `--verify` again, and `bazel shutdown`.
+/// 4. Last, `npm ci --ignore-scripts` on the branch's own files: no package code runs, and nothing of them is in the home
+///    (which holds the bazelrc and the caches) while Bazel works with the network open. Its `.npmrc` files are removed
+///    first (a `git=` setting would run a program for a git dependency), and the working directory is `/`.
 pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32, base: &str) -> Result<(), Stop> {
     let setup = |command: &[String]| {
         must(sandbox, name, ExecUser::Root, &[], None, command, SETUP_TIMEOUT).map_err(|why| match why {
@@ -417,28 +427,34 @@ pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32, ba
         Stop::Failed(why) => Stop::Failed(format!("the fetch step failed: {why}")),
         other => other,
     };
-    let go = || if interrupted() { Err(Stop::Interrupted) } else { Ok(()) };
     setup(&argv(&["find", CLONE, "-name", ".npmrc", "-delete"]))?;
-    let env = fetch_env();
-    let restricted = |env: &[(String, String)], workdir: &str, command: &[String]| {
-        go()?;
-        must(sandbox, name, ExecUser::Uid(uid), env, Some(workdir), command, FETCH_TIMEOUT).map(drop).map_err(fetching)
-    };
-    // The root's packages as well as the browser tests': `scripts/build.sh` needs the root's (maplibre-gl).
-    for prefix in [format!("{CLONE}/tests/e2e"), CLONE.to_string()] {
-        restricted(&env, "/", &argv(&["npm", "ci", "--ignore-scripts", "--prefix", &prefix]))?;
-    }
     // `/work` is root's: the checker wants its folder there, absent or empty.
     setup(&argv(&["mkdir", "-p", FETCH_TREE]))?;
     setup(&argv(&["chown", &format!("{uid}:{uid}"), FETCH_TREE]))?;
-    go()?;
-    checker(sandbox, name, uid, &["--repo", CLONE, "--base", base, "--out", FETCH_TREE]).map_err(fetching)?;
-    let verify = || checker(sandbox, name, uid, &["--verify", FETCH_TREE]).map_err(fetching);
-    restricted(&env, FETCH_TREE, &argv(&["bazel", "mod", "deps"]))?;
-    verify()?;
-    go()?;
-    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE).map_err(fetching)?;
-    verify()
+    let deadline = Instant::now() + FETCH_TIMEOUT;
+    let left = || if interrupted() { Err(Stop::Interrupted) } else { time_left(deadline, Instant::now()).map_err(fetching) };
+    let env = fetch_env();
+    let restricted =
+        |workdir: &str, command: &[String]| must(sandbox, name, ExecUser::Uid(uid), &env, Some(workdir), command, left()?).map(drop).map_err(fetching);
+    let check = |args: &[&str]| checker(sandbox, name, uid, args, left()?).map_err(fetching);
+    check(&["--repo", CLONE, "--base", base, "--out", FETCH_TREE])?;
+    restricted(FETCH_TREE, &argv(&["bazel", "mod", "deps"]))?;
+    check(&["--verify", FETCH_TREE])?;
+    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE, &left).map_err(fetching)?;
+    check(&["--verify", FETCH_TREE])?;
+    restricted(FETCH_TREE, &argv(&["bazel", "shutdown"]))?;
+    // The root's packages as well as the browser tests': `scripts/build.sh` needs the root's (maplibre-gl).
+    for prefix in [format!("{CLONE}/tests/e2e"), CLONE.to_string()] {
+        restricted("/", &argv(&["npm", "ci", "--ignore-scripts", "--prefix", &prefix]))?;
+    }
+    Ok(())
+}
+
+/// Puts the lock the fetch wrote in place of the clone's, as the restricted user: for what runs the branch's Bazel and takes
+/// no `--lockfile`.
+pub(crate) fn place_fetched_lock(sandbox: &dyn Sandbox, name: &str, uid: u32) -> Result<(), Stop> {
+    let copy = argv(&["cp", "--remove-destination", FETCHED_LOCK, &format!("{CLONE}/MODULE.bazel.lock")]);
+    must(sandbox, name, ExecUser::Uid(uid), &base_env(), Some("/"), &copy, SETUP_TIMEOUT).map(drop)
 }
 
 /// Adds `lines` to the restricted user's bazelrc, as that user. None of them holds a quote.
@@ -586,11 +602,10 @@ pub(crate) fn run_job(
         return refused(&format!("the fetch step failed: {why}"));
     }
     // The app's command takes no `--lockfile`: the fetch's lock is put in the clone.
-    if job.command.is_some() {
-        let copy = argv(&["cp", "--remove-destination", FETCHED_LOCK, &format!("{CLONE}/MODULE.bazel.lock")]);
-        if let Err(why) = must(sandbox, name, restricted, &env, Some("/"), &copy, SETUP_TIMEOUT) {
-            return refused(&format!("the fetched lock could not be placed: {why}"));
-        }
+    if job.command.is_some()
+        && let Err(why) = place_fetched_lock(sandbox, name, uid)
+    {
+        return refused(&format!("the fetched lock could not be placed: {why}"));
     }
     if let Some(bytes) = &faults
         && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
@@ -830,6 +845,10 @@ mod tests {
         /// The base commit cannot be found.
         no_base: bool,
         create_interrupted: bool,
+        /// A command whose words hold this text takes this long.
+        sleeps: Option<(&'static str, Duration)>,
+        /// The commands of the restricted user that have the proxy or run the checker, and what time each was given.
+        fetch_timeouts: std::cell::RefCell<Vec<(String, Duration)>>,
     }
 
     impl Fake {
@@ -852,6 +871,8 @@ mod tests {
                 create_fails: std::cell::Cell::new(0),
                 no_base: false,
                 create_interrupted: false,
+                sleeps: None,
+                fetch_timeouts: Default::default(),
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -882,9 +903,17 @@ mod tests {
             env: &[(String, String)],
             workdir: Option<&str>,
             argv: &[String],
-            _: Duration,
+            timeout: Duration,
         ) -> Result<ExecOutput, SandboxError> {
             self.calls.borrow_mut().push(Call::Exec { user, env: env.to_vec(), workdir: workdir.map(String::from), argv: argv.to_vec() });
+            if user != ExecUser::Root && (argv.iter().any(|a| a == CHECKER) || env.iter().any(|(k, _)| k == "HTTPS_PROXY")) {
+                self.fetch_timeouts.borrow_mut().push((argv.join(" "), timeout));
+            }
+            if let Some((part, long)) = self.sleeps
+                && argv.join(" ").contains(part)
+            {
+                std::thread::sleep(long);
+            }
             let ok = |stdout: &str| Ok(ExecOutput { status: 0, stdout: stdout.into(), stderr: String::new() });
             if let Some((part, status, stdout)) = self.fails
                 && argv.join(" ").contains(part)
@@ -1107,7 +1136,7 @@ mod tests {
         let deny = index_of(&calls, |c| *c == Call::SetNetwork(Network::None));
         let gate = index_of(&calls, is_gate);
         let remove = calls.iter().rposition(|c| matches!(c, Call::Remove(_))).unwrap();
-        assert!(create < provision && provision < npm && npm < fetch && fetch < deny && deny < gate && gate < remove, "{calls:?}");
+        assert!(create < provision && provision < fetch && fetch < npm && npm < deny && deny < gate && gate < remove, "{calls:?}");
         assert_eq!(remove, calls.len() - 1, "nothing after the destroy");
         let Call::Create(spec) = &calls[create] else { unreachable!() };
         assert_eq!(spec.network, Network::Registries(env.cfg.registries.clone()));
@@ -1495,8 +1524,6 @@ mod tests {
         let verify = format!("python3 -I {CHECKER} --verify {FETCH_TREE}");
         let order = [
             format!("find {CLONE} -name .npmrc -delete"),
-            format!("npm ci --ignore-scripts --prefix {CLONE}/tests/e2e"),
-            format!("npm ci --ignore-scripts --prefix {CLONE}"),
             format!("mkdir -p {FETCH_TREE}"),
             format!("chown 2001:2001 {FETCH_TREE}"),
             format!("python3 -I {CHECKER} --repo {CLONE} --base {FORK} --out {FETCH_TREE}"),
@@ -1506,6 +1533,10 @@ mod tests {
             "bazel build --nobuild --target_pattern_file=/opt/kiln/labels/host".into(),
             "bazel build --nobuild --platforms=//bazel/triples:wasm --target_pattern_file=/opt/kiln/labels/web".into(),
             verify,
+            "bazel shutdown".into(),
+            // The branch's files are read last: nothing of them is in the home while Bazel works with the network open.
+            format!("npm ci --ignore-scripts --prefix {CLONE}/tests/e2e"),
+            format!("npm ci --ignore-scripts --prefix {CLONE}"),
             "network None".into(),
             "sh -c printf '%s\\n' 'common --nofetch' >> /home/station/.bazelrc".into(),
         ];
@@ -1528,6 +1559,7 @@ mod tests {
             }
         }
         assert!(bazel > 5);
+        assert_eq!(list.iter().filter(|w| w.starts_with("npm ")).count(), 2, "{list:#?}");
         for call in &calls {
             if let Call::Exec { env, argv, .. } = call
                 && argv[0] == "npm"
@@ -1556,7 +1588,7 @@ mod tests {
                 assert_eq!((result.exit, result.out.as_str()), (1, line), "{step} {part} {after}");
                 let list = words(&fake.calls());
                 assert_eq!(list.iter().any(|w| w.starts_with("bazel fetch")), downloaded, "{list:#?}");
-                assert!(!list.iter().any(|w| w.contains(GATE_PY) || w == "echo" || w == "network None"), "{list:#?}");
+                assert!(!list.iter().any(|w| w.contains(GATE_PY) || w.starts_with("npm ") || w == "echo" || w == "network None"), "{list:#?}");
                 assert!(matches!(fake.calls().last(), Some(Call::Remove(_))));
             }
         }
@@ -1580,7 +1612,7 @@ mod tests {
             assert!(result.out.starts_with("REFUSED gate sandbox: the fetch step failed: "), "{part}: {}", result.out);
             let list = words(&fake.calls());
             assert!(!list.iter().any(|w| w.contains(GATE_PY)), "{part}");
-            if part != "bazel fetch" && part != "common --nofetch" {
+            if !["bazel fetch", "npm ci", "common --nofetch"].contains(&part) {
                 assert!(!list.iter().any(|w| w.starts_with("bazel fetch")), "{part}: {list:#?}");
             }
         }
@@ -1639,6 +1671,24 @@ mod tests {
         let line: &'static str = format!("FAIL fetch: {}\n", "x".repeat(3000)).leak();
         let fake = Fake { fails: Some(("check_fetch.py --repo", 1, line)), ..Fake::new() };
         assert_eq!(run(&fake, &env, &job("red")).out.len(), REASON_CHARS + 1);
+    }
+
+    #[test]
+    fn the_whole_fetch_has_one_deadline() {
+        let env = env();
+        let fake = Fake { sleeps: Some(("bazel mod deps", Duration::from_millis(50))), ..Fake::new() };
+        assert_eq!(run(&fake, &env, &job("red")).exit, 0);
+        let given = fake.fetch_timeouts.borrow().clone();
+        assert!(given.len() > 10, "{given:?}");
+        assert!(given.windows(2).all(|w| w[1].1 <= w[0].1), "each command gets what is left: {given:?}");
+        let slept = given.iter().position(|(c, _)| c == "bazel mod deps").unwrap();
+        assert!(given[slept + 1].1 <= FETCH_TIMEOUT - Duration::from_millis(50), "{given:?}");
+
+        let now = std::time::Instant::now();
+        assert_eq!(time_left(now + Duration::from_secs(5), now), Ok(Duration::from_secs(5)));
+        for spent in [now, now - Duration::from_secs(1)] {
+            assert_eq!(time_left(spent, now), Err(Stop::Failed("the fetch took longer than it may".into())));
+        }
     }
 
     #[test]
@@ -1750,6 +1800,7 @@ mod tests {
             }
             assert!(env.iter().all(|(k, _)| k != "DATABASE_URL"), "the fetch has no database");
         }
+        let fetches: Vec<&&Call> = fetches.iter().filter(|c| is_exec(c, "npm")).collect();
         let Call::Exec { argv, .. } = fetches[0] else { unreachable!() };
         assert_eq!(argv, &super::argv(&["npm", "ci", "--ignore-scripts", "--prefix", "/work/repo/tests/e2e"]));
         let Call::Exec { argv, .. } = fetches[1] else { unreachable!() };

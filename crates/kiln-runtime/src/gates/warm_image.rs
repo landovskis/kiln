@@ -445,8 +445,16 @@ fn hub_analyses() -> [(String, Vec<String>); 2] {
 /// `bazel fetch` alone misses the toolchains of the other configurations and every crate no target uses (the hubs' targets
 /// are tagged `manual`), so each configuration and every hub target is then analysed (`--nobuild`). `env` carries the
 /// proxy, unless the user's bazelrc does. It runs the tree's repository rules: a job's tree must have been checked.
-pub(crate) fn bazel_fetch(sandbox: &dyn Sandbox, name: &str, uid: u32, env: &[(String, String)], tree: &str) -> Result<(), Stop> {
-    let bazel = |command: &[String]| run(sandbox, name, ExecUser::Uid(uid), env, tree, command, FETCH_TIMEOUT);
+/// `time` says how long the next command may run, or why none may.
+pub(crate) fn bazel_fetch(
+    sandbox: &dyn Sandbox,
+    name: &str,
+    uid: u32,
+    env: &[(String, String)],
+    tree: &str,
+    time: &dyn Fn() -> Result<Duration, Stop>,
+) -> Result<(), Stop> {
+    let bazel = |command: &[String]| run(sandbox, name, ExecUser::Uid(uid), env, tree, command, time()?);
     for command in configuration_fetches() {
         bazel(&command)?;
     }
@@ -546,7 +554,7 @@ fn warm(sandbox: &dyn Sandbox, job: &WarmJob, commit: &str, name: &str) -> Resul
     for command in npm_fetches() {
         run(sandbox, name, user, &env, "/", &command, FETCH_TIMEOUT)?;
     }
-    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE)?;
+    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE, &|| Ok(FETCH_TIMEOUT))?;
 
     // No network from here on. If this cannot be shown, nothing is compiled.
     sandbox.set_network(name, &Network::None).map_err(|e| failed("the network could not be closed", e))?;

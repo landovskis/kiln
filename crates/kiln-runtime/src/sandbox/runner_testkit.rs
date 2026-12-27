@@ -175,7 +175,7 @@ impl Sandbox for Fake {
                 Some((status, stderr)) => ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() },
                 None => ExecOutput { status: 0, stdout: "provision: installing\n".to_string(), stderr: String::new() },
             }),
-            (ExecUser::Uid(_), "npm") => ok,
+            (ExecUser::Uid(_), "npm" | "cp") => ok,
             (ExecUser::Uid(_), "python3") => Ok(self.fetch_refused.map_or_else(
                 || ExecOutput { status: 0, stdout: String::new(), stderr: String::new() },
                 |line| ExecOutput { status: 1, stdout: format!("{line}\n"), stderr: String::new() },

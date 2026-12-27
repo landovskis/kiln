@@ -688,10 +688,13 @@ deploy loops read them unchanged.
 - **The checked fetch.** Bazel runs programs while it fetches (patch scripts, repository rules), so while the network is
   open it never works in the branch's tree. The sandbox starts from the warm image of the commit of `origin/<base>` that the
   branch forked from. `check_fetch.py` (from `factory_dir`) writes `/work/fetch`: that commit, with the branch's crate
-  specs and lock files checked and written anew. Kiln runs `bazel mod deps` there, verifies the tree, fetches, and verifies
-  it again; `npm ci --ignore-scripts` runs on the branch's own files. A branch the checker refuses fails the gate with its
-  `FAIL fetch:` line (a forgotten repin is one), and a station does not start on it. Afterwards the network is closed, Bazel
-  is told to download nothing (`common --nofetch`), and the gate gets the fetch's `MODULE.bazel.lock`.
+  specs and lock files checked and written anew. Kiln runs `bazel mod deps` there, verifies the tree, fetches, verifies it
+  again and shuts Bazel down; only then does `npm ci --ignore-scripts` run on the branch's own files. All of this has 30
+  minutes. A branch the checker refuses fails the gate with its `FAIL fetch:` line (a forgotten repin is one), and a station
+  does not start on it: the implement loop hands such an issue to a person, with the line. Afterwards the network is closed,
+  Bazel is told to download nothing (`common --nofetch`), and the gate and the product owner get the fetch's
+  `MODULE.bazel.lock`. The test-writer and the implementer keep the branch's own lock, since their commits come back from
+  their clone.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.

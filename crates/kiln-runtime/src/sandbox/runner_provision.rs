@@ -18,7 +18,7 @@ use crate::config::station_key;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
     BROWSERS, CLONE, MAIN_MOUNT, NOFETCH, PROVISION_PATH, SETUP_TIMEOUT, Stop, TILES_MOUNT, add_to_bazelrc, argv, checker_mount, fetch_dependencies, must,
-    must_provision, must_reach_database, place_workspace,
+    must_provision, must_reach_database, place_fetched_lock, place_workspace,
 };
 use crate::gates::warm_image::{WarmImages, create_warm};
 use crate::proxy::DEFAULT_TUNNEL_PORT;
@@ -77,6 +77,10 @@ pub(crate) struct Provisioned {
     /// What the scan of the station's output looks for.
     pub keys: KeyForms,
 }
+
+/// How the reason of a provisioning the checker refused begins. It would refuse the same head again: the implement loop
+/// gives such an issue to a person.
+pub(crate) const FETCH_REFUSED: &str = "REFUSED provisioning: FAIL fetch: ";
 
 /// A refused provisioning: the reason the caller shows (redacted, clipped) and the fixed detail for the attempt row.
 fn refuse(step: &str, why: &str, secrets: &[String]) -> (String, String) {
@@ -149,6 +153,11 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     // The clone belongs to the restricted user from here (links are not followed).
     root("the clone's owner", &["chown".to_string(), "-R".into(), "-h".into(), owner, CLONE.to_string()], SETUP_TIMEOUT)?;
     fetch_dependencies(sandbox, name, uid, &base).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
+    // The product owner builds and runs the app and exports no commits, so it is given the lock the fetch wrote. A writer's
+    // commits come from its clone, which stays as the branch has it.
+    if job.station == Station::ProductOwner {
+        place_fetched_lock(sandbox, name, uid).map_err(|why| stopped_or_refused("the fetched lock", why, secrets))?;
+    }
     if interrupted() {
         return Err(interrupted_run());
     }
@@ -192,6 +201,7 @@ mod tests {
     use crate::implement::accept_verdict::OWNER_SCHEMA;
     use crate::implement::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
     use crate::sandbox::runner::{StationRun, run_station};
+    use crate::sandbox::runner_provision::FETCH_REFUSED;
     use crate::sandbox::runner_testkit::{
         API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
@@ -350,9 +360,9 @@ mod tests {
             "root provision gate".into(),
             "root chown".into(),
             "root find".into(),
-            "user npm".into(),
             "user python3".into(),
             "user bazel".into(),
+            "user npm".into(),
             "network provider and crates".into(),
             "user sh unknown".into(),
             "root pg_isready".into(),
@@ -626,12 +636,37 @@ mod tests {
     }
 
     #[test]
+    fn only_the_product_owner_is_given_the_fetchs_lock() {
+        let copy = "cp --remove-destination /work/fetch/MODULE.bazel.lock /work/repo/MODULE.bazel.lock";
+        for (station, role) in [(Station::ProductOwner, Role::App), (Station::Implement, Role::Gate), (Station::TestWriter, Role::Gate)] {
+            let (_dir, store) = new_store();
+            let fake = implementer_fake();
+            run_provisioned(&fake, &store, station, role);
+            let copies: Vec<ExecUser> = fake
+                .calls()
+                .into_iter()
+                .filter_map(|c| if let Call::Exec { user, argv, .. } = c { (argv.join(" ") == copy).then_some(user) } else { None })
+                .collect();
+            // The writers' commits come back from their clone, so it stays as the branch has it.
+            let expected = if station == Station::ProductOwner { vec![ExecUser::Uid(cfg().restricted_uid)] } else { vec![] };
+            assert_eq!(copies, expected, "{station:?}");
+        }
+        let (_dir, store) = new_store();
+        let mut fake = implementer_fake();
+        fake.exec_fails = Some(("cp".into(), 1));
+        let run = run_provisioned(&fake, &store, Station::ProductOwner, Role::App);
+        assert!(reason(&run).starts_with("REFUSED provisioning: cp exited 1"), "{}", reason(&run));
+        assert!(!labels(&fake).contains(&"user claude".to_string()));
+    }
+
+    #[test]
     fn a_station_whose_branch_the_checker_refuses_never_starts() {
         let (_dir, store) = new_store();
         let mut fake = implementer_fake();
         fake.fetch_refused = Some("FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin");
         let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
         assert_eq!(reason(&run), "REFUSED provisioning: FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin");
+        assert!(reason(&run).starts_with(FETCH_REFUSED), "the implement loop knows it by this");
         let list = labels(&fake);
         assert!(!list.iter().any(|l| l == "user bazel" || l == "user claude"), "{list:#?}");
     }
@@ -648,7 +683,7 @@ mod tests {
         let list = labels(&fake);
         let (bazel, npm, provider, claude) =
             (position(&list, "user bazel"), position(&list, "user npm"), position(&list, "network provider and crates"), position(&list, "user claude"));
-        assert!(npm < bazel && bazel < provider && provider < claude, "{list:#?}");
+        assert!(bazel < npm && npm < provider && provider < claude, "{list:#?}");
         // The names the transition is asked about are the sandbox's own.
         let names: std::collections::HashSet<String> =
             fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(n, _) = c { Some(n) } else { None }).collect();
