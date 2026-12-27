@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,8 +85,8 @@ def test_judge_kept_passes_the_same_tests_and_more() -> None:
 
 
 def test_judge_kept_names_the_gone_and_the_ignored() -> None:
-    listed = {"a", "b", "doc x::f - item (line 3)"}
-    results = {"b": "ignored", "doc x::f - item (line 9)": "ok"}
+    listed = {"a", "b"}
+    results = {"b": "ignored"}
     assert gate.judge_kept(listed, set(), results) == ["Rust: the test a is gone", "Rust: the test b is ignored"]
 
 
@@ -286,3 +288,359 @@ def test_gate_has_no_tests_or_faults_step(name: str, repo: Repo, capsys: pytest.
         gate.main(args)
     assert stopped.value.code == 2
     assert f"invalid choice: '{name}'" in capsys.readouterr().err
+
+
+# ---- red and green under Bazel ----
+
+UNIT = "//crates/x:unit"
+RULES = "//bazel:all_test_0"
+QUERY = "tests(//crates/... + //bazel:all)"
+OLD = {UNIT: {"old": "ok"}, RULES: "script"}
+NEW_FAILING = {UNIT: {"old": "ok", "new": "failed"}, RULES: "script"}
+NEW_PASSING = {UNIT: {"old": "ok", "new": "ok"}, RULES: "script"}
+
+
+class FakeBazel:
+    """A runner whose Bazel reports what the checked-out commit's `tests.json` says, in the events and logs Bazel writes
+    (testdata/bep/): a target is a dict of its tests, or "script" (a test that is no libtest binary), "script-failed",
+    "abort", "skipped" or "not_built". Each run writes its logs to the same paths, so a late read finds another run's."""
+
+    def __init__(self, logs: Path) -> None:
+        self.logs = logs
+        self.calls: list[list[str]] = []
+        self.locks: list[tuple[list[str], str]] = []
+        self.fails: dict[str, tuple[int, str]] = {}  # by a part of the command
+
+    def __call__(self, cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        self.calls.append(cmd)
+        repo = cwd.parent.parent if cwd.name == "e2e" else cwd
+        if cmd[0] in ("bazel", "just") and (repo / "MODULE.bazel.lock").is_file():
+            self.locks.append((cmd, (repo / "MODULE.bazel.lock").read_text(encoding="utf-8")))
+        for part, answer in self.fails.items():
+            if part in " ".join(cmd):
+                return answer
+        if cmd[0] == "npx":
+            Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text('{"suites": []}', encoding="utf-8")
+            return 0, ""
+        if cmd[:2] == ["bazel", "query"]:
+            out = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--output_file="))
+            Path(out).write_text("".join(f"{label}\n" for label in self._tests(repo)), encoding="utf-8")
+            return 0, "Loading: 0 packages loaded\n"
+        if cmd[:2] == ["bazel", "test"]:
+            return self._test(cmd, repo)
+        return 0, ""
+
+    @staticmethod
+    def _tests(repo: Path) -> dict:
+        return json.loads((repo / "tests.json").read_text(encoding="utf-8"))
+
+    def _test(self, cmd: list[str], repo: Path) -> tuple[int, str]:
+        events_file = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--build_event_json_file=")))
+        shutil.rmtree(self.logs, ignore_errors=True)
+        events, code = [], 0
+        for number, (label, tests) in enumerate(self._tests(repo).items()):
+            completed = {"targetCompleted": {"label": label}}
+            if tests == "skipped":
+                events.append({"id": completed, "aborted": {"reason": "SKIPPED"}})
+                continue
+            if tests == "not_built":
+                events.append({"id": completed, "completed": {"failureDetail": {}}})
+                code = 1
+                continue
+            status, body = "PASSED", self._log(tests, cmd)
+            if tests == "abort":  # it aborts in a test, so it lists and then fails to report
+                if "--test_arg=--list" in cmd:
+                    body = "0 tests, 0 benchmarks\n"
+                else:
+                    status, body = "FAILED", "running 2 tests\n"
+            elif tests == "script-failed" or (isinstance(tests, dict) and "failed" in tests.values() and "--test_arg=--list" not in cmd):
+                status = "FAILED"
+            code = code or (3 if status == "FAILED" else 0)
+            log = self.logs / str(number) / "test.log"
+            log.parent.mkdir(parents=True)
+            log.write_text(f"Executing tests from {label}\n{body}", encoding="utf-8")
+            result = {"status": status, "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}]}
+            events += [
+                {"id": completed, "completed": {"success": True}},
+                {"id": {"testResult": {"label": label}}, "testResult": result},
+                {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}},
+            ]
+        events.append({"id": {"buildFinished": {}}, "finished": {}})
+        events_file.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+        return code, ""
+
+    @staticmethod
+    def _log(tests: object, cmd: list[str]) -> str:
+        if not isinstance(tests, dict):
+            return ""
+        if "--test_arg=--list" in cmd:
+            names = [n for n, o in tests.items() if o == "ignored" or "--test_arg=--ignored" not in cmd]
+            return "".join(f"{n}: test\n" for n in names) + f"\n{len(names)} tests, 0 benchmarks\n"
+        words = {"ok": "ok", "failed": "FAILED", "ignored": "ignored"}
+        lines = "".join(f"test {n} ... {words[o]}\n" for n, o in tests.items())
+        passed, failed, ignored = (sum(o == kind for o in tests.values()) for kind in ("ok", "failed", "ignored"))
+        verdict = "FAILED" if failed else "ok"
+        summary = f"test result: {verdict}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out"
+        return f"running {len(tests)} tests\n{lines}\n{summary}\n"
+
+    def of(self, command: str) -> list[list[str]]:
+        return [cmd for cmd in self.calls if cmd[:2] == ["bazel", command]]
+
+
+@pytest.fixture
+def bazel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBazel:
+    monkeypatch.setenv("DATABASE_URL", "postgres://unused")
+    return FakeBazel(tmp_path / "testlogs")
+
+
+def commit_tests(repo: Repo, tests: dict, files: dict[str, str | None] | None = None) -> str:
+    return repo.commit({"tests.json": json.dumps(tests), **(files or {})})
+
+
+def red_report(repo: Repo, bazel: FakeBazel, before: dict, after: dict, files: dict[str, str | None] | None = None) -> gate.Report:
+    base = commit_tests(repo, before, {"MODULE.bazel.lock": "committed\n"})
+    commit_tests(repo, after, {"crates/x/src/lib.rs": "// changed\n"} if files is None else files)
+    return gate.Gate(repo.root, runner=bazel).red(base)
+
+
+def green_report(repo: Repo, bazel: FakeBazel, at_red: dict, at_head: dict, lockfile: Path | None = None) -> tuple[gate.Report, str]:
+    base = commit_tests(repo, OLD, {"MODULE.bazel.lock": "committed\n"})
+    red = commit_tests(repo, at_red, {"tests/e2e/tests/a.spec.ts": "x\n"})
+    commit_tests(repo, at_head, {"crates/x/src/lib.rs": "// done\n"})
+    return gate.Gate(repo.root, runner=bazel, lockfile=lockfile).green(base, red), base
+
+
+def test_red_passes_a_new_failing_test_and_names_it(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, NEW_FAILING)
+    assert (report.problems, report.new_tests) == ([], [f"{UNIT}::new"])
+
+
+def test_red_lists_base_and_head_then_runs_head(repo: Repo, bazel: FakeBazel) -> None:
+    red_report(repo, bazel, OLD, NEW_FAILING)
+    asked = [[a for a in cmd if a.startswith("--test_arg")] for cmd in bazel.of("test")]
+    listing, ignored = ["--test_arg=--list"], ["--test_arg=--list", "--test_arg=--ignored"]
+    assert asked == [listing, ignored, listing, ignored, []]
+    for cmd in bazel.of("test"):
+        assert {"--keep_going", "--config=erase", "--nocache_test_results"} <= set(cmd)
+        assert cmd[-2:] == list(gate.BAZEL_TARGETS)
+    assert [cmd[-1] for cmd in bazel.of("query")] == [QUERY, QUERY]
+
+
+def test_red_runs_the_completeness_check_and_reports_its_failure(repo: Repo, bazel: FakeBazel) -> None:
+    bazel.fails["bazel_complete.py"] = (1, "crates/x: tests in src/ and no cityloom_unit_test\n")
+    report = red_report(repo, bazel, OLD, NEW_FAILING)
+    assert report.problems == ["`scripts/ci/bazel_complete.py` fails: crates/x: tests in src/ and no cityloom_unit_test"]
+
+
+@pytest.mark.parametrize("path", ["crates/x/src/lib.rs", "crates/x/BUILD.bazel", "crates/x/defs.bzl", "third_party/crates.lock"])
+def test_red_judges_rust_after_a_change_to_what_builds_it(repo: Repo, bazel: FakeBazel, path: str) -> None:
+    assert red_report(repo, bazel, OLD, NEW_FAILING, {path: "x\n"}).new_tests == [f"{UNIT}::new"]
+
+
+def test_red_without_such_a_change_runs_no_tests(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, NEW_FAILING, {"README.md": "x\n"})
+    assert bazel.of("test") == []
+    assert report.problems == ["the red commit adds no test"]
+
+
+def test_red_refuses_a_target_gone_even_with_no_test_names(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, {UNIT: {"old": "ok", "new": "failed"}})
+    assert report.problems == [f"Rust: the test target {RULES} is gone"]
+
+
+@pytest.mark.parametrize(
+    ("tests", "problem"),
+    [
+        ({UNIT: "not_built", RULES: "script"}, "Rust: the tests do not compile at the red commit"),
+        ({**NEW_FAILING, "//crates/y:unit": "skipped"}, "Rust: the test target //crates/y:unit is skipped"),
+    ],
+)
+def test_red_fails_what_did_not_run(repo: Repo, bazel: FakeBazel, tests: dict, problem: str) -> None:
+    report = red_report(repo, bazel, OLD, tests)
+    assert [p for p in report.problems if p.startswith(problem)], report.problems
+
+
+def test_red_reads_a_recorded_build_error_as_tests_that_do_not_compile(
+    repo: Repo, bazel: FakeBazel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unit = "//crates/transit/cityloom_transitmodel:unit"
+    tests = bazel._test
+
+    def recorded(cmd: list[str], checkout: Path) -> tuple[int, str]:
+        if "new" not in (checkout / "tests.json").read_text(encoding="utf-8"):
+            return tests(cmd, checkout)
+        events = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--build_event_json_file="))
+        shutil.copy(Path(gate.__file__).parent / "testdata" / "bep" / "build-error.json", events)
+        return 1, ""
+
+    monkeypatch.setattr(bazel, "_test", recorded)
+    report = red_report(repo, bazel, {unit: {"old": "ok"}}, {unit: {"new": "failed"}})
+    assert report.problems[0].startswith("Rust: the tests do not compile at the red commit: add the new API")
+
+
+def test_red_takes_a_target_that_fails_without_naming_a_test_for_no_proof(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, {**OLD, "//crates/y:unit": "abort"})
+    assert report.new_tests == []
+    assert report.problems == ["Rust: //crates/y:unit fails without naming a test (a timeout, an abort or its own check)"]
+
+
+def test_red_fails_a_rule_test_that_fails(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, {**OLD, RULES: "script-failed"})
+    assert (report.problems, report.new_tests) == ([f"Rust: {RULES} fails in the listing"], [])
+
+
+def test_red_refuses_an_old_test_now_ignored_and_a_new_one_that_passes(repo: Repo, bazel: FakeBazel) -> None:
+    report = red_report(repo, bazel, OLD, {UNIT: {"old": "ignored", "new": "ok"}, RULES: "script"})
+    assert report.problems == [
+        f"Rust: the new test {UNIT}::new already passes: it does not prove the change",
+        f"Rust: the test {UNIT}::old is ignored",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("listed", "run", "problem"),
+    [
+        (
+            {"old": "ok", "new": "failed", "quiet": "failed"},
+            {"old": "ok", "new": "failed"},
+            f"Rust: the test {UNIT}::quiet is listed but did not run",
+        ),
+        (
+            {"old": "ok", "new": "failed"},
+            {"old": "ok", "new": "failed", "forged": "failed"},
+            f"Rust: the test {UNIT}::forged ran but was not listed",
+        ),
+    ],
+)
+def test_red_holds_the_run_to_the_listing(
+    repo: Repo, bazel: FakeBazel, monkeypatch: pytest.MonkeyPatch, listed: dict, run: dict, problem: str
+) -> None:
+    log = bazel._log
+    monkeypatch.setattr(
+        bazel, "_log", lambda tests, cmd: log((listed if "--test_arg=--list" in cmd else run) if tests == listed else tests, cmd)
+    )
+    report = red_report(repo, bazel, OLD, {UNIT: listed, RULES: "script"})
+    assert report.problems == [problem]
+
+
+def test_red_refuses_a_base_whose_tests_cannot_be_listed(repo: Repo, bazel: FakeBazel) -> None:
+    with pytest.raises(gate.Refused, match="cannot list the tests at"):
+        red_report(repo, bazel, {UNIT: "not_built"}, NEW_FAILING)
+    assert repo.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_red_reports_what_the_reader_cannot_read(repo: Repo, bazel: FakeBazel, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A branch's BUILD file can make a test flaky or sharded, which gives one target several results."""
+    tests = bazel._test
+
+    def twice(cmd: list[str], checkout: Path) -> tuple[int, str]:
+        code, out = tests(cmd, checkout)
+        if "new" in (checkout / "tests.json").read_text(encoding="utf-8"):
+            events = Path(next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--build_event_json_file=")))
+            lines = events.read_text(encoding="utf-8").splitlines()
+            events.write_text("\n".join(lines[:2] + lines[1:]) + "\n", encoding="utf-8")
+        return code, out
+
+    monkeypatch.setattr(bazel, "_test", twice)
+    report = red_report(repo, bazel, OLD, NEW_FAILING)
+    assert [p for p in report.problems if "more than one testResult" in p], report.problems
+
+
+def test_red_reports_a_target_that_is_no_test_and_does_not_build(repo: Repo, bazel: FakeBazel, monkeypatch: pytest.MonkeyPatch) -> None:
+    tests = bazel._test
+
+    def broken_binary(cmd: list[str], checkout: Path) -> tuple[int, str]:
+        code, out = tests(cmd, checkout)
+        if "new" in (checkout / "tests.json").read_text(encoding="utf-8"):
+            return 1, "ERROR: //crates/x:x does not build\n"
+        return code, out
+
+    monkeypatch.setattr(bazel, "_test", broken_binary)
+    report = red_report(repo, bazel, OLD, NEW_FAILING)
+    assert report.problems == ["Rust: `bazel test` exits 1 with no test target at fault: ERROR: //crates/x:x does not build"]
+
+
+@pytest.mark.parametrize(
+    ("command", "answer"),
+    [("bazel query", (127, "bazel: command not found")), ("bazel test", (127, "x")), ("bazel test", (2, "ERROR: bad flag"))],
+)
+def test_red_refuses_when_bazel_cannot_run(repo: Repo, bazel: FakeBazel, command: str, answer: tuple[int, str]) -> None:
+    bazel.fails[command] = answer
+    with pytest.raises(gate.Refused, match="could not run"):
+        red_report(repo, bazel, OLD, NEW_FAILING)
+
+
+def test_green_passes_and_runs_what_ci_runs(repo: Repo, bazel: FakeBazel) -> None:
+    report, base = green_report(repo, bazel, NEW_FAILING, NEW_PASSING)
+    assert report.problems == []
+    listings = [cmd for cmd in bazel.of("test") if "--test_arg=--list" in cmd]
+    run = bazel.of("test")[-1]
+    assert len(listings) == 4 and "--test_arg=--list" not in run
+    assert {"--config=ci", "--config=erase", "--nocache_test_results"} <= set(run)
+    wasm = ["bazel", "build", "--config=ci", "--config=erase", "--platforms=//bazel/triples:wasm", *gate.WASM_TARGETS]
+    assert bazel.of("build") == [wasm]
+    assert all("--config=erase" in cmd for cmd in bazel.of("test") + bazel.of("build"))
+    assert ["just", "format-check"] in bazel.calls
+    assert ["scripts/check-version.sh", "--unchanged", base] in bazel.calls
+    assert [cmd for cmd in bazel.calls if cmd[-1] == "scripts/ci/bazel_complete.py"]
+
+
+@pytest.mark.parametrize(
+    ("at_head", "problems"),
+    [
+        (NEW_FAILING, [f"Rust: {UNIT}::new fails"]),
+        ({UNIT: {"old": "ok"}, RULES: "script"}, [f"Rust: the test {UNIT}::new is gone"]),
+        ({UNIT: {"old": "ok", "new": "ignored"}, RULES: "script"}, [f"Rust: the test {UNIT}::new is ignored"]),
+        ({UNIT: {"old": "ok", "new": "ok"}}, [f"Rust: the test target {RULES} is gone"]),
+        ({UNIT: {"old": "ok", "new": "ok"}, RULES: "script-failed"}, [f"Rust: {RULES} fails in the listing"]),
+        ({UNIT: {"old": "ok", "new": "ok"}, RULES: "skipped"}, [f"Rust: the test target {RULES} is skipped: its tests did not run"]),
+        ({UNIT: "not_built", RULES: "script"}, [f"Rust: the tests do not compile with warnings denied: {UNIT}"]),
+    ],
+)
+def test_green_refuses(repo: Repo, bazel: FakeBazel, at_head: dict, problems: list[str]) -> None:
+    assert green_report(repo, bazel, NEW_FAILING, at_head)[0].problems == problems
+
+
+def test_green_reports_the_wasm_build_and_the_completeness_check(repo: Repo, bazel: FakeBazel) -> None:
+    bazel.fails["bazel build"] = (1, "error[E0425]: cannot find value\n")
+    bazel.fails["bazel_complete.py"] = (1, "no BUILD.bazel\n")
+    assert green_report(repo, bazel, NEW_FAILING, NEW_PASSING)[0].problems == [
+        "`scripts/ci/bazel_complete.py` fails: no BUILD.bazel",
+        "the wasm32 build fails: error[E0425]: cannot find value",
+    ]
+
+
+def test_bazel_and_the_recipes_see_the_lockfile_and_the_worktree_is_left_clean(repo: Repo, bazel: FakeBazel, tmp_path: Path) -> None:
+    lock = tmp_path / "fetched.lock"
+    lock.write_text("fetched\n", encoding="utf-8")
+    report, _ = green_report(repo, bazel, NEW_FAILING, NEW_PASSING, lockfile=lock)
+    assert report.problems == []
+    assert {text for _, text in bazel.locks} == {"fetched\n"}
+    assert {"query", "test", "build", "server", "format-check"} <= {cmd[1] for cmd, _ in bazel.locks}
+    assert (repo.root / "MODULE.bazel.lock").read_text(encoding="utf-8") == "committed\n"
+    assert repo.git("status", "--porcelain") == ""
+
+
+def test_a_lockfile_that_is_not_there_is_refused(repo: Repo, tmp_path: Path) -> None:
+    repo.commit({"a.txt": "a"})
+    done = cli(repo, CHECKOUT, "red", "--base", "HEAD", "--lockfile", str(tmp_path / "none"))
+    assert done.returncode == 2
+    assert done.stdout.startswith("REFUSED red gate: --lockfile is not a file: ")
+
+
+def test_resolved_reports_a_build_file_changed_by_more_than_the_branchs_change(repo: Repo) -> None:
+    base, old = rebased(repo, {"src/lib.rs": LIB + "#[test]\nfn branch_test() {}\n", "crates/x/BUILD.bazel": "x()\n"})
+    assert resolved(repo, base, old) == ["crates/x/BUILD.bazel: differs from main by more than the branch's own change"]
+
+
+def test_gate_targets_match_bazel_sh() -> None:
+    root = os.environ.get("CITYLOOM_ROOT")
+    if not root:
+        pytest.skip("set CITYLOOM_ROOT to a cityloom checkout to run this test")
+    script = (Path(root) / "scripts" / "ci" / "bazel.sh").read_text(encoding="utf-8")
+    tests = script.split("  tests)", 1)[1].split(";;", 1)[0]
+    assert tuple(re.findall(r"//[\w/]+(?:\.\.\.|:\w+)", "".join(re.findall(r"targets\+?=\([^)]*\)", tests)))) == gate.BAZEL_TARGETS
+    wasm = script.split("  wasm)", 1)[1].split(";;", 1)[0]
+    listed = re.search(r"targets=\((//[^)]*)\)", wasm)
+    assert tuple(listed.group(1).split()) == gate.WASM_TARGETS
+    assert "--platforms=//bazel/triples:wasm" in wasm

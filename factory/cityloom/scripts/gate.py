@@ -15,15 +15,23 @@ the branch (ci.py).
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
 before still passes, none newly ignored. A new test that already passes proves nothing and is refused, as is a red commit
-with no new test. It lists the tests at the base by checking the base out in the same worktree (one target directory,
-built incrementally) and comes back to where it started; what cargo rewrote on either side of that (a stale Cargo.lock)
-is thrown away, and a worktree it cannot leave as it was is refused (green lists another commit the same way).
+with no new test. The tests are those of `BAZEL_TARGETS`, each named `<label>::<name>` and read from Bazel's build event
+file and test logs (bazel_results.py): a test target that `bazel query` names and that is skipped or not built fails the
+gate, one that is gone since the base does too (some have no test names), and one that fails without naming a test proves
+nothing. It lists the tests at the base by checking the base out in the same worktree (one output base, built
+incrementally) and at HEAD before it runs any, and comes back to where it started; what Bazel rewrote on either side of
+that (a stale MODULE.bazel.lock) is thrown away, and a worktree it cannot leave as it was is refused (green lists another
+commit the same way).
 
-The green gate passes a head when every test passes, built as CI builds it (RUSTFLAGS=-D warnings), formatting and the
-version line is the base's, and nothing the test-writer owns changed since the red commit: no test file
-(`is_test_file`), no `#[cfg(test)]` block, and nothing else of the guarded set (`is_guarded`: the checks and the factory
-itself). Text alone cannot show a test switched off from outside it, so it also lists the Rust tests at the red commit
-and asks that the head run every one, none ignored that was not ignored there (a doctest by its item, not its line).
+The green gate passes a head when every test passes, built as CI builds it (`--config=ci`, warnings denied), the wasm
+type-check passes, formatting and the version line is the base's, and nothing the test-writer owns changed since the red
+commit: no test file (`is_test_file`), no `#[cfg(test)]` block, and nothing else of the guarded set (`is_guarded`: the
+checks and the factory itself). Text alone cannot show a test switched off from outside it, so it also lists the tests at
+the red commit and asks that the head have every test target and run every test, none ignored that was not ignored there.
+
+Red and green also run `scripts/ci/bazel_complete.py`, which finds tests that no Bazel target runs, and pass
+`--config=erase` to every Bazel build and test (`bazel query` knows no such config). With `--lockfile <file>` that file is
+MODULE.bazel.lock while Bazel runs, the `just` recipes too, and the commit's is put back after each run.
 
 The docs gate is the documentation flow's, which has no red commit: it passes a head when every file the branch changes
 is documentation (the `docs` rule of scripts/ci/spec-map.json) and none is guarded or the site's configuration,
@@ -52,10 +60,8 @@ a file declared for tests is the branch's where main left it alone, main's where
 the same, and otherwise differs from main's by the same lines added and removed as the branch's own change (git's
 minimal diff, so a line moved counts), or is what `git merge-file` makes of the two with no conflict, with the mode the
 branch's change gives it. A file's inner `cfg` and `cfg_attr` attributes count with its test code. So judged too, for
-this gate alone, are what else decides what a check runs (`RESOLVED_CHECKS`); of each other Cargo.toml only the test
-switches are, each three ways by itself (read with tomllib; without it, a Cargo.toml that is neither a side's nor git's
-clean merge, its version line aside, is refused). No file changed from main's holds a conflict marker, and one that is neither side's is an
-ordinary file of UTF-8 text; and the version line is the new base's. It reads the history as it was made: replace refs
+this gate alone, are what else decides what a check runs (`RESOLVED_CHECKS`). No file changed from main's holds a
+conflict marker, and one that is neither side's is an ordinary file of UTF-8 text; and the version line is the new base's. It reads the history as it was made: replace refs
 are off, and a grafts file is refused. It runs no test: the flow's own gates follow it.
 
 The red proof is run at an earlier commit than HEAD, and the green gate compares from the last red commit, so each red
@@ -70,8 +76,9 @@ verdict do not.
 Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no
 database, a verdict file that cannot be read as JSON, a
 scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
-`--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, a Cargo.toml it
-needs tomllib to read and has none, or a history git cannot read; for red and green, a listing cargo cannot give).
+`--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, or a history git
+cannot read; for red and green, a listing Bazel cannot give at the base or the red commit, a Bazel that cannot run, or a
+`--lockfile` that is not a file).
 Standard library only; test_gate.py tests it, and test_accept.py the shared lists and modes of accept-scope.
 """
 
@@ -81,35 +88,39 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import takewhile
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
-try:
-    import tomllib  # Python 3.11 and later; without it a hand-resolved Cargo.toml is refused, never passed unread
-except ImportError:
-    tomllib = None
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import accept  # noqa: E402
+import bazel_results  # noqa: E402
 import ci  # noqa: E402
 from ci import glob, rule_for  # noqa: E402
+from bazel_results import ITSELF, Target, read_events  # noqa: E402
 from rust_text import code_mask, item_end, test_items  # noqa: E402
 
-# What `just test` runs (the served repository's justfile is the source).
-CARGO_TEST = ["cargo", "test", "--workspace", "--features", "cityloom_server/test-provider"]
-WASM_BUILD = [
-    "cargo", "build", "--target", "wasm32-unknown-unknown", "--workspace",
-    "--exclude", "cityloom_server", "--exclude", "citymodel_builder",
-]
+# What CI tests (`scripts/ci/bazel.sh tests`) and type-checks for wasm (`scripts/ci/bazel.sh wasm`): test_gate.py holds
+# these to that script.
+BAZEL_TARGETS = ("//crates/...", "//bazel:all")
+WASM_TARGETS = (
+    "//crates/cityloom_editor:web",
+    "//crates/cityloom_report_pdf:web",
+    "//crates/cycling/cityloom_cyclemodel:web",
+    "//crates/transit/cityloom_transitmodel:web",
+)
+# Finds the tests that no Bazel target runs.
+BAZEL_COMPLETE = "scripts/ci/bazel_complete.py"
+LOCKFILE = "MODULE.bazel.lock"
 
 # Only the test-writer writes these: the tests, their fixtures, which tier runs a spec and which specs a change runs.
 TEST_FILES = (
@@ -223,56 +234,6 @@ def is_test_file(path: str) -> bool:
 
 def is_guarded(path: str) -> bool:
     return any(glob(p, path) for p in GUARDED)
-
-
-# ---- cargo's output -------------------------------------------------------------------------------------------------
-
-_RUNNING = re.compile(r"^\s+Running (.+?) \((.+)\)\s*$")
-_DOCTESTS = re.compile(r"^\s+Doc-tests (\S+)\s*$")
-_LISTED = re.compile(r"^(.+): (?:test|benchmark)$")
-_RESULT = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b")
-_HASH = re.compile(r"-[0-9a-f]{16}$")
-
-
-def _binary(line: str) -> Optional[str]:
-    """The test binary a `Running` or `Doc-tests` line starts, by crate and source, without the build's hash."""
-    running = _RUNNING.match(line)
-    if running:
-        source, path = running.groups()
-        return f"{_HASH.sub('', Path(path).name)} {source}"
-    doc = _DOCTESTS.match(line)
-    if doc:
-        return f"doc {doc.group(1)}"
-    return None
-
-
-def cargo_listing(output: str) -> set:
-    """Every test `cargo test -- --list` names, as `<binary>::<name>`."""
-    tests, binary = set(), None
-    for line in output.splitlines():
-        binary = _binary(line) or binary
-        listed = _LISTED.match(line)
-        if binary and listed:
-            tests.add(f"{binary}::{listed.group(1)}")
-    return tests
-
-
-def cargo_results(output: str) -> Dict[str, str]:
-    """Every test a `cargo test` run reports, as `<binary>::<name>`, with `ok`, `failed` or `ignored`."""
-    results, binary = {}, None
-    for line in output.splitlines():
-        binary = _binary(line) or binary
-        result = _RESULT.match(line)
-        if binary and result:
-            name = result.group(1)
-            if name.endswith(" - should panic"):
-                name = name[: -len(" - should panic")]
-            results[f"{binary}::{name}"] = {"ok": "ok", "FAILED": "failed", "ignored": "ignored"}[result.group(2)]
-    return results
-
-
-def did_not_compile(code: int, output: str) -> bool:
-    return code != 0 and bool(re.search(r"^error(\[E\d+\])?: (?!test failed|\d+ targets? failed)", output, re.M))
 
 
 # ---- Playwright's output --------------------------------------------------------------------------------------------
@@ -417,29 +378,33 @@ def judge_red(before: set, red: Dict[str, Optional[str]], kind: str) -> Tuple[Li
     return problems, new
 
 
-# A doctest's line, and how it is built, which only a run says (`--list` does not).
-_DOC_PLACE = re.compile(r" \(line \d+\)(?: - compile(?: fail)?)?$")
-
-
-def _same_test(name: str) -> str:
-    """A test's name as a listing and a later run of changed code both give it: a doctest by its item alone."""
-    return _DOC_PLACE.sub("", name) if name.startswith("doc ") else name
-
-
 def newly_ignored(listed: set, ignored: set, results: Dict[str, str]) -> List[str]:
-    """The tests an earlier commit listed that a run ignores more of than were ignored there (`ignored`)."""
-    there_before, skipped_before = set(map(_same_test, listed)), Counter(map(_same_test, ignored))
-    skipped = Counter(_same_test(name) for name, outcome in results.items() if outcome == "ignored")
-    return sorted(name for name, count in skipped.items() if name in there_before and count > skipped_before[name])
+    """The tests an earlier commit listed that a run ignores and that were not ignored there (`ignored`)."""
+    return sorted(name for name, outcome in results.items() if outcome == "ignored" and name in listed and name not in ignored)
 
 
 def judge_kept(listed: set, ignored: set, results: Dict[str, str]) -> List[str]:
     """The problems of a run against the tests an earlier commit listed (`ignored` of them ignored there): each of them
-    still runs, as often, and none is newly ignored."""
-    before, there = Counter(map(_same_test, listed)), Counter(map(_same_test, results))
-    gone = {name for name, count in before.items() if there[name] < count}
-    skipped = set(newly_ignored(listed, ignored, results)) - gone
+    still runs, and none is newly ignored."""
+    gone = listed - set(results)
+    skipped = set(newly_ignored(listed, ignored, results))
     return [f"Rust: the test {name} is {'gone' if name in gone else 'ignored'}" for name in sorted(gone | skipped)]
+
+
+def _label_of(test: str) -> str:
+    return test.split("::", 1)[0]
+
+
+def _targets_gone(before: set, now: set) -> List[str]:
+    """A target can hold tests with no names (those of //bazel:all), so the targets are compared as the names are."""
+    return [f"Rust: the test target {label} is gone" for label in sorted(before - now)]
+
+
+def _unlike_listing(listed: set, results: Dict[str, str], known: set) -> List[str]:
+    """The tests a run and the listing of the same commit do not agree on, but those of `known`, judged elsewhere."""
+    unrun = [f"Rust: the test {name} is listed but did not run" for name in sorted(listed - set(results) - known)]
+    unlisted = [f"Rust: the test {name} ran but was not listed" for name in sorted(set(results) - listed - known)]
+    return unrun + unlisted
 
 
 @contextmanager
@@ -457,51 +422,13 @@ def _history_as_made() -> Iterator[None]:
             os.environ["GIT_NO_REPLACE_OBJECTS"] = saved
 
 
-_TARGET_SWITCHES = ("test", "harness", "doctest", "required-features")
-
-
-def test_switches(manifest: dict) -> Dict[str, List[str]]:
-    """What of a parsed Cargo.toml says which tests are built and run, by name: `autotests`, each target's switches, and
-    each `[[test]]` entry whole. Raises ValueError for a manifest not shaped as one."""
-    found: Dict[str, List[str]] = {}
-
-    def table(value: object, name: str) -> dict:
-        if not isinstance(value, dict):
-            raise ValueError(f"{name} is not a table")
-        return value
-
-    def note(name: str, value: object) -> None:
-        found.setdefault(name, []).append(json.dumps(value, sort_keys=True, default=str))
-
-    for name in ("package", "project"):
-        package = table(manifest.get(name, {}), name)
-        if "autotests" in package:
-            note(f"{name}.autotests", package["autotests"])
-    targets = [("lib", table(manifest.get("lib", {}), "lib"))]
-    for kind in ("bin", "example", "bench", "test"):
-        entries = manifest.get(kind, [])
-        if not isinstance(entries, list):
-            raise ValueError(f"{kind} is not a list of tables")
-        for entry in entries:
-            label = f"{kind}[{table(entry, kind).get('name')}]"
-            if kind == "test":
-                note(label, entry)
-            else:
-                targets.append((label, entry))
-    for label, target in targets:
-        for key in _TARGET_SWITCHES:
-            if key in target:
-                note(f"{label}.{key}", target[key])
-    return found
-
-
 # ---- running --------------------------------------------------------------------------------------------------------
 
 Runner = Callable[..., Tuple[int, str]]
 
 
 def run(cmd: List[str], cwd: Path, env: Optional[dict] = None) -> Tuple[int, str]:
-    """Runs a command with its stderr in its stdout (cargo's `Running` lines and the tests' own lines stay in order)."""
+    """Runs a command with its stderr in its stdout, so that what says why it failed stays in order."""
     print("$ " + " ".join(cmd), file=sys.stderr, flush=True)
     try:
         proc = subprocess.run(cmd, cwd=cwd, env=dict(os.environ, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -609,6 +536,19 @@ class Refused(Exception):
     """The gate cannot judge: say why and change nothing."""
 
 
+class _Unjudged(Exception):
+    """A Bazel run whose tests cannot be judged one by one: what is wrong with it, and the test targets not built."""
+
+    def __init__(self, problems: List[str], not_built: Tuple[str, ...] = ()):
+        super().__init__(problems, not_built)
+        self.problems = problems
+        self.not_built = not_built
+
+    def said(self, unbuilt: str) -> List[str]:
+        """The gate's problems, `unbuilt` saying what a target that is not built means here."""
+        return ([f"{unbuilt}: {', '.join(self.not_built)}"] if self.not_built else []) + self.problems
+
+
 @dataclass
 class Report:
     gate: str
@@ -625,9 +565,11 @@ class Report:
 
 
 class Gate:
-    def __init__(self, repo: Path, runner: Runner = run):
+    def __init__(self, repo: Path, runner: Runner = run, lockfile: Optional[Path] = None):
         self.repo = Path(repo)
         self.run = runner
+        self.lockfile = Path(lockfile).resolve() if lockfile else None
+        self._labels: Dict[str, set] = {}  # by commit: the test targets `bazel query` names there
 
     # git, always for real: the gates' own reading of the history must not be faked by what they run.
     def git(self, *args: str) -> str:
@@ -670,9 +612,9 @@ class Gate:
 
     @contextmanager
     def _checked_out(self, rev: str) -> Iterator[None]:
-        """Has the worktree at `rev` for the block (one target directory, built incrementally), then comes back to where
+        """Has the worktree at `rev` for the block (one output base, built incrementally), then comes back to where
         it started, and refuses if it cannot leave the worktree as it was. Only for a gate that found the worktree clean
-        (`_ready`): what has changed a tracked file since is the gate's own runs (cargo rewrites a stale Cargo.lock), and
+        (`_ready`): what has changed a tracked file since is the gate's own runs (Bazel rewrites a stale lock), and
         is thrown away, so that no commit is run with another's files."""
         try:
             start = self.git("rev-parse", "--abbrev-ref", "HEAD")
@@ -693,32 +635,149 @@ class Gate:
         if left:
             raise Refused(f"checking out {rev[:12]} left changes in the worktree:\n{left}")
 
-    def _list_rust(self, *which: str) -> Tuple[int, str]:
-        """cargo's listing of the Rust tests checked out; `--ignored` lists those ignored, alone."""
-        return self.run(CARGO_TEST + ["--", "--list", *which], self.repo)
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Has `--lockfile` as the worktree's MODULE.bazel.lock for the block, then puts the commit's back."""
+        if self.lockfile is None:
+            yield
+            return
+        here = self.repo / LOCKFILE
+        try:
+            here.unlink(missing_ok=True)  # never written through a link a branch committed
+            shutil.copyfile(self.lockfile, here)
+        except OSError as why:
+            raise Refused(f"the lock file cannot be put in the worktree: {why}") from None
+        try:
+            yield
+        finally:
+            try:
+                here.unlink(missing_ok=True)
+                if self.git("ls-tree", "--name-only", "HEAD", "--", LOCKFILE):
+                    self.git("checkout", "-q", "HEAD", "--", LOCKFILE)
+            except (OSError, subprocess.CalledProcessError) as why:
+                raise Refused(f"the commit's {LOCKFILE} could not be put back: {why}") from None
 
-    def _rust_tests(self, rev: str) -> Tuple[set, set]:
-        """Every Rust test of `rev`, which is checked out, and those ignored there; a listing that cannot be had is
-        refused, since nothing would be missed against an empty one."""
+    def _bazel(self, *args: str) -> Tuple[int, str]:
+        with self._locked():
+            code, out = self.run(["bazel", *args], self.repo)
+        if code in (2, 127):  # not found, or a command line Bazel cannot read: the machine's or the gate's, not the change's
+            raise Refused(f"`bazel {args[0]}` could not run (exit {code}): {_bazel_error(out)}")
+        return code, out
+
+    def _test_labels(self) -> set:
+        """The test targets of the commit checked out, asked for before any of its tests has run."""
+        commit = self.git("rev-parse", "HEAD")
+        if commit not in self._labels:
+            with tempfile.TemporaryDirectory() as tmp:
+                out_file = Path(tmp) / "labels"  # not stdout, which a BUILD file's print() would share
+                code, out = self._bazel("query", f"--output_file={out_file}", f"tests({' + '.join(BAZEL_TARGETS)})")
+                if code != 0:
+                    raise _Unjudged([f"Rust: `bazel query` fails: {_bazel_error(out)}"])
+                self._labels[commit] = set(out_file.read_text(encoding="utf-8").split())
+        return self._labels[commit]
+
+    def _bazel_tests(self, *flags: str) -> Dict[str, Target]:
+        """Runs `bazel test` over `BAZEL_TARGETS` and gives each test target as the run left it, built and tested. Read its
+        logs before the next Bazel run, which writes over them."""
+        expected = self._test_labels()
+        with tempfile.TemporaryDirectory() as tmp:
+            events = Path(tmp) / "events.json"
+            code, out = self._bazel(
+                "test", "--keep_going", "--config=erase", "--nocache_test_results", f"--build_event_json_file={events}",
+                *flags, *BAZEL_TARGETS,
+            )
+            if code not in (0, 1, 3):  # 1: something does not build; 3: a test fails
+                raise Refused(f"`bazel test` could not run (exit {code}): {_bazel_error(out)}")
+            try:
+                targets = read_events(events, expected)
+            except ValueError as why:
+                raise _Unjudged([f"Rust: {why}", f"Rust: `bazel test` exits {code}: {_bazel_error(out)}"]) from None
+        unbuilt = tuple(label for label, target in targets.items() if target.status == "not_built")
+        skipped = [
+            f"Rust: the test target {label} is skipped: its tests did not run"
+            for label, target in targets.items()
+            if target.status == "skipped"
+        ]
+        if unbuilt or skipped:
+            raise _Unjudged(skipped, unbuilt)
+        if code and all(target.status == "passed" for target in targets.values()):
+            raise _Unjudged([f"Rust: `bazel test` exits {code} with no test target at fault: {_bazel_error(out)}"])
+        return targets
+
+    def _listing(self, *flags: str) -> Tuple[set, set, set]:
+        """The test targets of the commit checked out, the tests they name, and those of them that are ignored."""
         found = []
-        for which in ((), ("--ignored",)):
-            code, out = self._list_rust(*which)
-            if code != 0:
-                raise Refused(f"cargo cannot list the tests at {rev[:12]}: {_last_error(out)}")
-            found.append(cargo_listing(out))
+        for which in ((), ("--test_arg=--ignored",)):
+            targets = self._bazel_tests(*flags, "--test_arg=--list", *which)
+            failed = [f"Rust: {label} fails in the listing" for label, target in targets.items() if target.status == "failed"]
+            if failed:
+                raise _Unjudged(failed)
+            try:
+                found.append(set().union(*(bazel_results.listed(target) for target in targets.values())))
+            except ValueError as why:
+                raise _Unjudged([f"Rust: {why}"]) from None
         if not found[0]:
-            raise Refused(f"cargo does not list the tests at {rev[:12]}: it names none")
-        return found[0], found[1]
+            raise _Unjudged(["Rust: Bazel lists the tests, and it names none"])
+        return set(targets), found[0], found[1]
 
-    def _cargo(self, env: Optional[dict] = None) -> Tuple[Optional[Dict[str, str]], List[str]]:
-        code, out = self.run(CARGO_TEST + ["--no-fail-fast"], self.repo, env)
-        if did_not_compile(code, out):
-            return None, []
-        problems = []
-        code, wasm = self.run(WASM_BUILD, self.repo, env)
-        if code != 0:
-            problems.append("the wasm32 build fails: " + _last_error(wasm))
-        return cargo_results(out), problems
+    def _listing_at(self, rev: str) -> Tuple[set, set, set]:
+        """As `_listing`, of an earlier commit: a listing that cannot be had is refused, since nothing would be missed
+        against an empty one."""
+        with self._checked_out(rev):
+            try:
+                return self._listing()
+            except _Unjudged as why:
+                raise Refused(f"Bazel cannot list the tests at {rev[:12]}: {'; '.join(why.said('not built'))}") from None
+
+    def _run_tests(self, *flags: str) -> Dict[str, str]:
+        targets = self._bazel_tests(*flags)
+        results: Dict[str, str] = {}
+        try:
+            for target in targets.values():
+                results.update(bazel_results.results(target))
+        except ValueError as why:
+            raise _Unjudged([f"Rust: {why}"]) from None
+        return results
+
+    def _completeness(self) -> List[str]:
+        """What `BAZEL_COMPLETE` finds wrong. It reads files alone, and runs before any test can have written one."""
+        code, out = self._tool([sys.executable, "-I", "-B", BAZEL_COMPLETE], self.repo)
+        if code == 0:
+            return []
+        return [f"`{BAZEL_COMPLETE}` fails: " + "; ".join(line.strip() for line in out.splitlines() if line.strip())]
+
+    def _red_rust(self, before: Tuple[set, set, set]) -> Tuple[List[str], List[str]]:
+        """The problems of the tests at HEAD against the base's listing, and the new tests."""
+        labels_before, names_before, ignored_before = before
+        labels, names, _ = self._listing()
+        results = self._run_tests()
+        # A target that failed and does not say in which test is no new test, whatever it printed.
+        broken = {_label_of(name) for name in results if name.endswith(f"::{ITSELF}")}
+        results = {name: outcome for name, outcome in results.items() if not name.endswith(f"::{ITSELF}")}
+        problems = _targets_gone(labels_before, labels)
+        problems += [
+            f"Rust: {label} fails without naming a test (a timeout, an abort or its own check)" for label in sorted(broken)
+        ]
+        found, new = judge_red({name for name in names_before if _label_of(name) not in broken}, results, "Rust")
+        problems += found
+        # judge_red takes an old test that is now ignored for one that does not fail.
+        problems += [f"Rust: the test {name} is ignored" for name in newly_ignored(names_before, ignored_before, results)]
+        unnamed = {name for name in names if _label_of(name) in broken}
+        problems += _unlike_listing(names, results, names_before | unnamed)
+        return problems, new
+
+    def _green_rust(self, red: str) -> List[str]:
+        """The problems of the tests at HEAD, built as CI builds them, against the red commit's listing."""
+        # The red commit is built as the red gate builds it: its stubs warn.
+        labels_red, listed, ignored = self._listing_at(red)
+        labels, names, _ = self._listing("--config=ci")
+        results = self._run_tests("--config=ci")
+        problems = _targets_gone(labels_red, labels)
+        problems += [f"Rust: {name} fails" for name, outcome in sorted(results.items()) if outcome == "failed"]
+        kept = {name: outcome for name, outcome in results.items() if name in names}
+        problems += judge_kept(listed, ignored, kept)
+        unnamed = {name for name in results if name.endswith(f"::{ITSELF}")}
+        return problems + _unlike_listing(names, results, listed | unnamed)
 
     def _playwright(self, files: List[str], listing: bool) -> Dict[str, Optional[str]]:
         return playwright_results(self._playwright_report(files, listing))
@@ -735,7 +794,8 @@ class Gate:
 
     def _prepare_browser(self) -> None:
         for recipe in ("build", "server", "e2e-fixtures"):
-            code, out = self._tool(["just", recipe], self.repo)
+            with self._locked():
+                code, out = self._tool(["just", recipe], self.repo)
             if code != 0:
                 raise Refused(f"`just {recipe}` fails: {_last_error(out)}")
 
@@ -750,7 +810,9 @@ class Gate:
             raise Refused(f"HEAD {red[:12]} is not a commit after the base {base[:12]}")
         report = Report("red")
         changed = self._changed(base, red)
-        rust = any(p.endswith(".rs") or p.endswith("Cargo.toml") for p in changed)
+        rust = any(
+            p.endswith((".rs", ".bzl")) or Path(p).name == "BUILD.bazel" or p.startswith("third_party/") for p in changed
+        )
         specs = self._specs(changed)
         # Any change under tests/e2e/ touches the browser tests. One that is not a spec (a helper every spec imports, the
         # fixtures, the configuration, the packages) can change any spec's outcome; the tiers and the notes cannot,
@@ -759,30 +821,26 @@ class Gate:
         shared = any(
             not glob("tests/e2e/tests/*.spec.ts", p) and p != "tests/e2e/tiers.json" and not p.endswith(".md") for p in browser
         )
+        report.problems += self._completeness()
         if browser:
             self._prepare_browser()
 
         # What the base has, listed in the same worktree.
-        rust_before: set = set()
-        ignored_before: set = set()
+        rust_before = self._listing_at(base) if rust else (set(), set(), set())
         browser_before: set = set()
-        with self._checked_out(base):
-            if rust:
-                rust_before, ignored_before = self._rust_tests(base)
-            if browser:
+        if browser:
+            with self._checked_out(base):
                 browser_before = set(self._playwright([], listing=True))
 
         if rust:
-            results, problems = self._cargo()
-            if results is None:
-                report.problems.append(
+            try:
+                found, new = self._red_rust(rust_before)
+            except _Unjudged as why:
+                report.problems += why.said(
                     "Rust: the tests do not compile at the red commit: add the new API as signatures with todo!() bodies"
                 )
             else:
-                found, new = judge_red(rust_before, results, "Rust")
-                # judge_red takes an old test that is now ignored for one that does not fail.
-                found += [f"Rust: the test {name} is ignored" for name in newly_ignored(rust_before, ignored_before, results)]
-                report.problems += found + problems
+                report.problems += found
                 report.new_tests += new
         if browser:
             listing = self._playwright_report([], listing=True)
@@ -825,19 +883,20 @@ class Gate:
             elif path.endswith(".rs") and self._blocks_at(red, path) != self._blocks_at(head, path):
                 report.problems.append(f"{path}: a #[cfg(test)] block changed since the red commit")
 
-        # What the red commit has, which its gate held to the base's. Built as the red gate builds it: its stubs warn.
-        with self._checked_out(red):
-            listed, ignored = self._rust_tests(red)
-        strict = {"RUSTFLAGS": "-D warnings"}
-        results, problems = self._cargo(strict)
-        if results is None:
-            report.problems.append("Rust: the tests do not compile with warnings denied")
+        report.problems += self._completeness()
+        try:
+            report.problems += self._green_rust(red)
+        except _Unjudged as why:
+            report.problems += why.said("Rust: the tests do not compile with warnings denied")
         else:
-            report.problems += [f"Rust: {name} fails" for name, outcome in sorted(results.items()) if outcome == "failed"]
-            report.problems += judge_kept(listed, ignored, results)
-            report.problems += problems
+            code, out = self._bazel(
+                "build", "--config=ci", "--config=erase", "--platforms=//bazel/triples:wasm", *WASM_TARGETS
+            )
+            if code != 0:
+                report.problems.append("the wasm32 build fails: " + _last_error(out))
         for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
-            code, out = self._tool(cmd, self.repo)
+            with self._locked() if cmd[0] == "just" else nullcontext():  # the recipe runs Bazel
+                code, out = self._tool(cmd, self.repo)
             if code != 0:
                 report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
 
@@ -1080,8 +1139,6 @@ _RED_LINE = re.compile(r"(?m)^Factory-Red: \S+$")  # the line that makes a commi
 _ABSENT = "000000"  # git's mode of a path that is not there
 _ORDINARY = ("100644", "100755")  # not a link (120000) nor a submodule (160000)
 _CONFLICT_MARKERS = ("<" * 7 + " ", ">" * 7 + " ")
-# A version on one line, holding nothing that could end its string: what changes in it changes nothing else.
-_VERSION_LINE = re.compile(r'(?m)^version = "[0-9A-Za-z.+-]*"\r?$')
 
 
 class _Resolution:
@@ -1155,20 +1212,11 @@ class _Resolution:
     def checks_changed(self) -> List[str]:
         """Rule 2: each guarded file or other check, and each other Rust file's test code, differs from main's only by
         the branch's own change. A Rust file declared for tests, or one whose test code cannot be told apart, is judged
-        whole; of another Cargo.toml, only its test switches."""
+        whole."""
         problems = []
         for path in self.paths:
             if is_guarded(path) or any(glob(pattern, path) for pattern in RESOLVED_CHECKS):
                 kept = self._file_kept(path)
-            elif Path(path).name == "Cargo.toml":
-                # By lines moved, a switch could go from one table to another: git's own merge, or the switches.
-                if self._file_kept(path, by_lines=False) or self._differs_in_version_alone(path):
-                    continue
-                try:
-                    kept = self._switches_kept(path)
-                except ValueError as why:
-                    problems.append(f"{path}: its test switches cannot be read: {why}")
-                    continue
             elif not path.endswith(".rs"):
                 continue
             elif self._judged_whole(path):
@@ -1184,52 +1232,7 @@ class _Resolution:
             return True
         return any(self.gate._declared_for_tests(rev, path) for rev in self.revisions)
 
-    def _differs_in_version_alone(self, path: str) -> bool:
-        """Whether a manifest is the one a side or git's clean merge gives but for its version line, which is no test
-        switch: rule 4 judges it, with or without tomllib."""
-        modes, texts = self.modes(path), self.texts(path)
-        if any(mode not in _ORDINARY for mode in modes[1:]) or None in texts:
-            return False
-        old_base, old, base, head = texts
-        if path not in self.main:
-            expected = old
-        elif path not in self.branch or path not in self.sides_differ:
-            expected = base
-        else:
-            expected = self.gate._clean_merge(old_base, old, base)
-        return expected is not None and _VERSION_LINE.sub("", head, count=1) == _VERSION_LINE.sub("", expected, count=1)
-
-    def _switches_kept(self, path: str) -> bool:
-        """Whether each test switch of a manifest, and its being there, is the side's that changed it."""
-        if tomllib is None:
-            raise Refused(
-                f"{path} is neither side's nor git's clean merge, and reading its test switches needs tomllib: run the "
-                "gate with Python 3.11 or later"
-            )
-        if any(mode not in (_ABSENT, *_ORDINARY) for mode in self.modes(path)):
-            return False
-        read = []
-        for mode, text in zip(self.modes(path), self.texts(path)):
-            if text is None:
-                raise ValueError("it is not UTF-8 text")
-            switches = test_switches(tomllib.loads(text))  # TOMLDecodeError is a ValueError
-            if mode != _ABSENT:
-                switches["the manifest"] = ["present"]
-            read.append(switches)
-        old_base, old, base, head = read
-        for key in {*old_base, *old, *base, *head}:
-            was, mine, theirs = old_base.get(key), old.get(key), base.get(key)
-            if theirs == was:
-                expected = mine
-            elif mine in (was, theirs):
-                expected = theirs
-            else:
-                return False  # both changed it, each its own way
-            if head.get(key) != expected:
-                return False
-        return True
-
-    def _file_kept(self, path: str, by_lines: bool = True) -> bool:
+    def _file_kept(self, path: str) -> bool:
         if path not in self.main:
             return path not in self.not_old  # the branch's
         if path not in self.branch or path not in self.sides_differ:
@@ -1242,7 +1245,7 @@ class _Resolution:
         texts = self.texts(path)
         if None in texts:
             return False
-        if by_lines and self._same_lines(*texts):
+        if self._same_lines(*texts):
             return True
         # A merge of a file that a side does not have would take no mode or deletion into account.
         return _ABSENT not in (modes[1], modes[2]) and self._merged_cleanly(*texts)
@@ -1289,6 +1292,11 @@ def _holds(outer: Path, inner: Path) -> bool:
     return any(at.samefile(outer) for at in (inner, *inner.parents))
 
 
+def _bazel_error(output: str) -> str:
+    """The first error Bazel names: its last says only that the build did not complete."""
+    return next((line.strip() for line in output.splitlines() if line.startswith("ERROR:")), _last_error(output))
+
+
 def _last_error(output: str) -> str:
     lines = [line for line in output.splitlines() if line.strip()]
     errors = [line for line in lines if line.lstrip().startswith("error")]
@@ -1318,6 +1326,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--red", help="the red commit (green only)")
     parser.add_argument("--old", help="resolved: the branch's head before the rebase, as the PR had it")
     parser.add_argument("--verdict", help="verdict: the product owner's verdict, a JSON file")
+    parser.add_argument("--lockfile", help="red and green: the MODULE.bazel.lock that Bazel is to see")
     parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in")
     args = parser.parse_args(argv)
     if args.gate != "verdict" and not args.base:
@@ -1332,7 +1341,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"REFUSED {args.gate} gate: scripts/ci/ci_changes.py cannot be read from {args.main}: {why}")
         return 2
     try:
-        gate = Gate(Path(args.repo))
+        if args.lockfile and not Path(args.lockfile).is_file():
+            raise Refused(f"--lockfile is not a file: {args.lockfile}")
+        gate = Gate(Path(args.repo), lockfile=args.lockfile)
         if args.gate == "red":
             report = gate.red(args.base)
         elif args.gate == "resolved":

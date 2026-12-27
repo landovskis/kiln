@@ -3,7 +3,7 @@
 [project]
 name = "kiln-factory"
 version = "0.0.0"
-# gate.py reads Cargo.toml files with tomllib, as its sandbox does (provision.sh).
+# check_fetch.py reads lock files with tomllib, and the sandbox has 3.11 or newer (provision.sh).
 requires-python = ">=3.11"
 
 [dependency-groups]
