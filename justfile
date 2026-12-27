@@ -24,7 +24,7 @@ mutants-rules *args:
 
 # Clippy over every target; a warning fails.
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --all-targets --features kiln-workbench/test-support -- -D warnings
 
 # Build the workbench's front end into crates/kiln-workbench/dist (needs trunk).
 build-workbench:

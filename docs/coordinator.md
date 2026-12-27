@@ -536,11 +536,14 @@ The command, its config file and its launchd job were called `kiln-gui`; the old
 so that the old service no longer holds the port:
 
 1. Stop the old service: `launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui`, then delete
-   `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`.
-2. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
-3. In it, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
-4. Build the front end (`./scripts/build-workbench.sh`) and the command (`cargo build --release -p kiln-workbench`).
-5. Copy `deploy/kiln.workbench.plist.example` to `~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`, replace
+   `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`. If you started it by hand instead, stop that process.
+2. In the checkout, delete what is left of the old crates: `rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin`.
+   Git leaves their untracked build output (`dist`) behind, and a folder under `crates/` without a `Cargo.toml` stops
+   every cargo command.
+3. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
+4. In it, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
+5. Build the front end (`./scripts/build-workbench.sh`) and the command (`cargo build --release -p kiln-workbench`).
+6. Copy `deploy/kiln.workbench.plist.example` to `~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`, replace
    the placeholders, and `launchctl bootstrap` it as above.
 
 To look at the workbench without a real store, write a fixture database and a matching config (it refuses to overwrite a file,

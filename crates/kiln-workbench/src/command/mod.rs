@@ -130,13 +130,25 @@ mod tests {
     #[test]
     fn the_guide_says_how_to_leave_the_old_names() {
         let guide = include_str!("../../../../docs/coordinator.md");
-        for said in
-            ["launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui", "kiln-workbench.toml", "crates/kiln-workbench/dist", "deploy/kiln.workbench.plist.example"]
-        {
+        for said in [
+            "launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui",
+            "kiln-workbench.toml",
+            "crates/kiln-workbench/dist",
+            "deploy/kiln.workbench.plist.example",
+            "rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin",
+            "started it by hand",
+        ] {
             assert!(guide.contains(said), "docs/coordinator.md does not say {said}");
         }
         let plist = include_str!("../../../../deploy/kiln.workbench.plist.example");
         assert!(plist.contains("<string>app.cityloom.kiln.workbench</string>"), "{plist}");
+    }
+
+    /// The example that writes a fixture database needs `test-support`; without it cargo skips the example in silence.
+    #[test]
+    fn lint_compiles_the_fixture_example() {
+        let justfile = include_str!("../../../../justfile");
+        assert!(justfile.contains("cargo clippy --all-targets --features kiln-workbench/test-support -- -D warnings"), "{justfile}");
     }
 
     #[test]
