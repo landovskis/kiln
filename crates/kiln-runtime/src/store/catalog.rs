@@ -68,7 +68,7 @@ impl Store {
         for (repo, product) in repos {
             self.db.execute(
                 "INSERT INTO catalog_repos (repo, is_primary, cap_in_flight, cap_awaiting_approval, product) VALUES (?1, 0, 0, 0, ?2) \
-                 ON CONFLICT (repo) DO NOTHING",
+                 ON CONFLICT (repo) DO UPDATE SET product = ?2 WHERE product IS NOT NULL",
                 params![repo, product],
             )?;
         }
@@ -176,6 +176,12 @@ mod tests {
         store.add_unrecorded_repos(&[("O/A".into(), "Shop".into()), ("o/b".into(), "Shop".into())]).unwrap();
         assert_eq!(times(&store), [("o/a".to_string(), Some(100)), ("o/b".to_string(), None)]);
         assert_eq!(projects(&store), ["o/a:p1"]);
+        store.add_unrecorded_repos(&[("o/a".into(), "Moved".into()), ("o/b".into(), "Moved".into())]).unwrap();
+        let products = |store: &Store| -> Vec<Option<String>> {
+            let mut stmt = store.db.prepare("SELECT product FROM catalog_repos ORDER BY repo").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        assert_eq!(products(&store), [None, Some("Moved".to_string())], "only a placeholder follows the config");
         store.replace_catalog(&entry("o/b", &[]), None).unwrap();
         let product: Option<String> = store.db.query_row("SELECT product FROM catalog_repos WHERE repo = 'o/b'", [], |r| r.get(0)).unwrap();
         assert_eq!(product, None, "a pass that reached it tells its product by its projects");

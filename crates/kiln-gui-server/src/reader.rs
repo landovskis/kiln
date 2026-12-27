@@ -222,6 +222,19 @@ fn pr_of(number: Option<i64>, head: Option<String>) -> Option<PrRef> {
     Some(PrRef { number, head: head.unwrap_or_default() })
 }
 
+/// The newest row of each issue in the repositories of `?1`. `decisions` keeps every pass and is never trimmed, so this
+/// steps from issue to issue through `decisions_by_issue` rather than reading the history. `+repo` keeps SQLite off the
+/// primary key, which leads with the repository.
+const NEWEST: &str = "(WITH RECURSIVE issues(name) AS (
+        SELECT MIN(identifier) FROM decisions
+        UNION ALL
+        SELECT (SELECT MIN(identifier) FROM decisions WHERE identifier > name) FROM issues WHERE name IS NOT NULL
+    )
+    SELECT n.* FROM issues CROSS JOIN decisions n ON n.rowid = (
+        SELECT rowid FROM decisions WHERE identifier = issues.name AND +repo IN (SELECT value FROM json_each(?1))
+        ORDER BY at DESC, rowid DESC LIMIT 1
+    ))";
+
 impl Reader {
     /// Remembers the path; nothing is opened until a read, and the file need not exist.
     pub fn open(path: &Path) -> Reader {
@@ -289,9 +302,11 @@ impl Reader {
 
     /// The newest row of each issue across `repos`, whichever of them or of the projects it was recorded under.
     pub fn latest_decisions(&self, repos: &[String]) -> Result<Vec<DecisionRow>, ReadError> {
-        const NEWEST: &str = "(SELECT *, ROW_NUMBER() OVER (PARTITION BY identifier ORDER BY at DESC, rowid DESC) AS n \
-            FROM decisions WHERE repo IN (SELECT value FROM json_each(?1)))";
-        self.read(|db| Self::decisions(db, NEWEST, "WHERE d.n = 1 ORDER BY d.project_id, d.identifier", &[&repo_list(repos)]))
+        // No catalog means no repositories, and possibly a store from before the index.
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(|db| Self::decisions(db, NEWEST, "ORDER BY d.project_id, d.identifier", &[&repo_list(repos)]))
     }
 
     /// Every row of one issue in `repos`, oldest first.
@@ -709,5 +724,18 @@ mod tests {
         assert_eq!(reader.deploy_actions(&both, "CLM-1").unwrap().iter().map(|r| r.at).collect::<Vec<_>>(), [100, 200]);
         assert_eq!(reader.recent_attempts(&both, 9).unwrap().iter().map(|r| r.started_at).collect::<Vec<_>>(), [200, 100]);
         assert_eq!(reader.latest_decisions(&[]), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_newest_rows_are_read_through_the_issue_index_without_reading_the_history() {
+        let dir = TempDir::new();
+        crate::testdb::full(&dir.db());
+        let db = rusqlite::Connection::open(dir.db()).unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN SELECT * FROM {NEWEST} d");
+        let mut stmt = db.prepare(&sql).unwrap();
+        let plan: Vec<String> = stmt.query_map(["[\"o/r\"]"], |r| r.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+        let reads: Vec<&String> = plan.iter().filter(|step| step.contains("decisions")).collect();
+        assert!(!reads.is_empty() && reads.iter().all(|step| step.starts_with("SEARCH") && step.contains("decisions_by_issue")), "{plan:#?}");
+        assert!(plan.iter().all(|step| !step.starts_with("SCAN n")), "{plan:#?}");
     }
 }

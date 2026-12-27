@@ -75,10 +75,18 @@ impl Reader {
     /// A store made before the catalog has none.
     pub fn catalog(&self) -> Result<Catalog, ReadError> {
         self.read(|db| {
-            let mut stmt = db.prepare("SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at, product FROM catalog_repos ORDER BY repo")?;
+            let mut stmt =
+                db.prepare("SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at, product FROM catalog_repos ORDER BY repo")?;
             let repos = stmt
                 .query_map(params![], |r| {
-                    Ok(CatalogRepo { repo: r.get(0)?, primary: r.get(1)?, cap_in_flight: r.get(2)?, cap_awaiting_approval: r.get(3)?, recorded_at: r.get(4)?, product: r.get(5)? })
+                    Ok(CatalogRepo {
+                        repo: r.get(0)?,
+                        primary: r.get(1)?,
+                        cap_in_flight: r.get(2)?,
+                        cap_awaiting_approval: r.get(3)?,
+                        recorded_at: r.get(4)?,
+                        product: r.get(5)?,
+                    })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             let mut stmt = db.prepare("SELECT repo, project_id, product, project, paused FROM catalog_projects ORDER BY product, project, project_id")?;
