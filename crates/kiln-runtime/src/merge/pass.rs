@@ -625,6 +625,7 @@ impl Pass<'_, '_> {
             list = self.reread(list);
             d = decide(&list, self.complete);
         }
+        self.leave_foreign(&mut d);
         let text = match &d {
             Dispatch::No(why) => why.clone(),
             Dispatch::Batch(l) => format!("a new batch: {}", l.iter().map(|p| format!("#{}", p.number)).collect::<Vec<_>>().join(", ")),
@@ -656,6 +657,26 @@ impl Pass<'_, '_> {
         self.r.dispatched = true;
         let progress = self.env.integrate.run(d, &list);
         self.handle(progress, &list)
+    }
+
+    /// Resuming an integration PR can merge it, rebuild it or close it, and closing deletes its branch. So Kiln does that
+    /// only to one its database records it opened: the GitHub App that opens them is shared with other processes. A dry
+    /// run opens no database, so it only says that this was not checked.
+    fn leave_foreign(&mut self, d: &mut Dispatch) {
+        let (Dispatch::Resume { number, .. } | Dispatch::NothingApproved(number)) = *d else {
+            return;
+        };
+        let why = match self.env.store.map(|s| s.lineage_for(number)) {
+            Some(Ok(Some(_))) => return,
+            None if self.env.dry_run => {
+                self.r.notes.push(format!("dry run: no database is opened, so it was not checked that this Kiln opened #{number}"));
+                return;
+            }
+            Some(Ok(None)) | None => format!("integration PR #{number} was not opened by this Kiln, so it is left alone: a person merges it, or closes it"),
+            Some(Err(e)) => format!("whether this Kiln opened integration PR #{number} could not be read, so it is left alone: {e}"),
+        };
+        self.r.errors.push(why.clone());
+        *d = Dispatch::No(why);
     }
 
     /// **Read the approvals again**: every PR of the list, through fresh calls. A difference, or a
@@ -1460,8 +1481,11 @@ mod tests {
         merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight: &|| Ok(()) })
     }
 
+    /// A live pass whose database records that this Kiln opened #50, the open integration PR of the tests.
     fn run(w: &World) -> MergeReport {
-        run_with(w, None, false)
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        run_with(w, Some(&store), false)
     }
 
     fn included(n: u64) -> Included {
@@ -2254,6 +2278,63 @@ mod tests {
             assert_eq!(stop.step, "Dispatch");
         }
         assert!(shell.calls.borrow().is_empty(), "{:?}", shell.calls.borrow());
+    }
+
+    // ---- an integration PR another process opened is left alone ----
+
+    /// A store that records `prs` as integration PRs this Kiln opened.
+    fn store_that_opened(dir: &tempfile::TempDir, prs: &[u64]) -> Store {
+        let store = Store::open(&dir.path().join("db")).unwrap();
+        for &pr in prs {
+            store.begin_lineage(pr, 1).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn an_integration_pr_kiln_did_not_open_is_neither_closed_nor_resumed() {
+        for w in [World::new(), World::new().with_pr(1)] {
+            let dir = tempfile::tempdir().unwrap();
+            // It opened another one before: that says nothing about #50.
+            let store = store_that_opened(&dir, &[49]);
+            *w.open.borrow_mut() = OpenIntegration::One(50);
+            let r = run_with(&w, Some(&store), false);
+            assert!(w.calls.borrow().is_empty() && !r.dispatched, "{:?}", w.calls.borrow());
+            assert!(r.dispatch.contains("#50") && r.dispatch.contains("not opened by this Kiln"), "{}", r.dispatch);
+            assert!(r.errors.iter().any(|e| e.contains("#50")), "a person is told: {:?}", r.errors);
+            assert_eq!(store.lineage_for(50).unwrap(), None, "it is not adopted for a later pass");
+        }
+    }
+
+    #[test]
+    fn an_integration_pr_kiln_opened_is_closed_when_nothing_is_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        let w = World::new();
+        *w.open.borrow_mut() = OpenIntegration::One(50);
+        run_with(&w, Some(&store), false);
+        assert_eq!(*w.calls.borrow(), [Dispatch::NothingApproved(50)]);
+    }
+
+    #[test]
+    fn an_integration_pr_is_left_alone_when_the_record_of_it_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        rusqlite::Connection::open(dir.path().join("db")).unwrap().execute_batch("DROP TABLE merge_batches").unwrap();
+        let w = World::new();
+        *w.open.borrow_mut() = OpenIntegration::One(50);
+        let r = run_with(&w, Some(&store), false);
+        assert!(w.calls.borrow().is_empty(), "{:?}", w.calls.borrow());
+        assert!(r.errors.iter().any(|e| e.contains("#50") && e.contains("could not be read")), "{:?}", r.errors);
+    }
+
+    #[test]
+    fn a_dry_run_says_it_did_not_check_who_opened_the_integration_pr() {
+        let w = World::new();
+        *w.open.borrow_mut() = OpenIntegration::One(50);
+        let r = run_with(&w, None, true);
+        assert!(w.calls.borrow().is_empty(), "{:?}", w.calls.borrow());
+        assert!(r.notes.iter().any(|n| n.contains("not checked") && n.contains("#50")), "{:?}", r.notes);
     }
 
     // ---- fix round 1: a failed read never lets a dispatch happen ----

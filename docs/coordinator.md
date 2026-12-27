@@ -413,6 +413,9 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
 - A batch is dispatched only once the deploy of the one before is recorded, as the skill says; an integration PR left
   open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
   exit 0), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
+  Kiln does either only to an integration PR its database records it opened. Any other is left alone, whoever opened it,
+  and nothing is batched while it is open: the pass says so and exits 1 until a person merges or closes it. The same
+  holds after the database is lost, and for a PR whose record was never written (the pass was cut off as it opened it).
 - `--dry-run` does not need `[merge] enabled`, and may run from a linked worktree. It takes no lock, opens
   no database (so an open stop is not checked, and the report says so), writes nothing to Linear or GitHub and
   dispatches no batch. It still runs `git fetch` and the read-only `batch.py` subcommands, and still reads the Linear
