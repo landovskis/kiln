@@ -330,9 +330,9 @@ fn checked_tip(
                 Err(e) => faults.push(format!("import failed: reading the commit messages: {e}")),
             }
             let changed: Vec<String> = entries.iter().filter(|e| is_dependency_file(&e.path)).map(|e| e.path.clone()).collect();
-            let version = entries.iter().any(|e| e.path == VERSION_MANIFEST);
+            let version_changed = entries.iter().any(|e| e.path == VERSION_MANIFEST);
             faults.extend(build_file_faults(git, &entries, expect_head, &import_ref));
-            if let Err(more) = check_green_extras(&changed, &dependencies_section(ctx.plan), version) {
+            if let Err(more) = check_green_extras(&changed, &dependencies_section(ctx.plan), version_changed) {
                 faults.extend(more);
             }
         }

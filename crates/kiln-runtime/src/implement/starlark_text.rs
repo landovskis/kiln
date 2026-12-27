@@ -156,9 +156,9 @@ fn value(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
                 found.names.push(at);
                 at += 1;
             }
-            Kind::Mark("[") if targets_of(tokens, at).is_some() => {
-                found.names.push(targets_of(tokens, at)?);
-                at += 9;
+            Kind::Mark("[") if let Some((name, next)) = targets_of(tokens, at) => {
+                found.names.push(name);
+                at = next;
             }
             Kind::Mark("[") => {
                 at += 1;
@@ -184,10 +184,13 @@ fn value(tokens: &[Token], mut at: usize) -> Option<(Value, usize)> {
     }
 }
 
-/// The token of `NAME` in the `[dep + ":target" for dep in NAME]` that starts at `at`: one target of each package that
+/// How many tokens `[dep + ":target" for dep in NAME]` has.
+const COMPREHENSION: usize = 9;
+
+/// The token of `NAME`, and the token after the whole, in the `[dep + ":target" for dep in NAME]` that starts at `at`: one target of each package that
 /// `NAME` lists.
-fn targets_of(tokens: &[Token], at: usize) -> Option<usize> {
-    let kinds: Vec<Kind> = tokens.get(at..at + 9)?.iter().map(|t| t.kind).collect();
+fn targets_of(tokens: &[Token], at: usize) -> Option<(usize, usize)> {
+    let kinds: Vec<Kind> = tokens.get(at..at + COMPREHENSION)?.iter().map(|t| t.kind).collect();
     match kinds[..] {
         [
             _,
@@ -199,7 +202,7 @@ fn targets_of(tokens: &[Token], at: usize) -> Option<usize> {
             Kind::Word("in"),
             Kind::Word(_),
             Kind::Mark("]"),
-        ] if item == again && target.starts_with(':') => Some(at + 7),
+        ] if item == again && target.starts_with(':') => Some((at + 7, at + COMPREHENSION)),
         _ => None,
     }
 }
@@ -610,6 +613,13 @@ cityloom_unit_test(
         assert!(!is_string_entry_change(&hidden, &put(&hidden, "    deps = [", DEP)));
     }
     #[test]
+    fn what_is_not_read_as_starlark_is_refused() {
+        for text in ["x(]\n", ")\n", "x = \"a\n", "x = \"\"\"a\n", "x = \"a\\", "x = 1 \\\n", "x = \u{e9}\n", "x = `a`\n", "x = \"a\"\u{0}\n"] {
+            assert!(lex(text).is_none(), "{text:?}");
+        }
+        assert!(lex("# caf\u{e9} \u{2014} (\nx = \"caf\u{e9} ]\"\n").is_some());
+    }
+    #[test]
     fn a_new_an_emptied_or_an_unreadable_build_file_is_refused() {
         let new = "exports_files(\n    [\n    ],\n)\n";
         for (old, new) in [("", ""), ("", new), (new, ""), ("", BUILD), ("x = [\n", "x = [\n"), ("x = \"\n", "x = \"\n")] {
@@ -703,7 +713,7 @@ def editor_faults(crate, depends = DEPENDS):
     }
     #[test]
     fn a_file_without_one_depends_is_refused() {
-        for text in ["ORDER = []\n", "DEPENDS = {\n}\nDEPENDS = {\n}\n"] {
+        for text in ["ORDER = []\n", "DEPENDS = {\n}\nDEPENDS = {\n}\n", "DEPENDS = {\n} + X\n", "DEPENDS = {\n    \"a\": {} \"b\": {},\n}\n"] {
             assert!(!is_depends_addition(text, text), "{text}");
         }
     }
