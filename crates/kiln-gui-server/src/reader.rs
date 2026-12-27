@@ -342,6 +342,17 @@ impl Reader {
         })
     }
 
+    /// How the issue's attempt that started last ended.
+    pub fn latest_outcome(&self, repos: &[String], key: &str) -> Result<Option<String>, ReadError> {
+        self.read(|db| {
+            let mut stmt = db.prepare(
+                "SELECT outcome FROM station_attempts WHERE repo IN (SELECT value FROM json_each(?1)) AND issue = ?2 ORDER BY started_at DESC, id DESC LIMIT 1",
+            )?;
+            let mut rows = stmt.query_map(params![repo_list(repos), key], |r| r.get(0))?;
+            rows.next().transpose()
+        })
+    }
+
     /// The newest `limit` attempts of any issue of `repo`, newest first.
     pub fn recent_attempts(&self, repos: &[String], limit: usize) -> Result<Vec<AttemptRow>, ReadError> {
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -556,6 +567,32 @@ mod tests {
         assert_eq!(reader.merge_passes(5), Ok(vec![]));
         assert_eq!(reader.open_merge_stop(), Ok(None));
         assert_eq!(reader.newest_decision_at("o/r"), Ok(None));
+    }
+
+    #[test]
+    fn latest_outcome_is_that_of_the_attempt_started_last_in_these_repos() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        let reader = Reader::open(&dir.db());
+        assert_eq!(reader.latest_outcome(&repos(&["o/r"]), "CLM-1"), Ok(None));
+        for (repo, outcome, started) in [("o/r", "failed", 10), ("o/r", "limit_reached", 30), ("o/r", "succeeded", 20), ("x/y", "failed", 40)] {
+            db.execute(
+                "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+                 VALUES (?1, 'CLM-1', 'implement', 'p', 'x', ?2, 'd', ?3, ?3)",
+                rusqlite::params![repo, outcome, started],
+            )
+            .unwrap();
+        }
+        assert_eq!(reader.latest_outcome(&repos(&["o/r"]), "CLM-1"), Ok(Some("limit_reached".to_string())));
+        assert_eq!(reader.latest_outcome(&repos(&["o/r", "x/y"]), "CLM-1"), Ok(Some("failed".to_string())), "x/y's started last");
+        // Of two that started in the same second, the one recorded later.
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+             VALUES ('o/r', 'CLM-1', 'implement', 'p', 'x', 'failed', 'd', 30, 31)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(reader.latest_outcome(&repos(&["o/r"]), "CLM-1"), Ok(Some("failed".to_string())));
     }
 
     #[test]

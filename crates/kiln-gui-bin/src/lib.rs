@@ -254,7 +254,6 @@ mod tests {
             "/",
             "/index.html",
             "/api/overview",
-            "/api/attention",
             "/api/health",
             "/api/line/cityloom",
             "/api/line/nothing",

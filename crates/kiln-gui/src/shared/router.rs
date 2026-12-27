@@ -4,7 +4,6 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
     Overview,
-    Attention,
     Pipeline(String),
     Issue(String),
     /// One loop run, by its stored id.
@@ -30,7 +29,6 @@ impl Route {
         let named = |segment: &str| decode(segment).filter(|name| !name.is_empty());
         match segments.as_slice() {
             ["overview"] => Route::Overview,
-            ["attention"] => Route::Attention,
             ["health"] => Route::Health,
             // `line` is the page's old name: its links still open the pipeline.
             ["pipeline"] | ["line"] => Route::Pipeline(String::new()),
@@ -49,7 +47,6 @@ impl Route {
     pub fn href(&self) -> String {
         match self {
             Route::Overview => "#/overview".to_string(),
-            Route::Attention => "#/attention".to_string(),
             Route::Health => "#/health".to_string(),
             Route::Pipeline(name) if name.is_empty() => "#/pipeline".to_string(),
             Route::Pipeline(name) => format!("#/pipeline/{}", encode(name)),
@@ -103,7 +100,6 @@ mod tests {
     fn all() -> Vec<Route> {
         vec![
             Route::Overview,
-            Route::Attention,
             Route::Pipeline("cityloom".into()),
             Route::Issue("CLM-904".into()),
             Route::Run(12),
@@ -137,6 +133,11 @@ mod tests {
     #[test]
     fn the_removed_morning_page_s_links_open_the_overview() {
         assert_eq!(Route::parse("#/morning"), Route::Overview);
+    }
+
+    #[test]
+    fn the_removed_attention_page_s_links_open_the_overview() {
+        assert_eq!(Route::parse("#/attention"), Route::Overview);
     }
 
     #[test]

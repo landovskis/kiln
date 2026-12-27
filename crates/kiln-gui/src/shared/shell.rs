@@ -83,7 +83,6 @@ mod tests {
         let pipeline_page = crate::pipeline::vm::page(&feed(&crate::pipeline::sample::pipeline()));
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
-        let attention_page = crate::attention::vm::page(&feed(&crate::attention::sample::attention()));
         let activity_page = crate::activity::vm::page(&feed(&crate::activity::sample::activity()), 1_709_215_200);
         let health_page = crate::health::vm::page(&feed(&crate::health::sample::recorded()));
         vec![
@@ -102,7 +101,6 @@ mod tests {
             ("pipeline", shell(&Route::Pipeline("cityloom".into()), view! { <crate::pipeline::view::PipelineView page=pipeline_page /> }.into_any())),
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
             ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
-            ("attention", shell(&Route::Attention, view! { <crate::attention::view::AttentionView page=attention_page /> }.into_any())),
             (
                 "activity",
                 shell(&Route::Agent { issue: "CLM-12".into(), station: "implement".into(), started_at: 1 }, {
@@ -118,7 +116,7 @@ mod tests {
     #[test]
     fn no_screen_has_a_language_switch_or_any_french() {
         let screens = every_screen_in_its_shell();
-        assert_eq!(screens.len(), 7);
+        assert_eq!(screens.len(), 6);
         for (name, page) in &screens {
             // The page really holds the screen: more than the shell's own text.
             assert!(said(page).len() > 100, "{name}: {page}");
@@ -130,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_has_the_shared_header_a_main_region_and_the_four_nav_links() {
+    fn the_shell_has_the_shared_header_a_main_region_and_the_three_nav_links() {
         let h = render(&Route::Health);
         assert_eq!(attr(tags(&h, "header")[0], "class"), Some("site-header"));
         assert_eq!(tags(&h, "main").len(), 1);
@@ -140,7 +138,7 @@ mod tests {
         let nav = tags(&h, "nav");
         assert_eq!((attr(nav[0], "class"), attr(nav[0], "aria-label")), (Some("site-nav"), Some("Main")));
         let hrefs: Vec<_> = links[1..].iter().map(|t| attr(t, "href").unwrap()).collect();
-        assert_eq!(hrefs, ["#/overview", "#/attention", "#/pipeline", "#/health"]);
+        assert_eq!(hrefs, ["#/overview", "#/pipeline", "#/health"]);
         let current: Vec<_> = links.iter().filter(|t| attr(t, "aria-current").is_some()).collect();
         assert_eq!(current.len(), 1);
         assert_eq!((attr(current[0], "aria-current"), attr(current[0], "href")), (Some("page"), Some("#/health")));

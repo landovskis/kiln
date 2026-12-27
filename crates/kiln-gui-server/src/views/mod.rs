@@ -1,4 +1,4 @@
-//! The read-only views the router serves, one module per page.
+//! The read-only views the router serves, one module per page; `attention` builds some of the overview's rows.
 
 pub mod activity;
 pub mod attention;
@@ -94,7 +94,7 @@ mod tests {
 
 #[cfg(test)]
 mod catalog_tests {
-    use kiln_api::{Activity, Attention, Issue, Overview, Run};
+    use kiln_api::{Activity, Issue, Overview, Run};
 
     use crate::router::support::*;
     use crate::testdb::{self, FINISHED, TempDir, catalog_project, catalog_repo, loop_run};
@@ -131,8 +131,7 @@ mod catalog_tests {
         two_repositories(&dir);
         let o: Overview = fetch(&dir, "/api/overview");
         assert_eq!(o.projects.iter().map(|p| (p.name.as_str(), p.prs_awaiting, p.waiting)).collect::<Vec<_>>(), [("web", 1, 1)]);
-        let a: Attention = fetch(&dir, "/api/attention");
-        assert_eq!(a.decide.len(), 1);
+        assert_eq!(o.waiting.len(), 1);
     }
 
     #[test]
@@ -153,6 +152,16 @@ mod catalog_tests {
         assert_eq!(run.project.as_deref(), Some("web"));
         let activity: Activity = fetch(&dir, "/api/agent/CLM-9/s/200");
         assert_eq!(activity.issue, "CLM-9");
+    }
+
+    #[test]
+    fn a_usage_limit_is_that_of_the_newest_attempt_in_any_of_the_product_s_repositories() {
+        let dir = TempDir::new();
+        let db = two_repositories(&dir);
+        testdb::decision(&db, "o/r", "CLM-9", "BuildImplement", "implement", 400);
+        db.execute("UPDATE station_attempts SET outcome = 'limit_reached' WHERE repo = 'o/site'", []).unwrap();
+        let o: Overview = fetch(&dir, "/api/overview");
+        assert_eq!(o.no_action.iter().map(|r| r.key.as_deref()).collect::<Vec<_>>(), [Some("CLM-9")]);
     }
 
     #[test]

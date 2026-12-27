@@ -2,7 +2,8 @@
 
 use kiln_api::{NowItem, Overview, PlaceName, ProjectSummary, WaitingRow, waits_for_person};
 
-use super::{freshness, in_flight, limits, waiting_detail};
+use super::attention::{check_rows, no_action_rows};
+use super::{freshness, in_flight, limits, project_name, waiting_detail};
 use crate::reader::ReadError;
 use crate::router::App;
 
@@ -69,7 +70,10 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
     }
     let limits = limits(app, &catalog, &projects)?;
-    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, unlisted_issues })
+    let configured: Vec<_> = rows.iter().filter(|r| project_name(&catalog, r).is_some()).collect();
+    let check = check_rows(app, &configured);
+    let no_action = no_action_rows(app, &catalog, &configured)?;
+    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, unlisted_issues })
 }
 
 #[cfg(test)]

@@ -242,7 +242,7 @@ mod tests {
         let h = body(&app);
         assert_eq!(h.judging, vec![run]);
         let mut all = String::new();
-        for path in ["/api/health", "/api/attention"] {
+        for path in ["/api/health", "/api/overview"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 200, "{path}");
             all.push_str(&String::from_utf8(resp.body).unwrap());
@@ -274,7 +274,7 @@ mod tests {
         req.host = Some("evil.test".into());
         assert_eq!(app.handle(&req).status, 403);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        for path in ["/api/attention", "/api/health"] {
+        for path in ["/api/overview", "/api/health"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -282,7 +282,7 @@ mod tests {
         db.execute_batch("ROLLBACK").unwrap();
         let bad = TempDir::new();
         std::fs::write(bad.db(), "this is not a database, and it is long enough to be read as one").unwrap();
-        for path in ["/api/attention", "/api/health"] {
+        for path in ["/api/overview", "/api/health"] {
             let resp = crate::router::support::app(&bad).handle(&request(path));
             assert_eq!(resp.status, 500, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");

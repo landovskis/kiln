@@ -1,4 +1,4 @@
-//! The navigation: four links, the active one marked.
+//! The navigation: three links, the active one marked.
 
 use crate::shared::router::Route;
 
@@ -10,13 +10,12 @@ pub struct NavItem {
     pub current: bool,
 }
 
-/// Overview, Attention, Pipeline, Health, with the one for `route` current. An issue's or a
+/// Overview, Pipeline, Health, with the one for `route` current. An issue's or a
 /// run's page belongs to no link, so none is current there.
 pub fn nav_items(route: &Route) -> Vec<NavItem> {
     let item = |label, link: Route, current: bool| NavItem { label, href: link.href(), current };
     vec![
         item("Overview", Route::Overview, *route == Route::Overview),
-        item("Attention", Route::Attention, *route == Route::Attention),
         item("Pipeline", Route::Pipeline(String::new()), matches!(route, Route::Pipeline(_))),
         item("Health", Route::Health, *route == Route::Health),
     ]
@@ -27,13 +26,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_links_in_order_with_the_current_one_marked() {
-        let items = nav_items(&Route::Attention);
+    fn three_links_in_order_with_the_current_one_marked() {
+        let items = nav_items(&Route::Health);
         let labels: Vec<_> = items.iter().map(|i| i.label).collect();
-        assert_eq!(labels, ["Overview", "Attention", "Pipeline", "Health"]);
+        assert_eq!(labels, ["Overview", "Pipeline", "Health"]);
         let current: Vec<_> = items.iter().filter(|i| i.current).map(|i| i.label).collect();
-        assert_eq!(current, ["Attention"]);
-        assert_eq!(items[2].href, "#/pipeline");
+        assert_eq!(current, ["Health"]);
+        assert_eq!(items[1].href, "#/pipeline");
     }
 
     #[test]

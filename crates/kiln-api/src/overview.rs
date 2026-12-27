@@ -10,6 +10,13 @@ pub struct Overview {
     pub projects: Vec<ProjectSummary>,
     pub limits: Limits,
     pub waiting: Vec<WaitingRow>,
+    /// What a person should look at: places this build does not know, judging with no result. Older JSON without it
+    /// reads as empty.
+    #[serde(default)]
+    pub check: Vec<AttentionRow>,
+    /// What is held up and needs nobody: a provider's usage limit. Older JSON without it reads as empty.
+    #[serde(default)]
+    pub no_action: Vec<AttentionRow>,
     /// Issues of projects the GUI configuration does not list. Older JSON without it reads as 0.
     #[serde(default)]
     pub unlisted_issues: u32,
@@ -75,4 +82,20 @@ pub struct WaitingRow {
     pub title: Option<String>,
     pub what: Waiting,
     pub detail: String,
+}
+
+/// A row that points somewhere.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttentionRow {
+    pub key: Option<String>,
+    pub title: String,
+    pub detail: String,
+    pub link: Link,
+}
+
+/// A link inside the app; `href` is a hash route such as `#/issue/CLM-904`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub label: String,
+    pub href: String,
 }

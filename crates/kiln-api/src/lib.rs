@@ -1,7 +1,6 @@
 //! The wire types shared by the Kiln GUI server and its browser client.
 
 pub mod activity;
-pub mod attention;
 pub mod fresh;
 pub mod health;
 pub mod issue;
@@ -12,7 +11,6 @@ pub mod place;
 pub mod run;
 
 pub use activity::*;
-pub use attention::*;
 pub use fresh::*;
 pub use health::*;
 pub use issue::*;
@@ -59,7 +57,16 @@ mod tests {
 
     #[test]
     fn an_overview_without_unlisted_issues_still_parses_as_zero() {
-        let mut v = serde_json::to_value(Overview { fresh: fresh_sample(), projects: vec![], limits: limits(), waiting: vec![], unlisted_issues: 4 }).unwrap();
+        let mut v = serde_json::to_value(Overview {
+            fresh: fresh_sample(),
+            projects: vec![],
+            limits: limits(),
+            waiting: vec![],
+            check: vec![],
+            no_action: vec![],
+            unlisted_issues: 4,
+        })
+        .unwrap();
         v.as_object_mut().unwrap().remove("unlisted_issues");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.unlisted_issues, 0);
@@ -80,6 +87,8 @@ mod tests {
             }],
             limits: limits(),
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
+            check: vec![row()],
+            no_action: vec![row()],
             unlisted_issues: 2,
         });
         let summary = RunSummary {
@@ -143,7 +152,6 @@ mod tests {
             judging: vec![],
             unrecorded: vec!["heavy builds: not recorded yet".into()],
         });
-        round_trips(Attention { fresh: fresh_sample(), decide: vec![row()], check: vec![], no_action: vec![row()] });
         round_trips(Run {
             fresh: fresh_sample(),
             summary: RunSummary { end: RunEnd::Stopped { phrase: "p".into(), why: "w".into() }, ..summary.clone() },
