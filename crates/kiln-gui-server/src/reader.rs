@@ -559,6 +559,14 @@ mod tests {
             .unwrap();
         }
         assert_eq!(reader.latest_outcome("o/r", "CLM-1"), Ok(Some("limit_reached".to_string())));
+        // Of two that started in the same second, the one recorded later.
+        db.execute(
+            "INSERT INTO station_attempts (repo, issue, station, provider, sandbox, outcome, detail, started_at, ended_at) \
+             VALUES ('o/r', 'CLM-1', 'implement', 'p', 'x', 'failed', 'd', 30, 31)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(reader.latest_outcome("o/r", "CLM-1"), Ok(Some("failed".to_string())));
     }
 
     #[test]
