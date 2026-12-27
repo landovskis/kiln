@@ -1,0 +1,28 @@
+$ GET /api/overview  (check, no_action)
+{
+  "check": [
+    {
+      "key": "TRD-24",
+      "title": "Unknown place",
+      "detail": "This build does not know the place the line recorded",
+      "link": {
+        "label": "Open issue",
+        "href": "#/issue/TRD-24"
+      }
+    }
+  ],
+  "no_action": [
+    {
+      "key": "CLM-103",
+      "title": "Waiting for the provider",
+      "detail": "Its provider hit a usage limit; nothing to do.",
+      "link": {
+        "label": "Open issue",
+        "href": "#/issue/CLM-103"
+      }
+    }
+  ]
+}
+
+$ GET /api/attention
+HTTP 404

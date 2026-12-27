@@ -1,0 +1,2 @@
+Browser: opened #/attention on the running GUI, then read the page.
+{"opened":"#/attention","heading":"Overview","nav":["Overview","Pipeline","Health"],"sections":["Waiting for you","Check (1)","Running now","Projects","Limits","No action (1)"]}

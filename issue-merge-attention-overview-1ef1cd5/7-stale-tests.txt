@@ -1,0 +1,20 @@
+$ cargo test -p kiln-gui-server fresh_is_stale   (asserts stale is true AND check is empty)
+test views::attention::tests::fresh_is_stale_when_the_newest_decision_is_old ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out; finished in 0.06s
+$ cargo test -p kiln-gui stale   (the warning, stale and never recorded)
+test shared::banner::tests::aging_adds_the_stale_warning_and_never_removes_one ... ok
+test shared::banner::tests::nothing_recorded_is_stale_and_says_so ... ok
+test shared::banner::tests::stale_data_adds_the_warning ... ok
+test shared::feed::tests::data_older_than_the_poll_stale_age_is_aged_but_the_boundary_is_not ... ok
+test overview::vm::tests::a_stale_overview_shows_the_warning ... ok
+test pipeline::vm::tests::a_stale_line_shows_the_warning ... ok
+test overview::vm::tests::an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh ... ok
+test pipeline::vm::tests::an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh ... ok
+test shared::widgets::tests::the_freshness_line_shows_the_text_and_only_a_stale_warning ... ok
+test health::vm::tests::an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh ... ok
+test issue::vm::tests::an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh ... ok
+test health::view::tests::stale_and_waiting_states_are_written_out ... ok
+test overview::running::tests::an_old_list_carries_the_stale_warning ... ok
+test overview::view::tests::a_stale_overview_shows_the_warning ... ok
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 217 filtered out; finished in 0.01s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

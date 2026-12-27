@@ -1,0 +1,18 @@
+$ just check   (at 1ef1cd5)
+3225 tests passed, 0 failed; exit 0
+
+$ cargo test -p kiln-gui-server -p kiln-gui -p kiln-api  (selected)
+test overview::view::tests::a_row_link_that_is_not_a_route_never_becomes_an_anchor_and_row_text_stays_text ... ok
+test overview::view::tests::hostile_and_very_long_text_in_every_row_field_stays_text_and_wraps ... ok
+test overview::view::tests::check_and_no_action_are_hidden_when_empty ... ok
+test overview::view::tests::what_needs_a_person_is_at_the_top_and_no_action_at_the_bottom ... ok
+test overview::vm::tests::check_and_no_action_carry_their_counts_and_are_none_when_empty ... ok
+test overview::view::tests::when_the_line_last_recorded_and_the_unlisted_note_come_before_the_running_section ... ok
+test overview::vm::tests::issues_of_unlisted_projects_get_a_note_and_none_gets_none ... ok
+test overview::view::tests::the_unlisted_note_and_the_no_projects_text_show_only_when_they_apply ... ok
+test shared::router::tests::the_removed_attention_page_s_links_open_the_overview ... ok
+test reader::tests::latest_outcome_is_that_of_the_attempt_started_last_in_this_repo ... ok
+test views::attention::tests::the_removed_attention_endpoint_is_not_found ... ok
+test views::attention::tests::issues_of_an_unconfigured_project_are_counted_and_never_named_in_a_row ... ok
+test views::attention::tests::overview_carries_the_check_and_no_action_rows ... ok
+test views::overview::tests::configured_projects_only_leave_no_unlisted_issues ... ok
