@@ -211,3 +211,20 @@ container, which counts page cache; no process was killed for memory (`oom_kill 
    confine writes, a test can write to the output base and disk cache of its own job; no other job sees them.
 10. **Disk** (Task 14's documentation): 20.4 GB a warm image and up to 11 GB a running job.
 11. **Sandbox size**: 4 CPUs and 8 GB do, for the changes measured.
+
+## Review corrections
+
+From a read-only review of this spike. Nothing below was re-run.
+
+- **Unproved:** the lock files the design has Kiln re-serialize were never tried; the spike copied the branch's bytes. If
+  `cargo-bazel` rewrites or rejects Kiln's formatting, every dependency change fails.
+- The test id rule above is wrong for `#[should_panic]`: libtest logs `<name> - should panic` but lists `<name>`. The
+  suffix has to be stripped.
+- No fixture has an ignored line in a run log, an analysis failure (a missing `deps` label) or a crashing test.
+- Each Bazel run overwrites `test.log` at the same path: read or copy the logs before the next run.
+- A job's own tests can write its output base, disk cache, bazelrc and clone, so they can affect what runs after them.
+  List tests before running them.
+- The hub labels handed to `bazel build --nobuild` derive from branch text: `package_alias` needs a strict pattern, and
+  the labels go in a `--target_pattern_file`.
+- Not backed by a kept log: the counts of step 1, both runs of step 2, the passing run of step 3 and step 4. The warm
+  image's 21 minutes is a sum over three scripts, not one clean build.
