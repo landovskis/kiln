@@ -81,10 +81,9 @@ pub(super) fn owner_ran(run: StationRun) -> Reply<OwnerRun> {
 impl ClaudeImplementStations<'_> {
     /// `ImplementStations::product_owner`: `dir` is the issue's worktree on the host, `scratch` the new folder in the sandbox.
     pub(super) fn owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun> {
-        let agent = format!("agents/{}.md", agent_name(Station::ProductOwner));
-        let agent_file = match std::fs::read_to_string(self.cfg.factory_dir.join(&agent)) {
+        let agent_file = match self.agent_file(agent_name(Station::ProductOwner)) {
             Ok(text) => text,
-            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
+            Err(why) => return Reply::Failed(why),
         };
         let Some(scratch) = scratch.to_str().filter(|s| crate::sandbox::runner_owner::valid_dir(s)) else {
             return Reply::Failed("the product owner's scratch folder is not a plain folder below /tmp".to_string());

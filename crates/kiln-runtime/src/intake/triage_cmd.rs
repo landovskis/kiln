@@ -33,7 +33,7 @@ pub const EXIT_REFUSED: u8 = 2;
 
 /// How many issues `triage compare` looks at unless `--limit` says otherwise.
 pub const DEFAULT_LIMIT: usize = 10;
-/// The station prompt file, under the repository root.
+/// The station prompt file, under `factory_dir`.
 const AGENT_FILE: &str = "agents/triage.md";
 /// The texts `agents/triage.md` says the station receives.
 const FLOW_FILE: &str = ".github/issue-flow.json";

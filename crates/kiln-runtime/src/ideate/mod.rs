@@ -18,7 +18,7 @@ use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, StationMode, run_station};
 use crate::store::Store;
 
-/// The ideate station's prompt file, under the served repository's root.
+/// The ideate station's prompt file, under `factory_dir`.
 pub(crate) const IDEATE_AGENT_FILE: &str = "agents/ideate.md";
 
 /// The run's marker and attempt row carry this in place of an issue's identifier: the station works on no issue.
