@@ -827,6 +827,9 @@ mod tests {
         present: Vec<&'static str>,
         /// How many creates fail.
         create_fails: std::cell::Cell<usize>,
+        /// The base commit cannot be found.
+        no_base: bool,
+        create_interrupted: bool,
     }
 
     impl Fake {
@@ -847,6 +850,8 @@ mod tests {
                 image: Ok(vec![TAG]),
                 present: vec![TAG],
                 create_fails: std::cell::Cell::new(0),
+                no_base: false,
+                create_interrupted: false,
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -857,6 +862,9 @@ mod tests {
     impl Sandbox for Fake {
         fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
             self.calls.borrow_mut().push(Call::Create(spec.clone()));
+            if self.create_interrupted {
+                return Err(SandboxError::Interrupted);
+            }
             if self.create_fails.get() > 0 {
                 self.create_fails.set(self.create_fails.get() - 1);
                 return Err(SandboxError::Failed("No such image".into()));
@@ -933,6 +941,9 @@ mod tests {
     impl WarmImages for Fake {
         fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String> {
             self.calls.borrow_mut().push(Call::BaseOf(main.into(), workspace.into(), head.map(String::from)));
+            if self.no_base {
+                return Err("no merge base".into());
+            }
             Ok(FORK.into())
         }
         fn image(&self, _: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String> {
@@ -1591,6 +1602,43 @@ mod tests {
         let list = words(&fake.calls());
         let copy = list.iter().position(|w| w == "cp --remove-destination /work/fetch/MODULE.bazel.lock /work/repo/MODULE.bazel.lock").expect("copied");
         assert!(list.iter().position(|w| w == "network None").unwrap() < copy && copy < list.iter().position(|w| w == "echo serve").unwrap());
+    }
+
+    #[test]
+    fn a_job_whose_base_or_image_cannot_be_had_makes_no_more_sandboxes() {
+        let env = env();
+        for (fake, why, creates) in [
+            (Fake { no_base: true, ..Fake::new() }, "no merge base", 0),
+            (Fake { image: Err("interrupted"), ..Fake::new() }, "interrupted", 0),
+            (Fake { create_interrupted: true, ..Fake::new() }, "interrupted", 1),
+        ] {
+            let result = run(&fake, &env, &job("red"));
+            assert_eq!(result.out, format!("REFUSED gate sandbox: {why}\n"));
+            assert_eq!(fake.calls().iter().filter(|c| matches!(c, Call::Create(_))).count(), creates, "{why}");
+            assert!(!fake.calls().iter().any(|c| matches!(c, Call::Exec { .. })));
+        }
+    }
+
+    #[test]
+    fn a_gate_has_no_lock_copied_and_an_app_without_one_does_not_start() {
+        let env = env();
+        let fake = Fake::new();
+        run(&fake, &env, &job("red"));
+        assert!(!words(&fake.calls()).iter().any(|w| w.starts_with("cp ")));
+        let mut j = job("app");
+        j.command = Some(argv(&["echo", "serve"]));
+        let fake = Fake { fails: Some(("cp --remove-destination", 1, "")), ..Fake::new() };
+        let result = run(&fake, &env, &j);
+        assert!(result.out.starts_with("REFUSED gate sandbox: the fetched lock could not be placed"), "{}", result.out);
+        assert!(!words(&fake.calls()).iter().any(|w| w == "echo serve"));
+    }
+
+    #[test]
+    fn a_long_refusal_of_the_checker_is_cut() {
+        let env = env();
+        let line: &'static str = format!("FAIL fetch: {}\n", "x".repeat(3000)).leak();
+        let fake = Fake { fails: Some(("check_fetch.py --repo", 1, line)), ..Fake::new() };
+        assert_eq!(run(&fake, &env, &job("red")).out.len(), REASON_CHARS + 1);
     }
 
     #[test]
