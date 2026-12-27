@@ -6,6 +6,7 @@ pub(crate) mod projects;
 pub(crate) mod team_projects;
 pub(crate) mod write;
 
+use chrono::DateTime;
 use std::time::Duration;
 
 use kiln_core::facts::{IssueKey, RawIssue};
@@ -452,37 +453,25 @@ fn author_of(comment: &Value) -> String {
 /// `2026-12-01T10:20:30.123Z`, so two records in the same second still order.
 /// Anything finer than a millisecond is dropped.
 fn parse_time(s: &str) -> Result<i64, SourceError> {
-    let bad = || SourceError::Malformed(format!("time {s:?} is not RFC 3339 UTC"));
-    let s = s.strip_suffix('Z').ok_or_else(bad)?;
-    let (date, time) = s.split_once('T').ok_or_else(bad)?;
-    let num = |t: &str| t.parse::<i64>().map_err(|_| bad());
-    let d: Vec<&str> = date.split('-').collect();
-    let t: Vec<&str> = time.split(':').collect();
-    if d.len() != 3 || t.len() != 3 {
-        return Err(bad());
-    }
-    let (y, m, day) = (num(d[0])?, num(d[1])?, num(d[2])?);
-    let (seconds, fraction) = t[2].split_once('.').unwrap_or((t[2], ""));
-    if !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(bad());
-    }
-    // The first three digits of the fraction, padded: ".7" is 700 ms.
-    let millis = num(&format!("{fraction:0<3}")[..3])?;
-    let seconds = num(seconds)?;
-    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    Ok((days * 86400 + num(t[0])? * 3600 + num(t[1])? * 60 + seconds) * 1000 + millis)
+    // RFC 3339 also allows offsets, and `t` or a space between date and time.
+    let utc = s.as_bytes().get(10) == Some(&b'T') && s.ends_with('Z');
+    utc.then(|| DateTime::parse_from_rfc3339(s).ok())
+        .flatten()
+        .map(|t| t.timestamp_millis())
+        .ok_or_else(|| SourceError::Malformed(format!("time {s:?} is not RFC 3339 UTC")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::shared::testutil::serve;
+
+    #[test]
+    fn a_linear_time_must_be_a_real_utc_time() {
+        for bad in ["2026-13-01T00:00:00Z", "2026-02-30T00:00:00.000Z", "2024-02-29T12:00:01+00:00", "2024-02-29 12:00:01Z", "2024-02-29t12:00:01Z"] {
+            assert!(parse_time(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn the_linear_client_is_a_whole_tracker() {
