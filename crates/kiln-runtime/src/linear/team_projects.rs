@@ -48,9 +48,6 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
         }
         // Every repo of a product resolves the team's projects; intake and plan routing (later tasks) decide who works an issue.
         cfg.products.retain(|p| p.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(&repo)));
-        if cfg.products.is_empty() {
-            return Err(format!("no product of kiln.toml pairs the repository {repo} of this clone's factory configuration"));
-        }
         if cfg.worktrees != config::worktrees_dir(root, config::BESIDE_MAIN) {
             return Err(format!("a clone managed by a [workspace] must keep its worktrees at ../worktrees (beside main), not {}", cfg.worktrees.display()));
         }
@@ -158,8 +155,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
-        std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
-        std::fs::write(root.join(".claude/factory/config.json"), FACTORY.replace("WORKTREES", worktrees)).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let factory = dir.path().join("factory");
+        std::fs::create_dir_all(&factory).unwrap();
+        std::fs::write(factory.join("config.json"), FACTORY.replace("WORKTREES", worktrees)).unwrap();
         let token = dir.path().join("token");
         std::fs::write(&token, "secret").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -169,7 +168,10 @@ mod tests {
             dir.path().join("ws").display()
         );
         for (name, repo) in products {
-            body.push_str(&format!("[[products]]\nname = \"{name}\"\nteam = \"{name}\"\n[[products.repos]]\nrepo = \"{repo}\"\n"));
+            body.push_str(&format!(
+                "[[products]]\nname = \"{name}\"\nteam = \"{name}\"\n[[products.repos]]\nrepo = \"{repo}\"\nfactory_dir = \"{}\"\n",
+                factory.display()
+            ));
         }
         let toml = dir.path().join("kiln.toml");
         std::fs::write(&toml, body).unwrap();
@@ -191,6 +193,7 @@ mod tests {
         let body = std::fs::read_to_string(&toml).unwrap();
         let productless =
             body.split("[[products]]").next().unwrap().replace("[workspace]", "").replace(&format!("dir = \"{}\"\n", dir.path().join("ws").display()), "");
+        let productless = format!("factory_dir = \"{}\"\n{productless}", dir.path().join("factory").display());
         std::fs::write(&toml, productless + "[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\n").unwrap();
         let root = dir.path().join("ws/alandovskis/cityloom/main");
         let cfg = load_with(&root, &toml, &|_| panic!("no product: no lister")).unwrap();
@@ -199,11 +202,10 @@ mod tests {
 
     #[test]
     fn a_clone_whose_configuration_names_another_repository_is_refused() {
-        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
-        // The same configuration, in the clone of another repository.
+        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom"), ("Other", "o/other")]);
+        // Both name one factory folder, whose configuration is cityloom's.
         let elsewhere = dir.path().join("ws/o/other/main");
-        std::fs::create_dir_all(elsewhere.join(".claude")).unwrap();
-        std::fs::rename(dir.path().join("ws/alandovskis/cityloom/main/.claude/factory"), elsewhere.join(".claude/factory")).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
         let err = load_with(&elsewhere, &toml, &lister(found(&[]))).unwrap_err();
         assert!(err.contains("alandovskis/cityloom") && err.contains("o/other"), "{err}");
     }
@@ -213,16 +215,15 @@ mod tests {
         let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
         let outside = dir.path().join("elsewhere/main");
         std::fs::create_dir_all(&outside).unwrap();
-        std::fs::rename(dir.path().join("ws/alandovskis/cityloom/main/.claude"), outside.join(".claude")).unwrap();
         let err = load_with(&outside, &toml, &lister(found(&[]))).unwrap_err();
         assert!(err.contains("not a clone under the workspace"), "{err}");
     }
 
     #[test]
-    fn a_clone_whose_factory_repo_pairs_no_product_is_refused() {
+    fn a_clone_whose_repository_no_product_lists_is_refused() {
         let (dir, toml) = managed("../worktrees", &[("Other", "o/other")]);
         let err = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[]))).unwrap_err();
-        assert!(err.contains("no product of kiln.toml pairs the repository alandovskis/cityloom"), "{err}");
+        assert!(err.contains("factory_dir of the repository alandovskis/cityloom") && err.contains("is missing"), "{err}");
     }
 
     #[test]

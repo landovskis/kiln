@@ -1,0 +1,26 @@
+INFO: Analyzed 19 targets (0 packages loaded, 0 targets configured).
+ERROR: /w/crates/cityloom_street/BUILD.bazel:72:19: Compiling Rust bin //crates/cityloom_street:unit (Rustc) failed: (Exit 1): process_wrapper failed: error executing Rustc command (from rust_test rule target //crates/cityloom_street:unit) bazel-out/darwin_arm64-opt-exec/bin/external/rules_rust+/util/process_wrapper/process_wrapper --arg-file ... (remaining 193 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error[E0308]: mismatched types
+   --> crates/cityloom_street/src/street/vm/keys.rs:166:56
+    |
+166 |         assert_eq!(menu_step("ArrowDown", Some(0), 3), "one");
+    |                                                        ^^^^^ expected `Option<usize>`, found `&str`
+    |
+    = note:   expected enum `std::option::Option<usize>`
+            found reference `&str`
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0308`.
+INFO: Build succeeded for only 18 of 19 top-level targets
+INFO: Found 5 targets and 14 test targets...
+INFO: Elapsed time: 6.555s, Critical Path: 6.06s
+INFO: 4 processes: 13 action cache hit, 2 internal, 2 darwin-sandbox.
+ERROR: Build did NOT complete successfully
+//crates/cityloom_street:unit                                   FAILED TO BUILD
+
+Executed 0 out of 14 tests: 13 tests pass and 1 fails to build.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+error: recipe `test-host` failed with exit code 1

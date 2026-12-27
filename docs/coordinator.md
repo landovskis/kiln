@@ -37,10 +37,12 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    (`name`, `tracker_project_id`, `team`, `paused`). A `[[products]]` entry needs a `[workspace]` and at least one
    `[[products.repos]]` (see [Products and repositories](#products-and-repositories)); with it every project of the product's Linear `team` gets a
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
-   must not start new steps. The factory's own settings stay in `.claude/factory/config.json`, which Kiln reads too.
+   must not start new steps. The factory's own settings (`config.json`, the station prompts and the
+   merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
+   `factory/cityloom`.
 4. Build the sandbox images, make the secret files and fill in `[sandbox]` (see below).
-5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 .claude/factory/factory.py token)` (run from the
-   repository root; the token lasts about an hour).
+5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 /path/to/factory_dir/scripts/app_token.py)` (run
+   from the served repository's root; the token lasts about an hour).
 
 ### Setting up the sandboxes
 
@@ -119,8 +121,8 @@ What to know:
 
 ## Run
 
-Both commands take `--config <kiln.toml>` (required) and `--root <repository>` (the repository root holding
-`.claude/factory/config.json`; default `.`, the current folder). Run them from the repository root, or pass `--root`.
+Both commands take `--config <kiln.toml>` (required) and `--root <repository>` (the served repository's
+checkout; default `.`, the current folder). Run them from the repository root, or pass `--root`.
 
 ```
 cargo run --release --manifest-path /path/to/kiln/Cargo.toml -p kiln-runtime -- shadow once --config ~/.config/kiln/kiln.toml
@@ -203,7 +205,7 @@ site = "https://site.example.com"
   run. `site` needs `[workspace]`: without it the deploy loop probes `https://cityloom.app`.
 - The layout under `dir`, per paired repository, is `<dir>/<owner>/<repo>/main` (Kiln's own clone) and
   `<dir>/<owner>/<repo>/worktrees` (issue worktrees, integration, scratch and logs). Each repository's
-  `.claude/factory/config.json` must keep `"worktrees": "../worktrees"`.
+  `config.json` (in its `factory_dir`) must keep `"worktrees": "../worktrees"`.
 - Kiln makes the clone itself with `git clone https://github.com/<repo>.git` and runs `git fetch --prune origin` in it before
   each pass, then fast-forwards it (`git merge --ff-only origin/<branch>`) so the configuration and gate scripts
   it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
@@ -214,7 +216,7 @@ site = "https://site.example.com"
   is refused only if every repository failed.
 - The single-repository commands `shadow once`, `shadow compare`, `station run triage`, `triage compare` and `merge clear`
   take `--repo <owner/name>`. It is optional when the workspace has one repository and required otherwise. Without a `[workspace]` `--repo` is refused.
-- Each repository's `.claude/factory/config.json` is read from its clone. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
+- Each repository's `config.json` is read from its `factory_dir`. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
   and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
 - The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. `daemon status`
   and `daemon check` print one section per repository, and exit 1 with a `FAIL` line for each paired repository that could not be cloned or loaded. The receiver learns a Linear project created after start-up only at
@@ -227,7 +229,7 @@ site = "https://site.example.com"
 issue; `kiln-runtime triage compare --config <kiln.toml> [--limit N] [--root <repository>]` runs it on the most recent N
 (default 10) issues that carry one of the factory's three feasibility labels and prints, per issue, Kiln's verdict
 next to the session's label and `agree` or `DISAGREE` (`AMBIGUOUS-LABELS` for an issue with two of the labels, which is
-skipped; `FAILED` for a run that failed). The labels are read from `.claude/factory/config.json`, and the session's
+skipped; `FAILED` for a run that failed). The labels are read from the factory's `config.json`, and the session's
 verdict (its labels and its `**Factory · ...**` comments) is never shown to the station. That hides every
 `**Factory · ` comment, including a handed-back question that a person's reply answers, so some `DISAGREE` lines may be
 artefacts of the hidden context.
@@ -277,8 +279,8 @@ Exit codes:
 
 ### The loop switches
 
-Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln no longer reads
-`.claude/factory/owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
+Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln does not read
+`owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
 `enabled` to false (or unload its job), between passes. The served repository's skills may still read the file, so
 before enabling a loop here, make sure its skill stands down, or both will act. When upgrading, add `[deploy]
 enabled = true` to keep deploying: a configuration without it refuses `--apply` and the daemon skips the deploy loop.
@@ -351,7 +353,7 @@ state only and takes no new issue.
 Schedule it with launchd (`deploy/kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
 
 ```
-*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 .claude/factory/factory.py token) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln-runtime intake once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-intake.log 2>&1
+*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 /path/to/factory_dir/scripts/app_token.py) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln-runtime intake once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-intake.log 2>&1
 ```
 
 Unproven until the first live pass (2b's live acceptance was skipped, and this is the first phase to run a model for
@@ -377,8 +379,8 @@ a cancelled proposal stays in the duplicate check, so the loop does not propose 
   most issues open in `Proposed` at once, so the loop stops when nobody reads them) and `interval_hours` (default 24:
   the daemon's least time between passes). Unknown keys are refused. `--max N` lowers the room for one pass, never
   raises it.
-- The station's prompt is the served repository's `.claude/agents/ideate.md`; copy `deploy/ideate.agent.example.md`
-  there and edit it. The command refuses without it.
+- The station's prompt is `<factory_dir>/agents/ideate.md`; `factory/cityloom` carries a copy of
+  `deploy/ideate.agent.example.md`. The command refuses without it.
 - It is **live by default** and refuses (exit 2) unless `[ideate] enabled = true`, `linear.proposed` is set and
   names a state of the team, the agent file exists, and the `[runner]` and `[sandbox]` sections are there and a
   sandbox passes the self-check. `--dry-run` needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes
@@ -420,6 +422,14 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   no database (so an open stop is not checked, and the report says so), writes nothing to Linear or GitHub and
   dispatches no batch. It still runs `git fetch` and the read-only `batch.py` subcommands, and still reads the Linear
   token file. It prints what a live pass would do.
+- The served repository builds with Bazel. A batch's version commit changes `version.bzl` alone, and before the
+  integration branch is pushed the pass runs, in the integration worktree, `just test-host --config=ci`, then
+  `just test-wasm --config=ci` if the host's tests passed, then `just format-check`. The trial merge, the release level,
+  the merge and the version are `<factory_dir>/scripts/batch.py`, run in the main checkout; the GitHub App's token is
+  `<factory_dir>/scripts/app_token.py`.
+- Only the implement loop prepares a pull request that is behind, red or in conflict, and its gates are still Cargo's,
+  which cannot run for this repository. With the implement loop off, merge hands such a pull request back to a person
+  (the needs-review label and a comment) and leaves its state alone.
 - A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
@@ -436,7 +446,7 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
 - Exit codes (`merge once`): 0 the pass finished, another pass holds the lock, or a batch waits for CI; 1 an error, a
   stopped batch or an open stop; 2 refused (the owner, `[merge]`, the configuration, a linked worktree as `--root`, a
   missing host tool, usage); 130 stopped by Ctrl-C or SIGTERM. `merge clear`: 0, 1 (lock held), 2. What 130 promises: the running command
-  (`just test`, a read) is stopped with its process group, and no push, `gh pr create` or `gh pr merge` starts after the signal; the run
+  (`just test-host`, a read) is stopped with its process group, and no push, `gh pr create` or `gh pr merge` starts after the signal; the run
   ends with the state left said (`stopped by signal, nothing merged`) and resumable, a PR left open waiting for the next
   pass. What it does not: a push, a `gh pr create` or a `gh pr merge` already running is let finish (it is not rolled
   back, and its result is read and reported as always), and a second signal ends Kiln at once.
@@ -550,7 +560,7 @@ The overview's "Running" card lists, oldest first:
 - each gate or build step of the implement loop, only while the step's own lease is unexpired. A step's record names no
   repository, so every step is listed. A background step that has ended but has not been collected says "finished,
   waiting to be collected" until that lease passes;
-- the merge loop's `just db`, `npm ci`, `just test` and `just format-check`, as `batch <stamp>`.
+- the merge loop's `just db`, `npm ci`, `just test-host`, `just test-wasm` and `just format-check`, as `batch <stamp>`.
 
 Other short work (pushes, API calls, deploy probes) is not listed. A row comes from a lease, not from a look at the
 process: an agent's or a merge command's lasts its timeout plus 5 minutes (an agent's is renewed about once a minute), so
@@ -747,7 +757,7 @@ deploy loops read them unchanged.
   the merge station and the merge loop then neither require the `SonarCloud analysis` check nor read findings for a PR's
   head. A Sonar check that is still listed and fails stops them as any failing check does.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
-  `.claude/factory/config.json`.
+  the factory's `config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
   `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge` and
   `product_owner`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.

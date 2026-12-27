@@ -1,4 +1,5 @@
-# Kiln's own settings. The factory's settings stay in .claude/factory/config.json.
+# Kiln's own settings. The factory's settings (config.json, the station prompts, the merge scripts) are in the folder
+# factory_dir names.
 
 # Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
 # send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
@@ -7,6 +8,9 @@
 # issue stays handed back. The Linear key's own user must be listed too, or Kiln's records would not be trusted and the
 # write commands refuse to run.
 allowed_authors = ["00000000-0000-0000-0000-000000000001"]
+
+# Without [workspace]: the factory folder of the repository. Absolute, and outside every checkout.
+# factory_dir = "/srv/kiln/factory/cityloom"
 
 # Where Kiln keeps its state.
 db_path = "/var/lib/kiln/kiln.db"
@@ -19,7 +23,7 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # Kiln keeps its own clone of each repository a product lists and runs every loop once per repository, so several
 # products can work in several repositories. The directory holds, per repository, owner/name/main (Kiln's clone, made with
 # git clone and fetched before each pass, using the host's git credentials, for example after gh auth setup-git) and
-# owner/name/worktrees (issue worktrees, integration, scratch and logs). Each repository's .claude/factory/config.json
+# owner/name/worktrees (issue worktrees, integration, scratch and logs). Each repository's config.json (in its factory_dir)
 # must keep "worktrees": "../worktrees". Projects listed by hand cannot be combined with it; list a team's projects by
 # team (in a [[products]] entry). The loops ignore --root while it is set. Per-repository [runner], sandbox and Sonar settings do not exist yet.
 # [workspace]
@@ -41,11 +45,15 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # product's primary.
 # [[products.repos]]
 # repo = "alandovskis/cityloom"
+# The folder with this repository's factory: config.json, the station prompts (agents/) and the merge scripts
+# (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
+# factory_dir = "/srv/kiln/factory/cityloom"
 # The https address the deploy loop probes after a deploy of this repository. Without a [workspace] the built-in site
 # (https://cityloom.app) is used and this is ignored; with one, a repository with no site is refused by the deploy loop.
 # site = "https://cityloom.app"
 # [[products.repos]]
 # repo = "alandovskis/cityloom-site"
+# factory_dir = "/srv/kiln/factory/cityloom-site"
 
 # One project listed by hand; list each project once.
 [[projects]]
@@ -114,7 +122,7 @@ paused = false
 # default and refuses unless enabled is true here, and the
 # sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
-# .claude/factory/config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
+# the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
 # owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
 # comment counts as a person's only when its author is in allowed_authors (every other author is a machine's), and the PR is
 # the GitHub App's.

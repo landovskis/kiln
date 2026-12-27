@@ -173,7 +173,7 @@ mod owner;
 pub struct ClaudeImplementStations<'a> {
     pub cfg: &'a Config,
     pub runner: &'a RunnerConfig,
-    /// The repository root: it holds `.claude/agents/*.md`.
+    /// The repository root.
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
     pub store: &'a Store,
@@ -195,14 +195,17 @@ enum Failure {
 }
 
 impl ClaudeImplementStations<'_> {
+    /// The prompt of the station `name`, from `factory_dir`; why not, naming the file.
+    fn agent_file(&self, name: &str) -> Result<String, String> {
+        let path = self.cfg.factory_dir.join("agents").join(format!("{name}.md"));
+        std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run(&self, station: Station, brief: &Brief, block: &str, schema: Option<&str>, writes: bool, files: &[(String, Vec<u8>)]) -> StationOutput {
-        let agent = format!(".claude/agents/{}.md", agent_name(station));
-        let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
+        let agent_file = match self.agent_file(agent_name(station)) {
             Ok(text) => text,
-            Err(e) => {
-                return StationOutput { value: Err(Failure::Failed(format!("{agent} cannot be read: {e}"))), bundle: None };
-            }
+            Err(why) => return StationOutput { value: Err(Failure::Failed(why)), bundle: None },
         };
         let max_bundle_bytes = match self.cfg.implement() {
             Ok(implement) => implement.max_import_bytes,
@@ -290,11 +293,10 @@ fn merge_result(reply: StationOutput) -> StationResult {
 
 impl MergeRunner for ClaudeImplementStations<'_> {
     fn run(&self, issue: &str, dir: &Path, given: &str, head: &str) -> StationResult {
-        let agent = ".claude/agents/merge.md";
         let fail = |why: String| StationResult { answer: Err(why), bundle: None, halt: None };
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent_file = match self.agent_file(agent_name(Station::Merge)) {
             Ok(text) => text,
-            Err(e) => return fail(format!("{agent} cannot be read: {e}")),
+            Err(why) => return fail(why),
         };
         let max_bundle_bytes = match self.cfg.implement() {
             Ok(implement) => implement.max_import_bytes,
@@ -389,10 +391,9 @@ impl ImplementStations for ClaudeImplementStations<'_> {
     }
 
     fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Reply<Written<TestWriterAnswer>> {
-        let agent = ".claude/agents/test-writer.md";
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent_file = match self.agent_file(agent_name(Station::TestWriter)) {
             Ok(text) => text,
-            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
+            Err(why) => return Reply::Failed(why),
         };
         let max_bundle_bytes = match self.cfg.implement() {
             Ok(implement) => implement.max_import_bytes,
@@ -410,10 +411,9 @@ impl ImplementStations for ClaudeImplementStations<'_> {
     }
 
     fn replan(&self, brief: &Brief, full_report: &str) -> Reply<String> {
-        let agent = ".claude/agents/planner.md";
-        let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
+        let agent_file = match self.agent_file(agent_name(Station::Planner)) {
             Ok(text) => text,
-            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
+            Err(why) => return Reply::Failed(why),
         };
         let instructions = format!(
             "{agent_file}\n\n## Replace the faults\n\nThe plan below was built and its tests written, but some of its tests catch none of its faults. Reply with the \
@@ -741,6 +741,28 @@ mod tests {
     use std::cell::RefCell;
     use std::fs::File;
     use std::time::Duration;
+
+    #[test]
+    fn every_station_has_a_committed_prompt() {
+        let agents = crate::shared::testutil::committed_factory().join("agents");
+        // Capture runs no model, so it has no prompt.
+        for station in [
+            Station::Writer,
+            Station::Reviewer,
+            Station::EvidenceCheck,
+            Station::TestWriter,
+            Station::Planner,
+            Station::Implement,
+            Station::ProductOwner,
+            Station::Triage,
+            Station::Merge,
+            Station::Ideate,
+        ] {
+            let name = agent_name(station);
+            let text = std::fs::read_to_string(agents.join(format!("{name}.md"))).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(text.starts_with("---\n"), "{name} has no front matter");
+        }
+    }
 
     #[test]
     fn agent_names() {

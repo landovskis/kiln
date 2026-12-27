@@ -41,7 +41,7 @@ pub(crate) struct IdeateEnv<'a> {
     pub lister: &'a dyn TeamLister,
     pub creator: &'a dyn ProposalWriter,
     pub station: &'a dyn IdeateStation,
-    /// The text of `.claude/agents/ideate.md`.
+    /// The text of `agents/ideate.md`.
     pub agent_file: &'a str,
     /// Whether Kiln was asked to stop.
     pub interrupted: &'a dyn Fn() -> bool,

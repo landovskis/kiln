@@ -1158,6 +1158,19 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_that_cannot_run_hands_the_pr_back() {
+        // What `merge::real` says when a gate answers `GateState::Error`, which is all a Cargo gate can answer for
+        // a repository that builds with Bazel.
+        let rig = Rig::new();
+        *rig.sonar.0.borrow_mut() = Ok(issue_report());
+        rig.station.answers.borrow_mut().push(fixed());
+        *rig.checks.0.borrow_mut() = CheckState::Failed("the gate could not run: no gate.py".into());
+        let text = handed_back(rig.run());
+        assert!(text.contains("the gate could not run"), "{text}");
+        assert!(rig.pusher.calls.borrow().is_empty());
+    }
+
+    #[test]
     fn a_fix_pending_its_checks_resumes_from_the_checks_and_pushes_plainly_once_they_pass() {
         let rig = Rig::new();
         // The worktree is ahead of the PR by an imported fix.

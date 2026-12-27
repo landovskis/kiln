@@ -53,9 +53,9 @@ pub(crate) fn check_proposed(states: &dyn TeamStates, team: &str, state: &str) -
     }
 }
 
-/// The served repository's prompt for the station.
-pub(crate) fn read_agent_file(root: &Path) -> Result<String, String> {
-    let path = root.join(IDEATE_AGENT_FILE);
+/// The station's prompt, from `factory_dir`.
+pub(crate) fn read_agent_file(factory_dir: &Path) -> Result<String, String> {
+    let path = factory_dir.join(IDEATE_AGENT_FILE);
     std::fs::read_to_string(&path)
         .map_err(|e| format!("{} cannot be read: {e}; copy deploy/ideate.agent.example.md there from Kiln's repository", path.display()))
 }
@@ -190,7 +190,7 @@ pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, max: Option<u32>, out: &mut 
         &RealShell { interrupted: sandbox::interrupted },
         err,
         &|a| crate::linear::team_projects::load_resolved(&a.root, &a.config),
-        &mut |a, cfg, err| ideate_product(a, cfg, &opts, out, err),
+        &mut |_, cfg, err| ideate_product(cfg, &opts, out, err),
     )
 }
 
@@ -199,8 +199,8 @@ enum End {
     Done { ok: bool, changed: bool, stopped: bool },
 }
 
-fn ideate_product(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> ProductEnd {
-    match ideate_pass_once(args, cfg, opts, out, err) {
+fn ideate_product(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> ProductEnd {
+    match ideate_pass_once(cfg, opts, out, err) {
         Ok(End::LockBusy) => ProductEnd { outcome: LoopOutcome::LockBusy, stopped: false },
         Ok(End::Done { ok: true, changed, stopped }) => ProductEnd { outcome: LoopOutcome::Ok { changed }, stopped },
         Ok(End::Done { ok: false, changed, stopped }) => ProductEnd { outcome: LoopOutcome::Errors { changed }, stopped },
@@ -217,7 +217,7 @@ impl IdeateStation for NoStation {
     }
 }
 
-fn ideate_pass_once(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<End, String> {
+fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &mut dyn Write) -> Result<End, String> {
     ideate_refusal(&cfg, opts.dry_run)?;
     let ideate = cfg.ideate().map_err(|problems| problems.join("; "))?.clone();
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
@@ -236,7 +236,7 @@ fn ideate_pass_once(args: &LoopArgs, cfg: Config, opts: &IdeateOpts, out: &mut d
     // A dry run reads Linear and reports: no agent file, self-check, lock, database or station.
     let (mut _lock, mut store, mut agent_file, mut runner_cfg) = (None, None, String::new(), None);
     if !opts.dry_run {
-        agent_file = read_agent_file(&args.root)?;
+        agent_file = read_agent_file(&cfg.factory_dir)?;
         runner_cfg = Some(crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?);
         match crate::begin_live_pass_with(&ideate_lock_path(&cfg.db_path), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
@@ -347,9 +347,9 @@ mod tests {
     fn a_missing_agent_file_refuses() {
         let dir = tempfile::tempdir().unwrap();
         let e = read_agent_file(dir.path()).unwrap_err();
-        assert!(e.contains(".claude/agents/ideate.md") && e.contains("ideate.agent.example.md"), "{e}");
-        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
-        std::fs::write(dir.path().join(".claude/agents/ideate.md"), "propose").unwrap();
+        assert!(e.contains(&dir.path().join("agents/ideate.md").display().to_string()) && e.contains("ideate.agent.example.md"), "{e}");
+        std::fs::create_dir_all(dir.path().join("agents")).unwrap();
+        std::fs::write(dir.path().join("agents/ideate.md"), "propose").unwrap();
         assert_eq!(read_agent_file(dir.path()).unwrap(), "propose");
     }
 

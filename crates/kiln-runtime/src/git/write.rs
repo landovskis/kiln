@@ -1,7 +1,7 @@
 //! Pushes, the evidence branch and the pull request, all as the GitHub App (`factory-evidence` steps 3 and 4, `scripts/factory/README.md`
 //! **Acting on GitHub as the App**).
 //!
-//! The token comes fresh from `factory.py token` for each push and each `gh` call and lives only in the `env_only` of
+//! The token comes fresh from `app_token.py` for each push and each `gh` call and lives only in the `env_only` of
 //! that command, marked secret: never argv, never `Debug`, never an error text (every text shown is scrubbed). A rejected
 //! push is a hand-back: no force and no second attempt, except the evidence branch's own retry, which fetches and rebases
 //! first. Only the issue's own branch (`clm-<n>-<slug>`, in its own worktree `clm-<n>`) is ever pushed.
@@ -883,7 +883,7 @@ mod tests {
         assert!(!text.contains(TOKEN) && !text.contains("x-access-token") && text.contains("401"), "{text}");
 
         // A failed token command is a hand-back and says why, without inventing a push.
-        let failing = || -> Result<Secret, String> { Err("factory.py token failed (status Some(1)): boom".to_string()) };
+        let failing = || -> Result<Secret, String> { Err("app_token.py failed (status Some(1)): boom".to_string()) };
         let shell = Recorder::new(vec![Recorder::ok("alex/clm-7-a-change\n")]);
         let PushOutcome::Rejected(why) = publisher(&shell, &failing).push_branch(Path::new("/w/clm-7"), BRANCH) else { panic!() };
         assert!(why.contains("boom"), "{why}");
@@ -1273,7 +1273,7 @@ mod tests {
     #[test]
     fn the_release_level_of_a_pr_without_a_release_line_is_asked_of_batch_py() {
         let shell = Recorder::new(vec![Recorder::ok(""), Recorder::ok("minor\n")]);
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let tok = token;
         let p = publisher(&shell, &tok);
         let level = p.release_level(&batch, Path::new("/w/clm-7"), HEAD, "Part of CLM-7\n\n## Behavior\n- x\n");

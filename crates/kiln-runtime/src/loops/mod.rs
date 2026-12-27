@@ -264,7 +264,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
     }
 
     // The refresh of the loop is the pass's own `git fetch`, so there is nothing to refresh here; the self-check is that
-    // the main checkout is where git says and that it holds `batch.py`.
+    // the main checkout is where git says and that the factory folder holds `batch.py`.
     let listed =
         deps.shell.run(&shell::Cmd::new("git", &["-C", &root.to_string_lossy(), "worktree", "list", "--porcelain"], std::time::Duration::from_secs(30)));
     if listed.status != Some(0) {
@@ -279,19 +279,15 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
             root.display()
         ));
     }
-    let factory_dir = main_dir.join(".claude").join("factory");
-    if !factory_dir.join("batch.py").is_file() {
-        return Err(format!(
-            "{} is missing: the merge loop runs it for the trial merge and the release level, from the main checkout {}",
-            factory_dir.join("batch.py").display(),
-            main_dir.display()
-        ));
+    let scripts_dir = cfg.factory_dir.join("scripts");
+    if !scripts_dir.join("batch.py").is_file() {
+        return Err(format!("{} is missing: the merge loop runs it for the trial merge and the release level", scripts_dir.join("batch.py").display()));
     }
     let scratch = Scratch::new(deps.tmp)?;
 
     let now = (deps.now)();
     let reads = merge_github::MergeReads::new(cfg.repo.clone(), BASE.to_string(), (deps.gh)(), main_dir.clone()).map_err(|e| e.to_string())?;
-    let batch = batch_cmd::BatchPy { shell: deps.shell, factory_dir };
+    let batch = batch_cmd::BatchPy { shell: deps.shell, scripts_dir, checkout: main_dir.clone() };
     let prs = github::GitHub::new(cfg.repo.clone(), (deps.gh)());
     let sources = pass::LiveSources { reads, batch: &batch, issues: &linear, prs: &prs, cfg, main_dir: main_dir.clone(), scratch: scratch.0.clone(), now };
     let real = pass::RealIntegrate {
@@ -574,9 +570,10 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(dir.path()).unwrap();
             let root = base.join("repo");
-            let factory = root.join(".claude/factory");
+            std::fs::create_dir_all(&root).unwrap();
+            let factory = crate::shared::testutil::factory_of(&root);
             std::fs::create_dir_all(&factory).unwrap();
-            let committed = crate::shared::testutil::committed_root().join(".claude/factory/config.json");
+            let committed = crate::shared::testutil::committed_factory().join("config.json");
             std::fs::copy(committed, factory.join("config.json")).unwrap();
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
@@ -585,8 +582,9 @@ mod tests {
             std::fs::write(
                 &config,
                 format!(
-                    "allowed_authors = [\"u-1\"]\ndb_path = \"{}\"\ntracker_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
+                    "factory_dir = \"{}\"\nallowed_authors = [\"u-1\"]\ndb_path = \"{}\"\ntracker_token_file = \"{}\"\n\n[deploy]\nenabled = {deploy}\n\n[merge]\nenabled = true\nintegration_dir = \"{}\"\n\n\
                      [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\npaused = false\n",
+                    factory.display(),
                     base.join("state/kiln.db").display(),
                     token.display(),
                     base.join("integration").display()
@@ -716,7 +714,7 @@ mod tests {
         // The pass stops at the missing configuration, which a dry run reaches whatever holds the lock; it never
         // answers LockBusy and never creates the database.
         let w = World::new(true);
-        std::fs::remove_file(w.args.root.join(".claude/factory/config.json")).unwrap();
+        std::fs::remove_file(crate::shared::testutil::factory_of(&w.args.root).join("config.json")).unwrap();
         std::fs::create_dir_all(w.state()).unwrap();
         let _held = lock::try_lock(&lock::deploy_lock_path(&w.state().join("kiln.db"))).unwrap().unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());

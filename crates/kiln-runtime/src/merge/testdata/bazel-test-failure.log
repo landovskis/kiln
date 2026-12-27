@@ -1,0 +1,31 @@
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/include/spawn.h:133:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/include/mach/port.h:90:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/include/c++/v1/stdint.h:18:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/include/c++/v1/__config:15:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.3.sdk/usr/include/c++/v1/__configuration/availability.h:204:4: warning: "The selected platform is no longer supported by libc++." [-W#warnings]
+  204 | #  warning "The selected platform is no longer supported by libc++."
+      |    ^
+test street::vm::keys::tests::the_arrows_home_and_end_move_the_focus_through_a_list_and_wrap_round ... FAILED
+failures:
+
+---- street::vm::keys::tests::the_arrows_home_and_end_move_the_focus_through_a_list_and_wrap_round stdout ----
+
+thread 'street::vm::keys::tests::the_arrows_home_and_end_move_the_focus_through_a_list_and_wrap_round' (14580092) panicked at crates/cityloom_street/src/street/vm/keys.rs:166:9:
+assertion `left == right` failed
+  left: Some(1)
+ right: Some(2)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    street::vm::keys::tests::the_arrows_home_and_end_move_the_focus_through_a_list_and_wrap_round
+
+test result: FAILED. 1380 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out; finished in 5.46s
+
+================================================================================
+INFO: Found 5 targets and 14 test targets...
+INFO: Elapsed time: 49.279s, Critical Path: 41.95s
+INFO: 731 processes: 175 disk cache hit, 392 internal, 178 darwin-sandbox.
+INFO: Build completed, 1 test FAILED, 731 total actions
+//crates/cityloom_street:unit                                            FAILED in 6.1s
+Executed 14 out of 14 tests: 13 tests pass and 1 fails locally.

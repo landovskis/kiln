@@ -629,9 +629,19 @@ mod tests {
         args_with(dir, &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n", ws.display()))
     }
 
-    /// A factory configuration whose `worktrees` is as given, at `root`.
-    fn factory_at(root: &Path, repo: &str, worktrees: &str) {
-        std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
+    /// The factory folder of `repo` under `dir`, which `factory_line` names.
+    fn factory_dir_of(dir: &Path, repo: &str) -> PathBuf {
+        dir.join("factory").join(repo.replace('/', "-"))
+    }
+
+    fn factory_line(dir: &Path, repo: &str) -> String {
+        format!("factory_dir = \"{}\"\n", factory_dir_of(dir, repo).display())
+    }
+
+    /// A factory configuration whose `worktrees` is as given, in the factory folder of `repo`.
+    fn factory_at(dir: &Path, repo: &str, worktrees: &str) {
+        let folder = factory_dir_of(dir, repo);
+        std::fs::create_dir_all(&folder).unwrap();
         let factory = serde_json::json!({
             "linear": {"team": "A", "intake": "Todo", "fallback": ["Triage", "Backlog"], "proposed": "Proposed",
                 "states": {"working": "In Progress", "review": "In Review", "done": "Done"},
@@ -641,7 +651,7 @@ mod tests {
             "caps": {"inFlight": 5, "awaitingApproval": 5},
             "rounds": {"red": 3, "green": 3, "review": 3, "evidence": 3, "accept": 3}
         });
-        std::fs::write(root.join(".claude/factory/config.json"), factory.to_string()).unwrap();
+        std::fs::write(folder.join("config.json"), factory.to_string()).unwrap();
     }
 
     /// A kiln.toml that loads, with `rest` after its common keys.
@@ -660,13 +670,17 @@ mod tests {
         let args = loadable(
             dir.path(),
             &format!(
-                "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n[[products.repos]]\nrepo = \"o/b\"\n",
-                ws.display()
+                "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n{}[[products.repos]]\nrepo = \"o/b\"\n{}",
+                ws.display(),
+                factory_line(dir.path(), "o/a"),
+                factory_line(dir.path(), "o/b")
             ),
         );
-        factory_at(&ws.join("o/a/main"), "o/a", "../worktrees");
+        std::fs::create_dir_all(ws.join("o/a/main")).unwrap();
+        std::fs::create_dir_all(ws.join("o/b/main")).unwrap();
+        factory_at(dir.path(), "o/a", "../worktrees");
         // This clone keeps its worktrees in `wt`, not in the `worktrees` folder beside its main checkout.
-        factory_at(&ws.join("o/b/main"), "o/b", "../wt");
+        factory_at(dir.path(), "o/b", "../wt");
         let folders = worktree_folders(&args.config, &args.root).unwrap();
         let resolved = |p: PathBuf| std::fs::canonicalize(p.parent().unwrap()).unwrap().join(p.file_name().unwrap());
         assert_eq!(folders.into_iter().map(resolved).collect::<Vec<_>>(), [resolved(ws.join("o/a/worktrees")), resolved(ws.join("o/b/wt"))]);
@@ -701,9 +715,14 @@ mod tests {
         let ws = dir.path().join("ws");
         let args = loadable(
             dir.path(),
-            &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/b\"\n", ws.display()),
+            &format!(
+                "[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/b\"\n{}",
+                ws.display(),
+                factory_line(dir.path(), "o/b")
+            ),
         );
-        factory_at(&ws.join("o/b/main"), "o/b", "../wt");
+        std::fs::create_dir_all(ws.join("o/b/main")).unwrap();
+        factory_at(dir.path(), "o/b", "../wt");
         // The `worktrees` folder the clone was made with is there, and empty; the live item is in `wt`.
         std::fs::create_dir_all(ws.join("o/b/worktrees")).unwrap();
         std::fs::create_dir_all(ws.join("o/b/wt/wi-30")).unwrap();
@@ -719,8 +738,10 @@ mod tests {
     #[test]
     fn without_a_workspace_the_worktree_folder_is_the_roots_own() {
         let dir = tempfile::tempdir().unwrap();
-        let args = loadable(dir.path(), "[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\n");
-        factory_at(&args.root, "o/a", "../own-worktrees");
+        let rest = format!("{}[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\n", factory_line(dir.path(), "o/a"));
+        let args = loadable(dir.path(), &rest);
+        std::fs::create_dir_all(&args.root).unwrap();
+        factory_at(dir.path(), "o/a", "../own-worktrees");
         let folders = worktree_folders(&args.config, &args.root).unwrap();
         assert_eq!(folders.len(), 1);
         assert!(folders[0].ends_with("own-worktrees"), "{folders:?}");
@@ -868,7 +889,7 @@ mod tests {
     #[test]
     fn a_broken_configuration_reports_every_problem_as_it_does_without_a_workspace() {
         let dir = tempfile::tempdir().unwrap();
-        // The factory configuration of `root` is unreadable and the second product has no repos.
+        // `root` has no factory folder to read and the second product has no repos.
         let args = args_with(
             dir.path(),
             &format!(
@@ -877,7 +898,7 @@ mod tests {
             ),
         );
         let full = crate::config::load(&args.root, &args.config).unwrap_err().join("\n");
-        assert!(full.contains("config.json") && full.contains("products[2] has no [[products.repos]]"), "{full}");
+        assert!(full.contains("factory_dir") && full.contains("products[2] has no [[products.repos]]"), "{full}");
         let shell = Recorder::new(vec![]);
         assert_eq!(roots(&args, &shell, &mut Vec::new()).unwrap_err(), full);
         assert_eq!(root_for(&args.config, &args.root, None, &shell, &mut Vec::new()).unwrap_err(), full);

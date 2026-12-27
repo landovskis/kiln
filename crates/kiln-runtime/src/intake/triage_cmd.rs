@@ -33,9 +33,9 @@ pub const EXIT_REFUSED: u8 = 2;
 
 /// How many issues `triage compare` looks at unless `--limit` says otherwise.
 pub const DEFAULT_LIMIT: usize = 10;
-/// The station prompt file, under the repository root.
-const AGENT_FILE: &str = ".claude/agents/triage.md";
-/// The texts `.claude/agents/triage.md` says the station receives.
+/// The station prompt file, under `factory_dir`.
+const AGENT_FILE: &str = "agents/triage.md";
+/// The texts `agents/triage.md` says the station receives.
 const FLOW_FILE: &str = ".github/issue-flow.json";
 /// The factory's own records (`**Factory · triage: feasible**`, ...) start with this. They hold a verdict, so a
 /// station is never shown one: it would be handed the answer.
@@ -62,7 +62,7 @@ pub fn valid_identifier(text: &str) -> bool {
 pub struct Env<'a> {
     pub cfg: &'a Config,
     pub runner: &'a RunnerConfig,
-    /// The repository root: it holds `.claude/agents/triage.md` and `.github/issue-flow.json`.
+    /// The repository root: it holds `.github/issue-flow.json`.
     pub root: &'a Path,
     pub issues: &'a dyn IssueReader,
     pub sandbox: &'a dyn Sandbox,
@@ -85,8 +85,8 @@ pub(crate) struct Texts {
     pub(crate) evidence: String,
 }
 
-pub(crate) fn read_texts(root: &Path) -> Result<Texts, String> {
-    let agent_path = root.join(AGENT_FILE);
+pub(crate) fn read_texts(factory_dir: &Path, root: &Path) -> Result<Texts, String> {
+    let agent_path = factory_dir.join(AGENT_FILE);
     let agent_file = std::fs::read_to_string(&agent_path).map_err(|e| format!("{} cannot be read: {e}", agent_path.display()))?;
     let flow_path = root.join(FLOW_FILE);
     let flow: Value = serde_json::from_str(&std::fs::read_to_string(&flow_path).map_err(|e| format!("{} cannot be read: {e}", flow_path.display()))?)
@@ -222,7 +222,7 @@ pub fn station_run(env: &Env, identifier: &str, out: &mut dyn Write, err: &mut d
             return EXIT_REFUSED;
         }
     };
-    let texts = match read_texts(env.root) {
+    let texts = match read_texts(&env.cfg.factory_dir, env.root) {
         Ok(texts) => texts,
         Err(e) => {
             let _ = writeln!(err, "{e}");
@@ -282,7 +282,7 @@ pub fn compare(env: &Env, limit: usize, out: &mut dyn Write, err: &mut dyn Write
     let (ambiguous, comparable): (Vec<&IssueText>, Vec<&IssueText>) =
         issues.iter().partition(|i| i.labels.iter().filter(|l| verdict_of_label(env.cfg, l).is_some()).count() != 1);
     if !comparable.is_empty() {
-        let texts = match read_texts(env.root) {
+        let texts = match read_texts(&env.cfg.factory_dir, env.root) {
             Ok(texts) => texts,
             Err(e) => {
                 let _ = writeln!(err, "{e}");
@@ -470,32 +470,31 @@ mod tests {
     /// A repository root with the committed config.json (read by the real loader), a Kiln toml with `[runner]`,
     /// the triage agent file and the issue flow's texts.
     struct Fixture {
-        dir: tempfile::TempDir,
+        dir: crate::shared::testutil::Fixture,
         cfg: Config,
         store: Store,
     }
 
     fn fixture() -> Fixture {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let committed = crate::shared::testutil::committed_root();
-        let factory = dir.path().join(".claude/factory");
-        std::fs::create_dir_all(&factory).unwrap();
-        std::fs::copy(committed.join(".claude/factory/config.json"), factory.join("config.json")).unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude/agents")).unwrap();
-        std::fs::write(dir.path().join(AGENT_FILE), "---\nname: triage\n---\nJudge the issue.\n").unwrap();
+        let committed = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("config.json")).unwrap();
+        let dir = crate::shared::testutil::Fixture::new(&committed);
+        let agents = crate::shared::testutil::factory_of(dir.path()).join("agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("triage.md"), "---\nname: triage\n---\nJudge the issue.\n").unwrap();
         std::fs::create_dir_all(dir.path().join(".github")).unwrap();
         std::fs::write(dir.path().join(FLOW_FILE), r#"{"run": "RUN-TEXT", "evidence": "EVIDENCE-TEXT"}"#).unwrap();
         let token = dir.path().join("token");
         std::fs::write(&token, "lin_api_SECRET").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600)).unwrap();
         let toml = format!(
-            "allowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\ntracker_token_file = \"{1}\"\n\
+            "factory_dir = \"{2}\"\nallowed_authors = [\"u-1\"]\ndb_path = \"{0}/t.db\"\ntracker_token_file = \"{1}\"\n\
              [[projects]]\nname = \"cityloom\"\ntracker_project_id = \"p1\"\nteam = \"Cityloom\"\n\
              [runner]\nmodel = \"claude-sonnet-5-5\"\ncpus = 2\nmemory = \"4g\"\ntimeout_seconds = 900\nsource_repo = \"/srv/repo\"\n\
              source_remote = \"https://example.com/o/r.git\"\nrestricted_uid = 2001\n",
             dir.path().display(),
-            token.display()
+            token.display(),
+            crate::shared::testutil::factory_of(dir.path()).display()
         );
         let toml_path = dir.path().join("kiln.toml");
         std::fs::write(&toml_path, toml).unwrap();
@@ -711,10 +710,31 @@ mod tests {
     }
 
     #[test]
+    fn the_prompt_comes_from_factory_dir_and_issue_flow_from_the_checkout() {
+        let f = fixture();
+        std::fs::create_dir_all(f.dir.path().join(".claude/agents")).unwrap();
+        std::fs::write(f.dir.path().join(".claude/agents/triage.md"), "the branch's own prompt").unwrap();
+        let texts = read_texts(&f.cfg.factory_dir, f.dir.path()).unwrap();
+        assert!(texts.agent_file.contains("Judge the issue."), "{}", texts.agent_file);
+        assert_eq!(texts.run, "RUN-TEXT");
+    }
+
+    #[test]
+    fn the_committed_triage_prompt_names_nothing_that_was_removed() {
+        let text = std::fs::read_to_string(crate::shared::testutil::committed_factory().join("agents/triage.md")).unwrap();
+        for gone in [".claude/factory", "gate.py"] {
+            assert!(!text.contains(gone), "{gone}");
+        }
+        for flow in ["**docs**", "**tests**", "**code**"] {
+            assert!(text.contains(flow), "{flow}");
+        }
+    }
+
+    #[test]
     fn compare_maps_feasible_needs_review_needs_setup_to_the_factory_labels() {
         let f = fixture();
         // The names are the committed config.json's, not literals of this program.
-        let committed: Value = serde_json::from_str(&std::fs::read_to_string(f.dir.path().join(".claude/factory/config.json")).unwrap()).unwrap();
+        let committed: Value = serde_json::from_str(&std::fs::read_to_string(f.cfg.factory_dir.join("config.json")).unwrap()).unwrap();
         let name = |k: &str| committed["linear"]["labels"][k].as_str().unwrap().to_string();
         let (feasible, review, setup) = (name("feasible"), name("needsReview"), name("needsSetup"));
         let issues = FakeIssues { issues: vec![issue(1, &[&feasible]), issue(2, &[&review]), issue(3, &[&setup])], ..Default::default() };
