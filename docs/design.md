@@ -282,7 +282,7 @@ These are the things that are hard to change:
 | Dependency | Used for |
 | --- | --- |
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
-| **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
+| **The served repository's factory folder** (`factory_dir`) | The station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `factory/cityloom/`. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
 | **Docker** | The sandboxes stations and gates run in (containers of the toolchain image), and what serves them: the credential proxy, OPA and a shared Postgres. It is behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |

@@ -704,8 +704,8 @@ deploy loops read them unchanged.
 - `--max N` limits how many issues a pass works on. `--dry-run` does not need `enabled`, may run from a linked
   worktree, takes no lock, opens no database, and runs no station, gate, build, push or write: it prints placement and the
   intended action per issue. It still reads Linear and GitHub.
-- A live pass must be run with `--root` set to the **main checkout** (the worktrees, the gates and the factory scripts are
-  found from it); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
+- A live pass must be run with `--root` set to the **main checkout** (the worktrees are found from it, and the gates read
+  CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
   key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
   answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
   failure refuses with exit 2. The tests gate finds its pinned `cargo-mutants` itself and refuses when it is missing.

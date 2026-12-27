@@ -120,7 +120,7 @@ paused = false
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
 # default and refuses unless enabled is true here, and the
-# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
+# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees are found from it, and the gates read CI's rules there; the gates and scripts are in factory_dir). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
 # the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
 # owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
