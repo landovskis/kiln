@@ -32,7 +32,15 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     }
     let mut projects: Vec<ProjectSummary> = listed
         .iter()
-        .map(|p| ProjectSummary { name: p.name.clone(), product: p.product.clone(), paused: p.paused, in_flight: 0, prs_awaiting: 0, waiting: 0, now: Vec::new() })
+        .map(|p| ProjectSummary {
+            name: p.name.clone(),
+            product: p.product.clone(),
+            paused: p.paused,
+            in_flight: 0,
+            prs_awaiting: 0,
+            waiting: 0,
+            now: Vec::new(),
+        })
         .collect();
     let mut waiting = Vec::new();
     let mut unlisted_issues = 0;
@@ -304,7 +312,8 @@ mod tests {
             catalog_project(&db, repo, "e1", "Energy", "grid", false);
         }
         put(&db, "p1", "CLM-1", "BuildImplement", "implement", NOW, None);
-        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/f', 'e1', 'ENG-1', 'InReview', 'merge', 100)", []).unwrap();
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/f', 'e1', 'ENG-1', 'InReview', 'merge', 100)", [])
+            .unwrap();
         let o = body(&app(&dir));
         assert_eq!(o.limits.products, [product_limits("Cityloom", (1, 5), (0, 5)), product_limits("Energy", (1, 4), (1, 2))]);
         assert_eq!(o.projects.iter().find(|p| p.name == "grid").map(|p| p.product.as_str()), Some("Energy"));

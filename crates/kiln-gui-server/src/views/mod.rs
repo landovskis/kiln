@@ -47,11 +47,7 @@ pub(crate) fn limits(app: &App, catalog: &Catalog, projects: &[ProjectSummary]) 
         None if !app.reader.merge_passes(1)?.is_empty() => Some(MergingNote { held: false, reason: String::new() }),
         None => None,
     };
-    Ok(Limits {
-        products,
-        merging,
-        heavy_builds: app.config.heavy_builds.map(|used| Counted { used, of: IN_FLIGHT_LIMIT }),
-    })
+    Ok(Limits { products, merging, heavy_builds: app.config.heavy_builds.map(|used| Counted { used, of: IN_FLIGHT_LIMIT }) })
 }
 
 /// The name of the catalogued project a row belongs to; `None` for a project Kiln does not run.
@@ -178,4 +174,3 @@ mod catalog_tests {
         assert!(fetch::<Overview>(&dir, "/api/overview").fresh.stale);
     }
 }
-

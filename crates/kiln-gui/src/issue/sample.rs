@@ -24,6 +24,7 @@ pub fn issue() -> Issue {
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
         key: "CLM-904".into(),
         project: "cityloom".into(),
+        product: "Cityloom".into(),
         title: Some("Widen the street editor".into()),
         state: Some("implementing".into()),
         place_history: vec![

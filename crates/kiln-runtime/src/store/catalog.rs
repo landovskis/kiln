@@ -65,7 +65,8 @@ impl Store {
     pub fn prune_catalog(&self, keep: &[String]) -> Result<(), StoreError> {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         for table in ["catalog_repos", "catalog_projects"] {
-            let stored: Vec<String> = tx.prepare(&format!("SELECT DISTINCT repo FROM {table}"))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let stored: Vec<String> =
+                tx.prepare(&format!("SELECT DISTINCT repo FROM {table}"))?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             for repo in stored.iter().filter(|r| !keep.iter().any(|k| k.eq_ignore_ascii_case(r))) {
                 tx.execute(&format!("DELETE FROM {table} WHERE repo = ?1"), params![repo])?;
             }
@@ -80,8 +81,10 @@ mod tests {
     use super::*;
 
     fn entry(repo: &str, ids: &[&str]) -> CatalogEntry {
-        let projects =
-            ids.iter().map(|id| CatalogProjectEntry { project_id: id.to_string(), product: "Shop".into(), name: format!("name-{id}"), paused: false }).collect();
+        let projects = ids
+            .iter()
+            .map(|id| CatalogProjectEntry { project_id: id.to_string(), product: "Shop".into(), name: format!("name-{id}"), paused: false })
+            .collect();
         CatalogEntry { repo: repo.into(), primary: true, cap_in_flight: 5, cap_awaiting_approval: 3, projects }
     }
 

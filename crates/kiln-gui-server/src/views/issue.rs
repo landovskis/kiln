@@ -27,6 +27,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
     };
     let entry = catalog.project(&latest.project_id);
     let project = entry.map(|p| p.name.clone()).unwrap_or_default();
+    let product = entry.map(|p| p.product.clone()).unwrap_or_default();
     // Intake and plan run in the primary, the rest wherever the plan says: the whole story is all the product's.
     let repos = catalog.repos_of(entry.map_or("", |p| p.product.as_str()));
     history.retain(|r| repos.contains(&r.repo) && r.project_id == latest.project_id);
@@ -51,6 +52,7 @@ pub fn issue(app: &App, key: &str) -> Result<Option<Issue>, ReadError> {
         fresh: freshness(app, &catalog, repos),
         key: key.to_string(),
         project,
+        product,
         title: latest.title.clone(),
         state: latest.state.clone(),
         place_history,
@@ -102,6 +104,7 @@ mod tests {
         .unwrap();
         let i = issue(&app(&dir), "CLM-1");
         assert_eq!((i.key.as_str(), i.project.as_str(), i.title.as_deref(), i.state.as_deref()), ("CLM-1", "my site", Some("later"), Some("Todo")));
+        assert_eq!(i.product, "Cityloom");
         assert_eq!(i.place_history.len(), 2);
         assert_eq!((i.place_history[0].at, i.place_history[0].place.clone(), i.place_history[0].owner), (100, PlaceName::Plan, Owner::Plan));
         assert_eq!(i.place_history[1].place, PlaceName::BuildImplement);

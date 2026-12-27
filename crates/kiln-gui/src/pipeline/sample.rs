@@ -5,7 +5,18 @@ use kiln_api::{CheckKind, Column, Fresh, IssueCard, Owner, Pipeline, PipelineCol
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
 pub fn card(key: &str, title: Option<&str>, place: PlaceName, owner: Owner) -> IssueCard {
-    IssueCard { product: "Cityloom".into(), project: "web".into(), key: key.into(), title: title.map(Into::into), place, owner, pr: None, at: 1_709_214_000, waits_for: None, last_run: None }
+    IssueCard {
+        product: "Cityloom".into(),
+        project: "web".into(),
+        key: key.into(),
+        title: title.map(Into::into),
+        place,
+        owner,
+        pr: None,
+        at: 1_709_214_000,
+        waits_for: None,
+        last_run: None,
+    }
 }
 
 /// A recorded run of `phase` on `item`.

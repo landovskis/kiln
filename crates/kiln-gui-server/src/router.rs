@@ -170,11 +170,7 @@ pub(crate) mod support {
     pub const NOW: i64 = 10_000;
 
     pub fn config() -> GuiConfig {
-        GuiConfig {
-            stale_after_secs: 1800,
-            heavy_builds: None,
-            hidden_token_file: None,
-        }
+        GuiConfig { stale_after_secs: 1800, heavy_builds: None, hidden_token_file: None }
     }
 
     pub fn app(dir: &TempDir) -> App {
@@ -225,9 +221,9 @@ pub(crate) mod support {
 #[cfg(test)]
 mod tests {
     use super::route_key;
-    use crate::testdb::catalog_project;
     use super::support::*;
     use crate::testdb::TempDir;
+    use crate::testdb::catalog_project;
 
     #[test]
     fn odd_keys_are_404_and_never_reach_sql_as_text() {

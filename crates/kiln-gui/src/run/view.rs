@@ -121,7 +121,7 @@ mod tests {
             assert!(text.contains(want), "{want}: {text}");
         }
         assert!(text.find("move to deploying").unwrap() < text.find("Check before the first run: deployed").unwrap());
-        assert_eq!(hrefs(&h), ["#/issue/CLM-906", "#/pipeline/cityloom"]);
+        assert_eq!(hrefs(&h), ["#/issue/CLM-906", "#/pipeline/Cityloom"]);
         assert_eq!(tags(&h, "h1").len(), 1);
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class") == Some("status-tag status-tag--warning")), "{h}");
     }

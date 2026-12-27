@@ -47,7 +47,10 @@ impl Reader {
 
     /// The newest run of `phase`'s loop in `repo`, of any item.
     pub fn latest_run_of_phase(&self, repos: &[String], phase: &str) -> Result<Option<RunSummary>, ReadError> {
-        self.read(|db| Ok(summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) AND phase = ?2 ORDER BY at DESC, id DESC LIMIT 1", &[&repo_list(repos), &phase])?.pop()))
+        self.read(|db| {
+            Ok(summaries(db, "WHERE repo IN (SELECT value FROM json_each(?1)) AND phase = ?2 ORDER BY at DESC, id DESC LIMIT 1", &[&repo_list(repos), &phase])?
+                .pop())
+        })
     }
 
     /// One run of `repo` by its id.

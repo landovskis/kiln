@@ -2,7 +2,7 @@
 
 use kiln_api::Run;
 
-use super::{freshness, project_name};
+use super::freshness;
 use crate::reader::ReadError;
 use crate::router::App;
 
@@ -15,8 +15,9 @@ pub fn run(app: &App, id: i64) -> Result<Option<Run>, ReadError> {
     };
     let tasks = app.reader.run_tasks(id)?;
     let history = app.reader.decision_history(&repos, &summary.item)?;
-    let project = history.last().and_then(|row| project_name(&catalog, row)).map(str::to_string);
-    Ok(Some(Run { fresh: freshness(app, &catalog, &repos), summary, project, tasks }))
+    let entry = history.last().and_then(|row| catalog.project(&row.project_id));
+    let (project, product) = (entry.map(|p| p.name.clone()), entry.map(|p| p.product.clone()));
+    Ok(Some(Run { fresh: freshness(app, &catalog, &repos), summary, project, product, tasks }))
 }
 
 #[cfg(test)]
@@ -40,6 +41,7 @@ mod tests {
         assert_eq!(status, 200);
         let run: Run = serde_json::from_value(v).unwrap();
         assert_eq!((run.summary.id, run.summary.end, run.project.as_deref()), (id, RunEnd::Finished, Some("my site")));
+        assert_eq!(run.product.as_deref(), Some("Cityloom"));
         assert_eq!(run.tasks.len(), 1);
         assert_eq!(run.tasks[0].rounds[0].detail, "posted the record");
     }
@@ -51,7 +53,8 @@ mod tests {
         let id = loop_run(&db, REPO, "merge", "pass", 200, FINISHED);
         let (status, v) = get(&app(&dir), &format!("/api/run/{id}"));
         assert_eq!(status, 200);
-        assert_eq!(serde_json::from_value::<Run>(v).unwrap().project, None);
+        let run = serde_json::from_value::<Run>(v).unwrap();
+        assert_eq!((run.project, run.product), (None, None));
     }
 
     #[test]

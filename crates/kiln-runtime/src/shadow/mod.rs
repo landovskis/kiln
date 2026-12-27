@@ -403,7 +403,12 @@ mod tests {
     fn shadow_once_records_only_this_repository_s_issues() {
         let cfg = shop(&["o/r", "o/site"]);
         let elsewhere = RawIssue {
-            comments: vec![Comment { id: "c".into(), author: "bot".into(), created_at: 1, body: crate::shared::testutil::plan_body("Repo: o/site\n## Change\n") }],
+            comments: vec![Comment {
+                id: "c".into(),
+                author: "bot".into(),
+                created_at: 1,
+                body: crate::shared::testutil::plan_body("Repo: o/site\n## Change\n"),
+            }],
             ..issue(2, "In Progress", Some("p1"))
         };
         let mut issues = FakeIssues::default();

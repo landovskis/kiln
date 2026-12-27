@@ -35,11 +35,7 @@ pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Re
     if let Some(said) = ignored_keys(config) {
         eprintln!("kiln-gui: {said}");
     }
-    let gui = GuiConfig {
-        stale_after_secs: config.stale_after_secs,
-        heavy_builds: None,
-        hidden_token_file: config.hidden_token_file.clone(),
-    };
+    let gui = GuiConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
     // The reader opens nothing here: a missing database reads as empty and is never created.
     // Phase 3 (the daemon) supplies the real judging and hidden-test sources; until then the
     // defaults (judging unavailable, no hidden reports) stay.
@@ -85,15 +81,7 @@ mod tests {
     }
 
     fn config(dir: &TempDir, port: u16) -> Config {
-        Config {
-            db_path: dir.db(),
-            repo: None,
-            port,
-            static_dir: dir.path().join("site"),
-            hidden_token_file: None,
-            stale_after_secs: 1800,
-            projects: vec![],
-        }
+        Config { db_path: dir.db(), repo: None, port, static_dir: dir.path().join("site"), hidden_token_file: None, stale_after_secs: 1800, projects: vec![] }
     }
 
     #[test]

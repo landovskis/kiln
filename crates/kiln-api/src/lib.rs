@@ -113,6 +113,7 @@ mod tests {
         round_trips(Issue {
             fresh: fresh_sample(),
             key: "CLM-4".into(),
+            product: "Cityloom".into(),
             project: "cityloom".into(),
             title: None,
             state: Some("Todo".into()),
@@ -146,6 +147,7 @@ mod tests {
         round_trips(Run {
             fresh: fresh_sample(),
             summary: RunSummary { end: RunEnd::Stopped { phrase: "p".into(), why: "w".into() }, ..summary.clone() },
+            product: Some("Cityloom".into()),
             project: Some("cityloom".into()),
             tasks: vec![TaskRunView {
                 task: "post the record".into(),

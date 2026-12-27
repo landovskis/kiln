@@ -957,8 +957,8 @@ mod tests {
 
     use super::*;
     use crate::shared::lock;
-    use crate::store::{CatalogEntry, Store};
     use crate::shared::testutil;
+    use crate::store::{CatalogEntry, Store};
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

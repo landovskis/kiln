@@ -80,7 +80,9 @@ impl Reader {
                 .collect::<rusqlite::Result<_>>()?;
             let mut stmt = db.prepare("SELECT repo, project_id, product, project, paused FROM catalog_projects ORDER BY product, project, project_id")?;
             let projects = stmt
-                .query_map(params![], |r| Ok(CatalogProject { repo: r.get(0)?, project_id: r.get(1)?, product: r.get(2)?, name: r.get(3)?, paused: r.get(4)? }))?
+                .query_map(params![], |r| {
+                    Ok(CatalogProject { repo: r.get(0)?, project_id: r.get(1)?, product: r.get(2)?, name: r.get(3)?, paused: r.get(4)? })
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(Catalog { repos, projects })
         })
