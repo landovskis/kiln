@@ -486,6 +486,8 @@ def test_an_object_forged_under_anothers_name_is_not_read(repo: Path, tmp_path: 
     assert done.returncode != 0
     assert "Traceback" not in done.stdout + done.stderr
     assert not (out / "scripts/run.sh").exists()
+    # What was written before the forged object was met is removed again.
+    assert not out.exists() or not list(out.iterdir())
 
 
 def test_a_missing_object_is_not_fetched(repo: Path, tmp_path: Path) -> None:
@@ -645,6 +647,27 @@ def test_a_link_of_the_base_that_leaves_out(repo: Path, tmp_path: Path, target: 
     out = tmp_path / "out"
     done = fetch_tree(repo, base, out)
     assert done.returncode == 1, done.stdout + done.stderr
+
+
+def test_links_of_the_base_that_go_round_are_refused(repo: Path, tmp_path: Path) -> None:
+    (repo / "one").symlink_to("two")
+    (repo / "two").symlink_to("one")
+    base = commit(repo)
+    out = tmp_path / "out"
+    assert "leads out" in refused(fetch_tree(repo, base, out), out)
+
+
+def test_a_link_of_the_base_that_goes_up_and_stays_inside(repo: Path, tmp_path: Path) -> None:
+    (repo / "scripts/up").symlink_to("../bazel/slices.bzl")
+    base = commit(repo)
+    out = tmp_path / "out"
+    done = fetch_tree(repo, base, out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (out / "scripts/up").read_text() == "DEPENDS = {}\n"
+
+
+def test_verify_takes_no_other_argument(tmp_path: Path) -> None:
+    assert run("--verify", tmp_path, "--out", tmp_path).returncode == 2
 
 
 def test_a_gitlink_is_an_empty_folder(repo: Path, tmp_path: Path) -> None:
