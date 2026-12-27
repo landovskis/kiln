@@ -179,13 +179,13 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::implement::accept_verdict::OWNER_SCHEMA;
+    use crate::implement::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
     use crate::sandbox::runner::{StationRun, run_station};
     use crate::sandbox::runner_testkit::{
         API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
     use crate::store::Store;
-    use kiln_core::accept_verdict::OWNER_SCHEMA;
-    use kiln_core::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
     use kiln_core::provider::Outcome;
     use std::cell::RefCell;
 
@@ -500,7 +500,7 @@ mod tests {
         let issue = key();
         let job = StationJob {
             station: Station::Reviewer,
-            schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA),
+            schema: Some(crate::implement::answers::REVIEWER_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             ..base_job(&issue, NONE)
         };
@@ -590,7 +590,7 @@ mod tests {
         run_provisioned(&provisioned, &store, Station::Implement, Role::Gate);
         let plain = Fake::answering(done(stream(r#"{"verdict":"approve","findings":[],"summary":"fine"}"#, "[]", false, "ok")));
         let issue = key();
-        let reviewer = StationJob { station: Station::Reviewer, schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA), ..base_job(&issue, NONE) };
+        let reviewer = StationJob { station: Station::Reviewer, schema: Some(crate::implement::answers::REVIEWER_SCHEMA), ..base_job(&issue, NONE) };
         run_station(&plain, &store, &cfg(), &reviewer, &|| 1);
         let env_of = |fake: &Fake| {
             fake.calls()
@@ -670,8 +670,8 @@ mod tests {
                 (Station::Implement, _) => IMPLEMENT_SCHEMA,
                 (Station::ProductOwner, _) => OWNER_SCHEMA,
                 (Station::TestWriter, Red) => RED_TEST_WRITER_SCHEMA,
-                (Station::TestWriter, Default) => kiln_core::implement_answers::TEST_WRITER_SCHEMA,
-                _ => kiln_core::implement_answers::REVIEWER_SCHEMA,
+                (Station::TestWriter, Default) => crate::implement::answers::TEST_WRITER_SCHEMA,
+                _ => crate::implement::answers::REVIEWER_SCHEMA,
             };
             let job = StationJob {
                 station,
@@ -1031,7 +1031,7 @@ mod tests {
         let issue = key();
         let job = StationJob {
             station: Station::Reviewer,
-            schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA),
+            schema: Some(crate::implement::answers::REVIEWER_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             ..base_job(&issue, NONE)
         };

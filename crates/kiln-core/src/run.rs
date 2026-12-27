@@ -72,6 +72,11 @@ impl<'a, 'r> GuardLog<'a, 'r> {
     }
 }
 
+/// Where a loop's run is saved.
+pub trait RunRecorder {
+    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &RunView) -> Result<(), String>;
+}
+
 /// A loop's run with its context hidden, as a phase's run holds it.
 pub trait AnyLoopRun {
     fn item(&self) -> &Item;

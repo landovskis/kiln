@@ -4,7 +4,7 @@ Kiln is the software factory's coordinator, a Rust workspace with the factory's 
 repository (CityLoom): paths such as `.claude/factory/...`, `.claude/skills/...` and `/opt/kiln/main/...` name files there,
 not here.
 
-Layout: every crate is in `crates/` (`kiln-runtime`, the loops' command and daemon; `kiln-core`, the pure decisions; `kiln-api`, the types
+Layout: every crate is in `crates/` (`kiln-runtime`, the loops' command and daemon; `kiln-core`, what any loop is built from; `kiln-api`, the types
 the GUI and its server share; `kiln-gui`, the Leptos front end; `kiln-gui-server`, its read-only API; `kiln-gui-bin`, the
 `kiln-gui` command). The root `Cargo.toml` is only the workspace. `scripts/factory/` holds the Python gates and the
 factory's settings; they expect to sit in the served repository's `.claude/factory/` and do not run on their own here.
@@ -19,6 +19,7 @@ just build         # cargo build --workspace
 just test          # cargo test --workspace
 just lint          # clippy, warnings fail
 just mutants       # cargo-mutants on kiln-core: bugs no test catches; slow, not in CI or `just check`
+just mutants-rules # the same on the loops' rules in kiln-runtime
 just format        # rustfmt; `just format-check` only checks, as CI does
 just build-wasm    # type-check of the GUI's wasm-only code
 just build-gui     # trunk, into crates/kiln-gui/dist

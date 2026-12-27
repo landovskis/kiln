@@ -10,14 +10,15 @@
 
 use std::path::Path;
 
-use kiln_core::accept::OwnerInputs;
-use kiln_core::accept_verdict::OWNER_SCHEMA;
+use crate::implement::accept::OwnerInputs;
+use crate::implement::accept_verdict::OWNER_SCHEMA;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
+use kiln_core::station::Reply;
 
 use super::{ClaudeImplementStations, STOP_LIMIT, STOP_LOGIN, Stop, agent_name, is_bad_answer};
 use crate::gates::sandbox::CLONE;
-use crate::implement::pass::{OwnerRun, Ran};
+use crate::implement::pass::OwnerRun;
 use crate::sandbox::runner::{StationJob, StationMode, StationRun, run_station};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 
@@ -59,7 +60,7 @@ pub(super) fn owner_job<'a>(
 }
 
 /// What a finished run comes to: the reply text and the files, or why there are none.
-pub(super) fn owner_ran(run: StationRun) -> Ran<OwnerRun> {
+pub(super) fn owner_ran(run: StationRun) -> Reply<OwnerRun> {
     let stop = match run.outcome {
         Outcome::LoginError => Some(STOP_LOGIN),
         Outcome::LimitReached { .. } => Some(STOP_LIMIT),
@@ -67,41 +68,41 @@ pub(super) fn owner_ran(run: StationRun) -> Ran<OwnerRun> {
     };
     let (reply, files) = (run.reply.clone(), run.files.clone());
     match (crate::intake::triage_cmd::run_result(run), reply) {
-        (Ok(_), Some(raw)) => Ran::Done(OwnerRun { raw, files }),
-        (Ok(_), None) => Ran::Failed("the product owner left no reply".to_string()),
+        (Ok(_), Some(raw)) => Reply::Done(OwnerRun { raw, files }),
+        (Ok(_), None) => Reply::Failed("the product owner left no reply".to_string()),
         (Err(detail), _) => match stop {
-            Some(phrase) => Ran::Stop(Stop { phrase, detail }),
-            None if is_bad_answer(&detail) => Ran::Bad(detail),
-            None => Ran::Failed(detail),
+            Some(phrase) => Reply::Stop(Stop { phrase, detail }),
+            None if is_bad_answer(&detail) => Reply::Bad(detail),
+            None => Reply::Failed(detail),
         },
     }
 }
 
 impl ClaudeImplementStations<'_> {
     /// `ImplementStations::product_owner`: `dir` is the issue's worktree on the host, `scratch` the new folder in the sandbox.
-    pub(super) fn owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
+    pub(super) fn owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun> {
         let agent = format!(".claude/agents/{}.md", agent_name(Station::ProductOwner));
         let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
             Ok(text) => text,
-            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
         let Some(scratch) = scratch.to_str().filter(|s| crate::sandbox::runner_owner::valid_dir(s)) else {
-            return Ran::Failed("the product owner's scratch folder is not a plain folder below /tmp".to_string());
+            return Reply::Failed("the product owner's scratch folder is not a plain folder below /tmp".to_string());
         };
         let implement = match self.cfg.implement() {
             Ok(implement) => implement,
             Err(problems) => {
-                return Ran::Failed(format!("[implement] does not load: {}", problems.join("; ")));
+                return Reply::Failed(format!("[implement] does not load: {}", problems.join("; ")));
             }
         };
         let Some(gate) = implement.gate_sandbox.as_ref() else {
-            return Ran::Failed("[implement.gate_sandbox] is required: the product owner runs the app in a sandbox".to_string());
+            return Reply::Failed("[implement.gate_sandbox] is required: the product owner runs the app in a sandbox".to_string());
         };
         let block = owner_block(inputs, head, port, scratch);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: inputs.key().to_string() };
         let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
             Ok(sandbox) => sandbox,
-            Err(why) => return Ran::Failed(why),
+            Err(why) => return Reply::Failed(why),
         };
         let provisioning = Provisioning { gate, main: self.root, api_key_file: &sandbox.api_key_file, port, out_dir: Some(scratch) };
         let job = owner_job(&key, &block, &agent_file, dir, provisioning, self.secrets);
@@ -111,7 +112,7 @@ impl ClaudeImplementStations<'_> {
 
 #[cfg(test)]
 mod tests {
-    use kiln_core::accept::{OwnerIssue, product_owner_inputs};
+    use crate::implement::accept::{OwnerIssue, product_owner_inputs};
     use kiln_core::record::Comment;
 
     use super::*;
@@ -195,12 +196,12 @@ mod tests {
             reply: Some("RAW".into()),
             files: vec![("a.png".into(), vec![1])],
         };
-        assert_eq!(owner_ran(ok.clone()), Ran::Done(OwnerRun { raw: "RAW".into(), files: vec![("a.png".into(), vec![1])] }));
-        assert!(matches!(owner_ran(StationRun { reply: None, ..ok.clone() }), Ran::Failed(_)));
-        assert!(matches!(owner_ran(StationRun { outcome: Outcome::LoginError, result: None, ..ok.clone() }), Ran::Stop(_)));
+        assert_eq!(owner_ran(ok.clone()), Reply::Done(OwnerRun { raw: "RAW".into(), files: vec![("a.png".into(), vec![1])] }));
+        assert!(matches!(owner_ran(StationRun { reply: None, ..ok.clone() }), Reply::Failed(_)));
+        assert!(matches!(owner_ran(StationRun { outcome: Outcome::LoginError, result: None, ..ok.clone() }), Reply::Stop(_)));
         assert!(matches!(
             owner_ran(StationRun { outcome: Outcome::Failed { reason: "REFUSED credential scan: x".into() }, result: None, ..ok }),
-            Ran::Failed(_)
+            Reply::Failed(_)
         ));
     }
 }

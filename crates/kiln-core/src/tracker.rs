@@ -8,8 +8,27 @@
 use std::fmt;
 
 use crate::facts::RawIssue;
-use crate::queue::Candidate;
 use crate::record::Comment;
+
+/// An issue in a state the queue reads, with what the rules need of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub identifier: String,
+    pub title: String,
+    pub branch: String,
+    pub status: String,
+    /// Linear's priority: 0 none, 1 urgent to 4 low.
+    pub priority: u8,
+    pub labels: Vec<String>,
+    /// The Linear project of the issue, if it has one.
+    pub project_id: Option<String>,
+    pub created_at: i64,
+    pub has_sub_issues: bool,
+    /// The blockers that are not completed.
+    pub open_blockers: Vec<String>,
+    /// A blocker whose state could not be read.
+    pub unreadable_blocker: bool,
+}
 
 /// Everything Kiln asks of a tracker of work items. Implemented for every type that has each part.
 pub trait Tracker:

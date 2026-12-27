@@ -13,21 +13,21 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use kiln_core::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
+use crate::implement::answers::{MergeAnswer, MergeOutcome};
+use crate::implement::import_check::{ImportLimits, Mode, parse_raw_diff};
+use crate::merge::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
 use kiln_core::claude::redact;
-use kiln_core::gates::CheckLine;
-use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
-use kiln_core::import_check::{ImportLimits, Mode, parse_raw_diff};
+use kiln_core::code_host::CheckLine;
 use kiln_core::record::Flow;
 
 use crate::git::host::{GitHost, RebaseOutcome};
 use crate::git::write::{Pub, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle};
-use crate::intake::pass::Stop;
 use crate::merge::github::PrState;
 use crate::merge::sonar::{SonarReads, SonarReport};
 use crate::store::Store;
 pub use kiln_core::code_host::PrHost;
+use kiln_core::task::Stop;
 
 /// Rounds of fixes the station gets per PR.
 pub const MAX_FIX_ROUNDS: u32 = 3;
@@ -550,8 +550,8 @@ fn finish_fix(env: &PrepEnv, issue: &str, pr: u64, local: &str) -> Step<PrepOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::ci::CI_PATIENCE_MINUTES;
     use crate::shared::shell::RealShell;
-    use kiln_core::ci::CI_PATIENCE_MINUTES;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::process::Command;

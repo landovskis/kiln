@@ -6,14 +6,15 @@
 //! hosts too). What provisioning needs of the
 //! host is the gate sandbox's settings (`[implement.gate_sandbox]`), the main checkout (mounted read-only) and the issue's port.
 
+use kiln_core::station::Reply;
 use std::path::Path;
 
-use kiln_core::code_answers::{self, ImplementAnswer, RedAnswer};
+use crate::implement::code_answers::{self, ImplementAnswer, RedAnswer};
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::Station;
 use kiln_core::record::Flow;
 
-use super::{Brief, ClaudeImplementStations, Ran, RedCtx, Written, agent_name, brief_block, brief_block_for, ran};
+use super::{Brief, ClaudeImplementStations, RedCtx, Written, agent_name, brief_block, brief_block_for, ran};
 use crate::config::GateSandboxConfig;
 use crate::sandbox::runner::{StationJob, StationMode};
 use crate::sandbox::runner_provision::{Provisioning, Role};
@@ -23,7 +24,7 @@ use crate::sandbox::runner_provision::{Provisioning, Role};
 /// is where the job's clone is.
 const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
 
-/// What `Mode::Red` of the import takes (`kiln_core::import_check`), in the words of the one who has to meet it: one
+/// What `Mode::Red` of the import takes (`crate::implement::import_check`), in the words of the one who has to meet it: one
 /// file outside these and the whole red commit is refused.
 const RED_IMPORT_RULES: &str = "\
 What may leave this sandbox. One change outside these rules and your whole commit is refused:
@@ -158,24 +159,24 @@ fn red_job<'a>(
 
 impl ClaudeImplementStations<'_> {
     /// The code flow's red test-writer (`ImplementStations::red_test_writer`).
-    pub(super) fn red(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+    pub(super) fn red(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<RedAnswer>> {
         let agent = format!(".claude/agents/{}.md", agent_name(Station::TestWriter));
         let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
             Ok(text) => text,
-            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
         let implement = match self.cfg.implement() {
             Ok(implement) => implement,
             Err(problems) => {
-                return Ran::Failed(format!("[implement] does not load: {}", problems.join("; ")));
+                return Reply::Failed(format!("[implement] does not load: {}", problems.join("; ")));
             }
         };
         let Some(gate) = implement.gate_sandbox.as_ref() else {
-            return Ran::Failed("[implement.gate_sandbox] is required: the red test-writer runs the branch's code in a gate sandbox".to_string());
+            return Reply::Failed("[implement.gate_sandbox] is required: the red test-writer runs the branch's code in a gate sandbox".to_string());
         };
         let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
             Ok(sandbox) => sandbox,
-            Err(why) => return Ran::Failed(why),
+            Err(why) => return Reply::Failed(why),
         };
         let block = red_block(brief, &self.base_ref(), problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
@@ -184,24 +185,24 @@ impl ClaudeImplementStations<'_> {
     }
 
     /// The code flow's implementer (`ImplementStations::implement`).
-    pub(super) fn green(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+    pub(super) fn green(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Reply<Written<ImplementAnswer>> {
         let agent = format!(".claude/agents/{}.md", agent_name(Station::Implement));
         let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
             Ok(text) => text,
-            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
         let implement = match self.cfg.implement() {
             Ok(implement) => implement,
             Err(problems) => {
-                return Ran::Failed(format!("[implement] does not load: {}", problems.join("; ")));
+                return Reply::Failed(format!("[implement] does not load: {}", problems.join("; ")));
             }
         };
         let Some(gate) = implement.gate_sandbox.as_ref() else {
-            return Ran::Failed("[implement.gate_sandbox] is required: the implementer runs the branch's code in a gate sandbox".to_string());
+            return Reply::Failed("[implement.gate_sandbox] is required: the implementer runs the branch's code in a gate sandbox".to_string());
         };
         let sandbox = match crate::sandbox::sandbox_config(self.cfg) {
             Ok(sandbox) => sandbox,
-            Err(why) => return Ran::Failed(why),
+            Err(why) => return Reply::Failed(why),
         };
         let block = implement_block(brief, &self.base_ref(), red, problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
@@ -349,11 +350,11 @@ mod tests {
     }
 
     /// The red test-writer run on the scripted sandbox: provisioned like a gate, answering `reply`.
-    fn run_red(reply: &str, with_gate_settings: bool) -> (Ran<Written<RedAnswer>>, Fake) {
+    fn run_red(reply: &str, with_gate_settings: bool) -> (Reply<Written<RedAnswer>>, Fake) {
         run_red_on(Fake::answering(done(stream(reply, "[]", false, "ok"))), with_gate_settings)
     }
 
-    fn run_red_on(fake: Fake, with_gate_settings: bool) -> (Ran<Written<RedAnswer>>, Fake) {
+    fn run_red_on(fake: Fake, with_gate_settings: bool) -> (Reply<Written<RedAnswer>>, Fake) {
         let tmp = tempfile::tempdir().unwrap();
         let (config, root) = setup(tmp.path(), with_gate_settings);
         let (_dir, store) = new_store();
@@ -368,7 +369,7 @@ mod tests {
     }
 
     /// The implementer run on the scripted sandbox, as the red test-writer is.
-    fn run_implement(reply: &str, with_gate_settings: bool) -> (Ran<Written<ImplementAnswer>>, Fake) {
+    fn run_implement(reply: &str, with_gate_settings: bool) -> (Reply<Written<ImplementAnswer>>, Fake) {
         let tmp = tempfile::tempdir().unwrap();
         let (config, root) = setup(tmp.path(), with_gate_settings);
         let (_dir, store) = new_store();
@@ -387,9 +388,9 @@ mod tests {
     #[test]
     fn a_timeout_is_a_wasted_run_and_claudes_own_error_a_failed_one() {
         let (ran, _) = run_red_on(Fake::answering(Err(SandboxError::TimedOut)), true);
-        assert!(matches!(&ran, Ran::Wasted(why) if why.contains("timed out")), "{ran:?}");
+        assert!(matches!(&ran, Reply::Wasted(why) if why.contains("timed out")), "{ran:?}");
         let (ran, _) = run_red_on(Fake::answering(done(stream("null", "[]", true, "usage limit reached"))), true);
-        assert!(matches!(&ran, Ran::Failed(why) if why.contains("usage limit")), "{ran:?}");
+        assert!(matches!(&ran, Reply::Failed(why) if why.contains("usage limit")), "{ran:?}");
     }
 
     #[test]
@@ -423,10 +424,10 @@ mod tests {
     fn the_implementer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_implement_answer() {
         let reply = format!(r#"{{"head":"{RED}","commits":["{RED} Make it"],"checks":"all pass","notes":"n"}}"#);
         let (ran, fake) = run_implement(&reply, true);
-        let Ran::Done(written) = ran else { panic!("not done: {ran:?}") };
+        let Reply::Done(written) = ran else { panic!("not done: {ran:?}") };
         assert_eq!(
             written.answer,
-            ImplementAnswer::Done(kiln_core::code_answers::ImplementDone {
+            ImplementAnswer::Done(crate::implement::code_answers::ImplementDone {
                 head: RED.into(),
                 commits: vec![format!("{RED} Make it")],
                 checks: "all pass".into(),
@@ -448,7 +449,7 @@ mod tests {
         // A dispute is an answer too.
         let dispute = r#"{"dispute":{"test":"t","asserts":"a","why":"w","should":"s"}}"#;
         let (ran, _) = run_implement(dispute, true);
-        let Ran::Done(written) = ran else { panic!("{ran:?}") };
+        let Reply::Done(written) = ran else { panic!("{ran:?}") };
         assert!(matches!(written.answer, ImplementAnswer::Dispute(_)) && written.bundle.is_some(), "with the commits made before it");
     }
 
@@ -468,7 +469,7 @@ mod tests {
         let clock = || 100;
         let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
         let ran = stations.reviewer(&brief, 2, "The red gate's report:\nFAIL red gate: a_test\n\nThe green gate's report at the head:\nPASS green gate");
-        assert!(matches!(ran, Ran::Done(_)), "{ran:?}");
+        assert!(matches!(ran, Reply::Done(_)), "{ran:?}");
         let claude = fake
             .calls()
             .iter()
@@ -505,15 +506,15 @@ mod tests {
         let clock = || 100;
         let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
         let (red, green) = (stations.red(&brief, None), stations.green(&brief, &RedCtx { sha: RED, report: "r" }, None));
-        assert!(matches!(&red, Ran::Failed(why) if why.contains("[sandbox] is not configured")), "{red:?}");
-        assert!(matches!(&green, Ran::Failed(why) if why.contains("[sandbox] is not configured")), "{green:?}");
+        assert!(matches!(&red, Reply::Failed(why) if why.contains("[sandbox] is not configured")), "{red:?}");
+        assert!(matches!(&green, Reply::Failed(why) if why.contains("[sandbox] is not configured")), "{green:?}");
         assert!(fake.calls().is_empty());
     }
 
     #[test]
     fn an_implementer_without_gate_sandbox_settings_runs_nothing() {
         let (ran, fake) = run_implement("{}", false);
-        let Ran::Failed(why) = ran else { panic!("{ran:?}") };
+        let Reply::Failed(why) = ran else { panic!("{ran:?}") };
         assert!(why.contains("[implement.gate_sandbox]"), "{why}");
         assert!(fake.calls().is_empty());
     }
@@ -522,10 +523,15 @@ mod tests {
     fn the_red_test_writer_runs_in_a_provisioned_sandbox_and_its_answer_is_the_validated_red_answer() {
         let reply = format!(r#"{{"red":"{RED}","tests":["a::t"],"stubs":["fn a()"],"notes":"n"}}"#);
         let (ran, fake) = run_red(&reply, true);
-        let Ran::Done(written) = ran else { panic!("not done: {ran:?}") };
+        let Reply::Done(written) = ran else { panic!("not done: {ran:?}") };
         assert_eq!(
             written.answer,
-            RedAnswer::Done(kiln_core::code_answers::RedDone { red: RED.into(), tests: vec!["a::t".into()], stubs: vec!["fn a()".into()], notes: "n".into() })
+            RedAnswer::Done(crate::implement::code_answers::RedDone {
+                red: RED.into(),
+                tests: vec!["a::t".into()],
+                stubs: vec!["fn a()".into()],
+                notes: "n".into()
+            })
         );
         assert!(written.bundle.is_some(), "its commits come back as a bundle");
         let calls = fake.calls();
@@ -550,7 +556,7 @@ mod tests {
     #[test]
     fn a_red_test_writer_without_gate_sandbox_settings_runs_nothing() {
         let (ran, fake) = run_red("{}", false);
-        let Ran::Failed(why) = ran else { panic!("{ran:?}") };
+        let Reply::Failed(why) = ran else { panic!("{ran:?}") };
         assert!(why.contains("[implement.gate_sandbox]"), "{why}");
         assert!(fake.calls().is_empty());
     }
@@ -558,7 +564,7 @@ mod tests {
     #[test]
     fn a_red_reply_that_is_not_valid_is_a_bad_reply_the_pass_asks_again_about() {
         let (ran, fake) = run_red(r#"{"red":"nope","tests":[],"stubs":[],"notes":""}"#, true);
-        assert!(matches!(ran, Ran::Bad(_)), "{ran:?}");
+        assert!(matches!(ran, Reply::Bad(_)), "{ran:?}");
         // It was the red, provisioned run whose reply was refused (the runner's validator for `Red`), not some other job's.
         let calls = fake.calls();
         assert!(calls.iter().any(|c| matches!(c, Call::SetNetwork(_, Network::Registries(_)))), "provisioned with the gate's registries");
@@ -568,7 +574,7 @@ mod tests {
     #[test]
     fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
         let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
-        let commit = kiln_core::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
+        let commit = crate::implement::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
         assert!(commit, "{manifest}");
         for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");

@@ -8,10 +8,10 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::intake::triage::TRIAGE_SCHEMA;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::Comment;
-use kiln_core::triage::TRIAGE_SCHEMA;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
@@ -20,11 +20,11 @@ use crate::sandbox::infra::KEY_REFUSED;
 use crate::sandbox::runner::{StationJob, StationRun, remove_stale, run_station, sweep_age_secs};
 use crate::sandbox::selfcheck::{selfcheck, stations_enabled};
 use crate::sandbox::source_repo;
-use crate::sandbox::stale::StaleInfra;
 use crate::sandbox::{CommandRunner, Sandbox};
 use crate::shadow::status::utc_time;
 use crate::shared::source::{IssueReader, IssueText};
 use crate::store::Store;
+use kiln_core::sandbox::StaleInfra;
 
 /// Exit codes: the verdict was printed, a run failed, the command was refused (configuration, self-check, usage).
 pub const EXIT_OK: u8 = 0;
@@ -514,8 +514,8 @@ mod tests {
     struct SweptInfra;
 
     impl StaleInfra for SweptInfra {
-        fn sweep(&self) -> crate::sandbox::stale::Swept {
-            crate::sandbox::stale::Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec![] }
+        fn sweep(&self) -> kiln_core::sandbox::Swept {
+            kiln_core::sandbox::Swept { removed: vec!["kiln-net-wi-9-0123456789".into()], problems: vec![] }
         }
     }
 

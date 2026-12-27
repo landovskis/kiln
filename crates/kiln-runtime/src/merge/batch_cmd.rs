@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::merge::gates::{ConflictOutcome, Level, LevelOutcome, parse_conflicts, parse_level};
 use kiln_core::claude::redact;
-use kiln_core::gates::{ConflictOutcome, Level, LevelOutcome, parse_conflicts, parse_level};
 
 use crate::shared::shell::{Cmd, CmdOut, Shell};
 

@@ -9,13 +9,13 @@
 use chrono::DateTime;
 use std::collections::BTreeSet;
 
-use crate::accept_verdict::{OwnerKind, OwnerVerdict};
-use crate::approval::{Approval, Review, Wait, approval};
-use crate::facts::IssueFacts;
-use crate::implement_text::parse_changes_stored_data;
-use crate::plan_check::change_section;
-use crate::record::{Comment, Record, RecordKind, Verdict};
-use crate::trust::Trust;
+use crate::implement::accept_verdict::{OwnerKind, OwnerVerdict};
+use crate::implement::text::parse_changes_stored_data;
+use crate::intake::plan_check::change_section;
+use kiln_core::approval::{Approval, Review, Wait, approval};
+use kiln_core::facts::IssueFacts;
+use kiln_core::record::{Comment, Record, RecordKind, Verdict};
+use kiln_core::trust::Trust;
 
 /// The one category label an issue may carry for the product owner to judge it.
 const CATEGORY: &str = "C-enhancement \u{b7} am\u{e9}lioration";
@@ -366,10 +366,10 @@ pub fn product_owner_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accept_verdict::parse_owner_verdict;
-    use crate::approval::ReviewState;
-    use crate::facts::IssueKey;
-    use crate::record::parse_record;
+    use crate::implement::accept_verdict::parse_owner_verdict;
+    use kiln_core::approval::ReviewState;
+    use kiln_core::facts::IssueKey;
+    use kiln_core::record::parse_record;
 
     #[test]
     fn a_comment_date_is_the_utc_day_of_its_millisecond() {

@@ -2,7 +2,7 @@
 //! Ported from the `integrate` runbook: step 5.4 (the local failure grep), 6.1 (the required
 //! checks), 6.3 (the judgment of the list, in order) and "A failed check".
 
-use crate::gates::CheckLine;
+use kiln_core::code_host::CheckLine;
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -170,12 +170,12 @@ pub fn judge_ci(lines: &[CheckLine], stderr: &str, required: &Required, minutes_
 mod tests {
     use super::*;
 
-    const COMPILER_AND_REFUSED: &str = include_str!("../tests/fixtures/ci-compiler-and-refused.log");
-    const E0463: &str = include_str!("../tests/fixtures/ci-e0463.log");
-    const FORMAT_DIFF: &str = include_str!("../tests/fixtures/ci-format-diff.log");
-    const INFRA_RUNNER: &str = include_str!("../tests/fixtures/ci-infra-runner.log");
-    const INFRA_AND_TEST: &str = include_str!("../tests/fixtures/ci-infra-and-failing-test.log");
-    const INFRA_502: &str = include_str!("../tests/fixtures/ci-infra-registry-502.log");
+    const COMPILER_AND_REFUSED: &str = include_str!("../../tests/fixtures/ci-compiler-and-refused.log");
+    const E0463: &str = include_str!("../../tests/fixtures/ci-e0463.log");
+    const FORMAT_DIFF: &str = include_str!("../../tests/fixtures/ci-format-diff.log");
+    const INFRA_RUNNER: &str = include_str!("../../tests/fixtures/ci-infra-runner.log");
+    const INFRA_AND_TEST: &str = include_str!("../../tests/fixtures/ci-infra-and-failing-test.log");
+    const INFRA_502: &str = include_str!("../../tests/fixtures/ci-infra-registry-502.log");
     const NONE_REPORTED: &str = "no checks reported on the 'x' branch";
 
     fn l(bucket: &str, name: &str) -> CheckLine {

@@ -4,7 +4,7 @@
 //! loop run's `run_id` and the task's `seq`.
 
 use kiln_core::agent::Verdict;
-use kiln_core::run::{Ended, RunView};
+use kiln_core::run::{Ended, RunRecorder, RunView};
 use kiln_core::task::{Check, Ran, Stop};
 use rusqlite::{Connection, TransactionBehavior, params};
 
@@ -127,6 +127,12 @@ fn end_row(e: &Ended) -> EndRow {
         Ended::FailedAt { task, why } => EndRow { ended: "failed", task: Some(task), why: Some(cut(why)), ..none },
         Ended::RefusedAt { task, guard, why } => EndRow { ended: "refused", task: Some(task), guard: Some(guard), why: Some(cut(why)), ..none },
         Ended::Stopped(s) => EndRow { ended: "stopped", phrase: Some(s.phrase), why: Some(cut(&s.detail)), ..none },
+    }
+}
+
+impl RunRecorder for Store {
+    fn record_run(&self, repo: &str, phase: &str, at: i64, run: &RunView) -> Result<(), String> {
+        self.record_loop_run(repo, phase, at, run).map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -262,6 +268,15 @@ mod tests {
             ["0|0|pushed|0|passed|-", "1|0|record at head|0|not_passed|no record", "1|1|record at head|1|not_passed|no record"]
         );
         assert_eq!(store.run_rows("guard_runs", id), ["1|0|read-only|1|allow|-", "1|1|paths|2|retry|again"]);
+    }
+
+    #[test]
+    fn a_run_saved_through_the_recorder_reads_back() {
+        let (_d, store) = open();
+        let recorder: &dyn RunRecorder = &store;
+        recorder.record_run("o/r", "deploy", 5, &RunView { item: "CLM-1", ended: &Ended::Finished, tasks: vec![] }).unwrap();
+        let got: Vec<_> = store.loop_runs().into_iter().map(|r| (r.1, r.2, r.3, r.4, r.5)).collect();
+        assert_eq!(got, [("o/r".to_string(), "deploy".to_string(), "CLM-1".to_string(), 5, "finished".to_string())]);
     }
 
     #[test]

@@ -11,10 +11,10 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::merge::plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_batch_body};
 use kiln_core::approval::{Review, parse_reviews};
 use kiln_core::claude::redact;
-use kiln_core::gates::CheckLine;
-use kiln_core::merge_plan::{ClosedBatch, MergedBatch, OpenIntegration, parse_batch_body};
+use kiln_core::code_host::CheckLine;
 use serde_json::Value;
 
 use crate::git::github::GhRunner;

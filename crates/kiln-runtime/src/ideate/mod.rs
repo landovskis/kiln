@@ -2,13 +2,17 @@
 //! writes the ones Kiln accepts into Linear's `Proposed` state.
 
 pub(crate) mod pass;
+pub(crate) mod proposals;
 
+use crate::ideate::proposals::{IDEATE_SCHEMA, Proposal, parse_proposals};
 use kiln_core::facts::IssueKey;
-use kiln_core::ideate::{IDEATE_SCHEMA, Proposal, parse_proposals};
 use kiln_core::provider::{Outcome, Station};
 
 use crate::config::RunnerConfig;
-use crate::intake::pass::{Ran, STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
+use kiln_core::station::Reply;
+use kiln_core::task::Stop;
+
+use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, is_bad_answer};
 use crate::intake::triage_cmd::run_result;
 use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, StationMode, run_station};
@@ -54,7 +58,7 @@ fn block(input: &IdeateInput) -> String {
 
 /// Runs the station once, read-only on the source clone. A bad answer fails the run (nothing is written); a signed-out
 /// Claude or a spent limit stops the pass.
-pub(crate) fn run_ideate(r: &IdeateRunner, input: &IdeateInput) -> Ran<Vec<Proposal>> {
+pub(crate) fn run_ideate(r: &IdeateRunner, input: &IdeateInput) -> Reply<Vec<Proposal>> {
     let key = IssueKey { repo: r.repo.to_string(), identifier: RUN_ID.to_string() };
     let issue_block = block(input);
     let job = StationJob {
@@ -80,13 +84,13 @@ pub(crate) fn run_ideate(r: &IdeateRunner, input: &IdeateInput) -> Ran<Vec<Propo
     };
     match run_result(run) {
         Ok(value) => match parse_proposals(&value.to_string()) {
-            Ok(proposals) => Ran::Done(proposals),
-            Err(e) => Ran::Failed(format!("the answer is not a list of proposals: {e}")),
+            Ok(proposals) => Reply::Done(proposals),
+            Err(e) => Reply::Failed(format!("the answer is not a list of proposals: {e}")),
         },
         Err(detail) => match phrase {
-            Some(phrase) => Ran::Stop(Stop { phrase, detail }),
-            None if is_bad_answer(&detail) => Ran::Failed(format!("the station gave no usable answer: {detail}")),
-            None => Ran::Failed(detail),
+            Some(phrase) => Reply::Stop(Stop { phrase, detail }),
+            None if is_bad_answer(&detail) => Reply::Failed(format!("the station gave no usable answer: {detail}")),
+            None => Reply::Failed(detail),
         },
     }
 }
@@ -94,10 +98,10 @@ pub(crate) fn run_ideate(r: &IdeateRunner, input: &IdeateInput) -> Ran<Vec<Propo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::intake::pass::Ran;
+    use crate::ideate::proposals::IDEATE_SCHEMA;
     use crate::sandbox::ExecUser;
     use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, stream};
-    use kiln_core::ideate::IDEATE_SCHEMA;
+    use kiln_core::station::Reply;
 
     const ANSWER: &str = r#"{"proposals":[{"title":"Add a map test","why":"src/map.rs","done_when":["it passes"],"repo":null,"project":"Maps"}]}"#;
 
@@ -110,7 +114,7 @@ mod tests {
         }
     }
 
-    fn run(fake: &Fake) -> (Ran<Vec<Proposal>>, crate::store::Store, tempfile::TempDir) {
+    fn run(fake: &Fake) -> (Reply<Vec<Proposal>>, crate::store::Store, tempfile::TempDir) {
         let (dir, store) = new_store();
         let runner = cfg();
         let r = IdeateRunner { repo: "o/r", runner: &runner, sandbox: fake, store: &store, now: &|| 1, secrets: &[] };
@@ -121,7 +125,7 @@ mod tests {
     fn the_ideate_station_runs_read_only_on_the_checkout_with_the_schema() {
         let fake = Fake::answering(done(stream(ANSWER, "[]", false, "ok")));
         let (ran, store, _dir) = run(&fake);
-        assert!(matches!(ran, Ran::Done(_)), "{ran:?}");
+        assert!(matches!(ran, Reply::Done(_)), "{ran:?}");
         let calls = fake.calls();
         let create = calls.iter().find_map(|c| if let Call::Create(spec) = c { Some(spec) } else { None }).expect("a sandbox");
         assert_eq!(create.source_repo, cfg().source_repo, "the source clone, not an issue workspace");
@@ -141,7 +145,7 @@ mod tests {
     fn a_valid_answer_gives_proposals() {
         let (ran, _store, _dir) = run(&Fake::answering(done(stream(ANSWER, "[]", false, "ok"))));
         match ran {
-            Ran::Done(p) => {
+            Reply::Done(p) => {
                 assert_eq!(p.len(), 1);
                 assert_eq!(p[0].title, "Add a map test");
                 assert_eq!(p[0].project.as_deref(), Some("Maps"));
@@ -154,7 +158,7 @@ mod tests {
     fn an_answer_that_is_not_the_schema_is_failed_and_writes_nothing() {
         for bad in [r#"{"proposals": 1}"#, r#"{"verdict": "feasible"}"#, "null"] {
             let (ran, _store, _dir) = run(&Fake::answering(done(stream(bad, "[]", false, "just words"))));
-            assert!(matches!(ran, Ran::Failed(_)), "{bad}: {ran:?}");
+            assert!(matches!(ran, Reply::Failed(_)), "{bad}: {ran:?}");
         }
     }
 
@@ -164,7 +168,7 @@ mod tests {
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
         let (ran, _store, _dir) = run(&Fake::answering(done(signed_out)));
         match ran {
-            Ran::Stop(stop) => assert_eq!(stop.phrase, STOP_LOGIN),
+            Reply::Stop(stop) => assert_eq!(stop.phrase, STOP_LOGIN),
             other => panic!("{other:?}"),
         }
     }

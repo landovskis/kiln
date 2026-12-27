@@ -3,7 +3,7 @@
 //! at a line's start outside a code fence, and a problem names a section, never
 //! quoting more than a short heading.
 
-use crate::triage::Flow;
+use crate::intake::triage::Flow;
 
 /// What the planner answered: one question, or a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -17,8 +17,8 @@
 //! Which findings need a new test is not the host's to judge from the product owner's words alone, so it fails toward tests first:
 //! a round skips the test-writer only when every finding is about how the app looks (`PRESENTATION`), never otherwise.
 
-use kiln_core::accept_record::verdict_in_record;
-use kiln_core::accept_verdict::{OwnerFinding, OwnerKind, parse_owner_verdict};
+use crate::implement::accept_record::verdict_in_record;
+use crate::implement::accept_verdict::{OwnerFinding, OwnerKind, parse_owner_verdict};
 use kiln_core::record::RecordKind;
 
 use super::{capped, defused, ends, green, red};
@@ -138,7 +138,7 @@ fn red_for(env: &ImplementEnv, cx: &Ctx, k: u32) -> bool {
         .records
         .iter()
         .filter(|r| env.trust.counts(r) && matches!(r.kind, RecordKind::Red { .. }))
-        .any(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id).and_then(|c| kiln_core::implement_text::red_for_rejection(&c.body)) == Some(k))
+        .any(|r| cx.text.comments.iter().find(|c| c.id == r.comment_id).and_then(|c| crate::implement::text::red_for_rejection(&c.body)) == Some(k))
 }
 
 /// Counts the round once: the counter is raised the first time the round is met (a kill between the two writes counts it again,

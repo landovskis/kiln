@@ -2,7 +2,7 @@
 //! (`factory-build`, `factory-review`, `factory-evidence`, `factory-plan`). The caller passes every body
 //! through `claude::redact`.
 
-use crate::record::Verdict;
+use kiln_core::record::Verdict;
 
 /// The longest report a record embeds, in characters.
 const REPORT_CAP: usize = 60_000;
@@ -267,13 +267,13 @@ pub fn handed_back_implement(station: &str, round: Option<u32>, text: &str) -> S
         Some(r) => format!("Round {r}.\n\n{text}"),
         None => text.to_string(),
     };
-    crate::intake_text::handed_back(station.trim(), &text)
+    crate::intake::intake_text::handed_back(station.trim(), &text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Comment, RecordKind, parse_record};
+    use kiln_core::record::{Comment, RecordKind, parse_record};
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 

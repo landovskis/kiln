@@ -13,19 +13,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::accept::OwnerInputs;
+use crate::implement::accept::OwnerInputs;
+use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::import_check::{ImportLimits, Mode};
+use crate::implement::pr_text::PrInput;
 use kiln_core::approval::Review;
-use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
-use kiln_core::implement_answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
-use kiln_core::import_check::{ImportLimits, Mode};
-use kiln_core::pr_text::PrInput;
+use kiln_core::station::Reply;
 use kiln_core::trust::Trust;
 
 use crate::config::{Config, GateSandboxConfig, RunnerConfig};
 use crate::gates::cmd::{GateCmd, GateVerdict};
 use crate::gates::cmd_accept::{AcceptGates, HostAccept};
 use crate::gates::cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
-use crate::gates::faults::{FaultsCheck, FaultsOutcome, GateFaults};
+use crate::gates::faults::GateFaults;
 use crate::gates::sandbox::sweep_stale;
 use crate::git::facts::GitFacts;
 use crate::git::github::{GhRunner, GitHub, ShellGh};
@@ -38,7 +39,7 @@ use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::pass::to_review::{PrReading, ReviewReads};
 use crate::implement::pass::{
     Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementEnv, ImplementOpts, ImplementReport, ImplementStations,
-    OwnerRun, PrepareReq, Preparer, Publisher, Ran, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
+    OwnerRun, PrepareReq, Preparer, Publisher, RedCtx, TestsReq, WorkGit, Written, implement_once, render_report,
 };
 use crate::implement::real::{ClaudeImplementStations, HostCapturer, HostPub, HostWork};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
@@ -48,13 +49,14 @@ use crate::merge::batch_cmd::BatchPy;
 use crate::merge::real::RealPreparer;
 use crate::merge::sonar::SonarReads;
 use crate::merge::station::PrepOutcome;
-use crate::sandbox::stale::{StaleInfra, Swept};
 use crate::sandbox::{Process, Sandbox};
 use crate::shared::bgstep::RealSpawner;
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::{SecretString, SourceError};
 use crate::store::{ImplementPass, Store};
 use crate::{shadow::status, shared::lock};
+use kiln_core::faults::{FaultsCheck, FaultsOutcome};
+use kiln_core::sandbox::{StaleInfra, Swept};
 
 /// What the command line asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -595,29 +597,29 @@ fn idle<T>() -> Result<T, String> {
 }
 
 impl ImplementStations for Idle {
-    fn writer(&self, _: &Brief, _: Option<&str>) -> Ran<Written<WriterAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn writer(&self, _: &Brief, _: Option<&str>) -> Reply<Written<WriterAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn reviewer(&self, _: &Brief, _: u32, _: &str) -> Ran<ReviewerAnswer> {
-        Ran::Failed(IDLE.to_string())
+    fn reviewer(&self, _: &Brief, _: u32, _: &str) -> Reply<ReviewerAnswer> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn evidence_check(&self, _: &Brief, _: &Captured) -> Ran<EvidenceAnswer> {
-        Ran::Failed(IDLE.to_string())
+    fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Ran<Written<TestWriterAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Reply<Written<TestWriterAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn replan(&self, _: &Brief, _: &str) -> Ran<String> {
-        Ran::Failed(IDLE.to_string())
+    fn replan(&self, _: &Brief, _: &str) -> Reply<String> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn red_test_writer(&self, _: &Brief, _: Option<&str>) -> Ran<Written<RedAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn red_test_writer(&self, _: &Brief, _: Option<&str>) -> Reply<Written<RedAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn implement(&self, _: &Brief, _: &RedCtx, _: Option<&str>) -> Ran<Written<ImplementAnswer>> {
-        Ran::Failed(IDLE.to_string())
+    fn implement(&self, _: &Brief, _: &RedCtx, _: Option<&str>) -> Reply<Written<ImplementAnswer>> {
+        Reply::Failed(IDLE.to_string())
     }
-    fn product_owner(&self, _: &OwnerInputs, _: &str, _: u16, _: &Path, _: &Path) -> Ran<OwnerRun> {
-        Ran::Failed(IDLE.to_string())
+    fn product_owner(&self, _: &OwnerInputs, _: &str, _: u16, _: &Path, _: &Path) -> Reply<OwnerRun> {
+        Reply::Failed(IDLE.to_string())
     }
 }
 

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use kiln_core::deploy::{Candidate, DeployVerdict, Deployed, Group, MergeFacts, WINDOW_SECONDS, judge, judged_at, partition};
+use crate::deploy::rules::{Candidate, DeployVerdict, Deployed, Group, MergeFacts, WINDOW_SECONDS, judge, judged_at, partition};
 use kiln_core::facts::{IssueKey, RawIssue};
 use kiln_core::record::{Record, RecordKind};
 use kiln_core::trust::Trust;
@@ -423,8 +423,8 @@ pub fn deploy_once(r: &Reads, w: &Writes, dry_run: bool, now: i64) -> PassReport
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::deploy::rules::{JobFacts, RunFacts, RunStatus};
     use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project};
-    use kiln_core::deploy::{JobFacts, RunFacts, RunStatus};
     use kiln_core::facts::{PrFacts, RawIssue};
     use kiln_core::record::Comment;
     use std::cell::RefCell;

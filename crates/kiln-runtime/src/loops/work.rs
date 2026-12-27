@@ -158,7 +158,7 @@ fn intake_pass_once(
     }
     let idle = crate::NoStation;
     let stations: &dyn pass::Stations = claude.as_ref().map_or(&idle, |c| c);
-    let faults: &dyn faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
+    let faults: &dyn kiln_core::faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let env = pass::IntakeEnv {

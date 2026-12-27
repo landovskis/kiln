@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-use kiln_core::deploy::{BUILD, JobFacts, MergeFacts, RunFacts, RunStatus, is_healthy};
+use crate::deploy::rules::{BUILD, JobFacts, MergeFacts, RunFacts, RunStatus, is_healthy};
 use serde_json::Value;
 
 use crate::git::github::GhRunner;

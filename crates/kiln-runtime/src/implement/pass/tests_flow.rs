@@ -15,15 +15,16 @@
 //! - The `tests` record holds the full report, the notes and the issues filed; the PR's Proof table lists test -> fault caught
 //!   and its Unknowns the faults nothing caught and the bugs filed.
 
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use kiln_core::facts::IssueFacts;
-use kiln_core::plan_check::{Reply, check_plan, has_browser_test, parse_reply};
 use kiln_core::record::Record;
+use kiln_core::station::Reply;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::gates::faults::FaultsOutcome;
 use crate::sandbox::runner::plan_without_faults;
 use crate::shared::source::IssueText;
+use kiln_core::faults::FaultsOutcome;
 
 /// The first words of a revised plan, after its header.
 const REVISED: &str = "The faults were revised.";
@@ -326,7 +327,7 @@ fn names(filed: &[BugRef]) -> String {
 
 /// Files each bug once: an issue of that title already related to this one is the bug's. The keys are kept for the record and
 /// the PR as they are filed, so a pass killed after some of them finds the rest and the list.
-fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[kiln_core::implement_answers::Bug]) -> Result<Vec<BugRef>, End> {
+fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[crate::implement::answers::Bug]) -> Result<Vec<BugRef>, End> {
     let id = cx.id;
     let mut meta = load_meta(env, id)?;
     let mut filed = Vec::new();
@@ -370,21 +371,21 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     issue.comments.retain(|c| !c.body.trim_start().starts_with(RECORD_START));
     let brief = Brief { issue: &issue, plan: &cx.plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     let reply = match env.stations.replan(&brief, full) {
-        Ran::Done(reply) => redact(&reply, env.secrets),
-        Ran::Bad(why) | Ran::Failed(why) | Ran::Wasted(why) => return failed(why),
-        Ran::Stop(stop) => return Err(End::Stop(stop)),
+        Reply::Done(reply) => redact(&reply, env.secrets),
+        Reply::Bad(why) | Reply::Failed(why) | Reply::Wasted(why) => return failed(why),
+        Reply::Stop(stop) => return Err(End::Stop(stop)),
     };
     let hand = |why: &str| handed(env, id, label, None, &format!("{why}\nThe tests gate's full report:\n{full}"));
     let plan = match parse_reply(&reply) {
         Err(why) => {
             return hand(&format!("The planner's reply to the request for new faults cannot be used: {why}."));
         }
-        Ok(Reply::Question(question)) => {
+        Ok(PlanReply::Question(question)) => {
             return hand(&format!("The planner asked instead of replacing the faults: {question}"));
         }
-        Ok(Reply::Plan(plan)) => plan,
+        Ok(PlanReply::Plan(plan)) => plan,
     };
-    let problems = check_plan(kiln_core::triage::Flow::Tests, &plan);
+    let problems = check_plan(crate::intake::triage::Flow::Tests, &plan);
     if !problems.is_empty() {
         return hand(&format!("The planner's revised plan fails its checks:\n- {}", problems.join("\n- ")));
     }

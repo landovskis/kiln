@@ -1181,13 +1181,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hmac",
- "jsonschema",
- "proc-macro2",
  "proptest",
  "regex",
  "serde_json",
  "sha2 0.11.3",
- "toml",
 ]
 
 [[package]]
@@ -1238,9 +1235,13 @@ dependencies = [
  "chrono",
  "hmac",
  "httparse",
+ "jsonschema",
  "kiln-core",
  "kiln-gui-server",
  "libc",
+ "proc-macro2",
+ "proptest",
+ "regex",
  "rusqlite",
  "rustix",
  "serde",

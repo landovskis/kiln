@@ -2,7 +2,7 @@
 //! `git::write`, whose private reads and writes it uses. Nothing but that block changes: `with_owner_block` refuses a body whose
 //! block it cannot read, and a result that does not read back as exactly the block asked for.
 
-use kiln_core::pr_text::with_owner_block;
+use crate::implement::pr_text::with_owner_block;
 use serde_json::Value;
 
 use super::{PrError, Pub, private_body, scrub};
@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn the_block_is_read_then_written_with_one_edit_that_touches_no_title() {
         let shell = Recorder::new(vec![body_json(OLD), Recorder::ok("")]);
-        let block = kiln_core::pr_text::owner_block(HEAD, &[], "{}").unwrap();
+        let block = crate::implement::pr_text::owner_block(HEAD, &[], "{}").unwrap();
         publisher(&shell, &token).set_owner_block(12, Some(&block)).unwrap();
         let calls = shell.calls.borrow();
         assert_eq!(calls.len(), 2);
@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(shell.calls.borrow().len(), 1, "only the read ran");
         // A body with no `## Reviewers` cannot take a block: refused after the read, nothing written.
         let shell = Recorder::new(vec![body_json("just text")]);
-        let block = kiln_core::pr_text::owner_block(HEAD, &[], "{}").unwrap();
+        let block = crate::implement::pr_text::owner_block(HEAD, &[], "{}").unwrap();
         assert!(matches!(publisher(&shell, &token).set_owner_block(12, Some(&block)), Err(PrError::Failed(_))));
         assert_eq!(shell.calls.borrow().len(), 1);
         // A read that fails or is not a body writes nothing.

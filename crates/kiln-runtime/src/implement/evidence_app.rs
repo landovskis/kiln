@@ -30,8 +30,8 @@ use crate::implement::evidence::{
 };
 use crate::implement::pass::{CaptureError, CaptureReq, Captured, Capturer, Shot};
 use crate::sandbox::Sandbox;
-use crate::sandbox::stale::StaleInfra;
 use crate::store::{Step as Lease, Store};
+use kiln_core::sandbox::StaleInfra;
 
 /// The trusted capture script, run in place from the read-only main checkout (as `gate.py` is).
 pub const APP_SCRIPT: &str = "/opt/kiln/main/.claude/factory/capture-app.sh";

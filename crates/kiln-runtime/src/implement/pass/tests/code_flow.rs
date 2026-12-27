@@ -1,8 +1,9 @@
 //! Tests of the code flow in the implement pass: every place is placed and named by a dry run, and every step is built: none is
 //! skipped, and the last one is the merge station's preparation.
 
-use kiln_core::code_answers::{Dispute, ImplementDone, RedAnswer, RedDone};
-use kiln_core::implement_text::{Finding as TextFinding, green_record, red_record, rejected_record, review_record};
+use crate::implement::code_answers::{Dispute, ImplementDone, RedAnswer, RedDone};
+use crate::implement::text::{Finding as TextFinding, green_record, red_record, rejected_record, review_record};
+use kiln_core::station::Reply;
 
 use super::*;
 
@@ -211,8 +212,8 @@ fn fresh() -> Rig {
     rig_for(&scenes()[1], "Flow: code")
 }
 
-fn red_done(red: &str, notes: &str, bundle: Option<Vec<u8>>) -> Ran<Written<RedAnswer>> {
-    Ran::Done(Written {
+fn red_done(red: &str, notes: &str, bundle: Option<Vec<u8>>) -> Reply<Written<RedAnswer>> {
+    Reply::Done(Written {
         answer: RedAnswer::Done(RedDone { red: red.into(), tests: vec!["a_test".into()], stubs: vec!["fn a()".into()], notes: notes.into() }),
         bundle,
     })
@@ -344,7 +345,7 @@ fn a_question_is_handed_back_whole() {
         .s
         .borrow_mut()
         .red_writers
-        .push_back(Ran::Done(Written { answer: RedAnswer::Question("Which page is meant: the old one or the new?".into()), bundle: None }));
+        .push_back(Reply::Done(Written { answer: RedAnswer::Question("Which page is meant: the old one or the new?".into()), bundle: None }));
     let report = rig.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
     assert!(handed_back_text(&rig).contains("Which page is meant: the old one or the new?"));
@@ -377,7 +378,7 @@ fn the_red_writers_notes_in_a_hand_back_cannot_ping_or_run_on() {
 #[test]
 fn a_bad_red_reply_is_asked_once_more_and_then_handed_back() {
     let rig = fresh();
-    rig.w.s.borrow_mut().red_writers.extend([Ran::Bad("invalid result: red".into()), Ran::Bad("invalid result: red".into())]);
+    rig.w.s.borrow_mut().red_writers.extend([Reply::Bad("invalid result: red".into()), Reply::Bad("invalid result: red".into())]);
     let report = rig.run();
     assert_eq!((report.handed_back, rig.w.called("red_test_writer")), (1, 2), "{report:?}");
     assert!(handed_back_text(&rig).contains("test-writer gave no valid answer twice"));
@@ -386,7 +387,7 @@ fn a_bad_red_reply_is_asked_once_more_and_then_handed_back() {
 #[test]
 fn a_station_whose_runs_are_wasted_is_handed_back_on_the_third_pass_in_a_row() {
     let rig = fresh();
-    let fail = |why: &str| rig.w.s.borrow_mut().red_writers.push_back(Ran::Wasted(why.into()));
+    let fail = |why: &str| rig.w.s.borrow_mut().red_writers.push_back(Reply::Wasted(why.into()));
     for n in 1..=2 {
         fail("the station timed out");
         let report = rig.run();
@@ -407,8 +408,8 @@ fn a_station_whose_runs_are_wasted_is_handed_back_on_the_third_pass_in_a_row() {
 #[test]
 fn an_answer_ends_a_row_of_wasted_runs_and_a_bad_reply_does_not() {
     let rig = fresh();
-    let failed = || Ran::Wasted("timed out".into());
-    for replies in [vec![failed()], vec![Ran::Bad("invalid result: tests".into()), failed()]] {
+    let failed = || Reply::Wasted("timed out".into());
+    for replies in [vec![failed()], vec![Reply::Bad("invalid result: tests".into()), failed()]] {
         rig.w.s.borrow_mut().red_writers.extend(replies);
         assert_eq!(rig.run().handed_back, 0);
     }
@@ -423,7 +424,7 @@ fn a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again() {
     let rig = fresh();
     rig.store.bump_round(ID, STATION_WASTED).unwrap();
     rig.store.bump_round(ID, STATION_WASTED).unwrap();
-    rig.w.s.borrow_mut().red_writers.extend([Ran::Wasted("timed out".into()), Ran::Wasted("timed out".into())]);
+    rig.w.s.borrow_mut().red_writers.extend([Reply::Wasted("timed out".into()), Reply::Wasted("timed out".into())]);
     rig.w.fail_at.set(Some(1));
     let report = rig.run();
     assert!(report.errors[0].contains("timed out") && report.errors[0].contains("could not be posted"), "{report:?}");
@@ -434,7 +435,7 @@ fn a_hand_back_that_cannot_be_posted_keeps_the_reason_and_is_tried_again() {
 fn an_outage_never_hands_an_issue_back() {
     let rig = fresh();
     for _ in 0..5 {
-        rig.w.s.borrow_mut().red_writers.push_back(Ran::Failed("the sandbox could not be created".into()));
+        rig.w.s.borrow_mut().red_writers.push_back(Reply::Failed("the sandbox could not be created".into()));
         let report = rig.run();
         assert_eq!((report.handed_back, report.errors.len()), (0, 1), "{report:?}");
     }
@@ -482,7 +483,7 @@ fn a_kill_around_the_red_record_repeats_nothing() {
 fn a_red_pass_followed_by_a_stop_never_pushes_the_red_head() {
     let rig = fresh();
     let dispute = Dispute { test: "t".into(), asserts: "a".into(), why: "w".into(), should: "s".into() };
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: None }));
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: None }));
     let report = rig.run();
     assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
     assert!(rig.w.s.borrow().pushed.is_none(), "the red head is never pushed alone");
@@ -635,7 +636,7 @@ fn a_dispute_is_handed_back_whole() {
         why: "the plan says 5, ask @someone".into(),
         should: "assert 5".into(),
     };
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: None }));
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: None }));
     let report = rig.run();
     assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
     let note = handed_back_text(&rig);
@@ -656,7 +657,7 @@ fn the_commits_of_a_dispute_are_kept_off_the_branch_and_the_hand_back_says_where
         rig.w.s.borrow_mut().import_refused = import_refused;
         // Longer than a hand-back shows: where the commits are must not be what is cut off.
         let dispute = Dispute { test: "t".into(), asserts: "a".into(), why: "w".repeat(10_000), should: "s".into() };
-        rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: Some(vec![1]) }));
+        rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written { answer: ImplementAnswer::Dispute(dispute), bundle: Some(vec![1]) }));
         assert_eq!(rig.run().handed_back, 1);
         assert_eq!((rig.w.called("keep_disputed refs/kiln/disputed/clm-7"), rig.w.called("import"), rig.w.called("green")), (1, 0, 0));
         assert_eq!(rig.w.s.borrow().wt.as_ref(), Some(&head), "the branch stays at the red commit");
@@ -879,7 +880,7 @@ fn the_reviews_findings_go_to_the_implementer_and_the_fix_is_gated_and_pushed() 
 fn an_implementer_with_no_commits_or_the_wrong_head_or_a_refused_import_is_handed_back() {
     // No bundle.
     let rig = at_red();
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written {
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written {
         answer: ImplementAnswer::Done(ImplementDone { head: sha(1), commits: vec!["x".into()], checks: String::new(), notes: "nothing to do".into() }),
         bundle: None,
     }));
@@ -901,7 +902,7 @@ fn an_implementer_with_no_commits_or_the_wrong_head_or_a_refused_import_is_hande
     assert_eq!(rig.w.called("green"), 0);
     // Two bad replies.
     let rig = at_red();
-    rig.w.s.borrow_mut().implementers.extend([Ran::Bad("invalid result".into()), Ran::Bad("invalid result".into())]);
+    rig.w.s.borrow_mut().implementers.extend([Reply::Bad("invalid result".into()), Reply::Bad("invalid result".into())]);
     assert_eq!((rig.run().handed_back, rig.w.called("implement")), (1, 2));
     assert!(handed_back_text(&rig).contains("implementer gave no valid answer twice"));
 }
@@ -924,7 +925,7 @@ fn a_green_refusal_is_handed_back_for_review_defused_and_never_owes_setup() {
 #[test]
 fn the_implementers_notes_are_kept_for_the_record_and_removed_once_it_is_posted() {
     let rig = at_red();
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written {
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written {
         answer: ImplementAnswer::Done(ImplementDone {
             head: sha(1),
             commits: vec![format!("{} Make it", sha(1))],
@@ -1062,7 +1063,7 @@ fn reviews(rig: &Rig) -> Vec<String> {
 }
 
 fn queue(rig: &Rig, answers: impl IntoIterator<Item = ReviewerAnswer>) {
-    rig.w.s.borrow_mut().reviewers.extend(answers.into_iter().map(Ran::Done));
+    rig.w.s.borrow_mut().reviewers.extend(answers.into_iter().map(Reply::Done));
 }
 
 #[test]
@@ -1117,7 +1118,7 @@ fn a_review_that_changes_stored_data_carries_the_line() {
     rig.run();
     let record = reviews(&rig).remove(0);
     assert_eq!(record.lines().nth(1), Some("Changes stored data: true"), "{record}");
-    assert_eq!(kiln_core::implement_text::parse_changes_stored_data(&record), Some(true));
+    assert_eq!(crate::implement::text::parse_changes_stored_data(&record), Some(true));
 }
 
 #[test]
@@ -1444,7 +1445,7 @@ fn a_branch_with_no_page_is_evidenced_by_the_gate_reports_alone() {
     let shot = Shot { n: 1, caption: "gate reports".into(), file: "01-gate-report.txt".into(), text: Some("FAIL red gate\nPASS green gate".into()) };
     rig.w.s.borrow_mut().captures.push_back(Ok(Captured { dir: rig.w.dir.clone(), shots: vec![shot], skipped: vec![] }));
     let proof = Proof { behaviour: "the tests".into(), steps: vec![1] };
-    rig.w.s.borrow_mut().evidence.push_back(Ran::Done(EvidenceAnswer { verdict: EvidenceVerdict::Pass, gaps: vec![], proof: vec![proof] }));
+    rig.w.s.borrow_mut().evidence.push_back(Reply::Done(EvidenceAnswer { verdict: EvidenceVerdict::Pass, gaps: vec![], proof: vec![proof] }));
     let report = rig.run();
     assert!(report.errors.is_empty(), "{report:?}");
     // The evidence check still judges it, and the PR says plainly what the evidence is.
@@ -1594,7 +1595,7 @@ fn a_finding_that_needs_no_test_goes_straight_to_the_implementer() {
 #[test]
 fn a_rejection_with_no_new_commit_defers() {
     let rig = round_one(LOOKS);
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written {
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written {
         answer: ImplementAnswer::Done(ImplementDone { head: sha(10), commits: vec![], checks: String::new(), notes: "nothing to change".into() }),
         bundle: None,
     }));
@@ -1615,7 +1616,7 @@ fn a_rejection_with_no_new_commit_defers() {
 fn a_rejection_with_no_new_commit_and_a_worktree_ahead_of_the_pr_hands_back() {
     let rig = round_one(LOOKS);
     rig.w.s.borrow_mut().pr.as_mut().unwrap().head = sha(9);
-    rig.w.s.borrow_mut().implementers.push_back(Ran::Done(Written {
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Done(Written {
         answer: ImplementAnswer::Done(ImplementDone { head: sha(10), commits: vec![], checks: String::new(), notes: String::new() }),
         bundle: None,
     }));
@@ -1713,7 +1714,7 @@ fn after_rounds_accept_rejections_the_pr_is_deferred() {
         rig.w.add_comment("bot", &rejected_record(k, &sha(k + 20), &[], &verdict_of(&sha(k + 20), "nothing moved")).unwrap());
         rig.w.add_comment("bot", &green_record(&accept_head(), &[k], "PASS green gate", "built it", None).unwrap());
     }
-    rig.w.s.borrow_mut().owners.push_back(Ran::Done(OwnerRun {
+    rig.w.s.borrow_mut().owners.push_back(Reply::Done(OwnerRun {
         raw: verdict_of(&accept_head(), "still nothing"),
         files: (1..=2u32)
             .flat_map(|id| [(format!("c{id}.png"), vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]), (format!("c{id}.cjs"), b"x".to_vec())])

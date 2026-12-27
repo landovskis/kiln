@@ -2,14 +2,15 @@
 
 use super::review_move::{ask_ready, rebased};
 use super::*;
-use kiln_core::implement_text::{plan_revised, tests_record};
+use crate::implement::text::{plan_revised, tests_record};
+use kiln_core::station::Reply;
 
 fn tests_rig() -> Rig {
     Rig::with_flow("Flow: tests")
 }
 
-fn done(tests: &[&str], bugs: Vec<Bug>, bundle: Option<Vec<u8>>, head: &str) -> Ran<Written<TestWriterAnswer>> {
-    Ran::Done(Written {
+fn done(tests: &[&str], bugs: Vec<Bug>, bundle: Option<Vec<u8>>, head: &str) -> Reply<Written<TestWriterAnswer>> {
+    Reply::Done(Written {
         answer: TestWriterAnswer::Done(TestWriterDone {
             head: head.into(),
             tests: tests.iter().map(|t| t.to_string()).collect(),
@@ -75,7 +76,7 @@ fn the_test_writer_never_receives_the_faults_or_the_full_report() {
         let mut quoting = findings_answer();
         quoting.findings[0].defect = format!("a_test only checks the total; it misses swap {FAULT_MARKER} and the fault flip the sign");
         quoting.findings[0].fix = format!("assert the total so that {FAULT_MARKER} breaks it");
-        s.reviewers.push_back(Ran::Done(quoting));
+        s.reviewers.push_back(Reply::Done(quoting));
     }
     let report = rig.run();
     assert!(report.errors.is_empty() && report.handed_back == 0, "{report:?}");
@@ -186,11 +187,11 @@ fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_ha
 
 #[test]
 fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
-    let cases: Vec<(&str, Ran<String>, Option<FaultsOutcome>)> = vec![
-        ("which faults?", Ran::Done("QUESTION: which faults?".into()), None),
-        ("fails its checks", Ran::Done("## Change\nonly\n".into()), None),
-        ("changes more than", Ran::Done(format!("{}\n", tests_plan(&faults_json("X")).replace("Test the page model.", "Something else entirely."))), None),
-        ("fail the faults gate", Ran::Done(tests_plan(&faults_json("X"))), Some(FaultsOutcome::Failed("problem: too many".into()))),
+    let cases: Vec<(&str, Reply<String>, Option<FaultsOutcome>)> = vec![
+        ("which faults?", Reply::Done("QUESTION: which faults?".into()), None),
+        ("fails its checks", Reply::Done("## Change\nonly\n".into()), None),
+        ("changes more than", Reply::Done(format!("{}\n", tests_plan(&faults_json("X")).replace("Test the page model.", "Something else entirely."))), None),
+        ("fail the faults gate", Reply::Done(tests_plan(&faults_json("X"))), Some(FaultsOutcome::Failed("problem: too many".into()))),
     ];
     for (expect, reply, faults) in cases {
         let rig = tests_rig();

@@ -14,15 +14,16 @@
 //! record finds it and only finishes the block and the move. The verdict file is the station's reply saved unedited; the host never
 //! runs anything the station left (a folder of pictures and scripts, read by `gate.py verdict` as data).
 
+use kiln_core::station::Reply;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kiln_core::accept::{AcceptFacts, Eligibility, Outcome, OwnerInputs, OwnerIssue, eligibility, outcome, product_owner_inputs};
-use kiln_core::accept_record::{screenshots_in_record, verdict_in_record};
-use kiln_core::accept_verdict::{OwnerKind, OwnerVerdict, parse_owner_verdict};
+use crate::implement::accept::{AcceptFacts, Eligibility, Outcome, OwnerInputs, OwnerIssue, eligibility, outcome, product_owner_inputs};
+use crate::implement::accept_record::{screenshots_in_record, verdict_in_record};
+use crate::implement::accept_verdict::{OwnerKind, OwnerVerdict, parse_owner_verdict};
+use crate::implement::pr_text::owner_block;
+use crate::implement::text::{accepted_record, deferred_record, judging_record, judging_void_record, rejected_record, verdict_for_record};
 use kiln_core::approval::{Approval, Review, Wait, approval};
-use kiln_core::implement_text::{accepted_record, deferred_record, judging_record, judging_void_record, rejected_record, verdict_for_record};
-use kiln_core::pr_text::owner_block;
 
 use super::code_flow::{capped, defused, ends, notes_path};
 use super::to_review::fresh_state;
@@ -465,14 +466,14 @@ fn dispatch(env: &ImplementEnv, cx: &Ctx, pr: &PrRef, inputs: &OwnerInputs, w: &
         interrupted(env)?;
         let scratch = sandbox_folder(cx, n);
         let owner = match env.stations.product_owner(inputs, &cx.head, cx.ws.port, &scratch, &cx.ws.dir) {
-            Ran::Done(owner) => owner,
+            Reply::Done(owner) => owner,
             // A reply the validator refused is no reply, and nothing of it was kept: it counts as a failing verdict.
-            Ran::Bad(_) => continue,
-            Ran::Failed(why) | Ran::Wasted(why) => {
+            Reply::Bad(_) => continue,
+            Reply::Failed(why) | Reply::Wasted(why) => {
                 void(env, cx, pr, "the product owner gave no reply")?;
                 return Err(hand(env, cx, &format!("The product owner gave no reply, so nothing was judged and the judging is void: {}", defused(&why))));
             }
-            Ran::Stop(stop) => {
+            Reply::Stop(stop) => {
                 void(env, cx, pr, "the pass stopped before the product owner replied")?;
                 return Err(Exit::End(End::Stop(stop)));
             }

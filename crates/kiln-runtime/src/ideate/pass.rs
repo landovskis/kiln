@@ -1,12 +1,13 @@
 //! One ideate pass for one product: read the team's issues, ask the station for proposals when there is room, and
 //! write the ones Kiln accepts into the `Proposed` state. Everything the pass touches is passed in, so the tests use fakes.
 
-use kiln_core::ideate::{Proposal, description, select};
+use crate::ideate::proposals::{Proposal, description, select};
 
 use crate::ideate::{IdeateInput, IdeateRunner, run_ideate};
-use crate::intake::pass::{Ran, Stop};
 use crate::linear::write::ProposalWriter;
 use crate::shared::source::{TeamIssue, TeamLister};
+use kiln_core::station::Reply;
+use kiln_core::task::Stop;
 
 /// The most characters of the issue list given to the station; the oldest closed issues are cut first.
 const MAX_ISSUES_BLOCK: usize = 40_000;
@@ -15,11 +16,11 @@ const MAX_PROJECT_TITLES: usize = 50;
 
 /// The station, behind a trait so the pass is tested with a fake.
 pub(crate) trait IdeateStation {
-    fn propose(&self, input: &IdeateInput) -> Ran<Vec<Proposal>>;
+    fn propose(&self, input: &IdeateInput) -> Reply<Vec<Proposal>>;
 }
 
 impl IdeateStation for IdeateRunner<'_> {
-    fn propose(&self, input: &IdeateInput) -> Ran<Vec<Proposal>> {
+    fn propose(&self, input: &IdeateInput) -> Reply<Vec<Proposal>> {
         run_ideate(self, input)
     }
 }
@@ -148,12 +149,12 @@ pub(crate) fn ideate_once(env: &IdeateEnv, opts: &IdeateOpts) -> IdeateReport {
     let projects_text = projects_block(env.projects, &issues);
     let input = IdeateInput { agent_file: env.agent_file, issues_block: &issues_text, projects_block: &projects_text, room };
     let proposals = match env.station.propose(&input) {
-        Ran::Done(proposals) => proposals,
-        Ran::Failed(reason) => {
+        Reply::Done(proposals) => proposals,
+        Reply::Failed(reason) | Reply::Bad(reason) | Reply::Wasted(reason) => {
             report.errors.push(format!("the ideate station failed: {reason}"));
             return report;
         }
-        Ran::Stop(stop) => {
+        Reply::Stop(stop) => {
             report.stop = Some(stop);
             return report;
         }
@@ -214,17 +215,17 @@ mod tests {
     }
 
     struct Station {
-        answer: Ran<Vec<Proposal>>,
+        answer: Reply<Vec<Proposal>>,
         /// (room, issues block, projects block) of each call.
         calls: RefCell<Vec<(usize, String, String)>>,
     }
     impl Station {
-        fn answering(answer: Ran<Vec<Proposal>>) -> Station {
+        fn answering(answer: Reply<Vec<Proposal>>) -> Station {
             Station { answer, calls: RefCell::default() }
         }
     }
     impl IdeateStation for Station {
-        fn propose(&self, input: &IdeateInput) -> Ran<Vec<Proposal>> {
+        fn propose(&self, input: &IdeateInput) -> Reply<Vec<Proposal>> {
             self.calls.borrow_mut().push((input.room, input.issues_block.to_string(), input.projects_block.to_string()));
             self.answer.clone()
         }
@@ -240,12 +241,12 @@ mod tests {
 
     struct World {
         issues: Result<Vec<TeamIssue>, SourceError>,
-        answer: Ran<Vec<Proposal>>,
+        answer: Reply<Vec<Proposal>>,
         max_open: u32,
         fail_on: Vec<String>,
     }
 
-    fn world(issues: Vec<TeamIssue>, answer: Ran<Vec<Proposal>>) -> World {
+    fn world(issues: Vec<TeamIssue>, answer: Reply<Vec<Proposal>>) -> World {
         World { issues: Ok(issues), answer, max_open: 5, fail_on: vec![] }
     }
 
@@ -282,7 +283,7 @@ mod tests {
     #[test]
     fn at_or_over_max_open_the_pass_is_idle_and_runs_no_station() {
         for open in [5, 7] {
-            let (report, station, creator) = go(world(proposed(open), Ran::Done(vec![p("New")])), opts());
+            let (report, station, creator) = go(world(proposed(open), Reply::Done(vec![p("New")])), opts());
             assert!(station.calls.borrow().is_empty(), "{open}");
             assert!(creator.made.borrow().is_empty());
             assert_eq!((report.open, report.room, report.would_run), (open, 0, false));
@@ -292,7 +293,7 @@ mod tests {
 
     #[test]
     fn room_is_max_open_minus_open_and_max_lowers_it_never_raises_it() {
-        let answer = Ran::Done(vec![p("One"), p("Two"), p("Three"), p("Four")]);
+        let answer = Reply::Done(vec![p("One"), p("Two"), p("Three"), p("Four")]);
         let (report, station, creator) = go(world(proposed(2), answer.clone()), opts());
         assert_eq!(station.calls.borrow()[0].0, 3);
         assert_eq!(report.room, 3);
@@ -307,7 +308,7 @@ mod tests {
     #[test]
     fn a_proposal_equal_to_a_canceled_title_is_dropped() {
         let issues = vec![issue("CLM-1", "Add a map test", "Canceled", None)];
-        let (report, _, creator) = go(world(issues, Ran::Done(vec![p("add a MAP test!"), p("Another")])), opts());
+        let (report, _, creator) = go(world(issues, Reply::Done(vec![p("add a MAP test!"), p("Another")])), opts());
         assert_eq!(creator.made.borrow().len(), 1);
         assert_eq!(report.dropped.len(), 1);
         assert_eq!(report.proposed, ["CLM-101"]);
@@ -315,7 +316,7 @@ mod tests {
 
     #[test]
     fn proposals_are_created_in_the_proposed_state_with_the_project_id() {
-        let (_, _, creator) = go(world(vec![], Ran::Done(vec![in_project("Mapped", "maps"), p("Loose")])), opts());
+        let (_, _, creator) = go(world(vec![], Reply::Done(vec![in_project("Mapped", "maps"), p("Loose")])), opts());
         let made = creator.made.borrow();
         assert_eq!(made[0].2, "Proposed");
         assert_eq!(made[0].3.as_deref(), Some("p-maps"));
@@ -326,7 +327,7 @@ mod tests {
     #[test]
     fn a_paused_project_is_created_without_a_project_and_noted() {
         let issues = vec![issue("CLM-1", "Old docs task", "Todo", Some("Docs")), issue("CLM-2", "Map task", "Todo", Some("Maps"))];
-        let (report, station, creator) = go(world(issues, Ran::Done(vec![in_project("Docs idea", "Docs")])), opts());
+        let (report, station, creator) = go(world(issues, Reply::Done(vec![in_project("Docs idea", "Docs")])), opts());
         assert_eq!(creator.made.borrow()[0].3, None);
         assert_eq!(report.notes.len(), 1);
         let projects_block = station.calls.borrow()[0].2.clone();
@@ -336,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_failed_create_is_recorded_and_the_rest_are_created() {
-        let mut w = world(vec![], Ran::Done(vec![p("One"), p("Two"), p("Three")]));
+        let mut w = world(vec![], Reply::Done(vec![p("One"), p("Two"), p("Three")]));
         w.fail_on = vec!["Two".to_string()];
         let (report, _, creator) = go(w, opts());
         let titles: Vec<_> = creator.made.borrow().iter().map(|m| m.0.clone()).collect();
@@ -348,23 +349,34 @@ mod tests {
 
     #[test]
     fn a_failed_station_writes_nothing() {
-        let (report, _, creator) = go(world(vec![], Ran::Failed("no answer".into())), opts());
+        let (report, _, creator) = go(world(vec![], Reply::Failed("no answer".into())), opts());
         assert!(creator.made.borrow().is_empty());
         assert_eq!(report.errors.len(), 1);
         assert!(report.stop.is_none());
     }
 
     #[test]
+    fn a_bad_or_wasted_reply_ends_like_a_failed_one() {
+        let (failed, ..) = go(world(vec![], Reply::Failed("x".into())), opts());
+        for reply in [Reply::Bad("x".into()), Reply::Wasted("x".into())] {
+            let (report, _, creator) = go(world(vec![], reply), opts());
+            assert!(creator.made.borrow().is_empty());
+            assert_eq!(report.errors, failed.errors);
+            assert!(report.stop.is_none());
+        }
+    }
+
+    #[test]
     fn a_stop_writes_nothing_and_sets_the_stop() {
         let stop = Stop { phrase: "Claude login failed", detail: "d".into() };
-        let (report, _, creator) = go(world(vec![], Ran::Stop(stop.clone())), opts());
+        let (report, _, creator) = go(world(vec![], Reply::Stop(stop.clone())), opts());
         assert!(creator.made.borrow().is_empty());
         assert_eq!(report.stop, Some(stop));
     }
 
     #[test]
     fn issues_that_cannot_be_read_stop_the_pass_before_any_station() {
-        let mut w = world(vec![], Ran::Done(vec![p("One")]));
+        let mut w = world(vec![], Reply::Done(vec![p("One")]));
         w.issues = Err(SourceError::Transport("down".into()));
         let (report, station, creator) = go(w, opts());
         assert!(station.calls.borrow().is_empty() && creator.made.borrow().is_empty());
@@ -373,10 +385,10 @@ mod tests {
 
     #[test]
     fn dry_run_reads_and_reports_but_runs_no_station_and_creates_nothing() {
-        let (report, station, creator) = go(world(proposed(2), Ran::Done(vec![p("One")])), IdeateOpts { max: None, dry_run: true });
+        let (report, station, creator) = go(world(proposed(2), Reply::Done(vec![p("One")])), IdeateOpts { max: None, dry_run: true });
         assert!(station.calls.borrow().is_empty() && creator.made.borrow().is_empty());
         assert_eq!((report.open, report.room, report.would_run), (2, 3, true));
-        let (report, ..) = go(world(proposed(5), Ran::Done(vec![])), IdeateOpts { max: None, dry_run: true });
+        let (report, ..) = go(world(proposed(5), Reply::Done(vec![])), IdeateOpts { max: None, dry_run: true });
         assert!(!report.would_run);
     }
 
@@ -387,7 +399,7 @@ mod tests {
         issues.push(issue("CLM-9000", "An open task", "Todo", None));
         issues.push(issue("CLM-9001", "Old cancelled idea", "Canceled", None));
         issues[0].title = "The very oldest done thing".into();
-        let (report, station, creator) = go(world(issues, Ran::Done(vec![p("the very oldest done thing"), p("Fresh")])), opts());
+        let (report, station, creator) = go(world(issues, Reply::Done(vec![p("the very oldest done thing"), p("Fresh")])), opts());
         let block = station.calls.borrow()[0].1.clone();
         assert!(block.contains("An open task"), "open issues are always shown");
         assert!(block.contains("Finished work item number 3000"), "the newest closed ones stay");

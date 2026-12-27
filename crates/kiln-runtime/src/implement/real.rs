@@ -12,14 +12,15 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::accept::OwnerInputs;
-use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::accept::OwnerInputs;
+use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::import_check::{ImportLimits, Mode, parse_raw_diff};
+use crate::implement::pr_text::PrInput;
 use kiln_core::facts::IssueKey;
-use kiln_core::implement_answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
-use kiln_core::import_check::{ImportLimits, Mode, parse_raw_diff};
-use kiln_core::pr_text::PrInput;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::Flow;
+use kiln_core::station::Reply;
 use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
@@ -32,11 +33,11 @@ use crate::implement::evidence::{self, Env as EvidenceEnv, NewTest, Request as E
 use crate::implement::hooks;
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported, import_bundle, keep_bundle};
 use crate::implement::pass::{
-    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementStations, OwnerRun, Publisher, Ran, RedCtx, Shot,
-    TestsReq, WorkGit, Written,
+    Brief, CaptureError, CaptureReq, Captured, Capturer, GateReq, GateState, Gates, GreenReq, ImplementStations, OwnerRun, Publisher, RedCtx, Shot, TestsReq,
+    WorkGit, Written,
 };
 use crate::implement::workspace::{self, WorkIssue, Workspace, WorkspaceProblem, issue_number};
-use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, Stop, is_bad_answer};
+use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, is_bad_answer};
 use crate::intake::triage_cmd::{issue_block_all, run_result};
 use crate::merge::real::MergeRunner;
 use crate::merge::station::{Halt, StationResult};
@@ -47,6 +48,7 @@ use crate::shared::bgstep::{self, Spawner};
 use crate::shared::shell::{RealShell, Shell};
 use crate::shared::source::IssueText;
 use crate::store::{Step, Store};
+use kiln_core::task::Stop;
 
 /// The step name of the docs gate's lease (the pass names it the same).
 pub const DOCS_STEP: &str = "docs";
@@ -180,7 +182,7 @@ pub struct ClaudeImplementStations<'a> {
 }
 
 /// What one station run left: its validated reply (or why there is none) and the bundle of its commits.
-struct Reply {
+struct StationOutput {
     value: Result<Value, Failure>,
     bundle: Option<Vec<u8>>,
 }
@@ -194,18 +196,18 @@ enum Failure {
 
 impl ClaudeImplementStations<'_> {
     #[allow(clippy::too_many_arguments)]
-    fn run(&self, station: Station, brief: &Brief, block: &str, schema: Option<&str>, writes: bool, files: &[(String, Vec<u8>)]) -> Reply {
+    fn run(&self, station: Station, brief: &Brief, block: &str, schema: Option<&str>, writes: bool, files: &[(String, Vec<u8>)]) -> StationOutput {
         let agent = format!(".claude/agents/{}.md", agent_name(station));
         let agent_file = match std::fs::read_to_string(self.root.join(&agent)) {
             Ok(text) => text,
             Err(e) => {
-                return Reply { value: Err(Failure::Failed(format!("{agent} cannot be read: {e}"))), bundle: None };
+                return StationOutput { value: Err(Failure::Failed(format!("{agent} cannot be read: {e}"))), bundle: None };
             }
         };
         let max_bundle_bytes = match self.cfg.implement() {
             Ok(implement) => implement.max_import_bytes,
             Err(problems) => {
-                return Reply { value: Err(Failure::Failed(format!("[implement] does not load: {}", problems.join("; ")))), bundle: None };
+                return StationOutput { value: Err(Failure::Failed(format!("[implement] does not load: {}", problems.join("; ")))), bundle: None };
             }
         };
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
@@ -228,7 +230,7 @@ impl ClaudeImplementStations<'_> {
     }
 
     /// Runs a built job and reads what it left.
-    fn exec(&self, job: &StationJob) -> Reply {
+    fn exec(&self, job: &StationJob) -> StationOutput {
         let run = run_station(self.sandbox, self.store, self.runner, job, self.now);
         // A sign-in problem or a spent limit is the same for every issue: the pass stops instead of trying the next.
         let phrase = match run.outcome {
@@ -242,7 +244,7 @@ impl ClaudeImplementStations<'_> {
             None if wasted => Failure::Wasted(detail),
             None => Failure::Failed(detail),
         });
-        Reply { value, bundle }
+        StationOutput { value, bundle }
     }
 }
 
@@ -276,7 +278,7 @@ fn merge_job<'a>(
 
 /// What the merge station's reply came to: its validated answer, or the reason there is none. A sign-in problem, a spent limit
 /// and Kiln's own interrupt are carried out as a `halt`: they end the pass, they do not hand the PR back.
-fn merge_result(reply: Reply) -> StationResult {
+fn merge_result(reply: StationOutput) -> StationResult {
     let (answer, halt) = match reply.value {
         Ok(value) => (answers::parse_merge_station(&value.to_string()), None),
         Err(Failure::Failed(reason)) if reason == crate::sandbox::runner::INTERRUPTED_REASON => (Err(reason), Some(Halt::Interrupted)),
@@ -324,16 +326,16 @@ fn agent_name(station: Station) -> &'static str {
 
 /// A station's reply as the pass takes it. The runner's validator has passed it already; parsing again turns it into the
 /// typed answer (a reply that no longer parses is `Bad`, which the pass asks about once more).
-fn ran<A>(reply: Reply, parse: fn(&str) -> Result<A, String>) -> Ran<Written<A>> {
+fn ran<A>(reply: StationOutput, parse: fn(&str) -> Result<A, String>) -> Reply<Written<A>> {
     match reply.value {
         Ok(value) => match parse(&value.to_string()) {
-            Ok(answer) => Ran::Done(Written { answer, bundle: reply.bundle }),
-            Err(why) => Ran::Bad(format!("invalid result: {why}")),
+            Ok(answer) => Reply::Done(Written { answer, bundle: reply.bundle }),
+            Err(why) => Reply::Bad(format!("invalid result: {why}")),
         },
-        Err(Failure::Failed(reason)) if is_bad_answer(&reason) => Ran::Bad(reason),
-        Err(Failure::Failed(reason)) => Ran::Failed(reason),
-        Err(Failure::Wasted(reason)) => Ran::Wasted(reason),
-        Err(Failure::Stop(stop)) => Ran::Stop(stop),
+        Err(Failure::Failed(reason)) if is_bad_answer(&reason) => Reply::Bad(reason),
+        Err(Failure::Failed(reason)) => Reply::Failed(reason),
+        Err(Failure::Wasted(reason)) => Reply::Wasted(reason),
+        Err(Failure::Stop(stop)) => Reply::Stop(stop),
     }
 }
 
@@ -345,73 +347,73 @@ impl ClaudeImplementStations<'_> {
 }
 
 impl ImplementStations for ClaudeImplementStations<'_> {
-    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<WriterAnswer>> {
+    fn writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<WriterAnswer>> {
         let block = writer_block(brief, &self.base_ref(), problems);
         ran(self.run(Station::Writer, brief, &block, Some(answers::WRITER_SCHEMA), true, &[]), answers::parse_writer)
     }
 
-    fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Ran<ReviewerAnswer> {
+    fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Reply<ReviewerAnswer> {
         // The reviewer reads `git diff <base>..<head>`, so its base is where the branch started, as the gates' is.
         let base = match fork_of(brief.dir, &self.cfg.github_base) {
             Ok(base) => base,
-            Err(why) => return Ran::Failed(why),
+            Err(why) => return Reply::Failed(why),
         };
         let block = code::reviewer_block(brief, &base, k, report);
         match ran(self.run(Station::Reviewer, brief, &block, Some(answers::REVIEWER_SCHEMA), false, &[]), answers::parse_reviewer) {
-            Ran::Done(written) => Ran::Done(written.answer),
-            Ran::Bad(why) => Ran::Bad(why),
-            Ran::Failed(why) => Ran::Failed(why),
-            Ran::Wasted(why) => Ran::Wasted(why),
-            Ran::Stop(stop) => Ran::Stop(stop),
+            Reply::Done(written) => Reply::Done(written.answer),
+            Reply::Bad(why) => Reply::Bad(why),
+            Reply::Failed(why) => Reply::Failed(why),
+            Reply::Wasted(why) => Reply::Wasted(why),
+            Reply::Stop(stop) => Reply::Stop(stop),
         }
     }
 
-    fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Ran<EvidenceAnswer> {
+    fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Reply<EvidenceAnswer> {
         let mut files = Vec::new();
         for shot in &captured.shots {
             match std::fs::read(captured.dir.join(&shot.file)) {
                 Ok(bytes) => files.push((format!("{EVIDENCE_DIR}/{}", shot.file), bytes)),
                 Err(e) => {
-                    return Ran::Failed(format!("evidence file {} cannot be read: {e}", shot.file));
+                    return Reply::Failed(format!("evidence file {} cannot be read: {e}", shot.file));
                 }
             }
         }
         let block = evidence_block(brief, &self.base_ref(), captured);
         match ran(self.run(Station::EvidenceCheck, brief, &block, Some(answers::EVIDENCE_CHECK_SCHEMA), false, &files), answers::parse_evidence_check) {
-            Ran::Done(written) => Ran::Done(written.answer),
-            Ran::Bad(why) => Ran::Bad(why),
-            Ran::Failed(why) => Ran::Failed(why),
-            Ran::Wasted(why) => Ran::Wasted(why),
-            Ran::Stop(stop) => Ran::Stop(stop),
+            Reply::Done(written) => Reply::Done(written.answer),
+            Reply::Bad(why) => Reply::Bad(why),
+            Reply::Failed(why) => Reply::Failed(why),
+            Reply::Wasted(why) => Reply::Wasted(why),
+            Reply::Stop(stop) => Reply::Stop(stop),
         }
     }
 
-    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Ran<Written<TestWriterAnswer>> {
+    fn test_writer(&self, brief: &Brief, brief_report: &str, findings: &str) -> Reply<Written<TestWriterAnswer>> {
         let agent = ".claude/agents/test-writer.md";
         let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
             Ok(text) => text,
-            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
         let max_bundle_bytes = match self.cfg.implement() {
             Ok(implement) => implement.max_import_bytes,
             Err(problems) => {
-                return Ran::Failed(format!("[implement] does not load: {}", problems.join("; ")));
+                return Reply::Failed(format!("[implement] does not load: {}", problems.join("; ")));
             }
         };
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
         // The job is built from the plan (its faults cut again here), the brief report and the findings, and nothing else.
         let job = match test_writer_job(&key, brief.plan, brief_report, findings, &agent_file, brief.dir, brief.head, max_bundle_bytes, self.secrets) {
             Ok(job) => job,
-            Err(why) => return Ran::Failed(why),
+            Err(why) => return Reply::Failed(why),
         };
         ran(self.exec(&job.job()), answers::parse_test_writer)
     }
 
-    fn replan(&self, brief: &Brief, full_report: &str) -> Ran<String> {
+    fn replan(&self, brief: &Brief, full_report: &str) -> Reply<String> {
         let agent = ".claude/agents/planner.md";
         let agent_file = match std::fs::read_to_string(self.root.join(agent)) {
             Ok(text) => text,
-            Err(e) => return Ran::Failed(format!("{agent} cannot be read: {e}")),
+            Err(e) => return Reply::Failed(format!("{agent} cannot be read: {e}")),
         };
         let instructions = format!(
             "{agent_file}\n\n## Replace the faults\n\nThe plan below was built and its tests written, but some of its tests catch none of its faults. Reply with the \
@@ -436,22 +438,22 @@ impl ImplementStations for ClaudeImplementStations<'_> {
             files: &[],
         };
         match self.exec(&job) {
-            Reply { value: Ok(Value::String(plan)), .. } => Ran::Done(plan),
-            Reply { value: Ok(_), .. } => Ran::Failed("the planner gave no text".to_string()),
-            Reply { value: Err(Failure::Failed(why) | Failure::Wasted(why)), .. } => Ran::Failed(why),
-            Reply { value: Err(Failure::Stop(stop)), .. } => Ran::Stop(stop),
+            StationOutput { value: Ok(Value::String(plan)), .. } => Reply::Done(plan),
+            StationOutput { value: Ok(_), .. } => Reply::Failed("the planner gave no text".to_string()),
+            StationOutput { value: Err(Failure::Failed(why) | Failure::Wasted(why)), .. } => Reply::Failed(why),
+            StationOutput { value: Err(Failure::Stop(stop)), .. } => Reply::Stop(stop),
         }
     }
 
-    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Ran<Written<RedAnswer>> {
+    fn red_test_writer(&self, brief: &Brief, problems: Option<&str>) -> Reply<Written<RedAnswer>> {
         self.red(brief, problems)
     }
 
-    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Ran<Written<ImplementAnswer>> {
+    fn implement(&self, brief: &Brief, red: &RedCtx, problems: Option<&str>) -> Reply<Written<ImplementAnswer>> {
         self.green(brief, red, problems)
     }
 
-    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Ran<OwnerRun> {
+    fn product_owner(&self, inputs: &OwnerInputs, head: &str, port: u16, scratch: &Path, dir: &Path) -> Reply<OwnerRun> {
         self.owner(inputs, head, port, scratch, dir)
     }
 }
@@ -756,7 +758,7 @@ mod tests {
         }
     }
 
-    use kiln_core::implement_answers::MergeOutcome;
+    use crate::implement::answers::MergeOutcome;
     use kiln_core::record::Comment;
 
     use super::*;
@@ -1051,26 +1053,28 @@ mod tests {
     #[test]
     fn a_merge_reply_that_is_a_stop_or_an_interrupt_is_carried_out_as_one() {
         let stop = Stop { phrase: STOP_LOGIN, detail: "Claude is not signed in".into() };
-        let r = merge_result(Reply { value: Err(Failure::Stop(stop.clone())), bundle: None });
+        let r = merge_result(StationOutput { value: Err(Failure::Stop(stop.clone())), bundle: None });
         assert_eq!((r.halt, r.answer.is_err()), (Some(Halt::Stop(stop)), true));
-        let r = merge_result(Reply { value: Err(Failure::Failed(crate::sandbox::runner::INTERRUPTED_REASON.to_string())), bundle: None });
+        let r = merge_result(StationOutput { value: Err(Failure::Failed(crate::sandbox::runner::INTERRUPTED_REASON.to_string())), bundle: None });
         assert_eq!(r.halt, Some(Halt::Interrupted));
-        let r = merge_result(Reply { value: Err(Failure::Failed("timed out".into())), bundle: None });
+        let r = merge_result(StationOutput { value: Err(Failure::Failed("timed out".into())), bundle: None });
         assert_eq!(r.halt, None);
     }
 
     #[test]
     fn a_merge_reply_is_the_validated_answer_or_the_reason_there_is_none() {
-        let fixed = Reply { value: Ok(serde_json::json!({"outcome": "fixed", "commits": ["abc fix"], "reason": ""})), bundle: Some(vec![1, 2]) };
+        let fixed = StationOutput { value: Ok(serde_json::json!({"outcome": "fixed", "commits": ["abc fix"], "reason": ""})), bundle: Some(vec![1, 2]) };
         let result = merge_result(fixed);
         assert_eq!(result.answer.unwrap().outcome, MergeOutcome::Fixed);
         assert_eq!(result.bundle, Some(vec![1, 2]));
-        let stopped =
-            merge_result(Reply { value: Err(Failure::Stop(Stop { phrase: STOP_LIMIT, detail: "the usage limit was reached".to_string() })), bundle: None });
+        let stopped = merge_result(StationOutput {
+            value: Err(Failure::Stop(Stop { phrase: STOP_LIMIT, detail: "the usage limit was reached".to_string() })),
+            bundle: None,
+        });
         assert!(stopped.answer.unwrap_err().contains("usage limit"));
-        let bad = merge_result(Reply { value: Ok(serde_json::json!({"outcome": "dance"})), bundle: None });
+        let bad = merge_result(StationOutput { value: Ok(serde_json::json!({"outcome": "dance"})), bundle: None });
         assert!(bad.answer.is_err());
-        assert!(merge_result(Reply { value: Err(Failure::Failed("boom".to_string())), bundle: None }).answer.unwrap_err().contains("boom"));
+        assert!(merge_result(StationOutput { value: Err(Failure::Failed("boom".to_string())), bundle: None }).answer.unwrap_err().contains("boom"));
     }
 
     #[test]

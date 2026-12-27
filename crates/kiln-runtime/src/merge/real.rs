@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use kiln_core::import_check::ImportLimits;
+use crate::implement::import_check::ImportLimits;
 use kiln_core::record::Flow;
 
 use crate::config::Config;
@@ -159,16 +159,16 @@ mod tests {
     use std::path::PathBuf;
     use std::process::Command;
 
-    use kiln_core::gates::CheckLine;
+    use kiln_core::code_host::CheckLine;
 
     use super::*;
     use crate::config::{Config, SonarConfig};
+    use crate::implement::answers::{MergeAnswer, MergeOutcome};
     use crate::implement::pass::GreenReq;
     use crate::merge::batch_cmd::Secret;
     use crate::merge::github::PrState;
     use crate::merge::sonar::{SonarIssue, SonarReport};
     use crate::shared::shell::RealShell;
-    use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
 
     // ---------------------------------------------------------------------------------------------------- the checks
 

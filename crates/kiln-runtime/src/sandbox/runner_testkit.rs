@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::intake::triage;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
-use kiln_core::triage;
 
 use crate::config::RunnerConfig;
 use crate::sandbox::runner::{StationJob, StationMode, StationRun};
