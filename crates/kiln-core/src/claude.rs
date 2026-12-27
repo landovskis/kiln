@@ -497,6 +497,7 @@ mod tests {
         assert_eq!(hidden("run abcdEFGHijkl now", &["abcdEFGH", "EFGHijkl"]), "run [redacted] now");
         assert_eq!(hidden("run abababababab! now", &["abababab"]), "run [redacted]! now");
         assert_eq!(hidden("run abcdEFGHabcdEFGH now", &["abcdEFGH"]), "run [redacted][redacted] now");
+        assert_eq!(hidden("run ééééééééé now", &["éééééééé"]), "run [redacted] now");
     }
 
     #[test]

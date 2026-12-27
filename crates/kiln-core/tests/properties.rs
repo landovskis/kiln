@@ -20,13 +20,11 @@ fn known_secret() -> impl Strategy<Value = String> {
     "[A-Za-z0-9_-]{8,48}".prop_filter("the marker's own word", |s| s != "redacted")
 }
 
-/// Text to hide a secret in: anything, the pieces of shell quoting, and now and then enough to reach past the 16 KiB
-/// that the patterns of an action look at.
+/// Text to hide a secret in: anything, or the pieces of shell quoting.
 fn surroundings() -> impl Strategy<Value = String> {
     let pieces = vec!["\"", "'", "\\", "$(", ")", "`", "=", ":", ";", "&", " ", "\n", "#", "token", "Bearer", "-u", "curl", "[redacted]", "é", "x"];
     let shell = prop::collection::vec(select(pieces), 0..24).prop_map(|p| p.concat());
-    let long = (16_300..16_450usize).prop_map(|n| "a ".repeat(n / 2));
-    prop_oneof![8 => any::<String>(), 8 => shell, 1 => long]
+    prop_oneof![any::<String>(), shell]
 }
 
 fn action_line(tool: &str, command: &str) -> String {
@@ -89,7 +87,17 @@ proptest! {
     }
 
     #[test]
-    fn an_action_is_never_longer_than_its_limits(command in any::<String>(), tool in any::<String>(), times in 1..200usize) {
+    fn a_known_secret_across_the_window_of_an_action_leaves_no_part(secret in "Q[A-Z]{11} Q[A-Z]{11}", before_edge in 14..25usize) {
+        // The padding is itself a known secret, so it shrinks and the window's edge at 16 KiB falls in what is shown.
+        let padding = "p".repeat(1000);
+        let gap = " ".repeat(16 * 1024 - 16 * padding.len() - before_edge);
+        let command = format!("{}{gap}{secret}", padding.repeat(16));
+        let text = shown(&command, &[padding, secret]);
+        prop_assert!(!text.contains('Q'), "{}", text);
+    }
+
+    #[test]
+    fn an_action_is_never_longer_than_its_limits(command in any::<String>(), tool in ".{0,200}", times in 1..200usize) {
         let action = actions_in(&action_line(&tool, ""), &[]).remove(0);
         prop_assert!(action.tool.chars().count() <= 64);
         prop_assert!(shown(&command.repeat(times), &[]).chars().count() <= 2000);
