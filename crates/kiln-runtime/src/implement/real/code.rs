@@ -24,7 +24,7 @@ use crate::sandbox::runner_provision::{Provisioning, Role};
 /// is where the job's clone is.
 const WRITERS_PROVISION: Option<Role> = Some(Role::Gate);
 
-/// What `Mode::Red` of the import takes (`kiln_core::import_check`), in the words of the one who has to meet it: one
+/// What `Mode::Red` of the import takes (`crate::implement::import_check`), in the words of the one who has to meet it: one
 /// file outside these and the whole red commit is refused.
 const RED_IMPORT_RULES: &str = "\
 What may leave this sandbox. One change outside these rules and your whole commit is refused:
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
         let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
-        let commit = kiln_core::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
+        let commit = crate::implement::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
         assert!(commit, "{manifest}");
         for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");

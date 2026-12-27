@@ -14,10 +14,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::implement::answers::{MergeAnswer, MergeOutcome};
+use crate::implement::import_check::{ImportLimits, Mode, parse_raw_diff};
 use crate::merge::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
 use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
-use kiln_core::import_check::{ImportLimits, Mode, parse_raw_diff};
 use kiln_core::record::Flow;
 
 use crate::git::host::{GitHost, RebaseOutcome};

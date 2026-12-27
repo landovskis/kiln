@@ -848,7 +848,7 @@ fn planner_block(issue: &IssueText, texts: &TriageTexts, flow: Flow, repos: &[St
     )
 }
 
-/// What a code plan has to allow for: the red commit's limits (`kiln_core::import_check`), which a plan that asks for more
+/// What a code plan has to allow for: the red commit's limits (`crate::implement::import_check`), which a plan that asks for more
 /// runs into only once the test-writer has done its work.
 const PLANNER_RED_RULES: &str = "\
 ## What the red commit can hold

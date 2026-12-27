@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 regex = "1.13.2"
 hmac = "0.13.0"
 httparse = "1.10.1"
@@ -21,5 +22,6 @@ chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
 rustix = { version = "1.1.7", features = ["process"] }
 
 [dev-dependencies]
+proptest = "1.12.0"
 jsonschema = { version = "0.64.1", default-features = false }
 kiln-gui-server = { path = "../kiln-gui-server" }

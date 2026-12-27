@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use kiln_core::import_check::ImportLimits;
+use crate::implement::import_check::ImportLimits;
 use kiln_core::record::Flow;
 
 use crate::config::Config;

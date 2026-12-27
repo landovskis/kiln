@@ -1,5 +1,5 @@
 //! Importing the commits a writing station made: the bundle is hostile input. It is parsed, verified, fetched into a
-//! private ref, judged by the flow-aware path and mode checks of `kiln_core::import_check`, and only then is the
+//! private ref, judged by the flow-aware path and mode checks of `crate::implement::import_check`, and only then is the
 //! issue's worktree fast-forwarded. Any refusal leaves the worktree, its index and every ref but the private one as
 //! they were, and the private ref and the scratch file are removed on every path (a drop guard covers a panic). A refused change's
 //! bundle is then kept for a person (`keep_refused`).
@@ -10,8 +10,8 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use kiln_core::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
-use kiln_core::import_rules::{check_green_extras, check_red_commits, is_red_change};
+use crate::implement::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
+use crate::implement::import_rules::{check_green_extras, check_red_commits, is_red_change};
 
 use crate::git::host::GitHost;
 use crate::implement::import_modes::{dependencies_section, is_manifest_or_lock, read_change, version_line_changed};
@@ -358,8 +358,8 @@ fn checked_tip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::implement::import_check::ImportLimits;
     use crate::shared::shell::{Cmd, CmdOut, RealShell, Shell};
-    use kiln_core::import_check::ImportLimits;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};

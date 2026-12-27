@@ -9,7 +9,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::import_rules::CommitInfo;
+use crate::implement::import_rules::CommitInfo;
 
 use crate::shared::shell::{Cmd, Shell};
 use crate::shared::source::SecretString;

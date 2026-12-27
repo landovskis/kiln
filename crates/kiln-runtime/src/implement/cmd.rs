@@ -16,9 +16,9 @@ use std::time::Duration;
 use crate::implement::accept::OwnerInputs;
 use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::import_check::{ImportLimits, Mode};
 use crate::implement::pr_text::PrInput;
 use kiln_core::approval::Review;
-use kiln_core::import_check::{ImportLimits, Mode};
 use kiln_core::station::Reply;
 use kiln_core::trust::Trust;
 

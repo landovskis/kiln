@@ -1,7 +1,7 @@
 //! The rules of the code flow that are not about one path: what a stub is, the red commit's trailer, and what the
 //! implementer may change in manifests. Pure functions: the host reads git and the plan, and hands the facts here.
 
-use crate::rust_text::{Block, Source};
+use crate::implement::rust_text::{Block, Source};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -632,6 +632,7 @@ fn is_variant_with_fields(line: &str) -> bool {
 }
 
 /// Whether `new` is `old` with lines added and none removed or changed.
+#[cfg(test)]
 pub fn is_additions_only(old: &str, new: &str) -> bool {
     align(old, new).is_some()
 }
@@ -888,13 +889,13 @@ fn is_local_lock_additions(old: &str, new: &str) -> bool {
 /// Rust file takes stubs only. A new crate takes its bare manifest and lock entry, without which its tests do not
 /// compile. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
-    if crate::import_check::RED_ADDITIONS.contains(&path) {
+    if crate::implement::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
     } else if path.ends_with(".ftl") {
         is_fluent_additions(old, new)
     } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
-    } else if crate::import_check::glob("crates/*/Cargo.toml", path) {
+    } else if crate::implement::import_check::glob("crates/*/Cargo.toml", path) {
         is_new_crate_manifest(old, new)
     } else if path == "Cargo.lock" {
         is_local_lock_additions(old, new)

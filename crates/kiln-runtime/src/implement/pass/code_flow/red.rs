@@ -13,9 +13,9 @@
 //! writer's commits (`Mode::Red`, which refuses anything but tests, their stubs and the guard tables) and compares heads.
 
 use crate::implement::code_answers::RedAnswer;
+use crate::implement::import_check::Mode;
 use crate::implement::text as implement_text;
 use kiln_core::claude::{redact, redact_except};
-use kiln_core::import_check::Mode;
 use kiln_core::record::RecordKind;
 
 use super::rejection::Round;
