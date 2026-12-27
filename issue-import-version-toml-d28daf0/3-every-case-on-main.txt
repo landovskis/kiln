@@ -1,0 +1,12 @@
+# every table case against main's import_modes.rs (test temporarily prints instead of asserting)
+CASE refused=false "[package] # x\nversion = \"1\"\n" -> "[package] # x\nversion = \"2\"\n"
+CASE refused=false "[ package ]\nversion = \"1\"\n" -> "[ package ]\nversion = \"2\"\n"
+CASE refused=false "[\"package\"]\nversion = \"1\"\n" -> "[\"package\"]\nversion = \"2\"\n"
+CASE refused=false "[package]\n\"version\" = \"1\"\n" -> "[package]\n\"version\" = \"2\"\n"
+CASE refused=false "package.version = \"1\"\n" -> "package.version = \"2\"\n"
+CASE refused=false "[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"1\"\n" -> "[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"2\"\n"
+CASE refused=true "[package]\nversion = \"1\"\n" -> "[package]\nversion.workspace = true\n"
+CASE refused=false "[package]\nversion.workspace = true\n" -> "[package]\n"
+CASE refused=true "[package]\nversion = \"1\" # a\n" -> "[package]\nversion = \"1\" # b\n"
+CASE refused=true "[package]\nversion = \"1\"\n" -> "[package] # x\nversion = '1' # y\n"
+CASE refused=true "[package]\nversion.workspace = true\n" -> "[package]\nversion = { workspace = true } # x\n"

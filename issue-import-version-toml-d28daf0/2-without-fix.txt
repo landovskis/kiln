@@ -1,0 +1,11 @@
+$ cargo test -p kiln-runtime --bin kiln-runtime -- implement::import   # import_modes.rs as on main
+test implement::import::tests::a_manifest_that_is_not_toml_is_refused_naming_the_side_and_line ... FAILED
+test implement::import::tests::a_green_bundle_raising_the_version_line_is_refused_even_when_the_manifest_is_named ... ok
+test implement::import::tests::a_version_change_is_refused_however_the_manifest_is_written ... FAILED
+test implement::import::tests::an_edit_that_leaves_the_version_alone_imports ... FAILED
+test implement::import_modes::tests::manifests_and_locks_are_found_by_file_name_anywhere ... ok
+test implement::import_modes::tests::the_package_version_is_the_one_of_the_package_table ... ok
+test result: FAILED. 52 passed; 3 failed; 0 ignored; 0 measured; 2076 filtered out; finished in 14.46s
+accepted: Imported { head: "267b00101b027741aee15b8deba20cc0b1598e6c", commits: ["267b00101b027741aee15b8deba20cc0b1598e6c"] }
+accepted: "[package] # x\nversion = \"1\"\n" -> "[package] # x\nversion = \"2\"\n"
+refused: "[package]\nversion = \"1\" # a\n" -> "[package]\nversion = \"1\" # b\n": ["crates/cityloom_editor/Cargo.toml: the version line changes, which only the batch that merges the pull request may do, never the implementer"]
