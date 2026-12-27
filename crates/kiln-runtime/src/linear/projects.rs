@@ -40,12 +40,14 @@ impl<'a> Scope<'a> {
         Scope { routes: Projects::new(config), project, issue }
     }
 
-    /// Whether the issue may be worked: its identifier is the wanted one (case does not matter, as in Linear's
-    /// identifiers) and it routes to the wanted project (compared by Linear project id; an issue in no configured project
-    /// is in none).
+    /// Whether the issue may be worked: its project is not paused, its identifier is the wanted one (case does not
+    /// matter, as in Linear's identifiers) and it routes to the wanted project (compared by Linear project id; an issue
+    /// in no configured project is in none). Naming a paused project or one of its issues does not unpause it.
     pub fn admits(&self, identifier: &str, tracker_project_id: Option<&str>) -> bool {
-        self.issue.is_none_or(|wanted| wanted.eq_ignore_ascii_case(identifier))
-            && self.project.is_none_or(|wanted| self.routes.route(tracker_project_id).is_some_and(|p| p.tracker_project_id == wanted))
+        let routed = self.routes.route(tracker_project_id);
+        !routed.is_some_and(|p| p.paused)
+            && self.issue.is_none_or(|wanted| wanted.eq_ignore_ascii_case(identifier))
+            && self.project.is_none_or(|wanted| routed.is_some_and(|p| p.tracker_project_id == wanted))
     }
 }
 
@@ -153,16 +155,26 @@ mod tests {
 
     #[test]
     fn a_scope_admits_by_issue_and_by_routed_project() {
-        let config = config(vec![project("p1", false), project("p2", true)]);
+        let config = config(vec![project("p1", false), project("p2", false)]);
         let open = Scope::new(&config, None, None);
         assert!(open.admits("CLM-1", None) && open.admits("CLM-2", Some("nowhere")));
         let one = Scope::new(&config, None, Some("clm-7"));
         assert!(one.admits("CLM-7", Some("p1")) && one.admits("CLM-7", None) && !one.admits("CLM-8", Some("p1")));
-        let project = Scope::new(&config, Some("p2"), None);
-        assert!(project.admits("CLM-1", Some("p2")) && !project.admits("CLM-1", Some("p1")) && !project.admits("CLM-1", None));
+        let project = Scope::new(&config, Some("p1"), None);
+        assert!(project.admits("CLM-1", Some("p1")) && !project.admits("CLM-1", Some("p2")) && !project.admits("CLM-1", None));
         // A project that is not configured routes nothing, so it admits nothing.
         assert!(!Scope::new(&config, Some("ghost"), None).admits("CLM-1", Some("ghost")));
         let both = Scope::new(&config, Some("p1"), Some("CLM-3"));
         assert!(both.admits("CLM-3", Some("p1")) && !both.admits("CLM-3", Some("p2")) && !both.admits("CLM-4", Some("p1")));
+    }
+
+    #[test]
+    fn a_paused_project_starts_no_new_step() {
+        let config = config(vec![project("p1", false), project("p2", true)]);
+        // Whether the pass is unrestricted, or names the paused project or one of its issues.
+        for (wanted_project, wanted_issue) in [(None, None), (Some("p2"), None), (None, Some("CLM-2")), (Some("p2"), Some("CLM-2"))] {
+            assert!(!Scope::new(&config, wanted_project, wanted_issue).admits("CLM-2", Some("p2")), "{wanted_project:?} {wanted_issue:?}");
+        }
+        assert!(Scope::new(&config, None, None).admits("CLM-1", Some("p1")), "the other project runs");
     }
 }
