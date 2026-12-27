@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 import check_fetch
-from check_fetch import Rejected, checked_lock, checked_module, drifted, forbidden
+from check_fetch import Rejected, checked_lock, checked_module, drifted, forbidden, reserved_names
 
 SCRIPT = Path(check_fetch.__file__)
 
@@ -216,26 +216,65 @@ ANYHOW = f'\n[[package]]\nname = "anyhow"\nversion = "1.0.0"\nsource = "{REGISTR
 ROOT = '\n[[package]]\nname = "direct-cargo-bazel-deps"\nversion = "0.0.1"\ndependencies = [\n "anyhow",\n "forge_ui",\n]\n'
 FORGE = f'\n[[package]]\nname = "forge_ui"\nversion = "0.6.0"\nsource = "{GIT}"\ndependencies = [\n "anyhow",\n]\n'
 BASE_LOCK = HEADER + ANYHOW + ROOT + FORGE
+# What BASE_MODULE annotates or takes from git, and what BASE_LOCK takes from git.
+RESERVED = reserved_names(BASE_MODULE, [BASE_LOCK])
+
+
+def test_the_names_that_are_reserved() -> None:
+    other = HEADER + FORGE.replace('"forge_ui"', '"deep-one"')
+    assert reserved_names(BASE_MODULE, [BASE_LOCK, other]) == {"cityloom_ui", "forge_ui", "leptos", "geom", "deep_one"}
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "crate.annotation(crate = NAME)\n",
+        'crate.annotation(patches = ["x"])\n',
+        'crate.annotation("forge_ui")\n',
+        "[crate.annotation(crate = n) for n in NAMES]\n",
+    ],
+)
+def test_an_annotation_of_the_base_whose_crate_cannot_be_told(annotation: str) -> None:
+    with pytest.raises(Rejected, match="annotation"):
+        reserved_names(BASE_MODULE + annotation, [BASE_LOCK])
+
+
+@pytest.mark.parametrize("name", ["forge_ui", "forge-ui", "cityloom_ui", "leptos", "geom"])
+def test_a_reserved_name_from_crates_io_in_a_lock_that_has_none(name: str) -> None:
+    base = HEADER + ANYHOW + ROOT.replace(' "forge_ui",\n', "")
+    branch = base + ANYHOW.replace('"anyhow"', f'"{name}"')
+    with pytest.raises(Rejected, match="only a person"):
+        checked_lock(base, branch, RESERVED)
+
+
+def test_a_reserved_crate_the_lock_already_has_may_write_its_dependencies_otherwise() -> None:
+    leptos = ANYHOW.replace('"anyhow"', '"leptos"')
+    base = BASE_LOCK + leptos
+    branch = base.replace(leptos, leptos + 'dependencies = [\n "anyhow",\n]\n')
+    assert tomllib.loads(checked_lock(base, branch, RESERVED)) == tomllib.loads(branch)
+    for other in (leptos.replace('"1.0.0"', '"1.0.1"'), leptos.replace(SUM, "1" * 64)):
+        with pytest.raises(Rejected, match="only a person"):
+            checked_lock(base, base.replace(leptos, other), RESERVED)
 
 
 def test_an_unchanged_lock_is_written_as_cargo_writes_it() -> None:
-    assert checked_lock(BASE_LOCK, BASE_LOCK) == BASE_LOCK
+    assert checked_lock(BASE_LOCK, BASE_LOCK, RESERVED) == BASE_LOCK
 
 
 def test_a_lock_is_written_anew() -> None:
     branch = "version=4\n# branch\n" + BASE_LOCK.removeprefix(HEADER).replace('name = "anyhow"', "name='anyhow'")
-    assert checked_lock(BASE_LOCK, branch) == BASE_LOCK
+    assert checked_lock(BASE_LOCK, branch, RESERVED) == BASE_LOCK
 
 
 def test_the_root_may_change_its_dependencies() -> None:
     extra = ANYHOW.replace('"anyhow"', '"zed"').replace('"1.0.0"', '"2.0.0-rc.1+b.2"')
     branch = BASE_LOCK.replace(' "forge_ui",\n]', ' "forge_ui",\n "zed 2.0.0-rc.1+b.2",\n]') + extra
-    assert tomllib.loads(checked_lock(BASE_LOCK, branch)) == tomllib.loads(branch)
+    assert tomllib.loads(checked_lock(BASE_LOCK, branch, RESERVED)) == tomllib.loads(branch)
 
 
 def test_a_dependency_may_name_its_source() -> None:
     branch = BASE_LOCK.replace(' "forge_ui",\n]', f' "forge_ui 0.6.0 ({GIT.split("#")[0]})",\n "anyhow 1.0.0 ({REGISTRY})",\n]')
-    assert tomllib.loads(checked_lock(BASE_LOCK, branch)) == tomllib.loads(branch)
+    assert tomllib.loads(checked_lock(BASE_LOCK, branch, RESERVED)) == tomllib.loads(branch)
 
 
 @pytest.mark.parametrize(
@@ -250,8 +289,6 @@ def test_a_dependency_may_name_its_source() -> None:
         BASE_LOCK.replace("tag=v1#", "tag=v1'$(id)'#"),
         BASE_LOCK.replace(FORGE, FORGE.replace('[\n "anyhow",\n]', "[]")),
         BASE_LOCK + FORGE.replace('name = "forge_ui"', 'name = "other"'),
-        # A registry crate of the name of one the base takes from git: a rule of the base's patches it.
-        BASE_LOCK + ANYHOW.replace('"anyhow"', '"forge_ui"'),
         BASE_LOCK.replace('name = "anyhow"\n', 'name = "anyhow"\nreplace = "x"\n'),
         BASE_LOCK.replace('name = "anyhow"', 'name = "an\'yhow"'),
         BASE_LOCK.replace('name = "anyhow"', 'name = "an\\"yhow"'),
@@ -291,13 +328,13 @@ def test_a_dependency_may_name_its_source() -> None:
 )
 def test_a_lock_that_is_refused(branch: str) -> None:
     with pytest.raises(Rejected):
-        checked_lock(BASE_LOCK, branch)
+        checked_lock(BASE_LOCK, branch, RESERVED)
 
 
 def test_a_value_that_cannot_be_quoted_is_not_written_even_from_the_base() -> None:
     lock = BASE_LOCK.replace("tag=v1#", "tag=v1'#")
     with pytest.raises(Rejected, match="cannot be written"):
-        checked_lock(lock, lock)
+        checked_lock(lock, lock, RESERVED)
 
 
 # --- forbidden -------------------------------------------------------------------------------------------------------
@@ -331,11 +368,17 @@ def test_a_new_bzl_file(status: str) -> None:
     assert forbidden([(status, "x/y.bzl"), (status, "bazel/slices.bzl")]) == ["x/y.bzl", "bazel/slices.bzl"]
 
 
+@pytest.mark.parametrize("status", ["A", "M", "T", "R", "C"])
+def test_a_new_or_changed_scl_file(status: str) -> None:
+    assert forbidden([(status, "x/y.scl")]) == ["x/y.scl"]
+
+
 def test_what_a_branch_may_change() -> None:
     changed = [
         ("M", "bazel/slices.bzl"),
         ("M", "version.bzl"),
         ("D", "old.bzl"),
+        ("D", "old.scl"),
         ("D", "user.bazelrc"),
         ("A", "crates/a/BUILD.bazel"),
         ("M", "crates/a/src/lib.rs"),
@@ -437,6 +480,25 @@ def test_the_fetch_tree_is_the_bases_with_the_checked_files(repo: Path, tmp_path
     assert not (out / ".git").exists()
     assert json.loads((out / ".kiln-locks.json").read_text()) == {"third_party/crates.lock": tomllib.loads(BASE_LOCK)}
     assert run("--verify", out).returncode == 0
+
+
+def test_a_git_crates_name_from_crates_io_in_another_hubs_lock(repo: Path, tmp_path: Path) -> None:
+    module = BASE_MODULE + 'crate.from_specs(name = "crates_server", cargo_lockfile = "//third_party:crates_server.lock")\n'
+    server = HEADER + ANYHOW + ROOT.replace(' "forge_ui",\n', "")
+    write(repo, "third_party/crates.MODULE.bazel", module)
+    write(repo, "third_party/crates_server.lock", server)
+    base = commit(repo)
+
+    evil = ANYHOW.replace('"anyhow"', '"zz-evil"') + 'dependencies = [\n "forge_ui",\n]\n'
+    registry_forge = ANYHOW.replace('"anyhow"', '"forge_ui"')
+    spec = 'crate.spec(package = "zz-evil", version = "=1.0.0", repositories = ["crates_server"])\n'
+    write(repo, "third_party/crates.MODULE.bazel", module + spec)
+    write(repo, "third_party/crates_server.lock", server.replace(' "anyhow",\n', ' "anyhow",\n "zz-evil",\n') + registry_forge + evil)
+    commit(repo)
+
+    out = tmp_path / "out"
+    said = refused(fetch_tree(repo, base, out), out)
+    assert "'forge_ui'" in said and "crates_server.lock" in said
 
 
 def test_a_clone_runs_nothing(repo: Path, tmp_path: Path) -> None:
@@ -743,9 +805,12 @@ def test_citylooms_module_checks_against_itself() -> None:
 def test_citylooms_locks_are_written_as_cargo_wrote_them() -> None:
     locks = sorted((cityloom() / "third_party").glob("*.lock"))
     assert len(locks) == 3
+    module = (cityloom() / "third_party/crates.MODULE.bazel").read_text()
+    reserved = reserved_names(module, [lock.read_text() for lock in locks])
+    assert {"cityloom_ui", "forge_ui", "geom", "leptos", "tachys", "leptos_macro", "wasm_split_helpers"} <= reserved
     for lock in locks:
         text = lock.read_bytes().decode()
-        assert checked_lock(text, text) == text, lock.name
+        assert checked_lock(text, text, reserved) == text, lock.name
 
 
 def test_citylooms_fetch_tree(tmp_path: Path) -> None:

@@ -65,7 +65,6 @@ CRATE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 ALIAS = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
 FEATURE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_+.-]{0,63}")
 EXACT_VERSION = re.compile(r"=[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}")
-PATCH_ARGUMENTS = {"patches", "patch_tool", "patch_args"}
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 ROOT_PACKAGE = "direct-cargo-bazel-deps"
@@ -137,12 +136,24 @@ def _crate_key(name: str) -> str:
     return name.replace("-", "_")
 
 
-def _patched(statements: list[ast.stmt]) -> set[str]:
-    """The crates that the base patches. A patch of the base's runs while the crate is fetched, inside its folder."""
+def _annotated(statements: list[ast.stmt]) -> set[str]:
+    """The crates that the base annotates. An annotation goes by name, in every hub and at every version, and one with a
+    patch runs a program of the base's while the crate is fetched, inside the crate's folder."""
     names: set[str] = set()
     for statement in statements:
-        if any(isinstance(node, ast.keyword) and node.arg in PATCH_ARGUMENTS for node in ast.walk(statement)):
-            names.update(_crate_key(text) for text in _strings(statement))
+        nodes = list(ast.walk(statement))
+        listed = {
+            node.target.id: node.iter.elts
+            for node in nodes
+            if isinstance(node, ast.comprehension) and isinstance(node.target, ast.Name) and isinstance(node.iter, ast.List)
+        }
+        for call in (node for node in nodes if _calls(node, "annotation")):
+            given = next((keyword.value for keyword in call.keywords if keyword.arg == "crate"), None)
+            values = listed.get(given.id, []) if isinstance(given, ast.Name) else [given]
+            found = [value.value for value in values if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+            if not found or len(found) != len(values) or "*" in found:
+                raise Rejected(f"an annotation of the base's {MODULE} names a crate that cannot be told")
+            names.update(map(_crate_key, found))
     return names
 
 
@@ -173,7 +184,7 @@ def _from_git(statements: list[ast.stmt]) -> set[str]:
     return names
 
 
-def _new_spec(call: ast.Call, hubs: set[str], patched: set[str], from_git: set[str]) -> str:
+def _new_spec(call: ast.Call, hubs: set[str], reserved: set[str]) -> str:
     """The text of a spec that is not the base's, written from its values."""
     values: dict[str, ast.expr] = {}
     if call.args:
@@ -204,8 +215,10 @@ def _new_spec(call: ast.Call, hubs: set[str], patched: set[str], from_git: set[s
         else:
             pattern = {"package": CRATE_NAME, "package_alias": ALIAS, "version": EXACT_VERSION}[name]
             value = _string(node, pattern, name)
-            if name != "version" and _crate_key(value) in patched | from_git:
-                raise Rejected(f"a crate.spec may not name {shown(value)}, a crate that the base patches or takes from git")
+            if name != "version" and _crate_key(value) in reserved:
+                raise Rejected(
+                    f"a crate.spec may not name {shown(value)}: the base annotates it or takes it from git, so only a person may"
+                )
             text = f'"{value}"'
         lines.append(f"    {name} = {text},\n")
     return "crate.spec(\n" + "".join(lines) + ")\n"
@@ -226,12 +239,12 @@ def checked_module(base: str, branch: str) -> str:
         of_base_specs.setdefault(ast.dump(statement), "".join(lines[i] + "\n" for i in span))
         spec_lines.update(span)
 
-    hubs, patched, from_git = _hubs(of_base), _patched(of_base), _from_git(of_base)
+    hubs, reserved = _hubs(of_base), _annotated(of_base) | _from_git(of_base)
     specs, expected = [], []
     for statement in filter(is_spec, of_branch):
         key = ast.dump(statement)
         # A spec of the base's, git ones included, is written as the base wrote it.
-        text = of_base_specs[key] if key in of_base_specs else _new_spec(statement.value, hubs, patched, from_git)
+        text = of_base_specs[key] if key in of_base_specs else _new_spec(statement.value, hubs, reserved)
         specs.append(text)
         # A new spec is written with its arguments in one order, whatever order the branch had.
         expected.append(key if key in of_base_specs else ast.dump(_parse(text, "the written file")[0]))
@@ -277,7 +290,18 @@ def _load_lock(text: str, whose: str) -> tuple[int, list[dict]]:
     return data["version"], packages
 
 
-def _check_package(package: dict, base: list[dict], root: dict) -> None:
+def reserved_names(base_module: str, base_locks: list[str]) -> set[str]:
+    """The crate names (`-` as `_`) that a branch may not bring from crates.io: those the base's module annotates, and
+    those its specs or any of its locks take from elsewhere."""
+    statements = _parse(base_module, "the base")
+    names = _annotated(statements) | _from_git(statements)
+    for lock in base_locks:
+        packages = _load_lock(lock, "the base")[1]
+        names.update(_crate_key(package["name"]) for package in packages if package.get("source") not in (None, CRATES_IO))
+    return names
+
+
+def _check_package(package: dict, base: list[dict], root: dict, reserved: set[str]) -> None:
     name, source = package["name"], package.get("source")
     if source is None:
         if "checksum" in package or name != root["name"] or package["version"] != root["version"]:
@@ -291,9 +315,10 @@ def _check_package(package: dict, base: list[dict], root: dict) -> None:
             raise Rejected(f"a lock package has a name or version that may not be: {shown(name)} {shown(package['version'])}")
         if not CHECKSUM.fullmatch(package.get("checksum", "")):
             raise Rejected(f"a lock package from crates.io has no checksum: {shown(name)}")
-        from_elsewhere = {_crate_key(p["name"]) for p in base if p.get("source") not in (None, CRATES_IO)}
-        if _crate_key(name) in from_elsewhere:
-            raise Rejected(f"a lock package from crates.io has the name of one the base takes from git: {shown(name)}")
+        # What this lock already downloads may stay, however it now writes its dependencies.
+        downloaded = ("name", "version", "source", "checksum")
+        if _crate_key(name) in reserved and not any(all(p.get(key) == package.get(key) for key in downloaded) for p in base):
+            raise Rejected(f"a lock package from crates.io has a name that only a person may add or change: {shown(name)}")
 
 
 def _check_dependencies(packages: list[dict]) -> None:
@@ -322,7 +347,7 @@ def _write_lock(version: int, packages: list[dict]) -> str:
     return "\n".join(blocks)
 
 
-def checked_lock(base: str, branch: str) -> str:
+def checked_lock(base: str, branch: str, reserved: set[str]) -> str:
     """The branch's lock, checked against the base's and written anew, or `Rejected`."""
     version, of_base = _load_lock(base, "the base")
     of_version, of_branch = _load_lock(branch, "the branch")
@@ -334,7 +359,7 @@ def checked_lock(base: str, branch: str) -> str:
 
     seen: set[tuple[str, str, str | None]] = set()
     for package in of_branch:
-        _check_package(package, of_base, roots[0])
+        _check_package(package, of_base, roots[0], reserved)
         key = (package["name"], package["version"], package.get("source"))
         if key in seen:
             raise Rejected(f"a lock holds a package twice: {shown(key[:2])}")
@@ -358,6 +383,8 @@ def _is_forbidden(status: str, path: str) -> bool:
         return True
     if path.split("/", 1)[0] in ("bazel", "tools"):
         return True
+    if path.endswith(".scl"):
+        return status != "D"
     return path.endswith(".bzl") and status not in ("M", "D")
 
 
@@ -520,19 +547,22 @@ def _dependency_files(objects: Objects, base: dict[str, tuple[str, str]], head: 
     locks = {path for path in base if LOCK.fullmatch(path)}
     if locks != {path for path in head if LOCK.fullmatch(path)}:
         raise Rejected("the branch adds or removes a lock of third_party; a person has to make this change")
-    written = {}
+    texts: dict[str, list[str]] = {}
     for path in [MODULE, *sorted(locks)]:
-        texts = []
+        texts[path] = []
         for files, whose, limit in ((base, "the base", BLOB_LIMIT), (head, "the branch", MODULE_LIMIT if path == MODULE else LOCK_LIMIT)):
             mode, oid = files.get(path, ("", ""))
             if mode not in FILE_MODES:
                 raise Rejected(f"{shown(path)} of {whose} is not an ordinary file")
             try:
-                texts.append(objects.read(oid, "blob", limit).decode("utf-8"))
+                texts[path].append(objects.read(oid, "blob", limit).decode("utf-8"))
             except UnicodeDecodeError:
                 raise Rejected(f"{shown(path)} of {whose} is not UTF-8") from None
+    reserved = reserved_names(texts[MODULE][0], [texts[path][0] for path in sorted(locks)])
+    written = {}
+    for path, (of_base, of_branch) in texts.items():
         try:
-            written[path] = (checked_module if path == MODULE else checked_lock)(*texts)
+            written[path] = checked_module(of_base, of_branch) if path == MODULE else checked_lock(of_base, of_branch, reserved)
         except Rejected as problem:
             raise Rejected(f"{shown(path)}: {problem}") from None
     return written
