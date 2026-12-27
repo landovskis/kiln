@@ -87,9 +87,12 @@ proptest! {
     }
 
     #[test]
-    fn a_known_secret_across_the_window_of_an_action_leaves_no_part(secret in "Q[A-Z]{11} Q[A-Z]{11}", before_edge in 14..25usize) {
-        // The padding is itself a known secret, so it shrinks and the window's edge at 16 KiB falls in what is shown.
-        let padding = "p".repeat(1000);
+    fn known_secrets_are_replaced_before_an_action_is_cut(secret in "Q[A-Z]{11} Q[A-Z]{11}", before_edge in 14..25usize) {
+        // As written, the command passes the 16 KiB at which an action is cut, `before_edge` bytes into the secret. With
+        // the secrets replaced first it is far shorter and nothing is cut. Cut first, the start of the secret would show:
+        // it takes two words, and at least 14 bytes of it before the edge, to outlast the drop of the last word.
+        // The dot keeps the padding from matching across its own copies.
+        let padding = format!("{}.", "p".repeat(999));
         let gap = " ".repeat(16 * 1024 - 16 * padding.len() - before_edge);
         let command = format!("{}{gap}{secret}", padding.repeat(16));
         let text = shown(&command, &[padding, secret]);
