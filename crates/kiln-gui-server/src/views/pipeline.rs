@@ -1,4 +1,4 @@
-//! `GET /api/pipeline/{project}`.
+//! `GET /api/pipeline` and `GET /api/pipeline/{product}`.
 
 use kiln_api::{Column, IssueCard, Pipeline, PipelineColumn, waits_for_person};
 
@@ -8,13 +8,15 @@ use crate::router::App;
 
 const COLUMNS: [Column; 8] = [Column::Intake, Column::Plan, Column::Build, Column::Merge, Column::Deploy, Column::HandedBack, Column::Done, Column::Other];
 
-/// `Ok(None)` when no catalogued project has that name.
-pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError> {
+/// Every product's issues, or one's. `Ok(None)` when no catalogued product has that name.
+pub fn pipeline(app: &App, product: Option<&str>) -> Result<Option<Pipeline>, ReadError> {
     let catalog = app.reader.catalog()?;
-    let Some(entry) = catalog.projects.iter().find(|p| p.name == project) else {
+    let products = catalog.products();
+    if product.is_some_and(|name| !products.iter().any(|p| p == name)) {
         return Ok(None);
-    };
-    let repos = catalog.repos_of(&entry.product);
+    }
+    let repos = product.map_or_else(|| catalog.repos(), |name| catalog.repos_of(name));
+    // The newest row per issue is found across every repository; the filter is on the project it names.
     let rows = app.reader.latest_decisions(&catalog.repos())?;
     let mut last_runs = app.reader.latest_run_per_item(&repos)?;
     let mut columns = Vec::new();
@@ -25,9 +27,14 @@ pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError>
         };
         columns.push(PipelineColumn { column, last_run, cards: Vec::new() });
     }
-    for row in rows.into_iter().filter(|r| r.project_id == entry.project_id) {
+    for row in rows {
+        let Some(entry) = catalog.project(&row.project_id).filter(|p| product.is_none_or(|name| p.product == name)) else {
+            continue;
+        };
         let column = row.place.column();
         let card = IssueCard {
+            product: entry.product.clone(),
+            project: entry.name.clone(),
             waits_for: waits_for_person(&row.place, row.owner).map(|w| waiting_detail(w).to_string()),
             last_run: last_runs.remove(&row.identifier),
             key: row.identifier,
@@ -41,7 +48,8 @@ pub fn pipeline(app: &App, project: &str) -> Result<Option<Pipeline>, ReadError>
             c.cards.push(card);
         }
     }
-    Ok(Some(Pipeline { fresh: freshness(app, &catalog, &repos), project: entry.name.clone(), columns }))
+    let fresh = freshness(app, &catalog, &repos);
+    Ok(Some(Pipeline { fresh, product: product.map(str::to_string), products, columns }))
 }
 
 #[cfg(test)]
@@ -51,8 +59,8 @@ mod tests {
     use crate::router::support::*;
     use crate::testdb::TempDir;
 
-    fn line(app: &crate::router::App, project: &str) -> Pipeline {
-        let (status, v) = get(app, &format!("/api/pipeline/{project}"));
+    fn line(app: &crate::router::App, product: &str) -> Pipeline {
+        let (status, v) = get(app, &format!("/api/pipeline/{product}"));
         assert_eq!(status, 200);
         serde_json::from_value(v).unwrap()
     }
@@ -69,10 +77,10 @@ mod tests {
         put(&db, "p1", "CLM-6", "Closed", "—", 105, None);
         put(&db, "p1", "CLM-9", "WatchDeploy", "deploy", 105, None);
         put(&db, "p1", "CLM-7", "Banana", "—", 106, None);
-        put(&db, "p2", "CLM-8", "Plan", "intake", 107, None);
+        put(&db, "p9", "CLM-8", "Plan", "intake", 107, None);
         put(&db, "p1", "CLM-10", "Plan", "intake", 108, None);
-        let l = line(&app(&dir), "cityloom");
-        assert_eq!(l.project, "cityloom");
+        let l = line(&app(&dir), "Cityloom");
+        assert_eq!(l.product.as_deref(), Some("Cityloom"));
         let keys = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap().cards.iter().map(|k| k.key.clone()).collect::<Vec<_>>();
         assert_eq!(keys(Column::Intake), ["CLM-1"]);
         assert_eq!(keys(Column::Plan), ["CLM-10"], "a triaged item waits in Plan, not Intake");
@@ -90,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_project_is_404() {
+    fn unknown_product_is_404() {
         let dir = TempDir::new();
         let (status, v) = get(&app(&dir), "/api/pipeline/nope");
         assert_eq!(status, 404);
@@ -107,7 +115,7 @@ mod tests {
         loop_run(&db, REPO, "deploy", "CLM-1", 200, FINISHED);
         let newest = loop_run(&db, REPO, "deploy", "CLM-1", 300, ("failed", Some("move to done"), None, None, None, None, Some("refused")));
         let other = loop_run(&db, REPO, "deploy", "CLM-7", 250, FINISHED);
-        let l = line(&app(&dir), "cityloom");
+        let l = line(&app(&dir), "Cityloom");
         let col = |c: Column| l.columns.iter().find(|x| x.column == c).unwrap();
         assert_eq!(col(Column::Deploy).last_run.as_ref().map(|r| r.id), Some(newest));
         assert_eq!(col(Column::Build).last_run, None);
@@ -128,10 +136,63 @@ mod tests {
         put(&db, "p1", "CLM-1", "InReview", "merge", 100, None);
         put(&db, "p1", "CLM-2", "WaitingForPerson", "implement", 100, None);
         put(&db, "p1", "CLM-3", "InReview", "deploy", 100, None);
-        let l = line(&app(&dir), "cityloom");
+        let l = line(&app(&dir), "Cityloom");
         let waits = |k: &str| l.columns.iter().flat_map(|c| &c.cards).find(|c| c.key == k).unwrap().waits_for.clone();
         assert_eq!(waits("CLM-1").as_deref(), Some("PR awaiting your approval on GitHub"));
         assert_eq!(waits("CLM-2").as_deref(), Some("Handed back: decide whether the code, the plan or a test is wrong"));
         assert_eq!(waits("CLM-3"), None);
+    }
+
+    /// `Cityloom` in `o/r` and `Énergie & Co` in `o/e`, which stopped recording long ago.
+    fn two_products(dir: &TempDir) -> rusqlite::Connection {
+        use crate::testdb::{catalog_project, catalog_repo};
+        let db = db(dir);
+        put(&db, "p1", "CLM-1", "Plan", "intake", NOW, None);
+        catalog_repo(&db, "o/e", true, (2, 2), Some(1));
+        catalog_project(&db, "o/e", "e1", "Énergie & Co", "grid", false);
+        db.execute("INSERT INTO decisions (repo, project_id, identifier, place, owner, at) VALUES ('o/e', 'e1', 'ENG-1', 'Plan', 'intake', 100)", []).unwrap();
+        db
+    }
+
+    fn keys(l: &Pipeline) -> Vec<&str> {
+        l.columns.iter().flat_map(|c| &c.cards).map(|c| c.key.as_str()).collect()
+    }
+
+    #[test]
+    fn the_board_holds_every_product_s_issues() {
+        let dir = TempDir::new();
+        two_products(&dir);
+        let (status, v) = get(&app(&dir), "/api/pipeline");
+        assert_eq!(status, 200);
+        let l: Pipeline = serde_json::from_value(v).unwrap();
+        assert_eq!(l.product, None);
+        assert_eq!(l.products, ["Cityloom", "Énergie & Co"]);
+        let mut found = keys(&l);
+        found.sort();
+        assert_eq!(found, ["CLM-1", "ENG-1"]);
+        let card = l.columns.iter().flat_map(|c| &c.cards).find(|c| c.key == "ENG-1").unwrap();
+        assert_eq!((card.product.as_str(), card.project.as_str()), ("Énergie & Co", "grid"));
+        assert!(l.fresh.stale, "one of the repositories shown stopped recording");
+    }
+
+    #[test]
+    fn the_filter_keeps_one_product_s_cards_runs_and_staleness() {
+        use crate::testdb::{FINISHED, loop_run};
+        let dir = TempDir::new();
+        let db = two_products(&dir);
+        let mine = loop_run(&db, REPO, "deploy", "CLM-1", 200, FINISHED);
+        loop_run(&db, "o/e", "deploy", "ENG-1", 300, FINISHED);
+        let l = line(&app(&dir), "Cityloom");
+        assert_eq!(keys(&l), ["CLM-1"]);
+        assert_eq!(l.products.len(), 2, "the filter still offers every product");
+        assert!(!l.fresh.stale, "the other product's repository does not count");
+        assert_eq!(l.columns.iter().find(|c| c.column == Column::Deploy).unwrap().last_run.as_ref().map(|r| r.id), Some(mine));
+    }
+
+    #[test]
+    fn a_product_name_with_accents_and_an_ampersand_is_found() {
+        let dir = TempDir::new();
+        two_products(&dir);
+        assert_eq!(keys(&line(&app(&dir), "%C3%89nergie%20%26%20Co")), ["ENG-1"]);
     }
 }

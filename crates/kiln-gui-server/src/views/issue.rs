@@ -184,7 +184,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, Some(title));
         let (_, v) = get(&app(&dir), "/api/issue/CLM-1");
         assert_eq!(v["title"], json!(title));
-        let (_, l) = get(&app(&dir), "/api/pipeline/cityloom");
+        let (_, l) = get(&app(&dir), "/api/pipeline/Cityloom");
         assert_eq!(l["columns"][1]["cards"][0]["title"], json!(title));
     }
 }

@@ -91,11 +91,14 @@ mod tests {
         };
         round_trips(Pipeline {
             fresh: fresh_sample(),
-            project: "cityloom".into(),
+            product: Some("Cityloom".into()),
+            products: vec!["Cityloom".into()],
             columns: vec![PipelineColumn {
                 column: Column::Merge,
                 last_run: Some(summary.clone()),
                 cards: vec![IssueCard {
+                    product: "Cityloom".into(),
+                    project: "web".into(),
                     key: "CLM-3".into(),
                     title: Some("T".into()),
                     place: PlaceName::InReview,

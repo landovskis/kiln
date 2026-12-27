@@ -62,7 +62,7 @@ mod tests {
         assert!(tags(&h, "button").is_empty());
     }
 
-    /// Every screen drawn inside the shell, from its sample data: every route, and the pipeline's list of projects.
+    /// Every screen drawn inside the shell, from its sample data: every route.
     fn every_screen_in_its_shell() -> Vec<(&'static str, String)> {
         use crate::shared::feed::Feed;
 
@@ -80,7 +80,6 @@ mod tests {
         let overview = crate::overview::sample::overview();
         let overview_page = crate::overview::vm::page(&feed(&overview));
         let running_page = crate::overview::running::page(&feed(&crate::overview::sample::running()));
-        let choose_page = crate::pipeline::vm::choose_page(&feed(&overview));
         let pipeline_page = crate::pipeline::vm::page(&feed(&crate::pipeline::sample::pipeline()));
         let run_page = crate::run::vm::page(&feed(&crate::run::sample::run()));
         let issue_page = crate::issue::vm::page(&feed(&crate::issue::sample::issue()));
@@ -101,7 +100,6 @@ mod tests {
                 ),
             ),
             ("pipeline", shell(&Route::Pipeline("cityloom".into()), view! { <crate::pipeline::view::PipelineView page=pipeline_page /> }.into_any())),
-            ("pipeline choice", shell(&Route::Pipeline(String::new()), view! { <crate::pipeline::view::ChooseView page=choose_page /> }.into_any())),
             ("run", shell(&Route::Run(41), view! { <crate::run::view::RunView page=run_page /> }.into_any())),
             ("issue", shell(&Route::Issue("CLM-904".into()), view! { <crate::issue::view::IssueView page=issue_page /> }.into_any())),
             ("attention", shell(&Route::Attention, view! { <crate::attention::view::AttentionView page=attention_page /> }.into_any())),
@@ -120,7 +118,7 @@ mod tests {
     #[test]
     fn no_screen_has_a_language_switch_or_any_french() {
         let screens = every_screen_in_its_shell();
-        assert_eq!(screens.len(), 8);
+        assert_eq!(screens.len(), 7);
         for (name, page) in &screens {
             // The page really holds the screen: more than the shell's own text.
             assert!(said(page).len() > 100, "{name}: {page}");

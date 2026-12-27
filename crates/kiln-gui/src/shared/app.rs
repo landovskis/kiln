@@ -31,7 +31,7 @@ pub fn screen(route: &Route) -> AnyView {
             view! { <ActivityScreen issue=issue.clone() station=station.clone() started_at=*started_at /> }.into_any()
         }
         Route::Attention => view! { <AttentionScreen /> }.into_any(),
-        Route::Pipeline(project) => view! { <PipelineScreen project=project.clone() /> }.into_any(),
+        Route::Pipeline(product) => view! { <PipelineScreen product=product.clone() /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
         Route::Health => view! { <HealthScreen /> }.into_any(),

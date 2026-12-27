@@ -73,8 +73,10 @@ impl App {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
             ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
-            ["", "api", "pipeline", raw] => match route_key(raw) {
-                Some(project) => self.respond(views::pipeline::pipeline(self, &project)),
+            ["", "api", "pipeline"] => self.respond(views::pipeline::pipeline(self, None)),
+            // A product's name is free text, only compared with the catalog's: any character may be in it.
+            ["", "api", "pipeline", raw] => match decoded(raw) {
+                Some(product) => self.respond(views::pipeline::pipeline(self, Some(&product))),
                 None => not_found(),
             },
             ["", "api", "run", raw] => match raw.parse::<i64>() {
@@ -110,6 +112,14 @@ impl App {
 
 /// A path segment, percent-decoded once, if it is a plausible name or key.
 pub(crate) fn route_key(raw: &str) -> Option<String> {
+    let text = decoded(raw)?;
+    let ok = text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
+    // Dots are allowed in names, but a bare dot segment is a path trick.
+    (ok && text != "." && text != "..").then_some(text)
+}
+
+/// A path segment, percent-decoded once: not empty, not too long, valid UTF-8.
+fn decoded(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -128,9 +138,7 @@ pub(crate) fn route_key(raw: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8(out).ok()?;
-    let ok = !text.is_empty() && text.len() <= MAX_KEY && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
-    // Dots are allowed in names, but a bare dot segment is a path trick.
-    (ok && text != "." && text != "..").then_some(text)
+    (!text.is_empty() && text.len() <= MAX_KEY).then_some(text)
 }
 
 /// A path segment that is a time: digits only, within `i64`.
@@ -219,6 +227,7 @@ pub(crate) mod support {
 #[cfg(test)]
 mod tests {
     use super::route_key;
+    use crate::testdb::catalog_project;
     use super::support::*;
     use crate::testdb::TempDir;
 
@@ -236,8 +245,9 @@ mod tests {
                 assert_eq!(body["error"], "not found");
             }
         }
-        // A project name with a space, percent-encoded, still routes.
-        assert_eq!(get(&app, "/api/pipeline/my%20site").0, 200);
+        // A product name with a space, percent-encoded, still routes.
+        catalog_project(&db, REPO, "p4", "My Shop", "shop", false);
+        assert_eq!(get(&app, "/api/pipeline/My%20Shop").0, 200);
     }
 
     #[test]
@@ -325,7 +335,7 @@ mod tests {
     fn unknown_routes_are_404_and_a_query_is_ignored() {
         let dir = TempDir::new();
         let app = app(&dir);
-        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/pipeline", "/api/pipeline/a/b", "/api/line/cityloom", "/api/issue/"] {
+        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/pipeline/", "/api/pipeline/a/b", "/api/line/cityloom", "/api/issue/"] {
             assert_eq!(get(&app, path).0, 404, "{path}");
         }
         assert_eq!(get(&app, "/api/overview?x=1").0, 200);
@@ -347,7 +357,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
+        for path in ["/api/overview", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -371,7 +381,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         put(&db, "p2", "CLM-2", "Plan", "intake", 9_900, None);
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/Cityloom", "/api/issue/CLM-1"] {
             let (status, body) = get(&app, path);
             assert_eq!(status, 200, "{path}");
             assert_eq!(body["fresh"], serde_json::json!({"as_of": 9900, "stale": false}), "{path}");
