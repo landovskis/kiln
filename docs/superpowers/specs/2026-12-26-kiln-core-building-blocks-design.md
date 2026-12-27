@@ -99,9 +99,16 @@ The test for a building block: at least two loops use it.
 
 Checked and left in `kiln-runtime`, although an earlier message in the conversation proposed them:
 
-- background steps and the heavy-step limit: only the implement loop uses them;
+- background steps, the heavy-step limit and `Gates`: only the implement loop runs them. `merge/real.rs` uses `Gates`
+  too, but that is the merge station the implement loop runs, not the merge loop;
+- `Shell`, `GhRunner` and `CommandRunner`: shared, but they are how an adapter runs a process, not something a loop asks
+  of the outside world;
 - the clock: only the daemon uses it;
 - the pass locks: passes do not take them through an interface, the wiring around them does.
+
+**Open, for the owner:** `FaultsCheck` (`gates/faults.rs`) and `StaleInfra` (`sandbox/stale.rs`) are each used by both
+the intake or plan loop and the implement loop, so they pass the test above. Whether they move to kiln-core is not yet
+decided.
 
 ## Documents to update
 
