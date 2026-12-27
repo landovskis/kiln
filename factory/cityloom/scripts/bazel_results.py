@@ -119,6 +119,8 @@ def _status(label: str, seen: _Seen) -> str:
     if seen.summary is None or seen.not_built or not seen.built:
         return "not_built"
     overall = seen.summary.get("overallStatus", "NO_STATUS")
+    if not isinstance(overall, str):
+        raise ValueError(f"{label}: unknown test status {overall!r}")
     if overall in _NO_RESULT:
         return "not_built"
     if overall in _FAILED:
@@ -131,9 +133,15 @@ def _status(label: str, seen: _Seen) -> str:
 
 
 def _log(result: dict | None) -> Path | None:
-    for output in (result or {}).get("testActionOutput", []):
+    outputs = (result or {}).get("testActionOutput", [])
+    if not isinstance(outputs, list):
+        raise ValueError("the build events: testActionOutput is not a list, so no log is named")
+    for output in outputs:
         if _object(output, "a test output").get("name") == "test.log":
-            uri = urlsplit(output.get("uri", ""))
+            address = output.get("uri", "")
+            if not isinstance(address, str):
+                raise ValueError("the build events: the test log's uri is not a string")
+            uri = urlsplit(address)
             if uri.scheme == "file" and not uri.netloc:
                 return Path(unquote(uri.path))
     return None

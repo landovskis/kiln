@@ -274,3 +274,78 @@ def test_a_result_of_a_target_that_was_not_expected_raises(tmp_path: Path) -> No
 def test_expecting_no_test_raises(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         bazel_results.read_events(record(tmp_path, "pass"), set())
+
+
+def completed_as(**payload) -> Callable[[list], list]:
+    """The targetCompleted events with `payload` in place of what they said."""
+
+    def edit(events: list) -> list:
+        return [{"id": event["id"], **payload} if "targetCompleted" in event["id"] else event for event in events]
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        changed("testResult", testActionOutput=None),
+        changed("testResult", testActionOutput=3),
+        changed("testResult", testActionOutput=["test.log"]),
+        changed("testResult", testActionOutput=[{"name": "test.log", "uri": 3}]),
+        changed("testResult", executionInfo=[]),
+        changed("testSummary", overallStatus=["PASSED"]),
+        changed("testSummary", overallStatus={}),
+        completed_as(completed=None),
+        completed_as(aborted="SKIPPED"),
+        completed_as(aborted={"reason": "SKIPPED"}),  # skipped, yet tested
+        lambda events: events + [{"id": {"testSummary": {}}}],
+        lambda events: without("buildFinished")(events) + [{"id": {"buildFinished": {}}, "aborted": {}}],
+    ],
+    ids=["outputs-null", "outputs-number", "output-string", "uri", "info", "status-list", "status-object", "completed", "aborted"]
+    + ["skipped-and-tested", "no-label", "build-aborted"],
+)
+def test_fields_of_the_wrong_shape_raise(tmp_path: Path, edit: Callable[[list], list]) -> None:
+    with pytest.raises(ValueError):
+        unit(tmp_path, "pass", edit=edit)
+
+
+@pytest.mark.parametrize("status", ["FAILED_TO_BUILD", "REMOTE_FAILURE", "TOOL_HALTED_BEFORE_TESTING"])
+def test_every_status_that_is_no_result_is_not_built(tmp_path: Path, status: str) -> None:
+    assert unit(tmp_path, "pass", edit=changed("testSummary", overallStatus=status)).status == "not_built"
+
+
+def test_a_failed_target_with_no_log_fails_as_itself(tmp_path: Path) -> None:
+    target = unit(tmp_path, "fail", edit=changed("testResult", testActionOutput=[]))
+    assert (target.log, results(target)) == (None, {ITSELF: "failed"})
+
+
+def test_a_failed_target_whose_named_log_is_missing_raises(tmp_path: Path) -> None:
+    target = unit(tmp_path, "fail")
+    (tmp_path / "fail.log").unlink()
+    with pytest.raises(ValueError, match="log"):
+        results(target)
+
+
+def test_a_log_path_with_escaped_characters_is_read_and_one_on_a_host_is_not(tmp_path: Path) -> None:
+    folder = tmp_path / "a folder"
+    folder.mkdir()
+    assert set(results(unit(folder, "pass"))) == PERIODS
+    remote = [{"name": "test.log", "uri": "file://elsewhere/test.log"}]
+    with pytest.raises(ValueError, match="log"):
+        unit(tmp_path, "pass", edit=changed("testResult", testActionOutput=remote))
+
+
+def test_a_listing_counts_its_benchmarks(tmp_path: Path) -> None:
+    target = unit(tmp_path, "list", log="a: test\nb: benchmark\n1 test, 1 benchmark\n")
+    assert listed(target) == {f"{UNIT}::a", f"{UNIT}::b"}
+
+
+def test_a_listing_that_started_a_run_and_has_no_total_raises(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        listed(unit(tmp_path, "list", log="running 0 tests\n"))
+
+
+def test_a_passed_target_whose_summary_counts_a_failure_raises(tmp_path: Path) -> None:
+    log = "running 1 test\ntest a ... FAILED\ntest result: ok. 0 passed; 1 failed; 0 ignored;\n"
+    with pytest.raises(ValueError):
+        results(unit(tmp_path, "pass", log=log))
