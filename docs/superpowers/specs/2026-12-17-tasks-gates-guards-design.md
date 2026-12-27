@@ -443,7 +443,8 @@ Each loop has its own context type `C`: its facts and its ports (Linear, GitHub,
 sees another loop's context.
 
 Gates come in two kinds, both deterministic. A **fact gate** reads what the context already holds (a record at the head, the
-PR's state, the issue's state) and is pure; most live in `kiln-core`, beside `place()`, `approval()` and `judge()`. A
+PR's state, the issue's state) and is pure; a gate that one loop alone uses lives beside that loop in `kiln-runtime` (since
+`2026-12-26-kiln-core-building-blocks-design.md`), and what the loops share, like `place()` and `approval()`, in `kiln-core`. A
 **program gate** runs a fixed program through the context's ports (`gate.py red` in a gate sandbox, `just test` on the
 integration branch); it is implemented in `kiln`. A program gate that passes posts its record, so a later pass's check reads
 the record instead of running the program again.

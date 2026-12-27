@@ -114,15 +114,17 @@ The workspace has six crates:
 
 | Crate | Role |
 | --- | --- |
-| `kiln-core` | The pure decisions: where a work item is (`place`), the runner of tasks, gates and guards, and the run types; and the `Tracker`, `CodeHost` and `Sandbox` interfaces. No I/O. |
-| `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops, the store. |
+| `kiln-core` | What any loop is built from: the runner of tasks, gates and guards and the run types; the `Tracker`, `CodeHost`, `Sandbox` and `Provider` interfaces; and what every loop shares, such as where a work item is (`place`), its records and whose records count. No I/O. |
+| `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
 | `kiln-api` | The types the GUI and its server share. |
 | `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
 | `kiln-gui-bin` | The `kiln-gui` command, which serves the API and the built front end. |
 | `kiln-gui` | The Leptos front end, compiled to WebAssembly. |
 
 `crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
-the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`).
+the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure
+decisions only it makes (triage's verdict, the implement loop's next step, the import checks, the merge plan and its
+gates, the deploy's verdict), live in its folder and do no I/O. That is a convention there: the crate does not enforce it.
 
 The loops reach the tracker only through kiln-core's `Tracker` trait (`kiln_core::tracker`), which is made of narrow
 parts, so each loop asks for the part it uses and its tests fake only that:
@@ -300,7 +302,7 @@ What in Kiln is still tied to them:
 | Tied to | Where |
 | --- | --- |
 | Linear | The webhook route and payload map, and the `linear.*` keys Kiln reads from the factory's `config.json`. |
-| GitHub | The three adapters (`GitHub<R>`, `MergeReads<R>`, `AppGh`) and the `gh` commands behind them; the App's token and the `pushInsteadOf` rewrite to `https://github.com/`; clones from `https://github.com/<repo>.git`; the webhook route and kiln-core's payload map (`hooks_map`); the PR body's layout (`pr_text`) and the shapes of checks and reviews kiln-core judges; the `github.*` keys Kiln reads from the factory's `config.json`. |
+| GitHub | The three adapters (`GitHub<R>`, `MergeReads<R>`, `AppGh`) and the `gh` commands behind them; the App's token and the `pushInsteadOf` rewrite to `https://github.com/`; clones from `https://github.com/<repo>.git`; the webhook route and kiln-core's payload map (`hooks_map`); the PR body's layout (`implement::pr_text`) and the shapes of checks and reviews that kiln-core and `merge::gates` judge; the `github.*` keys Kiln reads from the factory's `config.json`. |
 | CityLoom | Without a `[workspace]`, the deploy loop probes `https://cityloom.app`. Before a batch or a build, the host checks look for CityLoom's toolchain (`just`, `npm`, `npx`, `docker`, `lsof`), and `provision.sh` provisions it in the sandbox (Chromium, the root and `tests/e2e` `npm ci`). The `cityloom-structure` note describes the layout Kiln reads. |
 
 ## Security
@@ -409,7 +411,7 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
   a second tracker is needed. *Next step:* decide when a second tracker is wanted.
 - **A second code host.** The loops use kiln-core's `CodeHost` parts and the configuration's keys name no host, but
   the adapters, the webhook payload map, the PR body and the check and review shapes are GitHub's (see Today's tracker,
-  code host and product). *Options:* move the GitHub-shaped parsing out of kiln-core behind the `CodeHost` parts; or
+  code host and product). *Options:* move the GitHub-shaped parsing behind the `CodeHost` parts; or
   wait until a second host is needed. *Next step:* the same decision as for a second tracker.
 - **No whole code host.** The `CodeHost` parts are implemented by three of today's host's types: `GitHub<R>` (`PrSource`,
   `OpenPrs`, `BranchHasPr`), `MergeReads<R>` (`PrReads`) and `AppGh` (`PrHost`, acting as the factory's own identity). None of

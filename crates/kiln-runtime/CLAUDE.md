@@ -5,11 +5,11 @@ New code goes in the folder of the feature that owns it.
 
 | Folder | Holds |
 | --- | --- |
-| `intake/` | the intake loop: queue, triage station, pass |
-| `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace |
-| `ideate/` | the ideate loop: the station that proposes new issues, and the pass that files them in `Proposed` |
-| `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud |
-| `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup |
+| `intake/` | the intake and plan loops: queue, triage station, pass; their rules (triage's and the plan's checks, the queue's ranking, the record texts) |
+| `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace; its rules (next step, station answers, acceptance, the import checks, the PR text) |
+| `ideate/` | the ideate loop: the station that proposes new issues, the check of its proposals, and the pass that files them in `Proposed` |
+| `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud; its rules (the merge plan, the per-PR gates, CI results) |
+| `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup; its rule for whether a deploy went out |
 | `loops/` | the loops as plain functions, called by the commands and the daemon |
 | `daemon/` | the long-running process: queue, scheduler, webhooks, shutdown |
 | `shadow/` | the shadow pass and its status table |
@@ -23,6 +23,8 @@ New code goes in the folder of the feature that owns it.
 | `shared/` | what several features use: commands, locks, read-only sources, background steps, test fixtures |
 
 Folders use each other freely, cycles included: no guard holds a layering.
+
+The rule modules do no I/O. `kiln-core` holds what every loop is built from; a rule that belongs to a loop goes here.
 
 A few tests start the test binary again to run one test in its own process, naming it by module path (`sandbox::tests::…`,
 `daemon::shutdown::tests::…`, and others): moving such a module means changing that string. They fail if it is wrong.

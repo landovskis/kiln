@@ -1,6 +1,6 @@
 # kiln-core holds the loop building blocks: design
 
-Date: 2026-12-26. Status: draft, waiting for the owner's approval of the whole document.
+Date: 2026-12-26. Status: approved by the owner and built.
 
 Changes what `docs/design.md` says kiln-core is for. Builds on `2026-12-17-tasks-gates-guards-design.md`.
 
