@@ -1,10 +1,10 @@
 //! The implement loop's rules: the issue's flow, what is green and reviewed,
 //! the review round, and the next step of every flow.
 
-use crate::facts::IssueFacts;
-use crate::place::{Loop, Place, PlaceConfig, place};
-use crate::record::{Flow, Record, RecordKind, Verdict};
-use crate::trust::Trust;
+use kiln_core::facts::IssueFacts;
+use kiln_core::place::{Loop, Place, PlaceConfig, place};
+use kiln_core::record::{Flow, Record, RecordKind, Verdict};
+use kiln_core::trust::Trust;
 
 /// The records that count, oldest first (by time, ties by comment id).
 fn counted<'a>(facts: &'a IssueFacts, trust: &Trust) -> Vec<&'a Record> {
@@ -81,6 +81,8 @@ pub enum Step {
     Gate,
     Review,
     Evidence,
+    /// Never chosen by `next_step` today; the passes treat it as `Evidence`.
+    #[allow(dead_code)]
     OpenOrEditPr,
     Prepare,
     Skip(&'static str),
@@ -183,7 +185,7 @@ fn code_step(facts: &IssueFacts, trust: &Trust, place: Place, head: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::facts::{IssueKey, PrFacts, WorktreeFacts};
+    use kiln_core::facts::{IssueKey, PrFacts, WorktreeFacts};
 
     const HEAD: &str = "head1";
     const OLD: &str = "old1";

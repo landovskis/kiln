@@ -3,7 +3,7 @@
 //! `batch.py level` read it), the `### Product owner` block, the attribution line. Such a line is quoted.
 //! The caller passes the body through `claude::redact`.
 
-use crate::record::Flow;
+use kiln_core::record::Flow;
 
 mod owner;
 pub use owner::{owner_block, with_owner_block};
@@ -44,6 +44,8 @@ impl Release {
 pub enum RiskLevel {
     Low,
     Ordinary,
+    /// Never set: the pass rates a PR low or ordinary.
+    #[allow(dead_code)]
     High,
 }
 

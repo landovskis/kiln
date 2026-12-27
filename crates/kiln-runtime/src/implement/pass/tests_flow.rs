@@ -327,7 +327,7 @@ fn names(filed: &[BugRef]) -> String {
 
 /// Files each bug once: an issue of that title already related to this one is the bug's. The keys are kept for the record and
 /// the PR as they are filed, so a pass killed after some of them finds the rest and the list.
-fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[kiln_core::implement_answers::Bug]) -> Result<Vec<BugRef>, End> {
+fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[crate::implement::answers::Bug]) -> Result<Vec<BugRef>, End> {
     let id = cx.id;
     let mut meta = load_meta(env, id)?;
     let mut filed = Vec::new();

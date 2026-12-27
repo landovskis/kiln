@@ -33,15 +33,15 @@ pub fn screenshots_in_record(body: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::implement_text::{deferred_record, rejected_record};
+    use crate::implement::text::{deferred_record, rejected_record};
 
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     #[test]
     fn the_screenshot_links_of_a_record_are_read_back_in_order() {
-        let body = crate::implement_text::accepted_record(SHA, &[(1, "https://x/a.png".into()), (2, "https://x/b.png".into())], "{}").unwrap();
+        let body = crate::implement::text::accepted_record(SHA, &[(1, "https://x/a.png".into()), (2, "https://x/b.png".into())], "{}").unwrap();
         assert_eq!(screenshots_in_record(&body), ["https://x/a.png", "https://x/b.png"]);
-        assert!(screenshots_in_record(&crate::implement_text::accepted_record(SHA, &[], "{}").unwrap()).is_empty());
+        assert!(screenshots_in_record(&crate::implement::text::accepted_record(SHA, &[], "{}").unwrap()).is_empty());
     }
 
     #[test]

@@ -10,12 +10,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
+use crate::implement::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
+use crate::implement::answers;
+use crate::implement::code_answers;
 use kiln_core::claude::{StreamResult, classify_redacting, parse_stream, sanitise};
-use kiln_core::code_answers;
 use kiln_core::facts::IssueKey;
 use kiln_core::ideate;
-use kiln_core::implement_answers as answers;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::triage;
 use serde_json::Value;
@@ -1774,7 +1774,7 @@ mod tests {
     fn writer_job<'a>(issue: &'a IssueKey, files: &'a [(String, Vec<u8>)]) -> StationJob<'a> {
         StationJob {
             station: Station::Writer,
-            schema: Some(kiln_core::implement_answers::WRITER_SCHEMA),
+            schema: Some(crate::implement::answers::WRITER_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             export_from: Some(BASE.to_string()),
             max_bundle_bytes: 1000,
@@ -2027,7 +2027,7 @@ mod tests {
         let fake = Fake::answering(done(stream(answer, "[]", false, "ok")));
         let job = StationJob {
             station: Station::Merge,
-            schema: Some(kiln_core::implement_answers::MERGE_STATION_SCHEMA),
+            schema: Some(crate::implement::answers::MERGE_STATION_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             ..job(&issue, NONE)
         };
@@ -2050,7 +2050,7 @@ mod tests {
     fn a_reviewer_reply_with_a_repeated_key_is_an_invalid_result_and_a_plain_one_passes() {
         let (_dir, store) = new_store();
         let issue = key();
-        let job = StationJob { station: Station::Reviewer, schema: Some(kiln_core::implement_answers::REVIEWER_SCHEMA), ..job(&issue, NONE) };
+        let job = StationJob { station: Station::Reviewer, schema: Some(crate::implement::answers::REVIEWER_SCHEMA), ..job(&issue, NONE) };
         let reply = |tail: &str| format!(r#"{{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":false{tail}}}"#);
         // A Value keeps only the last `changesStoredData`; the raw text shows two.
         let structured = r#"{"verdict":"pass","findings":[],"testNotes":"","changesStoredData":true}"#;
@@ -2120,7 +2120,7 @@ mod tests {
 
     #[test]
     fn the_schema_goes_with_the_station_and_mode_or_the_job_is_refused() {
-        use kiln_core::{
+        use crate::implement::{
             accept_verdict::OWNER_SCHEMA,
             code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA},
         };
@@ -2134,7 +2134,7 @@ mod tests {
         for (station, mode, wrong) in [
             (Station::Implement, StationMode::Default, Some(OWNER_SCHEMA)),
             (Station::ProductOwner, StationMode::Default, None),
-            (Station::TestWriter, StationMode::Red, Some(kiln_core::implement_answers::TEST_WRITER_SCHEMA)),
+            (Station::TestWriter, StationMode::Red, Some(crate::implement::answers::TEST_WRITER_SCHEMA)),
         ] {
             let fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
             let job = StationJob { station, mode, schema: wrong, workspace: Some(Path::new(WORKSPACE)), ..job(&issue, NONE) };

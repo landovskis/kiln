@@ -10,8 +10,8 @@
 
 use std::path::Path;
 
-use kiln_core::accept::OwnerInputs;
-use kiln_core::accept_verdict::OWNER_SCHEMA;
+use crate::implement::accept::OwnerInputs;
+use crate::implement::accept_verdict::OWNER_SCHEMA;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::station::Reply;
@@ -112,7 +112,7 @@ impl ClaudeImplementStations<'_> {
 
 #[cfg(test)]
 mod tests {
-    use kiln_core::accept::{OwnerIssue, product_owner_inputs};
+    use crate::implement::accept::{OwnerIssue, product_owner_inputs};
     use kiln_core::record::Comment;
 
     use super::*;

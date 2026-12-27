@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use kiln_core::code_answers::IMPLEMENT_SCHEMA;
+use crate::implement::code_answers::IMPLEMENT_SCHEMA;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
 use serde_json::json;

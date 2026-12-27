@@ -9,7 +9,7 @@
 use kiln_core::station::Reply;
 use std::path::Path;
 
-use kiln_core::code_answers::{self, ImplementAnswer, RedAnswer};
+use crate::implement::code_answers::{self, ImplementAnswer, RedAnswer};
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::Station;
 use kiln_core::record::Flow;
@@ -427,7 +427,7 @@ mod tests {
         let Reply::Done(written) = ran else { panic!("not done: {ran:?}") };
         assert_eq!(
             written.answer,
-            ImplementAnswer::Done(kiln_core::code_answers::ImplementDone {
+            ImplementAnswer::Done(crate::implement::code_answers::ImplementDone {
                 head: RED.into(),
                 commits: vec![format!("{RED} Make it")],
                 checks: "all pass".into(),
@@ -526,7 +526,12 @@ mod tests {
         let Reply::Done(written) = ran else { panic!("not done: {ran:?}") };
         assert_eq!(
             written.answer,
-            RedAnswer::Done(kiln_core::code_answers::RedDone { red: RED.into(), tests: vec!["a::t".into()], stubs: vec!["fn a()".into()], notes: "n".into() })
+            RedAnswer::Done(crate::implement::code_answers::RedDone {
+                red: RED.into(),
+                tests: vec!["a::t".into()],
+                stubs: vec!["fn a()".into()],
+                notes: "n".into()
+            })
         );
         assert!(written.bundle.is_some(), "its commits come back as a bundle");
         let calls = fake.calls();

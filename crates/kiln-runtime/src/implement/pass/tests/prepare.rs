@@ -2,7 +2,7 @@
 //! flow's own step now; a head the merge station moved is gated again with the green gate, carrying the `Fixes rejection:` lines only
 //! while the branch keeps the fix commits; a missing review of the head is the review step's, not a wait for ever.
 
-use kiln_core::implement_text::green_record;
+use crate::implement::text::green_record;
 
 use super::accept::{FLOW, LABEL, accept_json, comments_of, eligible, head, ready, run_of};
 use super::code_flow::{Scene, green, handed_back_text, pass_at, red, rig_for};
@@ -120,7 +120,7 @@ fn step_zero_accepts_a_code_green_record_at_the_head() {
     // The same PR whose only record is a docs one for the head is no code PR that is green.
     let scene = Scene { name: "docs record", wt: Some(sha(7)), pr: Some(sha(7)), records: vec![red(9), pass_at(7)], says: "" };
     let rig = rig_for(&scene, FLOW);
-    rig.w.add_comment("bot", &kiln_core::implement_text::docs_record(&sha(7), "PASS docs gate", "wrote it").unwrap());
+    rig.w.add_comment("bot", &crate::implement::text::docs_record(&sha(7), "PASS docs gate", "wrote it").unwrap());
     rig.w.s.borrow_mut().labels.push(LABEL.to_string());
     let said = ready(&rig);
     assert_eq!(rig.w.called("green"), 1, "a docs record is no proof for a code head: {said}");

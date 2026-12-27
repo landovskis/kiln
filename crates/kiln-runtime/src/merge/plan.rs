@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn the_records_the_implement_loop_writes_are_read_by_the_merge_loops_readers() {
-        use kiln_core::implement_text as text;
+        use crate::implement::text;
         use kiln_core::record::Verdict;
         let read =
             |body: String| parse_record(&Comment { id: "c".into(), author: "alex".into(), created_at: 1, body }).expect("a record the old readers parse");

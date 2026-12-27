@@ -7,7 +7,7 @@
 //! commit, so no implementer is ever dispatched for a record that holds one: the issue is handed back to a person, on the pass that
 //! posts the record and on every later pass that meets it (a person who only removes the label brings the same hand-back again).
 
-use kiln_core::implement::latest_review;
+use crate::implement::rules::latest_review;
 use kiln_core::record::{RecordKind, Verdict};
 
 use super::{capped, defused, ends, green};

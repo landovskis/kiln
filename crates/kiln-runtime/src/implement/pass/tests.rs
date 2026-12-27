@@ -5,11 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use kiln_core::accept::OwnerInputs;
+use crate::implement::accept::OwnerInputs;
+use crate::implement::answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
+use crate::implement::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use kiln_core::approval::Review;
-use kiln_core::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use kiln_core::facts::{IssueKey, PrFacts, WorktreeFacts};
-use kiln_core::implement_answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
 use kiln_core::record::Comment;
 
 use super::to_review::{PrReading, RollupCheck};
@@ -762,7 +762,7 @@ impl Publisher for World {
     fn open_or_edit_pr(&self, _: &str, _: &str, input: &PrInput) -> Result<PrWrite, PrError> {
         self.write("pr open").map_err(PrError::Failed)?;
         self.inputs.borrow_mut().push(format!("{input:?}"));
-        self.bodies.borrow_mut().push(kiln_core::pr_text::pr_body(input));
+        self.bodies.borrow_mut().push(crate::implement::pr_text::pr_body(input));
         let mut s = self.s.borrow_mut();
         let head = s.pushed.clone().or_else(|| s.wt.clone()).unwrap();
         let url = s.pr_url.clone().unwrap_or_else(|| PR_URL.to_string());
@@ -777,7 +777,7 @@ impl Publisher for World {
 
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError> {
         self.inputs.borrow_mut().push(format!("{input:?}"));
-        self.bodies.borrow_mut().push(kiln_core::pr_text::pr_body(input));
+        self.bodies.borrow_mut().push(crate::implement::pr_text::pr_body(input));
         self.write(&format!("pr edit #{number}")).map_err(PrError::Failed)?;
         let mut s = self.s.borrow_mut();
         if !s.edit_noop {

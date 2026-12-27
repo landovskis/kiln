@@ -1,8 +1,8 @@
 //! Tests of the code flow in the implement pass: every place is placed and named by a dry run, and every step is built: none is
 //! skipped, and the last one is the merge station's preparation.
 
-use kiln_core::code_answers::{Dispute, ImplementDone, RedAnswer, RedDone};
-use kiln_core::implement_text::{Finding as TextFinding, green_record, red_record, rejected_record, review_record};
+use crate::implement::code_answers::{Dispute, ImplementDone, RedAnswer, RedDone};
+use crate::implement::text::{Finding as TextFinding, green_record, red_record, rejected_record, review_record};
 use kiln_core::station::Reply;
 
 use super::*;
@@ -1118,7 +1118,7 @@ fn a_review_that_changes_stored_data_carries_the_line() {
     rig.run();
     let record = reviews(&rig).remove(0);
     assert_eq!(record.lines().nth(1), Some("Changes stored data: true"), "{record}");
-    assert_eq!(kiln_core::implement_text::parse_changes_stored_data(&record), Some(true));
+    assert_eq!(crate::implement::text::parse_changes_stored_data(&record), Some(true));
 }
 
 #[test]

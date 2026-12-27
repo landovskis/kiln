@@ -14,9 +14,9 @@
 //! The host never runs the branch's code: the implementer and the gate both run in sandboxes, and the host only imports the
 //! implementer's commits (`Mode::Green`, which refuses a new red trailer, a changed test and a changed dependency).
 
+use crate::implement::code_answers::{Dispute, ImplementAnswer};
+use crate::implement::text as implement_text;
 use kiln_core::claude::{redact, redact_except};
-use kiln_core::code_answers::{Dispute, ImplementAnswer};
-use kiln_core::implement_text;
 use kiln_core::import_check::Mode;
 use kiln_core::record::RecordKind;
 

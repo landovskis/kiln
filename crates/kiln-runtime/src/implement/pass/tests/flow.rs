@@ -2,7 +2,7 @@
 
 use super::review_move::{ask_ready, rebased};
 use super::*;
-use kiln_core::implement_text::{plan_revised, tests_record};
+use crate::implement::text::{plan_revised, tests_record};
 use kiln_core::station::Reply;
 
 fn tests_rig() -> Rig {

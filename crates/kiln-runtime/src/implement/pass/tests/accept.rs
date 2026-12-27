@@ -2,8 +2,8 @@
 //! `to_review::ready` asks it. The step is the only thing here that can deploy a feature without a person, so each test is about a
 //! way it might say yes when it should not: every doubt is a hand-back or a deferral to a person, never an acceptance.
 
+use crate::implement::text::{deferred_record, judging_record, judging_void_record, rejected_record, review_record};
 use kiln_core::approval::ReviewState;
-use kiln_core::implement_text::{deferred_record, judging_record, judging_void_record, rejected_record, review_record};
 use kiln_core::station::Reply;
 
 use super::code_flow::{Scene, green, handed_back_text, pass_at, red, rig_for};
@@ -429,7 +429,7 @@ fn the_limit_round_is_deferred_not_rejected() {
 }
 
 pub(super) fn green_fixing(k: u32) -> String {
-    kiln_core::implement_text::green_record(&head(), &[k], "PASS green gate", "built it", None).unwrap()
+    crate::implement::text::green_record(&head(), &[k], "PASS green gate", "built it", None).unwrap()
 }
 
 #[test]
@@ -586,8 +586,8 @@ fn an_accepted_head_is_not_judged_again_and_only_its_block_and_move_are_finished
     let rig = eligible();
     rig.w.add_comment("bot", &judging_record(&head()).unwrap());
     let shots: Vec<(u32, String)> = (1..=4).map(|i| (i, format!("https://x/accept-1/c{i}.png"))).collect();
-    let verdict = kiln_core::implement_text::verdict_for_record(&accept_json()).unwrap();
-    rig.w.add_comment("bot", &kiln_core::implement_text::accepted_record(&head(), &shots, &verdict).unwrap());
+    let verdict = crate::implement::text::verdict_for_record(&accept_json()).unwrap();
+    rig.w.add_comment("bot", &crate::implement::text::accepted_record(&head(), &shots, &verdict).unwrap());
     assert!(ready(&rig).starts_with("moved: "));
     assert_eq!((owner_calls(&rig), writes(&rig)), (0, vec!["owner block set".to_string(), in_review()]));
     assert!(rig.w.s.borrow().body_extra.contains("https://x/accept-1/c3.png"));
@@ -679,7 +679,7 @@ fn changes() -> Vec<(&'static str, Change, bool)> {
         ("a Bug label", |w| w.s.borrow_mut().labels.push("Bug".to_string()), true),
         ("the enhancement label removed", |w| w.s.borrow_mut().labels.retain(|l| l != LABEL), true),
         ("a foreign judging record", |w| foreign_record(w, judging_record(&sha(7)).unwrap()), false),
-        ("a foreign accepted record", |w| foreign_record(w, kiln_core::implement_text::accepted_record(&sha(7), &[], "{}").unwrap()), false),
+        ("a foreign accepted record", |w| foreign_record(w, crate::implement::text::accepted_record(&sha(7), &[], "{}").unwrap()), false),
         ("a foreign rejected record", |w| foreign_record(w, rejected_record(1, &sha(7), &[], "{}").unwrap()), false),
         (
             "the review says stored data",

@@ -13,12 +13,12 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::accept::OwnerInputs;
+use crate::implement::accept::OwnerInputs;
+use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::pr_text::PrInput;
 use kiln_core::approval::Review;
-use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
-use kiln_core::implement_answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use kiln_core::import_check::{ImportLimits, Mode};
-use kiln_core::pr_text::PrInput;
 use kiln_core::station::Reply;
 use kiln_core::trust::Trust;
 

@@ -8,8 +8,8 @@
 //! names `major`, is handed back before anything is captured: no level is guessed), the review's notes go under Unknowns, and a head
 //! with no red or no green report is handed back, since the reports are the first evidence.
 
-use kiln_core::implement_text::parse_changes_stored_data;
-use kiln_core::pr_text::Release;
+use crate::implement::pr_text::Release;
+use crate::implement::text::parse_changes_stored_data;
 use kiln_core::record::RecordKind;
 
 use super::ends;

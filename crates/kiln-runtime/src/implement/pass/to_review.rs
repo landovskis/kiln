@@ -11,8 +11,8 @@
 //! checks, a head that moved, the evidence's link, a person's change request, a `deferred` record, a wait label), a hand-back
 //! for what a person must look at (a PR that is closed or not the App's).
 
+use crate::implement::rules::green_at;
 use kiln_core::approval::{Review, changes_requested};
-use kiln_core::implement::green_at;
 
 use super::*;
 

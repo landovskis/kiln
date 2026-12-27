@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_schema_of_alternatives_is_sent_with_the_fields_of_every_alternative() {
-        use kiln_core::{code_answers, implement_answers};
+        use crate::implement::{answers as implement_answers, code_answers};
         for (name, text) in [
             ("implement", code_answers::IMPLEMENT_SCHEMA),
             ("red", code_answers::RED_TEST_WRITER_SCHEMA),
@@ -452,7 +452,8 @@ mod tests {
 
     #[test]
     fn no_station_is_sent_a_schema_without_fields() {
-        use kiln_core::{accept_verdict, code_answers, ideate, implement_answers, triage};
+        use crate::implement::{accept_verdict, answers as implement_answers, code_answers};
+        use kiln_core::{ideate, triage};
         for text in [
             triage::TRIAGE_SCHEMA,
             ideate::IDEATE_SCHEMA,
@@ -583,7 +584,7 @@ mod tests {
             }
         }
         let lookahead = |p: &str| ["(?=", "(?!", "(?<=", "(?<!"].iter().any(|l| p.contains(l)) || p.contains("\\1");
-        for (name, text) in [("implement", kiln_core::code_answers::IMPLEMENT_SCHEMA), ("red", kiln_core::code_answers::RED_TEST_WRITER_SCHEMA)] {
+        for (name, text) in [("implement", crate::implement::code_answers::IMPLEMENT_SCHEMA), ("red", crate::implement::code_answers::RED_TEST_WRITER_SCHEMA)] {
             // (the owner is checked below)
             let mut found = Vec::new();
             patterns(&serde_json::from_str(text).unwrap(), "", &mut found);
@@ -591,7 +592,7 @@ mod tests {
             assert!(found.iter().all(|(_, p)| !lookahead(p)), "{name}: {found:?}");
         }
         let mut found = Vec::new();
-        patterns(&serde_json::from_str(kiln_core::accept_verdict::OWNER_SCHEMA).unwrap(), "", &mut found);
+        patterns(&serde_json::from_str(crate::implement::accept_verdict::OWNER_SCHEMA).unwrap(), "", &mut found);
         assert!(found.iter().any(|(path, _)| path.ends_with("/script")));
         assert!(found.iter().all(|(_, p)| !lookahead(p)), "owner: {found:?}");
     }

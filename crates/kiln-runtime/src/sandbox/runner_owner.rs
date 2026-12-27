@@ -115,7 +115,7 @@ mod tests {
 
     use std::path::Path;
 
-    use kiln_core::accept_verdict::OWNER_SCHEMA;
+    use crate::implement::accept_verdict::OWNER_SCHEMA;
     use kiln_core::provider::{Outcome, Station};
 
     use crate::config::GateSandboxConfig;

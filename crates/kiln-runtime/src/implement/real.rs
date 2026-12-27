@@ -12,12 +12,12 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kiln_core::accept::OwnerInputs;
-use kiln_core::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::accept::OwnerInputs;
+use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
+use crate::implement::pr_text::PrInput;
 use kiln_core::facts::IssueKey;
-use kiln_core::implement_answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use kiln_core::import_check::{ImportLimits, Mode, parse_raw_diff};
-use kiln_core::pr_text::PrInput;
 use kiln_core::provider::{Outcome, Station};
 use kiln_core::record::Flow;
 use kiln_core::station::Reply;
@@ -758,7 +758,7 @@ mod tests {
         }
     }
 
-    use kiln_core::implement_answers::MergeOutcome;
+    use crate::implement::answers::MergeOutcome;
     use kiln_core::record::Comment;
 
     use super::*;

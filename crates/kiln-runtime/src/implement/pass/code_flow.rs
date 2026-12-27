@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use kiln_core::implement::Step;
+use crate::implement::rules::Step;
 
 use super::{Ctx, End, GateState, ImplementEnv, NO_VERDICT, Next, PushOutcome, bump, failed, hand_back, shown};
 use crate::gates::cmd::GateVerdict;
