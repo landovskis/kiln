@@ -1604,6 +1604,7 @@ mod tests {
             ("bazel mod deps", 1, "FAIL fetch: forged\n"),
             ("bazel fetch", 1, ""),
             ("common --nofetch", 1, ""),
+            ("bazel shutdown", 1, ""),
             ("npm ci", 1, ""),
         ] {
             let fake = Fake { fails: Some((part, status, stdout)), ..Fake::new() };
@@ -1612,7 +1613,10 @@ mod tests {
             assert!(result.out.starts_with("REFUSED gate sandbox: the fetch step failed: "), "{part}: {}", result.out);
             let list = words(&fake.calls());
             assert!(!list.iter().any(|w| w.contains(GATE_PY)), "{part}");
-            if !["bazel fetch", "npm ci", "common --nofetch"].contains(&part) {
+            if part == "bazel shutdown" {
+                assert!(!list.iter().any(|w| w.starts_with("npm ")), "{list:#?}");
+            }
+            if !["bazel fetch", "bazel shutdown", "npm ci", "common --nofetch"].contains(&part) {
                 assert!(!list.iter().any(|w| w.starts_with("bazel fetch")), "{part}: {list:#?}");
             }
         }
@@ -1689,6 +1693,20 @@ mod tests {
         for spent in [now, now - Duration::from_secs(1)] {
             assert_eq!(time_left(spent, now), Err(Stop::Failed("the fetch took longer than it may".into())));
         }
+    }
+
+    #[test]
+    fn the_downloads_stop_when_their_time_is_up() {
+        let fake = Fake::new();
+        // Time for one command only.
+        let asked = std::cell::Cell::new(0);
+        let time = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 { Ok(Duration::from_secs(1)) } else { Err(Stop::Failed("the fetch took longer than it may".into())) }
+        };
+        let stopped = bazel_fetch(&fake, "kiln-gate-1-a", 2001, &fetch_env(), FETCH_TREE, &time);
+        assert_eq!(stopped, Err(Stop::Failed("the fetch took longer than it may".into())));
+        assert_eq!(words(&fake.calls()).len(), 1);
     }
 
     #[test]

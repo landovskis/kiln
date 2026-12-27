@@ -888,6 +888,11 @@ fn a_station_the_checker_keeps_from_starting_hands_the_issue_to_a_person_with_it
     // The next pass leaves it to the person.
     rig.run();
     assert_eq!(rig.w.called("implement"), 1);
+    // The red test-writer, likewise.
+    let rig = fresh();
+    rig.w.s.borrow_mut().red_writers.push_back(Reply::Failed(format!("REFUSED provisioning: {line}")));
+    assert_eq!(rig.run().handed_back, 1);
+    assert!(handed_back_text(&rig).contains(line) && handed_back_text(&rig).contains("red test-writer"), "{}", handed_back_text(&rig));
     // Any other refusal to start may pass: the issue stays as it is.
     let rig = at_red();
     rig.w.s.borrow_mut().implementers.push_back(Reply::Failed("REFUSED provisioning: the registries could not be allowed".into()));
