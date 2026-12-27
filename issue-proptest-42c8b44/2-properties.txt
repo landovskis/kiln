@@ -1,0 +1,21 @@
+head 42c8b44
+test a_path_that_leaves_the_repository_or_names_git_is_refused ... ok
+test any_bytes_are_read_as_a_raw_diff_without_a_panic ... ok
+test known_secrets_that_overlap_or_nest_are_hidden_whole ... ok
+test redacting_any_text_neither_panics_nor_changes_on_a_second_pass ... ok
+test any_line_of_a_stream_is_read_without_a_panic ... ok
+test a_raw_diff_reads_back_as_it_was_written ... ok
+test a_value_announced_by_a_keyword_is_hidden ... ok
+test a_token_known_by_its_shape_is_hidden_in_an_action ... ok
+test any_path_is_judged_without_a_panic ... ok
+test a_known_secret_never_survives ... ok
+test an_action_is_never_longer_than_its_limits ... ok
+test known_secrets_are_replaced_before_an_action_is_cut ... ok
+test a_guarded_folder_stays_closed_however_it_is_capitalised ... ok
+test a_link_or_a_submodule_is_refused ... ok
+test what_a_flow_accepts_is_what_it_may_change ... ok
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.96s
+$ PROPTEST_CASES=20000 (release)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 50.02s
+test claude::tests::known_secrets_inside_or_across_one_another_leave_no_part_behind ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 723 filtered out; finished in 0.01s

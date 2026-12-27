@@ -1,0 +1,10 @@
+head 42c8b44
+$ just format-check lint
+cargo fmt --all --check
+   Compiling kiln-runtime v0.1.0 (<repo>/crates/kiln-runtime)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.10s
+exit 0
+$ just build-wasm
+   Compiling kiln-gui v0.1.0 (<repo>/crates/kiln-gui)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 22.86s
+exit 0

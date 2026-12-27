@@ -1,0 +1,11 @@
+head 42c8b44, with replace_known put back as on main
+test claude::tests::known_secrets_inside_or_across_one_another_leave_no_part_behind ... FAILED
+  left: "run zz-[redacted]-yy now"
+ right: "run [redacted] now"
+test result: FAILED. 723 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.41s
+test known_secrets_that_overlap_or_nest_are_hidden_whole ... FAILED
+  left: `"run [redacted]AAAAAAAAAAAAAAAA now"`,
+ right: `"run [redacted] now"` at crates/kiln-core/tests/properties.rs:67.
+minimal failing input: whole = "QAAAAAAAAAAAAAAAAAAAAAAA", first = 8, second = 0, swapped = false
+test result: FAILED. 14 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.72s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
