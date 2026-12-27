@@ -1,0 +1,5 @@
+Full kiln-core run at 22abb0d (recipe only, before the new tests), missed mutants per file:
+secret_scan.rs 60
+claude.rs 10
+claude.rs looks_secret 3
+2707 mutants tested in 2h: 213 missed, 2230 caught, 206 unviable, 58 timeouts

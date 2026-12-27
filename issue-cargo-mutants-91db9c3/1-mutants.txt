@@ -1,0 +1,40 @@
+$ just mutants -j 4 -f crates/kiln-core/src/secret_scan.rs -f crates/kiln-core/src/claude.rs
+cargo mutants -p kiln-core -j 4 -f crates/kiln-core/src/secret_scan.rs -f crates/kiln-core/src/claude.rs
+Found 415 mutants to test
+ok       Unmutated baseline in 33s build + 16s test
+ INFO Auto-set test timeout to 84s
+MISSED   crates/kiln-core/src/claude.rs:71:31: replace match guard event.get("subtype").and_then(Value::as_str) == Some("init") with false in parse_stream in 1s build + 8s test
+MISSED   crates/kiln-core/src/claude.rs:71:31: replace match guard event.get("subtype").and_then(Value::as_str) == Some("init") with true in parse_stream in 1s build + 8s test
+MISSED   crates/kiln-core/src/claude.rs:71:76: replace == with != in parse_stream in 1s build + 8s test
+MISSED   crates/kiln-core/src/claude.rs:97:70: replace == with != in parse_stream in 1s build + 9s test
+MISSED   crates/kiln-core/src/claude.rs:184:5: replace first_line -> &str with "" in 1s build + 8s test
+MISSED   crates/kiln-core/src/claude.rs:184:5: replace first_line -> &str with "xyzzy" in 1s build + 8s test
+MISSED   crates/kiln-core/src/claude.rs:184:29: delete ! in first_line in 1s build + 8s test
+TIMEOUT  crates/kiln-core/src/claude.rs:249:78: replace + with * in replace_known in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/claude.rs:251:23: replace + with - in replace_known in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/claude.rs:251:23: replace + with * in replace_known in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/claude.rs:279:59: replace != with == in redact_spans in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/claude.rs:279:98: replace + with * in redact_spans in 5s build + 84s test
+MISSED   crates/kiln-core/src/secret_scan.rs:127:86: replace > with >= in scan in 1s build + 9s test
+MISSED   crates/kiln-core/src/secret_scan.rs:138:40: replace < with == in scan in 1s build + 8s test
+MISSED   crates/kiln-core/src/secret_scan.rs:138:40: replace < with <= in scan in 1s build + 8s test
+MISSED   crates/kiln-core/src/secret_scan.rs:150:21: replace == with != in scan in 1s build + 9s test
+MISSED   crates/kiln-core/src/secret_scan.rs:181:90: replace > with >= in password_of in 1s build + 8s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:213:16: replace - with + in spaces in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:245:46: replace + with * in after_name in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:255:39: replace + with * in after_name in 0s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:268:5: replace step -> usize with 0 in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:268:5: replace step -> usize with 1 in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:272:17: replace + with * in step in 3s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:273:20: replace + with - in step in 4s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:321:23: replace < with <= in Reading::at in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:326:25: replace += with -= in Reading::at in 1s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:326:25: replace += with *= in Reading::at in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:327:28: replace && with || in Reading::at in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:329:25: replace += with -= in Reading::at in 2s build + 84s test
+MISSED   crates/kiln-core/src/secret_scan.rs:398:40: replace match guard c == '\\' with true in value_end in 1s build + 17s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:379:23: replace += with -= in value_end in 2s build + 84s test
+TIMEOUT  crates/kiln-core/src/secret_scan.rs:399:24: replace += with *= in value_end in 1s build + 84s test
+415 mutants tested in 19m: 13 missed, 338 caught, 45 unviable, 19 timeouts
+error: recipe `mutants` failed on line 17 with exit code 3
+exit status 3

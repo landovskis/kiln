@@ -1,0 +1,4 @@
+$ just --list | grep mutants
+    mutants *args # Plants bugs in kiln-core and lists those no test catches (needs cargo-mutants; slow).
+$ just --dry-run mutants -j 4
+cargo mutants -p kiln-core -j 4
