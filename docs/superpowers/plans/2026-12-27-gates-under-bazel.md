@@ -18,7 +18,9 @@ an image warmed from `main`.
 - No Starlark, build script or other code of a branch runs while a gate or warm-image container has network access.
 - No path in Kiln names `.claude/factory/`.
 - The `tests` flow is off. Merge, deploy and intake change only as named here.
-- Python: standard library only, type hints, `from __future__ import annotations`, `unittest` (as the folder's tests).
+- Python: the scripts import the standard library only; type hints, `from __future__ import annotations`. Tests are
+  `pytest` run through `uv`, checked with `ruff` (the user's rules). Task 3 sets this up in `just test` and `just lint`,
+  and CI; where a later step says `unittest` or names a test, write it as a `pytest` test.
 - Test-first: each new behaviour has a test seen to fail before the code.
 - Rust checks: `just lint && just test`. Python tests run in `just test`. Tests that read CityLoom need
   `CITYLOOM_ROOT=<a checkout of main>`; run `just test` with it set before each commit that touches a path list.
