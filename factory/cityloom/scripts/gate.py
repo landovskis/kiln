@@ -125,6 +125,7 @@ GUARDED = TEST_FILES + (
     ".github/**",
     "scripts/**",
     ".claude/**",
+    ".kiln/**",  # Kiln runs its hooks on the host, outside the sandbox
     # What Bazel builds with, and the recipes the gates run.
     "bazel/**",
     ".bazelrc",

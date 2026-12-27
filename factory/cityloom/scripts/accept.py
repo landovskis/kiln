@@ -50,6 +50,7 @@ _TOOLS = "configuration of a tool that builds, checks or reads the change"
 # allowed folder's included. These and `RISKY` are matched without regard to case (`_names`).
 PROTECTED = (
     ("**/.claude/**", "the factory itself"),
+    (".kiln/**", "what Kiln runs on its host"),
     (".github/**", "the repository's automation and CI"),
     ("scripts/**", "the scripts that check and ship the product"),
     ("crates/*/src/**/*_guard.rs", "a guard"),
@@ -100,6 +101,23 @@ RISKY = (
     ("crates/cityloom_account/**", _ACCOUNTS),
     ("crates/cityloom_share/**", _ACCOUNTS),
     ("crates/cityloom_sync/**", _ACCOUNTS),
+    # Tests that need more than one slice: what holds the sync, the accounts, sharing and the stored data to their
+    # behaviour.
+    (f"{_EDITOR}/src/across/city_store.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_store.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_migration.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_freed_streets.rs", _STORED),
+    (f"{_EDITOR}/src/across/sync_vm.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/sync_local.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/account_vm.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/shell_session.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/shell_page.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/project_home.rs", _ACCOUNTS),
+    ("web/account.*", _ACCOUNTS),
+    ("web/share.*", _ACCOUNTS),
+    # The offline copies the worker answers from, and the script that reads the browser's storage when a page fails.
+    ("web/sw.js", _STORED),
+    ("web/boot.js", _STORED),
     # The street model builder and the crates it is built from: their code runs in the deploy job.
     ("crates/streets/cityloom_streetmodel_builder/**", _DEPLOYMENT),
     ("crates/streets/cityloom_streetsmodel/**", _DEPLOYMENT),

@@ -28,6 +28,7 @@ pub const GUARDED: &[&str] = &[
     ".github/**",
     "scripts/**",
     ".claude/**",
+    ".kiln/**",
     "bazel/**",
     ".bazelrc",
     ".bazelversion",
@@ -784,6 +785,17 @@ mod tests {
             for path in ["repo.bazel", "module.bazel", "Module.Bazel", "third_party/build.bazel"] {
                 let faults = check_import(mode, &[added(path)], 10, true, &LIMITS, &|_| true).expect_err(path);
                 assert!(faults.iter().any(|f| f.contains("case variant")), "{mode:?} {path}: {faults:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_kiln_runs_on_its_host_is_the_factorys_own() {
+        let hook = ".kiln/hooks/pre-implement.d/10-tiles";
+        for mode in [Mode::Green, Mode::Docs, Mode::Tests, Mode::Red] {
+            for path in [hook, ".Kiln/hooks/pre-implement.d/10-tiles"] {
+                let changed = entry("100755", "100755", 'M', path);
+                assert!(check_import(mode, &[changed], 10, true, &LIMITS, &|_| true).is_err(), "{mode:?} {path}");
             }
         }
     }
