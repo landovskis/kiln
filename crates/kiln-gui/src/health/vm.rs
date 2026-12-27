@@ -284,4 +284,11 @@ mod tests {
         feed.age(1_000 + POLL_STALE_SECS + 1);
         assert_eq!(page(&feed).data.unwrap().freshness.warning, Some(STALE_WARNING));
     }
+
+    #[test]
+    fn with_no_repository_catalogued_the_panel_says_so() {
+        let mut health = sample::recorded();
+        health.repositories.clear();
+        assert_eq!(panel(&HealthVm::from_api(&health), "Repositories").body, PanelBody::Empty(NO_REPOSITORIES));
+    }
 }

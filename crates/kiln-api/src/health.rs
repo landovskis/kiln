@@ -7,8 +7,7 @@ use crate::{Fresh, JudgingRun};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Health {
     pub fresh: Fresh,
-    /// Each repository shown, so that a stale screen can be traced to one. Older JSON without it reads as none.
-    #[serde(default)]
+    /// Each repository shown, so that a stale screen can be traced to one.
     pub repositories: Vec<RepositoryRecording>,
     pub providers: Vec<ProviderState>,
     pub queue: Vec<QueueRow>,
