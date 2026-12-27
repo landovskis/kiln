@@ -1188,47 +1188,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kiln-gui"
-version = "0.1.0"
-dependencies = [
- "any_spawner",
- "chrono",
- "js-sys",
- "kiln-api",
- "kiln_ui",
- "leptos",
- "send_wrapper",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "kiln-gui-bin"
-version = "0.1.0"
-dependencies = [
- "kiln-gui-server",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "kiln-gui-server"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "kiln-api",
- "kiln-core",
- "rusqlite",
- "serde",
- "serde_json",
- "tiny_http",
-]
-
-[[package]]
 name = "kiln-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1251,6 +1210,28 @@ dependencies = [
  "tiny_http",
  "toml",
  "ureq",
+]
+
+[[package]]
+name = "kiln-workbench"
+version = "0.1.0"
+dependencies = [
+ "any_spawner",
+ "chrono",
+ "js-sys",
+ "kiln-api",
+ "kiln-core",
+ "kiln_ui",
+ "leptos",
+ "rusqlite",
+ "send_wrapper",
+ "serde",
+ "serde_json",
+ "tiny_http",
+ "toml",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

@@ -490,13 +490,13 @@ The overview has three cards:
 Build the front end (once: `cargo install trunk --locked`), from the repository root:
 
 ```
-./scripts/build-gui.sh
+./scripts/build-workbench.sh
 ```
 
-The bundle is written to `crates/kiln-gui/dist` and is not committed. Prefix the script with
+The bundle is written to `crates/kiln-workbench/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
+Configure: copy `deploy/kiln-workbench.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
 `db_path` (Kiln's database; a missing file reads as empty and is never created), `port`,
 `static_dir` (the built `dist`; nothing outside it is served),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
