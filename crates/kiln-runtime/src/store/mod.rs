@@ -16,6 +16,9 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::shadow::status::loop_name;
 
+mod catalog;
+pub use catalog::{CatalogEntry, CatalogProjectEntry};
+
 /// One placement, made at `at` (seconds since the Unix epoch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decision {
@@ -236,6 +239,7 @@ impl Store {
         let db = Connection::open(path)?;
         // The intake and deploy passes share this file: wait for the other's write instead of failing at once.
         db.busy_timeout(BUSY_TIMEOUT)?;
+        db.execute_batch(catalog::SCHEMA)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS decisions (
                 repo TEXT NOT NULL,

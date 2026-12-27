@@ -33,7 +33,8 @@ Without a `[workspace]` there are no `[[products]]`; a project's product is then
 
 ### Catalog
 
-A new table, one row per repository and project: `catalog (repo, product, project_id, project, paused, cap_in_flight, cap_awaiting_approval, recorded_at)`.
+Two new tables: `catalog_repos (repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at)` and `catalog_projects
+(repo, project_id, product, project, paused)`, so a repository with no project still has its caps and time.
 
 - The recording pass (`shadow_once`) replaces its repository's rows in one transaction each time it runs.
   `recorded_at` advances only when the pass had no read errors (builder's call, matching how a recording is failed today).
