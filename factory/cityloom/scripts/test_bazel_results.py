@@ -349,3 +349,31 @@ def test_a_passed_target_whose_summary_counts_a_failure_raises(tmp_path: Path) -
     log = "running 1 test\ntest a ... FAILED\ntest result: ok. 0 passed; 1 failed; 0 ignored;\n"
     with pytest.raises(ValueError):
         results(unit(tmp_path, "pass", log=log))
+
+
+@pytest.mark.parametrize("content", [None, b"", b"\xff\n"], ids=["missing", "empty", "not-text"])
+def test_an_events_file_that_cannot_be_read_raises_valueerror(tmp_path: Path, content: bytes | None) -> None:
+    path = tmp_path / "events.json"
+    if content is not None:
+        path.write_bytes(content)
+    with pytest.raises(ValueError):
+        read_events(path, {UNIT})
+
+
+def test_a_listing_that_repeats_a_name_raises(tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        listed(unit(tmp_path, "list", log="a: test\na: test\n2 tests, 0 benchmarks\n"))
+
+
+def test_a_log_with_two_reports_raises(tmp_path: Path) -> None:
+    log = (BEP / "pass.unit.test.log").read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        results(unit(tmp_path, "pass", log=log + log))
+
+
+def test_a_failed_summary_with_no_result_fails_as_itself(tmp_path: Path) -> None:
+    def edit(events: list) -> list:
+        return changed("testSummary", overallStatus="FAILED")(without("testResult")(events))
+
+    target = unit(tmp_path, "pass", edit=edit)
+    assert (target.status, target.log, results(target)) == ("failed", None, {ITSELF: "failed"})

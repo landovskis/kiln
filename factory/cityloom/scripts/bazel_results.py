@@ -66,7 +66,11 @@ def _object(value: object, what: str) -> dict:
 def _collect(events: Path) -> dict[str, _Seen]:
     seen: dict[str, _Seen] = {}
     finished = False
-    for line in events.read_bytes().decode("utf-8").split("\n"):
+    try:
+        text = events.read_bytes().decode("utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read the build events {events}: {error}") from error
+    for line in text.split("\n"):
         if not line.strip():
             continue
         event = _object(json.loads(line), "a line")
@@ -188,7 +192,7 @@ def listed(target: Target) -> set[str]:
     # A target that is no libtest binary (those of //bazel:all) logs no listing at all.
     if not totals and not names and not any(_RUNNING.fullmatch(line) for line in lines):
         return set()
-    if totals != [len(names)]:
+    if totals != [len(names)] or len(set(names)) != len(names):
         raise ValueError(f"{target.label}: the log is not a whole listing ({len(names)} names, totals {totals})")
     return {f"{target.label}::{name}" for name in names}
 
