@@ -1173,6 +1173,55 @@ mod tests {
         w.import_with(Mode::Green, &w.bundle(), &w.base, &green(&plan)).unwrap();
     }
 
+    /// Imports a green commit that rewrites the editor's manifest from `old` to `new`, the plan naming that manifest.
+    fn import_of_manifest_edit(old: &str, new: &str) -> Result<Imported, ImportRefusal> {
+        let version_manifest = "crates/cityloom_editor/Cargo.toml";
+        let plan = format!("## Dependencies\n\n- `{version_manifest}`\n");
+        let mut w = World::new();
+        w.rebase_on(version_manifest, old);
+        commit_file(&w.station, version_manifest, new, "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(&plan))
+    }
+
+    #[test]
+    fn a_version_change_is_refused_however_the_manifest_is_written() {
+        for (old, new) in [
+            ("[package] # x\nversion = \"1\"\n", "[package] # x\nversion = \"2\"\n"),
+            ("[ package ]\nversion = \"1\"\n", "[ package ]\nversion = \"2\"\n"),
+            ("[\"package\"]\nversion = \"1\"\n", "[\"package\"]\nversion = \"2\"\n"),
+            ("[package]\n\"version\" = \"1\"\n", "[package]\n\"version\" = \"2\"\n"),
+            ("package.version = \"1\"\n", "package.version = \"2\"\n"),
+            ("[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"1\"\n", "[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"2\"\n"),
+            ("[package]\nversion = \"1\"\n", "[package]\nversion.workspace = true\n"),
+            ("[package]\nversion.workspace = true\n", "[package]\n"),
+        ] {
+            let refusal = import_of_manifest_edit(old, new).err().unwrap_or_else(|| panic!("accepted: {old:?} -> {new:?}"));
+            assert!(mentions(&refusal.0, "version line"), "{old:?} -> {new:?}: {:?}", refusal.0);
+        }
+    }
+
+    #[test]
+    fn an_edit_that_leaves_the_version_alone_imports() {
+        for (old, new) in [
+            ("[package]\nversion = \"1\" # a\n", "[package]\nversion = \"1\" # b\n"),
+            ("[package]\nversion = \"1\"\n", "[package] # x\nversion = '1' # y\n"),
+            ("[package]\nversion.workspace = true\n", "[package]\nversion = { workspace = true } # x\n"),
+        ] {
+            import_of_manifest_edit(old, new).unwrap_or_else(|e| panic!("refused: {old:?} -> {new:?}: {:?}", e.0));
+        }
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_toml_is_refused_naming_the_side_and_line() {
+        let good = "[package]\nversion = \"1\"\n";
+        let broken = "[package]\nversion = \"1\"\n[broken\n";
+        for (old, new, side) in [(good, broken, "after"), (broken, good, "before")] {
+            let refusal = import_of_manifest_edit(old, new).expect_err("accepted");
+            let want = format!("{side} the change it is not valid TOML (line 3)");
+            assert!(mentions(&refusal.0, &want), "{:?}", refusal.0);
+        }
+    }
+
     #[test]
     fn dependencies_section_is_cut_at_the_next_heading() {
         assert_eq!(dependencies_section("# Plan\n\n## Dependencies\n\nA\nB\n\n## Tasks\n\nC\n").trim(), "A\nB");
