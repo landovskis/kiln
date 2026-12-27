@@ -219,6 +219,17 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
     steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
 }
 
+/// `setup_commands` for a provisioned station, whose warm image holds the user and its home: no `useradd`, and only what
+/// is made here changes owner (the home holds the Bazel caches, which a recursive change would copy whole).
+pub(crate) fn warm_setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
+    let owner = format!("{uid}:{uid}");
+    let mut steps = setup_commands(uid, clone);
+    steps.retain(|step| step[0] != "useradd" && step[0] != "chown");
+    let chown = ["chown", "-R", "-h", &owner, &format!("{HOME}/.claude"), &format!("{HOME}/.gitconfig")].map(String::from).to_vec();
+    steps.insert(steps.len() - 1, chown);
+    steps
+}
+
 /// The root commands that make a station's clone of a linked worktree, which is mounted read-only: the clone at the worktree's
 /// own path (`clone_worktree`), owned by the station's user, who commits in it when the station writes. `sweep_age_secs`
 /// counts them.
@@ -1076,6 +1087,8 @@ pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
         .saturating_add(steps * STEP_TIMEOUT.as_secs())
         .saturating_add(STOP_TIMEOUT.as_secs())
         .saturating_add(2 * QUICK_TIMEOUT.as_secs())
+        // A provisioned station's sandbox is named before its warm image is, perhaps, built.
+        .saturating_add(crate::gates::warm_image::WARM_BUILD_TIME.as_secs())
         .saturating_add(SWEEP_SLACK_SECS);
     i64::try_from(total).unwrap_or(i64::MAX)
 }
@@ -1592,10 +1605,11 @@ mod tests {
             + STOP_TIMEOUT.as_secs()
             + 2 * QUICK_TIMEOUT.as_secs()
             + 2 * STEP_TIMEOUT.as_secs()
-            + TRANSFER_TIMEOUT.as_secs();
+            + TRANSFER_TIMEOUT.as_secs()
+            + crate::gates::warm_image::WARM_BUILD_TIME.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300 + 2 * 3600);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];

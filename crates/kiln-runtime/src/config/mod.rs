@@ -235,7 +235,7 @@ impl Config {
 /// The Docker sandboxes and the services behind them (`[sandbox]` in Kiln's TOML).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxConfig {
-    /// The toolchain image every sandbox runs. Default `kiln-toolchain:2`.
+    /// The toolchain image every sandbox runs. Default `kiln-toolchain:3`.
     pub image: String,
     /// The file holding the real API key, which only the credential proxy reads.
     pub api_key_file: PathBuf,
@@ -1316,10 +1316,10 @@ fn parse_sandbox(
         }
     };
     let image = match table.get("image") {
-        None => Some("kiln-toolchain:2".to_string()),
+        None => Some("kiln-toolchain:3".to_string()),
         Some(toml::Value::String(s)) if valid_image(s) => Some(s.clone()),
         Some(_) => {
-            problems.push("sandbox.image must be an image name such as kiln-toolchain:2".to_string());
+            problems.push("sandbox.image must be an image name such as kiln-toolchain:3".to_string());
             None
         }
     };
@@ -2896,7 +2896,7 @@ mod tests {
         let sandbox = cfg.sandbox().expect("sandbox").expect("the example sets [sandbox]");
         assert_eq!(
             (sandbox.image.as_str(), sandbox.admin_port, sandbox.db_connection_limit, sandbox.db_statement_timeout_secs),
-            ("kiln-toolchain:2", 47830, 20, 600)
+            ("kiln-toolchain:3", 47830, 20, 600)
         );
         assert_eq!(cfg.workspace.as_ref().map(|w| w.dir.as_path()), Some(Path::new("/srv/kiln/workspace")));
         assert_eq!(cfg.products[0].primary(), "alandovskis/cityloom");
@@ -3046,7 +3046,7 @@ mod tests {
         assert_eq!(
             sandbox,
             SandboxConfig {
-                image: "kiln-toolchain:2".into(),
+                image: "kiln-toolchain:3".into(),
                 api_key_file: d.join("api-key"),
                 admin_token_file: d.join("admin-token"),
                 db_secret_file: d.join("db-secret"),
@@ -3134,7 +3134,7 @@ mod tests {
         assert_eq!(
             problems,
             [
-                "sandbox.image must be an image name such as kiln-toolchain:2",
+                "sandbox.image must be an image name such as kiln-toolchain:3",
                 "sandbox.admin_port must be a whole number from 1 to 65535",
                 "sandbox.db_connection_limit must be a whole number above 0",
                 "sandbox.db_statement_timeout_secs must be a whole number above 0",

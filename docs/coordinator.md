@@ -59,13 +59,15 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    Chromium and Claude Code; Bazel fetches compilers and crates itself. Kiln pins the sha256 of each Bazel release it
    installs (today 9.4.0, on arm64 only), so another version or another architecture stops the build until its hash is in
    the `Dockerfile`. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
-   refuses to start. Set `[sandbox] image` to the tag (its default, `kiln-toolchain:2`, names the earlier Cargo image):
+   refuses to start. `[sandbox] image` names the tag (default `kiln-toolchain:3`):
 
    ```
    crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:3
    ```
 
-   The gates and the fetch before them still run Cargo, so they do not work on this image yet.
+   Gates and the code flow's stations run from a warm image (`kiln-warm:<key>`) that Kiln builds on top of it from a commit
+   of the served repository's main, with that commit's dependencies already downloaded (about 20 GB each; the two last used
+   are kept). The first job after a change of those files builds it, which takes tens of minutes.
 
 2. Build the proxy's image from the commit the `kiln-runtime` you run was built from. It is tagged `kiln-proxy:<commit>`, which
    is the version that `kiln-runtime` looks for, so build it again with each new build:
@@ -112,6 +114,8 @@ What to know:
 - **The live tests.** `cargo test -p kiln-runtime -- --ignored --test-threads 1` proves all of this on real Docker, with a
   made-up key and a stub for the provider. Stop the daemon first and remove `kiln-proxy` and `kiln-postgres` (`docker rm -f`;
   the database's volume stays): the tests use those names, and refuse to start while something has them.
+  The gate job and the station run among them need `CITYLOOM_ROOT` (a checkout of the served repository, else they are
+  skipped), and leave its warm image behind.
 - **The policy decides which hosts a sandbox may reach**, by `registries` in its `data.json` (which has `github.com` and
   `gitlab.com` too). The `registries` of `kiln.toml` allow nothing: Kiln only proves, from inside the sandbox, that the first
   of them answers. To add a host, add it to `data.json`.
@@ -673,7 +677,7 @@ deploy loops read them unchanged.
   database of its own on the shared Postgres (owned by its work item's role, not a superuser; dropped with the sandbox), provisioned by `crates/kiln-runtime/sandbox/provision.sh` (a fixed script a
   station cannot change) while the network allows only the hosts of the policy's `data.json` (`registries` there; `[implement.gate_sandbox] registries` only
   names what Kiln proves to be reachable, by its first host); the branch's dependencies
-  are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
+  are fetched (below), then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
   holds no GitHub, Linear or provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
   code or the app for the code flow, and a test proves the host gate path is closed to it. The sandboxes are counted
   against `heavy_limit` (gates and the app capture; a station's model run is not a heavy step and runs alone under the pass
@@ -681,12 +685,20 @@ deploy loops read them unchanged.
   When a sandbox is removed, its database goes, and so do the test databases (`_sqlx_test_*`) its role owns that nothing is
   connected to: `#[sqlx::test]` names them after the test alone, so one left behind would fail that test for every other issue.
   Gates of two issues that run at the same time can still meet: while one holds such a database, the same test fails in the other.
+- **The checked fetch.** Bazel runs programs while it fetches (patch scripts, repository rules), so while the network is
+  open it never works in the branch's tree. The sandbox starts from the warm image of the commit of `origin/<base>` that the
+  branch forked from. `check_fetch.py` (from `factory_dir`) writes `/work/fetch`: that commit, with the branch's crate
+  specs and lock files checked and written anew. Kiln runs `bazel mod deps` there, verifies the tree, fetches, and verifies
+  it again; `npm ci --ignore-scripts` runs on the branch's own files. A branch the checker refuses fails the gate with its
+  `FAIL fetch:` line (a forgotten repin is one), and a station does not start on it. Afterwards the network is closed, Bazel
+  is told to download nothing (`common --nofetch`), and the gate gets the fetch's `MODULE.bazel.lock`.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
   **Crates:** the implementer alone also reaches `crate_hosts` in the policy's `data.json` (`index.crates.io` and
-  `static.crates.io`, which only serve downloads), and Cargo is pointed at the proxy (`CARGO_HTTP_PROXY`), so it can add a
-  crate its plan names. The proxy checks only the host a connection asks for, not what is sent inside it, so this is one more
+  `static.crates.io`, which only serve downloads), and Bazel alone is pointed at the proxy (by the station user's bazelrc),
+  so that it can download a crate its plan names. **A repin does not work there when the workspace has a git dependency:**
+  `just repin` runs `git fetch` on it, and the git host is not one of those two. The proxy checks only the host a connection asks for, not what is sent inside it, so this is one more
   way out of a sandbox that runs the model. The policy is read from `[sandbox] policy_dir`: it must be as new as the daemon,
   or the implementer's sandbox is refused.
   **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value in
@@ -794,9 +806,9 @@ inside the sandbox; `gate.py docs` and `gate.py tests` run from a launchd or cro
 PR-body parity with the skill's; five issues at once with the heavy-step limit; killing a pass mid-gate; and `gh`
 reaching its credential (keychain) under launchd.
 
-**Unproven until the first live code-flow pass.** Everything above, plus, from the design: Postgres, Cargo, Playwright and
+**Unproven until the first live code-flow pass.** Everything above, plus, from the design: Postgres, Bazel, Playwright and
 Chromium inside a sandbox with no network after the fetch step; the non-superuser database role; `gate.py
-red|green|tests` from inside a sandbox (paths, `cargo-mutants`); the product owner driving the app in its sandbox;
+red|green` from inside a sandbox (paths); the product owner driving the app in its sandbox;
 screenshots coming out as data; two or more gate sandboxes in parallel under the heavy-step limit; killing a pass mid-gate
 leaving no sandbox or database behind. And these known gaps:
 

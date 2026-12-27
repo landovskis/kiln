@@ -4,9 +4,11 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::gates::warm_image::WarmImages;
 use crate::intake::triage;
 use kiln_core::facts::IssueKey;
 use kiln_core::provider::{Outcome, Station};
+use std::path::Path;
 
 use crate::config::RunnerConfig;
 use crate::sandbox::runner::{StationJob, StationMode, StationRun};
@@ -77,6 +79,8 @@ pub(crate) struct Fake {
     /// A destination `put_file` refuses.
     pub(crate) put_fails_at: Option<String>,
     pub(crate) exec_fails: Option<(String, i32)>,
+    /// The line `check_fetch.py` refuses the branch with.
+    pub(crate) fetch_refused: Option<&'static str>,
     /// A command (by its first word) whose `exec` is an error (an interrupt, say).
     pub(crate) exec_error: Option<(String, SandboxError)>,
 }
@@ -109,6 +113,7 @@ impl Fake {
             put_fails_at: None,
             provision_fails: None,
             exec_fails: None,
+            fetch_refused: None,
             exec_error: None,
         }
     }
@@ -153,8 +158,10 @@ impl Sandbox for Fake {
         let setup_index = self.calls.borrow().iter().filter(|c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv[0] != "pkill")).count();
         self.calls.borrow_mut().push(Call::Exec { name: name.into(), user, env: env.to_vec(), workdir: workdir.map(str::to_string), argv: argv.to_vec() });
         let ok = Ok(ExecOutput { status: 0, stdout: String::new(), stderr: String::new() });
+        // The line added to the user's bazelrc is no `sh` a test means to break.
         if let Some((command, error)) = &self.exec_error
             && *command == argv[0]
+            && !argv.last().is_some_and(|a| a.ends_with(".bazelrc"))
         {
             return Err(error.clone());
         }
@@ -168,7 +175,16 @@ impl Sandbox for Fake {
                 Some((status, stderr)) => ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() },
                 None => ExecOutput { status: 0, stdout: "provision: installing\n".to_string(), stderr: String::new() },
             }),
-            (ExecUser::Uid(_), "cargo" | "npm") => ok,
+            (ExecUser::Uid(_), "npm") => ok,
+            (ExecUser::Uid(_), "python3") => Ok(self.fetch_refused.map_or_else(
+                || ExecOutput { status: 0, stdout: String::new(), stderr: String::new() },
+                |line| ExecOutput { status: 1, stdout: format!("{line}\n"), stderr: String::new() },
+            )),
+            (ExecUser::Uid(_), "bazel") => {
+                let listed = argv.get(2).filter(|_| argv[1] == "query").and_then(|q| q.split('@').nth(1)).and_then(|q| q.split('/').next());
+                Ok(ExecOutput { status: 0, stdout: listed.map_or_else(String::new, |hub| format!("@{hub}//:serde\n")), stderr: String::new() })
+            }
+            (ExecUser::Uid(_), "sh") if script_name(&argv[2]) == "unknown" => ok,
             (ExecUser::Uid(_), "timeout") => {
                 (self.meanwhile)();
                 self.claude.clone()
@@ -269,7 +285,7 @@ pub(crate) fn api_key_file(dir: &std::path::Path) -> PathBuf {
 /// `[sandbox]` settings whose key file is `api_key_file`'s; the other paths are only names.
 pub(crate) fn sandbox_settings(dir: &std::path::Path) -> crate::config::SandboxConfig {
     crate::config::SandboxConfig {
-        image: "kiln-toolchain:2".into(),
+        image: "kiln-toolchain:3".into(),
         api_key_file: api_key_file(dir),
         admin_token_file: dir.join("admin-token"),
         db_secret_file: dir.join("db-secret"),
@@ -374,4 +390,24 @@ pub(crate) fn script_name(script: &str) -> &'static str {
         .into_iter()
         .find(|(_, text)| *text == script)
         .map_or("unknown", |(name, _)| name)
+}
+
+pub(crate) const TAG: &str = "kiln-warm:one";
+
+/// The warm images of the station tests: one image, of one commit of main.
+#[derive(Debug)]
+pub(crate) struct OneImage;
+
+impl WarmImages for OneImage {
+    fn base_of(&self, _: &Path, _: &Path, head: Option<&str>) -> Result<String, String> {
+        assert_eq!(head, None, "a station's base is of the workspace's own head");
+        Ok("5".repeat(40))
+    }
+    fn image(&self, _: &dyn Sandbox, _: &Path, base: &str, _: u32, _: &str, _: u32) -> Result<String, String> {
+        assert_eq!(base, "5".repeat(40));
+        Ok(TAG.into())
+    }
+    fn exists(&self, _: &str) -> bool {
+        true
+    }
 }

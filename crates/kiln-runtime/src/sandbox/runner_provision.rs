@@ -1,9 +1,11 @@
 //! The provisioned model sandbox: the implementer's, the red test-writer's and the product owner's. They run the project's own
-//! tools (cargo, node, just) and need a database (the sandbox's own on the shared Postgres, which `Sandbox::create` makes), so
-//! their sandbox is made the way a gate's is: created with the package
-//! registries, provisioned (`provision.sh <role>`), the locked dependencies fetched by the restricted user, and then the registries
-//! taken away again so that the provider is the only site left (for the implementer, the two crates.io download hosts too) (RULING 12 of the task 12 report: `set_network(Provider)` from a
-//! sandbox created with registries). Only then does the model run.
+//! tools (bazel, node, just) and need a database (the sandbox's own on the shared Postgres, which `Sandbox::create` makes), so
+//! their sandbox is made the way a gate's is: from the warm image of where the workspace left main, with the package
+//! registries, provisioned (`provision.sh <role>`), the dependencies fetched by the checked fetch (`fetch_dependencies`),
+//! and then the registries taken away again so that the provider is the only site left (for the implementer, the two
+//! crates.io download hosts too) (RULING 12 of the task 12 report: `set_network(Provider)` from a sandbox created with
+//! registries). Only then does the model run. The implementer's Bazel alone is told of the proxy; the others' downloads
+//! nothing.
 //!
 //! The provider's API key is in no sandbox (the proxy adds it). `runner_scan` still looks for its values in what leaves, so the key's
 //! file is read on the host before the sandbox exists: a run that could not be scanned never starts. A provisioning step that fails is
@@ -15,14 +17,14 @@ use std::time::Duration;
 use crate::config::station_key;
 use crate::config::{GateSandboxConfig, RunnerConfig};
 use crate::gates::sandbox::{
-    BROWSERS, CLONE, MAIN_MOUNT, PROVISION_PATH, SETUP_TIMEOUT, TILES_MOUNT, argv, fetch_dependencies, must, must_provision, must_reach_database,
-    place_workspace,
+    BROWSERS, CLONE, MAIN_MOUNT, NOFETCH, PROVISION_PATH, SETUP_TIMEOUT, Stop, TILES_MOUNT, add_to_bazelrc, argv, checker_mount, fetch_dependencies, must,
+    must_provision, must_reach_database, place_workspace,
 };
-use crate::gates::sandbox::{BUILD_ENV, CARGO_HOME, RUSTUP_HOME, Stop};
+use crate::gates::warm_image::{WarmImages, create_warm};
 use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
 use crate::sandbox::docker_net::PROXY_CONTAINER;
-use crate::sandbox::runner::{StationJob, clip, describe, interrupted_run, setup_commands, work_item};
+use crate::sandbox::runner::{StationJob, clip, describe, interrupted_run, warm_setup_commands, work_item};
 use crate::sandbox::runner_scan::{KeyForms, refused_run};
 use crate::sandbox::{ExecUser, Network, Sandbox, SandboxError, SandboxSpec, interrupted};
 use kiln_core::provider::Station;
@@ -52,6 +54,10 @@ impl Role {
 pub struct Provisioning<'a> {
     pub gate: &'a GateSandboxConfig,
     pub main: &'a Path,
+    /// The factory folder: `check_fetch.py` is in it.
+    pub factory: &'a Path,
+    /// The warm images the sandbox is made from.
+    pub(crate) warm: &'a dyn WarmImages,
     /// `[sandbox] api_key_file`: what the credential scan looks for is read from it, on the host. Neither the file nor its value goes
     /// into the sandbox.
     pub api_key_file: &'a Path,
@@ -81,7 +87,7 @@ fn refuse(step: &str, why: &str, secrets: &[String]) -> (String, String) {
 fn stopped_or_refused(step: &str, why: Stop, secrets: &[String]) -> (String, String) {
     match why {
         Stop::Interrupted => interrupted_run(),
-        Stop::Failed(why) => refuse(step, &why, secrets),
+        Stop::Failed(why) | Stop::Rejected(why) => refuse(step, &why, secrets),
     }
 }
 
@@ -96,28 +102,31 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     let script =
         std::fs::read(&provisioning.gate.provision_script).map_err(|e| refuse("the script", &format!("the provision script cannot be read: {e}"), secrets))?;
     let keys = KeyForms::read(provisioning.api_key_file).map_err(|refusal| refused_run(&refusal))?;
-    let spec = SandboxSpec {
+    let uid = cfg.restricted_uid;
+    let base = provisioning.warm.base_of(provisioning.main, workspace, None).map_err(|why| refuse("the base", &why, secrets))?;
+    let mut spec = SandboxSpec {
         name: name.to_string(),
         source_repo: workspace.to_path_buf(),
         cpus: cfg.cpus,
         memory: cfg.memory.clone(),
         network: Network::Registries(provisioning.gate.registries.clone()),
-        read_only_mounts: vec![(provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()), (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string())],
+        read_only_mounts: vec![
+            (provisioning.main.to_path_buf(), MAIN_MOUNT.to_string()),
+            (provisioning.gate.tiles_dir.clone(), TILES_MOUNT.to_string()),
+            checker_mount(provisioning.factory),
+        ],
         image: None,
         caller: Caller::station(work_item(job), station_key(job.station)),
         database: true,
     };
     let stopped = |e: &SandboxError| (*e == SandboxError::Interrupted).then(interrupted_run);
-    if let Err(e) = sandbox.create(&spec) {
-        return Err(stopped(&e).unwrap_or_else(|| refuse("create", &format!("the sandbox could not be created: {}", describe(&e)), secrets)));
-    }
+    create_warm(sandbox, provisioning.warm, provisioning.main, &base, uid, &mut spec).map_err(|why| stopped_or_refused("create", why, secrets))?;
     // The sandbox's own database on the shared Postgres, made by `create` and dropped when the caller removes the sandbox.
     let url = sandbox.database_url(name).map_err(|e| refuse("the database", &format!("the sandbox's database cannot be had: {}", describe(&e)), secrets))?;
     // Only the registries, while the tools and the locked dependencies are fetched.
     if let Err(e) = sandbox.set_network(name, &spec.network) {
         return Err(stopped(&e).unwrap_or_else(|| refuse("the registries", &format!("the registries could not be allowed: {}", describe(&e)), secrets)));
     }
-    let uid = cfg.restricted_uid;
     let owner = format!("{uid}:{uid}");
     let root = |step: &str, command: &[String], timeout: Duration| {
         if interrupted() {
@@ -127,7 +136,7 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     };
     // The workspace's clone is put at CLONE, where provision.sh knows it (`place_workspace`).
     let place = std::iter::once(argv(&["mkdir", "-p", "/work"])).chain(place_workspace(workspace));
-    for (index, step) in place.chain(setup_commands(uid, CLONE)).enumerate() {
+    for (index, step) in place.chain(warm_setup_commands(uid, CLONE)).enumerate() {
         root(&format!("setup step {index}"), &step, SETUP_TIMEOUT)?;
     }
     if let Err(e) = sandbox.put_file(name, PROVISION_PATH, &script) {
@@ -139,12 +148,12 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     must_provision(sandbox, name, role.arg()).map_err(|why| stopped_or_refused("provision.sh", why, secrets))?;
     // The clone belongs to the restricted user from here (links are not followed).
     root("the clone's owner", &["chown".to_string(), "-R".into(), "-h".into(), owner, CLONE.to_string()], SETUP_TIMEOUT)?;
-    fetch_dependencies(sandbox, name, uid).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
+    fetch_dependencies(sandbox, name, uid, &base).map_err(|why| stopped_or_refused("the fetch", why, secrets))?;
     if interrupted() {
         return Err(interrupted_run());
     }
     // From here the provider is the only site reachable, and for the implementer the two crates.io download hosts as well: a
-    // plan may name a crate the lock does not have yet. If that cannot be shown, the model never runs.
+    // plan may name a crate the lock does not have yet (`just repin`). If that cannot be shown, the model never runs.
     let crates = job.station == Station::Implement;
     let network = if crates { Network::ProviderAndCrates } else { Network::Provider };
     if let Err(e) = sandbox.set_network(name, &network) {
@@ -152,19 +161,19 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
             stopped(&e).unwrap_or_else(|| refuse("the network", &format!("the network could not be limited to the provider: {}", describe(&e)), secrets))
         );
     }
+    // Bazel alone is pointed at the proxy, by its own settings: nothing else the model runs is told of a way out. Every
+    // other station's Bazel downloads nothing.
+    let proxy = format!("common --repo_env=HTTPS_PROXY=http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}");
+    let (host, port) =
+        (format!("startup --host_jvm_args=-Dhttps.proxyHost={PROXY_CONTAINER}"), format!("startup --host_jvm_args=-Dhttps.proxyPort={DEFAULT_TUNNEL_PORT}"));
+    let rc: &[&str] = if crates { &[&proxy, &host, &port] } else { &[NOFETCH] };
+    add_to_bazelrc(sandbox, name, uid, rc).map_err(|why| stopped_or_refused("the bazelrc", why, secrets))?;
     // The station's environment gets the database and the port, in-sandbox constants and nothing from the host.
-    let mut env = vec![
+    let env = vec![
         ("E2E_PORT".to_string(), provisioning.port.to_string()),
         ("DATABASE_URL".to_string(), url),
         ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
-        ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
-        ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
     ];
-    env.extend(BUILD_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
-    // Cargo alone is pointed at the proxy: nothing else the model runs is told of a way out.
-    if crates {
-        env.push(("CARGO_HTTP_PROXY".to_string(), format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}")));
-    }
     // The scratch folder of a station that returns pictures: new, owned by the model's user, before the model runs.
     if let Some(dir) = provisioning.out_dir {
         crate::sandbox::runner_owner::make_dir(sandbox, name, uid, dir).map_err(|r| match r {
@@ -179,12 +188,14 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gates::sandbox::CHECKER;
     use crate::implement::accept_verdict::OWNER_SCHEMA;
     use crate::implement::code_answers::{IMPLEMENT_SCHEMA, RED_TEST_WRITER_SCHEMA};
     use crate::sandbox::runner::{StationRun, run_station};
     use crate::sandbox::runner_testkit::{
         API_KEY, Call, DATABASE_URL, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
+    use crate::sandbox::runner_testkit::{OneImage, TAG};
     use crate::store::Store;
     use kiln_core::provider::Outcome;
     use std::cell::RefCell;
@@ -228,7 +239,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let gate = gate_cfg(dir.path());
         let issue = key();
-        let provisioning = Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file, port: 20007, out_dir: None };
+        let provisioning = Provisioning {
+            gate: &gate,
+            main: Path::new("/srv/main"),
+            factory: Path::new("/srv/factory"),
+            warm: &OneImage,
+            api_key_file,
+            port: 20007,
+            out_dir: None,
+        };
         let schema = match station {
             Station::Implement => IMPLEMENT_SCHEMA,
             Station::ProductOwner => OWNER_SCHEMA,
@@ -327,14 +346,15 @@ mod tests {
             "network registries".into(),
             "root mkdir".into(),
             "root mv".into(),
-            "root useradd".into(),
             format!("put {PROVISION_PATH}"),
             "root provision gate".into(),
             "root chown".into(),
             "root find".into(),
-            "user cargo".into(),
             "user npm".into(),
+            "user python3".into(),
+            "user bazel".into(),
             "network provider and crates".into(),
+            "user sh unknown".into(),
             "root pg_isready".into(),
             "user claude".into(),
         ];
@@ -348,7 +368,15 @@ mod tests {
         let Some(Call::Create(spec)) = fake.calls().into_iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create") };
         assert_eq!(spec.network, Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()));
         assert_eq!(spec.source_repo, Path::new(WORKSPACE));
-        assert_eq!(spec.read_only_mounts, [("/srv/main".into(), MAIN_MOUNT.to_string()), ("/srv/tiles".into(), TILES_MOUNT.to_string())]);
+        assert_eq!(spec.image.as_deref(), Some(TAG), "the warm image of the workspace's fork from main");
+        assert_eq!(
+            spec.read_only_mounts,
+            [
+                ("/srv/main".into(), MAIN_MOUNT.to_string()),
+                ("/srv/tiles".into(), TILES_MOUNT.to_string()),
+                ("/srv/factory/scripts/check_fetch.py".into(), CHECKER.to_string())
+            ]
+        );
         // The provision script is the configured file's bytes, and the clone is where provision.sh expects it.
         let put = fake.calls().into_iter().find_map(|c| if let Call::Put { dest, bytes, .. } = c { (dest == PROVISION_PATH).then_some(bytes) } else { None });
         assert_eq!(put.as_deref(), Some(SCRIPT));
@@ -366,15 +394,18 @@ mod tests {
     }
 
     #[test]
-    fn the_user_setup_is_the_stations_own_steps_before_the_fetch() {
+    fn the_user_setup_is_that_of_the_warm_images_user_before_the_fetch() {
         let (_dir, store) = new_store();
         let fake = implementer_fake();
         run_provisioned(&fake, &store, Station::Implement, Role::Gate);
         let roots: Vec<Vec<String>> =
             fake.calls().into_iter().filter_map(|c| if let Call::Exec { user: ExecUser::Root, argv, .. } = c { Some(argv) } else { None }).collect();
-        for step in setup_commands(cfg().restricted_uid, CLONE) {
-            assert_eq!(roots.iter().filter(|r| **r == step).count(), 1, "{step:?}");
+        let steps = warm_setup_commands(cfg().restricted_uid, CLONE);
+        for step in &steps {
+            assert_eq!(roots.iter().filter(|r| *r == step).count(), 1, "{step:?}");
         }
+        // The image holds the user, and its home holds the Bazel caches: a recursive change of owner would copy them all.
+        assert!(!roots.iter().any(|r| r[0] == "useradd" || (r[0] == "chown" && r.contains(&"-R".to_string()) && r.iter().any(|a| a == "/home/station"))));
         // Root writes in the user's home only before anything of the user's has run there.
         let calls = fake.calls();
         let first_user = calls.iter().position(|c| matches!(c, Call::Exec { user: ExecUser::Uid(_), .. })).unwrap();
@@ -386,7 +417,7 @@ mod tests {
         // The fetch is the restricted user's and has no credential in its environment.
         for call in fake.calls() {
             if let Call::Exec { argv, env, user: ExecUser::Uid(_), .. } = call
-                && matches!(argv[0].as_str(), "cargo" | "npm")
+                && matches!(argv[0].as_str(), "bazel" | "npm")
             {
                 assert!(env.iter().all(|(k, _)| k != "DATABASE_URL" && !k.starts_with("ANTHROPIC")), "{env:?}");
             }
@@ -401,13 +432,14 @@ mod tests {
             ("create", Box::new(|f| f.create = Err(SandboxError::Failed("no image".into())))),
             ("registries", Box::new(|f| f.network_fails = vec![Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect())])),
             ("mv", Box::new(|f| f.exec_fails = Some(("mv".into(), 1)))),
-            ("useradd", Box::new(|f| f.exec_fails = Some(("useradd".into(), 9)))),
+            ("git config", Box::new(|f| f.exec_fails = Some(("git".into(), 9)))),
             ("the script cannot be placed", Box::new(|f| f.put = Err(SandboxError::Failed("full".into())))),
             ("provision.sh", Box::new(|f| f.exec_fails = Some(("bash".into(), 3)))),
             ("no database", Box::new(|f| f.database = Err(SandboxError::Failed("no database".into())))),
             ("chown", Box::new(|f| f.exec_fails = Some(("chown".into(), 1)))),
             ("find", Box::new(|f| f.exec_fails = Some(("find".into(), 1)))),
-            ("cargo fetch", Box::new(|f| f.exec_fails = Some(("cargo".into(), 101)))),
+            ("the checker", Box::new(|f| f.exec_fails = Some(("python3".into(), 2)))),
+            ("bazel", Box::new(|f| f.exec_fails = Some(("bazel".into(), 1)))),
             ("npm ci", Box::new(|f| f.exec_fails = Some(("npm".into(), 1)))),
             ("the provider-only network", Box::new(|f| f.network_fails = vec![Network::ProviderAndCrates])),
             ("the database is not reached", Box::new(|f| f.exec_fails = Some(("pg_isready".into(), 2)))),
@@ -437,8 +469,8 @@ mod tests {
         assert_eq!(calls[create + 1], Call::DatabaseUrl(spec.name.clone()));
         assert_eq!(calls.iter().filter(|c| matches!(c, Call::DatabaseUrl(_))).count(), 1);
         // The fetch goes through the proxy's tunnel; the database is reached directly.
-        let fetches: Vec<&Call> = calls.iter().filter(|c| matches!(c, Call::Exec { argv, .. } if matches!(argv[0].as_str(), "cargo" | "npm"))).collect();
-        assert_eq!(fetches.len(), 3);
+        let fetches: Vec<&Call> = calls.iter().filter(|c| matches!(c, Call::Exec { argv, .. } if matches!(argv[0].as_str(), "bazel" | "npm"))).collect();
+        assert!(fetches.len() > 5);
         for call in fetches {
             let Call::Exec { env, .. } = call else { unreachable!() };
             for (key, value) in [
@@ -446,7 +478,6 @@ mod tests {
                 ("https_proxy", "http://kiln-proxy:3128"),
                 ("NO_PROXY", "kiln-postgres"),
                 ("no_proxy", "kiln-postgres"),
-                ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
             ] {
                 assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
             }
@@ -483,7 +514,15 @@ mod tests {
             export_from: Some(BASE.to_string()),
             max_bundle_bytes: 1000,
             provision: Some(Role::Gate),
-            provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: &api_key_file(dir.path()), port: 20007, out_dir: None }),
+            provisioning: Some(Provisioning {
+                gate: &gate,
+                main: Path::new("/srv/main"),
+                factory: Path::new("/srv/factory"),
+                warm: &OneImage,
+                api_key_file: &api_key_file(dir.path()),
+                port: 20007,
+                out_dir: None,
+            }),
             ..base_job(&issue, NONE)
         };
         let run = run_station(&fake, &store, &cfg(), &job, &|| 100);
@@ -507,7 +546,7 @@ mod tests {
         assert!(job.provision.is_none() && job.provisioning.is_none());
         run_station(&fake, &store, &cfg(), &job, &|| 100);
         let list = labels(&fake);
-        assert!(!list.iter().any(|l| l.starts_with("network") || l.contains("provision") || l == "user cargo" || l == "root mv"), "{list:#?}");
+        assert!(!list.iter().any(|l| l.starts_with("network") || l.contains("provision") || l == "user bazel" || l == "root mv"), "{list:#?}");
         let Some(Call::Create(spec)) = fake.calls().into_iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create") };
         // The argument vector of a station sandbox is what it always was.
         assert_eq!(spec.network, Network::Provider);
@@ -516,7 +555,7 @@ mod tests {
         assert!(!spec.database, "a station that is not provisioned gets no database");
         let setup: Vec<Vec<String>> =
             fake.calls().into_iter().filter_map(|c| if let Call::Exec { user: ExecUser::Root, argv, .. } = c { Some(argv) } else { None }).collect();
-        assert_eq!(setup, setup_commands(cfg().restricted_uid, WORKSPACE));
+        assert_eq!(setup, crate::sandbox::runner::setup_commands(cfg().restricted_uid, WORKSPACE));
     }
 
     #[test]
@@ -525,7 +564,15 @@ mod tests {
         let issue = key();
         let dir = tempfile::tempdir().unwrap();
         let gate = gate_cfg(dir.path());
-        let settings = Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: Path::new("/srv/api-key"), port: 20007, out_dir: None });
+        let settings = Some(Provisioning {
+            gate: &gate,
+            main: Path::new("/srv/main"),
+            factory: Path::new("/srv/factory"),
+            warm: &OneImage,
+            api_key_file: Path::new("/srv/api-key"),
+            port: 20007,
+            out_dir: None,
+        });
         let station = StationJob { provision: Some(Role::Gate), station: Station::Implement, schema: Some(IMPLEMENT_SCHEMA), ..base_job(&issue, NONE) };
         let no_settings = StationJob { workspace: Some(Path::new(WORKSPACE)), ..station };
         let no_workspace = StationJob { provisioning: settings, workspace: None, ..base_job(&issue, NONE) };
@@ -538,28 +585,55 @@ mod tests {
         }
     }
 
-    /// The `CARGO_HTTP_PROXY` of the model's run, if it has one.
-    fn cargo_proxy(fake: &Fake) -> Option<String> {
-        let env = fake.calls().into_iter().find_map(|c| match c {
-            Call::Exec { argv, env, .. } if argv[0] == "timeout" => Some(env),
-            _ => None,
-        });
-        env.expect("the model ran").into_iter().find(|(k, _)| k == "CARGO_HTTP_PROXY").map(|(_, v)| v)
+    /// What was added to the station user's bazelrc.
+    fn bazelrc(fake: &Fake) -> String {
+        let added: Vec<String> = fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Exec { argv, user: ExecUser::Uid(_), .. } if argv[0] == "sh" && argv[2].ends_with(">> /home/station/.bazelrc") => Some(argv[2].clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(added.len(), 1, "{added:?}");
+        added[0].clone()
     }
 
     #[test]
-    fn only_the_implementer_keeps_the_crate_hosts_and_cargos_way_to_them() {
+    fn only_the_implementer_keeps_the_crate_hosts_and_bazels_way_to_them() {
         let (_dir, store) = new_store();
         let fake = implementer_fake();
         run_provisioned(&fake, &store, Station::Implement, Role::Gate);
-        assert_eq!(cargo_proxy(&fake).as_deref(), Some("http://kiln-proxy:3128"));
+        let rc = bazelrc(&fake);
+        for line in [
+            "'common --repo_env=HTTPS_PROXY=http://kiln-proxy:3128'",
+            "'startup --host_jvm_args=-Dhttps.proxyHost=kiln-proxy'",
+            "'startup --host_jvm_args=-Dhttps.proxyPort=3128'",
+        ] {
+            assert!(rc.contains(line), "{rc}");
+        }
+        assert!(!rc.contains("nofetch"), "`just repin` fetches: {rc}");
+        // Nothing else the model runs is told of a way out.
+        let env = fake.calls().into_iter().find_map(|c| if let Call::Exec { argv, env, .. } = c { (argv[0] == "timeout").then_some(env) } else { None });
+        assert!(env.expect("the model ran").iter().all(|(k, v)| !k.to_ascii_lowercase().ends_with("_proxy") && !v.contains(":3128")));
         for (station, role) in [(Station::TestWriter, Role::Gate), (Station::ProductOwner, Role::App)] {
             let fake = Fake::answering(done(stream("{}", "[]", false, "ok")));
             run_provisioned(&fake, &store, station, role);
             let last = fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(_, n) = c { Some(n) } else { None }).next_back();
             assert_eq!(last, Some(Network::Provider), "{station:?}");
-            assert_eq!(cargo_proxy(&fake), None, "{station:?}");
+            assert_eq!(bazelrc(&fake), "printf '%s\\n' 'common --nofetch' >> /home/station/.bazelrc", "{station:?}");
         }
+    }
+
+    #[test]
+    fn a_station_whose_branch_the_checker_refuses_never_starts() {
+        let (_dir, store) = new_store();
+        let mut fake = implementer_fake();
+        fake.fetch_refused = Some("FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin");
+        let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);
+        assert_eq!(reason(&run), "REFUSED provisioning: FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin");
+        let list = labels(&fake);
+        assert!(!list.iter().any(|l| l == "user bazel" || l == "user claude"), "{list:#?}");
     }
 
     #[test]
@@ -572,9 +646,9 @@ mod tests {
         // way back.
         assert_eq!(networks, [Network::Registries(REGISTRIES.iter().map(|h| h.to_string()).collect()), Network::ProviderAndCrates]);
         let list = labels(&fake);
-        let (cargo, npm, provider, claude) =
-            (position(&list, "user cargo"), position(&list, "user npm"), position(&list, "network provider and crates"), position(&list, "user claude"));
-        assert!(cargo < provider && npm < provider && provider < claude, "{list:#?}");
+        let (bazel, npm, provider, claude) =
+            (position(&list, "user bazel"), position(&list, "user npm"), position(&list, "network provider and crates"), position(&list, "user claude"));
+        assert!(npm < bazel && bazel < provider && provider < claude, "{list:#?}");
         // The names the transition is asked about are the sandbox's own.
         let names: std::collections::HashSet<String> =
             fake.calls().into_iter().filter_map(|c| if let Call::SetNetwork(n, _) = c { Some(n) } else { None }).collect();
@@ -607,20 +681,7 @@ mod tests {
         assert_eq!(get(&with, "E2E_PORT").as_deref(), Some("20007"));
         // Exactly what the station got today, plus the database, the port and the browsers' fixed path.
         let extra: Vec<&str> = with.iter().map(|(k, _)| k.as_str()).filter(|k| !without.iter().any(|(w, _)| w == k)).collect();
-        assert_eq!(
-            extra,
-            [
-                "E2E_PORT",
-                "DATABASE_URL",
-                "PLAYWRIGHT_BROWSERS_PATH",
-                "CARGO_HOME",
-                "RUSTUP_HOME",
-                "CARGO_INCREMENTAL",
-                "CARGO_PROFILE_DEV_DEBUG",
-                "CARGO_PROFILE_TEST_DEBUG",
-                "CARGO_HTTP_PROXY"
-            ]
-        );
+        assert_eq!(extra, ["E2E_PORT", "DATABASE_URL", "PLAYWRIGHT_BROWSERS_PATH",]);
         assert!(without.iter().all(|e| with.contains(e)));
         assert_eq!(get(&with, "PLAYWRIGHT_BROWSERS_PATH").as_deref(), Some(BROWSERS));
         // The provider's key is nowhere the sandbox sees: no environment, argument or file. The database URL is not an argument.
@@ -663,7 +724,15 @@ mod tests {
         let gate = gate_cfg(dir.path());
         let issue = key();
         let api_key = api_key_file(dir.path());
-        let settings = Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: &api_key, port: 20007, out_dir: None };
+        let settings = Provisioning {
+            gate: &gate,
+            main: Path::new("/srv/main"),
+            factory: Path::new("/srv/factory"),
+            warm: &OneImage,
+            api_key_file: &api_key,
+            port: 20007,
+            out_dir: None,
+        };
         use crate::sandbox::runner::StationMode::{Default, Red};
         let ok = |station, mode, role: Option<Role>, with_settings: bool| -> Result<(), String> {
             let schema = match (station, mode) {
@@ -717,7 +786,7 @@ mod tests {
     #[test]
     fn an_interrupt_during_provisioning_is_the_interrupted_outcome_not_a_refusal() {
         let (_dir, store) = new_store();
-        for command in ["mv", "bash", "cargo", "npm", "chown", "chmod"] {
+        for command in ["mv", "bash", "python3", "bazel", "npm", "chown", "chmod"] {
             let mut fake = implementer_fake();
             fake.exec_error = Some((command.into(), SandboxError::Interrupted));
             let run = run_provisioned(&fake, &store, Station::Implement, Role::Gate);

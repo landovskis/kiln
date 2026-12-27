@@ -25,6 +25,7 @@ use kiln_core::record::Flow;
 use crate::config::GateSandboxConfig;
 use crate::gates::cmd::GateCmd;
 use crate::gates::sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
+use crate::gates::warm_image::WarmImages;
 use crate::implement::evidence::{
     self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment, plan_capture, spec, sweep, write_new,
 };
@@ -290,12 +291,14 @@ pub struct SandboxRunner<'a> {
     /// The stale sweep's part beside the sandboxes, as each job's sweep runs it.
     pub infra: &'a dyn StaleInfra,
     pub cfg: &'a GateSandboxConfig,
+    /// The warm images its sandboxes are made from.
+    pub(crate) warm: &'a dyn WarmImages,
     pub now: &'a dyn Fn() -> i64,
 }
 
 impl AppRunner for SandboxRunner<'_> {
     fn run(&self, job: &GateSandboxJob) -> JobResult {
-        run_job(self.sandbox, self.infra, self.cfg, job, self.now)
+        run_job(self.sandbox, self.infra, self.warm, self.cfg, job, self.now)
     }
 }
 

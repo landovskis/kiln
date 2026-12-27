@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::gates::warm_image::WarmImages;
 use crate::implement::accept::OwnerInputs;
 use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
@@ -176,6 +177,8 @@ pub struct ClaudeImplementStations<'a> {
     /// The repository root.
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
+    /// The warm images the provisioned stations' sandboxes are made from.
+    pub(crate) warm: &'a dyn WarmImages,
     pub store: &'a Store,
     pub now: &'a dyn Fn() -> i64,
     pub secrets: &'a [String],

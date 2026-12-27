@@ -28,6 +28,7 @@ use crate::gates::cmd_accept::{AcceptGates, HostAccept};
 use crate::gates::cmd_sandbox::{Invocation, RealGates, Steps, real_gates};
 use crate::gates::faults::GateFaults;
 use crate::gates::sandbox::sweep_stale;
+use crate::gates::warm_image::MainWarm;
 use crate::git::facts::GitFacts;
 use crate::git::github::{GhRunner, GitHub, ShellGh};
 use crate::git::host::GitHost;
@@ -490,7 +491,8 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let token = || batch.app_token();
     let main_git = || GitHost { shell, repo: live.root.to_path_buf() };
 
-    let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox, store: live.store, now: live.now, secrets: live.secrets };
+    let warm = MainWarm::from_config(cfg)?;
+    let stations = ClaudeImplementStations { cfg, runner, root: live.root, sandbox, warm: &warm, store: live.store, now: live.now, secrets: live.secrets };
     let just_db = JustDb { shell, dir: live.root, url: RefCell::new(None) };
     let database = |issue: &str, port: u16| just_db.url(issue, port);
     // Branch code runs only in the gate sandbox: its gates cannot be had without its settings, and the docs gate stays on the host.
@@ -522,7 +524,7 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     };
     let host_capture = HostCapturer { gate: &gate, env: &evidence_env, store: live.store, heavy_limit: implement.heavy_limit };
     // The code flow's evidence is the running app, captured in the app sandbox: the host never runs the branch's code or the app.
-    let app_runner = SandboxRunner { sandbox, infra, cfg: sandbox_cfg, now: live.now };
+    let app_runner = SandboxRunner { sandbox, infra, cfg: sandbox_cfg, warm: &warm, now: live.now };
     let app_capture = AppCapturer {
         gate: &gate,
         runner: &app_runner,

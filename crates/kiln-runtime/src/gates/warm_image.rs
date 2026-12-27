@@ -7,22 +7,24 @@
 //! again. An image is named by `image_key`, built once however many ask (a file lock per key in the state folder), and
 //! the two last used are kept.
 //!
-//! `bazel_fetch` is the fetch of the warm build and of a job's checked fetch alike.
-
-// Task 12 calls it; until then only the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
+//! A job takes its image through `WarmImages` (`create_warm`): the base commit is found on main, never taken from the
+//! branch. `bazel_fetch` is the fetch of the warm build and of a job's checked fetch alike.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
+use crate::config::Config;
 use crate::gates::sandbox::{Stop, argv, base_env, fetch_env, must};
 use crate::git::host::GitHost;
 use crate::sandbox::claude_cmd::new_nonce;
+use crate::sandbox::docker::DockerCli;
 use crate::sandbox::runner::{HOME, describe};
 use crate::sandbox::{Caller, ExecUser, Network, Sandbox, SandboxError, SandboxSpec, clone_worktree, worktree_common_dir};
+use crate::sandbox::{Process, interrupted, sandbox_config};
 use crate::shared::lock::{PassLock, try_lock};
+use crate::shared::shell::RealShell;
 use kiln_core::sandbox::CallerRole;
 
 /// What of a commit decides its dependencies and toolchains: files and folders of the served repository.
@@ -93,6 +95,99 @@ pub trait ImageStore {
     /// One that is not there is not an error.
     fn remove_image(&self, tag: &str) -> Result<(), SandboxError>;
 }
+
+/// What a job takes its warm image from.
+pub(crate) trait WarmImages: std::fmt::Debug {
+    /// The commit of main that `head` (with `None`, the HEAD of `workspace`) forked from, as `main` (the main checkout)
+    /// has main: the base of the job's fetch, and the commit its image is of.
+    fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String>;
+    /// The tag of the warm image of `base`, built first when there is none (`ensure`).
+    fn image(&self, sandbox: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String>;
+    fn exists(&self, tag: &str) -> bool;
+}
+
+/// Creates `spec`'s sandbox from the warm image of `base`, which `spec.image` is set to. An image that another job's
+/// pruning removed between `ensure` and the create is made again, once.
+pub(crate) fn create_warm(sandbox: &dyn Sandbox, warm: &dyn WarmImages, main: &Path, base: &str, uid: u32, spec: &mut SandboxSpec) -> Result<(), Stop> {
+    let mut again = true;
+    loop {
+        let tag = warm
+            .image(sandbox, main, base, spec.cpus, &spec.memory, uid)
+            .map_err(|why| if why == Stop::Interrupted.to_string() { Stop::Interrupted } else { Stop::Failed(why) })?;
+        spec.image = Some(tag.clone());
+        let Err(e) = sandbox.create(spec) else { return Ok(()) };
+        // A failed create may still have left something behind.
+        let _ = sandbox.remove(&spec.name);
+        if e == SandboxError::Interrupted {
+            return Err(Stop::Interrupted);
+        }
+        if !again || warm.exists(&tag) {
+            return Err(Stop::Failed(format!("the sandbox could not be created: {}", describe(&e))));
+        }
+        again = false;
+    }
+}
+
+/// The real `WarmImages`: the main checkout's git, and Docker's images.
+#[derive(Debug)]
+pub(crate) struct MainWarm<I> {
+    images: I,
+    /// The toolchain image (`[sandbox].image`).
+    toolchain: String,
+    /// `origin/<github.base>`.
+    main_ref: String,
+    /// The folder of Kiln's store: the same for every job on the host.
+    state_dir: PathBuf,
+}
+
+impl MainWarm<DockerCli<Process>> {
+    pub(crate) fn from_config(cfg: &Config) -> Result<Self, String> {
+        let state_dir = cfg.db_path.parent().ok_or("db_path is in no folder")?.to_path_buf();
+        Ok(Self::on_docker(sandbox_config(cfg)?.image.clone(), format!("origin/{}", cfg.github_base), state_dir))
+    }
+
+    pub(crate) fn on_docker(toolchain: String, main_ref: String, state_dir: PathBuf) -> Self {
+        MainWarm { images: DockerCli(Process), toolchain, main_ref, state_dir }
+    }
+}
+
+const SHELL: RealShell = RealShell { interrupted };
+
+impl<I: ImageStore + std::fmt::Debug> WarmImages for MainWarm<I> {
+    fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String> {
+        let host = |repo: &Path| GitHost { shell: &SHELL, repo: repo.to_path_buf() };
+        let head = match head {
+            Some(head) => head.to_string(),
+            None => host(workspace).rev_parse("HEAD").map_err(|e| format!("the workspace's head cannot be read: {e}"))?,
+        };
+        host(main).merge_base(&self.main_ref, &head).map_err(|e| format!("where {head} left {} cannot be found: {e}", self.main_ref))
+    }
+
+    fn image(&self, sandbox: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String> {
+        let git = GitHost { shell: &SHELL, repo: main.to_path_buf() };
+        let job = WarmJob {
+            git: &git,
+            rev: base,
+            main_ref: &self.main_ref,
+            toolchain: &self.toolchain,
+            cpus,
+            memory,
+            uid,
+            state_dir: &self.state_dir,
+            interrupted: &interrupted,
+        };
+        ensure(sandbox, &self.images, &job)
+    }
+
+    fn exists(&self, tag: &str) -> bool {
+        // An image that cannot be looked up is taken to be there: the create's own failure is then told.
+        self.images.exists(tag).unwrap_or(true)
+    }
+}
+
+/// How long a warm build may take, for the leases of jobs that may have to make one first (about 21 minutes was measured
+/// for the parts of one on 4 CPUs).
+pub(crate) const WARM_BUILD_TIME: Duration = Duration::from_secs(2 * 3600);
 
 /// What a warm image is made from and with.
 pub struct WarmJob<'a> {
@@ -487,7 +582,7 @@ fn build(sandbox: &dyn Sandbox, images: &dyn ImageStore, job: &WarmJob, commit: 
     let _destroy = Destroy { sandbox, name: &name };
     warm(sandbox, job, commit, &name).map_err(|why| match why {
         Stop::Interrupted => why.to_string(),
-        Stop::Failed(why) => format!("the warm image was not built: {why}"),
+        Stop::Failed(why) | Stop::Rejected(why) => format!("the warm image was not built: {why}"),
     })?;
     check_interrupt(job)?;
     // Recorded first, so that another build's pruning does not take the image for an old one; one that never appears
@@ -512,10 +607,6 @@ mod tests {
     use std::sync::Mutex;
 
     use kiln_core::sandbox::ExecOutput;
-
-    use crate::shared::shell::RealShell;
-
-    const SHELL: RealShell = RealShell { interrupted: || false };
 
     /// A main checkout with every key path and a source file.
     struct Main {
@@ -571,7 +662,7 @@ mod tests {
     }
 
     /// The sandbox and the image store, with one log of what both were asked.
-    #[derive(Default)]
+    #[derive(Default, Debug)]
     struct Fake {
         log: Mutex<Vec<String>>,
         /// The tags that exist.
@@ -668,6 +759,24 @@ mod tests {
         }
         fn get_file(&self, _name: &str, _src: &str, _max: u64) -> Result<Vec<u8>, SandboxError> {
             unreachable!("nothing is read out of a warm build")
+        }
+    }
+
+    impl ImageStore for &Fake {
+        fn id(&self, image: &str) -> Result<String, SandboxError> {
+            (**self).id(image)
+        }
+        fn exists(&self, tag: &str) -> Result<bool, SandboxError> {
+            (**self).exists(tag)
+        }
+        fn commit(&self, sandbox: &str, tag: &str) -> Result<(), SandboxError> {
+            (**self).commit(sandbox, tag)
+        }
+        fn tagged(&self, repo: &str) -> Result<Vec<String>, SandboxError> {
+            (**self).tagged(repo)
+        }
+        fn remove_image(&self, tag: &str) -> Result<(), SandboxError> {
+            (**self).remove_image(tag)
         }
     }
 
@@ -1015,6 +1124,46 @@ mod tests {
         let tag = warm(&fake, &main, state.path()).unwrap();
         let tags = fake.tags();
         assert!(tags.contains(&tag) && tags.len() == KEPT, "{tags:?}");
+    }
+
+    fn main_warm<'a>(fake: &'a Fake, state: &Path) -> MainWarm<&'a Fake> {
+        MainWarm { images: fake, toolchain: "kiln-toolchain:3".into(), main_ref: "main".into(), state_dir: state.to_path_buf() }
+    }
+
+    #[test]
+    fn a_jobs_base_is_where_its_head_left_main_as_main_has_it() {
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
+        let fork = main.head();
+        main.git(&["checkout", "-q", "-b", "work"]);
+        main.write("src/lib.rs", "two");
+        main.commit();
+        let head = main.head();
+        main.git(&["checkout", "-q", "main"]);
+        main.write("src/other.rs", "merged later");
+        main.commit();
+        let warm = main_warm(&fake, state.path());
+        let dir = main.dir.path();
+        assert_eq!(warm.base_of(dir, dir, Some(&head)).unwrap(), fork);
+        // With no head named, the workspace's own, whatever the refs of the workspace say main is.
+        let clone = tempfile::tempdir().unwrap();
+        main.git(&["clone", "-q", ".", clone.path().to_str().unwrap()]);
+        main.git(&["-C", clone.path().to_str().unwrap(), "checkout", "-q", &head]);
+        main.git(&["-C", clone.path().to_str().unwrap(), "update-ref", "refs/heads/main", &head]);
+        assert_eq!(warm.base_of(dir, clone.path(), None).unwrap(), fork);
+        assert!(warm.base_of(dir, dir, Some(&"f".repeat(40))).is_err());
+    }
+
+    #[test]
+    fn a_jobs_image_is_ensured_for_its_base_on_the_configured_main() {
+        let (main, state, fake) = (Main::new(), tempfile::tempdir().unwrap(), Fake::default());
+        let warm = main_warm(&fake, state.path());
+        let tag = warm.image(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap();
+        assert_eq!(tag, format!("kiln-warm:{}", main.key()));
+        assert!(warm.exists(&tag) && !warm.exists("kiln-warm:other"));
+        main.git(&["checkout", "-q", "-b", "work"]);
+        main.write("src/lib.rs", "two");
+        main.commit();
+        assert!(warm.image(&fake, main.dir.path(), &main.head(), 4, "8g", 2001).unwrap_err().contains("not a commit of main"));
     }
 
     #[test]

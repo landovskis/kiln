@@ -1,7 +1,11 @@
 //! The gate and app sandbox runner: the one place branch code runs for a code-flow issue. A job is a copy of the issue's
-//! workspace in a fresh Docker sandbox that first has the registries and a trusted provisioning script, then fetches the
-//! locked dependencies as the restricted user, then loses its network for good, and only then runs the trusted `gate.py`
-//! (or, for the app step, the job's command). Whatever happens, the sandbox is removed.
+//! workspace in a fresh sandbox made from the warm image of its base commit on main (`warm_image`). It first has the
+//! registries and a trusted provisioning script, then fetches the branch's dependencies as the restricted user
+//! (`fetch_dependencies`), then loses its network for good, and only then runs the trusted `gate.py` (or, for the app
+//! step, the job's command). Whatever happens, the sandbox is removed.
+//!
+//! What a branch chooses never runs while the network is open: Bazel runs programs while it fetches, so it fetches in a
+//! tree of main's commit into which only checked data of the branch is written (`check_fetch.py`).
 //!
 //! Fail closed: any failure before the gate run destroys the sandbox and answers `REFUSED gate sandbox: <why>` with
 //! exit 2; a failed `set_network(None)` means nothing from the branch runs at all. No secret is ever put in an
@@ -21,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, GateSandboxConfig, load};
 use crate::gates::cmd::{GateVerdict, verdict};
+use crate::gates::warm_image::{FETCH_TREE, MainWarm, WARM_BUILD_TIME, WarmImages, bazel_fetch, create_warm};
 use crate::proxy::DEFAULT_TUNNEL_PORT;
 use crate::sandbox::Caller;
 use crate::sandbox::claude_cmd::new_nonce;
@@ -34,10 +39,6 @@ use kiln_core::sandbox::{StaleInfra, Swept};
 pub const GATE_PREFIX: &str = "kiln-gate-";
 /// Where the clone is inside the sandbox: the path `provision.sh` expects.
 pub(crate) const CLONE: &str = "/work/repo";
-/// The station user's own cargo home (the image's is read-only to it): what the fetch downloads, the run reads.
-pub(crate) const CARGO_HOME: &str = "/home/station/.cargo";
-/// The image's rustup home, readable by every user.
-pub(crate) const RUSTUP_HOME: &str = "/opt/kiln/rustup";
 
 /// The root steps that put the workspace at `CLONE`. The clone `Sandbox::create` made of a plain repository is moved. A linked worktree
 /// is mounted read-only, and the sandbox's own clone is made from that mount: a copy of the worktree
@@ -55,8 +56,12 @@ pub(crate) const TILES_MOUNT: &str = "/opt/kiln/tiles";
 /// The trusted `gate.py`, run in place from the factory folder's mount: it imports its own siblings (`accept`, `ci`,
 /// `faults`), so a one-file copy would not run. `--main` tells it where CI's rules are.
 const GATE_PY: &str = "/opt/kiln/factory/scripts/gate.py";
-/// The toolchain the fetch is pinned to (provision.sh installs it), so a branch's `rust-toolchain.toml` cannot choose one.
-const TOOLCHAIN: &str = "stable";
+/// `check_fetch.py`, mounted read-only from the factory folder into every sandbox that fetches.
+pub(crate) const CHECKER: &str = "/opt/kiln/check_fetch.py";
+/// The lock the fetch wrote, which the branch's own is replaced by where its Bazel runs.
+const FETCHED_LOCK: &str = "/work/fetch/MODULE.bazel.lock";
+/// The line of the user's bazelrc after which Bazel downloads nothing.
+pub(crate) const NOFETCH: &str = "common --nofetch";
 const TRUSTED_HOME: &str = "/opt/kiln/home";
 pub(crate) const PROVISION_PATH: &str = "/opt/kiln/provision.sh";
 pub(crate) const BROWSERS: &str = "/opt/kiln/browsers";
@@ -64,10 +69,6 @@ pub(crate) const BROWSERS: &str = "/opt/kiln/browsers";
 const IN_DIR: &str = "/tmp/gate-in";
 const OUT_DIR: &str = "/tmp/gate-out";
 const FAULTS_PATH: &str = "/tmp/gate-in/faults.json";
-/// How the builds of a gate and of a station are made: as CI makes them, without debug info or incremental state. The sandbox is
-/// thrown away and no gate reads either, and with them the compiler needs more memory than the sandbox has.
-pub(crate) const BUILD_ENV: [(&str, &str); 3] = [("CARGO_INCREMENTAL", "0"), ("CARGO_PROFILE_DEV_DEBUG", "0"), ("CARGO_PROFILE_TEST_DEBUG", "0")];
-
 pub(crate) const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Provisioning installs packages and compiles tools; fetching downloads the locks' crates and packages.
 pub(crate) const PROVISION_TIMEOUT: Duration = Duration::from_secs(1800);
@@ -183,10 +184,10 @@ pub(crate) fn valid_job(job: &GateSandboxJob) -> Result<(), String> {
     Ok(())
 }
 
-/// How long a whole job may take when its gate may run `gate_timeout`: the provisioning, the fetch and the closing of the network come
-/// first. The caller's step lease must last this long, or a job still provisioning would read as dead and be started again.
+/// How long a whole job may take when its gate may run `gate_timeout`: a warm build (when the base commit has no image yet),
+/// the provisioning, the fetch and the closing of the network come first. The caller's step lease must last this long, or a job still provisioning would read as dead and be started again.
 pub fn lease_for(gate_timeout: Duration) -> Duration {
-    gate_timeout + PROVISION_TIMEOUT + FETCH_TIMEOUT + NETWORK_SLACK + Duration::from_secs(600)
+    gate_timeout + WARM_BUILD_TIME + PROVISION_TIMEOUT + FETCH_TIMEOUT + NETWORK_SLACK + Duration::from_secs(600)
 }
 
 /// The start time inside a gate sandbox's name (`kiln-gate-<epoch>-<fragment>`); `None` for any other.
@@ -246,16 +247,11 @@ impl Drop for Destroy<'_> {
     }
 }
 
-/// The environment of the fetch: `base_env` and the settings that a branch's configuration could otherwise change into a
-/// program to run. Residual (not neutralised): a `[source]`/`[patch]` in a `.cargo/config.toml` found above `/` (none), cargo's
-/// `[env]` and `[alias]` tables (a fetch uses no alias and builds nothing), and `rust-toolchain.toml` is overridden by
-/// `RUSTUP_TOOLCHAIN` only when `cargo` is a rustup proxy. The spelling of the cargo variables is from the cargo reference; not
-/// yet proven against a real cargo in a sandbox.
+/// The environment of the fetch: `base_env`, the proxy and npm's own settings, which a branch's files could otherwise
+/// change into a program to run.
 ///
 /// The fetch reaches the registries only through the proxy's tunnel (`HTTPS_PROXY`), and the database directly
-/// (`NO_PROXY`). cargo reads `HTTPS_PROXY` or `https_proxy`, npm's agent reads either spelling, and git (cargo's git
-/// dependencies with `CARGO_NET_GIT_FETCH_WITH_CLI`, npm's) goes through libcurl, which reads `https_proxy`/`HTTPS_PROXY`
-/// and `no_proxy`/`NO_PROXY`; curl reads only the lowercase `http_proxy`, so both spellings are set.
+/// (`NO_PROXY`). Bazel, npm's agent and git (through libcurl) read one spelling or the other, so both are set.
 pub(crate) fn fetch_env() -> Vec<(String, String)> {
     let mut env = base_env();
     let proxy = format!("http://{PROXY_CONTAINER}:{DEFAULT_TUNNEL_PORT}");
@@ -265,17 +261,7 @@ pub(crate) fn fetch_env() -> Vec<(String, String)> {
     for key in ["NO_PROXY", "no_proxy"] {
         env.push((key.to_string(), POSTGRES_CONTAINER.to_string()));
     }
-    for (key, value) in [
-        ("CARGO_BUILD_RUSTC", "rustc"),
-        ("CARGO_BUILD_RUSTC_WRAPPER", ""),
-        ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", ""),
-        ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
-        ("CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS", "cargo:token"),
-        ("RUSTUP_TOOLCHAIN", TOOLCHAIN),
-        ("npm_config_git", "/usr/bin/git"),
-    ] {
-        env.push((key.to_string(), value.to_string()));
-    }
+    env.push(("npm_config_git".to_string(), "/usr/bin/git".to_string()));
     env.push(("npm_config_userconfig".to_string(), format!("{TRUSTED_HOME}/npmrc")));
     env.push(("npm_config_globalconfig".to_string(), format!("{TRUSTED_HOME}/npmrc-global")));
     env
@@ -290,8 +276,6 @@ pub(crate) fn base_env() -> Vec<(String, String)> {
     vec![
         ("HOME".to_string(), HOME.to_string()),
         ("PLAYWRIGHT_BROWSERS_PATH".to_string(), BROWSERS.to_string()),
-        ("CARGO_HOME".to_string(), CARGO_HOME.to_string()),
-        ("RUSTUP_HOME".to_string(), RUSTUP_HOME.to_string()),
         ("XDG_RUNTIME_DIR".to_string(), RUNTIME_DIR.to_string()),
     ]
 }
@@ -312,13 +296,15 @@ fn has_magic(name: &str, bytes: &[u8]) -> bool {
 pub(crate) enum Stop {
     Interrupted,
     Failed(String),
+    /// `check_fetch.py` refused the branch: its `FAIL fetch:` line.
+    Rejected(String),
 }
 
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Stop::Interrupted => f.write_str("interrupted"),
-            Stop::Failed(why) => f.write_str(why),
+            Stop::Failed(why) | Stop::Rejected(why) => f.write_str(why),
         }
     }
 }
@@ -369,7 +355,7 @@ pub(crate) fn must_reach_database(sandbox: &dyn Sandbox, name: &str) -> Result<(
     let ask = argv(&["pg_isready", "-q", "-h", POSTGRES_CONTAINER, "-p", &POSTGRES_PORT.to_string(), "-t", DATABASE_WAIT]);
     must(sandbox, name, ExecUser::Root, &[], None, &ask, SETUP_TIMEOUT).map(drop).map_err(|why| match why {
         Stop::Failed(why) => Stop::Failed(format!("the sandbox's database cannot be reached: {why}")),
-        interrupted => interrupted,
+        other => other,
     })
 }
 
@@ -390,41 +376,88 @@ pub(crate) fn must_provision(sandbox: &dyn Sandbox, name: &str, role: &str) -> R
     }
 }
 
-/// The fetch step, shared with the provisioned model sandboxes: no package code runs, and no configuration of the branch is
-/// read. The branch's own `.npmrc` files are deliberately ignored (removed here as root: a `git=` setting would run a program for
-/// a git dependency); cargo and rustup are cut off by the working directory (`/`, so nothing is found above it), the environment
-/// (which beats a project's configuration) and the manifest and prefix paths. See `fetch_env` for what stays. The error is the
-/// refusal's reason.
-pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32) -> Result<(), Stop> {
-    let clean = vec!["find".to_string(), CLONE.to_string(), "-name".into(), ".npmrc".into(), "-delete".into()];
-    must(sandbox, name, ExecUser::Root, &[], None, &clean, SETUP_TIMEOUT).map_err(|why| match why {
-        Stop::Failed(why) => Stop::Failed(format!("setup failed: {why}")),
-        interrupted => interrupted,
-    })?;
-    let fetch_env = fetch_env();
-    let manifest = format!("{CLONE}/Cargo.toml");
-    let prefix = format!("{CLONE}/tests/e2e");
-    // The root's packages as well as the browser tests': `scripts/build.sh` needs the root's (maplibre-gl).
-    let fetch = [
-        argv(&["cargo", "fetch", "--locked", "--manifest-path", &manifest]),
-        argv(&["npm", "ci", "--ignore-scripts", "--prefix", &prefix]),
-        argv(&["npm", "ci", "--ignore-scripts", "--prefix", CLONE]),
-    ];
-    for command in &fetch {
-        if interrupted() {
-            return Err(Stop::Interrupted);
-        }
-        must(sandbox, name, ExecUser::Uid(uid), &fetch_env, Some("/"), command, FETCH_TIMEOUT).map_err(|why| match why {
-            Stop::Failed(why) => Stop::Failed(format!("the fetch step failed: {why}")),
-            interrupted => interrupted,
-        })?;
+/// The mount of the checker: the one file of the factory folder a model station's sandbox sees.
+pub(crate) fn checker_mount(factory: &Path) -> (PathBuf, String) {
+    (factory.join("scripts/check_fetch.py"), CHECKER.to_string())
+}
+
+/// Runs `check_fetch.py` as the restricted user. It is Kiln's own and judges the branch: exit 1 with a `FAIL fetch:` line
+/// is its refusal, any other failure says nothing about the branch.
+fn checker(sandbox: &dyn Sandbox, name: &str, uid: u32, args: &[&str]) -> Result<(), Stop> {
+    let command = argv(&[&["python3", "-I", CHECKER], args].concat());
+    match sandbox.exec(name, ExecUser::Uid(uid), &base_env(), Some("/"), &command, FETCH_TIMEOUT) {
+        Ok(output) if output.status == 0 => Ok(()),
+        Ok(output) => match output.stdout.lines().next().filter(|line| output.status == 1 && line.starts_with("FAIL fetch: ")) {
+            Some(line) => Err(Stop::Rejected(line.chars().filter(|c| !c.is_control()).take(REASON_CHARS).collect())),
+            None => Err(Stop::Failed(format!("check_fetch.py exited {}", output.status))),
+        },
+        Err(SandboxError::Interrupted) => Err(Stop::Interrupted),
+        Err(e) => Err(Stop::Failed(format!("check_fetch.py: {}", describe(&e)))),
     }
-    Ok(())
+}
+
+/// The fetch step of a gate, an app and a model station's sandbox alike, with the network open. `base` is the job's base
+/// commit on main. The order is what keeps the branch from choosing what runs:
+///
+/// 1. `npm ci --ignore-scripts` on the branch's own files: no package code runs. Its `.npmrc` files are removed first
+///    (a `git=` setting would run a program for a git dependency), and the working directory is `/`.
+/// 2. `check_fetch.py` writes the fetch tree: main's commit with the branch's crate specs and locks, checked and written
+///    anew. No Bazel runs in the branch's tree.
+/// 3. `bazel mod deps` there, which resolves and runs no crate's patch, then `--verify`: a lock that was resolved anew
+///    (a forgotten repin) never reaches a patch script unchecked.
+/// 4. The fetch of every configuration (`bazel_fetch`), then `--verify` again.
+pub(crate) fn fetch_dependencies(sandbox: &dyn Sandbox, name: &str, uid: u32, base: &str) -> Result<(), Stop> {
+    let setup = |command: &[String]| {
+        must(sandbox, name, ExecUser::Root, &[], None, command, SETUP_TIMEOUT).map_err(|why| match why {
+            Stop::Failed(why) => Stop::Failed(format!("setup failed: {why}")),
+            other => other,
+        })
+    };
+    let fetching = |why: Stop| match why {
+        Stop::Failed(why) => Stop::Failed(format!("the fetch step failed: {why}")),
+        other => other,
+    };
+    let go = || if interrupted() { Err(Stop::Interrupted) } else { Ok(()) };
+    setup(&argv(&["find", CLONE, "-name", ".npmrc", "-delete"]))?;
+    let env = fetch_env();
+    let restricted = |env: &[(String, String)], workdir: &str, command: &[String]| {
+        go()?;
+        must(sandbox, name, ExecUser::Uid(uid), env, Some(workdir), command, FETCH_TIMEOUT).map(drop).map_err(fetching)
+    };
+    // The root's packages as well as the browser tests': `scripts/build.sh` needs the root's (maplibre-gl).
+    for prefix in [format!("{CLONE}/tests/e2e"), CLONE.to_string()] {
+        restricted(&env, "/", &argv(&["npm", "ci", "--ignore-scripts", "--prefix", &prefix]))?;
+    }
+    // `/work` is root's: the checker wants its folder there, absent or empty.
+    setup(&argv(&["mkdir", "-p", FETCH_TREE]))?;
+    setup(&argv(&["chown", &format!("{uid}:{uid}"), FETCH_TREE]))?;
+    go()?;
+    checker(sandbox, name, uid, &["--repo", CLONE, "--base", base, "--out", FETCH_TREE]).map_err(fetching)?;
+    let verify = || checker(sandbox, name, uid, &["--verify", FETCH_TREE]).map_err(fetching);
+    restricted(&env, FETCH_TREE, &argv(&["bazel", "mod", "deps"]))?;
+    verify()?;
+    go()?;
+    bazel_fetch(sandbox, name, uid, &env, FETCH_TREE).map_err(fetching)?;
+    verify()
+}
+
+/// Adds `lines` to the restricted user's bazelrc, as that user. None of them holds a quote.
+pub(crate) fn add_to_bazelrc(sandbox: &dyn Sandbox, name: &str, uid: u32, lines: &[&str]) -> Result<(), Stop> {
+    let quoted: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+    let script = format!("printf '%s\\n' {} >> {HOME}/.bazelrc", quoted.join(" "));
+    must(sandbox, name, ExecUser::Uid(uid), &base_env(), Some("/"), &argv(&["sh", "-c", &script]), SETUP_TIMEOUT).map(drop)
 }
 
 /// Runs one job. Every step is a call of `sandbox`; see the module's text for the order. `infra` is the stale sweep's part
 /// beside the sandboxes.
-pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxConfig, job: &GateSandboxJob, now: &dyn Fn() -> i64) -> JobResult {
+pub(crate) fn run_job(
+    sandbox: &dyn Sandbox,
+    infra: &dyn StaleInfra,
+    warm: &dyn WarmImages,
+    cfg: &GateSandboxConfig,
+    job: &GateSandboxJob,
+    now: &dyn Fn() -> i64,
+) -> JobResult {
     if let Err(why) = valid_job(job) {
         return refused(&why);
     }
@@ -447,7 +480,12 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         Err(why) => return refused(&why),
     };
 
-    let spec = SandboxSpec {
+    // The fetch and the image are of where the head left main: never `job.base`, which may be a commit of the branch.
+    let base = match warm.base_of(&job.main, &job.workspace, Some(&job.head)) {
+        Ok(base) => base,
+        Err(why) => return refused(&why),
+    };
+    let mut spec = SandboxSpec {
         name: name.clone(),
         source_repo: job.workspace.clone(),
         cpus: cfg.cpus,
@@ -457,15 +495,14 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
             (job.main.clone(), MAIN_MOUNT.to_string()),
             (job.factory.clone(), FACTORY_MOUNT.to_string()),
             (cfg.tiles_dir.clone(), TILES_MOUNT.to_string()),
+            checker_mount(&job.factory),
         ],
         image: None,
         caller: Caller::gate(&job.issue, &job.step),
         database: true,
     };
-    if let Err(e) = sandbox.create(&spec) {
-        // A failed create may still have left something behind.
-        let _ = sandbox.remove(&name);
-        return refused(&format!("the sandbox could not be created: {}", describe(&e)));
+    if let Err(why) = create_warm(sandbox, warm, &job.main, &base, job.restricted_uid, &mut spec) {
+        return refused(&why.to_string());
     }
     // Removing the sandbox drops its database too.
     let _destroy = Destroy { sandbox, name: name.clone() };
@@ -486,8 +523,8 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
     // The workspace's clone is put at CLONE, where provision.sh knows it (`place_workspace`). No model credential is copied.
     let mut setup: Vec<Vec<String>> = vec![argv(&["mkdir", "-p", "/work"])];
     setup.extend(place_workspace(&job.workspace));
+    // The warm image holds the restricted user and its home.
     setup.extend([
-        vec!["useradd".into(), "-u".into(), uid.to_string(), "-m".into(), "-d".into(), HOME.into(), "-s".into(), "/bin/sh".into(), "station".into()],
         vec!["git".into(), "config".into(), "--file".into(), format!("{HOME}/.gitconfig"), "safe.directory".into(), CLONE.into()],
         vec!["chown".into(), "-h".into(), owner.clone(), format!("{HOME}/.gitconfig")],
         argv(&["mkdir", "-p", IN_DIR, OUT_DIR]),
@@ -532,8 +569,10 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         }
     }
 
-    if let Err(why) = fetch_dependencies(sandbox, name, uid) {
-        return refused(&why.to_string());
+    match fetch_dependencies(sandbox, name, uid, &base) {
+        Ok(()) => {}
+        Err(Stop::Rejected(line)) => return JobResult { exit: 1, out: format!("{line}\n"), files: vec![], dropped: vec![] },
+        Err(why) => return refused(&why.to_string()),
     }
 
     if interrupted() {
@@ -542,6 +581,16 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
     // No network from here on. If this cannot be shown, nothing from the branch runs.
     if let Err(e) = sandbox.set_network(name, &Network::None) {
         return refused(&format!("the network could not be closed: {}", describe(&e)));
+    }
+    if let Err(why) = add_to_bazelrc(sandbox, name, uid, &[NOFETCH]) {
+        return refused(&format!("the fetch step failed: {why}"));
+    }
+    // The app's command takes no `--lockfile`: the fetch's lock is put in the clone.
+    if job.command.is_some() {
+        let copy = argv(&["cp", "--remove-destination", FETCHED_LOCK, &format!("{CLONE}/MODULE.bazel.lock")]);
+        if let Err(why) = must(sandbox, name, restricted, &env, Some("/"), &copy, SETUP_TIMEOUT) {
+            return refused(&format!("the fetched lock could not be placed: {why}"));
+        }
     }
     if let Some(bytes) = &faults
         && let Err(e) = sandbox.put_file(name, FAULTS_PATH, bytes)
@@ -559,11 +608,10 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
     let mut run_env = base_env();
     run_env.push(("DATABASE_URL".to_string(), url));
     run_env.push(("E2E_PORT".to_string(), job.port.to_string()));
-    run_env.extend(BUILD_ENV.map(|(key, value)| (key.to_string(), value.to_string())));
     let command = match &job.command {
         Some(command) => command.clone(),
         None => {
-            let mut c = argv(&["python3", GATE_PY, &job.step, "--main", MAIN_MOUNT, "--repo", CLONE, "--base", &job.base]);
+            let mut c = argv(&["python3", GATE_PY, &job.step, "--main", MAIN_MOUNT, "--repo", CLONE, "--base", &job.base, "--lockfile", FETCHED_LOCK]);
             if let Some(red) = &job.red {
                 c.extend(["--red".to_string(), red.clone()]);
             }
@@ -697,9 +745,9 @@ fn finish(result: JobResult, out_dir: &Path) -> (String, Vec<String>, i32) {
 pub fn run_cli(args: &[String]) -> Result<bool, String> {
     let prepared = prepare(args).and_then(|(job, gate, cfg)| {
         let (sandbox, stale) = backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?;
-        Ok((job, gate, sandbox, stale))
+        Ok((job, gate, sandbox, stale, MainWarm::from_config(&cfg)?))
     });
-    let (job, gate, sandbox, stale) = match prepared {
+    let (job, gate, sandbox, stale, warm) = match prepared {
         Ok(prepared) => prepared,
         Err(why) => {
             print!("{}", refused(&why).out);
@@ -708,7 +756,7 @@ pub fn run_cli(args: &[String]) -> Result<bool, String> {
     };
     install_signal_handlers();
     let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0);
-    let result = run_job(&sandbox, &stale, &gate, &job, &now);
+    let result = run_job(&sandbox, &stale, &warm, &gate, &job, &now);
     let (stdout, stderr, exit) = finish(result, &job.out_dir);
     print!("{stdout}");
     for line in &stderr {
@@ -750,6 +798,10 @@ mod tests {
         SweepInfra,
         /// The sandbox's database URL was asked for.
         DatabaseUrl(String),
+        /// The base commit was asked for: the main checkout, the workspace and the head.
+        BaseOf(PathBuf, PathBuf, Option<String>),
+        /// The warm image of a commit was asked for.
+        Ensure(String),
     }
 
     struct Fake {
@@ -765,6 +817,16 @@ mod tests {
         provision_fails: Option<(i32, String)>,
         /// What `pg_isready` answers.
         database_ready: Result<i32, SandboxError>,
+        /// A command whose words hold this text answers with the status and standard output; `after` earlier matches succeed.
+        fails: Option<(&'static str, i32, &'static str)>,
+        after: usize,
+        matched: std::cell::Cell<usize>,
+        /// The image tags `ensure` gives, one per call (the last repeats), or why it cannot.
+        image: Result<Vec<&'static str>, &'static str>,
+        /// The images that are there when a failed create is looked into.
+        present: Vec<&'static str>,
+        /// How many creates fail.
+        create_fails: std::cell::Cell<usize>,
     }
 
     impl Fake {
@@ -779,6 +841,12 @@ mod tests {
                 files: HashMap::new(),
                 provision_fails: None,
                 database_ready: Ok(0),
+                fails: None,
+                after: 0,
+                matched: std::cell::Cell::new(0),
+                image: Ok(vec![TAG]),
+                present: vec![TAG],
+                create_fails: std::cell::Cell::new(0),
             }
         }
         fn calls(&self) -> Vec<Call> {
@@ -789,6 +857,10 @@ mod tests {
     impl Sandbox for Fake {
         fn create(&self, spec: &SandboxSpec) -> Result<(), SandboxError> {
             self.calls.borrow_mut().push(Call::Create(spec.clone()));
+            if self.create_fails.get() > 0 {
+                self.create_fails.set(self.create_fails.get() - 1);
+                return Err(SandboxError::Failed("No such image".into()));
+            }
             Ok(())
         }
         fn set_network(&self, _: &str, network: &Network) -> Result<(), SandboxError> {
@@ -806,7 +878,19 @@ mod tests {
         ) -> Result<ExecOutput, SandboxError> {
             self.calls.borrow_mut().push(Call::Exec { user, env: env.to_vec(), workdir: workdir.map(String::from), argv: argv.to_vec() });
             let ok = |stdout: &str| Ok(ExecOutput { status: 0, stdout: stdout.into(), stderr: String::new() });
+            if let Some((part, status, stdout)) = self.fails
+                && argv.join(" ").contains(part)
+            {
+                self.matched.set(self.matched.get() + 1);
+                if self.matched.get() > self.after {
+                    return Ok(ExecOutput { status, stdout: stdout.into(), stderr: "boom".into() });
+                }
+            }
             match argv.first().map(String::as_str).unwrap_or("") {
+                "bazel" if argv.get(1).map(String::as_str) == Some("query") => {
+                    let hub = argv[2].split('@').nth(1).unwrap().split('/').next().unwrap();
+                    ok(&format!("@{hub}//:serde\n"))
+                }
                 "bash" => match &self.provision_fails {
                     Some((status, stderr)) => Ok(ExecOutput { status: *status, stdout: String::new(), stderr: stderr.clone() }),
                     None => ok("provision: noise\n"),
@@ -815,7 +899,7 @@ mod tests {
                     ok(&format!("{}\n", self.head))
                 }
                 "pg_isready" => self.database_ready.clone().map(|status| ExecOutput { status, stdout: String::new(), stderr: String::new() }),
-                "python3" => self.gate.clone(),
+                "python3" if argv.iter().any(|a| a == GATE_PY) => self.gate.clone(),
                 "echo" => self.gate.clone(),
                 _ => ok(""),
             }
@@ -839,6 +923,35 @@ mod tests {
         fn database_url(&self, name: &str) -> Result<String, SandboxError> {
             self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
             self.database.clone()
+        }
+    }
+
+    const TAG: &str = "kiln-warm:one";
+    /// The commit of main the fake says the branch forked from.
+    const FORK: &str = "5555555555555555555555555555555555555555";
+
+    impl WarmImages for Fake {
+        fn base_of(&self, main: &Path, workspace: &Path, head: Option<&str>) -> Result<String, String> {
+            self.calls.borrow_mut().push(Call::BaseOf(main.into(), workspace.into(), head.map(String::from)));
+            Ok(FORK.into())
+        }
+        fn image(&self, _: &dyn Sandbox, main: &Path, base: &str, cpus: u32, memory: &str, uid: u32) -> Result<String, String> {
+            assert_eq!((main, cpus, memory, uid), (Path::new("/srv/main"), 4, "8g", 2001));
+            let asked = self.calls().iter().filter(|c| matches!(c, Call::Ensure(_))).count();
+            self.calls.borrow_mut().push(Call::Ensure(base.into()));
+            match &self.image {
+                Ok(tags) => Ok(tags[asked.min(tags.len() - 1)].to_string()),
+                Err(why) => Err(why.to_string()),
+            }
+        }
+        fn exists(&self, tag: &str) -> bool {
+            self.present.contains(&tag)
+        }
+    }
+
+    impl std::fmt::Debug for Fake {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Fake")
         }
     }
 
@@ -899,11 +1012,27 @@ mod tests {
     }
 
     fn run(fake: &Fake, env: &Env, job: &GateSandboxJob) -> JobResult {
-        run_job(fake, fake, &env.cfg, job, &|| 1_800_000_000)
+        run_job(fake, fake, fake, &env.cfg, job, &|| 1_800_000_000)
     }
 
     fn index_of(calls: &[Call], pred: impl Fn(&Call) -> bool) -> usize {
         calls.iter().position(pred).expect("the call is there")
+    }
+
+    fn is_gate(call: &Call) -> bool {
+        matches!(call, Call::Exec { argv, .. } if argv.iter().any(|a| a == GATE_PY))
+    }
+
+    /// The commands and the network changes, in order, as text.
+    fn words(calls: &[Call]) -> Vec<String> {
+        calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::Exec { argv, .. } => Some(argv.join(" ")),
+                Call::SetNetwork(Network::None) => Some("network None".to_string()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn is_exec(call: &Call, first: &str) -> bool {
@@ -962,12 +1091,12 @@ mod tests {
         let calls = fake.calls();
         let create = index_of(&calls, |c| matches!(c, Call::Create(_)));
         let provision = index_of(&calls, |c| is_exec(c, "bash"));
-        let fetch = index_of(&calls, |c| is_exec(c, "cargo"));
+        let fetch = index_of(&calls, |c| is_exec(c, "bazel"));
         let npm = index_of(&calls, |c| is_exec(c, "npm"));
         let deny = index_of(&calls, |c| *c == Call::SetNetwork(Network::None));
-        let gate = index_of(&calls, |c| is_exec(c, "python3"));
+        let gate = index_of(&calls, is_gate);
         let remove = calls.iter().rposition(|c| matches!(c, Call::Remove(_))).unwrap();
-        assert!(create < provision && provision < fetch && fetch < npm && npm < deny && deny < gate && gate < remove, "{calls:?}");
+        assert!(create < provision && provision < npm && npm < fetch && fetch < deny && deny < gate && gate < remove, "{calls:?}");
         assert_eq!(remove, calls.len() - 1, "nothing after the destroy");
         let Call::Create(spec) = &calls[create] else { unreachable!() };
         assert_eq!(spec.network, Network::Registries(env.cfg.registries.clone()));
@@ -977,7 +1106,8 @@ mod tests {
             vec![
                 ("/srv/main".into(), MAIN_MOUNT.to_string()),
                 ("/srv/factory".into(), "/opt/kiln/factory".to_string()),
-                ("/srv/tiles".into(), TILES_MOUNT.to_string())
+                ("/srv/tiles".into(), TILES_MOUNT.to_string()),
+                ("/srv/factory/scripts/check_fetch.py".into(), CHECKER.to_string())
             ]
         );
         assert!(spec.name.starts_with(GATE_PREFIX), "{}", spec.name);
@@ -1011,7 +1141,7 @@ mod tests {
         assert_eq!(result.exit, 2);
         assert!(result.out.starts_with("REFUSED gate sandbox: the network could not be closed"), "{}", result.out);
         let calls = fake.calls();
-        assert!(!calls.iter().any(|c| is_exec(c, "python3")), "{calls:?}");
+        assert!(!calls.iter().any(is_gate), "{calls:?}");
         assert!(!calls.iter().any(|c| matches!(c, Call::Get(_))), "nothing is read out of it");
         assert!(matches!(calls.last(), Some(Call::Remove(_))), "and it is destroyed");
     }
@@ -1026,7 +1156,11 @@ mod tests {
             run(&fake, &env, &job);
             let calls = fake.calls();
             let ready = index_of(&calls, |c| is_exec(c, "pg_isready"));
-            assert!(index_of(&calls, |c| *c == Call::SetNetwork(Network::None)) < ready && ready < index_of(&calls, |c| is_exec(c, program)), "{calls:?}");
+            assert!(
+                index_of(&calls, |c| *c == Call::SetNetwork(Network::None)) < ready
+                    && ready < index_of(&calls, |c| if program == "python3" { is_gate(c) } else { is_exec(c, program) }),
+                "{calls:?}"
+            );
             let Call::Exec { env: ready_env, argv, .. } = &calls[ready] else { unreachable!() };
             assert!(ready_env.is_empty() && argv.contains(&"kiln-postgres".to_string()) && !argv.iter().any(|a| a.contains("postgres://")), "{argv:?}");
             for (answer, says) in [
@@ -1037,7 +1171,7 @@ mod tests {
                 let fake = Fake { database_ready: answer, ..Fake::new() };
                 let result = run(&fake, &env, &job);
                 assert_eq!((result.exit, result.out), (2, format!("REFUSED gate sandbox: {says}\n")));
-                assert!(!fake.calls().iter().any(|c| is_exec(c, program)), "the gate never ran");
+                assert!(!fake.calls().iter().any(|c| if program == "python3" { is_gate(c) } else { is_exec(c, program) }), "the gate never ran");
                 assert!(matches!(fake.calls().last(), Some(Call::Remove(_))));
             }
         }
@@ -1064,30 +1198,12 @@ mod tests {
         j.proved = Some("fedcba9".into());
         run(&fake, &env, &j);
         let calls = fake.calls();
-        let Some(Call::Exec { user, env: run_env, argv, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        let Some(Call::Exec { user, env: run_env, argv, .. }) = calls.iter().find(|c| is_gate(c)) else { panic!("{calls:?}") };
         assert_eq!(*user, ExecUser::Uid(2001));
         let mut keys: Vec<&str> = run_env.iter().map(|(k, _)| k.as_str()).collect();
         keys.sort();
-        assert_eq!(
-            keys,
-            [
-                "CARGO_HOME",
-                "CARGO_INCREMENTAL",
-                "CARGO_PROFILE_DEV_DEBUG",
-                "CARGO_PROFILE_TEST_DEBUG",
-                "DATABASE_URL",
-                "E2E_PORT",
-                "HOME",
-                "PLAYWRIGHT_BROWSERS_PATH",
-                "RUSTUP_HOME",
-                "XDG_RUNTIME_DIR"
-            ]
-        );
+        assert_eq!(keys, ["DATABASE_URL", "E2E_PORT", "HOME", "PLAYWRIGHT_BROWSERS_PATH", "XDG_RUNTIME_DIR"]);
         let get = |k: &str| run_env.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
-        // Built as CI builds it: full debug info takes the compiler past the sandbox's memory.
-        for key in ["CARGO_INCREMENTAL", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"] {
-            assert_eq!(get(key), Some("0"), "{key}");
-        }
         // `just` writes a scripted recipe into the runtime folder, so it is one in the user's home.
         assert_eq!(get("XDG_RUNTIME_DIR"), Some("/home/station/.run"));
         assert_eq!(get("DATABASE_URL"), Some(URL));
@@ -1099,7 +1215,7 @@ mod tests {
         // Root runs only the setup, provision and the chown; every fetch and git command is the restricted user's.
         for c in &calls {
             if let Call::Exec { user: ExecUser::Root, argv, .. } = c {
-                assert!(["mkdir", "mv", "useradd", "git", "chown", "bash", "find", "pg_isready"].contains(&argv[0].as_str()), "{argv:?}");
+                assert!(["mkdir", "mv", "git", "chown", "bash", "find", "pg_isready"].contains(&argv[0].as_str()), "{argv:?}");
                 assert!(argv[0] != "git" || argv.contains(&"--file".to_string()), "root git only writes the user's gitconfig: {argv:?}");
             }
         }
@@ -1174,7 +1290,7 @@ mod tests {
         std::fs::write(t.faults_file.as_ref().unwrap(), "{}").unwrap();
         run(&fake, &env, &t);
         let calls = fake.calls();
-        let Some(Call::Exec { argv, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        let Some(Call::Exec { argv, .. }) = calls.iter().find(|c| is_gate(c)) else { panic!("{calls:?}") };
         assert!(argv.contains(&"--brief".to_string()), "{argv:?}");
         assert!(argv.windows(2).any(|w| w == ["--report", &format!("{OUT_DIR}/full-report.txt")]), "{argv:?}");
         // Only the tests gate has a report, and it must be an output.
@@ -1236,7 +1352,7 @@ mod tests {
         let result = run(&fake, &env, &j);
         assert_eq!(result.exit, 0);
         let calls = fake.calls();
-        assert!(!calls.iter().any(|c| is_exec(c, "python3")));
+        assert!(!calls.iter().any(is_gate));
         let Some(Call::Exec { user, env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "echo")) else { panic!("{calls:?}") };
         assert_eq!(*user, ExecUser::Uid(2001));
         assert!(run_env.iter().any(|(k, _)| k == "DATABASE_URL") && run_env.iter().any(|(k, _)| k == "E2E_PORT"));
@@ -1274,11 +1390,11 @@ mod tests {
         assert_eq!(calls.iter().filter(|c| matches!(c, Call::DatabaseUrl(_))).count(), 1);
         assert!(calls.contains(&Call::DatabaseUrl(spec.name.clone())), "{calls:?}");
         // provision.sh makes no database: its output is not read for one, and only the gate's run gets the URL.
-        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_gate(c)) else { panic!("{calls:?}") };
         assert!(run_env.contains(&("DATABASE_URL".to_string(), URL.to_string())));
         for call in &calls {
             if let Call::Exec { argv, env, .. } = call
-                && argv[0] != "python3"
+                && !argv.iter().any(|a| a == GATE_PY)
             {
                 assert!(env.iter().all(|(k, v)| k != "DATABASE_URL" && !v.contains("postgres://")), "{argv:?}");
             }
@@ -1322,27 +1438,165 @@ mod tests {
     }
 
     #[test]
-    fn the_fetch_goes_through_the_proxy() {
+    fn the_jobs_sandbox_is_the_warm_image_of_its_fork_from_main() {
+        let env = env();
+        // The base a job names is the gate's: a rejection round's is a commit of the branch, which never chooses what is fetched.
+        for job in [job("red"), GateSandboxJob { base: "abcdef0123".into(), ..job("green") }] {
+            let fake = Fake::new();
+            run(&fake, &env, &job);
+            let calls = fake.calls();
+            assert!(calls.contains(&Call::BaseOf("/srv/main".into(), job.workspace.clone(), Some(HEAD.into()))), "{calls:?}");
+            assert!(index_of(&calls, |c| *c == Call::Ensure(FORK.into())) < index_of(&calls, |c| matches!(c, Call::Create(_))));
+            let Some(Call::Create(spec)) = calls.iter().find(|c| matches!(c, Call::Create(_))) else { panic!("no create") };
+            assert_eq!(spec.image.as_deref(), Some(TAG));
+            let checker = words(&calls).into_iter().find(|w| w.contains("--out")).expect("the checker runs");
+            assert_eq!(checker, format!("python3 -I {CHECKER} --repo {CLONE} --base {FORK} --out {FETCH_TREE}"));
+        }
+    }
+
+    #[test]
+    fn an_image_that_is_gone_at_the_create_is_made_once_more() {
+        let env = env();
+        let fake = Fake { image: Ok(vec!["kiln-warm:gone", TAG]), create_fails: 1.into(), ..Fake::new() };
+        assert_eq!(run(&fake, &env, &job("red")).exit, 0);
+        let images: Vec<Option<String>> = fake.calls().into_iter().filter_map(|c| if let Call::Create(s) = c { Some(s.image) } else { None }).collect();
+        assert_eq!(images, [Some("kiln-warm:gone".to_string()), Some(TAG.to_string())]);
+        // Only once; and a create that failed with its image there is not repeated.
+        for (fake, creates) in [(Fake { present: vec![], create_fails: 2.into(), ..Fake::new() }, 2), (Fake { create_fails: 1.into(), ..Fake::new() }, 1)] {
+            let result = run(&fake, &env, &job("red"));
+            assert!(result.out.starts_with("REFUSED gate sandbox: the sandbox could not be created"), "{}", result.out);
+            assert_eq!(fake.calls().iter().filter(|c| matches!(c, Call::Create(_))).count(), creates);
+            assert!(!fake.calls().iter().any(|c| matches!(c, Call::Exec { .. })));
+        }
+        // No image, no sandbox.
+        let fake = Fake { image: Err("the warm image was not built: boom"), ..Fake::new() };
+        let result = run(&fake, &env, &job("red"));
+        assert_eq!(result.out, "REFUSED gate sandbox: the warm image was not built: boom\n");
+        assert!(!fake.calls().iter().any(|c| matches!(c, Call::Create(_))));
+    }
+
+    #[test]
+    fn the_fetch_is_checked_resolved_verified_and_only_then_downloads() {
         let (fake, env) = (Fake::new(), env());
-        run(&fake, &env, &job("red"));
-        let fetches: Vec<Call> = fake.calls().into_iter().filter(|c| is_exec(c, "cargo") || is_exec(c, "npm")).collect();
-        assert_eq!(fetches.len(), 3);
-        for call in &fetches {
-            let Call::Exec { env, .. } = call else { unreachable!() };
-            for (key, value) in [
-                ("HTTPS_PROXY", "http://kiln-proxy:3128"),
-                ("https_proxy", "http://kiln-proxy:3128"),
-                ("NO_PROXY", "kiln-postgres"),
-                ("no_proxy", "kiln-postgres"),
-                ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
-            ] {
-                assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
+        assert_eq!(run(&fake, &env, &job("red")).exit, 0);
+        let calls = fake.calls();
+        let list = words(&calls);
+        let verify = format!("python3 -I {CHECKER} --verify {FETCH_TREE}");
+        let order = [
+            format!("find {CLONE} -name .npmrc -delete"),
+            format!("npm ci --ignore-scripts --prefix {CLONE}/tests/e2e"),
+            format!("npm ci --ignore-scripts --prefix {CLONE}"),
+            format!("mkdir -p {FETCH_TREE}"),
+            format!("chown 2001:2001 {FETCH_TREE}"),
+            format!("python3 -I {CHECKER} --repo {CLONE} --base {FORK} --out {FETCH_TREE}"),
+            "bazel mod deps".into(),
+            verify.clone(),
+            "bazel fetch //... @crates//... @crates_web//... @crates_server//...".into(),
+            "bazel build --nobuild --target_pattern_file=/opt/kiln/labels/host".into(),
+            "bazel build --nobuild --platforms=//bazel/triples:wasm --target_pattern_file=/opt/kiln/labels/web".into(),
+            verify,
+            "network None".into(),
+            "sh -c printf '%s\\n' 'common --nofetch' >> /home/station/.bazelrc".into(),
+        ];
+        let mut from = 0;
+        for step in &order {
+            from += 1 + list[from..].iter().position(|w| w == step).unwrap_or_else(|| panic!("{step} is not in order in {list:#?}"));
+        }
+        assert!(from < list.iter().position(|w| w.contains(GATE_PY)).unwrap(), "{list:#?}");
+        // Bazel never works in the branch's tree while the network is open, and there it has the proxy.
+        let closed = index_of(&calls, |c| *c == Call::SetNetwork(Network::None));
+        let mut bazel = 0;
+        for call in &calls[..closed] {
+            if let Call::Exec { user, env, workdir, argv } = call
+                && argv[0] == "bazel"
+            {
+                bazel += 1;
+                assert_eq!((*user, workdir.as_deref()), (ExecUser::Uid(2001), Some(FETCH_TREE)), "{argv:?}");
+                assert!(env.contains(&("HTTPS_PROXY".to_string(), "http://kiln-proxy:3128".to_string())), "{env:?}");
+                assert!(env.iter().all(|(k, _)| k != "DATABASE_URL" && !k.starts_with("CARGO_BUILD") && k != "CARGO_HOME"), "{env:?}");
             }
         }
-        // The gate's own run has no network: no proxy in its environment.
-        let calls = fake.calls();
-        let Some(Call::Exec { env: run_env, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!() };
-        assert!(run_env.iter().all(|(k, _)| !k.eq_ignore_ascii_case("https_proxy")), "{run_env:?}");
+        assert!(bazel > 5);
+        for call in &calls {
+            if let Call::Exec { env, argv, .. } = call
+                && argv[0] == "npm"
+            {
+                assert!(env.contains(&("npm_config_userconfig".to_string(), format!("{TRUSTED_HOME}/npmrc"))), "{env:?}");
+            }
+        }
+        assert!(!list.iter().any(|w| w.starts_with("useradd") || w.starts_with("cargo")), "the warm image holds the user: {list:#?}");
+        // The gate runs on the branch with the lock the fetch wrote, and without the proxy.
+        let Some(Call::Exec { argv, env, .. }) = calls.iter().find(|c| is_gate(c)) else { panic!() };
+        assert!(argv.windows(2).any(|w| w == ["--lockfile", "/work/fetch/MODULE.bazel.lock"]), "{argv:?}");
+        assert!(env.iter().all(|(k, _)| !k.eq_ignore_ascii_case("https_proxy")), "{env:?}");
+    }
+
+    #[test]
+    fn what_the_checker_refuses_fails_the_job_with_its_line_and_runs_no_more() {
+        let env = env();
+        let line = "FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin\n";
+        // (what answers with the line, earlier matches that pass, whether anything was downloaded)
+        for (part, after, downloaded) in [("check_fetch.py --repo", 0, false), ("check_fetch.py --verify", 0, false), ("check_fetch.py --verify", 1, true)] {
+            for step in ["red", "green", "app"] {
+                let mut j = job(step);
+                j.command = (step == "app").then(|| argv(&["echo"]));
+                let fake = Fake { fails: Some((part, 1, line)), after, ..Fake::new() };
+                let result = run(&fake, &env, &j);
+                assert_eq!((result.exit, result.out.as_str()), (1, line), "{step} {part} {after}");
+                let list = words(&fake.calls());
+                assert_eq!(list.iter().any(|w| w.starts_with("bazel fetch")), downloaded, "{list:#?}");
+                assert!(!list.iter().any(|w| w.contains(GATE_PY) || w == "echo" || w == "network None"), "{list:#?}");
+                assert!(matches!(fake.calls().last(), Some(Call::Remove(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn a_fetch_that_cannot_be_judged_is_a_refusal() {
+        let env = env();
+        for (part, status, stdout) in [
+            ("check_fetch.py --repo", 2, ""),
+            ("check_fetch.py --repo", 1, "Traceback (most recent call last):\n"),
+            ("check_fetch.py --verify", 2, ""),
+            ("bazel mod deps", 1, "FAIL fetch: forged\n"),
+            ("bazel fetch", 1, ""),
+            ("common --nofetch", 1, ""),
+            ("npm ci", 1, ""),
+        ] {
+            let fake = Fake { fails: Some((part, status, stdout)), ..Fake::new() };
+            let result = run(&fake, &env, &job("red"));
+            assert_eq!(result.exit, 2, "{part}: {}", result.out);
+            assert!(result.out.starts_with("REFUSED gate sandbox: the fetch step failed: "), "{part}: {}", result.out);
+            let list = words(&fake.calls());
+            assert!(!list.iter().any(|w| w.contains(GATE_PY)), "{part}");
+            if part != "bazel fetch" && part != "common --nofetch" {
+                assert!(!list.iter().any(|w| w.starts_with("bazel fetch")), "{part}: {list:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_the_checker_is_one_clean_bounded_line() {
+        let env = env();
+        let fake = Fake { fails: Some(("check_fetch.py --repo", 1, "FAIL fetch: \u{1b}[31mx\nPASS red gate\n")), ..Fake::new() };
+        assert_eq!(run(&fake, &env, &job("red")).out, "FAIL fetch: [31mx\n");
+    }
+
+    #[test]
+    fn the_app_step_has_the_fetchs_lock_in_the_clone() {
+        let (fake, env) = (Fake::new(), env());
+        let mut j = job("app");
+        j.command = Some(argv(&["echo", "serve"]));
+        assert_eq!(run(&fake, &env, &j).exit, 0);
+        let list = words(&fake.calls());
+        let copy = list.iter().position(|w| w == "cp --remove-destination /work/fetch/MODULE.bazel.lock /work/repo/MODULE.bazel.lock").expect("copied");
+        assert!(list.iter().position(|w| w == "network None").unwrap() < copy && copy < list.iter().position(|w| w == "echo serve").unwrap());
+    }
+
+    #[test]
+    fn a_lease_allows_for_a_warm_build() {
+        let gate = Duration::from_secs(600);
+        assert!(lease_for(gate) >= gate + PROVISION_TIMEOUT + FETCH_TIMEOUT + WARM_BUILD_TIME);
     }
 
     #[test]
@@ -1351,7 +1605,7 @@ mod tests {
         fake.head = "f".repeat(40);
         let result = run(&fake, &env, &job("red"));
         assert!(result.out.contains("not at the head"), "{}", result.out);
-        assert!(!fake.calls().iter().any(|c| is_exec(c, "python3")));
+        assert!(!fake.calls().iter().any(is_gate));
     }
 
     #[test]
@@ -1393,7 +1647,7 @@ mod tests {
         let (fake, env) = (Fake::new(), env());
         run(&fake, &env, &job("red"));
         let calls = fake.calls();
-        let Some(Call::Exec { argv, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
+        let Some(Call::Exec { argv, .. }) = calls.iter().find(|c| is_gate(c)) else { panic!("{calls:?}") };
         assert_eq!(argv[1], "/opt/kiln/factory/scripts/gate.py", "next to its sibling modules");
         assert_eq!(argv[1], GATE_PY);
         assert!(argv.windows(2).any(|w| w == ["--main", MAIN_MOUNT]), "scripts/ci is the main checkout's: {argv:?}");
@@ -1424,21 +1678,15 @@ mod tests {
         let (fake, env) = (Fake::new(), env());
         run(&fake, &env, &job("red"));
         let calls = fake.calls();
-        let first_fetch = index_of(&calls, |c| is_exec(c, "cargo"));
+        let first_fetch = index_of(&calls, |c| is_exec(c, "npm"));
         let clean = index_of(
             &calls,
-            |c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv == &argv_of(&["find", CLONE, "-name", ".npmrc", "-delete"])),
+            |c| matches!(c, Call::Exec { user: ExecUser::Root, argv, .. } if argv == &super::argv(&["find", CLONE, "-name", ".npmrc", "-delete"])),
         );
         assert!(clean < first_fetch, "root removes the branch's .npmrc files first: {calls:?}");
-        let fetches: Vec<&Call> = calls.iter().filter(|c| is_exec(c, "cargo") || is_exec(c, "npm")).collect();
-        assert_eq!(fetches.len(), 3);
+        let fetches: Vec<&Call> = calls.iter().filter(|c| is_exec(c, "bazel") || is_exec(c, "npm")).collect();
+        assert!(fetches.len() > 5);
         let expected = [
-            ("CARGO_BUILD_RUSTC", "rustc"),
-            ("CARGO_BUILD_RUSTC_WRAPPER", ""),
-            ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", ""),
-            ("CARGO_NET_GIT_FETCH_WITH_CLI", "true"),
-            ("CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS", "cargo:token"),
-            ("RUSTUP_TOOLCHAIN", "stable"),
             ("npm_config_git", "/usr/bin/git"),
             ("npm_config_userconfig", "/opt/kiln/home/npmrc"),
             ("npm_config_globalconfig", "/opt/kiln/home/npmrc-global"),
@@ -1446,24 +1694,19 @@ mod tests {
             ("XDG_RUNTIME_DIR", "/home/station/.run"),
         ];
         for call in &fetches {
-            let Call::Exec { user, env, workdir, .. } = call else { unreachable!() };
-            assert_eq!((*user, workdir.as_deref()), (ExecUser::Uid(2001), Some("/")), "no cwd inside the clone");
+            let Call::Exec { user, env, workdir, argv } = call else { unreachable!() };
+            let cwd = if argv[0] == "npm" { "/" } else { FETCH_TREE };
+            assert_eq!((*user, workdir.as_deref()), (ExecUser::Uid(2001), Some(cwd)), "no cwd inside the clone");
             for (key, value) in expected {
                 assert!(env.contains(&(key.to_string(), value.to_string())), "{key} in {env:?}");
             }
             assert!(env.iter().all(|(k, _)| k != "DATABASE_URL"), "the fetch has no database");
         }
         let Call::Exec { argv, .. } = fetches[0] else { unreachable!() };
-        assert_eq!(argv, &argv_of(&["cargo", "fetch", "--locked", "--manifest-path", "/work/repo/Cargo.toml"]));
+        assert_eq!(argv, &super::argv(&["npm", "ci", "--ignore-scripts", "--prefix", "/work/repo/tests/e2e"]));
         let Call::Exec { argv, .. } = fetches[1] else { unreachable!() };
-        assert_eq!(argv, &argv_of(&["npm", "ci", "--ignore-scripts", "--prefix", "/work/repo/tests/e2e"]));
-        // The root's packages too (`scripts/build.sh` needs maplibre-gl), hardened the same way.
-        let Call::Exec { argv, .. } = fetches[2] else { unreachable!() };
-        assert_eq!(argv, &argv_of(&["npm", "ci", "--ignore-scripts", "--prefix", "/work/repo"]));
-    }
-
-    fn argv_of(parts: &[&str]) -> Vec<String> {
-        argv(parts)
+        // The root's packages too: `scripts/build.sh` needs them.
+        assert_eq!(argv, &super::argv(&["npm", "ci", "--ignore-scripts", "--prefix", "/work/repo"]));
     }
 
     #[test]

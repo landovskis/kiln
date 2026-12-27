@@ -148,6 +148,7 @@ pub(crate) fn backends(cfg: &Config) -> Result<(Docker<Process>, DockerStale<Pro
 
 /// The real runner: spawns the program and kills it (and its process group) at the timeout, and, for
 /// `run_interruptible`, when Kiln is interrupted.
+#[derive(Debug)]
 pub struct Process;
 
 impl CommandRunner for Process {

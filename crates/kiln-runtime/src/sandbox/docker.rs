@@ -485,10 +485,20 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
     }
 }
 
-impl<R: CommandRunner> ImageStore for Docker<R> {
+/// Docker's images, which need nothing of a sandbox's network or database.
+#[derive(Debug)]
+pub(crate) struct DockerCli<R>(pub(crate) R);
+
+impl<R: CommandRunner> DockerCli<R> {
+    fn docker(&self, args: &[String], timeout: Duration) -> Result<ExecOutput, SandboxError> {
+        self.0.run("docker", args, None, timeout)
+    }
+}
+
+impl<R: CommandRunner> ImageStore for DockerCli<R> {
     fn id(&self, image: &str) -> Result<String, SandboxError> {
         check_image(image)?;
-        let output = self.docker(&strings(&["image", "inspect", "--format", "{{.Id}}", image]), QUICK_TIMEOUT, false)?;
+        let output = self.docker(&strings(&["image", "inspect", "--format", "{{.Id}}", image]), QUICK_TIMEOUT)?;
         match output.stdout.trim() {
             id if output.status == 0 && !id.is_empty() => Ok(id.to_string()),
             _ => Err(SandboxError::Failed(failure("image inspect", &output))),
@@ -504,12 +514,13 @@ impl<R: CommandRunner> ImageStore for Docker<R> {
     fn commit(&self, sandbox: &str, tag: &str) -> Result<(), SandboxError> {
         check_name(sandbox)?;
         check_image(tag)?;
-        self.succeeds(&strings(&["commit", sandbox, tag]), COMMIT_TIMEOUT, false)
+        let output = self.docker(&strings(&["commit", sandbox, tag]), COMMIT_TIMEOUT)?;
+        if output.status == 0 { Ok(()) } else { Err(SandboxError::Failed(failure("commit", &output))) }
     }
 
     fn tagged(&self, repo: &str) -> Result<Vec<String>, SandboxError> {
         check_image(repo)?;
-        let output = self.docker(&strings(&["images", "--format", "{{.Repository}}:{{.Tag}}", repo]), QUICK_TIMEOUT, false)?;
+        let output = self.docker(&strings(&["images", "--format", "{{.Repository}}:{{.Tag}}", repo]), QUICK_TIMEOUT)?;
         if output.status != 0 {
             return Err(SandboxError::Failed(failure("images", &output)));
         }
@@ -518,7 +529,7 @@ impl<R: CommandRunner> ImageStore for Docker<R> {
 
     fn remove_image(&self, tag: &str) -> Result<(), SandboxError> {
         check_image(tag)?;
-        let output = self.docker(&strings(&["image", "rm", tag]), QUICK_TIMEOUT, false)?;
+        let output = self.docker(&strings(&["image", "rm", tag]), QUICK_TIMEOUT)?;
         if output.status == 0 || daemon_says(&output, &["No such image"]) { Ok(()) } else { Err(SandboxError::Failed(failure("image rm", &output))) }
     }
 }
@@ -892,7 +903,7 @@ mod tests {
     }
 
     fn net_docker(fake: &Fake, net: Net) -> Docker<&Fake> {
-        Docker::new(fake, Box::new(net), "kiln-toolchain:2".into())
+        Docker::new(fake, Box::new(net), "kiln-toolchain:3".into())
     }
 
     /// The made-up database secret of the tests with a database.
@@ -1004,7 +1015,7 @@ mod tests {
         let mut create = create_head("kiln-gate-1-a", "gate", "WI-12", "red", false);
         create.extend(bind("/srv/repo", SOURCE_MOUNT));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
-        create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
+        create.extend(strings(&["kiln-toolchain:3", "sleep", "infinity"]));
         let calls = fake.calls.borrow();
         assert_eq!(calls[0], create);
         assert_eq!(calls[1], strings(&["start", "kiln-gate-1-a"]));
@@ -1063,7 +1074,7 @@ mod tests {
         create.extend(bind(&work, SOURCE_MOUNT));
         create.extend(bind(&common, &common));
         create.extend(bind("/srv/main", "/opt/kiln/main"));
-        create.extend(strings(&["kiln-toolchain:2", "sleep", "infinity"]));
+        create.extend(strings(&["kiln-toolchain:3", "sleep", "infinity"]));
         // Nothing is cloned here: the setup steps clone the mount (`clone_worktree`).
         assert_eq!(*fake.calls.borrow(), [create, strings(&["start", "kiln-gate-1-a"])]);
         assert_eq!(log.borrow().last().unwrap(), r#"net set kiln-gate-1-a Registries(["registry.npmjs.org"])"#);
@@ -1189,7 +1200,7 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         host_git(&repo, &["init", "-q", "-b", "main"]);
         host_git(&repo, &["config", "remote.origin.url", "git@example.test:o/r.git"]);
-        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:3".into());
         docker.check_remotes(&repo).unwrap();
         // `extensions.worktreeConfig`: `.git/config.worktree` is read by git and mounted with the rest.
         host_git(&repo, &["config", "extensions.worktreeConfig", "true"]);
@@ -1207,7 +1218,7 @@ mod tests {
         let included = dir.path().join("included.gitconfig");
         std::fs::write(&included, "[remote \"extra\"]\n\turl = https://made-up-token@example.test/o/r.git\n").unwrap();
         host_git(&repo, &["config", "include.path", included.to_str().unwrap()]);
-        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+        let docker = Docker::new(crate::sandbox::Process, Box::new(LiveNet("unused-net".into())), "kiln-toolchain:3".into());
         let Err(SandboxError::Failed(why)) = docker.check_remotes(&repo) else { panic!("not refused") };
         assert!(why.contains("remote.extra.url") && !why.contains("made-up-token"), "{why}");
     }
@@ -1237,7 +1248,7 @@ mod tests {
         let other_git = other.join(".git").display().to_string();
         // Each makes `git config` read something other than the repository's own config.
         for variable in [format!("GIT_CONFIG={}", empty.display()), format!("GIT_DIR={other_git}"), format!("GIT_COMMON_DIR={other_git}")] {
-            let docker = Docker::new(WithEnv(variable.clone()), Box::new(LiveNet("unused-net".into())), "kiln-toolchain:2".into());
+            let docker = Docker::new(WithEnv(variable.clone()), Box::new(LiveNet("unused-net".into())), "kiln-toolchain:3".into());
             let checked = docker.check_remotes(&repo);
             assert!(matches!(&checked, Err(SandboxError::Failed(why)) if why.contains("remote.origin.url")), "{variable}: {checked:?}");
         }
@@ -1294,7 +1305,7 @@ mod tests {
     fn an_images_id_is_dockers_own() {
         let log = Log::default();
         let fake = Fake::new(&log, vec![out(0, "sha256:abc\n", ""), out(1, "", "Error response from daemon: No such image: x")]);
-        let docker = docker(&fake, &log);
+        let docker = DockerCli(&fake);
         assert_eq!(ImageStore::id(&docker, "kiln-toolchain:3").unwrap(), "sha256:abc");
         assert!(ImageStore::id(&docker, "x").is_err());
         assert_eq!(log.borrow()[0], "docker image inspect --format {{.Id}} kiln-toolchain:3");
@@ -1305,7 +1316,7 @@ mod tests {
         let log = Log::default();
         let listed = "kiln-warm:a\nkiln-warm:b\nkiln-warm:<none>\n";
         let fake = Fake::new(&log, vec![out(0, "kiln-warm:a\n", ""), ok(), out(0, listed, ""), out(1, "", "no daemon")]);
-        let docker = docker(&fake, &log);
+        let docker = DockerCli(&fake);
         assert!(docker.exists("kiln-warm:a").unwrap());
         assert!(!docker.exists("kiln-warm:c").unwrap());
         assert_eq!(docker.tagged("kiln-warm").unwrap(), ["kiln-warm:a", "kiln-warm:b"]);
@@ -1318,7 +1329,7 @@ mod tests {
     fn a_commit_is_not_cut_short_by_an_interrupt() {
         let log = Log::default();
         let fake = Fake::new(&log, vec![out(0, "sha256:abc\n", ""), out(1, "", "no space")]);
-        let docker = docker(&fake, &log);
+        let docker = DockerCli(&fake);
         docker.commit("kiln-warm-1-a", "kiln-warm:a").unwrap();
         assert!(matches!(docker.commit("kiln-warm-1-a", "kiln-warm:a"), Err(SandboxError::Failed(why)) if why.contains("no space")));
         assert_eq!(log.borrow()[0], "docker commit kiln-warm-1-a kiln-warm:a");
@@ -1331,7 +1342,7 @@ mod tests {
         let gone = out(1, "", "Error response from daemon: No such image: kiln-warm:a");
         let used = out(1, "", "Error response from daemon: conflict: unable to remove repository reference");
         let fake = Fake::new(&log, vec![ok(), gone, used]);
-        let docker = docker(&fake, &log);
+        let docker = DockerCli(&fake);
         docker.remove_image("kiln-warm:a").unwrap();
         docker.remove_image("kiln-warm:a").unwrap();
         assert!(docker.remove_image("kiln-warm:a").is_err(), "one in use is kept, and said");
@@ -1342,7 +1353,7 @@ mod tests {
     fn what_docker_would_read_as_a_flag_is_no_image() {
         let log = Log::default();
         let fake = Fake::new(&log, vec![]);
-        let docker = docker(&fake, &log);
+        let docker = DockerCli(&fake);
         for bad in ["", "-f", "a b"] {
             assert!(ImageStore::id(&docker, bad).is_err() && docker.exists(bad).is_err() && docker.tagged(bad).is_err());
             assert!(docker.remove_image(bad).is_err() && docker.commit("kiln-warm-1-a", bad).is_err());
@@ -1895,10 +1906,10 @@ mod tests {
     }
 
     fn live_docker(name: &str) -> Docker<crate::sandbox::Process> {
-        Docker::new(crate::sandbox::Process, Box::new(LiveNet(format!("{name}-net"))), "kiln-toolchain:2".into())
+        Docker::new(crate::sandbox::Process, Box::new(LiveNet(format!("{name}-net"))), "kiln-toolchain:3".into())
     }
 
-    /// Needs Docker and the local image `kiln-toolchain:2`:
+    /// Needs Docker and the local image `kiln-toolchain:3`:
     /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker::tests::a_container_runs_as_root_and_the_restricted_user_live --ignored`.
     /// Not `kiln-…`: a running daemon's sweep removes a container of that name.
     #[test]
@@ -2052,7 +2063,7 @@ mod tests {
         }
     }
 
-    /// Needs Docker, `kiln-toolchain:2` and `postgres:18.7`; makes and removes a throwaway Postgres, network and sandbox:
+    /// Needs Docker, `kiln-toolchain:3` and `postgres:18.7`; makes and removes a throwaway Postgres, network and sandbox:
     /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker::tests::a_sandbox_reaches_its_own_database_as_the_restricted_user_live --ignored`.
     /// A sandbox made with `database: true` gets a database of its work item's role, which the restricted user reaches with
     /// the `DATABASE_URL` from the exec's environment file (never an argument); removing the sandbox drops the database.
@@ -2094,7 +2105,7 @@ mod tests {
         )
         .in_container(&postgres);
         let docker =
-            Docker::new(crate::sandbox::Process, Box::new(LiveDbNet { network: network.clone(), postgres: postgres.clone() }), "kiln-toolchain:2".into())
+            Docker::new(crate::sandbox::Process, Box::new(LiveDbNet { network: network.clone(), postgres: postgres.clone() }), "kiln-toolchain:3".into())
                 .with_db(db);
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -2146,7 +2157,7 @@ mod tests {
         assert!(docker.database_url(&name).is_err());
     }
 
-    /// Needs Docker and `kiln-toolchain:2`: a bind mount whose source is missing fails the create (with `-v` it would have
+    /// Needs Docker and `kiln-toolchain:3`: a bind mount whose source is missing fails the create (with `-v` it would have
     /// become an empty directory), and nothing is left behind.
     #[test]
     #[ignore]
@@ -2164,7 +2175,7 @@ mod tests {
         assert!(!docker.list_named("live-docker-mount-").unwrap().contains(&name));
     }
 
-    /// Needs Docker and `kiln-toolchain:2`: a linked worktree's sandbox makes its clone from the read-only mount
+    /// Needs Docker and `kiln-toolchain:3`: a linked worktree's sandbox makes its clone from the read-only mount
     /// (`clone_worktree`), and nothing in it can write the worktree or the repository's git directory.
     #[test]
     #[ignore]
