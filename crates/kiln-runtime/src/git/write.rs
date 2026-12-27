@@ -11,8 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::merge::gates::LevelOutcome;
 use kiln_core::claude::redact;
-use kiln_core::gates::LevelOutcome;
 use kiln_core::pr_text::{PrInput, edit_body, evidence_url, pr_body, pr_title};
 use serde_json::Value;
 
@@ -686,8 +686,8 @@ mod tests {
     use super::*;
     use crate::git::host::GitHost;
     use crate::merge::batch_cmd::{BatchPy, Secret};
+    use crate::merge::gates::{Level, LevelOutcome};
     use crate::shared::shell::{Cmd, CmdOut, RealShell, Recorder, Shell};
-    use kiln_core::gates::{Level, LevelOutcome};
     use kiln_core::pr_text::{PrInput, ProofItem, Release, RiskLevel};
     use kiln_core::record::Flow;
     use std::cell::RefCell;

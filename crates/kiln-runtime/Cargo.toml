@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+regex = "1.13.2"
 hmac = "0.13.0"
 httparse = "1.10.1"
 libc = "0.2.191"

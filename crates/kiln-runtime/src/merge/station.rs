@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use kiln_core::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
+use crate::merge::ci::{self, CiState, FailedCheck, MISSING_CHECK_WAITS};
 use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
 use kiln_core::implement_answers::{MergeAnswer, MergeOutcome};
@@ -550,8 +550,8 @@ fn finish_fix(env: &PrepEnv, issue: &str, pr: u64, local: &str) -> Step<PrepOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::ci::CI_PATIENCE_MINUTES;
     use crate::shared::shell::RealShell;
-    use kiln_core::ci::CI_PATIENCE_MINUTES;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::process::Command;

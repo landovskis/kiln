@@ -1241,6 +1241,7 @@ dependencies = [
  "kiln-core",
  "kiln-gui-server",
  "libc",
+ "regex",
  "rusqlite",
  "rustix",
  "serde",

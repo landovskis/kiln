@@ -1,6 +1,6 @@
 //! Whether a merge's deploy went out: the deploy runbook's steps 2 and 3.
 
-use crate::facts::IssueKey;
+use kiln_core::facts::IssueKey;
 
 /// How far a workflow run has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +294,7 @@ pub fn partition(c: &[Candidate], deploy_failed: &str, wait_labels: &[String]) -
 }
 
 /// The groups to watch; see `partition`.
+#[cfg(test)]
 pub fn groups(c: &[Candidate], deploy_failed: &str, wait_labels: &[String]) -> Vec<Group> {
     partition(c, deploy_failed, wait_labels).0
 }

@@ -3,8 +3,8 @@
 //! comes in as a parameter. Ports `factory-merge` sections 1 (items 1 to 4),
 //! 2, 4 (the table) and 5 (the records).
 
-use crate::record::{Record, RecordKind};
-use crate::trust::Trust;
+use kiln_core::record::{Record, RecordKind};
+use kiln_core::trust::Trust;
 
 const HANDED_BACK_MERGE: &str = "**Factory \u{b7} handed back** (merge)";
 
@@ -49,6 +49,7 @@ pub struct ApprovedPr {
     pub login: String,
 }
 
+#[cfg(test)]
 impl ApprovedPr {
     /// `PR: #<N> head <head> issue CLM-<n> approval person <login>`; a PR with
     /// no issue has no `issue` words.
@@ -128,6 +129,7 @@ pub struct IssueView {
     pub comments: Vec<String>,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchSet {
     New,
@@ -155,6 +157,7 @@ pub enum Dispatch {
     NothingApproved(u64),
 }
 
+#[cfg(test)]
 impl Dispatch {
     pub fn set(&self) -> DispatchSet {
         match self {
@@ -356,7 +359,7 @@ pub fn handed_back_merge_body(reason: &str, integration_pr_url: Option<&str>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Comment, parse_record};
+    use kiln_core::record::{Comment, parse_record};
 
     const H1: &str = "1111111111111111111111111111111111111111";
     const H2: &str = "2222222222222222222222222222222222222222";
@@ -690,8 +693,8 @@ mod tests {
 
     #[test]
     fn the_records_the_implement_loop_writes_are_read_by_the_merge_loops_readers() {
-        use crate::implement_text as text;
-        use crate::record::Verdict;
+        use kiln_core::implement_text as text;
+        use kiln_core::record::Verdict;
         let read =
             |body: String| parse_record(&Comment { id: "c".into(), author: "alex".into(), created_at: 1, body }).expect("a record the old readers parse");
         let docs = read(text::docs_record(H1, "pages: 2", "notes").unwrap());

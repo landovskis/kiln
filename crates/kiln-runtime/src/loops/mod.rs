@@ -212,7 +212,7 @@ impl Drop for Scratch {
 pub(crate) struct NoIntegrate;
 
 impl pass::IntegrateRunner for NoIntegrate {
-    fn run(&self, _: kiln_core::merge_plan::Dispatch, _: &[kiln_core::merge_plan::ApprovedPr]) -> integrate::Progress {
+    fn run(&self, _: crate::merge::plan::Dispatch, _: &[crate::merge::plan::ApprovedPr]) -> integrate::Progress {
         integrate::Progress::Idle { why: "a dry run runs no integration".to_string() }
     }
 }

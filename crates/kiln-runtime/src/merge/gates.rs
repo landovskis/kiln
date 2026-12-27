@@ -1,11 +1,12 @@
 //! The per-PR gates of the merge loop: already in main, checks, conflicts, release level, approval.
 //! Ported from the `factory-merge` skill, section 3, steps 1 to 5.
 
-use crate::approval::{Approval, Wait};
-use crate::code_host::CheckLine;
+use kiln_core::approval::{Approval, Wait};
+use kiln_core::code_host::CheckLine;
 
 /// Reads tab-separated check lines. Empty lines are skipped; a line that is not three fields
 /// becomes an `unparsed line: <raw>` bucket, so that `judge_checks` cannot read it as a pass.
+#[cfg(test)]
 pub fn parse_check_lines(stdout: &str) -> Vec<CheckLine> {
     stdout
         .lines()
@@ -87,6 +88,8 @@ pub fn parse_conflicts(stdout: &str, exit: i32) -> ConflictOutcome {
 pub enum Level {
     Patch,
     Minor,
+    /// Never built: `parse_level` answers `LevelOutcome::Major`. Kept so the levels are all named.
+    #[allow(dead_code)]
     Major,
     None,
 }

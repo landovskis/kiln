@@ -12,14 +12,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use kiln_core::approval::{Approval, Review, Wait, approval};
-use kiln_core::claude::redact;
-use kiln_core::code_host::CheckLine;
-use kiln_core::gates::{ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
-use kiln_core::merge_plan::{
+use crate::merge::gates::{ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
+use crate::merge::plan::{
     ApprovedPr, ClosedBatch, Dispatch, HandBack, IssueView, MergedBatch, MergedIssue, MissingRecord, OpenIntegration, PostsubmitRun, decide_dispatch,
     deploy_clear, handed_back_merge_body, merged_record_body, missing_records, red_hand_backs,
 };
+use kiln_core::approval::{Approval, Review, Wait, approval};
+use kiln_core::claude::redact;
+use kiln_core::code_host::CheckLine;
 use kiln_core::record::{RecordKind, parse_record};
 use kiln_core::trust::Trust;
 
@@ -1164,12 +1164,12 @@ impl IntegrateRunner for RealIntegrate<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::merge::gates::Level;
     use crate::merge::integrate::{Included, LeftOut, LeftReason, Merged, Red, Stop};
+    use crate::merge::plan::BatchLine;
     use crate::shared::source::SourceError;
     use crate::shared::testutil::{config, project};
     use kiln_core::approval::ReviewState;
-    use kiln_core::gates::Level;
-    use kiln_core::merge_plan::BatchLine;
     use kiln_core::record::{Comment, parse_record};
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;

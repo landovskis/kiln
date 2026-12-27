@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
-use kiln_core::approval::{Approval, Wait, approval, changes_requested};
-use kiln_core::ci::{
+use crate::merge::ci::{
     CiState, FailedCheck, classify_failed_log, failed_test_names, judge_ci, local_failure, may_rerun, only_ci_summary_failed, required_checks, run_id_of,
 };
+use crate::merge::gates::{Level, LevelOutcome};
+use crate::merge::plan::{ApprovedPr, Dispatch, parse_batch_body};
+use kiln_core::approval::{Approval, Wait, approval, changes_requested};
 use kiln_core::claude::redact;
 use kiln_core::code_host::CheckLine;
-use kiln_core::gates::{Level, LevelOutcome};
-use kiln_core::merge_plan::{ApprovedPr, Dispatch, parse_batch_body};
 
 use crate::merge::batch_cmd::{BatchPy, BumpOutcome, MergeOutcome, STDERR_MARK, level_word, refusal_is_whole_checkout};
 use crate::shared::shell::{Cmd, CmdOut, Shell};
@@ -1066,7 +1066,7 @@ pub fn wait_ci(env: &Env, b: &Batch, pr: u64, tip: &str, since: i64) -> Progress
         };
         let minutes = elapsed_minutes(env, since, waited);
         // The ten waits for a missing required check are the PR's first ten minutes.
-        let missing_waits = minutes.min(kiln_core::ci::MISSING_CHECK_WAITS);
+        let missing_waits = minutes.min(crate::merge::ci::MISSING_CHECK_WAITS);
         match judge_ci(&lines, &stderr, &required, minutes, rerun_used, missing_waits) {
             CiState::ReadAgain => {
                 if rereads == RETRIES {
