@@ -1,6 +1,6 @@
 # Gates, sandbox and prompts under Bazel (phase 2)
 
-Status: draft, awaiting approval. Builds on phase 1 (`2026-12-27-factory-settings-in-kiln-design.md`, PR 63).
+Status: approved 2026-12-27. Builds on phase 1 (`2026-12-27-factory-settings-in-kiln-design.md`, PR 63).
 Facts about CityLoom are as of its `main` at `fe3ce8c8`.
 
 ## Intent
