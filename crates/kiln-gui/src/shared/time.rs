@@ -1,49 +1,26 @@
 //! UTC time text from Unix seconds, and lengths of time. No time zone data: the line records UTC.
 
-/// A civil UTC date and time, to the minute.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Utc {
-    pub year: i64,
-    pub month: u32,
-    pub day: u32,
-    pub hour: u32,
-    pub minute: u32,
-}
+use chrono::DateTime;
 
-impl Utc {
-    /// The civil time of `secs` seconds since 1970-01-01 00:00 UTC (negative is before).
-    pub fn from_unix(secs: i64) -> Utc {
-        let days = secs.div_euclid(86_400);
-        let in_day = secs.rem_euclid(86_400);
-        // Days to civil date (proleptic Gregorian), after Howard Hinnant's `civil_from_days`.
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let day_of_era = z.rem_euclid(146_097);
-        let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-        let shifted_month = (5 * day_of_year + 2) / 153;
-        let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
-        let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 } as u32;
-        let year = year_of_era + era * 400 + i64::from(month <= 2);
-        Utc { year, month, day, hour: (in_day / 3_600) as u32, minute: (in_day % 3_600 / 60) as u32 }
-    }
+/// `secs` seconds since 1970-01-01 00:00 UTC in a `strftime` format. Only a time hundreds of thousands of years away
+/// has no date; it is shown as its number.
+fn formatted(secs: i64, format: &str) -> String {
+    DateTime::from_timestamp(secs, 0).map_or_else(|| secs.to_string(), |t| t.format(format).to_string())
 }
 
 /// "13:52".
 pub fn hhmm(secs: i64) -> String {
-    let t = Utc::from_unix(secs);
-    format!("{:02}:{:02}", t.hour, t.minute)
+    formatted(secs, "%H:%M")
 }
 
 /// "14:02:11".
 pub fn hhmmss(secs: i64) -> String {
-    format!("{}:{:02}", hhmm(secs), secs.rem_euclid(60))
+    formatted(secs, "%H:%M:%S")
 }
 
 /// "2024-02-29 13:52".
 pub fn date_hhmm(secs: i64) -> String {
-    let t = Utc::from_unix(secs);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.year, t.month, t.day, t.hour, t.minute)
+    formatted(secs, "%Y-%m-%d %H:%M")
 }
 
 /// "2024-02-29 13:52 UTC": the one way any screen shows a moment.
@@ -119,7 +96,6 @@ mod tests {
         assert_eq!(date_hhmm(-1), "1969-12-31 23:59");
         assert_eq!(date_hhmm(-86_400), "1969-12-31 00:00");
         assert_eq!(hhmm(-3_600), "23:00");
-        assert_eq!(Utc::from_unix(-1).minute, 59);
     }
 
     #[test]

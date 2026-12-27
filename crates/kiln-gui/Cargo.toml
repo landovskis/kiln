@@ -19,6 +19,7 @@ kiln_ui = { git = "https://github.com/landovskis/design-system", tag = "v0.8.0" 
 wasm-bindgen = "0.2.130"
 wasm-bindgen-futures = "0.4.80"
 web-sys = { version = "0.3.107", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Document", "Element", "Event", "EventTarget", "Headers", "Location", "Node", "Request", "RequestCache", "RequestInit", "RequestMode", "Response", "Url", "VisibilityState", "Window"] }
+chrono = { version = "0.4.46", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 leptos = { version = "0.8.23", features = ["ssr"] }

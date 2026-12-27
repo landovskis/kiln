@@ -6,6 +6,7 @@
 //! call: it holds before `eligibility` is asked and is not read a second time here. Steps 1 and 2 are `eligibility`, and
 //! step 3's reading of the review is its last rule. Step 4 (earlier judgments, an unbuilt rejection) is the driver's.
 
+use chrono::DateTime;
 use std::collections::BTreeSet;
 
 use crate::accept_verdict::{OwnerKind, OwnerVerdict};
@@ -241,18 +242,7 @@ fn capped(text: &str) -> String {
 
 /// `YYYY-MM-DD` of milliseconds since the Unix epoch (UTC).
 fn utc_date(ms: i64) -> String {
-    let days = ms.div_euclid(1000).div_euclid(86_400);
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    DateTime::from_timestamp_millis(ms).map_or_else(|| ms.to_string(), |t| t.format("%Y-%m-%d").to_string())
 }
 
 /// The issue's own text.
@@ -380,6 +370,14 @@ mod tests {
     use crate::approval::ReviewState;
     use crate::facts::IssueKey;
     use crate::record::parse_record;
+
+    #[test]
+    fn a_comment_date_is_the_utc_day_of_its_millisecond() {
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(-1), "1969-12-31");
+        assert_eq!(utc_date(1_709_251_199_999), "2024-02-29");
+        assert_eq!(utc_date(1_709_251_200_000), "2024-03-01");
+    }
 
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const OLD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

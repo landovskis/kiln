@@ -1,6 +1,7 @@
 //! A merge's facts read from GitHub and git: the deploy runbook's steps 1 to 3
 //! (`.claude/agents/deploy.md`) and `factory-deploy` section 1 step 3.
 
+use kiln_core::approval;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
@@ -316,21 +317,7 @@ fn is_documentation(path: &str) -> bool {
 
 /// `2026-12-01T10:00:00Z` as epoch seconds.
 fn parse_time(text: &str) -> Result<i64, SourceError> {
-    let bad = || SourceError::Malformed(format!("not a UTC time: {text}"));
-    let (date, time) = text.strip_suffix('Z').and_then(|t| t.split_once('T')).ok_or_else(bad)?;
-    let num = |s: Option<&str>| s.and_then(|s| s.parse::<i64>().ok()).ok_or_else(bad);
-    let mut d = date.split('-');
-    let (y, m, day) = (num(d.next())?, num(d.next())?, num(d.next())?);
-    let mut t = time.split(':');
-    let (h, mi, s) = (num(t.next())?, num(t.next())?, num(t.next())?);
-    // Days since 1970-01-01 (civil-from-days, Howard Hinnant).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Ok(days * 86_400 + h * 3600 + mi * 60 + s)
+    approval::parse_time(text).map_err(SourceError::Malformed)
 }
 
 #[cfg(test)]
@@ -339,6 +326,14 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
+
+    #[test]
+    fn a_github_time_must_be_a_real_utc_time() {
+        assert_eq!(parse_time("2024-02-29T12:00:01Z").unwrap(), 1_709_208_001);
+        for bad in ["2026-13-01T00:00:00Z", "2026-02-30T00:00:00Z", "2024-02-29T12:00:01+00:00", "yesterday"] {
+            assert!(matches!(parse_time(bad), Err(SourceError::Malformed(_))), "{bad}");
+        }
+    }
 
     const REPO: &str = "o/r";
     const MERGE: &str = "1234567890abcdef1234567890abcdef12345678";

@@ -1,5 +1,6 @@
 //! A person's approval of a pull request's head, read from its reviews.
 
+use chrono::DateTime;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,26 +75,11 @@ fn parse_review(r: &serde_json::Value) -> Result<Review, String> {
     })
 }
 
-/// `2026-12-05T14:00:02Z` as seconds since the epoch.
+/// `2026-12-05T14:00:02Z` as seconds since the epoch. Only that shape: whole seconds, UTC written `Z`.
 pub fn parse_time(s: &str) -> Result<i64, String> {
-    let bad = || format!("bad time `{s}`");
-    let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
-        return Err(bad());
-    }
-    let n = |r: std::ops::Range<usize>| s[r].parse::<i64>().map_err(|_| bad());
-    let (y, m, d, h, mi, sec) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
-        return Err(bad());
-    }
-    // Days from civil (Howard Hinnant's algorithm).
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Ok(days * 86_400 + h * 3600 + mi * 60 + sec)
+    // RFC 3339 also allows offsets, fractions, and `t` or a space between date and time.
+    let shaped = s.len() == 20 && s.as_bytes()[10] == b'T' && s.ends_with('Z');
+    shaped.then(|| DateTime::parse_from_rfc3339(s).ok()).flatten().map(|t| t.timestamp()).ok_or_else(|| format!("bad time `{s}`"))
 }
 
 /// Each reviewer's latest submitted review that is not a comment (a pending review is not submitted).
@@ -141,6 +127,28 @@ pub fn approval(reviews: &[Review], head: &str, pr_author: &str) -> Approval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_that_is_no_date_on_the_calendar_is_refused() {
+        for bad in ["2026-02-30T00:00:00Z", "2026-04-31T00:00:00Z", "2100-02-29T00:00:00Z"] {
+            assert!(parse_time(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_time_is_read_only_in_the_one_shape() {
+        assert_eq!(parse_time("2024-02-29T12:00:01Z"), Ok(1_709_208_001));
+        for bad in [
+            "2024-02-29T12:00:01+00:00",
+            "2024-02-29 12:00:01Z",
+            "2024-02-29t12:00:01z",
+            "2024-02-29T12:00:01.5Z",
+            "2024-2-29T12:00:01Z",
+            "+024-02-29T12:00:01Z",
+        ] {
+            assert!(parse_time(bad).is_err(), "{bad}");
+        }
+    }
 
     const HEAD: &str = "92a9077b0000000000000000000000000000abcd";
     const OLD: &str = "1111111100000000000000000000000000000000";
