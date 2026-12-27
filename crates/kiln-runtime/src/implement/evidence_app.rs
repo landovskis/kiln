@@ -1017,7 +1017,7 @@ mod tests {
     fn a_branch_with_no_page_is_evidenced_by_the_gate_reports_alone() {
         let w = world();
         let runner = fake(pictures);
-        let backend = paths(&["crates/cityloom_server/src/a.rs", "Cargo.lock"]);
+        let backend = paths(&["crates/cityloom_api/src/a.rs", "crates/cityloom_store/src/b.rs", "crates/cityloom_worker/src/c.rs", "third_party/crates.lock"]);
         let captured = capturer(&w, &runner, 5, vec![]).capture(&req(&w, &backend, "red\n\ngreen")).unwrap();
         assert!(runner.jobs.borrow().is_empty(), "no app job is started");
         assert_eq!(captured.shots.len(), 1);

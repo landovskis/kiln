@@ -44,8 +44,10 @@ it is built from) of a `BUILD.bazel` that is already there, and its entry in `DE
 BUILD: \"//crates/cityloom_city:lib\",
 DEPENDS: \"city\": \"Why the slice needs it.\",
 ```
-No new crate and no third-party crate, and no other change to a `BUILD.bazel`, a `.bzl` file, `MODULE.bazel`, a manifest or a lock \
-file: the implementer writes those a plan allows, so name them in your notes.
+The list has one entry per line: a list written on one line cannot be changed, and neither `replaced = {..}` nor `data` can be added: \
+such a change needs a person. No new crate either, and no change to a third-party crate (`third_party/crates.MODULE.bazel` and its locks): each needs a person. \
+No other change to a `BUILD.bazel`, a `.bzl` file, `MODULE.bazel` or a lock file: the implementer writes the dependency lines a plan \
+allows, so name them in your notes.
 ";
 
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
@@ -663,7 +665,17 @@ mod tests {
         let slices = "DEPENDS = {\n    \"map\": {\n    },\n}\n";
         let new = slices.replace("\"map\": {\n", &format!("\"map\": {{\n        {}\n", shown("DEPENDS: ")));
         assert!(is_red_change("bazel/slices.bzl", slices, &new), "{new}");
-        for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "`#[from]`"] {
+        assert!(!RED_IMPORT_RULES.contains("manifest"), "{RED_IMPORT_RULES}");
+        for rule in [
+            "one entry per line",
+            "`replaced = {..}`",
+            "`data`",
+            "third-party crate",
+            "a person",
+            "lists of enum variants",
+            "decimal integers joined by `+`, `-` or `*`",
+            "`#[from]`",
+        ] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
         }
     }

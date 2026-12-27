@@ -54,7 +54,7 @@ pub const WRITING_ALLOWED: [&str; 20] = [
     "Bash(git -C * status*)",
     "Bash(git -C * diff*)",
     "Bash(git -C * log*)",
-    "Bash(cargo *)",
+    "Bash(bazel *)",
     "Bash(npm *)",
     "Bash(npx *)",
     "Bash(python3 *)",
@@ -259,7 +259,7 @@ pub fn station_prompt(agent_file_text: &str, issue_block: &str, allowed_tools: &
          {TOOLS_HEADING}\n\nThese tools are allowed in this run, and only these: {tools}. Where the instructions above name \
          `git grep`, `grep` or `find`, use the Grep and Glob tools instead. Issue single simple commands: no pipes, no `&&`, \
          `;` or other compound commands, no redirects. No `NAME=value` before a command: pass an option instead, such as \
-         `cargo test -j 2`. No script on standard input (`python3 -`, a here-document): write the script to a file and run the \
+         `bazel test --jobs=2`. No script on standard input (`python3 -`, a here-document): write the script to a file and run the \
          file. Any other tool call is denied and does not run: do not send it again or reach it through a script. Use the tools \
          above, and where they cannot do the work, leave it out and say so in your answer.\n"
     )
@@ -627,7 +627,7 @@ mod tests {
         "Bash(git -C * status*)",
         "Bash(git -C * diff*)",
         "Bash(git -C * log*)",
-        "Bash(cargo *)",
+        "Bash(bazel *)",
         "Bash(npm *)",
         "Bash(npx *)",
         "Bash(python3 *)",
@@ -667,6 +667,15 @@ mod tests {
         assert_eq!(allowed_tools(Station::Reviewer, &cfg()), allowed());
         // A station the runner does not run is still an error.
         assert!(build(Station::Capture, "p", Some(SCHEMA), &cfg(), "r1", NONCE).is_err());
+    }
+
+    #[test]
+    fn writing_stations_build_with_bazel_and_not_with_cargo() {
+        for station in [Station::Writer, Station::TestWriter, Station::Merge, Station::Implement] {
+            let tools = allowed_tools(station, &cfg());
+            assert!(tools.contains(&s("Bash(bazel *)")), "{station:?}: {tools:?}");
+            assert!(!tools.iter().any(|t| t.contains("cargo")), "{station:?}: {tools:?}");
+        }
     }
 
     #[test]
@@ -757,7 +766,7 @@ mod tests {
             "does not run",
             "leave it out",
             "`NAME=value`",
-            "`cargo test -j 2`",
+            "`bazel test --jobs=2`",
             "standard input",
             "write the script to a file",
         ] {

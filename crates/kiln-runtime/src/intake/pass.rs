@@ -864,15 +864,22 @@ const PLANNER_RED_RULES: &str = "\
 The test-writer's commit is taken only if product code gains stubs and nothing else. So plan tests that need no changed line of product code: \
 no new parameter on a function there is, no changed signature or call site. Name tests of new items, or of functions there are, through the \
 signature they have; wiring new items into the code there is belongs to the implementer, and no new test may depend on it. A test may use only \
-what its crate already depends on: a new crate has no registry dependency until the implementer adds it, so its tests use the standard library. \
+what its crate already depends on in its `BUILD.bazel`. \
 Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not change (but `scripts/ci/spec-map.json`, and additions to \
 `scripts/ci/features.json`). Additions to the tables of `dependency_guard.rs` and `i18n_guard.rs` and new messages in `.ftl` files are taken \
 too. Where something cannot be tested within this, leave its line out of `## Change` and say so and why in `## Tests`.
 
-## Manifests
+## Dependencies
 
-The implementer may change a `Cargo.toml` or `package.json` only if the plan names its path. When the change needs that, add a `## Dependencies` \
-section after `## Slice dependencies`, one line per manifest: its full path and what it gains. A lock file follows its manifest.
+The red commit may add a dependency on a crate of this repository: a `\"//crates/...\",` line in a dependency list of a `BUILD.bazel` that \
+is already there, and its entry in `DEPENDS` of `bazel/slices.bzl`. The implementer may change the dependency lists of a `BUILD.bazel`, or a \
+`package.json`, only if the plan names its path. When the change needs that, add a `## Dependencies` section after `## Slice dependencies`, one \
+line per file: its full path and what it gains. A lock file follows its `package.json`.
+
+A list in a `BUILD.bazel` can change only when it has one entry per line: a change to a list written on one line, or one that adds `replaced = {}` \
+or `data`, needs a person. So does a new crate, a change to a third-party crate (`third_party/crates.MODULE.bazel` and the locks it resolves to), \
+a git dependency and a change to the build's rules (`MODULE.bazel`, `bazel/` but for `DEPENDS`, `.bazelrc`): plan none of them, and reply with \
+`QUESTION:` naming the change a person has to make first.
 
 ## What the evidence can show
 
@@ -1487,6 +1494,18 @@ mod tests {
         assert!(!first.contains('\\'), "a stray backslash: {first}");
         for rule in ["Every line of `## Change` needs a named test", "`## Dependencies`", "through the signature they have", "already depends on"] {
             assert!(first.contains(rule), "{rule}: {first}");
+        }
+    }
+
+    #[test]
+    fn a_code_plan_is_told_how_bazel_names_dependencies_and_who_changes_a_crate() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        for rule in ["third_party/crates.MODULE.bazel", "`BUILD.bazel`", "`bazel/slices.bzl`", "one entry per line", "`replaced = {}`", "`data`", "`QUESTION:`"]
+        {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for gone in ["Cargo", "repin"] {
+            assert!(!first.contains(gone), "{gone}: {first}");
         }
     }
 
