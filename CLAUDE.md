@@ -18,6 +18,7 @@ factory's settings; they expect to sit in the served repository's `.claude/facto
 just build         # cargo build --workspace
 just test          # cargo test --workspace
 just lint          # clippy, warnings fail
+just mutants       # cargo-mutants on kiln-core: bugs no test catches; slow, not in CI or `just check`
 just format        # rustfmt; `just format-check` only checks, as CI does
 just build-wasm    # type-check of the GUI's wasm-only code
 just build-gui     # trunk, into crates/kiln-gui/dist
