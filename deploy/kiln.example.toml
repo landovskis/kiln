@@ -193,6 +193,9 @@ paused = false
 # The directory holding the OPA policy: it must contain kiln.rego (and data.json, which lists the hosts a sandbox may
 # reach). Kiln's next pass or gate takes up a change. No default.
 # policy_dir = "/srv/kiln/policy"
+# The gates run from a warm image (kiln-warm:<key>), which Kiln builds from a job's base commit on top of the toolchain image
+# and keeps the two last used of (about 20 GB each). Its build alone also reaches data.json's warm_image_hosts (where Bazel,
+# its modules and Rust come from): a policy_dir copied before that list needs the new kiln.rego and data.json.
 # Where the proxy keeps its usage file; it need not exist yet. Default "~/.local/share/kiln/proxy".
 # state_dir = "~/.local/share/kiln/proxy"
 # The proxy's admin port on this host. Default 47830.

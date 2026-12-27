@@ -18,6 +18,7 @@ use super::{
     check_transfer, private_dir, read_regular,
 };
 use crate::config::{REMOTE_CREDENTIALS_REMEDY, remote_carries_credentials};
+use crate::gates::warm_image::ImageStore;
 use kiln_core::sandbox::{Caller, CallerRole};
 
 /// How `exec_as` runs `docker exec`.
@@ -45,6 +46,8 @@ pub(crate) trait NetworkControl {
 /// The capabilities root's setup needs, added back after `--cap-drop ALL`.
 const CAPABILITIES: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"];
 const PIDS_LIMIT: &str = "4096";
+/// `docker commit` of a warm image writes about 20 GB (81 s measured).
+const COMMIT_TIMEOUT: Duration = Duration::from_secs(1800);
 /// Nothing answers there, so no name outside resolves; Docker's embedded DNS still answers container names.
 const DNS: &str = "127.0.0.1";
 /// How much of its log Docker keeps for a sandbox, whose main process prints nothing.
@@ -482,6 +485,44 @@ impl<R: CommandRunner> Sandbox for Docker<R> {
     }
 }
 
+impl<R: CommandRunner> ImageStore for Docker<R> {
+    fn id(&self, image: &str) -> Result<String, SandboxError> {
+        check_image(image)?;
+        let output = self.docker(&strings(&["image", "inspect", "--format", "{{.Id}}", image]), QUICK_TIMEOUT, false)?;
+        match output.stdout.trim() {
+            id if output.status == 0 && !id.is_empty() => Ok(id.to_string()),
+            _ => Err(SandboxError::Failed(failure("image inspect", &output))),
+        }
+    }
+
+    // A listing, not `inspect`: an image that is not there is then an empty answer, never an error text to read.
+    fn exists(&self, tag: &str) -> Result<bool, SandboxError> {
+        Ok(self.tagged(tag)?.iter().any(|t| t == tag))
+    }
+
+    /// Not interruptible: a killed `docker commit` leaves the daemon to finish or not, and the caller could not tell.
+    fn commit(&self, sandbox: &str, tag: &str) -> Result<(), SandboxError> {
+        check_name(sandbox)?;
+        check_image(tag)?;
+        self.succeeds(&strings(&["commit", sandbox, tag]), COMMIT_TIMEOUT, false)
+    }
+
+    fn tagged(&self, repo: &str) -> Result<Vec<String>, SandboxError> {
+        check_image(repo)?;
+        let output = self.docker(&strings(&["images", "--format", "{{.Repository}}:{{.Tag}}", repo]), QUICK_TIMEOUT, false)?;
+        if output.status != 0 {
+            return Err(SandboxError::Failed(failure("images", &output)));
+        }
+        Ok(output.stdout.lines().map(str::trim).filter(|t| !t.is_empty() && !t.ends_with(":<none>")).map(str::to_string).collect())
+    }
+
+    fn remove_image(&self, tag: &str) -> Result<(), SandboxError> {
+        check_image(tag)?;
+        let output = self.docker(&strings(&["image", "rm", tag]), QUICK_TIMEOUT, false)?;
+        if output.status == 0 || daemon_says(&output, &["No such image"]) { Ok(()) } else { Err(SandboxError::Failed(failure("image rm", &output))) }
+    }
+}
+
 /// The root script that checks the way to a path in the container and moves a staged file there (`put DIR FILE PATH`) or
 /// reads the file into the staging directory (`get DIR FILE PATH MAX`). A planted link, hard link or a directory someone
 /// else can change must not let Kiln's root write or read anywhere the restricted user could not:
@@ -582,6 +623,12 @@ pub(super) fn check_name(name: &str) -> Result<(), SandboxError> {
     if good { Ok(()) } else { Err(SandboxError::Failed(format!("not a container name: {name:?}"))) }
 }
 
+/// An image reference, which `docker` can never read as a flag.
+fn check_image(image: &str) -> Result<(), SandboxError> {
+    let bad = image.is_empty() || image.starts_with('-') || image.contains(|c: char| c.is_whitespace() || c.is_control());
+    if bad { Err(SandboxError::Failed(format!("not an image name: {image:?}"))) } else { Ok(()) }
+}
+
 /// A label value: Kiln's own work item and caller names, refused rather than passed on if they hold anything else.
 pub(super) fn label_value(what: &str, value: &str) -> Result<String, SandboxError> {
     if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
@@ -612,9 +659,7 @@ fn layout(spec: &SandboxSpec, default_image: &str) -> Result<Layout, SandboxErro
         return Err(SandboxError::Failed("a sandbox needs at least one cpu".into()));
     }
     let image = spec.image.clone().unwrap_or_else(|| default_image.to_string());
-    if image.is_empty() || image.starts_with('-') || image.contains(|c: char| c.is_whitespace() || c.is_control()) {
-        return Err(SandboxError::Failed(format!("not an image name: {image:?}")));
-    }
+    check_image(&image)?;
     let path = |what: &str, path: &std::path::Path| -> Result<String, SandboxError> {
         match path.to_str() {
             Some(text) if bind_path(text) && !text.trim_end_matches('/').is_empty() => Ok(text.to_string()),
@@ -1243,6 +1288,67 @@ mod tests {
         ] {
             assert!(!remote_carries_credentials(url), "{url}");
         }
+    }
+
+    #[test]
+    fn an_images_id_is_dockers_own() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![out(0, "sha256:abc\n", ""), out(1, "", "Error response from daemon: No such image: x")]);
+        let docker = docker(&fake, &log);
+        assert_eq!(ImageStore::id(&docker, "kiln-toolchain:3").unwrap(), "sha256:abc");
+        assert!(ImageStore::id(&docker, "x").is_err());
+        assert_eq!(log.borrow()[0], "docker image inspect --format {{.Id}} kiln-toolchain:3");
+    }
+
+    #[test]
+    fn an_image_is_listed_by_its_repository_and_tag() {
+        let log = Log::default();
+        let listed = "kiln-warm:a\nkiln-warm:b\nkiln-warm:<none>\n";
+        let fake = Fake::new(&log, vec![out(0, "kiln-warm:a\n", ""), ok(), out(0, listed, ""), out(1, "", "no daemon")]);
+        let docker = docker(&fake, &log);
+        assert!(docker.exists("kiln-warm:a").unwrap());
+        assert!(!docker.exists("kiln-warm:c").unwrap());
+        assert_eq!(docker.tagged("kiln-warm").unwrap(), ["kiln-warm:a", "kiln-warm:b"]);
+        assert!(docker.exists("kiln-warm:a").is_err(), "a daemon that cannot answer does not say there is none");
+        assert_eq!(log.borrow()[0], "docker images --format {{.Repository}}:{{.Tag}} kiln-warm:a");
+        assert_eq!(log.borrow()[2], "docker images --format {{.Repository}}:{{.Tag}} kiln-warm");
+    }
+
+    #[test]
+    fn a_commit_is_not_cut_short_by_an_interrupt() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![out(0, "sha256:abc\n", ""), out(1, "", "no space")]);
+        let docker = docker(&fake, &log);
+        docker.commit("kiln-warm-1-a", "kiln-warm:a").unwrap();
+        assert!(matches!(docker.commit("kiln-warm-1-a", "kiln-warm:a"), Err(SandboxError::Failed(why)) if why.contains("no space")));
+        assert_eq!(log.borrow()[0], "docker commit kiln-warm-1-a kiln-warm:a");
+        assert!(fake.interruptible.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_image_that_is_already_gone_is_removed() {
+        let log = Log::default();
+        let gone = out(1, "", "Error response from daemon: No such image: kiln-warm:a");
+        let used = out(1, "", "Error response from daemon: conflict: unable to remove repository reference");
+        let fake = Fake::new(&log, vec![ok(), gone, used]);
+        let docker = docker(&fake, &log);
+        docker.remove_image("kiln-warm:a").unwrap();
+        docker.remove_image("kiln-warm:a").unwrap();
+        assert!(docker.remove_image("kiln-warm:a").is_err(), "one in use is kept, and said");
+        assert_eq!(log.borrow()[0], "docker image rm kiln-warm:a");
+    }
+
+    #[test]
+    fn what_docker_would_read_as_a_flag_is_no_image() {
+        let log = Log::default();
+        let fake = Fake::new(&log, vec![]);
+        let docker = docker(&fake, &log);
+        for bad in ["", "-f", "a b"] {
+            assert!(ImageStore::id(&docker, bad).is_err() && docker.exists(bad).is_err() && docker.tagged(bad).is_err());
+            assert!(docker.remove_image(bad).is_err() && docker.commit("kiln-warm-1-a", bad).is_err());
+        }
+        assert!(docker.commit("-a", "kiln-warm:a").is_err());
+        assert!(log.borrow().is_empty());
     }
 
     #[test]
