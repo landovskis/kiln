@@ -644,3 +644,34 @@ def test_gate_targets_match_bazel_sh() -> None:
     listed = re.search(r"targets=\((//[^)]*)\)", wasm)
     assert tuple(listed.group(1).split()) == gate.WASM_TARGETS
     assert "--platforms=//bazel/triples:wasm" in wasm
+
+
+def test_green_refuses_a_guarded_file_and_a_test_block_changed_since_the_red_commit(repo: Repo, bazel: FakeBazel) -> None:
+    base = commit_tests(repo, OLD)
+    red = commit_tests(repo, NEW_FAILING, {"src/lib.rs": LIB})
+    commit_tests(repo, NEW_PASSING, {"src/lib.rs": LIB.replace("fn keeps() {}", "fn keeps() { }"), "justfile": "x\n"})
+    assert gate.Gate(repo.root, runner=bazel).green(base, red).problems == [
+        "justfile: changed since the red commit, and only the test-writer may change it",
+        "src/lib.rs: a #[cfg(test)] block changed since the red commit",
+    ]
+
+
+@pytest.mark.parametrize("committed", ["no lock", "a link"])
+def test_a_lockfile_is_never_left_behind_or_written_through_a_link(repo: Repo, tmp_path: Path, committed: str) -> None:
+    lock, outside = tmp_path / "fetched.lock", tmp_path / "outside"
+    lock.write_text("fetched\n", encoding="utf-8")
+    outside.write_text("untouched\n", encoding="utf-8")
+    repo.commit({"a.txt": "a"})
+    if committed == "a link":
+        (repo.root / "MODULE.bazel.lock").symlink_to(outside)
+        repo.commit({})
+    seen: list[str] = []
+
+    def reading(cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        seen.append((cwd / "MODULE.bazel.lock").read_text(encoding="utf-8"))
+        return 0, ""
+
+    gate.Gate(repo.root, runner=reading, lockfile=lock)._bazel("build")
+    assert seen == ["fetched\n"]
+    assert outside.read_text(encoding="utf-8") == "untouched\n"
+    assert repo.git("status", "--porcelain", "--untracked-files=all") == ""
