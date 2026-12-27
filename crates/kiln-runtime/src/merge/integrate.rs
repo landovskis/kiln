@@ -3383,6 +3383,16 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_sonar_check_still_stops_a_batch_without_pull_request_analysis() {
+        let mut s = setup(batch(Some("0.38.0")));
+        s.pr_analysis = false;
+        s.gh.checks = Seq::new(vec![Ok((vec![check("pass", "CI", 76), check("fail", "SonarCloud analysis", 77)], String::new()))]);
+        let r = s.go(|env, b| wait_ci(env, b, B, TIP, NOW));
+        assert!(!matches!(r.result, Progress::Merged(_)), "{:?}", r.result);
+        assert_eq!(r.merges(), 0);
+    }
+
+    #[test]
     fn a_required_check_not_listed_waits_for_ten_minutes_of_the_prs_life_and_then_stops() {
         let only_ci = || {
             let mut s = setup(batch(Some("0.38.0")));

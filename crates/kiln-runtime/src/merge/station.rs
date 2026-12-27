@@ -1285,6 +1285,14 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_sonar_check_still_stops_a_pr_without_pull_request_analysis() {
+        let mut rig = Rig::new();
+        rig.pr_analysis = false;
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("fail", "SonarCloud analysis", 9)]);
+        assert_ne!(rig.run(), PrepOutcome::Ready);
+    }
+
+    #[test]
     fn a_documentation_only_pr_needs_no_sonar() {
         let mut rig = Rig::new();
         rig.pr.changed = vec!["docs/a.md".into()];
