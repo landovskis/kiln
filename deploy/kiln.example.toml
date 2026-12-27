@@ -1,5 +1,5 @@
-# Kiln's own settings. The factory's settings (config.json, the station prompts, the merge scripts) are in the folder
-# factory_dir names.
+# Kiln's own settings. The factory's settings (config.json, the station prompts, the gates and merge scripts) are in the
+# folder factory_dir names.
 
 # Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
 # send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
@@ -45,7 +45,7 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # product's primary.
 # [[products.repos]]
 # repo = "alandovskis/cityloom"
-# The folder with this repository's factory: config.json, the station prompts (agents/) and the merge scripts
+# The folder with this repository's factory: config.json, the station prompts (agents/), the gates and merge scripts
 # (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"
 # The https address the deploy loop probes after a deploy of this repository. Without a [workspace] the built-in site

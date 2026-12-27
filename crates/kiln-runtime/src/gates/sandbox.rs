@@ -49,10 +49,12 @@ pub(crate) fn place_workspace(workspace: &std::path::Path) -> Vec<Vec<String>> {
     vec![vec!["mv".to_string(), workspace.to_string_lossy().into_owned(), CLONE.to_string()]]
 }
 pub(crate) const MAIN_MOUNT: &str = "/opt/kiln/main";
+/// The factory folder (`factory_dir`), mounted read-only: the gate and the capture script.
+pub(crate) const FACTORY_MOUNT: &str = "/opt/kiln/factory";
 pub(crate) const TILES_MOUNT: &str = "/opt/kiln/tiles";
-/// The trusted `gate.py`, run in place from the read-only main checkout: it imports `scripts/ci/ci_changes.py` and its own
-/// siblings (`accept`, `faults`) by path, so a one-file copy would not run.
-const GATE_PY: &str = "/opt/kiln/main/.claude/factory/gate.py";
+/// The trusted `gate.py`, run in place from the factory folder's mount: it imports its own siblings (`accept`, `ci`,
+/// `faults`), so a one-file copy would not run. `--main` tells it where CI's rules are.
+const GATE_PY: &str = "/opt/kiln/factory/scripts/gate.py";
 /// The toolchain the fetch is pinned to (provision.sh installs it), so a branch's `rust-toolchain.toml` cannot choose one.
 const TOOLCHAIN: &str = "stable";
 const TRUSTED_HOME: &str = "/opt/kiln/home";
@@ -85,8 +87,10 @@ pub struct GateSandboxJob {
     pub step: String,
     /// The issue's worktree on the host: the sandbox is cloned from it, never mounted writable.
     pub workspace: PathBuf,
-    /// The main checkout: mounted read-only, the source of the trusted `gate.py` and `Cargo.lock`.
+    /// The main checkout: mounted read-only, the source of CI's rules and `Cargo.lock`.
     pub main: PathBuf,
+    /// The factory folder: mounted read-only, the source of the trusted `gate.py`.
+    pub factory: PathBuf,
     pub head: String,
     pub base: String,
     pub red: Option<String>,
@@ -173,8 +177,8 @@ pub(crate) fn valid_job(job: &GateSandboxJob) -> Result<(), String> {
         (Some(_), _) => return Err("only the tests gate takes a report".into()),
         _ => {}
     }
-    if job.timeout.is_zero() || !job.workspace.is_absolute() || !job.main.is_absolute() {
-        return Err("the timeout, the workspace or the main checkout is not usable".into());
+    if job.timeout.is_zero() || !job.workspace.is_absolute() || !job.main.is_absolute() || !job.factory.is_absolute() {
+        return Err("the timeout, the workspace, the main checkout or the factory folder is not usable".into());
     }
     Ok(())
 }
@@ -449,7 +453,11 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
         cpus: cfg.cpus,
         memory: cfg.memory.clone(),
         network: Network::Registries(cfg.registries.clone()),
-        read_only_mounts: vec![(job.main.clone(), MAIN_MOUNT.to_string()), (cfg.tiles_dir.clone(), TILES_MOUNT.to_string())],
+        read_only_mounts: vec![
+            (job.main.clone(), MAIN_MOUNT.to_string()),
+            (job.factory.clone(), FACTORY_MOUNT.to_string()),
+            (cfg.tiles_dir.clone(), TILES_MOUNT.to_string()),
+        ],
         image: None,
         caller: Caller::gate(&job.issue, &job.step),
         database: true,
@@ -555,7 +563,7 @@ pub fn run_job(sandbox: &dyn Sandbox, infra: &dyn StaleInfra, cfg: &GateSandboxC
     let command = match &job.command {
         Some(command) => command.clone(),
         None => {
-            let mut c = argv(&["python3", GATE_PY, &job.step, "--repo", CLONE, "--base", &job.base]);
+            let mut c = argv(&["python3", GATE_PY, &job.step, "--main", MAIN_MOUNT, "--repo", CLONE, "--base", &job.base]);
             if let Some(red) = &job.red {
                 c.extend(["--red".to_string(), red.clone()]);
             }
@@ -862,6 +870,7 @@ mod tests {
             step: step.into(),
             workspace: "/srv/worktrees/clm-12".into(),
             main: "/srv/main".into(),
+            factory: "/srv/factory".into(),
             head: HEAD.into(),
             base: "origin/main".into(),
             red: (step == "green").then(|| "abcdef0".to_string()),
@@ -963,7 +972,14 @@ mod tests {
         let Call::Create(spec) = &calls[create] else { unreachable!() };
         assert_eq!(spec.network, Network::Registries(env.cfg.registries.clone()));
         assert_eq!(spec.source_repo, job("red").workspace);
-        assert_eq!(spec.read_only_mounts, vec![("/srv/main".into(), MAIN_MOUNT.to_string()), ("/srv/tiles".into(), TILES_MOUNT.to_string())]);
+        assert_eq!(
+            spec.read_only_mounts,
+            vec![
+                ("/srv/main".into(), MAIN_MOUNT.to_string()),
+                ("/srv/factory".into(), "/opt/kiln/factory".to_string()),
+                ("/srv/tiles".into(), TILES_MOUNT.to_string())
+            ]
+        );
         assert!(spec.name.starts_with(GATE_PREFIX), "{}", spec.name);
         assert!(calls.contains(&Call::SetNetwork(Network::Registries(env.cfg.registries.clone()))));
         // Nothing of the branch runs before the registries are closed: every command before the deny is a setup or fetch.
@@ -1373,12 +1389,14 @@ mod tests {
     }
 
     #[test]
-    fn gate_py_runs_in_place_from_the_trusted_mount_and_is_not_copied() {
+    fn gate_py_runs_in_place_from_the_factory_mount_and_is_not_copied() {
         let (fake, env) = (Fake::new(), env());
         run(&fake, &env, &job("red"));
         let calls = fake.calls();
         let Some(Call::Exec { argv, .. }) = calls.iter().find(|c| is_exec(c, "python3")) else { panic!("{calls:?}") };
-        assert_eq!(argv[1], "/opt/kiln/main/.claude/factory/gate.py", "next to scripts/ci and its sibling modules");
+        assert_eq!(argv[1], "/opt/kiln/factory/scripts/gate.py", "next to its sibling modules");
+        assert_eq!(argv[1], GATE_PY);
+        assert!(argv.windows(2).any(|w| w == ["--main", MAIN_MOUNT]), "scripts/ci is the main checkout's: {argv:?}");
         assert!(!calls.iter().any(|c| matches!(c, Call::Put(dest) if dest.ends_with("gate.py"))));
         let provision = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/provision.sh")).unwrap();
         assert!(!provision.contains("/opt/kiln/gate.py") && !provision.contains("install -D"), "provision.sh no longer copies gate.py");

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 
+use crate::gates::cmd::factory_script;
 use crate::sandbox::{CommandRunner, SandboxError};
 
 /// The faults run builds and tests every mutant, so it takes a long time.
@@ -16,6 +17,8 @@ const DEFAULT_SETUP: &str = "cargo install cargo-mutants --version 27.1.0 --lock
 
 pub struct GateFaults<'a> {
     pub runner: &'a dyn CommandRunner,
+    /// The factory folder (`factory_dir`), whose `scripts/` hold `gate.py`.
+    pub factory: PathBuf,
     pub clone: PathBuf,
     /// Where the plan file is written: outside the clone, so the gate never sees it as a change.
     pub scratch: PathBuf,
@@ -37,8 +40,11 @@ impl GateFaults<'_> {
     fn run_gate(&self, file: &Path, browser: bool) -> FaultsOutcome {
         let clone = self.clone.to_string_lossy().to_string();
         let mut args = vec![
-            self.clone.join(".claude/factory/gate.py").to_string_lossy().to_string(),
+            factory_script(&self.factory, "gate.py"),
             "faults".to_string(),
+            // The clone is the main checkout here: it holds no branch.
+            "--main".to_string(),
+            clone.clone(),
             "--repo".to_string(),
             clone,
             "--faults".to_string(),
@@ -137,7 +143,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         std::fs::create_dir(&clone).unwrap();
-        let gate = GateFaults { runner: fake, clone, scratch: dir.path().join("scratch") };
+        let gate = GateFaults { runner: fake, factory: "/f".into(), clone, scratch: dir.path().join("scratch") };
         gate.check("## Faults\n", browser)
     }
 
@@ -204,7 +210,7 @@ mod tests {
         let scratch = dir.path().join("scratch");
         std::fs::create_dir(&clone).unwrap();
         let fake = Fake::exit(0, "");
-        let gate = GateFaults { runner: &fake, clone: clone.clone(), scratch: scratch.clone() };
+        let gate = GateFaults { runner: &fake, factory: "/f".into(), clone: clone.clone(), scratch: scratch.clone() };
         gate.check("the plan text", false);
         gate.check("the plan text", true);
         let calls = fake.calls.borrow();
@@ -213,11 +219,12 @@ mod tests {
         assert!(stdin.is_none());
         let clone_text = clone.to_string_lossy().to_string();
         let file = args[args.iter().position(|a| a == "--faults").unwrap() + 1].clone();
-        assert_eq!(args[..5], [format!("{clone_text}/.claude/factory/gate.py"), "faults".into(), "--repo".into(), clone_text.clone(), "--faults".into()]);
+        let started = ["/f/scripts/gate.py", "faults", "--main", &clone_text, "--repo", &clone_text, "--faults"];
+        assert_eq!(args[..7], started);
         assert!(Path::new(&file).starts_with(&scratch) && !Path::new(&file).starts_with(&clone));
         assert!(args.iter().all(|a| !a.contains("the plan text")));
         assert!(!args.contains(&"--browser".to_string()));
-        assert_eq!(args.len(), 6);
+        assert_eq!(args.len(), 8);
         assert_eq!(*fake.plan_seen.borrow(), Some("the plan text".to_string()));
         // Removed afterwards, and a second run uses another name.
         assert!(!Path::new(&file).exists());
@@ -233,7 +240,7 @@ mod tests {
         let clone = dir.path().join("clone");
         std::fs::create_dir(&clone).unwrap();
         let fake = Fake::exit(0, "");
-        let gate = GateFaults { runner: &fake, clone: clone.clone(), scratch: dir.path().join("scratch") };
+        let gate = GateFaults { runner: &fake, factory: "/f".into(), clone: clone.clone(), scratch: dir.path().join("scratch") };
 
         // Nothing is linked in, and what is there is neither replaced nor a reason to refuse.
         assert_eq!(gate.check("p", false), FaultsOutcome::Passed);

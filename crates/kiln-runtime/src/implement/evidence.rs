@@ -1195,6 +1195,7 @@ mod tests {
         std::fs::create_dir_all(&wt).unwrap();
         let gates = GateCmd {
             main,
+            factory: root.join("factory"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
             worktrees,

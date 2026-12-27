@@ -154,7 +154,12 @@ fn intake_pass_once(
         sandbox::install_signal_handlers();
         triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
         claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: docker, store, now: &now, secrets: &secrets });
-        gate = Some(faults::GateFaults { runner: &sandbox::Process, clone: runner.source_repo.clone(), scratch: cfg.db_path.with_file_name("intake-plans") });
+        gate = Some(faults::GateFaults {
+            runner: &sandbox::Process,
+            factory: cfg.factory_dir.clone(),
+            clone: runner.source_repo.clone(),
+            scratch: cfg.db_path.with_file_name("intake-plans"),
+        });
     }
     let idle = crate::NoStation;
     let stations: &dyn pass::Stations = claude.as_ref().map_or(&idle, |c| c);

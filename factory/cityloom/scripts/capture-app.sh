@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kiln's capture of the running app, run by `gates::sandbox::run_job` for the `app` step as the restricted user in the clone
-# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the read-only main checkout (/opt/kiln/main), never from the
-# branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
+# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the factory folder's read-only mount (/opt/kiln/factory),
+# never from the branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
 # given, writing `<file>` into /tmp/gate-out (the only folder Kiln reads from). Its exit status is 0 only when every screenshot
 # was made; nothing it prints is evidence. The pictures are INITIAL loads of the pages (a cold load, not the feature exercised; a page that needs
 # a project may land on index.html?missing=1, which this script cannot tell).

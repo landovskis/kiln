@@ -923,6 +923,7 @@ mod tests {
         cfg.worktrees = root.join("wts");
         let gate = GateCmd {
             main: root.join("main"),
+            factory: root.join("factory"),
             worktrees: root.join("wts"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),

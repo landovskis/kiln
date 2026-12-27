@@ -25,7 +25,8 @@ case "$ROLE" in
 esac
 
 # Fixed locations. Task 9 and 12 create the sandbox with these in-sandbox paths.
-MAIN_MOUNT=/opt/kiln/main     # read-only mount of the main checkout: Cargo.lock; gate.py runs from it
+MAIN_MOUNT=/opt/kiln/main     # read-only mount of the main checkout: Cargo.lock; CI's rules
+FACTORY_MOUNT=/opt/kiln/factory # read-only mount of the factory folder, in a gate or app sandbox alone: gate.py runs from it
 TILES_MOUNT=/opt/kiln/tiles   # read-only mount of the metro tiles
 WORKSPACE_DIR=/work/repo         # the clone of the branch under test
 TOOLS_DIR=/opt/kiln/tools     # cargo-mutants and wasm-bindgen are installed here
@@ -49,12 +50,18 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "provision.sh: must run as root" >&2
     exit 77
 fi
-for path in "$MAIN_MOUNT/Cargo.lock" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$MAIN_MOUNT/.claude/factory/gate.py" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
+for path in "$MAIN_MOUNT/Cargo.lock" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
     if [ ! -e "$path" ]; then
         echo "provision.sh: missing $path" >&2
         exit 66
     fi
 done
+
+# A model station's sandbox has no factory folder; one that is mounted holds the gate.
+if [ -d "$FACTORY_MOUNT" ] && [ ! -e "$FACTORY_MOUNT/scripts/gate.py" ]; then
+    echo "provision.sh: missing $FACTORY_MOUNT/scripts/gate.py" >&2
+    exit 66
+fi
 
 export DEBIAN_FRONTEND=noninteractive
 log() { echo "provision: $*" >&2; }
@@ -145,7 +152,7 @@ if [ "$ROLE" = gate ]; then
     clone_link "$TOOLS_DIR/bin" "$WORKSPACE_DIR/.tools/bin"
 fi
 
-log "trusted inputs: the tiles (gate.py runs in place from $MAIN_MOUNT, next to the scripts it imports)"
+log "trusted inputs: the tiles (gate.py runs in place from $FACTORY_MOUNT, next to the scripts it imports)"
 clone_dir "$WORKSPACE_DIR/web/data"
 clone_link "$TILES_MOUNT" "$WORKSPACE_DIR/web/data/metro"
 

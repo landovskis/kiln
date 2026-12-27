@@ -552,11 +552,11 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
         secrets: live.secrets,
         now: live.now,
     };
-    let faults = GateFaults { runner: &Process, clone: runner.source_repo.clone(), scratch: faults_scratch };
+    let faults = GateFaults { runner: &Process, factory: cfg.factory_dir.clone(), clone: runner.source_repo.clone(), scratch: faults_scratch };
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
-    let accept_gates = HostAccept { main: live.root.to_path_buf(), parent_env: std::env::vars().collect(), shell };
+    let accept_gates = HostAccept { main: live.root.to_path_buf(), factory: cfg.factory_dir.clone(), parent_env: std::env::vars().collect(), shell };
     let env = ImplementEnv {
         cfg,
         trust: &trust,
@@ -1055,6 +1055,7 @@ mod tests {
         std::fs::create_dir_all(base.join("main")).unwrap();
         let gate = GateCmd {
             main: base.join("main"),
+            factory: base.join("factory"),
             worktrees: base.join("worktrees"),
             logs_dir: base.join("logs"),
             scratch_dir: base.join("scratch"),

@@ -39,7 +39,9 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
    must not start new steps. The factory's own settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
-   `factory/cityloom`.
+   `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
+   them from there, on the host and, mounted read-only at `/opt/kiln/factory`, in the gate and app sandboxes. `gate.py`
+   is told the main checkout (`--main`) and reads CI's rules (`scripts/ci/`) there, never in the branch.
 4. Build the sandbox images, make the secret files and fill in `[sandbox]` (see below).
 5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 /path/to/factory_dir/scripts/app_token.py)` (run
    from the served repository's root; the token lasts about an hour).
@@ -651,7 +653,7 @@ pass goes on from the records, the branch and the PR it finds: the `test-writer`
 commit** (kept local to the worktree); the **red gate** (`gate.py red`, in a gate sandbox) must pass; the `implement`
 station writes the code; the **green gate** (`gate.py green`, in a gate sandbox) must pass, and only then the branch is
 pushed as the GitHub App; the `reviewer` reads it; the evidence of the running app is captured in an app sandbox
-(`.claude/factory/capture-app.sh`); the PR is opened or edited; the `merge` station brings it up to date and green; the
+(`<factory_dir>/scripts/capture-app.sh`); the PR is opened or edited; the `merge` station brings it up to date and green; the
 product owner (`factory-accept`'s steps) judges the feature by using the running app and posts `accepted`, `rejected <k>`
 or `deferred`; the issue moves to `linear.states.review`. A rejection runs a **rejection round** in the same pass (a
 test-writer first when a finding needs a new test, then the implementer, green gate, review and evidence again) up to
@@ -789,8 +791,7 @@ red|green|tests` from inside a sandbox (paths, `cargo-mutants`); the product own
 screenshots coming out as data; two or more gate sandboxes in parallel under the heavy-step limit; killing a pass mid-gate
 leaving no sandbox or database behind. And these known gaps:
 
-- `.claude/factory/capture-app.sh` has never run, and lives only on the branch until it is merged: the code flow cannot
-  capture before it is on `main`.
+- `<factory_dir>/scripts/capture-app.sh` has never run.
 - The capture is a cold initial load. A page that needs a project (map, street, intersection) may be the redirect page
   `index.html?missing=1`; the named spec or a seeded project is not exercised.
 - Sandbox commands only exercised by scripted fakes: `mkdir -m 0700` and `chown`, the output format of `find`, `/usr/bin/node` and the Playwright browsers for the restricted uid, the app and

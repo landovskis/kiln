@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::gates::cmd::{GateVerdict, plain_ref, verdict};
+use crate::gates::cmd::{GateVerdict, factory_script, plain_ref, verdict};
 use crate::implement::workspace::{host_env, issue_number};
 use crate::shared::shell::{Cmd, Shell};
 
@@ -29,10 +29,12 @@ pub trait AcceptGates {
     fn no_past_conflict(&self, wt: &Path, main_rev: &str, head: &str, reviewed: &[String]) -> bool;
 }
 
-/// The real commands: the main checkout's `gate.py`, run through `shell`.
+/// The real commands: the factory folder's scripts, run through `shell`.
 pub struct HostAccept<'a> {
-    /// The main checkout, where `.claude/factory/gate.py` is (never the branch's copy).
+    /// The main checkout: CI's rules are read there, never in the branch.
     pub main: std::path::PathBuf,
+    /// The factory folder (`factory_dir`), whose `scripts/` hold the gates and `batch.py`.
+    pub factory: std::path::PathBuf,
     /// Kiln's environment, which `host_env` filters.
     pub parent_env: Vec<(String, String)>,
     pub shell: &'a dyn Shell,
@@ -45,9 +47,12 @@ pub fn unreadable_json(refused: &str) -> bool {
 
 impl HostAccept<'_> {
     fn cmd(&self, wt: &Path, args: Vec<String>) -> Cmd {
-        let script = self.main.join(".claude/factory/gate.py").to_string_lossy().into_owned();
+        let script = factory_script(&self.factory, "gate.py");
         let mut cmd = Cmd::new("python3", &[], ACCEPT_TIMEOUT);
-        cmd.args = std::iter::once(script).chain(args).collect();
+        // `--main` follows the step, which `args` starts with.
+        let mut args = args.into_iter();
+        let step = args.next();
+        cmd.args = std::iter::once(script).chain(step).chain(["--main".to_string(), self.main.to_string_lossy().into_owned()]).chain(args).collect();
         cmd.cwd = Some(wt.to_path_buf());
         // No database and no port: these gates read, they never run the app.
         cmd.env_only = Some(host_env(self.parent_env.iter().filter(|(n, _)| n != "DATABASE_URL" && n != "E2E_PORT").cloned(), &[]));
@@ -107,7 +112,7 @@ impl AcceptGates for HostAccept<'_> {
         if reviewed.is_empty() || !wt.is_absolute() || !plain_ref(main_rev) || !sha(head) || !reviewed.iter().all(|r| sha(r)) {
             return false;
         }
-        let script = self.main.join(".claude/factory/batch.py").to_string_lossy().into_owned();
+        let script = factory_script(&self.factory, "batch.py");
         let mut args = vec![script, "past-conflict".into(), "--repo".into(), wt.to_string_lossy().into_owned(), "--main".into(), main_rev.into()];
         args.extend(["--head".to_string(), head.to_string()]);
         for r in reviewed {
@@ -115,6 +120,8 @@ impl AcceptGates for HostAccept<'_> {
         }
         let mut cmd = self.cmd(wt, Vec::new());
         cmd.args = args;
+        // batch.py imports `scripts/ci` from where it runs: the main checkout's, never the branch's.
+        cmd.cwd = Some(self.main.clone());
         let out = self.shell.run(&cmd);
         out.status == Some(0) && out.stdout.trim() == "none"
     }
@@ -160,7 +167,7 @@ mod tests {
     }
 
     fn host(shell: &Fake) -> HostAccept<'_> {
-        HostAccept { main: PathBuf::from("/m"), parent_env: env(), shell }
+        HostAccept { main: PathBuf::from("/m"), factory: PathBuf::from("/f"), parent_env: env(), shell }
     }
 
     const WT: &str = "/w/clm-7";
@@ -183,8 +190,8 @@ mod tests {
         verdict_of(&h);
         let calls = shell.calls.borrow();
         let argv = |c: &Cmd| c.args.clone();
-        assert_eq!(argv(&calls[0]), ["/m/.claude/factory/gate.py", "accept-scope", "--repo", WT, "--base", "abc123"]);
-        assert_eq!(argv(&calls[1]), ["/m/.claude/factory/gate.py", "verdict", "--repo", WT, "--verdict", FILE, "--folder", FOLDER]);
+        assert_eq!(argv(&calls[0]), ["/f/scripts/gate.py", "accept-scope", "--main", "/m", "--repo", WT, "--base", "abc123"]);
+        assert_eq!(argv(&calls[1]), ["/f/scripts/gate.py", "verdict", "--main", "/m", "--repo", WT, "--verdict", FILE, "--folder", FOLDER]);
         for c in calls.iter() {
             assert_eq!((c.program.as_str(), c.cwd.as_deref(), c.timeout), ("python3", Some(Path::new(WT)), ACCEPT_TIMEOUT));
             assert!(c.timeout > Duration::ZERO && c.timeout <= Duration::from_secs(120));
@@ -194,14 +201,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_runs_from_the_main_checkout_not_the_branch() {
+    fn the_gate_runs_from_the_factory_folder_not_the_branch() {
         let shell = fake("PASS accept-scope gate", Some(0));
         let h = host(&shell);
         scope(&h);
         verdict_of(&h);
         assert_eq!(shell.calls.borrow().len(), 2);
         for c in shell.calls.borrow().iter() {
-            assert_eq!(c.args[0], "/m/.claude/factory/gate.py");
+            assert_eq!(c.args[0], "/f/scripts/gate.py");
             assert!(!c.args[0].starts_with(WT));
         }
     }
@@ -248,9 +255,10 @@ mod tests {
         let calls = shell.calls.borrow();
         assert_eq!(
             calls[0].args,
-            ["/m/.claude/factory/batch.py", "past-conflict", "--repo", WT, "--main", "origin/main", "--head", A, "--reviewed", A, "--reviewed", B]
+            ["/f/scripts/batch.py", "past-conflict", "--repo", WT, "--main", "origin/main", "--head", A, "--reviewed", A, "--reviewed", B]
         );
-        assert_eq!(calls[0].cwd.as_deref(), Some(Path::new(WT)));
+        // batch.py imports `scripts/ci` from where it runs: the main checkout's, never the branch's.
+        assert_eq!(calls[0].cwd.as_deref(), Some(Path::new("/m")));
         drop(calls);
         for (out, status) in [
             ("none", Some(1)),

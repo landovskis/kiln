@@ -18,7 +18,7 @@ use kiln_core::provider::{Outcome, Station};
 use serde_json::json;
 
 use crate::config::{GateSandboxConfig, RunnerConfig};
-use crate::gates::sandbox::{CLONE, GateSandboxJob, fetch_dependencies, fetch_env, run_job};
+use crate::gates::sandbox::{CLONE, GateSandboxJob, MAIN_MOUNT, fetch_dependencies, fetch_env, run_job};
 use crate::proxy::registry::State;
 use crate::sandbox::db::database_name;
 use crate::sandbox::docker::Docker;
@@ -562,14 +562,14 @@ fn cargo_and_npm_fetch_through_the_proxy_in_registries_and_not_in_none() {
 }
 
 /// `[implement.gate_sandbox]` with the real provisioning script, and the main checkout and tiles it wants, made up but for
-/// the wasm-bindgen and Playwright versions, which are the image's. `gate` is the checkout's `gate.py`.
-fn gate_settings(live: &Live, gate: &str) -> (GateSandboxConfig, PathBuf) {
+/// the wasm-bindgen and Playwright versions, which are the image's.
+fn gate_settings(live: &Live) -> (GateSandboxConfig, PathBuf) {
     let version = must(&["run", "--rm", "--network", "none", &toolchain_image(), "/opt/kiln/tools/bin/wasm-bindgen", "--version"]);
     let lock = format!("[[package]]\nname = \"wasm-bindgen\"\nversion = \"{}\"\n", version.split(' ').nth(1).unwrap());
     let playwright = must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", "/opt/kiln/playwright-version"]);
     let package_lock =
         format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{}\"\n    }}\n  }}\n}}\n", playwright.trim());
-    let files = [("Cargo.lock", lock.as_str()), ("tests/e2e/package-lock.json", package_lock.as_str()), (".claude/factory/gate.py", gate)];
+    let files = [("Cargo.lock", lock.as_str()), ("tests/e2e/package-lock.json", package_lock.as_str())];
     let main = live.repository("main", &files);
     let tiles_dir = live.dir.path().join("tiles");
     std::fs::create_dir_all(&tiles_dir).unwrap();
@@ -631,7 +631,8 @@ else:
     let live = Live::on(LiveRig::start(&[], &[]));
     let issue = format!("CLM-{}", std::process::id());
     live.rig.track(&issue);
-    let (settings, main) = gate_settings(&live, GATE);
+    let (settings, main) = gate_settings(&live);
+    let factory = live.repository("factory", &[("scripts/gate.py", GATE)]);
     let workspace = project(&live);
     let head = host_git(&workspace, &["rev-parse", "HEAD"]);
     let gate = GateSandboxJob {
@@ -639,6 +640,7 @@ else:
         step: "red".into(),
         workspace,
         main,
+        factory,
         head: head.clone(),
         base: head.clone(),
         red: None,
@@ -654,7 +656,7 @@ else:
     };
     let stale = DockerStale::from_config(&live.rig.infra().cfg).unwrap();
     let result = run_job(&live.docker, &stale, &settings, &gate, &epoch);
-    assert_eq!((result.exit, result.out.trim()), (0, format!("PASS red red --repo {CLONE} --base {head}").as_str()));
+    assert_eq!((result.exit, result.out.trim()), (0, format!("PASS red red --main {MAIN_MOUNT} --repo {CLONE} --base {head}").as_str()));
     nothing_left(&live, &issue);
 }
 
@@ -677,7 +679,7 @@ open("made.txt", "w").write(f"database {sql.stdout.strip()}, key seen {seen}, cr
     let live = Live::on(LiveRig::start_with_stub());
     let identifier = format!("CLM-{}", std::process::id());
     live.rig.track(&identifier);
-    let (settings, main) = gate_settings(&live, "");
+    let (settings, main) = gate_settings(&live);
     let workspace = project(&live);
     let base = host_git(&workspace, &["rev-parse", "HEAD"]);
     let bash = |command: &str| json!([{ "type": "tool_use", "name": "Bash", "input": { "command": command, "description": "a step" } }]);

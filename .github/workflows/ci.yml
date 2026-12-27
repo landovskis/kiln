@@ -36,6 +36,10 @@ jobs:
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
         with:
           just-version: 1.59.0
+      # For the factory folder's Python (ruff and pytest, pinned by uv.lock); it uses the runner's own Python.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.14.0
       - run: just format-check
       - run: just lint
       - run: just test

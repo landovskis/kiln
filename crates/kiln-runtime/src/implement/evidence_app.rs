@@ -33,8 +33,8 @@ use crate::sandbox::Sandbox;
 use crate::store::{Step as Lease, Store};
 use kiln_core::sandbox::StaleInfra;
 
-/// The trusted capture script, run in place from the read-only main checkout (as `gate.py` is).
-pub const APP_SCRIPT: &str = "/opt/kiln/main/.claude/factory/capture-app.sh";
+/// The trusted capture script, run in place from the factory folder's mount (as `gate.py` is).
+pub const APP_SCRIPT: &str = "/opt/kiln/factory/scripts/capture-app.sh";
 /// The step name of the capture's lease (the host capture's too: one capture at a time per issue).
 const CAPTURE_STEP: &str = "capture";
 /// The most of the gate reports the PR's code block shows.
@@ -422,6 +422,7 @@ impl AppCapturer<'_> {
             step: "app".to_string(),
             workspace: req.dir.to_path_buf(),
             main: self.main.clone(),
+            factory: self.gate.factory.clone(),
             head: req.head.to_string(),
             base: self.base.clone(),
             red: None,
@@ -530,6 +531,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("web")).unwrap();
         let gate = GateCmd {
             main,
+            factory: root.join("factory"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
             worktrees,
@@ -883,7 +885,8 @@ mod tests {
         let job = &jobs[0];
         assert_eq!((job.step.as_str(), job.workspace.as_path(), job.head.as_str(), job.port), ("app", w.wt.as_path(), HEAD, 20007));
         let command = job.command.clone().unwrap();
-        assert_eq!(command[..3], ["sh", APP_SCRIPT, "20007"]);
+        assert_eq!(command[..3], ["sh", "/opt/kiln/factory/scripts/capture-app.sh", "20007"]);
+        assert_eq!(job.factory, w.gate.factory);
         assert_eq!(command[3..], ["en-CA", "http://127.0.0.1:20007/map.html", "02-map-en.png", "fr-CA", "http://127.0.0.1:20007/map.html", "03-map-fr-CA.png"]);
         assert_eq!(job.outputs, ["02-map-en.png", "03-map-fr-CA.png"]);
         assert!(job.red.is_none() && job.faults_file.is_none() && job.report.is_none());

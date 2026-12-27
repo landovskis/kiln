@@ -1792,8 +1792,7 @@ mod tests {
     #[test]
     fn config_json_is_read_from_factory_dir_not_the_checkout() {
         let (dir, token) = setup();
-        fs::create_dir_all(dir.path().join(".claude/factory")).unwrap();
-        fs::write(dir.path().join(".claude/factory/config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 9")).unwrap();
+        fs::write(dir.path().join("config.json"), FIXTURE.replace("\"inFlight\": 5", "\"inFlight\": 9")).unwrap();
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads");
         assert_eq!(cfg.caps_in_flight, 5);
         assert_eq!(cfg.factory_dir, factory_of(dir.path()).canonicalize().unwrap());
@@ -2801,10 +2800,10 @@ mod tests {
 
     #[test]
     fn the_committed_config_has_what_the_implement_loop_needs() {
-        let root = crate::shared::testutil::committed_root();
         let (dir, token) = setup();
-        let toml = toml_for(dir.path(), &good_toml(&token));
-        let cfg = load(&root, &toml).expect("loads");
+        let body = format!("factory_dir = \"{}\"\n{}", crate::shared::testutil::committed_factory().display(), good_toml(&token));
+        let toml = toml_for(dir.path(), &body);
+        let cfg = load(dir.path(), &toml).expect("loads");
         assert!(cfg.implement().is_ok(), "{:?}", cfg.implement());
         assert_eq!((cfg.github_base.as_str(), cfg.states.triage.as_str()), ("main", "Triage"));
     }

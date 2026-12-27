@@ -14,7 +14,7 @@ and takes the fault back. This module makes those faults from the plan's `## Fau
 - **css**: a declaration's value set to the value the plan gives (no value fails every contrast, so the planner says).
 
 A fault is one span of one file replaced, applied with `applied`, which puts the file back byte for byte whatever
-happens. Standard library only; scripts/include/tests/test_factory_faults.py tests it.
+happens. Standard library only.
 """
 
 from __future__ import annotations

@@ -13,19 +13,16 @@ script of each criterion it reports as files in the judgment's own scratch folde
 one of the screenshots nor the verdict file. That says nothing of whether the judgment is sound. It fails closed too:
 what the shape does not have is refused.
 
-Standard library only; scripts/include/tests/test_factory_accept.py tests it.
+Standard library only; test_accept.py and test_gate.py test it. `ci.bind` comes before accept-scope (ci.py).
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Callable, List, Mapping, NamedTuple, Optional, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
-
-from ci_changes import glob  # noqa: E402
+from ci import glob
 
 _EDITOR = "crates/cityloom_editor"
 

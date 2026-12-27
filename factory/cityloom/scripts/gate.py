@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """The software factory's red and green gates (CLM-27).
 
-    gate.py red   --repo <worktree> --base <rev>                 the test-writer's red commit is HEAD
-    gate.py green --repo <worktree> --base <rev> --red <sha>     the implementer's green head is HEAD
-    gate.py docs  --repo <worktree> --base <rev>                 the writer's documentation head is HEAD
-    gate.py accept-scope --repo <worktree> --base <rev>          may the product owner accept HEAD
-    gate.py verdict --repo <worktree> --verdict <file> --folder <scratch>
+Every gate takes `--main <main checkout>`, the served repository's: CI's rules (`scripts/ci/`) are read there, never in
+the branch (ci.py).
+
+    gate.py red   --main <main> --repo <worktree> --base <rev>   the test-writer's red commit is HEAD
+    gate.py green --main <main> --repo <worktree> --base <rev> --red <sha>   the implementer's green head is HEAD
+    gate.py docs  --main <main> --repo <worktree> --base <rev>   the writer's documentation head is HEAD
+    gate.py accept-scope --main <main> --repo <worktree> --base <rev>   may the product owner accept HEAD
+    gate.py verdict --main <main> --repo <worktree> --verdict <file> --folder <scratch>
                                                                  the product owner's verdict of HEAD carries its proof
-    gate.py resolved --repo <worktree> --base <new base> --old <head before the rebase>
+    gate.py resolved --main <main> --repo <worktree> --base <new base> --old <head before the rebase>
                                                                  a conflict's resolution at HEAD kept both sides
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
@@ -45,8 +48,8 @@ the green gate runs them, and each new test catches at least one fault of the co
 at that head over a rebase that changed nothing it rests on; `--brief` leaves the faults out of the report (for the
 test-writer).
 
-    gate.py tests  --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief]
-    gate.py faults --repo <main checkout> --faults <file> [--browser]   the plan's faults, before it is posted
+    gate.py tests  --main <main> --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief]
+    gate.py faults --main <main> --repo <main checkout> --faults <file> [--browser]   the plan's faults, before posting
 
 The resolved gate judges the rebase of a PR that conflicted with main, from the history alone: the old base (the merge
 base of `--old` and `--base`), the branch's head before the rebase (`--old`, which the caller takes from the PR, not
@@ -77,8 +80,7 @@ database, no pinned cargo-mutants, a fault left by a stopped run, a verdict file
 scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
 `--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, a Cargo.toml it
 needs tomllib to read and has none, or a history git cannot read; for red and green, a listing cargo cannot give).
-Standard library only; scripts/include/tests/test_factory_gate.py tests it, and test_factory_accept.py accept-scope
-and verdict.
+Standard library only; test_gate.py tests it, and test_accept.py the shared lists and modes of accept-scope.
 """
 
 from __future__ import annotations
@@ -108,16 +110,14 @@ try:
 except ImportError:
     tomllib = None
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
-
-from ci_changes import ROOT, glob, rule_for  # noqa: E402
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import accept  # noqa: E402
+import ci  # noqa: E402
 import faults as fl  # noqa: E402
+from ci import glob, rule_for  # noqa: E402
 
-# What `just test` runs (the justfile is the source; test_factory_gate.py checks they agree).
+# What `just test` runs (the served repository's justfile is the source).
 CARGO_TEST = ["cargo", "test", "--workspace", "--features", "cityloom_server/test-provider"]
 WASM_BUILD = [
     "cargo", "build", "--target", "wasm32-unknown-unknown", "--workspace",
@@ -162,13 +162,12 @@ RESOLVED_CHECKS = (
     "**/.rustfmt.toml",
 )
 
-# What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (test_factory_gate.py checks they agree).
+# What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
 DOCS_PRETTIER = ("npx", "prettier", "--ignore-path", "../../.prettierignore", "--check", "../../website")
 DOCS_BUILD = ("npm", "run", "build")
 # A page of the site in English, and the same page in Canadian French.
 DOCS_EN = "website/docs/"
 DOCS_FR = "website/i18n/fr-CA/docusaurus-plugin-content-docs/current/"
-_SPEC_MAP = ROOT / "scripts" / "ci" / "spec-map.json"
 # CI counts all of website/ as documentation, but these are the site's configuration, code and dependencies: a change to
 # them is a decision for a person, not pages (a new page's place in website/sidebars.ts is pages).
 SITE_CONFIGURATION = (
@@ -180,9 +179,13 @@ SITE_CONFIGURATION = (
 )
 
 
-@lru_cache(maxsize=1)
 def _spec_map() -> dict:
-    return json.loads(_SPEC_MAP.read_text(encoding="utf-8"))
+    return _read_spec_map(ci.root() / "scripts" / "ci" / "spec-map.json")
+
+
+@lru_cache(maxsize=1)
+def _read_spec_map(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def is_documentation(path: str) -> bool:
@@ -527,14 +530,18 @@ VERSION_FILES = accept.VERSION_FILES
 # The faults: cargo-mutants, pinned and installed once in the main checkout's .tools (the README says how), and the
 # limits of a run (CLM-100's design measured a native fault at about 16 s and a browser one at about 64 s).
 def _main_checkout() -> Path:
-    """The main checkout of the repository this file is in, from any of its worktrees (git's common directory's)."""
+    """The main checkout of the repository `--main` is in, from any of its worktrees (git's common directory's)."""
+    root = ci.root()
     found = subprocess.run(
-        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, capture_output=True, text=True
     )
-    return Path(found.stdout.strip()).parent if found.returncode == 0 and found.stdout.strip() else ROOT
+    return Path(found.stdout.strip()).parent if found.returncode == 0 and found.stdout.strip() else root
 
 
-MUTANTS = _main_checkout() / ".tools" / "bin" / "cargo-mutants"
+def mutants_binary() -> Path:
+    return _main_checkout() / ".tools" / "bin" / "cargo-mutants"
+
+
 MUTANTS_VERSION = "27.1.0"
 LIMITS = {"native": 40, "browser": 12}  # faults run, and entries a plan may name
 DEADLINE = 30 * 60  # no fault starts later than this after the first of its kind
@@ -1195,10 +1202,11 @@ class Gate:
         )
 
     def _mutants_ready(self) -> None:
-        code, out = self.run([str(MUTANTS), "mutants", "--version"], self.repo)
+        mutants = mutants_binary()
+        code, out = self.run([str(mutants), "mutants", "--version"], self.repo)
         if code != 0 or f"cargo-mutants {MUTANTS_VERSION}" not in out:
             raise Refused(
-                f"cargo-mutants {MUTANTS_VERSION} is not at {MUTANTS} ({_last_error(out)}): in the main checkout, run "
+                f"cargo-mutants {MUTANTS_VERSION} is not at {mutants} ({_last_error(out)}): in the main checkout, run "
                 f"`cargo install cargo-mutants --version {MUTANTS_VERSION} --locked --root .tools`"
             )
 
@@ -1209,7 +1217,7 @@ class Gate:
             raise Refused(f"the plan's faults: {why}") from None
 
     def _lister(self, files: List[str]) -> List[dict]:
-        cmd = [str(MUTANTS), "mutants", "--list", "--json"] + [a for f in files for a in ("--file", f)]
+        cmd = [str(mutants_binary()), "mutants", "--list", "--json"] + [a for f in files for a in ("--file", f)]
         code, out = self.run(cmd, self.repo)
         start = re.search(r"(?m)^\[", out)
         if code != 0 or not start:
@@ -1881,6 +1889,7 @@ def build_error(output: str, limit: int = 12) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults", "resolved"])
+    parser.add_argument("--main", required=True, help="the served repository's main checkout, where CI's rules are read")
     parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
     parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
     parser.add_argument("--red", help="the red commit (green only)")
@@ -1901,6 +1910,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("resolved needs --old")
     if args.gate == "verdict" and not (args.verdict and args.folder):
         parser.error("verdict needs --verdict and --folder")
+    try:
+        ci.bind(Path(args.main))
+    except Exception as why:  # a syntax error included: a traceback would exit 1, which reads as a "no"
+        print(f"REFUSED {args.gate} gate: scripts/ci/ci_changes.py cannot be read from {args.main}: {why}")
+        return 2
     try:
         gate = Gate(Path(args.repo))
         if args.gate == "tests":
