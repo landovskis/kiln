@@ -307,6 +307,7 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         interrupted: deps.interrupted,
         sleep: deps.sleep,
         test_timeout: std::time::Duration::from_secs(u64::from(merge.test_timeout_minutes) * 60),
+        pr_analysis: cfg.pr_analysis(),
         db_path: cfg.db_path.clone(),
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };

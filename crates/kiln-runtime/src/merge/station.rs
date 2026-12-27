@@ -6,7 +6,7 @@
 //! The pass, in order: (1) the PR is open, not a draft and on the base, and the worktree is at its head (or ahead of it by a
 //! fix that was imported and not yet pushed); (2) `main` is merged in by a rebase that keeps the file set, pushed with a lease
 //! naming the old head, a conflict being a hand-back and never a force push; (3) CI is read: pending waits; (4) Sonar is
-//! read for the head; (5) a failing check or a finding goes to the `merge` station, whose commits come back only through the
+//! read for the head, when it analyses pull requests; (5) a failing check or a finding goes to the `merge` station, whose commits come back only through the
 //! import checks and the project's own checks before a plain push; (6) ready means every check green, no finding and
 //! `mergeStateStatus` `CLEAN`.
 
@@ -144,6 +144,8 @@ pub struct PrepEnv<'a> {
     pub pr: &'a dyn PrHost,
     /// `None` when `[implement.sonar]` is not configured: Sonar is then not read (CI's own Sonar check still is).
     pub sonar: Option<&'a dyn SonarSource>,
+    /// Whether Sonar analyses pull requests: when not, neither its check is required nor its findings read.
+    pub pr_analysis: bool,
     pub pusher: &'a dyn Pusher,
     pub importer: &'a dyn Importer,
     pub station: &'a dyn MergeStation,
@@ -256,7 +258,7 @@ fn pass(env: &PrepEnv, issue: &str, pr: u64) -> Step<PrepOutcome> {
 
     // (3) CI.
     let changed = env.pr.changed_files(pr).map_err(|e| wait(env, issue, &format!("the files of PR #{pr} cannot be read: {e}")))?;
-    let required = ci::required_checks(&changed);
+    let required = ci::required_checks(&changed, env.pr_analysis);
     let rerun_used = round(env, issue, KIND_RERUN)? >= MAX_RERUNS;
     let (lines, stderr) = env.pr.check_lines(pr).unwrap_or_else(|e| (Vec::new(), format!("the checks could not be read: {e}")));
     let missing_waits = round(env, issue, KIND_WAIT)?;
@@ -772,6 +774,7 @@ mod tests {
         checks: FakeChecks,
         flow: Flow,
         minutes_waited: u32,
+        pr_analysis: bool,
     }
 
     impl Rig {
@@ -796,6 +799,7 @@ mod tests {
                 checks: FakeChecks(RefCell::new(CheckState::Passed), RefCell::default()),
                 flow: Flow::Docs,
                 minutes_waited: 0,
+                pr_analysis: true,
             }
         }
 
@@ -806,6 +810,7 @@ mod tests {
                 git: &git,
                 pr: &self.pr,
                 sonar: Some(&self.sonar),
+                pr_analysis: self.pr_analysis,
                 pusher: &self.pusher,
                 importer: &self.importer,
                 station: &self.station,
@@ -1072,6 +1077,7 @@ mod tests {
             git: &git,
             pr: &rig.pr,
             sonar: Some(&rig.sonar),
+            pr_analysis: rig.pr_analysis,
             pusher: &rig.pusher,
             importer: &importer,
             station: &rig.station,
@@ -1187,6 +1193,7 @@ mod tests {
             git: &git,
             pr: &rig.pr,
             sonar: Some(&rig.sonar),
+            pr_analysis: rig.pr_analysis,
             pusher: &rig.pusher,
             importer: &rig.importer,
             station: &rig.station,
@@ -1265,6 +1272,25 @@ mod tests {
         rig.station.answers.borrow_mut().push(fixed());
         assert!(matches!(rig.run(), PrepOutcome::Waiting(_)));
         assert!(rig.station.givens.borrow()[0].contains("new_coverage"));
+    }
+
+    #[test]
+    fn without_pull_request_analysis_a_code_pr_is_ready_on_ci_alone_and_sonar_is_not_read() {
+        let mut rig = Rig::new();
+        rig.pr_analysis = false;
+        rig.pr.set_lines(vec![line("pass", "CI", 5)]);
+        *rig.sonar.0.borrow_mut() = Err("must not be read".into());
+        assert_eq!(rig.run(), PrepOutcome::Ready);
+        assert!(rig.sonar.1.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_failing_sonar_check_still_stops_a_pr_without_pull_request_analysis() {
+        let mut rig = Rig::new();
+        rig.pr_analysis = false;
+        rig.pr.set_lines(vec![line("pass", "CI", 5), line("fail", "SonarCloud analysis", 9)]);
+        // Run 9 is the Sonar check's: it is the failure that is taken up.
+        assert!(handed_back(rig.run()).contains("the log of run 9 was not read"));
     }
 
     #[test]

@@ -216,6 +216,12 @@ impl Config {
     pub fn implement(&self) -> Result<&ImplementConfig, &[String]> {
         self.implement.as_ref().map_err(Vec::as_slice)
     }
+
+    /// Whether Sonar analyses pull requests, so the merge paths require its check and read its findings. Only
+    /// `[implement.sonar] pull_requests = false` says it does not; a section that is absent or does not load changes nothing.
+    pub fn pr_analysis(&self) -> bool {
+        self.implement().ok().and_then(|i| i.sonar.as_ref()).is_none_or(|s| s.pull_requests)
+    }
 }
 
 /// The Docker sandboxes and the services behind them (`[sandbox]` in Kiln's TOML).
@@ -298,6 +304,8 @@ pub struct SonarConfig {
     pub project_key: String,
     /// A file holding a Sonar token, if the host needs one. The calls `merge.md` makes are unauthenticated GETs, so it is optional.
     pub token_file: Option<PathBuf>,
+    /// Whether Sonar analyses pull requests (`pull_requests`, default true).
+    pub pull_requests: bool,
 }
 
 /// The merge loop's settings (`[merge]` in Kiln's TOML).
@@ -1058,9 +1066,17 @@ pub fn parse_implement(section: Option<&toml::Value>, main_checkout: &Path) -> R
             };
             let base_url = text("base_url", Some("https://sonarcloud.io"), &mut problems);
             let project_key = text("project_key", None, &mut problems);
+            let pull_requests = match t.get("pull_requests") {
+                None => true,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(_) => {
+                    problems.push("implement.sonar.pull_requests must be true or false".to_string());
+                    true
+                }
+            };
             let token_file = t.get("token_file").map(|_| path(t, "implement.sonar", "token_file", PathBuf::new(), &mut problems));
             match (base_url, project_key) {
-                (Some(base_url), Some(project_key)) => Some(SonarConfig { base_url, project_key, token_file }),
+                (Some(base_url), Some(project_key)) => Some(SonarConfig { base_url, project_key, token_file, pull_requests }),
                 _ => None,
             }
         }
@@ -2392,6 +2408,27 @@ mod tests {
     }
 
     #[test]
+    fn pull_request_analysis_is_on_unless_the_sonar_section_turns_it_off() {
+        let on = implement_of("[implement.sonar]\nproject_key = \"k\"\n").expect("good");
+        assert!(on.sonar.expect("sonar").pull_requests);
+        let off = implement_of("[implement.sonar]\nproject_key = \"k\"\npull_requests = false\n").expect("good");
+        assert!(!off.sonar.expect("sonar").pull_requests);
+    }
+
+    #[test]
+    fn the_merge_paths_expect_pull_request_analysis_unless_it_is_turned_off() {
+        let of = |body: &str| {
+            let (dir, token) = setup();
+            let toml = toml_for(dir.path(), &implement_toml(&token, body));
+            load(dir.path(), &toml).expect("loads").pr_analysis()
+        };
+        assert!(of(""), "no [implement.sonar]");
+        assert!(of("[implement.sonar]\nproject_key = \"k\"\n"));
+        assert!(!of("[implement.sonar]\nproject_key = \"k\"\npull_requests = false\n"));
+        assert!(of("heavy_limit = 0\n[implement.sonar]\nproject_key = \"k\"\npull_requests = false\n"), "a section that does not load turns nothing off");
+    }
+
+    #[test]
     fn each_bad_implement_key_is_one_named_problem() {
         for (body, problem) in [
             ("scratch_dir = \"rel\"", "implement.scratch_dir must be an absolute path"),
@@ -2405,6 +2442,7 @@ mod tests {
             ("max_import_bytes = 0", "implement.max_import_bytes must be a whole number above 0"),
             ("[implement.sonar]\nproject_key = \"k\"\ntoken_file = \"rel\"", "implement.sonar.token_file must be an absolute path"),
             ("[implement.sonar]\nproject_key = \"k\"\nbase_url = \"  \"", "implement.sonar.base_url must be a text that is not blank"),
+            ("[implement.sonar]\nproject_key = \"k\"\npull_requests = \"no\"", "implement.sonar.pull_requests must be true or false"),
         ] {
             assert_eq!(implement_of(body).unwrap_err(), [problem], "{body}");
         }

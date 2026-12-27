@@ -819,7 +819,12 @@ mod tests {
             gate_tests_timeout_min: 60,
             pre_implement_timeout_min: 30,
             max_import_bytes: 1 << 20,
-            sonar: sonar.then(|| config::SonarConfig { base_url: "https://sonarcloud.io".into(), project_key: "k".into(), token_file: None }),
+            sonar: sonar.then(|| config::SonarConfig {
+                base_url: "https://sonarcloud.io".into(),
+                project_key: "k".into(),
+                token_file: None,
+                pull_requests: true,
+            }),
             gate_sandbox: Some(config::GateSandboxConfig {
                 cpus: 4,
                 memory: "8g".into(),
