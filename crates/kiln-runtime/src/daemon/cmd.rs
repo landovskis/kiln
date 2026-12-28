@@ -34,40 +34,28 @@ const ALL: [LoopKind; 6] = [LoopKind::Deploy, LoopKind::Merge, LoopKind::Impleme
 /// How long finished wake-ups and delivery keys are kept.
 const KEEP_SECS: i64 = 7 * 24 * 3600;
 
-/// A parsed `daemon` command line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Cmd {
-    Run { config: PathBuf, root: PathBuf, dry_run: bool },
-    Status { config: PathBuf, root: PathBuf },
-    Check { config: PathBuf, root: PathBuf },
+/// What the command line asked for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Cmd {
+    pub config: PathBuf,
+    pub root: PathBuf,
+    pub dry_run: bool,
 }
 
-/// `daemon [--dry-run]`, `daemon status` and `daemon check`, each with `--config <file>` (required) and `--root <dir>`.
+/// `[--dry-run] --config <file> [--root <dir>]`.
 pub fn parse(args: &[String]) -> Result<Cmd, String> {
-    if args.first().map(String::as_str) != Some("daemon") {
-        return Err(USAGE.to_string());
-    }
-    let (sub, skip) = match args.get(1).map(String::as_str) {
-        Some("status") => ("status", 2),
-        Some("check") => ("check", 2),
-        _ => ("run", 1),
-    };
-    let mut rest = args.iter().skip(skip);
+    let mut rest = args.iter();
     let (mut config, mut root, mut dry_run) = (None, PathBuf::from("."), false);
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
             "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--dry-run" if sub == "run" => dry_run = true,
+            "--dry-run" => dry_run = true,
             other => return Err(format!("unexpected argument {other}\n{USAGE}")),
         }
     }
     let config = config.ok_or_else(|| format!("--config is required\n{USAGE}"))?;
-    Ok(match sub {
-        "status" => Cmd::Status { config, root },
-        "check" => Cmd::Check { config, root },
-        _ => Cmd::Run { config, root, dry_run },
-    })
+    Ok(Cmd { config, root, dry_run })
 }
 
 /// The panic hook and the signal handlers the daemon owns. Called first thing: nothing before it can take long, and
@@ -79,25 +67,12 @@ pub fn install_process_handlers() {
     shutdown::install();
 }
 
-/// Runs a `daemon` command. `Ok(true)` is exit 0, `Ok(false)` exit 1, `Err` exit 2 (refused to start, bad usage).
+/// Runs the daemon. `Ok(true)` is exit 0, `Ok(false)` exit 1, `Err` exit 2 (refused to start, bad usage).
 pub fn run(args: &[String]) -> Result<bool, String> {
-    // The serving command takes the handlers before it parses or loads anything; `status` and `check` stay killable.
-    if !matches!(args.get(1).map(String::as_str), Some("status" | "check")) {
-        install_process_handlers();
-    }
-    match parse(args)? {
-        Cmd::Run { config, root, dry_run } => run_daemon(&config, &root, dry_run),
-        Cmd::Status { config, root } => {
-            let (text, ok) = per_repo(&config, &root, |cfg, _| status_text(&cfg.db_path, real_now()))?;
-            print!("{text}");
-            Ok(ok)
-        }
-        Cmd::Check { config, root } => {
-            let (text, ok) = per_repo(&config, &root, |cfg, _| check_report(cfg))?;
-            print!("{text}");
-            Ok(ok)
-        }
-    }
+    // Before anything is parsed or loaded: a signal during start-up is counted, not fatal.
+    install_process_handlers();
+    let Cmd { config, root, dry_run } = parse(args)?;
+    run_daemon(&config, &root, dry_run)
 }
 
 /// What a command that reports on every paired repository found: the repositories loaded, and each one that could not
@@ -1134,31 +1109,16 @@ mod tests {
     }
 
     #[test]
-    fn the_three_subcommands_parse_and_require_a_config() {
-        let run = parse(&v(&["daemon", "--config", "t.toml", "--root", "/r", "--dry-run"])).unwrap();
-        assert_eq!(run, Cmd::Run { config: "t.toml".into(), root: "/r".into(), dry_run: true });
-        assert_eq!(parse(&v(&["daemon", "--config", "t.toml"])).unwrap(), Cmd::Run { config: "t.toml".into(), root: ".".into(), dry_run: false });
-        assert_eq!(parse(&v(&["daemon", "status", "--config", "t.toml"])).unwrap(), Cmd::Status { config: "t.toml".into(), root: ".".into() });
-        assert_eq!(parse(&v(&["daemon", "check", "--config", "t.toml", "--root", "x"])).unwrap(), Cmd::Check { config: "t.toml".into(), root: "x".into() });
-        for args in [&["daemon"][..], &["daemon", "status"], &["daemon", "check"], &["daemon", "--dry-run"]] {
-            assert!(parse(&v(args)).unwrap_err().contains("--config is required"), "{args:?}");
+    fn the_command_line_takes_no_command() {
+        assert_eq!(parse(&v(&["--config", "t.toml"])).unwrap(), Cmd { config: "t.toml".into(), root: ".".into(), dry_run: false });
+        assert_eq!(parse(&v(&["--dry-run", "--config", "t.toml", "--root", "/r"])).unwrap(), Cmd { config: "t.toml".into(), root: "/r".into(), dry_run: true });
+        for word in ["daemon", "status", "check", "shadow", "deploy", "station", "triage", "intake", "plan", "ideate", "merge", "implement"] {
+            let e = parse(&v(&[word, "--config", "t.toml"])).unwrap_err();
+            assert!(e.contains(&format!("unexpected argument {word}")) && e.contains(USAGE), "{e}");
         }
-    }
-
-    #[test]
-    fn an_unknown_flag_or_word_is_refused_by_every_subcommand() {
-        for args in [
-            &["daemon", "--config", "t", "--bogus"][..],
-            &["daemon", "status", "--config", "t", "--bogus"],
-            &["daemon", "check", "--config", "t", "--bogus"],
-            &["daemon", "status", "--config", "t", "--dry-run"],
-            &["daemon", "check", "--config", "t", "--dry-run"],
-            &["daemon", "restart", "--config", "t"],
-            &["daemon", "--config"],
-        ] {
+        for args in [&[][..], &["--dry-run"], &["--help"], &["--config"], &["--config", "t", "--bogus"]] {
             assert!(parse(&v(args)).is_err(), "{args:?}");
         }
-        assert!(parse(&v(&["daemon", "restart", "--config", "t"])).unwrap_err().contains("unexpected argument restart"));
     }
 
     // --- assembly

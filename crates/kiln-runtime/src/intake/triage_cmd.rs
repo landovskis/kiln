@@ -816,31 +816,6 @@ mod tests {
     }
 
     #[test]
-    fn the_triage_commands_are_parsed() {
-        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let a = crate::parse(&v(&["station", "run", "triage", "CLM-12", "--config", "t.toml"])).unwrap();
-        assert_eq!(a.triage, Some(TriageCmd::Run { identifier: "CLM-12".into() }));
-        assert_eq!(a.root, PathBuf::from("."));
-        let a = crate::parse(&v(&["triage", "compare", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert_eq!(a.triage, Some(TriageCmd::Compare { limit: DEFAULT_LIMIT }));
-        let a = crate::parse(&v(&["triage", "compare", "--limit", "3", "--config", "t.toml"])).unwrap();
-        assert_eq!(a.triage, Some(TriageCmd::Compare { limit: 3 }));
-        for bad in [
-            &["station", "run", "triage", "--config", "t.toml"][..],
-            &["station", "run", "triage", "CLM-12"],
-            &["station", "run", "triage", "not an id", "--config", "t.toml"],
-            &["station", "run", "build", "CLM-12", "--config", "t.toml"],
-            &["station", "run", "triage", "CLM-12", "--limit", "3", "--config", "t.toml"],
-            &["triage", "compare", "--limit", "0", "--config", "t.toml"],
-            &["triage", "compare", "--limit", "x", "--config", "t.toml"],
-            &["triage", "compare", "CLM-1", "--config", "t.toml"],
-            &["triage", "run", "--config", "t.toml"],
-        ] {
-            assert!(crate::parse(&v(bad)).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
     fn a_missing_runner_key_is_one_problem_and_exit_2() {
         let f = fixture();
         let toml = std::fs::read_to_string(f.dir.path().join("kiln.toml")).unwrap().replace("source_remote = \"https://example.com/o/r.git\"\n", "");

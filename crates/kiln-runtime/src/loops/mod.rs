@@ -16,7 +16,7 @@ use crate::sandbox::Process;
 use crate::sandbox::db::{Db, WorkItemDatabases};
 use crate::shared::source::SecretString;
 use crate::{
-    MergeCmd, git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox,
+    git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox,
     shadow::status, shared::lock, shared::shell, store,
 };
 
@@ -217,25 +217,6 @@ impl pass::IntegrateRunner for NoIntegrate {
     }
 }
 
-/// `kiln-runtime merge clear`: closes the open stop under the pass lock, so no pass is writing one at the time.
-pub(crate) fn merge_clear<R: github::GhRunner>(cfg: &Config, deps: &MergeDeps<R>, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, String> {
-    let Some((_lock, store)) = crate::begin_live_pass_with(&merge_lock_path(&cfg.db_path), &cfg.db_path, err)? else {
-        let _ = writeln!(err, "nothing was cleared: run `kiln-runtime merge clear` again when the pass has ended");
-        return Ok(false);
-    };
-    let store = store.scoped(&cfg.repo).map_err(|e| e.to_string())?;
-    match store.open_stop().map_err(|e| e.to_string())? {
-        None => {
-            let _ = writeln!(out, "no open stop");
-        }
-        Some(stop) => {
-            store.clear_stop((deps.now)()).map_err(|e| e.to_string())?;
-            let _ = writeln!(out, "closed the open stop: {}", status::stop_phrase(&stop));
-        }
-    }
-    Ok(true)
-}
-
 /// `kiln-runtime merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
 /// errors or stopped a batch, Err for a refusal (configuration, owner, key, self-check, usage).
 pub(crate) fn merge_pass_once<R: github::GhRunner>(
@@ -348,28 +329,6 @@ pub(crate) fn merge_once_with<R: github::GhRunner>(
     merge_pass_once(cfg, root, dry_run, deps, out, err)
 }
 
-/// `kiln-runtime merge once` and `kiln-runtime merge clear` over the given dependencies. Refusal first: before the token, the
-/// lock or any file is touched.
-pub(crate) fn run_merge_with<R: github::GhRunner>(
-    cfg: &Config,
-    root: &Path,
-    command: MergeCmd,
-    deps: &MergeDeps<R>,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<bool, String> {
-    match command {
-        MergeCmd::Once { dry_run } => merge_once_with(cfg, root, dry_run, deps, out, err).map(|end| match end {
-            MergeEnd::LockBusy => true,
-            MergeEnd::Done { ok, .. } => ok,
-        }),
-        MergeCmd::Clear => {
-            merge_refusal(cfg, false)?;
-            merge_clear(cfg, deps, out, err)
-        }
-    }
-}
-
 /// Runs `f` with the configuration and the real Linear, GitHub, git and clock. A relative `--root` is made absolute
 /// first: the merge loop runs git and `batch.py` from other directories.
 fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<github::ShellGh<'_>>) -> T) -> Result<T, String> {
@@ -389,14 +348,6 @@ fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<
         tmp: &std::env::temp_dir(),
     };
     Ok(f(&cfg, &root, &deps))
-}
-
-/// `kiln-runtime merge clear` against the real Linear, GitHub, git and clock.
-pub(crate) fn run_merge_clear(args: &LoopArgs) -> Result<bool, String> {
-    with_real_deps(args, |cfg, root, deps| {
-        let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
-        run_merge_with(cfg, root, MergeCmd::Clear, deps, &mut out, &mut err)
-    })?
 }
 
 /// One merge pass against the real Linear, GitHub, git and clock, written to `out` and `err`. `Mode::DryRun` takes no
