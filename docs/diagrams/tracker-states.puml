@@ -1,0 +1,69 @@
+@startuml
+!include kiln.iuml
+title Kiln: the work item states in the issue tracker
+hide stereotype
+
+legend right
+  The tracker fixes a few state categories; Kiln's states are the tracker states inside them.
+  Each box names the state and the loop that reads it. Amber waits for a person,
+  red is a hand-back or a failure, green is done. This mapping is a proposal (Q9 in the PRD).
+endlegend
+
+package "Linear: Triage or Backlog\nJira: To Do" as todo {
+    rectangle "To triage\n<size:10>read by Triage</size>" as s1
+    rectangle "Needs revision\n<size:10>a person revises</size>" as s2 <<human>>
+    rectangle "Bug review\n<size:10>a person judges the bug</size>" as s3 <<human>>
+}
+
+package "Linear: Started\nJira: In Progress (feature requests)" as feature {
+    rectangle "Ideating\n<size:10>read by Ideation</size>" as f1
+    rectangle "Needs answers\n<size:10>a person answers</size>" as f2 <<human>>
+    rectangle "Spec review\n<size:10>a person approves</size>" as f3 <<human>>
+    rectangle "Spec approved\n<size:10>read by Ideation</size>" as f4
+    rectangle "In delivery\n<size:10>its tasks are in the line</size>" as f5
+}
+
+package "Linear: Started\nJira: In Progress (delivery)" as delivery {
+    rectangle "Planning\n<size:10>read by Plan</size>" as d1
+    rectangle "Plan review\n<size:10>a person approves</size>" as d2 <<human>>
+    rectangle "Plan approved\n<size:10>read by Implement</size>" as d3
+    rectangle "In progress\n<size:10>Implement is working</size>" as d4
+    rectangle "Reviewing\n<size:10>read by Review</size>" as d5
+    rectangle "In review\n<size:10>Review is working</size>" as d6
+    rectangle "PR approval\n<size:10>a person approves the PR head</size>" as d7 <<human>>
+    rectangle "Integrate\n<size:10>read by Integrate</size>" as d8
+    rectangle "Deploy\n<size:10>read by Deploy</size>" as d9
+    rectangle "Deploy failed\n<size:10>waits for its fix work item</size>" as d10 <<stop>>
+    rectangle "Handed back\n<size:10>a person decides; the comment says why</size>" as d11 <<stop>>
+}
+
+package "Linear: Completed\nJira: Done" as completed {
+    rectangle "Done" as c1 <<done>>
+}
+
+package "Linear: Canceled\nJira: Done, resolution Won't do" as canceled {
+    rectangle "Cancelled" as x1 <<stop>>
+}
+
+s1 -[hidden]right-> f1
+f1 -[hidden]right-> d1
+d1 -[hidden]right-> c1
+c1 -[hidden]down-> x1
+
+s1 -[hidden]down-> s2
+s2 -[hidden]down-> s3
+f1 -[hidden]down-> f2
+f2 -[hidden]down-> f3
+f3 -[hidden]down-> f4
+f4 -[hidden]down-> f5
+d1 -[hidden]down-> d2
+d2 -[hidden]down-> d3
+d3 -[hidden]down-> d4
+d4 -[hidden]down-> d5
+d5 -[hidden]down-> d6
+d6 -[hidden]down-> d7
+d7 -[hidden]down-> d8
+d8 -[hidden]down-> d9
+d9 -[hidden]down-> d10
+d10 -[hidden]down-> d11
+@enduml

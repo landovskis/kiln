@@ -108,12 +108,16 @@ Exit: the same, on Jira. Needs the tracker to be a configuration choice, which i
 - [`diagrams/flow.puml`](./diagrams/flow.puml): the loops, from ideation to Done. Each box is one pass, which never
   waits for a person; the boxes hand over only through the work item's state.
 - [`diagrams/states.puml`](./diagrams/states.puml): the work item's tracker states and the transitions between them.
+- [`diagrams/tracker-states.puml`](./diagrams/tracker-states.puml): the same states as they sit in the issue tracker, under
+  Linear's state types and Jira's status categories, with the loop or person that acts on each.
 
 Amber is a person, red is a stop or a hand-back, green is the line moving.
 
 ![The flow, from ideation to Done](./diagrams/flow.svg)
 
 ![A work item's tracker states](./diagrams/states.svg)
+
+![The states in the issue tracker](./diagrams/tracker-states.svg)
 
 The SVGs are rendered from the sources, which share the Kiln brand's look in `diagrams/kiln.iuml`: run `just diagrams`
 (needs `plantuml`) after changing a source.
@@ -130,9 +134,10 @@ The SVGs are rendered from the sources, which share the Kiln brand's look in `di
 | Q6 | Which environment does exploratory testing run against, and how often? | | |
 | Q7 | A task starts once its dependencies are merged to main, and a batch waits for the previous deploy, so a chain of dependent tasks goes through one batch each. Is that fast enough for < 1 day, or should dependent tasks build on each other's branches? | | |
 | Q8 | What is the escalation time, and which channel carries the notification? | | |
+| Q9 | Is the mapping of Kiln's states to Linear's state types and Jira's status categories right (in particular Handed back and Deploy failed under Started / In Progress, and Cancelled as Jira's "Won't do" resolution)? | | |
 
 ## Reference Links
 
 - `docs/design.md`: Kiln as built.
 - `docs/coordinator.md`: setting up and running each loop.
-- `docs/diagrams/flow.puml`, `docs/diagrams/states.puml` (and their SVGs): the design diagrams.
+- `docs/diagrams/flow.puml`, `states.puml` and `tracker-states.puml` (and their SVGs): the design diagrams.

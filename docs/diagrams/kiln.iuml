@@ -79,3 +79,25 @@ skinparam state {
   StartColor #8ccf4d
   EndColor #8ccf4d
 }
+
+skinparam package {
+  BackgroundColor #121821
+  BorderColor #3a4656
+  FontColor #8ccf4d
+  FontSize 15
+  FontStyle bold
+}
+skinparam rectangle {
+  BackgroundColor #1a222d
+  BorderColor #3a4656
+  FontColor #e8ebf0
+  BackgroundColor<<human>> #2b2210
+  BorderColor<<human>> #f0c869
+  FontColor<<human>> #f0c869
+  BackgroundColor<<stop>> #2e1517
+  BorderColor<<stop>> #ff9b9b
+  FontColor<<stop>> #ff9b9b
+  BackgroundColor<<done>> #16280d
+  BorderColor<<done>> #8ccf4d
+  FontColor<<done>> #8ccf4d
+}

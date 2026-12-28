@@ -55,9 +55,9 @@ check: format-check lint test build-wasm build-workbench
 # Render the PlantUML diagrams in docs/diagrams to SVG beside their sources (needs plantuml).
 # PlantUML quotes the whole font list as one family name, which no browser reads, so the quotes come off.
 diagrams:
-    plantuml -tsvg docs/diagrams/flow.puml docs/diagrams/states.puml
-    sed -i.bak -E "s|font-family=\"'([^\"]*)'\"|font-family=\"\\1\"|g" docs/diagrams/flow.svg docs/diagrams/states.svg
-    rm docs/diagrams/flow.svg.bak docs/diagrams/states.svg.bak
+    plantuml -tsvg docs/diagrams/*.puml
+    sed -i.bak -E "s|font-family=\"'([^\"]*)'\"|font-family=\"\\1\"|g" docs/diagrams/*.svg
+    rm docs/diagrams/*.svg.bak
 
 # The default sandbox policy's tests, run by OPA in a container.
 policy-test:
