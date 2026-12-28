@@ -1,0 +1,9 @@
+thread 'daemon::receiver::tests::a_slow_client_is_cut_off_and_does_not_block_the_next' (4403) panicked at crates/kiln-runtime/src/daemon/receiver.rs:609:73:
+called `Result::unwrap()` on an `Err` value: Io(Custom { kind: UnexpectedEof, error: "Peer disconnected" })
+
+
+
+test result: FAILED. 2721 passed; 1 failed; 44 ignored; 0 measured; 0 filtered out; finished in 70.10s
+
+^[[1m^[[91merror^[[0m: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+error: recipe `test` failed on line 16 with exit code 101
