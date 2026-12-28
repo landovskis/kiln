@@ -3,12 +3,11 @@
 Kiln is the software factory's coordinator, written in Rust. It is a Cargo workspace of its own, in a repository of its own.
 
 - `kiln-core`: the library, including the placement function (the factory README's "Where an issue is").
-- `kiln-runtime`: the loops' command and daemon, `kiln-runtime`.
+- `kiln-runtime`: the loops' daemon, `kiln-runtime`.
 
-Phase 1 is shadow mode only. Kiln reads what the factory reads and says where it thinks every issue is, so that its
-answers can be compared with `/factory`. It runs none of the factory's loops and changes nothing outside its own
-database. The factory itself is unchanged: its skills still run the line. The design is a local document kept by the
-owner; it is not in the repository.
+Kiln runs the factory's loops (intake, plan, implement, merge, deploy and ideate), each once `kiln.toml` switches it on;
+the shadow pass records where Kiln thinks every issue is. The design is a local document kept by the owner; it is not in
+the repository.
 
 ## Build and test
 
@@ -77,7 +76,7 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
    Before you replace the binary that a daemon runs, stop the daemon and wait until its gates have ended
-   (`pgrep -fl 'kiln-runtime (daemon|gate-sandbox|implement)'` prints nothing). A gate is a process of its own that runs the
+   (`pgrep -fl 'kiln-runtime (--|gate-sandbox)'` prints nothing). A gate is a process of its own that runs the
    binary as it is on the disk, so a new one under an old daemon gives two versions at work, and each makes the other's
    `kiln-proxy` again, which takes the running sandboxes' access away.
 
@@ -95,8 +94,8 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
    ```
 
 4. Fill in `[sandbox]` in `kiln.toml` with those paths and `policy_dir` (`crates/kiln-runtime/sandbox/policy`, or a copy of it that
-   you edit). The table is required while `[implement]`, `[intake]` or `[ideate]` is enabled, and any command that makes a
-   sandbox refuses without it.
+   you edit). The table is required while `[implement]`, `[intake]` or `[ideate]` is enabled, and a loop that makes a sandbox
+   refuses without it.
 
 Before stations run, Kiln checks the isolation of a sandbox made like theirs: no credential folder, main checkout, token, SSH
 agent, `sudo` or Docker socket in it, and no way to the host, to an outside name or to an outside address.
@@ -132,37 +131,22 @@ What to know:
 
 ## Run
 
-Both commands take `--config <kiln.toml>` (required) and `--root <repository>` (the served repository's
-checkout; default `.`, the current folder). Run them from the repository root, or pass `--root`.
-
 ```
-cargo run --release --manifest-path /path/to/kiln/Cargo.toml -p kiln-runtime -- shadow once --config ~/.config/kiln/kiln.toml
+kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
 ```
 
-`shadow once` reads Linear (once per configured team, so issues in other projects or in none are seen), GitHub (through
-`gh api`) and each issue's git worktree. It places every issue in the intake, fallback, working and review states, and
-every issue in the done state updated in the last 7 days (it may be waiting for its deploy). It prints a status table
-shaped like the factory's `Factory status`: a header (headed `Kiln shadow`), the `In flight` and `PRs open` counts,
-then one row per issue with its `Loop` and `Where`. Below the table it may list issues that are in no configured project
-(the person places them), each project or team that could not be read, and each issue that could not be read
-(`<issue>: <why>`; that issue has no row, the others do). It exits 1 when any project, team or issue could not be read,
-otherwise 0.
-
-`shadow compare <status.md>` does the same pass and compares each issue's loop with a saved `Factory status` table. To
-save one, run `/factory` and copy its `Factory status` output (the header, the counts and the table) into a file, for
-example `status.md`; compare reads the table's `Issue` and `Loop` columns. Then:
-
-```
-... -- shadow compare status.md --config ~/.config/kiln/kiln.toml
-```
+`kiln-runtime` is the daemon and has no commands: it runs the loops that `kiln.toml` enables until it is stopped (see
+[Running the daemon and the webhooks](#running-the-daemon-and-the-webhooks)). `--root` is the served repository's checkout
+(default `.`, the current folder). `--dry-run` runs every configured loop in its own dry run, enabled or not. Exit codes:
+0 stopped by SIGTERM or Ctrl-C, 1 another daemon already holds the database, 2 refused to start (usage, configuration),
+70 a pass ran past its deadline.
 
 ## What it writes
 
-Only its own SQLite file, at `db_path` (its folder is created if missing). Each pass records the decisions there; nothing
-reads them back to place an issue, so deleting the file changes no placement. Shadow mode writes nothing to Linear
-or GitHub, and nothing to git in the repository it is pointed at. With a `[workspace]` (see
-[Products and repositories](#products-and-repositories)) shadow mode and the other single-repository commands first clone the
-paired repository if it is missing and fast-forward the managed clone. The Linear key is read-only.
+Its own SQLite file, at `db_path` (its folder is created if missing), and what the enabled loops write to Linear, GitHub
+and git. After a live run of a loop it also records where every issue is (the shadow pass), for the workbench. With a
+`[workspace]` (see [Products and repositories](#products-and-repositories)) it first clones each paired repository that is
+missing and fast-forwards the managed clones.
 
 Kiln's own HTTPS clients (Linear, the deploy loop's site probe, SonarCloud) trust the built-in Mozilla list of roots.
 Behind a proxy that re-signs HTTPS, set `SSL_CERT_FILE` to a PEM bundle that holds the proxy's root (and the public roots
@@ -208,7 +192,7 @@ site = "https://site.example.com"
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
   `Repo: owner/name` naming a listed repository as the plan's first line, then the plan. The newest counting plan wins.
-- `shadow once` and the status table, run in a secondary repository, list the whole team's issues without plan routing.
+- The shadow pass, in a secondary repository, places the whole team's issues without plan routing.
 - `site` (an `https://` address) is set on the repository entry: it is what the deploy loop probes after a deploy of that
   repository. A repository with no `site` is refused by the deploy loop with a line saying so, and the other repositories still
   run. `site` needs `[workspace]`: without it the deploy loop probes `https://cityloom.app`.
@@ -220,116 +204,58 @@ site = "https://site.example.com"
   it reads are current. A clone that is detached, has uncommitted changes, cannot fast-forward or is not the top of its own git
   checkout is refused (that repository is skipped). Both use the host's git credentials, so set them up once, for example with `gh auth setup-git`. A clone whose
   `origin` is another repository is refused. Kiln never deletes or resets anything in a clone.
-- In workspace mode `--root` is ignored by the loops (`merge once`, `deploy once`, `intake once`, `plan once`, `implement once` and
-  `daemon`), which run once per repository, except that intake and plan run once per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the pass
-  is refused only if every repository failed.
-- The single-repository commands `shadow once`, `shadow compare`, `station run triage`, `triage compare` and `merge clear`
-  take `--repo <owner/name>`. It is optional when the workspace has one repository and required otherwise. Without a `[workspace]` `--repo` is refused.
+- In workspace mode `--root` is ignored by the loops, which run once per repository, except that intake and plan run once
+  per product, in its primary's clone. A repository whose clone fails is skipped with a line on stderr; the daemon refuses
+  to start only if every repository failed.
 - Each repository's `config.json` is read from its `factory_dir`. The loop switches (`[deploy]`, `[intake]`, `[plan]`, `[merge]`
   and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
-- The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. `daemon status`
-  and `daemon check` print one section per repository, and exit 1 with a `FAIL` line for each paired repository that could not be cloned or loaded. The receiver learns a Linear project created after start-up only at
-  the next daemon start; the sweep still covers it.
+- The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. The receiver
+  learns a Linear project created after start-up only at the next daemon start; the sweep still covers it.
 - Per-repository `[runner]`, sandbox and Sonar overrides do not exist yet: those settings stay global.
-
-## Running the triage station
-
-`kiln-runtime station run triage <ISSUE> --config <kiln.toml> [--root <repository>]` runs the triage station on one Linear
-issue; `kiln-runtime triage compare --config <kiln.toml> [--limit N] [--root <repository>]` runs it on the most recent N
-(default 10) issues that carry one of the factory's three feasibility labels and prints, per issue, Kiln's verdict
-next to the session's label and `agree` or `DISAGREE` (`AMBIGUOUS-LABELS` for an issue with two of the labels, which is
-skipped; `FAILED` for a run that failed). The labels are read from the factory's `config.json`, and the session's
-verdict (its labels and its `**Factory · ...**` comments) is never shown to the station. That hides every
-`**Factory · ` comment, including a handed-back question that a person's reply answers, so some `DISAGREE` lines may be
-artefacts of the hidden context.
-
-- Both need the `[runner]` section of `kiln.toml` (every key, including `source_remote`, the git remote of the
-  coordinator's disposable clone at `source_repo`), the `[sandbox]` section, and Docker. Each run first refreshes
-  that clone, runs the sandbox self-check (a failed check exits 2 before any station sandbox is made) and removes stale
-  `kiln-` sandboxes.
-- Exit codes: 0 the verdict was printed (for `compare`, every run finished), 1 a run failed, 2 refused (configuration,
-  an issue that cannot be read from Linear, a failed source refresh, a failed self-check, usage), 130 stopped by Ctrl-C or
-  SIGTERM (the running station is stopped and its sandbox removed first). `source_remote` may not carry a user name or
-  password (`https://user:token@...` is refused). The verdict and the attempt id go to stdout; progress and reasons to stderr, never the prompt.
-- The runner is read-only: it writes nothing to Linear or GitHub (the Linear key is only used to read), and only a row
-  per run to Kiln's own database. Stations that write are plan 2c. The old `/factory-triage` skill stays the owner of
-  triage.
-
-## Reading the output
-
-`shadow compare` prints, in this order:
-
-- `Project <name> could not be read: <why>` for each project it could not read;
-- `Issues in both: N`;
-- `<issue>: Kiln says <loop>, the factory says <loop>` for each loop disagreement;
-- `Only in Kiln: ...` and `Only in the factory's table: ...`, which are informational (the factory's table also lists
-  issues closed in its run);
-- a closing line: `No issue differs in its loop.`, `The two sides share no issue, so nothing could be compared.` or
-  `Nothing to compare.`
-
-Exit codes:
-
-- 0: success: no project, team or issue read error; for `compare` also no loop disagreement, and at least one issue in
-  both (or nothing on either side).
-- 1: a project, team or issue read error (`once` and `compare`; the output is printed first); for `compare` also a loop
-  disagreement, or no issue in both although one side has some.
-- 2: the command failed before it could report: bad arguments, a configuration problem (each listed on its own line), an
-  unreadable status file or token file, or a store error. The message is on stderr.
 
 ## Running the deploy loop
 
-`kiln-runtime deploy once [--apply] --config <kiln.toml> [--root <repository>]` runs one pass of the deploy loop (the
-`factory-deploy` skill's job).
-
-- Without `--apply` it is a dry run. With `--apply` it acts, and refuses (exit 2) unless the configuration has
-  `[deploy] enabled = true` (default off); a `[deploy]` section with a bad key refuses too. The daemon's live deploy
-  runs need the same key.
-- Schedule it with `deploy/kiln.deploy.plist.example`.
+The daemon runs the deploy loop (the `factory-deploy` skill's job) when the configuration has `[deploy] enabled = true`
+(default off); a `[deploy]` section with a bad key keeps it from running too.
 
 ### The loop switches
 
 Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln does not read
 `owners.json`**: setting an owner to `"skill"` there does not stop Kiln. To hand a loop back, set its
-`enabled` to false (or unload its job), between passes. The served repository's skills may still read the file, so
+`enabled` to false and restart the daemon, between passes. The served repository's skills may still read the file, so
 before enabling a loop here, make sure its skill stands down, or both will act. When upgrading, add `[deploy]
-enabled = true` to keep deploying: a configuration without it refuses `--apply` and the daemon skips the deploy loop.
+enabled = true` to keep deploying: without it the daemon skips the deploy loop.
 Likewise add `[plan] enabled = true` beside `[intake] enabled = true` to keep planning: the intake pass no longer plans,
 and without the plan loop a feasible work item waits in the working state unplanned.
 
 ## Running the intake loop
 
-`kiln-runtime intake once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
-runs one pass of the intake loop (the triage half of the `factory-intake` skill's job): it takes the issues the queue
-returns, runs the triage station on them in a sandbox and posts the `**Factory · ...**` records, labels and state moves
-to Linear. A feasible issue gets the feasible label and moves to the working state, where it waits for the plan loop
-(below); the intake pass never runs the planner.
+The intake loop (the triage half of the `factory-intake` skill's job) takes the issues the queue returns, runs the triage
+station on them in a sandbox and posts the `**Factory · ...**` records, labels and state moves to Linear. A feasible issue
+gets the feasible label and moves to the working state, where it waits for the plan loop (below); the intake pass never
+runs the planner.
 
-- It is **live by default**. It refuses (exit 2) unless the configuration has `[intake] enabled = true`. This differs
-  from `deploy once`'s `--apply` on purpose: the switch is the guard. It stays off until the person turns it on for the
-  first watched pass.
-- `--max N` takes at most N new issues in the pass, every issue taken counting, handed back or not (issues a stopped pass left half triaged are finished first and do not count).
-- `--dry-run` does not need `[intake] enabled`. It writes nothing (no Linear write, no database row), takes
-  no lock and runs no station; it prints what a pass would do.
-- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. The live pass also needs the `[runner]` and `[sandbox]` sections and Docker, as the station commands do.
+- The daemon runs it only when the configuration has `[intake] enabled = true`. It stays off until the person turns it on
+  for the first watched pass.
+- In a dry run it writes nothing (no Linear write, no database row), takes no lock and runs no station; it prints what a
+  pass would do.
+- `[intake]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off). It does not turn the plan loop on. A live pass also needs the `[runner]` and `[sandbox]` sections and Docker.
 - A lock file `intake.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
-  `another pass is running` and exits 0. Each live pass records a row in the database's `intake_passes` table.
-- Exit codes: 0 the pass finished (or another pass holds the lock), 1 an error stopped part of the pass (the report is
-  printed first), 2 refused (`[intake]`, the configuration, the allowed writer, the sandbox self-check, a failed
-  source refresh, usage), 130 stopped by Ctrl-C or SIGTERM (the running station is stopped and its sandbox removed).
+  `another pass is running`. Each live pass records a row in the database's `intake_passes` table.
 - A station failure writes nothing to Linear for that issue.
 
 Before switching the owner to `"kiln"`, check that no issue sits between triage and plan (a `**Factory · triage:
 feasible**` record written by the skill, with no `**Factory · plan**` yet): Kiln reads the record's three sections,
 and one the skill wrote at that stage fails "the feasible record cannot be read" on every pass. It fails closed (nothing
-is written for that issue), but the pass exits 1 each time until a person plans the issue or removes the record. Let the
+is written for that issue), but the pass reports an error each time until a person plans the issue or removes the record. Let the
 skill finish those issues first.
 
 A pass whose API key the provider refuses, or that reaches Claude's usage limit, stops at that issue (nothing is written
-for it, the rest of the pass is skipped) and exits 1; its row says `Claude login failed` or `Claude limit reached`. For a
+for it, the rest of the pass is skipped) with an error; its row says `Claude login failed` or `Claude limit reached`. For a
 refused key, correct the file `[sandbox] api_key_file` names, then run `docker restart kiln-proxy` between runs (the proxy reads
 the key only when it starts, and a running station loses its access).
 
-First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
+First live pass: run the daemon with `--dry-run`, then set `[intake] enabled = true` and watch the first pass. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
 
 ## The `tests` flow is off
@@ -341,18 +267,15 @@ with a comment saying why, and the plan and implement loops hand back, the same 
 
 ## Running the plan loop
 
-`kiln-runtime plan once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
-runs one pass of the plan loop: for every issue in the working state that carries the feasible label, waits on no person
-and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
-state only and takes no new issue.
+For every issue in the working state that carries the feasible label, waits on no person and has a counting feasible
+record but no plan, the plan loop runs the planner station in a sandbox, checks the plan and posts the
+`**Factory · plan**` record, or hands the issue back. It reads the queue's working state only and takes no new issue.
 
-- It has its own switch: live by default, it refuses (exit 2) unless the configuration has `[plan] enabled = true`,
-  whatever `[intake]` says. The two loops are turned on and off apart, so planning can be held while triage goes on (the
-  triaged issues wait in the working state) and the other way round.
-- `--max N` plans at most N issues in the pass, each one asked of the planner counting, posted or handed back.
-  `--project` and `--issue` restrict it as they do intake.
-- `--dry-run` does not need `[plan] enabled`. It writes nothing, takes no lock and runs no station; it prints `would
-  plan` for each issue a pass would plan.
+- It has its own switch: the daemon runs it only when the configuration has `[plan] enabled = true`, whatever `[intake]`
+  says. The two loops are turned on and off apart, so planning can be held while triage goes on (the triaged issues wait
+  in the working state) and the other way round.
+- In a dry run it writes nothing, takes no lock and runs no station; it prints `would plan` for each issue a pass would
+  plan.
 - A lock file `plan.lock` beside the database keeps two plan passes from running at once; it is not intake's lock, so a
   plan pass and an intake pass run side by side. Each live pass records a row in the database's `plan_passes` table and
   prints the `Kiln plan · last pass ...` status line. It also records a loop run (phase `plan`, in `loop_runs`) for each
@@ -360,16 +283,9 @@ state only and takes no new issue.
   issue records one finished run of item `pass`. The workbench's Plan column shows the newest. An intake pass records its
   runs the same way, phase `intake`, its task `triage` or `hand back`.
 - It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` and
-  `[sandbox]` sections, Docker). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude login
-  error or limit stops it the same way.
-- The daemon runs it when `[plan] enabled` is true. Linear's issue and comment deliveries wake it with intake and
-  implement; `[daemon] deadline_plan_secs` (default 3600) is its deadline.
-
-Schedule it with launchd (`deploy/kiln.intake.plist.example`, every 1800 seconds) or cron, for example:
-
-```
-*/30 * * * * cd /path/to/cityloom && GH_TOKEN=$(python3 /path/to/factory_dir/scripts/app_token.py) PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln-runtime intake once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-intake.log 2>&1
-```
+  `[sandbox]` sections, Docker). A Claude login error or limit stops it the same way.
+- Linear's issue and comment deliveries wake it with intake and implement; `[daemon] deadline_plan_secs` (default 3600)
+  is its deadline.
 
 Unproven until the first live pass (2b's live acceptance was skipped, and this is the first phase to run a model for
 real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C removing the sandbox; `timeout` in the
@@ -380,11 +296,10 @@ never runs and is noted in the run's `station_attempts` row; the run is judged b
 
 ## Running the ideate loop
 
-`kiln-runtime ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the ideate loop:
-a read-only station reads the served repository and the team's issues (every state) and proposes new work, and Kiln
-writes the proposals it accepts into Linear's `Proposed` state (`linear.proposed` in the factory's `config.json`),
-which no loop reads. A person promotes a proposal by moving it out of `Proposed`, or refuses it by cancelling it:
-a cancelled proposal stays in the duplicate check, so the loop does not propose it again.
+The ideate loop's read-only station reads the served repository and the team's issues (every state) and proposes new
+work, and Kiln writes the proposals it accepts into Linear's `Proposed` state (`linear.proposed` in the factory's
+`config.json`), which no loop reads. A person promotes a proposal by moving it out of `Proposed`, or refuses it by
+cancelling it: a cancelled proposal stays in the duplicate check, so the loop does not propose it again.
 
 - Each product is a pass of its own, in the clone of its primary repository, in the product's team. A proposal is
   filed under the Linear project whose topic it fits (the station names the project; an unknown or paused project
@@ -392,48 +307,43 @@ a cancelled proposal stays in the duplicate check, so the loop does not propose 
   case and spacing) or each other are dropped.
 - `[ideate]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `max_open` (default 5: the
   most issues open in `Proposed` at once, so the loop stops when nobody reads them) and `interval_hours` (default 24:
-  the daemon's least time between passes). Unknown keys are refused. `--max N` lowers the room for one pass, never
-  raises it.
+  the daemon's least time between passes). Unknown keys are refused.
 - The station's prompt is `<factory_dir>/agents/ideate.md`; `factory/cityloom` carries a copy of
-  `deploy/ideate.agent.example.md`. The command refuses without it.
-- It is **live by default** and refuses (exit 2) unless `[ideate] enabled = true`, `linear.proposed` is set and
-  names a state of the team, the agent file exists, and the `[runner]` and `[sandbox]` sections are there and a
-  sandbox passes the self-check. `--dry-run` needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes
-  no lock and runs no station, and prints how many proposals are open and whether a pass would run.
-- A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`,
-  exit 0). Each live pass records a row per product in the `ideate_passes` table.
-- Exit codes: 0 finished (or the lock is held), 1 an error or a Claude stop (API key refused, limit reached; the remaining
-  products are skipped), 2 refused, 130 interrupted.
-- In the daemon the loop runs on the sweep when `[ideate] enabled` and `interval_hours` have passed since a pass last
-  ended. Webhooks never wake it, and the daemon has no manual wake: run `kiln-runtime ideate once` to propose now (the lock
-  keeps it apart from the daemon's pass). `[daemon] deadline_ideate_secs` (default
-  3600) is its watchdog deadline. `kiln status` does not list it.
+  `deploy/ideate.agent.example.md`. The loop refuses without it.
+- The daemon runs it only when `[ideate] enabled = true`, `linear.proposed` is set and names a state of the team, the
+  agent file exists, and the `[runner]` and `[sandbox]` sections are there and a sandbox passes the self-check. A dry run
+  needs neither `enabled` nor the agent file: it reads Linear, writes nothing, takes no lock and runs no station, and
+  prints how many proposals are open and whether a pass would run.
+- A lock file `ideate.lock` beside the database keeps two passes from running at once (`another pass is running`). Each
+  live pass records a row per product in the `ideate_passes` table. A Claude stop (API key refused, limit reached) skips
+  the remaining products.
+- The loop runs on the sweep when `interval_hours` have passed since a pass last ended. Webhooks never wake it, and it
+  cannot be run on demand. `[daemon] deadline_ideate_secs` (default 3600) is its watchdog deadline.
 
 Unproven until the first live pass: `issues(includeArchived: true)` returning archived issues, which keeps old
 cancelled proposals in the duplicate check; `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
-issue creation; the `Proposed` state lookup against a real team. Run `--dry-run`, then `--max 1`, watched.
+issue creation; the `Proposed` state lookup against a real team. Run a dry run first, then watch the first pass.
 
 ## Running the merge loop
 
-`kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]` runs one pass of the merge loop (the
-`factory-merge` skill's job, with the `integrate` agent's runbook as code, and no model): it reads every factory PR in
-review, merges the approved ones as one batch (an integration PR, one merge commit, one deploy), and posts the records
-and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root <repository>]` closes an open stop.
+The merge loop (the `factory-merge` skill's job, with the `integrate` agent's runbook as code, and no model) reads every
+factory PR in review, merges the approved ones as one batch (an integration PR, one merge commit, one deploy), and posts
+the records and hand-backs to Linear.
 
-- It is **live by default**. It refuses (exit 2) unless the configuration has `[merge] enabled = true`; a `[merge]`
-  section with a bad key refuses too, naming each key. Both commands check this first, before the Linear token is used,
-  the lock or the database. It stays off until the person turns it on for the first watched pass.
+- The daemon runs it only when the configuration has `[merge] enabled = true`; a `[merge]` section with a bad key refuses
+  too, naming each key. This is checked first, before the Linear token is used, the lock or the database. It stays off
+  until the person turns it on for the first watched pass.
 - **A person's approval only.** A PR is approved when a latest review of its current head is `APPROVED` by a person
   (`OWNER`, `MEMBER` or `COLLABORATOR`, not a bot, not the PR's author) and no reviewer's latest is
   `CHANGES_REQUESTED`. The product owner's acceptance does not approve a PR here: the report shows it as `accepted, waits
   for a person`. A review that cannot be read (a deleted account) holds that PR and blocks the dispatch.
 - A batch is dispatched only once the deploy of the one before is recorded, as the skill says; an integration PR left
   open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
-  exit 0), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
+  no error), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
   Kiln does either only to an integration PR its database records it opened. Any other is left alone, whoever opened it,
-  and nothing is batched while it is open: the pass says so and exits 1 until a person merges or closes it. The same
+  and nothing is batched while it is open: the pass reports an error until a person merges or closes it. The same
   holds after the database is lost, and for a PR whose record was never written (the pass was cut off as it opened it).
-- `--dry-run` does not need `[merge] enabled`, and may run from a linked worktree. It takes no lock, opens
+- A dry run does not need `[merge] enabled`, and may run from a linked worktree. It takes no lock, opens
   no database (so an open stop is not checked, and the report says so), writes nothing to Linear or GitHub and
   dispatches no batch. It still runs `git fetch` and the read-only `batch.py` subcommands, and still reads the Linear
   token file. It prints what a live pass would do.
@@ -447,41 +357,46 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   flow's own gate. The `merge` station's sandbox is not provisioned yet, and its runbook has it stop when it cannot run
   the tests, so such a fix is left to a person for now. With the implement loop off, merge hands such a pull request back
   to a person (the needs-review label and a comment) and leaves its state alone.
-- A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
+- A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused, since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
-  the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
+  the person, `just`, `npm` and `docker info`; one missing refuses the pass before anything is pushed.
 - `[merge]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
   default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
 - A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
-  `another pass is running` and exits 0. Each live pass records a row in the database's `merge_passes` table and prints
+  `another pass is running`. Each live pass records a row in the database's `merge_passes` table and prints
   a `merge:` status line: the last pass and its outcome, or the open stop as `stopped at <step>: <reason>`.
 - **Stops.** A batch the runbook cannot go on with (a failed step, for example `main`'s last deploy still running)
-  records a stop and reports `Stopped at`, `Why` and `State left`; the pass exits 1. While a stop is open every pass
-  still reads and records, but dispatches nothing and exits 1 (`blocked by an open stop`). A person reads the state left,
-  puts it right, and runs `kiln-runtime merge clear`, which closes the stop (`no open stop` when there is none). `merge clear`
-  takes the same lock, and exits 1 without clearing when a pass holds it: run it again when the pass has ended.
-- Exit codes (`merge once`): 0 the pass finished, another pass holds the lock, or a batch waits for CI; 1 an error, a
-  stopped batch or an open stop; 2 refused (the owner, `[merge]`, the configuration, a linked worktree as `--root`, a
-  missing host tool, usage); 130 stopped by Ctrl-C or SIGTERM. `merge clear`: 0, 1 (lock held), 2. What 130 promises: the running command
-  (`just test-host`, a read) is stopped with its process group, and no push, `gh pr create` or `gh pr merge` starts after the signal; the run
-  ends with the state left said (`stopped by signal, nothing merged`) and resumable, a PR left open waiting for the next
-  pass. What it does not: a push, a `gh pr create` or a `gh pr merge` already running is let finish (it is not rolled
-  back, and its result is read and reported as always), and a second signal ends Kiln at once.
+  records a stop and reports `Stopped at`, `Why` and `State left`. While a stop is open every pass still reads and
+  records, but dispatches nothing and reports an error (`blocked by an open stop`). A person reads the state left, puts it
+  right, and closes the stop (see [Clearing a stop](#clearing-a-stop)).
+- **Interrupts.** On a stop signal the running command (`just test-host`, a read) is stopped with its process group, and no
+  push, `gh pr create` or `gh pr merge` starts after the signal; the run ends with the state left said (`stopped by
+  signal, nothing merged`) and resumable, a PR left open waiting for the next pass. What it does not: a push, a
+  `gh pr create` or a `gh pr merge` already running is let finish (it is not rolled back, and its result is read and
+  reported as always), and a second signal ends Kiln at once.
 - The pushes and the merge are the only effects that cannot be undone. The merge is made as the person (`gh` without the
   App token) with `--match-head-commit`, only while `origin/main` is still where the batch started. `gh` and `git` reads
   have no timeout of their own.
 
-First live pass: run `--dry-run` against the real PRs, then set `[merge] enabled = true` and run one pass
-with a single approved PR, watched. A failure there is a bug to fix, not a reason to merge by hand around it. Roll back by
-setting `enabled = false` again, between passes, with no stop open (read its State left, put it right, run `kiln-runtime merge clear` first) and no batch mid-run: an open Kiln stop lives only in Kiln's database, and the skill cannot see it.
+First live pass: run the daemon with `--dry-run` against the real PRs, then set `[merge] enabled = true` and watch a pass
+with a single approved PR. A failure there is a bug to fix, not a reason to merge by hand around it. Roll back by setting
+`enabled = false` again, between passes, with no stop open (read its State left, put it right, [close it](#clearing-a-stop)
+first) and no batch mid-run: an open Kiln stop lives only in Kiln's database, and the skill cannot see it.
 
-Schedule it with launchd (`deploy/kiln.merge.plist.example`, every 600 seconds) or cron, for example (`just`, `npm` and
-`docker` must be on that `PATH`, and `gh` logged in as the person; no `GH_TOKEN` is set, since the merge is the
-person's):
+The daemon's launchd job needs `just`, `npm` and `docker` on its `PATH`, and `gh` logged in as the person; no `GH_TOKEN` is
+set for a merge, since the merge is the person's.
+
+### Clearing a stop
+
+Kiln has no command for this. When the state the stop left is put right, close it in Kiln's database (`db_path`), naming
+the repository the stop is in:
 
 ```
-*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln-runtime merge once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-merge.log 2>&1
+sqlite3 <db_path> "UPDATE merge_stops SET cleared_at = unixepoch() WHERE cleared_at IS NULL AND repo = '<owner/name>';"
 ```
+
+The next merge pass dispatches again. `SELECT repo, step, reason FROM merge_stops WHERE cleared_at IS NULL;` lists what is
+open.
 
 Unproven until the first live pass: `batch.py` run by Kiln; `just db` (Docker) from a launchd or cron environment;
 `npm ci`; the `gh` shapes of `pr checks --json`, `run list` and `api .../reviews`; `gh pr merge` as the person from a
@@ -492,7 +407,7 @@ ports it faithfully (a bug in the runbook is ported with it); the **Resume** pat
 
 ## The workbench
 
-The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the workbench over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
+The daemon records where every issue is (the shadow pass, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the workbench over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
 `kiln-workbench` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
@@ -532,10 +447,10 @@ other than the webhook listener's. There is no bind option, and a `bind` key is 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
 `stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
 others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
-`kiln-workbench` (or run `shadow once`): until a pass has written the catalog, the workbench shows no projects and nothing waiting.
+`kiln-workbench`: until a pass has written the catalog, the workbench shows no projects and nothing waiting.
 
 The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording
-pass (and `shadow once`) writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
+pass writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
 the `team` of a project. A repository that leaves `[workspace]` leaves the workbench at the next recording. `/api/overview` counts
 each product's issues in flight and PRs awaiting approval against the caps of its primary repository; no page shows
 them. The old `repo`
@@ -691,11 +606,11 @@ columns existed show their keys only.
 
 ## Running the implement loop
 
-`kiln-runtime implement once [--dry-run] [--max N] --config <kiln.toml> --root <repository>` runs one pass of the implement
-loop for **all three flows** (docs, tests, which is off (above), and code; the `factory-implement` skill's job, with its stations'
-runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
-worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
-skill's records in the skill's shapes. The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
+The implement loop covers **all three flows** (docs, tests, which is off (above), and code; the `factory-implement`
+skill's job, with its stations' runbooks as code): it places every planned issue, and moves each on by as many stations as
+it can, side by side, from the worktree through the writer or test-writer, the gate, review, evidence and the PR to
+`linear.states.review`, posting the skill's records in the skill's shapes.
+The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
 and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
 checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the
 code flow's red and green gates, evidence capture and product owner) runs only in
@@ -759,7 +674,7 @@ deploy loops read them unchanged.
   job can run, or of an unreadable name; a younger one may be another pass's gate, still running). Only names with that
   prefix are touched; a failed listing or removal is logged and never aborts the pass. The model stations' sweep leaves
   these alone.
-- **Switches.** All of these must hold for a live pass, else it refuses (exit 2): `[implement] enabled = true`, `[implement.sonar]` and `[implement.gate_sandbox]` (every key required;
+- **Switches.** All of these must hold for a live pass, else it refuses: `[implement] enabled = true`, `[implement.sonar]` and `[implement.gate_sandbox]` (every key required;
   `deploy/kiln.example.toml`), and `[runner]`. A dry run needs none. The product owner's step
   reads `linear.intake`, `rounds.accept` and `allowed_authors` (a comment from anyone else is a machine's) from the
   configuration, and it sees comments only from `allowed_authors`.
@@ -767,17 +682,16 @@ deploy loops read them unchanged.
   `accepted` record never merges anything. The `factory-merge` skill's merge loop does merge on it, in a person's place,
   and Kiln does not check that the skill is off: stop that loop before enabling this one. If acceptance-based merging is ever added, a `deferred` record must win over an `accepted` one there.
 
-- It is **live by default**. It refuses (exit 2) unless the configuration has `[implement] enabled = true`, and
-  `[implement.sonar]` and `[runner]` are set; a bad key refuses too, naming it. The refusals are checked first, before
-  the Linear token is used, the lock or the database. It stays off until the person turns it on for the first watched pass.
-- `--max N` limits how many issues a pass works on. `--dry-run` does not need `enabled`, may run from a linked
-  worktree, takes no lock, opens no database, and runs no station, gate, build, push or write: it prints placement and the
-  intended action per issue. It still reads Linear and GitHub.
+- The daemon runs it only when the configuration has `[implement] enabled = true`, and `[implement.sonar]` and `[runner]`
+  are set; a bad key refuses too, naming it. The refusals are checked first, before the Linear token is used, the lock or
+  the database. It stays off until the person turns it on for the first watched pass.
+- A dry run does not need `enabled`, may run from a linked worktree, takes no lock, opens no database, and runs no station,
+  gate, build, push or write: it prints placement and the intended action per issue. It still reads Linear and GitHub.
 - A live pass must be run with `--root` set to the **main checkout** (the worktrees are found from it, and the gates read
-  CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
-  key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
-  answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
-  failure refuses with exit 2. The `tests` flow is off (above).
+  CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused. Before
+  work it checks the host, in this order: the GitHub App's key yields a token, `gh auth status` succeeds as the person
+  (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3` answer `--version`, `docker info` succeeds (a running daemon),
+  and `lsof` is on `PATH`; the first failure refuses the pass. The `tests` flow is off (above).
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
@@ -793,7 +707,7 @@ deploy loops read them unchanged.
   `KILN_ISSUE` and `KILN_MAIN_CHECKOUT`, and each may run `pre_implement_timeout_min` minutes. A file that is not
   executable, and a name that starts with a dot, is skipped. The first hook that exits non-zero, times out or cannot start
   stops the run: the issue is not worked this pass, and the pass reports the hook, its exit status and the end of its
-  output as an error (exit 1). Nothing is written to the issue, and the next pass runs the hooks again, so a hook must be
+  output as an error. Nothing is written to the issue, and the next pass runs the hooks again, so a hook must be
   quick when there is nothing to do. A dry run runs none.
   **A hook must report its percent done.** Each line it prints (stdout or stderr) is written to Kiln's log as it comes,
   as `kiln: <issue>: <hook>: <line>`, so a hook that may take more than a moment prints how far it is, at least every 30
@@ -812,8 +726,8 @@ deploy loops read them unchanged.
   PR not yet `CLEAN`, the heavy-step limit reached, the pass interrupted) is reported `waiting: <why>` and left for the next
   pass, which reads Linear, GitHub and the store again; nothing is written for it. A gate runs as a detached host
   process that a later pass polls and collects.
-- One pass at a time: `implement.lock` beside the database; a pass that finds it held prints `another pass is running` and
-  exits 0. Each live pass records a row in the database and prints an `Implement:` line (`N advanced, N handed back, N
+- One pass at a time: `implement.lock` beside the database; a pass that finds it held prints `another pass is running`.
+  Each live pass records a row in the database and prints an `Implement:` line (`N advanced, N handed back, N
   waiting`).
 - A station run that fails is an error of the pass, and the next pass runs it again. A run in which Claude worked and nothing usable
   came out (a timeout, commits that were refused or could not be read) is counted: the third in a row hands the issue back; an answer
@@ -824,10 +738,6 @@ deploy loops read them unchanged.
   `<[implement] scratch_dir>/import/refused/`, named for the issue when the station gives its key (the test-writer does),
   and the pass prints the path. The newest 20 stay. Read one with `git fetch <file> HEAD:refs/refused` in the issue's
   worktree, then `git diff HEAD...refs/refused`, and delete the ref afterwards. Do not run anything from it.
-- Exit codes (`implement once`): 0 the pass finished (waiting issues included) or another pass holds the lock; 1 an error,
-  or a stop (a refused API key, a limit or an interrupt in a station, a failed write); 2 refused (the owner, `[implement]`,
-  `[implement.sonar]`, `[runner]`, the configuration, a linked worktree as `--root`, a missing host tool, usage); 130
-  stopped by Ctrl-C or SIGTERM, between issues or before the next irreversible step.
 - A pass killed at any step is resumable: every end state is a record, a PR, a branch or a store row the next pass
   recognises, and a repeat pushes, opens, comments and labels nothing twice. The pushes, `gh pr create|edit` and the
   evidence-branch push are the only effects that cannot be undone, each preceded by a fresh read.
@@ -835,17 +745,11 @@ deploy loops read them unchanged.
   `RUSTUP_*`, `TMPDIR`): no Linear key, no App token, no `GH_TOKEN`. The docs gate is the one gate left on the host (it runs no
   branch code); the tests gate, with its `build.rs`, proc macros and tests, runs in a gate sandbox.
 
-First live pass: run `--dry-run` against the real issues, then (with the merge loop already Kiln's) set `[implement] enabled = true` and run
-`kiln-runtime implement once --max 1`, watched, from the main checkout. A failure there is a bug to fix, not a reason to build
-by hand around it. Roll back by setting `[implement] enabled = false`, between passes, before `[merge]` (the merge loop stays Kiln's while any
-Kiln-judged PR is open).
-
-Schedule it with launchd (`deploy/kiln.implement.plist.example`, every 600 seconds) or cron, for example (`just`, `npm`,
-`npx`, `docker`, `python3` and `lsof` must be on that `PATH`, and `gh` logged in as the person):
-
-```
-*/10 * * * * cd /path/to/cityloom && PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin /path/to/kiln-runtime implement once --config /path/to/kiln.toml --root /path/to/cityloom >> /path/to/kiln-implement.log 2>&1
-```
+First live pass: run the daemon with `--dry-run` against the real issues, then (with the merge loop already Kiln's) set
+`[implement] enabled = true` and watch the first pass. A failure there is a bug to fix, not a reason to build by hand around
+it. Roll back by setting `[implement] enabled = false`, between passes, before `[merge]` (the merge loop stays Kiln's while
+any Kiln-judged PR is open). The daemon's launchd job needs `just`, `npm`, `npx`, `docker`, `python3` and `lsof` on its
+`PATH`, and `gh` logged in as the person.
 
 **Unproven until the first live pass.** The real adapters were only tested through fakes. In particular: the bundle
 import from a real sandbox; a writing station under the guard
@@ -887,17 +791,15 @@ leaving no sandbox or database behind. And these known gaps:
 
 ## Running the daemon and the webhooks
 
-`kiln-runtime daemon --config <kiln.toml> --root <main checkout>` is one long-running process, run by one launchd job
+`kiln-runtime --config <kiln.toml> --root <main checkout>` is one long-running process, run by one launchd job
 (`deploy/kiln.daemon.plist.example`). It holds a queue of wake-ups, a sweep that runs every loop on a timer (`[daemon]
 sweep_secs`, default 600) and, when `[hooks]` is set, a webhook receiver on `127.0.0.1` that turns GitHub and Linear events
-into wake-ups for the loops. It runs the same passes `kiln <loop> once` runs, and only the loops `kiln.toml`
-enables (`--dry-run` runs all four, each dry, enabled or not). Without `[hooks]`, or while the tunnel is down, the
-sweep alone still moves work. The `once` commands and the per-loop plists keep working; a loop must run from one of them or
-from the daemon, never both. Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
+into wake-ups for the loops. It runs only the loops `kiln.toml` enables (`--dry-run` runs every configured loop, each dry,
+enabled or not). Without `[hooks]`, or while the tunnel is down, the sweep alone still moves work. Only `/hooks/github` and `/hooks/linear` answer, each checked against its secret's signature.
 
 ### Set-up, in order
 
-You run every step; `kiln-runtime daemon check` sends nothing.
+You run every step.
 
 1. **Tunnel.** Create a Cloudflare named tunnel and a DNS hostname for it (`cloudflared tunnel create <name>`,
    `cloudflared tunnel route dns <name> <public hostname>`). Copy `deploy/cloudflared.example.yml` to the tunnel's config, fill in
@@ -913,39 +815,33 @@ You run every step; `kiln-runtime daemon check` sends nothing.
      pull request, pull request review, pull request review comment, check suite, workflow run, push.
    - Linear: a webhook for the team Cityloom. URL `https://<public hostname>/hooks/linear`, the Linear secret, resources:
      issues and comments.
-4. **Check.** `kiln-runtime daemon check --config <kiln.toml> --root <main checkout>`. It sends nothing. It reads the
-   `[daemon]` and `[hooks]` settings, the two secret files (there, mode 0600, not empty), whether `127.0.0.1:<port>` can be
-   bound (it binds and drops it), which loops the daemon would run and which it would not, and whether another
-   process holds a loop's lock. It then lists the steps still yours. Exit 0 when every local check passed, 1 when one failed, 2 when the config cannot be loaded.
-5. **Dry run.** `kiln-runtime daemon --dry-run --config <kiln.toml> --root <main checkout>` and watch its output. All four
-   loops run in their own dry-run mode, enabled or not, so nothing is written to Linear, GitHub or git. Trigger a few
-   events (comment on an issue, push a branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
-6. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of
+4. **Dry run.** `kiln-runtime --dry-run --config <kiln.toml> --root <main checkout>` and watch its output. A bad `[daemon]`
+   or `[hooks]` key stops it, and it says which loops it does not run and why. Every loop runs in its own dry-run mode,
+   enabled or not, so nothing is written to Linear, GitHub or git. Trigger a few events (comment on an issue, push a
+   branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
+5. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of
    each source and event type in `hook-capture/`, beside the database file (`<source>-<event>.json`, mode 0600). Compare
    them with `crates/kiln-runtime/tests/fixtures/hooks/`. If a real payload has a different shape from its fixture, the event map must change
    first: do not enable any loop until then. Then set `capture` back to `false`.
-7. **The switch.** One loop at a time, in this order for each: (a) unload that loop's old launchd job
+6. **The switch.** One loop at a time, in this order for each: (a) unload that loop's old launchd job, if one is installed
    (`launchctl bootout gui/$(id -u)/app.cityloom.kiln.<loop>`) and confirm its process has exited (for example
-   `pgrep -f 'kiln .* once'` shows none, or its log is quiet); (b) set `enabled = true` in its section of `kiln.toml` (merge
+   `pgrep -f 'kiln.* once'` shows none, or its log is quiet); (b) set `enabled = true` in its section of `kiln.toml` (merge
    first, then implement); (c) load the daemon job (`launchctl bootstrap gui/$(id -u)
    <file>`). If the daemon is already running, restart it with `launchctl kickstart -k gui/$(id -u)/app.cityloom.kiln.daemon`
    (or `bootout` then `bootstrap`): a stop lets a running pass finish for `grace_secs` (60; the plist's `ExitTimeOut` (120) must stay above `grace_secs` plus a clean-up margin, or launchd kills the daemon first and orphans sandboxes), and a loop that was not enabled
-   is picked up only after that restart. Never leave both running for the same loop.
+   is picked up only after that restart. The daemon has to be the only thing that runs a loop. An installed daemon job from an older build passes
+   `daemon` as the first argument, which is now refused: remove it before loading the new binary.
 
 ### Watching it
 
-`kiln-runtime daemon status --config <kiln.toml> [--root <repository>]` reads the daemon's database and works with the daemon
-stopped. It shows when the daemon last started (pid, version), and per loop the last run and its outcome, the last sweep, the
-number of unfinished wake-ups, any run of timeouts or panics and a back-off still running, and per webhook source the last
-delivery, whether it is silent as of the last sweep and when it was last warned about. Exit 1 only when the database cannot
-be read.
+The workbench's health page shows what the daemon last recorded (see [The workbench](#the-workbench)).
 
 The log (`kiln-daemon.log` in the plist) holds lines that start `kiln-runtime daemon:`:
 
 - `hook <source> <event> <id> -> <outcome>`: one delivery and what became of it (queued, nothing to queue, or why it was refused).
   No secret, address or payload is logged.
 - `the <loop> loop is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in `kiln.toml`.
-- `the <loop> loop was refused: ...`: the pass itself refused to run (the same refusals as `once`).
+- `the <loop> loop was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not ready).
 - `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
 - `info: no Linear webhook delivery ...`: the same for Linear, information only.
 - `panic in thread ...`, `loop <loop> exceeded its deadline; exiting`: see below.
@@ -963,8 +859,7 @@ loop's back-off. After a sleep the daemon notices the clock jump and runs a swee
 `grace_secs` (default 60), then interrupts it.
 
 **Journal mode (a deliberate deviation).** The design asked for SQLite's WAL journal. The store keeps the default rollback
-journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because `kiln-runtime daemon status`
-(`Store::open_read_only`) and the phase 4 workbench's read-only reader must work without depending on `-wal` and `-shm` files
+journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because the phase 4 workbench's read-only reader must work without depending on `-wal` and `-shm` files
 (a read-only open of a WAL database needs them, and cannot create them).
 
 **Config.** `[daemon]` (sweep, merge window and cap, grace, lock retry, per-loop deadlines) and `[hooks]` (port, public host,
