@@ -1,5 +1,5 @@
-//! `kiln-runtime implement once [--dry-run] [--max N]`: one pass of the implement loop (docs and tests flows), and the wiring of its
-//! production parts. The pass itself is `implement::pass`; this module is the command around it: the refusals, the lock, the
+//! One pass of the implement loop (docs and tests flows), and the wiring of its
+//! production parts. The pass itself is `implement::pass`; this module is what surrounds it: the refusals, the lock, the
 //! checks of the host, the row and the status line, and the one place where the real adapters are assembled (`live_pass`).
 //!
 //! Order of a live pass (each step before the next, so a pass that is refused has touched nothing): the refusal (owner, enabled,
@@ -286,7 +286,7 @@ pub enum ImplementEnd {
     Done { ok: bool, changed: bool },
 }
 
-/// `kiln-runtime implement once`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had errors or stopped, Err
+/// Ok(true) when the pass finished (or another one runs), Ok(false) when it had errors or stopped, Err
 /// for a refusal (configuration, owner, key, host). Refusal first: before the key, the lock or any file is touched.
 #[cfg(test)]
 pub fn run_with<R: GhRunner>(
@@ -748,10 +748,6 @@ mod tests {
 
     use crate::shared::shell::{CmdOut, Recorder};
     use crate::shared::testutil::{config as test_config, project, serve};
-
-    fn v(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
 
     // ---------------------------------------------------------------------------------------------------- the world
 

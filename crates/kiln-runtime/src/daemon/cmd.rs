@@ -1,12 +1,10 @@
-//! `kiln-runtime daemon`, `kiln-runtime daemon status` and `kiln-runtime daemon check`: the one process that wakes the loops, and the
-//! two commands that look at it without starting it.
+//! `kiln-runtime`: the one process that wakes the loops.
 //!
 //! The daemon is built by [`assemble`], which takes everything it touches (the runner, the clocks, the exit, the signal
 //! count) as input, so the tests run the same assembly in-process with fakes; [`run`] only supplies the real ones and
 //! blocks. The process leaves through the supervisor's `exit(0)` or the watchdog's `exit(70)`.
 
 use std::io::Write;
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +17,6 @@ use crate::config::Config;
 use crate::config::daemon::{DaemonConfig, HooksConfig, read_secret_0600};
 use crate::daemon::receiver::{self, Accept, Receiver, Secrets};
 use crate::daemon::scheduler::{self, Clock, SystemClock};
-use crate::daemon::status::{DaemonStatus, read_status};
 use crate::daemon::worker::{InFlight, Notify, Runner, Slots, new_slots, spawn_workers};
 use crate::daemon::{panic_hook, shutdown, silent, start, watchdog};
 use crate::loops::work::Restrict;
@@ -75,36 +72,6 @@ pub fn run(args: &[String]) -> Result<bool, String> {
     run_daemon(&config, &root, dry_run)
 }
 
-/// What a command that reports on every paired repository found: the repositories loaded, and each one that could not
-/// be cloned or loaded with the first line of why (`(owner/name, reason)`; never any without a `[workspace]`).
-struct Loaded {
-    ok: Vec<(PathBuf, Config)>,
-    failed: Vec<(String, String)>,
-}
-
-/// One report per paired repository, each under a heading naming it; without a `[workspace]` the one report as it is.
-/// A repository that did not load fails the command, with a `FAIL` line naming it.
-fn per_repo(config: &Path, root: &Path, report: impl Fn(&Config, &Path) -> (String, bool)) -> Result<(String, bool), String> {
-    Ok(render_repos(&load_report(config, root, &mut std::io::stderr())?, report))
-}
-
-fn render_repos(loaded: &Loaded, report: impl Fn(&Config, &Path) -> (String, bool)) -> (String, bool) {
-    let (mut text, mut all_ok) = (String::new(), true);
-    for (root, cfg) in &loaded.ok {
-        let (part, ok) = report(cfg, root);
-        if cfg.workspace.is_some() {
-            text.push_str(&format!("== {} ==\n", cfg.repo));
-        }
-        text.push_str(&part);
-        all_ok &= ok;
-    }
-    for (repo, why) in &loaded.failed {
-        text.push_str(&format!("FAIL {repo} did not load: {why}\n"));
-        all_ok = false;
-    }
-    (text, all_ok)
-}
-
 fn load(root: &Path, config: &Path) -> Result<Config, String> {
     crate::linear::team_projects::load_resolved(root, config)
 }
@@ -123,23 +90,7 @@ fn sections(cfg: &Config) -> Result<(DaemonConfig, Option<HooksConfig>), String>
 /// Each root's configuration, loaded by `loader`. A root that cannot be loaded is said on `err` and left out; `Err` when
 /// none can be (a single root's own message as it is).
 fn load_each(roots: &[LoopArgs], loader: &dyn Fn(&Path, &Path) -> Result<Config, String>, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
-    load_each_failed(roots, loader, err).map(|(loaded, _)| loaded)
-}
-
-/// A root and its loaded configuration.
-type RootConfig = (PathBuf, Config);
-
-/// A root that could not be loaded, and the first line of why.
-type Unloaded = (PathBuf, String);
-
-/// `load_each`, and with it each root that could not be loaded and the first line of why.
-fn load_each_failed(
-    roots: &[LoopArgs],
-    loader: &dyn Fn(&Path, &Path) -> Result<Config, String>,
-    err: &mut dyn Write,
-) -> Result<(Vec<RootConfig>, Vec<Unloaded>), String> {
     let mut loaded = Vec::new();
-    let mut failed = Vec::new();
     let mut first_error = None;
     for args in roots {
         match loader(&args.root, &args.config) {
@@ -148,7 +99,6 @@ fn load_each_failed(
                 if roots.len() > 1 {
                     let _ = writeln!(err, "kiln-runtime daemon: {} skipped: {}", args.root.display(), e.lines().next().unwrap_or_default());
                 }
-                failed.push((args.root.clone(), e.lines().next().unwrap_or_default().to_string()));
                 first_error.get_or_insert(e);
             }
         }
@@ -156,22 +106,8 @@ fn load_each_failed(
     match (loaded.is_empty(), first_error) {
         (true, Some(e)) if roots.len() == 1 => Err(e),
         (true, Some(e)) => Err(format!("the daemon will not start: no paired repository could be loaded ({})", e.lines().next().unwrap_or_default())),
-        _ => Ok((loaded, failed)),
+        _ => Ok(loaded),
     }
-}
-
-/// `load_all`, and with it each paired repository that could not be cloned or loaded.
-fn load_report(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Loaded, String> {
-    let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
-    let shell = RealShell { interrupted: crate::sandbox::interrupted };
-    let (roots, mut failed) = crate::git::repos::roots_and_skips(&args, &shell, err)?;
-    let (ok, unloaded) = load_each_failed(&roots, &load, err)?;
-    let dir = crate::git::repos::paired(config, root).ok().flatten().map(|p| p.dir);
-    for (path, why) in unloaded {
-        let name = dir.as_deref().and_then(|d| crate::git::repos::repo_of_root(d, &path)).unwrap_or_else(|| path.display().to_string());
-        failed.push((name, why));
-    }
-    Ok(Loaded { ok, failed })
 }
 
 /// The paired repositories' roots (without a `[workspace]` the one root given) with each one's resolved configuration.
@@ -296,7 +232,7 @@ impl Loops {
     };
 }
 
-/// Maps a wake-up to the loop's own entry point: the code `kiln <loop> once` runs.
+/// Maps a wake-up to the loop's own entry point: the loop as a plain function.
 pub struct RealRunner {
     args: LoopArgs,
     mode: Mode,
@@ -751,192 +687,8 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
 // ---------------------------------------------------------------------------------------------------------------
 // status
 
-/// "12s ago", "3m ago", "in 2m", "never".
-fn when(t: Option<i64>, now: i64) -> String {
-    let Some(t) = t else {
-        return "never".to_string();
-    };
-    let secs = now.saturating_sub(t);
-    let span = |s: i64| match s {
-        0..=89 => format!("{s}s"),
-        90..=5399 => format!("{}m", (s + 30) / 60),
-        5400..=129_599 => format!("{}h", (s + 1800) / 3600),
-        _ => format!("{}d", (s + 43_200) / 86_400),
-    };
-    if secs >= 0 { format!("{} ago", span(secs)) } else { format!("in {}", span(secs.saturating_neg())) }
-}
-
-/// The status as plain text. Times are relative to `now`.
-pub fn render_status(s: &DaemonStatus, now: i64) -> String {
-    let mut out = String::new();
-    match s.started_at {
-        Some(at) => {
-            out.push_str(&format!("daemon: last started {}", when(Some(at), now)));
-            if let Some(pid) = s.pid {
-                out.push_str(&format!(", pid {pid}"));
-            }
-            if let Some(v) = &s.version {
-                out.push_str(&format!(", version {v}"));
-            }
-            out.push('\n');
-        }
-        None => out.push_str("daemon: no start is recorded in this database\n"),
-    }
-    out.push_str("loops:\n");
-    for l in &s.loops {
-        let queued = s.queue_depth.iter().find(|(k, _)| *k == l.kind).map_or(0, |(_, n)| *n);
-        out.push_str(&format!(
-            "  {:<10} last run {} ({}), last sweep {}, queued {}",
-            l.kind,
-            when(l.last_run_ended.or(l.last_run_started), now),
-            l.last_outcome.as_deref().unwrap_or("none"),
-            when(l.last_sweep, now),
-            queued
-        ));
-        if l.consecutive_timeouts > 0 || l.consecutive_panics > 0 {
-            out.push_str(&format!(", {} timeout(s) and {} panic(s) in a row", l.consecutive_timeouts, l.consecutive_panics));
-        }
-        if let Some(until) = l.backoff_until.filter(|u| *u > now) {
-            out.push_str(&format!(", backed off until {}", when(Some(until), now)));
-        }
-        out.push('\n');
-    }
-    out.push_str("webhook sources:\n");
-    for src in &s.sources {
-        out.push_str(&format!(
-            "  {:<10} last delivery {}, {}",
-            src.source,
-            when(src.last_delivery, now),
-            if src.silent { "silent as of the last sweep" } else { "not silent" }
-        ));
-        if let Some(w) = src.last_warned {
-            out.push_str(&format!(", last warned {}", when(Some(w), now)));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// What `daemon status` prints, and whether it succeeded. It only reads: a missing database is said and is no
-/// failure; a database that cannot be read now (busy, or a journal from a crashed write the daemon has yet to
-/// recover) is explained in one line and is.
-pub fn status_text(db_path: &Path, now: i64) -> (String, bool) {
-    if !db_path.is_file() {
-        return (format!("no daemon database at {}\n", db_path.display()), true);
-    }
-    match Store::open_read_only(db_path).and_then(|store| read_status(&store)) {
-        Ok(status) => (render_status(&status, now), true),
-        Err(e) => (
-            format!(
-                "the daemon database at {} cannot be read now: {e} (it may be busy, or hold a journal from an interrupted write that the daemon recovers when it starts)\n",
-                db_path.display()
-            ),
-            false,
-        ),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // check
-
-/// The local checks and what is left for the person. Sends nothing anywhere: it reads files, tries to bind a loopback
-/// port and drops it at once, and tries each existing loop lock once.
-pub fn check_report(cfg: &Config) -> (String, bool) {
-    let mut out = String::new();
-    let mut failures = 0u32;
-    let mut line = |out: &mut String, ok: bool, text: String| {
-        if !ok {
-            failures += 1;
-        }
-        out.push_str(&format!("{} {text}\n", if ok { "ok  " } else { "FAIL" }));
-    };
-
-    match cfg.daemon() {
-        Ok(_) => line(&mut out, true, "[daemon] settings are valid".to_string()),
-        Err(problems) => line(&mut out, false, format!("[daemon] has problems: {}", problems.join("; "))),
-    }
-    match cfg.sandbox() {
-        Ok(Some(_)) => line(&mut out, true, "[sandbox] settings are valid".to_string()),
-        Ok(None) => out.push_str("note [sandbox] is not configured: it is required while [implement], [intake] or [ideate] is enabled\n"),
-        Err(problems) => line(&mut out, false, format!("[sandbox] has problems: {}", problems.join("; "))),
-    }
-    match cfg.hooks() {
-        Err(problems) => line(&mut out, false, format!("[hooks] has problems: {}", problems.join("; "))),
-        Ok(None) => out.push_str("note [hooks] is not configured: no receiver; the loops run on the sweep alone\n"),
-        Ok(Some(h)) => {
-            line(&mut out, true, format!("[hooks] settings are valid (public host {}, port {})", h.public_host, h.listen_port));
-            for (name, path) in [("GitHub", &h.code_host_secret_file), ("Linear", &h.tracker_secret_file)] {
-                match read_secret_0600(path) {
-                    Ok(_) => line(&mut out, true, format!("{name} secret file {} is there, mode 0600, not empty", path.display())),
-                    Err(why) => line(&mut out, false, why),
-                }
-            }
-            if h.listen_port == 0 {
-                out.push_str("note port 0 asks for any free port: not tried\n");
-            } else {
-                match TcpListener::bind(("127.0.0.1", h.listen_port)) {
-                    Ok(listener) => {
-                        drop(listener);
-                        line(&mut out, true, format!("127.0.0.1:{} can be bound", h.listen_port));
-                    }
-                    Err(e) => {
-                        line(&mut out, false, format!("127.0.0.1:{} cannot be bound: {e} (a running daemon holds it, or another program does)", h.listen_port))
-                    }
-                }
-            }
-        }
-    }
-
-    let eligibility = start::eligible_loops(cfg, false);
-    for kind in ALL {
-        match eligibility.skipped.iter().find(|(k, _)| *k == kind) {
-            Some((_, reason)) => out.push_str(&format!("note the {} loop would not run: {reason}\n", kind.name())),
-            None if eligibility.run.contains(&kind) => out.push_str(&format!("note the {} loop would run\n", kind.name())),
-            // A loop that is off is not a candidate at all (only ideate can be), so neither list names it.
-            None => out.push_str(&format!("note the {} loop would not run: [{}] enabled is not true\n", kind.name(), kind.name())),
-        }
-    }
-
-    // A lock file that is not there is held by nobody, and `check` creates nothing.
-    let existing: Vec<LoopKind> = ALL.into_iter().filter(|k| start::loop_lock_path(*k, &cfg.db_path).exists()).collect();
-    match start::warn_held_locks(&cfg.db_path, &existing) {
-        Ok(held) if held.is_empty() => out.push_str("note no loop lock is held right now\n"),
-        Ok(held) => {
-            let names: Vec<&str> = held.iter().map(|k| k.name()).collect();
-            out.push_str(&format!(
-                "note the lock of the {} loop is held by another process: the daemon's first runs of it would be put back until it is free\n",
-                names.join(", ")
-            ));
-        }
-        Err(why) => line(&mut out, false, why),
-    }
-
-    out.push_str("\nStill yours to do (this command sent nothing):\n");
-    let host = match cfg.hooks() {
-        Ok(Some(h)) => h.public_host.as_str(),
-        _ => "<your hostname>",
-    };
-    let port = match cfg.hooks() {
-        Ok(Some(h)) => h.listen_port.to_string(),
-        _ => "<port>".to_string(),
-    };
-    out.push_str(&format!("  1. Cloudflare Tunnel: route the hostname {host} to http://127.0.0.1:{port}.\n"));
-    out.push_str("  2. Create the two secret files, mode 0600 (chmod 600), each holding one random secret and nothing else.\n");
-    out.push_str(&format!("  3. Register the GitHub webhook (the factory GitHub App): URL https://{host}/hooks/github, with the GitHub secret.\n"));
-    out.push_str(&format!(
-        "  4. Register the Linear webhook (issues and comments, the configured team): URL https://{host}/hooks/linear, with the Linear secret.\n"
-    ));
-    out.push_str(
-        "  5. Install the launchd job (kiln.daemon.plist.example): unload each loop's old job, set enabled = true in its kiln.toml section, then load the daemon.\n",
-    );
-
-    if failures == 0 {
-        out.push_str("\nAll local checks passed.\n");
-    } else {
-        out.push_str(&format!("\n{failures} local check(s) failed.\n"));
-    }
-    (out, failures == 0)
-}
 
 #[cfg(test)]
 mod tests {
@@ -1131,8 +883,9 @@ mod tests {
         assert!(daemon.receiver.is_none());
         wait_until("the start sweep to run both loops", || runner.count(LoopKind::Merge) == 1 && runner.count(LoopKind::Deploy) == 1);
         assert_eq!(runner.reasons(LoopKind::Merge), vec![Reason::Start]);
-        let (text, ok) = status_text(&rig.db(), real_now());
-        assert!(ok && text.contains("pid 4242") && text.contains("version 9.9.9"), "{text}");
+        let store = Store::open_read_only(&rig.db()).unwrap();
+        assert_eq!(store.get_daemon_meta("pid").unwrap().as_deref(), Some("4242"));
+        assert_eq!(store.get_daemon_meta("version").unwrap().as_deref(), Some("9.9.9"));
         daemon.stop_and_join();
         assert!(rig.exits.lock().unwrap().is_empty(), "stopping is not an exit");
     }
@@ -1447,11 +1200,11 @@ mod tests {
     }
 
     #[test]
-    fn daemon_and_a_running_once_command_never_run_a_loop_twice() {
+    fn a_held_loop_lock_keeps_the_daemon_from_running_the_loop_twice() {
         let rig = Rig::new();
         std::fs::create_dir_all(rig.db().parent().unwrap()).unwrap();
         let db = rig.db();
-        // A `kiln-runtime merge once` is running: it holds the loop's lock.
+        // Another process is running the merge loop: it holds the loop's lock.
         let held = lock::try_lock(&start::loop_lock_path(LoopKind::Merge, &db)).unwrap().unwrap();
         // The daemon's runner takes the same lock the loop takes, and answers LockBusy while it is held.
         let ran = Arc::new(AtomicUsize::new(0));
@@ -1564,8 +1317,7 @@ mod tests {
         let daemon = assemble(opts).expect("starts");
         let silent_of = || {
             let store = Store::open_read_only(&rig.db()).unwrap();
-            let s = read_status(&store).unwrap();
-            s.sources.iter().map(|x| x.silent).collect::<Vec<_>>()
+            [kiln_core::hooks::Source::Github, kiln_core::hooks::Source::Linear].map(|s| store.hook_source(s).unwrap().silent)
         };
         // The start sweep found nothing: not silent.
         wait_until("the start sweep", || runner.count(LoopKind::Merge) == 1);
@@ -1653,67 +1405,6 @@ mod tests {
 
     // --- status
 
-    #[test]
-    fn status_prints_the_loops_and_sources() {
-        let rig = Rig::new();
-        let now = real_now();
-        {
-            let store = Store::open(&rig.db()).unwrap();
-            store.record_daemon_start(now - 7200, "1.2.3", 77).unwrap();
-            store.record_sweep(LoopKind::Merge, now - 30).unwrap();
-            store.touch_hook_source(kiln_core::hooks::Source::Github, now - 300).unwrap();
-            store.set_hook_source_silence(kiln_core::hooks::Source::Linear, true, Some(now - 60)).unwrap();
-            store.enqueue(Wake { kind: LoopKind::Deploy, project: None, issue: None, reason: Reason::Sweep }, now, Window { delay: 0, cap: 0 }).unwrap();
-        }
-        let (text, ok) = status_text(&rig.db(), now);
-        assert!(ok, "{text}");
-        for want in [
-            "last started 2h ago, pid 77, version 1.2.3",
-            "deploy",
-            "merge",
-            "intake",
-            "implement",
-            "last sweep 30s ago",
-            "queued 1",
-            "github",
-            "last delivery 5m ago, not silent",
-            "linear",
-            "silent as of the last sweep",
-            "last warned 60s ago",
-        ] {
-            assert!(text.contains(want), "{want:?} missing from:\n{text}");
-        }
-    }
-
-    #[test]
-    fn status_says_so_when_no_daemon_ever_started() {
-        let rig = Rig::new();
-        drop(Store::open(&rig.db()).unwrap());
-        let (text, ok) = status_text(&rig.db(), real_now());
-        assert!(ok && text.contains("no start is recorded"), "{text}");
-    }
-
-    #[test]
-    fn status_on_a_missing_database_prints_a_clear_line_and_creates_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("not-yet").join("kiln.db");
-        let (text, ok) = status_text(&db, 0);
-        assert!(ok);
-        assert_eq!(text, format!("no daemon database at {}\n", db.display()));
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "status created something");
-    }
-
-    #[test]
-    fn status_on_an_unreadable_database_is_one_explained_line_and_exit_1() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("kiln.db");
-        std::fs::write(&db, "this is not a database, only a file with some text in it, long enough to be read as a header").unwrap();
-        let (text, ok) = status_text(&db, 0);
-        assert!(!ok);
-        assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("cannot be read now"), "{text}");
-    }
-
     fn project(id: &str) -> crate::config::ProjectConfig {
         crate::config::ProjectConfig { name: id.to_uppercase(), tracker_project_id: id.to_string(), team: "T".to_string(), paused: false }
     }
@@ -1724,51 +1415,6 @@ mod tests {
         assert_eq!(union_projects(&[a.clone(), b]), ["p2", "p1", "p3"]);
         assert_eq!(union_projects(&[a]), ["p2", "p1"]);
         assert!(union_projects(&[]).is_empty());
-    }
-
-    fn loaded_cfg(repo: &str) -> (PathBuf, Config) {
-        let mut cfg = testutil::config(vec![]);
-        cfg.repo = repo.to_string();
-        cfg.workspace = Some(crate::config::WorkspaceConfig { dir: PathBuf::from("/w") });
-        (PathBuf::from(format!("/w/{repo}/main")), cfg)
-    }
-
-    #[test]
-    fn a_repository_that_did_not_load_fails_the_report_and_is_named() {
-        let loaded = Loaded { ok: vec![loaded_cfg("o/b")], failed: vec![("o/a".into(), "clone of o/a failed: no such repository".into())] };
-        let (text, ok) = render_repos(&loaded, |_, _| ("ok   fine\n".to_string(), true));
-        assert!(!ok, "{text}");
-        assert!(text.contains("== o/b ==\nok   fine\n"), "{text}");
-        let fail: Vec<&str> = text.lines().filter(|l| l.starts_with("FAIL")).collect();
-        assert_eq!(fail.len(), 1, "{text}");
-        assert!(fail[0].contains("o/a") && fail[0].contains("no such repository"), "{text}");
-    }
-
-    #[test]
-    fn every_repository_loaded_is_the_reports_own_verdict_and_text() {
-        let loaded = Loaded { ok: vec![loaded_cfg("o/a"), loaded_cfg("o/b")], failed: vec![] };
-        let (text, ok) = render_repos(&loaded, |_, _| ("ok   fine\n".to_string(), true));
-        assert!(ok);
-        assert_eq!(text, "== o/a ==\nok   fine\n== o/b ==\nok   fine\n");
-    }
-
-    #[test]
-    fn without_a_workspace_the_report_is_byte_for_byte_the_reports_own() {
-        let cfg = testutil::config(vec![]);
-        let loaded = Loaded { ok: vec![(PathBuf::from("/r"), cfg)], failed: vec![] };
-        assert_eq!(render_repos(&loaded, |_, _| ("a\nb\n".to_string(), true)), ("a\nb\n".to_string(), true));
-        assert_eq!(render_repos(&loaded, |_, _| ("a\n".to_string(), false)), ("a\n".to_string(), false));
-    }
-
-    #[test]
-    fn a_root_that_cannot_be_loaded_is_reported_with_its_first_line() {
-        let roots = ["/w/a/main", "/w/b/main"].map(|r| LoopArgs { config: "t.toml".into(), root: r.into() });
-        let loader = |root: &Path, _: &Path| {
-            if root.ends_with("a/main") { Err("boom\nsecond".to_string()) } else { Ok(testutil::config(vec![project("p1")])) }
-        };
-        let (got, failed) = load_each_failed(&roots, &loader, &mut Vec::new()).unwrap();
-        assert_eq!(got.len(), 1);
-        assert_eq!(failed, [(PathBuf::from("/w/a/main"), "boom".to_string())]);
     }
 
     #[test]
@@ -1790,123 +1436,12 @@ mod tests {
 
     // --- check
 
-    fn check_cfg(dir: &Path, hooks: Option<HooksConfig>) -> Config {
-        let mut cfg = testutil::config(vec![]);
-        cfg.db_path = dir.join("state").join("kiln.db");
-        cfg.hooks = Ok(hooks);
-        cfg.deploy = Ok(crate::config::DeployConfig { enabled: true });
-        cfg
-    }
-
-    #[test]
-    fn check_reports_what_the_person_still_has_to_do() {
-        let dir = tempfile::tempdir().unwrap();
-        secret(dir.path(), "github", 0o600);
-        secret(dir.path(), "linear", 0o600);
-        let cfg = check_cfg(dir.path(), Some(hooks_cfg(dir.path(), "github", "linear")));
-        let (text, ok) = check_report(&cfg);
-        assert!(ok, "{text}");
-        for want in [
-            "Cloudflare Tunnel",
-            "hooks.example.com",
-            "mode 0600",
-            "GitHub webhook",
-            "https://hooks.example.com/hooks/github",
-            "Linear webhook",
-            "https://hooks.example.com/hooks/linear",
-            "launchd",
-            "the deploy loop would run",
-            "the merge loop would not run",
-            "All local checks passed",
-        ] {
-            assert!(text.contains(want), "{want:?} missing from:\n{text}");
-        }
-        assert!(!text.contains("owners.json"), "Kiln reads no owner file:\n{text}");
-        assert!(!text.contains("s3cret"));
-        assert!(!cfg.db_path.parent().unwrap().exists(), "check created the database folder or a lock");
-    }
-
-    #[test]
-    fn check_says_a_loop_that_is_off_would_not_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = check_cfg(dir.path(), None);
-        cfg.ideate = Ok(crate::config::IdeateConfig { enabled: false, max_open: 5, interval_hours: 24, proposed_state: "Proposed".into() });
-        let (text, _) = check_report(&cfg);
-        assert!(text.contains("note the ideate loop would not run: [ideate] enabled is not true"), "{text}");
-        assert!(!text.contains("the ideate loop would run"), "{text}");
-        cfg.ideate = Ok(crate::config::IdeateConfig { enabled: true, max_open: 5, interval_hours: 24, proposed_state: "Proposed".into() });
-        assert!(check_report(&cfg).0.contains("note the ideate loop would run"));
-    }
-
-    #[test]
-    fn check_fails_on_a_bad_secret_and_a_taken_port() {
-        let dir = tempfile::tempdir().unwrap();
-        secret(dir.path(), "github", 0o640);
-        let taken = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let mut hooks = hooks_cfg(dir.path(), "github", "missing-linear");
-        hooks.listen_port = taken.local_addr().unwrap().port();
-        let cfg = check_cfg(dir.path(), Some(hooks));
-        let (text, ok) = check_report(&cfg);
-        assert!(!ok);
-        for want in ["must be readable by its owner only", "is missing", "cannot be bound", "3 local check(s) failed", "Cloudflare Tunnel"] {
-            assert!(text.contains(want), "{want:?} missing from:\n{text}");
-        }
-    }
-
-    #[test]
-    fn check_names_a_held_loop_lock_without_failing() {
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = check_cfg(dir.path(), None);
-        std::fs::create_dir_all(cfg.db_path.parent().unwrap()).unwrap();
-        let _held = lock::try_lock(&start::loop_lock_path(LoopKind::Deploy, &cfg.db_path)).unwrap().unwrap();
-        let (text, ok) = check_report(&cfg);
-        assert!(ok, "{text}");
-        assert!(text.contains("the lock of the deploy loop is held"), "{text}");
-        assert!(text.contains("[hooks] is not configured"), "{text}");
-    }
-
-    #[test]
-    fn check_reports_bad_sections() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = check_cfg(dir.path(), None);
-        cfg.daemon = Err(vec!["daemon.colour is not a setting".into()]);
-        cfg.hooks = Err(vec!["hooks.public_host is missing".into()]);
-        let (text, ok) = check_report(&cfg);
-        assert!(!ok && text.contains("daemon.colour is not a setting") && text.contains("hooks.public_host is missing"), "{text}");
-        assert!(sections(&cfg).unwrap_err().contains("[daemon] has problems"));
-    }
-
-    #[test]
-    fn check_reports_the_sandbox_section() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut cfg = check_cfg(dir.path(), None);
-        cfg.sandbox = Ok(None);
-        let (text, ok) = check_report(&cfg);
-        assert!(ok && text.contains("note [sandbox] is not configured"), "{text}");
-        // As the configuration is read: missing while a loop needs it, or with a bad key.
-        cfg.sandbox = Err(vec!["[sandbox] is missing: it is required".into(), "sandbox.colour is not a setting".into()]);
-        let (text, ok) = check_report(&cfg);
-        assert!(!ok && text.contains("FAIL [sandbox] has problems: [sandbox] is missing: it is required; sandbox.colour is not a setting"), "{text}");
-    }
-
     #[test]
     fn the_launchd_example_waits_longer_than_the_grace_period_before_it_kills() {
         let plist = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kiln.daemon.plist.example")).unwrap();
         let after = plist.split("<key>ExitTimeOut</key>").nth(1).expect("the plist sets ExitTimeOut");
         let secs: u64 = after.split("<integer>").nth(1).and_then(|r| r.split("</integer>").next()).and_then(|n| n.trim().parse().ok()).expect("an integer");
         assert!(secs > DaemonConfig::default().grace_secs, "launchd would SIGKILL the daemon before its grace period ends");
-    }
-
-    #[test]
-    fn the_age_of_a_time_is_said_in_one_unit() {
-        assert_eq!(when(None, 100), "never");
-        assert_eq!(when(Some(100), 100), "0s ago");
-        assert_eq!(when(Some(0), 89), "89s ago");
-        assert_eq!(when(Some(0), 90), "2m ago");
-        assert_eq!(when(Some(0), 7200), "2h ago");
-        assert_eq!(when(Some(0), 3 * 86_400), "3d ago");
-        assert_eq!(when(Some(190), 100), "in 2m");
-        assert_eq!(when(Some(160), 100), "in 60s");
     }
 
     /// A `[workspace]` of two repositories under `dir`; neither is cloned yet, so each asks `git` to clone it.

@@ -1,12 +1,16 @@
-//! What the silent-source warning and `kiln status` keep in the database: each webhook source's quiet state
+//! What the silent-source warning and the daemon keep in the database: each webhook source's quiet state
 //! (`hook_sources`), the daemon's own facts (`daemon_meta`) and the count of unfinished wake-ups. Nothing here holds
 //! a payload, a secret or a webhook address.
 
+#[cfg(test)]
 use std::path::Path;
 
 use kiln_core::hooks::Source;
+#[cfg(test)]
 use kiln_core::wake::LoopKind;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+#[cfg(test)]
+use rusqlite::{Connection, OpenFlags};
+use rusqlite::{OptionalExtension, params};
 
 use crate::store::{Store, StoreError};
 
@@ -21,7 +25,8 @@ pub struct HookSourceRow {
 
 impl Store {
     /// Opens an existing database for reading only: it creates no folder or file, does no schema work and cannot
-    /// write. A missing file is an error. `kiln status` uses it, so it changes nothing, running daemon or not.
+    /// write. A missing file is an error. the daemon keep uses it, so it changes nothing, running daemon or not.
+    #[cfg(test)]
     pub fn open_read_only(path: &Path) -> Result<Store, StoreError> {
         if !path.is_file() {
             return Err(StoreError::new(format!("no daemon database at {}", path.display())));
@@ -59,6 +64,7 @@ impl Store {
     }
 
     /// One of the daemon's own facts; `None` when it was never stored.
+    #[cfg(test)]
     pub fn get_daemon_meta(&self, k: &str) -> Result<Option<String>, StoreError> {
         Ok(self.db.query_row("SELECT v FROM daemon_meta WHERE k = ?1", [k], |r| r.get(0)).optional()?)
     }
@@ -71,6 +77,7 @@ impl Store {
     }
 
     /// How many wake-ups of `kind` are not finished: queued, or taken and still running.
+    #[cfg(test)]
     pub fn unfinished_wakeups(&self, kind: LoopKind) -> Result<u32, StoreError> {
         Ok(self.db.query_row("SELECT COUNT(*) FROM wakeups WHERE kind = ?1 AND done_at IS NULL", [kind.name()], |r| r.get(0))?)
     }

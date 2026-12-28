@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
 use crate::intake::queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
-use crate::intake::triage_cmd::{issue_block_all, read_texts, run_result};
+use crate::intake::station_host::{issue_block_all, read_texts, run_result};
 use crate::linear::projects::Scope;
 use crate::linear::write::IssueWriter;
 use crate::sandbox::Sandbox;
@@ -1084,9 +1084,6 @@ mod tests {
         fn work_item(&self, _: &str) -> Result<IssueText, SourceError> {
             Ok(self.issue.clone())
         }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-            unreachable!()
-        }
     }
 
     /// The faults check is the tests flow's alone, which is off: no test may reach it.
@@ -1567,9 +1564,6 @@ mod tests {
             let mut all = self.issues.borrow_mut();
             let seq = all.get_mut(id).unwrap_or_else(|| panic!("an unscripted read of {id}"));
             Ok(if seq.len() > 1 { seq.pop_front().unwrap() } else { seq[0].clone() })
-        }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-            unreachable!()
         }
     }
 

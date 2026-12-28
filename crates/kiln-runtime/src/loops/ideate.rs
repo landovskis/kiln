@@ -1,5 +1,4 @@
-//! The ideate loop as a plain function, like `loops::work` does for intake: `kiln-runtime ideate once` and the daemon call the
-//! same one. It runs once per product, in the clone of the product's primary repository.
+//! The ideate loop as a plain function, which the daemon calls. It runs once per product, in the clone of the product's primary repository.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -8,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::Config;
 use crate::ideate::pass::{IdeateEnv, IdeateOpts, IdeateReport, IdeateStation, ideate_once};
 use crate::ideate::{IDEATE_AGENT_FILE, IdeateInput, IdeateRunner};
-use crate::intake::triage_cmd;
+use crate::intake::station_host;
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome, Mode};
 use crate::shared::shell::{RealShell, Shell};
@@ -237,7 +236,7 @@ fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &m
     let (mut _lock, mut store, mut agent_file, mut runner_cfg) = (None, None, String::new(), None);
     if !opts.dry_run {
         agent_file = read_agent_file(&cfg.factory_dir)?;
-        runner_cfg = Some(crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?);
+        runner_cfg = Some(crate::station_config_refusal(&cfg)?);
         match crate::begin_live_pass_with(&ideate_lock_path(&cfg.db_path), &cfg.db_path, out)? {
             Some((l, st)) => (_lock, store) = (Some(l), Some(st)),
             None => return Ok(End::LockBusy),
@@ -250,7 +249,7 @@ fn ideate_pass_once(cfg: Config, opts: &IdeateOpts, out: &mut dyn Write, err: &m
         let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        station_host::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
         station = Some(IdeateRunner { repo: &cfg.repo, runner, sandbox: docker, store, now: &now, secrets: &secrets });
     }
     let idle = NoStation;

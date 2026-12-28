@@ -1,5 +1,4 @@
-//! The deploy and merge loops as plain functions: the commands (`kiln-runtime deploy once`, `kiln-runtime merge once`) and the
-//! daemon call the same ones, so they cannot diverge. Output goes to the writers given.
+//! The deploy and merge loops as plain functions the daemon calls. Output goes to the writers given.
 
 pub(crate) mod ideate;
 pub(crate) mod work;
@@ -16,8 +15,8 @@ use crate::sandbox::Process;
 use crate::sandbox::db::{Db, WorkItemDatabases};
 use crate::shared::source::SecretString;
 use crate::{
-    git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox,
-    shadow::status, shared::lock, shared::shell, store,
+    git::github, linear, merge::batch_cmd, merge::github as merge_github, merge::integrate, merge::pass, open_store, render_pass, sandbox, shadow::status,
+    shared::lock, shared::shell, store,
 };
 
 /// Whether a run acts or only looks.
@@ -217,7 +216,7 @@ impl pass::IntegrateRunner for NoIntegrate {
     }
 }
 
-/// `kiln-runtime merge once [--dry-run]`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
+/// One merge pass: Ok(true) when the pass finished (or another one runs), Ok(false) when it had
 /// errors or stopped a batch, Err for a refusal (configuration, owner, key, self-check, usage).
 pub(crate) fn merge_pass_once<R: github::GhRunner>(
     cfg: &Config,
@@ -316,7 +315,7 @@ pub(crate) enum MergeEnd {
     Done { ok: bool, changed: bool },
 }
 
-/// `kiln-runtime merge once` over the given dependencies. Refusal first: before the token, the lock or any file is touched.
+/// `merge_pass_once` with its refusal, over the given dependencies. Refusal first: before the token, the lock or any file is touched.
 pub(crate) fn merge_once_with<R: github::GhRunner>(
     cfg: &Config,
     root: &Path,
@@ -351,7 +350,7 @@ fn with_real_deps<T>(args: &LoopArgs, f: impl FnOnce(&Config, &Path, &MergeDeps<
 }
 
 /// One merge pass against the real Linear, GitHub, git and clock, written to `out` and `err`. `Mode::DryRun` takes no
-/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does. The same function runs `kiln-runtime merge once` and the daemon.
+/// lock, opens no database and runs no command with an effect, and does not need `enabled`; `Mode::Live` does.
 ///
 /// `changed` is true when a live pass dispatched an integration, merged, recorded, handed back or sent back.
 pub fn run_merge_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -618,7 +617,7 @@ mod tests {
         let w = World::new(false);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let message = refused(run_deploy_loop(&w.args, Mode::Live, true, &mut out, &mut err));
-        assert!(message.contains("--apply is refused") && message.contains("[deploy] enabled"), "{message}");
+        assert!(message.contains("the deploy pass is refused") && message.contains("[deploy] enabled"), "{message}");
         assert!(out.is_empty() && err.is_empty());
         assert!(!w.state().exists(), "no database or folder");
     }

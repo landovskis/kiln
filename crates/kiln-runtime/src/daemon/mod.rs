@@ -19,5 +19,3 @@ pub mod panic_hook;
 pub mod receiver;
 
 pub mod silent;
-
-pub mod status;

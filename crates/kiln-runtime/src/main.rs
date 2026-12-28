@@ -30,8 +30,8 @@ use shared::source::SecretString;
 // The merge helpers moved to `loops`; the tests below reach them through here.
 #[cfg(test)]
 use loops::{
-    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_refusal, merge_row, preflight, refused_or,
-    merge_once_with,
+    MergeDeps, MergeLog, Scratch, finish_merge_pass, lexically_normal, main_dir_from, merge_lock_path, merge_once_with, merge_refusal, merge_row, preflight,
+    refused_or,
 };
 
 const USAGE: &str = "usage: kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]";
@@ -55,16 +55,16 @@ pub(crate) fn shadow_pass_in(config: &Path, root: &Path) -> Result<(Config, Shad
     Ok((cfg, report))
 }
 
-/// Whether this run is a dry run: always, unless `--apply` was given and
-/// `[deploy] enabled = true`. `--apply` without that is refused.
+/// Whether a deploy pass is a dry run: always, unless `apply` is asked and `[deploy] enabled = true`. `apply` without
+/// that is refused.
 pub(crate) fn deploy_dry_run(cfg: &Config, apply: bool) -> Result<bool, String> {
     if !apply {
         return Ok(true);
     }
     match cfg.deploy() {
         Ok(deploy) if deploy.enabled => Ok(false),
-        Ok(_) => Err("--apply is refused: [deploy] enabled is not true in the configuration; run without --apply for a dry run".to_string()),
-        Err(problems) => Err(format!("--apply is refused: the [deploy] section has problems: {}", problems.join("; "))),
+        Ok(_) => Err("the deploy pass is refused: [deploy] enabled is not true in the configuration".to_string()),
+        Err(problems) => Err(format!("the deploy pass is refused: the [deploy] section has problems: {}", problems.join("; "))),
     }
 }
 
@@ -126,9 +126,9 @@ fn require_allowed_writer(linear: &linear::LinearClient, allowed_authors: &[Stri
     Err(format!("refused: the Linear key belongs to user {viewer}, who is not in allowed_authors; Kiln's own records would not be trusted"))
 }
 
-/// The `[runner]` settings a station command needs, or the exit code and the problems (one per line).
-fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, (u8, String)> {
-    cfg.runner().map_err(|problems| (intake::triage_cmd::EXIT_REFUSED, problems.join("\n")))
+/// The `[runner]` settings a station run needs, or the problems (one per line).
+fn station_config_refusal(cfg: &Config) -> Result<&config::RunnerConfig, String> {
+    cfg.runner().map_err(|problems| problems.join("\n"))
 }
 
 /// Why a pass may not run, or `Ok`. A live pass needs `[intake] enabled = true`; a dry run does not (it writes
@@ -403,7 +403,7 @@ mod tests {
     #[test]
     fn apply_is_refused_when_deploy_is_not_enabled() {
         let e = deploy_dry_run(&cfg_with_deploy(false), true).unwrap_err();
-        assert!(e.contains("--apply is refused") && e.contains("[deploy] enabled"), "{e}");
+        assert!(e.contains("the deploy pass is refused") && e.contains("[deploy] enabled"), "{e}");
         // A bad [deploy] section is refused with its problems, not read as "off".
         let mut bad = cfg_with_deploy(true);
         bad.deploy = Err(vec!["deploy.enabled must be true or false".to_string()]);
@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn apply_runs_when_deploy_is_enabled() {
         assert_eq!(deploy_dry_run(&cfg_with_deploy(true), true), Ok(false));
-        // Without --apply it is still a dry run.
+        // Not applying, it is still a dry run.
         assert_eq!(deploy_dry_run(&cfg_with_deploy(true), false), Ok(true));
     }
 
@@ -727,7 +727,7 @@ mod tests {
         assert!(db.exists());
     }
 
-    // ---- merge once and merge clear ----
+    // ---- the merge pass ----
 
     use std::cell::{Cell, RefCell};
     use std::sync::{Arc, Mutex};
@@ -887,7 +887,7 @@ mod tests {
         let w = MergeWorld::new(false);
         let ran = run_merge_in(&w, true, vec![worktree_list(&w)]);
         assert_eq!(ran.result, Ok(false), "every read failed: the pass has errors, so exit 1; err: {}", ran.err);
-        assert!(ran.out.starts_with("kiln-runtime merge once (dry run:"), "{}", ran.out);
+        assert!(ran.out.starts_with("merge pass (dry run:"), "{}", ran.out);
         assert_eq!(ran.handlers, 0, "a dry run installs no signal handler");
         assert!(!w.state().exists(), "a dry run creates no state folder, so no database and no lock");
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
@@ -916,7 +916,7 @@ mod tests {
         let row = store.last_merge_pass().unwrap().unwrap();
         assert_eq!((row.started_at, row.ended_at, row.dispatched, row.merged), (NOW, NOW, false, 0));
         assert!(row.errors > 0 && row.stopped_on.as_deref().is_some_and(|s| s.starts_with("finished with ")), "{row:?}");
-        assert!(ran.out.contains("kiln-runtime merge once\n") && ran.out.contains("errors:"), "{}", ran.out);
+        assert!(ran.out.contains("merge pass\n") && ran.out.contains("errors:"), "{}", ran.out);
         assert!(ran.out.trim_end().lines().last().unwrap().starts_with("merge: "), "{}", ran.out);
         assert_eq!(std::fs::read_dir(w.tmp()).unwrap().count(), 0, "the scratch directory is removed");
         assert!(shared::lock::try_lock(&merge_lock_path(&w.cfg.db_path)).unwrap().is_some(), "the lock is released");
@@ -1113,7 +1113,7 @@ mod tests {
                 stopped_on: None,
             }]
         );
-        assert!(out.starts_with("kiln-runtime merge once\n"), "{out}");
+        assert!(out.starts_with("merge pass\n"), "{out}");
         assert_eq!(out.lines().last().unwrap(), "merge: Merged: #50 (0.37.0, merge abc) at 2026-12-02 10:02:05 UTC");
         // A dry run leaves no row and no status line, even with a log at hand.
         let log = FakeMergeLog::default();
@@ -1204,5 +1204,4 @@ mod tests {
         let err = run(&v(&["proxy", "--bogus"])).unwrap_err();
         assert!(err.contains("unexpected argument --bogus") && err.contains("kiln-runtime proxy --key-file"), "{err}");
     }
-
 }

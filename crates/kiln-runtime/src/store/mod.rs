@@ -530,6 +530,8 @@ impl Store {
     }
 
     /// Closes the open stop at `now`; false when none was open.
+    /// The tests' stand-in for the person who closes a stop in the database (docs/coordinator.md, "Clearing a stop").
+    #[cfg(test)]
     pub fn clear_stop(&self, now: i64) -> Result<bool, StoreError> {
         let n = self.db.execute("UPDATE merge_stops SET cleared_at = ?1 WHERE cleared_at IS NULL AND repo = ?2", params![now, self.repo])?;
         Ok(n > 0)

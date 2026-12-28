@@ -389,10 +389,6 @@ impl IssueReader for World {
             comments: s.comments.clone(),
         })
     }
-
-    fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-        Ok(vec![])
-    }
 }
 
 impl PrSource for World {
@@ -1609,9 +1605,6 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.work_item(identifier)
-        }
-        fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-            self.0.w.recent_with_labels(team, labels, limit)
         }
     }
     struct Ctrl<'a>(&'a Rig);

@@ -2941,7 +2941,7 @@ mod tests {
     #[test]
     fn a_bad_hooks_key_does_not_stop_load_but_hooks_returns_the_problems() {
         let (dir, token) = setup();
-        // A typo in [hooks] must not stop what `kiln <loop> once` needs: load succeeds.
+        // A typo in [hooks] must not stop what a loop needs: load succeeds.
         let body = format!("{}\n[hooks]\nlisten = \"0.0.0.0\"\n", good_toml(&token));
         let cfg = load(dir.path(), &toml_for(dir.path(), &body)).expect("load still succeeds");
         let problems = cfg.hooks().unwrap_err();

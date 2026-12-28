@@ -231,32 +231,6 @@ pub fn roots_and_skips(args: &LoopArgs, shell: &dyn Shell, err: &mut dyn Write) 
     if found.is_empty() { Err("no paired repository could be prepared".to_string()) } else { Ok((found, skipped)) }
 }
 
-/// The root a single-repository command works in: without a `[workspace]` `root` as given; with one, the clone of
-/// `repo` (any case), or of the only paired repository when `repo` is `None`. A clone problem is said on `err`.
-pub fn root_for(config: &Path, root: &Path, repo: Option<&str>, shell: &dyn Shell, err: &mut dyn Write) -> Result<PathBuf, String> {
-    if let Some(name) = repo.filter(|n| !valid_repo(n)) {
-        return Err(format!("\"{name}\" is not a repository name (owner/name)"));
-    }
-    let Some(pairs) = paired(config, root)? else {
-        return match repo {
-            Some(_) => Err("--repo needs [workspace]".to_string()),
-            None => Ok(root.to_path_buf()),
-        };
-    };
-    let known = pairs.repos.join(", ");
-    let chosen = match (repo, pairs.repos.as_slice()) {
-        (Some(name), repos) => {
-            repos.iter().find(|r| r.eq_ignore_ascii_case(name)).ok_or_else(|| format!("{name} is not a paired repository (one of: {known})"))?
-        }
-        (None, [only]) => only,
-        (None, _) => return Err(format!("name the repository with --repo (one of: {known})")),
-    };
-    ensure_clone(shell, &pairs.dir, chosen).map_err(|e| {
-        let _ = writeln!(err, "repository {chosen}: {e}");
-        format!("repository {chosen} could not be prepared")
-    })
-}
-
 /// One outcome for the passes over several repositories. A refusal counts only when every repository refused; `changed`
 /// is true when any pass that ran changed something; errors outrank a busy lock, which outranks success.
 pub fn combine(outcomes: Vec<LoopOutcome>) -> LoopOutcome {
@@ -624,11 +598,6 @@ mod tests {
         )
     }
 
-    fn one_repo(dir: &Path) -> LoopArgs {
-        let ws = dir.join("ws");
-        args_with(dir, &format!("[workspace]\ndir = \"{}\"\n[[products]]\nname = \"A\"\nteam = \"A\"\n[[products.repos]]\nrepo = \"o/a\"\n", ws.display()))
-    }
-
     /// The factory folder of `repo` under `dir`, which `factory_line` names.
     fn factory_dir_of(dir: &Path, repo: &str) -> PathBuf {
         dir.join("factory").join(repo.replace('/', "-"))
@@ -750,86 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn root_for_without_a_workspace_is_the_root_and_runs_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = args_with(dir.path(), "allowed_authors = []\n");
-        let shell = Recorder::new(vec![]);
-        let mut err = Vec::new();
-        assert_eq!(root_for(&args.config, &args.root, None, &shell, &mut err), Ok(args.root.clone()));
-        assert!(shell.calls.borrow().is_empty() && err.is_empty());
-    }
-
-    #[test]
-    fn root_for_with_a_repo_flag_and_no_workspace_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = args_with(dir.path(), "allowed_authors = []\n");
-        let shell = Recorder::new(vec![]);
-        let got = root_for(&args.config, &args.root, Some("o/r"), &shell, &mut Vec::new());
-        assert_eq!(got, Err("--repo needs [workspace]".to_string()));
-        assert!(shell.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn root_for_the_only_repo_needs_no_flag() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = one_repo(dir.path());
-        let shell = Recorder::new(vec![Recorder::ok("")]);
-        let got = root_for(&args.config, &args.root, None, &shell, &mut Vec::new());
-        assert_eq!(got, Ok(dir.path().join("ws/o/a/main")));
-        assert_eq!(shell.calls.borrow().len(), 1);
-    }
-
-    #[test]
-    fn root_for_several_repos_wants_the_flag_and_names_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = two_repos(dir.path());
-        let shell = Recorder::new(vec![]);
-        let got = root_for(&args.config, &args.root, None, &shell, &mut Vec::new());
-        assert_eq!(got, Err("name the repository with --repo (one of: o/a, o/b)".to_string()));
-        assert!(shell.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn root_for_an_unknown_repo_lists_the_known_ones_and_runs_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = two_repos(dir.path());
-        let shell = Recorder::new(vec![]);
-        let got = root_for(&args.config, &args.root, Some("o/zzz"), &shell, &mut Vec::new()).unwrap_err();
-        assert!(got.contains("o/zzz") && got.contains("o/a, o/b"), "{got}");
-        assert!(shell.calls.borrow().is_empty());
-    }
-
-    #[test]
-    fn root_for_a_named_repo_is_its_clone_whatever_the_case() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = two_repos(dir.path());
-        let shell = Recorder::new(vec![Recorder::ok("")]);
-        let got = root_for(&args.config, &args.root, Some("O/B"), &shell, &mut Vec::new());
-        assert_eq!(got, Ok(dir.path().join("ws/o/b/main")));
-        assert!(strs(&shell.calls.borrow()[0]).join(" ").contains("o/b/main"));
-    }
-
-    #[test]
-    fn root_for_checks_the_name_before_anything_else() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = args_with(dir.path(), "allowed_authors = []\n");
-        let shell = Recorder::new(vec![]);
-        let got = root_for(&args.config, &args.root, Some("../etc"), &shell, &mut Vec::new()).unwrap_err();
-        assert!(got.contains("not a repository name"), "{got}");
-    }
-
-    #[test]
-    fn root_for_says_a_clone_problem_on_err() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = one_repo(dir.path());
-        let shell = Recorder::new(vec![fail("fatal: no such repository")]);
-        let mut err = Vec::new();
-        let got = root_for(&args.config, &args.root, None, &shell, &mut err).unwrap_err();
-        assert!(got.contains("o/a"), "{got}");
-        assert!(String::from_utf8(err).unwrap().contains("no such repository"));
-    }
-
-    #[test]
     fn without_a_workspace_the_args_pass_through_unchanged() {
         let dir = tempfile::tempdir().unwrap();
         let args = args_with(dir.path(), "allowed_authors = []\n");
@@ -901,7 +790,6 @@ mod tests {
         assert!(full.contains("factory_dir") && full.contains("products[2] has no [[products.repos]]"), "{full}");
         let shell = Recorder::new(vec![]);
         assert_eq!(roots(&args, &shell, &mut Vec::new()).unwrap_err(), full);
-        assert_eq!(root_for(&args.config, &args.root, None, &shell, &mut Vec::new()).unwrap_err(), full);
         assert!(shell.calls.borrow().is_empty());
     }
 
