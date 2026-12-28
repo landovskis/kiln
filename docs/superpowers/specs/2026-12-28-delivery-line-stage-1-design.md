@@ -111,9 +111,14 @@ update) to show which are real and which are places.
 ### Plan approval (R5, R13)
 
 - After the plan loop posts a plan and checks it, it moves the work item to `Plan Review` instead of leaving it in
-  `working`. This is gated by `[plan] require_approval` (default `false` until phase 2 is live), and skipped for a work
-  item that is a task of an approved specification. Stage 1 has no such tasks, so every work item is held; stage 2
-  adds the exemption.
+  `working`. This applies to plans posted at or after `[plan] require_approval_from` (an RFC 3339 UTC time; absent means
+  off) [call, corrected while planning]. The time, not a boolean, is what leaves plans already in flight unaffected, and
+  it is checked again by the implement loop (below), because a pass killed between posting the plan and moving the work
+  item would otherwise leave an unapproved plan in `working`. Tasks of an approved specification will be exempt; stage 1
+  has none, so every plan is held, and stage 2 adds the exemption.
+- **The implement loop checks the approval before it creates the worktree**, the first irreversible step. A plan that is
+  newer than `require_approval_from` and has no approval in the history is not built: the work item is moved to
+  `Plan Review` and notified. A history that cannot be read stops the work item with the reason, and builds nothing.
 - A person approves by moving the work item from `Plan Review` to `working`. A plan is **approved** when the work item's
   latest move out of `Plan Review`, read from the history, was made by a person who is among the trusted ids (`Trust`),
   and the plan record of that plan is the latest. The approver may be the work item's creator: R13's "not the author"
@@ -121,8 +126,7 @@ update) to show which are real and which are places.
   wants changes moves it to the intake state with a comment, and the plan loop plans it again.
 - `place` gets `Place::AwaitPlanApproval` (owner: no loop) for a work item in `Plan Review`. It is
   a wait for a person, like `WaitingForPerson`, and a gate, never a model, reads the move.
-- A work item already in `working` with a plan when `require_approval` is switched on is unaffected: the hop is only on
-  the way out of planning.
+- A work item whose plan is older than `require_approval_from` is unaffected, whatever its state.
 
 ### Hand-back as a status (R5, R6, R8)
 
@@ -154,7 +158,8 @@ This note adds the status:
 
 ### Failure is contained (R8)
 
-- **Merge loop.** Today a red batch hands back every work item and records a stop. Instead, when an integration pull
+- **Merge loop.** Today a red batch hands back every work item and records **no** stop (a stop is recorded only for a
+  step that stopped the pass, such as a broken setup). Instead, when an integration pull
   request's CI fails, the loop **bisects** the batch [call], keeping every rule of the built merge loop: one batch at a
   time, dispatched only after the previous deploy is recorded.
   - The failed batch is split into two smaller batches, dispatched one after the other. Each is an ordinary batch: its own
@@ -163,19 +168,24 @@ This note adds the status:
   - A half that is red is split again. A red batch of one work item is the culprit: it is handed back (with the CI
     failure as the reason) and **no stop is recorded**, because the cause is known.
   - The search spends at most `[merge] bisect_max_runs` CI runs (default 3, counted over the whole search). When it runs
-    out without a culprit, the remaining work items are handed back together and the stop is recorded, as today.
+    out without a culprit, the remaining work items are handed back together and a stop is recorded: new behaviour, since
+    CI that fails without a culprit is a problem for a person to look at before anything else merges.
   - The search's progress (the batch it came from, the halves, the runs spent) is stored in `merge_batches` beside the
     batches it already holds, and is rebuilt from the integration pull requests' records if the database is lost, as for
     every batch.
   - Before a half is merged, every head in it is checked still approved, as today.
-- **Deploy loop.** A deploy that fails, or is not finished within `[deploy] timeout_minutes`, keeps the `deployFailed`
-  label on every work item in the batch, records the stop, and files a **fix work item**: in the intake state, priority
+- **Deploy loop.** A deploy that fails or times out is handed back as today: the `deployFailed` label, the
+  `**Factory · handed back** (deploy)` record, and a move to `working` (the one hand-back that moves the state; the code
+  is already on main, so it does not move to `Handed Back`). The deploy window, 120 minutes and fixed in
+  `deploy/rules.rs` today, becomes `[deploy] timeout_minutes` (default 120). What is new is a **fix work item**: in the
+  intake state (not the Triage state that `create_in_triage` uses, which intake reads only when nothing is ready), priority
   Urgent (the intake ranks Urgent first), related to each work item of the batch, and its identifier recorded on each as a
   `**Factory · deploy-fix**` record, trusted like every record.
   - The fix goes through the whole line like any work item: plan approval, review, a person's approval of its pull
-    request. The stop stays open until a person clears it with `merge clear`, which is when the fix can be merged
+    request. The stop that blocks later batches is the one that exists today: the merge loop's `deploy_clear` refuses to
+    dispatch while a merged work item carries the `deployFailed` label, and a person clears it by removing that label
     (decided with the owner: a person looks at `main` before anything else merges, and ordinary approved batches may
-    merge once it is cleared).
+    merge once it is cleared). No new stop record is written for a deploy failure.
   - When the fix work item is closed as Done, the deploy loop closes the batch's work items. A fix that is Cancelled, moved
     to another team or deleted leaves them for a person, and the pass says which.
 
@@ -209,21 +219,24 @@ This note adds the status:
   Cancelled work items are left out.
 - Because it reads the tracker's own history, it runs over past work, which is how Q1's baseline is found, before any
   switch is turned on.
-- The workbench's overview shows the same figures as a card.
+- `metrics` reads the tracker and writes its monthly figures to its own table in Kiln's database (`metrics_months`,
+  defined in `kiln-api`'s store schema) [call, corrected while planning]: the workbench opens the database read-only and
+  never reaches the tracker, so the overview card reads that table.
 
 ### The cost cap (R14)
 
 - `[budget] max_tokens_per_work_item` (default off). The proxy today counts tokens per container per UTC day and per hour
   (`proxy/usage.rs`), and its admin API has no usage route. R14 asks for a budget per work item, so this step adds a
   **cumulative** per-work-item token counter in the proxy, persisted with the rest of its usage, and a read-only admin
-  route for it [call]. If that proves larger than a step, it moves to a note of its own and stage 1 ships without R14.
+  route for it [call]. Kiln reads it through a new method on the `Sandbox` trait that every station start already goes
+  through, so no station caller changes. If that proves larger than a step, it moves to a note of its own and stage 1 ships without R14.
 - Before a station starts, Kiln reads the count and, at or above the cap, hands the work item back with the reason
   `budget`. If the count cannot be read, Kiln refuses to start the station (refuse when it cannot tell).
 
 ### Settings
 
 All in the factory's `config.json` and `kiln.toml`; the keys are the ones named above:
-`linear.states.planReview`, `linear.states.handedBack`, `[plan] require_approval`, `[merge] bisect_max_runs`,
+`linear.states.planReview`, `linear.states.handedBack`, `[plan] require_approval_from`, `[merge] bisect_max_runs`,
 `[deploy] timeout_minutes`, `[notify]` (`owner`, per-gate people, `escalate_after_hours`), `[budget]
 max_tokens_per_work_item`. Unknown keys are refused, as for every section.
 
