@@ -36,7 +36,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use sha2::Sha256;
 
 use crate::config::daemon::{DaemonConfig, HooksConfig};
-use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble, status_text};
+use crate::daemon::cmd::{AssembleOpts, Daemon, HooksSetup, assemble};
 use crate::daemon::scheduler::{self, SystemClock};
 use crate::daemon::worker::Runner;
 use crate::loops::LoopOutcome;
@@ -936,17 +936,14 @@ fn no_secret_appears_in_any_table_log_or_status() {
         }
     }
 
-    // The status, as text and as JSON.
-    let (text, ok) = status_text(&db, real_now());
-    assert!(ok && text.contains("webhook sources:"), "{text}");
-    let status = crate::daemon::status::read_status(&rig.store()).unwrap();
-    let json = serde_json::to_string(&status).unwrap();
-    assert!(json.contains("\"queue_depth\""), "{json}");
-    for shown in [&text, &json] {
+    // What the daemon recorded holds neither: the database's own bytes, its write-ahead log's included.
+    for name in [db.clone(), db.with_file_name(format!("{}-wal", db.file_name().unwrap().to_string_lossy()))] {
+        let bytes = std::fs::read(&name).unwrap_or_default();
         for secret in secrets.iter().chain([&PAYLOAD]) {
-            assert!(!shown.contains(secret), "{secret} is in the status");
+            assert!(!contains(&bytes, secret), "{secret} is in {}", name.display());
         }
     }
+    assert!(std::fs::metadata(&db).is_ok_and(|m| m.len() > 0), "the database was read");
 
     // The capture folder holds the raw bodies: the payload text is there (that is what capture is for), a secret never.
     let captured = files_under(&capture_dir);

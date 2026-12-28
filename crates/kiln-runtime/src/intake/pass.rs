@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use crate::config::{Config, RunnerConfig};
 use crate::intake::queue::{OpenPrs, QueueSource, Taken, TakenElsewhere, WorkingIssue, pick};
-use crate::intake::triage_cmd::{issue_block_all, read_texts, run_result};
+use crate::intake::station_host::{issue_block_all, read_texts, run_result};
 use crate::linear::projects::Scope;
 use crate::linear::write::IssueWriter;
 use crate::sandbox::Sandbox;
@@ -367,7 +367,6 @@ fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
 
 #[derive(Debug, Clone, Default)]
 pub struct IntakeOpts {
-    pub max: Option<u32>,
     pub dry_run: bool,
     /// Only the issues of the project with this Linear project id.
     pub project: Option<String>,
@@ -638,7 +637,7 @@ impl QueueSource for ScopedQueue<'_> {
     }
 }
 
-/// One intake pass: the owned issues first, then new ones from the queue, as many as `max` and the room allow. It
+/// One intake pass: the owned issues first, then new ones from the queue, as many as the room allows. It
 /// triages only: planning is the plan loop's ([`plan_once`]).
 pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
     let mut report = IntakeReport::default();
@@ -667,11 +666,7 @@ pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> I
         if (env.interrupted)() || report.stopped.is_some() {
             break;
         }
-        let want = opts.max.map_or(u32::MAX, |max| max.saturating_sub(report.taken));
-        if want == 0 {
-            break;
-        }
-        let picked = match pick(&qcfg, team, &env.cfg.place.working, want, src.queue, src.prs, src.open, src.elsewhere) {
+        let picked = match pick(&qcfg, team, &env.cfg.place.working, u32::MAX, src.queue, src.prs, src.open, src.elsewhere) {
             Ok(picked) => picked,
             Err(e) => {
                 report.errors.push(format!("the queue could not be read: {e}"));
@@ -703,7 +698,6 @@ pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> I
             }
             seen.push(t.identifier.clone());
             report.taken += 1;
-            // Every issue taken counts against `--max`, handed back or not; a hand-back only frees room in the queue.
             triage_and_report(env, &mut report, &t);
         }
     }
@@ -729,7 +723,7 @@ pub fn render_report(r: &IntakeReport, dry_run: bool) -> (String, bool) {
 }
 
 /// One plan pass: every issue in the working state that triage left feasible and that has no plan yet is planned, as
-/// many as `max` allows. The queue is not read: the plan loop takes no new issue, it only plans what intake took.
+/// many as there are. The queue is not read: the plan loop takes no new issue, it only plans what intake took.
 pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, opts: &IntakeOpts) -> IntakeReport {
     let mut report = IntakeReport::default();
     let team = match one_team(env, "plan") {
@@ -751,9 +745,8 @@ pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, opts: &IntakeOpts) ->
     let feasible = listed.into_iter().filter(|w| {
         w.labels.contains(&env.cfg.feasible_label) && !w.labels.iter().any(|l| waits.contains(l)) && scope.admits(&w.identifier, w.project_id.as_deref())
     });
-    let mut tried = 0u32;
     for w in feasible {
-        if (env.interrupted)() || report.stopped.is_some() || opts.max.is_some_and(|max| tried >= max) {
+        if (env.interrupted)() || report.stopped.is_some() {
             break;
         }
         let issue = match read_again(env, &w.identifier) {
@@ -767,7 +760,6 @@ pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, opts: &IntakeOpts) ->
         if owed(env, &taken, &issue) != Some(Owed::Plan) {
             continue;
         }
-        tried += 1;
         let id = &taken.identifier;
         if opts.dry_run {
             report.lines.push(format!("{id} {}: would plan", taken.title));
@@ -1083,9 +1075,6 @@ mod tests {
     impl IssueReader for FakeReader {
         fn work_item(&self, _: &str) -> Result<IssueText, SourceError> {
             Ok(self.issue.clone())
-        }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-            unreachable!()
         }
     }
 
@@ -1568,9 +1557,6 @@ mod tests {
             let seq = all.get_mut(id).unwrap_or_else(|| panic!("an unscripted read of {id}"));
             Ok(if seq.len() > 1 { seq.pop_front().unwrap() } else { seq[0].clone() })
         }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-            unreachable!()
-        }
     }
 
     struct Planned {
@@ -1774,7 +1760,7 @@ mod tests {
     #[test]
     fn a_claude_limit_while_triaging_stops_the_pass_and_writes_nothing() {
         let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[]), cand(2, "Todo", &[])]]);
-        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Reply::Stop(stop("Claude limit reached"))], vec![], None, false);
+        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Reply::Stop(stop("Claude limit reached"))], vec![], false);
         assert_eq!(got.report.stopped.as_deref(), Some("Claude limit reached"));
         assert_eq!(got.report.errors.len(), 1, "{:?}", got.report.errors);
         assert!(got.report.errors[0].contains("CLM-1") && got.report.errors[0].contains("usage limit"));
@@ -1804,7 +1790,6 @@ mod tests {
             vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]],
             vec![Reply::Failed("timed out".into()), Reply::Failed("timed out".into())],
             vec![],
-            None,
             false,
         );
         assert_eq!(got.report.stopped, None);
@@ -1995,15 +1980,8 @@ mod tests {
         reads: Vec<String>,
     }
 
-    fn pass(
-        queue: FakeQueue,
-        issues: Vec<Vec<IssueText>>,
-        triage: Vec<Reply<Option<TriageResult>>>,
-        plans: Vec<Reply<String>>,
-        max: Option<u32>,
-        dry_run: bool,
-    ) -> Pass {
-        pass_in(vec![crate::shared::testutil::project("p", false)], queue, issues, triage, plans, max, dry_run)
+    fn pass(queue: FakeQueue, issues: Vec<Vec<IssueText>>, triage: Vec<Reply<Option<TriageResult>>>, plans: Vec<Reply<String>>, dry_run: bool) -> Pass {
+        pass_in(vec![crate::shared::testutil::project("p", false)], queue, issues, triage, plans, dry_run)
     }
 
     fn pass_in(
@@ -2012,10 +1990,9 @@ mod tests {
         issues: Vec<Vec<IssueText>>,
         triage: Vec<Reply<Option<TriageResult>>>,
         plans: Vec<Reply<String>>,
-        max: Option<u32>,
         dry_run: bool,
     ) -> Pass {
-        pass_with(projects, queue, issues, triage, plans, IntakeOpts { max, dry_run, ..Default::default() })
+        pass_with(projects, queue, issues, triage, plans, IntakeOpts { dry_run, ..Default::default() })
     }
 
     fn pass_with(
@@ -2189,7 +2166,6 @@ mod tests {
             vec![vec![named(1, &[], vec![])]],
             vec![Reply::Done(Some(feasible(Flow::Code)))],
             vec![plan_ok(CODE)],
-            None,
             false,
         );
         let got = run(IntakeOpts::default());
@@ -2207,7 +2183,6 @@ mod tests {
             vec![vec![named(1, &[], vec![])]],
             vec![Reply::Done(Some(feasible(Flow::Code)))],
             vec![plan_ok(CODE)],
-            None,
             false,
         );
         assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (1, 0, 0));
@@ -2228,7 +2203,7 @@ mod tests {
             (vec![project_in("a", "Cityloom"), project_in("b", "Other")], "the projects name 2 (teams: Cityloom, Other)"),
         ] {
             let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]);
-            let got = pass_in(projects, q, vec![], vec![], vec![], None, false);
+            let got = pass_in(projects, q, vec![], vec![], vec![], false);
             assert_eq!(got.report.errors.len(), 1, "{:?}", got.report);
             assert!(got.report.errors[0].contains("intake reads one Linear team") && got.report.errors[0].contains(wanted), "{:?}", got.report.errors);
             assert_eq!(got.queue_asks, 0);
@@ -2237,7 +2212,7 @@ mod tests {
         }
         // Two projects of one team are fine.
         let q = FakeQueue::new(vec![vec![]]);
-        let got = pass_in(vec![project_in("a", "Cityloom"), project_in("b", "Cityloom")], q, vec![], vec![], vec![], None, false);
+        let got = pass_in(vec![project_in("a", "Cityloom"), project_in("b", "Cityloom")], q, vec![], vec![], vec![], false);
         assert!(got.report.errors.is_empty(), "{:?}", got.report);
     }
 
@@ -2246,8 +2221,7 @@ mod tests {
         // In Todo with the feasible label and no record.
         let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
         let labelled = named(1, &["S-feasible"], vec![]);
-        let got =
-            pass(q, vec![vec![labelled.clone(), labelled.clone(), labelled]], vec![Reply::Done(Some(feasible(Flow::Code)))], vec![plan_ok(CODE)], None, false);
+        let got = pass(q, vec![vec![labelled.clone(), labelled.clone(), labelled]], vec![Reply::Done(Some(feasible(Flow::Code)))], vec![plan_ok(CODE)], false);
         assert_eq!(got.calls, ["triage"]);
         // The label is there already: the record and the move are written, and the label is not added again.
         assert_eq!(got.writes.len(), 2, "{:?}", got.writes);
@@ -2260,7 +2234,7 @@ mod tests {
     fn a_pass_killed_after_the_record_resumes_with_the_state_move_only() {
         let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
         let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
-        let got = pass(q, vec![vec![recorded]], vec![], vec![], None, false);
+        let got = pass(q, vec![vec![recorded]], vec![], vec![], false);
         assert!(got.calls.is_empty(), "{:?}", got.calls);
         assert_eq!(got.writes, ["state CLM-1 In Progress"]);
     }
@@ -2270,7 +2244,7 @@ mod tests {
         let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Docs)]);
         let mut q = FakeQueue::new(vec![vec![]]);
         q.working = vec![working_issue(1, &["S-feasible"])];
-        let got = pass(q, vec![vec![recorded]], vec![], vec![], None, false);
+        let got = pass(q, vec![vec![recorded]], vec![], vec![], false);
         assert!(got.writes.is_empty() && got.calls.is_empty(), "{:?} {:?}", got.writes, got.calls);
         assert!(got.report.lines.is_empty(), "{:?}", got.report.lines);
     }
@@ -2348,16 +2322,13 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_pass_honours_max_restriction_and_dry_run() {
+    fn the_plan_pass_honours_restriction_and_dry_run() {
         let recorded = |n| named(n, &["S-feasible"], vec![feasible_record(Flow::Code)]);
         let queue = || {
             let mut q = FakeQueue::new(vec![vec![]]);
             q.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"])];
             q
         };
-        let got = plan_pass(queue(), vec![vec![recorded(1)], vec![recorded(2)]], vec![plan_ok(CODE)], IntakeOpts { max: Some(1), ..Default::default() });
-        assert_eq!(got.report.planned, 1);
-        assert!(!mentions(&got.writes, "CLM-2"), "{:?}", got.writes);
         let only = IntakeOpts { issue: Some("clm-2".into()), ..Default::default() };
         let got = plan_pass(queue(), vec![vec![recorded(2)]], vec![plan_ok(CODE)], only);
         assert_eq!(got.report.planned, 1);
@@ -2396,28 +2367,13 @@ mod tests {
         let planned = named(1, &["S-feasible"], vec![feasible_record(Flow::Code), plan_comment(TRUSTED, 20)]);
         let mut q = FakeQueue::new(vec![vec![]]);
         q.working = vec![working_issue(1, &["S-feasible"])];
-        let got = pass(q, vec![vec![planned.clone()]], vec![], vec![], None, false);
+        let got = pass(q, vec![vec![planned.clone()]], vec![], vec![], false);
         assert!(got.writes.is_empty() && got.calls.is_empty(), "{:?} {:?}", got.writes, got.calls);
         // Also when it is still listed in Todo (the move was done by the plan's own pass before it was killed).
         let q = FakeQueue::new(vec![vec![cand(1, "Todo", &["S-feasible"])]]);
-        let got = pass(q, vec![vec![planned]], vec![], vec![], None, false);
+        let got = pass(q, vec![vec![planned]], vec![], vec![], false);
         assert!(got.writes.is_empty() && got.calls.is_empty());
         assert!(got.report.lines.is_empty());
-    }
-
-    #[test]
-    fn max_one_takes_one_new_issue_and_still_looks_at_every_owned_one() {
-        let owned_a = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
-        let owned_b = named(2, &["S-feasible"], vec![feasible_record(Flow::Code)]);
-        let mut q = FakeQueue::new(vec![vec![cand(3, "Todo", &[]), cand(4, "Todo", &[])]]);
-        q.working = vec![working_issue(1, &["S-feasible"]), working_issue(2, &["S-feasible"])];
-        let got =
-            pass(q, vec![vec![owned_a], vec![owned_b], vec![named(3, &[], vec![])]], vec![Reply::Done(Some(feasible(Flow::Code)))], vec![], Some(1), false);
-        assert_eq!((got.report.taken, got.report.planned), (1, 0), "{:?}", got.report);
-        // The owned issues were looked at (each read once) and only wait for their plans: nothing is written to them.
-        assert!(got.reads.contains(&"CLM-1".to_string()) && got.reads.contains(&"CLM-2".to_string()), "{:?}", got.reads);
-        assert!(got.writes.iter().all(|w| w.contains("CLM-3")), "{:?}", got.writes);
-        assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-3 **Factory \u{b7} triage: feasible**")));
     }
 
     #[test]
@@ -2431,7 +2387,6 @@ mod tests {
             vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])], vec![named(3, &[], vec![])]],
             vec![Reply::Done(Some(feasible(Flow::Code))), Reply::Done(Some(question)), Reply::Failed("boom".into())],
             vec![],
-            None,
             false,
         );
         let runs: Vec<_> = got.report.runs.iter().map(|r| (r.item.as_str(), r.task, &r.ended)).collect();
@@ -2448,7 +2403,7 @@ mod tests {
         assert_eq!(got.report.runs[0].ran, TaskRan::Ran("feasible, waits for the plan loop".into()));
         // A dry run leaves no run.
         let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![]]);
-        let dry = pass(q, vec![vec![named(1, &[], vec![])]], vec![], vec![], None, true);
+        let dry = pass(q, vec![vec![named(1, &[], vec![])]], vec![], vec![], true);
         assert!(dry.report.runs.is_empty(), "{:?}", dry.report);
     }
 
@@ -2458,7 +2413,7 @@ mod tests {
         use kiln_core::task::Ran as TaskRan;
         let triaged = |reply| {
             let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![]]);
-            pass(q, vec![vec![named(1, &[], vec![])]], vec![reply], vec![], None, false)
+            pass(q, vec![vec![named(1, &[], vec![])]], vec![reply], vec![], false)
         };
         let failed = triaged(Reply::Failed("x".into()));
         for reply in [Reply::Bad("x".into()), Reply::Wasted("x".into())] {
@@ -2498,27 +2453,12 @@ mod tests {
             vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]],
             vec![Reply::Done(Some(question)), Reply::Done(Some(feasible(Flow::Code)))],
             vec![plan_ok(CODE)],
-            None,
             false,
         );
         assert_eq!((got.report.taken, got.report.planned, got.report.handed_back), (2, 0, 1), "{:?}", got.report);
         // The owned listing, the two picks that took an issue, and the one that found none.
         assert_eq!(got.queue_asks, 4);
         assert!(got.writes.iter().any(|w| w.starts_with("comment CLM-1 **Factory \u{b7} handed back** (triage)")));
-    }
-
-    #[test]
-    fn max_counts_every_issue_taken_even_one_that_is_handed_back() {
-        let question = result(Verdict::NeedsReview, Flow::Code, Some("Which page?"));
-        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![cand(2, "Todo", &[])], vec![]]);
-        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Reply::Done(Some(question))], vec![], Some(1), false);
-        assert_eq!((got.report.taken, got.report.handed_back), (1, 1), "{:?}", got.report);
-        assert!(!got.writes.iter().any(|w| w.contains("CLM-2")), "{:?}", got.writes);
-        assert_eq!(got.queue_asks, 2);
-        // A failed one counts too.
-        let q = FakeQueue::new(vec![vec![], vec![cand(1, "Todo", &[])], vec![cand(2, "Todo", &[])], vec![]]);
-        let got = pass(q, vec![vec![named(1, &[], vec![])], vec![named(2, &[], vec![])]], vec![Reply::Failed("boom".into())], vec![], Some(1), false);
-        assert_eq!(got.report.taken, 1);
     }
 
     #[test]
@@ -2552,7 +2492,7 @@ mod tests {
     #[test]
     fn an_issue_that_fails_to_triage_is_not_taken_twice_in_one_pass() {
         let q = FakeQueue::new(vec![vec![cand(1, "Todo", &[])]]);
-        let got = pass(q, vec![vec![named(1, &[], vec![])]], vec![Reply::Failed("limit".into())], vec![], None, false);
+        let got = pass(q, vec![vec![named(1, &[], vec![])]], vec![Reply::Failed("limit".into())], vec![], false);
         assert_eq!(got.report.taken, 1);
         assert_eq!(got.report.errors.len(), 1);
         assert!(got.writes.is_empty());
@@ -2576,7 +2516,7 @@ mod tests {
         let mut idle = named(2, &[], vec![Comment { created_at: 30, ..comment("stranger", &intake_text::plan(CODE)) }]);
         idle.description = intake_text::plan(CODE);
         let q = FakeQueue::new(vec![vec![]]);
-        let got = pass(q, vec![vec![idle]], vec![], vec![], None, false);
+        let got = pass(q, vec![vec![idle]], vec![], vec![], false);
         assert!(got.writes.is_empty() && got.calls.is_empty());
     }
 
@@ -2585,7 +2525,7 @@ mod tests {
         let recorded = named(1, &["S-feasible"], vec![feasible_record(Flow::Code)]);
         let mut q = FakeQueue::new(vec![vec![cand(2, "Todo", &[])]]);
         q.working = vec![working_issue(1, &["S-feasible"])];
-        let got = pass(q, vec![vec![recorded]], vec![], vec![], None, true);
+        let got = pass(q, vec![vec![recorded]], vec![], vec![], true);
         assert!(got.writes.is_empty() && got.calls.is_empty());
         // CLM-1 only waits for its plan: the plan loop's, so intake says nothing of it.
         assert!(!got.report.lines.iter().any(|l| l.contains("CLM-1")), "{:?}", got.report.lines);
@@ -2593,7 +2533,7 @@ mod tests {
         assert!(got.report.errors.is_empty());
         // In Todo with the label and the record, only the move is left: intake would finish it.
         let q = FakeQueue::new(vec![vec![cand(3, "Todo", &["S-feasible"])]]);
-        let got = pass(q, vec![vec![named(3, &["S-feasible"], vec![feasible_record(Flow::Code)])]], vec![], vec![], None, true);
+        let got = pass(q, vec![vec![named(3, &["S-feasible"], vec![feasible_record(Flow::Code)])]], vec![], vec![], true);
         assert!(got.report.lines.iter().any(|l| l.contains("CLM-3") && l.contains("would resume (finish its triage)")), "{:?}", got.report.lines);
     }
 

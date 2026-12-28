@@ -343,7 +343,6 @@ pub struct ImplementEnv<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImplementOpts {
-    pub max: Option<u32>,
     pub dry_run: bool,
     /// Only the issues of the project with this Linear project id.
     pub project: Option<String>,
@@ -427,7 +426,7 @@ pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementRepo
         if (env.interrupted)() || report.stopped.is_some() {
             break;
         }
-        if taken >= cap || opts.max.is_some_and(|max| taken >= max) {
+        if taken >= cap {
             break;
         }
         let id = raw.key.identifier.clone();

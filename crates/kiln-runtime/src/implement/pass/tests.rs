@@ -389,10 +389,6 @@ impl IssueReader for World {
             comments: s.comments.clone(),
         })
     }
-
-    fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<IssueText>, SourceError> {
-        Ok(vec![])
-    }
 }
 
 impl PrSource for World {
@@ -1520,14 +1516,11 @@ fn a_dry_run_says_what_it_would_do_and_does_nothing() {
 }
 
 #[test]
-fn max_and_an_interrupt_bound_the_pass() {
+fn an_interrupt_bounds_the_pass() {
     let rig = Rig::new();
     rig.stop.set(true);
     rig.run();
     assert!(rig.w.calls.borrow().iter().all(|c| c == "sweep"), "{:?}", rig.w.calls.borrow());
-    let rig = Rig::new();
-    let report = rig.run_with(ImplementOpts { max: Some(0), ..Default::default() });
-    assert!(report.lines.is_empty() && rig.w.written().is_empty());
 }
 
 #[test]
@@ -1609,9 +1602,6 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.work_item(identifier)
-        }
-        fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-            self.0.w.recent_with_labels(team, labels, limit)
         }
     }
     struct Ctrl<'a>(&'a Rig);
@@ -1836,7 +1826,7 @@ fn rig_with_others() -> Rig {
 }
 
 fn dry(rig: &Rig, project: Option<&str>, issue: Option<&str>) -> Vec<String> {
-    let opts = ImplementOpts { dry_run: true, project: project.map(str::to_string), issue: issue.map(str::to_string), ..Default::default() };
+    let opts = ImplementOpts { dry_run: true, project: project.map(str::to_string), issue: issue.map(str::to_string) };
     let report = rig.run_with(opts);
     assert!(report.errors.is_empty(), "{report:?}");
     report.lines
@@ -1881,7 +1871,7 @@ fn unrestricted_pass_is_unchanged() {
     let a = Rig::new();
     let plain = a.run();
     let b = Rig::new();
-    let explicit = b.run_with(ImplementOpts { max: None, dry_run: false, project: None, issue: None });
+    let explicit = b.run_with(ImplementOpts { dry_run: false, project: None, issue: None });
     // What the pass reported before the restriction existed (the workspace's path differs from rig to rig).
     for report in [&plain, &explicit] {
         assert_eq!((report.advanced, report.handed_back, report.waiting, report.stopped.clone()), (1, 0, 1, None), "{report:?}");
