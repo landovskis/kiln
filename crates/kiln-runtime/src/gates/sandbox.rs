@@ -54,7 +54,7 @@ pub(crate) const MAIN_MOUNT: &str = "/opt/kiln/main";
 pub(crate) const FACTORY_MOUNT: &str = "/opt/kiln/factory";
 pub(crate) const TILES_MOUNT: &str = "/opt/kiln/tiles";
 /// The trusted `gate.py`, run in place from the factory folder's mount: it imports its own siblings (`accept`, `ci`,
-/// `faults`), so a one-file copy would not run. `--main` tells it where CI's rules are.
+/// `bazel_results`, `rust_text`), so a one-file copy would not run. `--main` tells it where CI's rules are.
 const GATE_PY: &str = "/opt/kiln/factory/scripts/gate.py";
 /// `check_fetch.py`, mounted read-only from the factory folder into every sandbox that fetches.
 pub(crate) const CHECKER: &str = "/opt/kiln/check_fetch.py";
@@ -89,7 +89,7 @@ pub struct GateSandboxJob {
     pub step: String,
     /// The issue's worktree on the host: the sandbox is cloned from it, never mounted writable.
     pub workspace: PathBuf,
-    /// The main checkout: mounted read-only, the source of CI's rules and `Cargo.lock`.
+    /// The main checkout: mounted read-only, the source of CI's rules and of the pinned versions `provision.sh` checks.
     pub main: PathBuf,
     /// The factory folder: mounted read-only, the source of the trusted `gate.py`.
     pub factory: PathBuf,

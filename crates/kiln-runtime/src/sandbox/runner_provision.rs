@@ -32,7 +32,7 @@ use kiln_core::provider::Station;
 /// The role `provision.sh` is given: which tools the sandbox gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// The implementer and the red test-writer: the gate's tools (including `cargo-mutants`).
+    /// The implementer and the red test-writer: the gate's tools.
     Gate,
     /// The product owner: the app's tools.
     App,
@@ -161,8 +161,9 @@ pub(crate) fn provision_model_sandbox(sandbox: &dyn Sandbox, cfg: &RunnerConfig,
     if interrupted() {
         return Err(interrupted_run());
     }
-    // From here the provider is the only site reachable, and for the implementer the two crates.io download hosts as well: a
-    // plan may name a crate the lock does not have yet (`just repin`). If that cannot be shown, the model never runs.
+    // From here the provider is the only site reachable, and for the implementer the two crates.io download hosts as well.
+    // No plan names a new crate now (a crate change is a person's), and `just repin` cannot run here, since it also needs
+    // GitHub; whether the implementer keeps these hosts is undecided. If the network cannot be limited, the model never runs.
     let crates = job.station == Station::Implement;
     let network = if crates { Network::ProviderAndCrates } else { Network::Provider };
     if let Err(e) = sandbox.set_network(name, &network) {

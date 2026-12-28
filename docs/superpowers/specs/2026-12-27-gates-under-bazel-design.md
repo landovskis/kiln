@@ -153,7 +153,7 @@ steps, as they can under Cargo. No other job sees what they write.
 | Gate | Under Bazel |
 |---|---|
 | red | At the base and at HEAD, lists tests with `bazel test --test_arg=--list` (and again with `--ignored`) over `//crates/... //bazel:all`, then runs them at HEAD. The rules of `judge_red` are unchanged. |
-| green | The listing against the red commit's; `bazel test --config=ci --config=erase` over the same targets; the wasm type-check with `--config=ci`; `just format-check`; `check-version.sh --unchanged`; the changed specs. |
+| green | The listing against the red commit's; `bazel test --config=ci --config=erase` over the same targets; the wasm type-check with `--config=ci`; `just format-check`; `check-version.sh --unchanged`; the changed specs, each test the red commit lists of them run and not skipped (unless skipped there too), with no load error and no failure exit. Prints the red commit's new tests that passed. |
 | docs, verdict | Unchanged. |
 | accept-scope | Path lists rewritten (below). |
 | resolved | The Cargo.toml test-switch comparison goes. `BUILD.bazel`, `*.bzl`, `.bazelrc`, `.bazelversion`, `MODULE.bazel`, `MODULE.bazel.lock` and `third_party/**` join `RESOLVED_CHECKS`, compared whole. |
@@ -175,7 +175,7 @@ Implement and plan refuse a `tests` issue that is already marked. Kiln's Rust co
 `GUARDED` (in `gate.py` and `import_check.rs`) becomes: the test files as now; `.github/**`, `scripts/**`, `.claude/**`,
 `.kiln/**` (Kiln runs its hooks on the host);
 `bazel/**`, `.bazelrc`, `.bazelversion`, `.bazelignore`, `REPO.bazel`, `user.bazelrc`, `MODULE.bazel`,
-`third_party/BUILD.bazel`, `tools/**`, `justfile`;
+`third_party/BUILD.bazel`, `tools/**`, `justfile`, `tests/e2e/playwright.config.ts`;
 `crates/cityloom_editor/src/*_guard.rs`, `crates/cityloom_editor/src/guard_sources.rs` and
 `crates/cityloom_shared/src/shared/contrast.rs`.
 
@@ -192,6 +192,9 @@ lists of `BUILD.bazel` files only when the plan's `## Dependencies` names the fi
 `crates.MODULE.bazel`). In a `BUILD.bazel`, every changed line is one string entry of a list. The version line is
 `version.bzl`'s and stays the batch's.
 
+**As built:** the import rules allow that, but no station is told to make such a change: a change to a third-party crate
+goes to a person (below).
+
 ### `accept.py`
 
 - `RISKY`: `crates/cityloom_api/**`, `cityloom_worker/**`, `cityloom_account/**`, `cityloom_share/**` and
@@ -207,9 +210,9 @@ pattern of `GUARDED`, `PROTECTED`, `RISKY` or the red additions matches no file 
 ### Planner rules and prompts
 
 - `PLANNER_RED_RULES`: stubs only, as now; a test uses only what its crate already depends on; the red commit may add
-  in-repository dependency lines and slice entries; a dependency change needs `## Dependencies` naming
-  `third_party/crates.MODULE.bazel` and each `BUILD.bazel`; the planner asks a person when a change needs a new crate,
-  a git dependency or a change to the build's rules.
+  in-repository dependency lines and slice entries; a plan never names `third_party/crates.MODULE.bazel`: the planner
+  asks a person when a change needs a third-party crate change, a new crate, a git dependency or a change to the build's
+  rules. How to automate crate changes is undecided.
 - `factory/cityloom/agents/`: every Cargo command and path in `planner.md`, `test-writer.md`, `implement.md`,
   `resolve.md`, `reviewer.md`, `merge.md`, `writer.md`, `product-owner.md`, `evidence-check.md` and `triage.md` becomes
   its Bazel equivalent; the `tests` flow and `## Faults` go; `.claude/factory/` is named nowhere.
@@ -217,8 +220,9 @@ pattern of `GUARDED`, `PROTECTED`, `RISKY` or the red additions matches no file 
 ### Stations, evidence and the app step
 
 - Writing stations may run `Bash(bazel *)` in place of `Bash(cargo *)`; the prompt's examples follow.
-- They start from the warm image with the same checked fetch. The implementer keeps the crate hosts, so that
-  `just repin` works; only Bazel is told of the proxy, as only Cargo is now.
+- They start from the warm image with the same checked fetch. The implementer keeps the crate hosts, and only Bazel is
+  told of the proxy. `just repin` cannot run there: it also needs GitHub, for the workspace's git dependency. Crate
+  changes go to a person, and how to automate them is undecided.
 - Evidence of a test is `bazel test <label> --test_arg=<name> --test_arg=--exact`, with that test's log.
 - `capture-app.sh` builds with the recipes the gate uses.
 - `provision.sh` checks for `MODULE.bazel`, the right Bazel, `just`, Node and the pinned browser, and nothing of Cargo.

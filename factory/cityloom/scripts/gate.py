@@ -28,6 +28,10 @@ type-check passes, formatting and the version line is the base's, and nothing th
 commit: no test file (`is_test_file`), no `#[cfg(test)]` block, and nothing else of the guarded set (`is_guarded`: the
 checks and the factory itself). Text alone cannot show a test switched off from outside it, so it also lists the tests at
 the red commit and asks that the head have every test target and run every test, none ignored that was not ignored there.
+So with the browser tests of the specs the red commit changed: each one listed there runs, none skipped unless the code
+says so or it skips there too (only a run shows that, so the specs then run at the red commit as well), Playwright loads
+what it is given, and it does not exit in failure without naming a test. It prints the red commit's new tests that passed,
+which takes a listing at the base too.
 
 Red and green also run `scripts/ci/bazel_complete.py`, which finds tests that no Bazel target runs. Their `bazel test`
 commands pass `--config=erase` and the wasm type-check does not, each as `scripts/ci/bazel.sh` does (`bazel query` knows
@@ -149,6 +153,7 @@ GUARDED = TEST_FILES + (
     "third_party/BUILD.bazel",
     "tools/**",
     "justfile",
+    "tests/e2e/playwright.config.ts",  # which tests Playwright finds, and the app server they run against
     # The guards.
     "crates/cityloom_editor/src/*_guard.rs",
     "crates/cityloom_editor/src/guard_sources.rs",
@@ -168,7 +173,6 @@ RESOLVED_CHECKS = (
     "justfile",
     "package.json",
     "tests/e2e/package.json",
-    "tests/e2e/playwright.config.ts",
     "sonar-project.properties",
     "crates/*/src/**/*_guard.rs",
     "crates/*/build.rs",
@@ -241,21 +245,29 @@ def is_guarded(path: str) -> bool:
 # ---- Playwright's output --------------------------------------------------------------------------------------------
 
 
-def playwright_results(report: dict) -> Dict[str, Optional[str]]:
-    """Every test of a Playwright JSON report, as `<file>::<title path>::<project>`, with its status (None in a listing)."""
-    results: Dict[str, Optional[str]] = {}
+def _playwright_entries(report: dict) -> Iterator[Tuple[str, dict]]:
+    """Every test of a Playwright JSON report, named `<file>::<title path>::<project>`."""
 
-    def walk(suite: dict, titles: List[str]) -> None:
+    def walk(suite: dict, titles: List[str]) -> Iterator[Tuple[str, dict]]:
         for spec in suite.get("specs", []):
             for test in spec.get("tests", []):
                 name = " > ".join(titles + [spec["title"]])
-                results[f"{spec['file']}::{name}::{test.get('projectName', '')}"] = test.get("status")
+                yield f"{spec['file']}::{name}::{test.get('projectName', '')}", test
         for child in suite.get("suites", []):
-            walk(child, titles + [child["title"]])
+            yield from walk(child, titles + [child["title"]])
 
     for top in report.get("suites", []):
-        walk(top, [])
-    return results
+        yield from walk(top, [])
+
+
+def playwright_results(report: dict) -> Dict[str, Optional[str]]:
+    """Each test of a report with its status (in a listing, which runs nothing, Playwright says `skipped` of them all)."""
+    return {name: test.get("status") for name, test in _playwright_entries(report)}
+
+
+def playwright_declared_skips(report: dict) -> set:
+    """The tests the code itself skips (`test.skip`, `test.fixme`), as a listing shows; not those that skip as they run."""
+    return {name for name, test in _playwright_entries(report) if test.get("expectedStatus") == "skipped"}
 
 
 def spec_of(name: str) -> str:
@@ -645,11 +657,11 @@ class Gate:
             return
         here = self.repo / LOCKFILE
         try:
-            here.unlink(missing_ok=True)  # never written through a link a branch committed
-            shutil.copyfile(self.lockfile, here)
-        except OSError as why:
-            raise Refused(f"the lock file cannot be put in the worktree: {why}") from None
-        try:
+            try:
+                here.unlink(missing_ok=True)  # never written through a link a branch committed
+                shutil.copyfile(self.lockfile, here)
+            except OSError as why:
+                raise Refused(f"the lock file cannot be put in the worktree: {why}") from None
             yield
         finally:
             try:
@@ -768,10 +780,12 @@ class Gate:
         problems += _unlike_listing(names, results, names_before | unnamed)
         return problems, new
 
-    def _green_rust(self, red: str) -> List[str]:
-        """The problems of the tests at HEAD, built as CI builds them, against the red commit's listing."""
+    def _green_rust(self, base: Optional[str], red: str) -> Tuple[List[str], List[str]]:
+        """The problems of the tests at HEAD, built as CI builds them, against the red commit's listing, and the red
+        commit's new tests that passed: those it lists and `base` does not (None: the red commit changes no Rust)."""
         # The red commit is built as the red gate builds it: its stubs warn.
         labels_red, listed, ignored = self._listing_at(red)
+        new = listed - self._listing_at(base)[1] if base else set()
         labels, names, _ = self._listing("--config=ci")
         results = self._run_tests("--config=ci")
         problems = _targets_gone(labels_red, labels)
@@ -779,20 +793,66 @@ class Gate:
         kept = {name: outcome for name, outcome in results.items() if name in names}
         problems += judge_kept(listed, ignored, kept)
         unnamed = {name for name in results if name.endswith(f"::{ITSELF}")}
-        return problems + _unlike_listing(names, results, listed | unnamed)
+        problems += _unlike_listing(names, results, listed | unnamed)
+        return problems, sorted(name for name in new if results.get(name) in _PASSED)
 
     def _playwright(self, files: List[str], listing: bool) -> Dict[str, Optional[str]]:
         return playwright_results(self._playwright_report(files, listing))
 
     def _playwright_report(self, files: List[str], listing: bool) -> dict:
+        return self._playwright_run(files, listing)[1]
+
+    def _playwright_run(self, files: List[str], listing: bool) -> Tuple[int, dict]:
+        """Playwright's exit code and report."""
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "report.json"
             args = ["npx", "playwright", "test"] + (["--list"] if listing else files) + ["--reporter=json"]
             env = {"PLAYWRIGHT_JSON_OUTPUT_FILE": str(out), "PLAYWRIGHT_JSON_OUTPUT_NAME": str(out)}
-            self._tool(args, self.repo / "tests" / "e2e", env)
+            code, _ = self._tool(args, self.repo / "tests" / "e2e", env)
             if not out.exists():
                 raise Refused("Playwright wrote no report: run `just e2e` by hand to see why")
-            return json.loads(out.read_text(encoding="utf-8"))
+            return code, json.loads(out.read_text(encoding="utf-8"))
+
+    def _playwright_listing_at(self, rev: str) -> dict:
+        """The listing of an earlier commit; one that cannot be had is refused, as `_listing_at`'s is."""
+        with self._checked_out(rev):
+            report = self._playwright_report([], listing=True)
+        unloaded = playwright_load_errors(report)
+        if unloaded:
+            errors = "; ".join(f"{where}: {error}" for where, error in sorted(unloaded.items()))
+            raise Refused(f"Playwright cannot list the tests at {rev[:12]}: {errors}")
+        return report
+
+    def _skipped_at(self, rev: str, files: List[str]) -> set:
+        """The tests of `files` that are skipped when run at `rev`. Builds the app there, then HEAD's again."""
+        with self._checked_out(rev):
+            self._prepare_browser()
+            results = self._playwright(files, listing=False)
+        self._prepare_browser()
+        return {name for name, status in results.items() if status == "skipped"}
+
+    def _green_browser(self, base: str, red: str, files: List[str]) -> Tuple[List[str], List[str]]:
+        """The problems of the specs `files` at HEAD against what the red commit lists of them, and the red commit's new
+        tests that passed."""
+        self._prepare_browser()
+        at_red = self._playwright_listing_at(red)
+        specs = {file[len("tests/") :] for file in files}
+        listed = {name for name in playwright_results(at_red) if spec_of(name) in specs}
+        new = listed - set(playwright_results(self._playwright_listing_at(base)))
+        code, report = self._playwright_run(files, listing=False)
+        results = playwright_results(report)
+        problems = [f"Playwright: {name} fails" for name, status in sorted(results.items()) if status in _FAILED]
+        errors = playwright_load_errors(report)
+        problems += [f"Playwright: {where}: {error}" for where, error in sorted(errors.items())]
+        if not errors:  # an error empties the report: each test would be named again
+            problems += [f"Playwright: the test {name} did not run" for name in sorted(listed - set(results))]
+            skipped = {name for name in listed - playwright_declared_skips(at_red) if results.get(name) == "skipped"}
+            if skipped:
+                skipped -= self._skipped_at(red, files)
+            problems += [f"Playwright: the test {name} is skipped" for name in sorted(skipped)]
+        if code and not problems:
+            problems.append(f"Playwright: `npx playwright test` exits {code} with no failure named")
+        return problems, sorted(name for name in new if results.get(name) in _PASSED)
 
     def _prepare_browser(self) -> None:
         for recipe in ("build", "server", "e2e-fixtures"):
@@ -800,6 +860,13 @@ class Gate:
                 code, out = self._tool(["just", recipe], self.repo)
             if code != 0:
                 raise Refused(f"`just {recipe}` fails: {_last_error(out)}")
+
+    @staticmethod
+    def _builds_rust(paths: List[str]) -> bool:
+        """Whether a change to `paths` can change what the Rust tests are or do."""
+        return any(
+            p.endswith((".rs", ".bzl")) or Path(p).name == "BUILD.bazel" or p.startswith("third_party/") for p in paths
+        )
 
     @staticmethod
     def _specs(paths: List[str]) -> List[str]:
@@ -812,9 +879,7 @@ class Gate:
             raise Refused(f"HEAD {red[:12]} is not a commit after the base {base[:12]}")
         report = Report("red")
         changed = self._changed(base, red)
-        rust = any(
-            p.endswith((".rs", ".bzl")) or Path(p).name == "BUILD.bazel" or p.startswith("third_party/") for p in changed
-        )
+        rust = self._builds_rust(changed)
         specs = self._specs(changed)
         # Any change under tests/e2e/ touches the browser tests. One that is not a spec (a helper every spec imports, the
         # fixtures, the configuration, the packages) can change any spec's outcome; the tiers and the notes cannot,
@@ -886,8 +951,11 @@ class Gate:
                 report.problems.append(f"{path}: a #[cfg(test)] block changed since the red commit")
 
         report.problems += self._completeness()
+        red_changed = self._changed(base, red)
         try:
-            report.problems += self._green_rust(red)
+            found, new = self._green_rust(base if self._builds_rust(red_changed) else None, red)
+            report.problems += found
+            report.new_tests += new
         except _Unjudged as why:
             report.problems += why.said("Rust: the tests do not compile with warnings denied")
         else:
@@ -901,11 +969,12 @@ class Gate:
             if code != 0:
                 report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
 
-        specs = self._specs(self._changed(base, red))
+        # A spec the red commit removed has nothing to run.
+        specs = [s for s in self._specs(red_changed) if self.git("ls-tree", "--name-only", red, "--", f"tests/e2e/{s}")]
         if specs:
-            self._prepare_browser()
-            results = self._playwright(specs, listing=False)
-            report.problems += [f"Playwright: {name} fails" for name, s in sorted(results.items()) if s in _FAILED]
+            found, new = self._green_browser(base, red, specs)
+            report.problems += found
+            report.new_tests += new
         return report
 
     def docs(self, base: str) -> Report:

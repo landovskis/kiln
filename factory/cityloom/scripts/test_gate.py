@@ -320,8 +320,7 @@ class FakeBazel:
             if part in " ".join(cmd):
                 return answer
         if cmd[0] == "npx":
-            Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]).write_text('{"suites": []}', encoding="utf-8")
-            return 0, ""
+            return self._playwright(cmd, repo, Path(env["PLAYWRIGHT_JSON_OUTPUT_FILE"]))
         if cmd[:2] == ["bazel", "query"]:
             out = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--output_file="))
             Path(out).write_text("".join(f"{label}\n" for label in self._tests(repo)), encoding="utf-8")
@@ -329,6 +328,15 @@ class FakeBazel:
         if cmd[:2] == ["bazel", "test"]:
             return self._test(cmd, repo)
         return 0, ""
+
+    @staticmethod
+    def _playwright(cmd: list[str], repo: Path, report: Path) -> tuple[int, str]:
+        """What the checked-out commit's `playwright.json` says Playwright lists, or runs and exits with."""
+        said = repo / "playwright.json"
+        answers = json.loads(said.read_text(encoding="utf-8")) if said.is_file() else {}
+        listing = "--list" in cmd
+        report.write_text(json.dumps(answers.get("list" if listing else "run", {"suites": []})), encoding="utf-8")
+        return (0 if listing else answers.get("code", 0)), ""
 
     @staticmethod
     def _tests(repo: Path) -> dict:
@@ -679,3 +687,112 @@ def test_a_lockfile_is_never_left_behind_or_written_through_a_link(repo: Repo, t
     assert seen == ["fetched\n"]
     assert outside.read_text(encoding="utf-8") == "untouched\n"
     assert repo.git("status", "--porcelain", "--untracked-files=all") == ""
+
+
+# ---- green's browser tests ----
+
+SPEC = "tests/e2e/tests/a.spec.ts"
+WORKS = "a.spec.ts::works::ui"
+
+
+def pw(*tests: tuple[str, str] | tuple[str, str, str], errors: list[dict] | None = None) -> dict:
+    """A Playwright JSON report of a.spec.ts, each test a title, its status and what it was expected to be."""
+    specs = [
+        {"title": t[0], "file": "a.spec.ts", "tests": [{"projectName": "ui", "status": t[1], "expectedStatus": (*t, "passed")[2]}]}
+        for t in tests
+    ]
+    return {"suites": [{"title": "a.spec.ts", "specs": specs}] if specs else [], "errors": errors or []}
+
+
+# `--list` runs nothing: every test is `skipped`, and `expectedStatus` alone says which the code skips.
+LISTED = pw(("works", "skipped"))
+PASSED = pw(("works", "expected"))
+
+
+def browser_green(
+    repo: Repo, bazel: FakeBazel, head: dict, red_said: dict | None = None, listed: dict = LISTED, spec: str = SPEC
+) -> gate.Report:
+    base = commit_tests(repo, OLD, {"MODULE.bazel.lock": "committed\n"})
+    at_red = {"list": listed, **(red_said or {})}
+    red = commit_tests(repo, NEW_FAILING, {spec: "x\n", "playwright.json": json.dumps(at_red)})
+    commit_tests(repo, NEW_PASSING, {"crates/x/src/lib.rs": "// done\n", "playwright.json": json.dumps({"list": listed, **head})})
+    return gate.Gate(repo.root, runner=bazel).green(base, red)
+
+
+def test_green_prints_the_new_browser_test_that_passed(repo: Repo, bazel: FakeBazel) -> None:
+    report = browser_green(repo, bazel, {"run": PASSED})
+    assert (report.problems, report.new_tests) == ([], [WORKS])
+
+
+@pytest.mark.parametrize(
+    ("head", "problem"),
+    [
+        (
+            {"run": pw(errors=[{"message": "Error: No tests found.\nMake sure"}]), "code": 1},
+            "Playwright: the specs: Error: No tests found.",
+        ),
+        (
+            {"run": pw(errors=[{"location": {"file": "/w/tests/e2e/tests/a.spec.ts"}, "message": "SyntaxError: x"}]), "code": 1},
+            "Playwright: a.spec.ts: SyntaxError: x",
+        ),
+        ({"run": pw(("works", "skipped"))}, f"Playwright: the test {WORKS} is skipped"),
+        ({"run": pw()}, f"Playwright: the test {WORKS} did not run"),
+        ({"run": pw(("works", "unexpected")), "code": 1}, f"Playwright: {WORKS} fails"),
+        ({"run": PASSED, "code": 1}, "Playwright: `npx playwright test` exits 1 with no failure named"),
+    ],
+)
+def test_green_fails_browser_tests_that_did_not_pass(repo: Repo, bazel: FakeBazel, head: dict, problem: str) -> None:
+    assert browser_green(repo, bazel, head).problems == [problem]
+
+
+@pytest.mark.parametrize(
+    ("listed", "at_red"),
+    [
+        (pw(("works", "skipped", "skipped")), {}),  # the code declares it skipped, which the listing shows
+        (LISTED, {"run": pw(("works", "skipped"))}),  # it skips itself as it runs, which only a run shows
+    ],
+)
+def test_green_passes_a_test_skipped_at_the_red_commit(repo: Repo, bazel: FakeBazel, listed: dict, at_red: dict) -> None:
+    report = browser_green(repo, bazel, {"run": pw(("works", "skipped"))}, at_red, listed)
+    assert (report.problems, report.new_tests) == ([], [])
+    assert repo.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+
+
+def test_green_refuses_a_red_commit_whose_browser_tests_cannot_be_listed(repo: Repo, bazel: FakeBazel) -> None:
+    with pytest.raises(gate.Refused, match="Playwright cannot list the tests at"):
+        browser_green(repo, bazel, {"run": PASSED}, listed=pw(errors=[{"message": "Error: x"}]))
+
+
+def test_green_runs_no_spec_the_red_commit_removed(repo: Repo, bazel: FakeBazel) -> None:
+    base = commit_tests(repo, OLD, {SPEC: "x\n"})
+    red = commit_tests(repo, NEW_FAILING, {SPEC: None})
+    commit_tests(repo, NEW_PASSING, {"crates/x/src/lib.rs": "// done\n"})
+    assert gate.Gate(repo.root, runner=bazel).green(base, red).problems == []
+    assert not [cmd for cmd in bazel.calls if cmd[0] == "npx"]
+
+
+def test_green_prints_the_new_rust_test_that_passed(repo: Repo, bazel: FakeBazel) -> None:
+    base = commit_tests(repo, OLD)
+    red = commit_tests(repo, NEW_FAILING, {"crates/x/src/lib.rs": "// stub\n"})
+    commit_tests(repo, NEW_PASSING, {"crates/x/src/lib.rs": "// done\n"})
+    report = gate.Gate(repo.root, runner=bazel).green(base, red)
+    assert (report.problems, report.new_tests) == ([], [f"{UNIT}::new"])
+    assert f"  new test: {UNIT}::new" in report.text()
+
+
+def test_the_browser_tests_configuration_is_guarded() -> None:
+    assert gate.is_guarded("tests/e2e/playwright.config.ts")
+
+
+def test_a_lockfile_that_cannot_be_copied_leaves_the_commits_lock(repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = tmp_path / "fetched.lock"
+    lock.write_text("fetched\n", encoding="utf-8")
+    repo.commit({"MODULE.bazel.lock": "committed\n"})
+
+    def full_disk(source: Path, target: Path) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(gate.shutil, "copyfile", full_disk)
+    with pytest.raises(gate.Refused, match="cannot be put in the worktree"):
+        gate.Gate(repo.root, runner=passing_runner, lockfile=lock)._bazel("build")
+    assert (repo.root / "MODULE.bazel.lock").read_text(encoding="utf-8") == "committed\n"

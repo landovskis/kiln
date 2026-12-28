@@ -39,6 +39,7 @@ pub const GUARDED: &[&str] = &[
     "third_party/BUILD.bazel",
     "tools/**",
     "justfile",
+    "tests/e2e/playwright.config.ts",
     "crates/cityloom_editor/src/*_guard.rs",
     "crates/cityloom_editor/src/guard_sources.rs",
     "crates/cityloom_shared/src/shared/contrast.rs",
@@ -246,7 +247,7 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
                 ],
                 &lower,
             ) {
-                Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
+                Some("a program named `tests`, which is built as any other program is, which the red commit may not do")
             } else if is_build_script(path) {
                 Some("a build script, which runs when the crate is built, which the red commit may not add or change")
             } else if is_build_file(path) && !is_check(path) {
