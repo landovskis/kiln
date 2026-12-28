@@ -81,7 +81,8 @@ impl Receiver {
 
 impl Drop for Receiver {
     /// Sets the stop flag and joins. Nothing here blocks on the network: the front door polls a non-blocking listener,
-    /// every relay loop checks the flag at each read tick (at most `Limits::read`), and a handler stuck on a stalled
+    /// every relay loop checks the flag at each read tick (at most `Limits::read`; the client read of a whole request
+    /// waits longer, and is woken when the answer loop closes the socket), and a handler stuck on a stalled
     /// client is freed when that client's relay closes. Worst case: one read timeout (5 s), and never past the
     /// connection lifetime (10 s).
     fn drop(&mut self) {
@@ -248,7 +249,8 @@ fn read_within(from: &mut TcpStream, buf: &mut [u8], read: Duration, deadline: I
     }
 }
 
-/// The most the first line of a request may take before the front door gives up on it.
+/// The most the first line of a request may take before the front door gives up on it. Also the most its headers may
+/// take for `Framing` to call it whole.
 const HEAD_LIMIT: usize = 8192;
 
 /// Whether `head` has a line ended by LF alone: such a request is refused, never forwarded.
@@ -299,7 +301,7 @@ impl Framing {
 fn body_length(head: &[u8]) -> Option<usize> {
     let mut length = None;
     for line in String::from_utf8_lossy(head).lines().skip(1) {
-        let Some((name, value)) = line.split_once(':') else { continue };
+        let Some((name, value)) = line.trim().split_once(':') else { continue };
         if name.eq_ignore_ascii_case("Transfer-Encoding") {
             return None;
         }
@@ -1046,8 +1048,9 @@ mod tests {
 
     #[test]
     fn a_body_sent_after_its_headers_also_waits_for_a_slow_answer() {
-        let h = short_read(Duration::from_secs(8));
-        let writer = hold_database(&h, Duration::from_millis(1200));
+        // A longer read timeout than the others: the gap between the two writes must stay inside it on a loaded machine.
+        let h = Harness::with_limits(false, Limits { read: Duration::from_secs(2), lifetime: Duration::from_secs(8), max_conns: 64 });
+        let writer = hold_database(&h, Duration::from_secs(3));
         let request = signed_post("late-body", "");
         let (head, body) = request.split_at(request.len() - PUSH_MAIN.len());
         let (reply, _, _) = exchange(&h, &[head, body]);
@@ -1104,6 +1107,13 @@ mod tests {
     #[test]
     fn two_content_lengths_that_differ_are_never_called_whole() {
         assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nContent-Length: 0\r\n\r\n"));
+    }
+
+    /// `tiny_http` trims a header line, so it waits for this body: the request is not whole without it.
+    #[test]
+    fn an_indented_header_line_counts() {
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\n Content-Length: 9\r\n\r\n"));
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\n\tTransfer-Encoding: chunked\r\n\r\n"));
     }
 
     #[test]
