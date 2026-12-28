@@ -1,0 +1,140 @@
+@startuml
+|Ideation|
+start
+
+if (human initiated?) then (true)
+    :Agent looks for missing details;
+    while (agent found missing details?)
+       :Agent asks questions;
+    endwhile
+
+    :Write PRD;
+    :Review PRD;
+    while (PRD has findings?)
+        :Agent resolves finding;
+    endwhile
+
+    :Write specification;
+    :Review specification;
+    while (Specification has findings?)
+        :Agent resolves finding;
+    endwhile
+
+    :Break specification down into tasks;
+    while (task left?)
+        :Create a work item;
+        :Link task work item to parent work item;
+    endwhile
+else (agent initiated)
+    :Create exploratory testing work item;
+    :Agent does exploratory testing;
+    if (bug found?) then (yes)
+        if (Human says valid?) then (valid)
+            :Create work item;
+            :Link to exploratory work item;
+        endif
+    endif
+endif
+stop
+
+|Triage|
+start
+    :Read proposed work items from product issue tracker;
+    while (Proposed work item AND plan queue not full?)
+        :Triage work item;
+        if (Finding?)
+            :Move work item to needs revision;
+        else
+            :Move work item to planning;
+        endif
+    endwhile
+stop
+
+|Plan|
+start
+    :Read planning work items from issue tracker;
+
+    while (Planning work item AND implement queue not full?)
+        :Write implementation plan for work item;
+
+        while (Finding AND NOT loop limit)
+           :Address finding;
+        endwhile
+
+        if (Loop limit AND finding) then
+            :Move work item to needs review;
+        else
+            :Move work item to plan review;
+        endif
+    endwhile
+
+    :Wait till a plan review work item transitions to Plan approved;
+stop
+
+|Implement|
+start
+    :Read plan approved items from issue tracker;
+
+    while (Plan approved work item?)
+        if (NOT In progress limit reached) then
+            group "Test writing" {
+                while (new tests are NOT red?)
+                    if (NOT turn limit)
+                        :Run agent turn implementing tests;
+                    endif
+                endwhile
+            }
+
+            group "Building" {
+                while (new tests are red?)
+                    if (NOT turn limit)
+                        :Run agent turn building;
+                    endif
+                endwhile
+                :Move work item to reviewing;
+            }
+        endif
+    endwhile
+stop
+
+|Review|
+start
+    :Read reviewing items from issue tracker;
+
+    while (Reviewing work item left?)
+        if (NOT in review limit reached?)
+            :Run code review;
+
+            while (Findings and NOT code review limit reached?)
+                :Address findings;
+                :Run code review;
+            endwhile
+
+            :Move work item to integrate;
+        endif
+    endwhile
+stop
+
+|Integrate|
+start
+    :Read integrate items from issue tracker;
+    while (Integrate work item left?)
+        :Merge work item branch into integration branch;
+    endwhile
+    :Test integration branch;
+    :Merge integration branch into main branch;
+    :Move work item to deploy;
+stop
+
+|Deploy|
+start
+    :Wait for deploy pipeline to finish;
+    while (Deploy failed AND NOT deploy limit reached?)
+        :Address failures;
+        :Wait for deploy pipeline to finish;
+    endwhile
+
+    :Move work item to done;
+stop
+
+@enduml
