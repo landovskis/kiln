@@ -344,7 +344,7 @@ mod tests {
         for want in ["Widen the street editor", "CLM-904", "cityloom", "implementing", "Last recorded 2024-02-29 13:52 UTC"] {
             assert!(text.contains(want), "{want}: {text}");
         }
-        assert!(hrefs(&h).contains(&"#/pipeline/cityloom"), "{h}");
+        assert!(hrefs(&h).contains(&"#/pipeline/Cityloom"), "{h}");
         assert!(tags(&h, "span").iter().any(|t| attr(t, "class").is_some_and(|c| c == "status-tag")), "{h}");
     }
 

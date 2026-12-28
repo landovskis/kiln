@@ -7,11 +7,11 @@
 //! The config defaults to `kiln-gui.fixture.toml` next to the database. Both files must not exist yet; nothing is
 //! overwritten and nothing but those two paths is written. The tables are the store's own, made by the `testdb`
 //! helpers. All times are relative to the moment this runs, so the store reads as recent; `--stale` makes the newest
-//! decision two hours old instead (the GUI then warns that its data may be old). The config has three projects (one
-//! paused), port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `kiln-gui/dist`.
+//! decision two hours old instead (the GUI then warns that its data may be old). The store catalogs two products in
+//! two repositories, with three projects (one paused). The config has port 8788, no `hidden_token_file`, and `static_dir` is the coordinator's `kiln-gui/dist`.
 //! Nothing is read from a real database and nothing touches the network.
 //!
-//! For "Running now" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
+//! For "Running" and the activity pages it also notes an agent with a feed, a running gate, a finished gate waiting
 //! to be collected, a merge command and a run whose feed is withheld. Their leases last six hours.
 
 use std::io::Write;
@@ -24,6 +24,10 @@ use kiln_gui_server::testdb;
 use rusqlite::{Connection, params};
 
 const REPO: &str = "alandovskis/cityloom";
+/// The second product's repository: the issues keyed `TRD-` are its.
+const OTHER_REPO: &str = "alandovskis/kiln";
+const PRODUCT: &str = "CityLoom";
+const OTHER_PRODUCT: &str = "Kiln & Co";
 const USAGE: &str = "usage: make_fixture <fixture.db> [<config.toml>] [--stale]";
 
 const CITYLOOM: &str = "11111111-1111-4111-8111-111111111111";
@@ -175,7 +179,14 @@ fn issues() -> Vec<Issue> {
             pr: Some((405, "a14d90f6e8")),
             steps: vec![step(8 * HOUR, "InReview", "merge"), step(5 * HOUR, "WatchDeploy", "—")],
         },
-        Issue { key: "DOC-8", project: DOCS, title: "Fix the broken links".into(), state: "Done", pr: None, steps: vec![step(17 * HOUR, "Closed", "—")] },
+        Issue {
+            key: "DOC-8",
+            project: DOCS,
+            title: "Fix the broken links".into(),
+            state: "Done",
+            pr: None,
+            steps: vec![step(18 * HOUR, "BuildImplement", "implement"), step(17 * HOUR, "Closed", "—")],
+        },
         // Other: a place this build does not know, and an issue not placed
         Issue {
             key: "TRD-24",
@@ -225,6 +236,19 @@ fn toml_str(text: &str) -> String {
     out
 }
 
+fn repo_of(issue: &str) -> &'static str {
+    if issue.starts_with("TRD-") { OTHER_REPO } else { REPO }
+}
+
+/// Two products, one repository each, as the daemon's recording pass would catalog them.
+fn write_catalog(db: &Connection, newest: i64) {
+    testdb::catalog_repo(db, REPO, true, (5, 3), Some(newest));
+    testdb::catalog_repo(db, OTHER_REPO, true, (2, 2), Some(newest));
+    testdb::catalog_project(db, REPO, CITYLOOM, PRODUCT, "CityLoom", false);
+    testdb::catalog_project(db, REPO, DOCS, PRODUCT, "Docs", true);
+    testdb::catalog_project(db, OTHER_REPO, KILN, OTHER_PRODUCT, "Kiln", false);
+}
+
 fn write_rows(db: &Connection, now: i64, newest: i64) {
     let at = |ago: i64| newest - ago;
     for issue in issues() {
@@ -237,7 +261,7 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
             };
             db.execute(
                 "INSERT INTO decisions (repo, project_id, identifier, place, owner, at, title, state, pr_number, pr_head) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![REPO, issue.project, issue.key, s.place, s.owner, at(s.ago), issue.title, issue.state, pr, head],
+                params![repo_of(issue.key), issue.project, issue.key, s.place, s.owner, at(s.ago), issue.title, issue.state, pr, head],
             )
             .unwrap();
         }
@@ -245,7 +269,7 @@ fn write_rows(db: &Connection, now: i64, newest: i64) {
     for (issue, station, provider, model, outcome, detail, ago) in attempts() {
         db.execute(
             "INSERT INTO station_attempts (repo, issue, station, provider, model, sandbox, outcome, detail, started_at, ended_at) VALUES (?1, ?2, ?3, ?4, ?5, 'worktree', ?6, ?7, ?8, ?9)",
-            params![REPO, issue, station, provider, model, outcome, detail, at(ago) - 8 * MIN, at(ago)],
+            params![repo_of(issue), issue, station, provider, model, outcome, detail, at(ago) - 8 * MIN, at(ago)],
         )
         .unwrap();
     }
@@ -427,12 +451,8 @@ fn write_running(db: &Connection, now: i64, newest: i64, existing: &Path) {
 fn config_text(db: &Path, static_dir: &Path) -> String {
     format!(
         "# A fixture for looking at the GUI: made by `make_fixture`, which reads nothing real.\n\
-         db_path = {}\nrepo = {}\nport = 8788\nstatic_dir = {}\n\n\
-         [[projects]]\nname = \"CityLoom\"\ntracker_project_id = \"{CITYLOOM}\"\n\n\
-         [[projects]]\nname = \"Kiln\"\ntracker_project_id = \"{KILN}\"\n\n\
-         [[projects]]\nname = \"Docs\"\ntracker_project_id = \"{DOCS}\"\npaused = true\n",
+         db_path = {}\nport = 8788\nstatic_dir = {}\n",
         toml_str(&db.display().to_string()),
-        toml_str(REPO),
         toml_str(&static_dir.display().to_string()),
     )
 }
@@ -464,6 +484,7 @@ fn run() -> Result<(PathBuf, PathBuf), String> {
     // The database is written in a transaction, so a failure leaves a file no GUI could mistake for a full one.
     let db = testdb::full(&db_path);
     db.execute_batch("BEGIN").map_err(|e| e.to_string())?;
+    write_catalog(&db, newest);
     write_rows(&db, now, newest);
     write_running(&db, now, newest, &std::path::absolute(&db_path).map_err(|e| e.to_string())?);
     db.execute_batch("COMMIT").map_err(|e| e.to_string())?;

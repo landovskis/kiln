@@ -5,7 +5,6 @@
 //! and `view` (thin Leptos functions over the view-model that decide nothing).
 
 pub mod activity;
-pub mod attention;
 pub mod issue;
 
 pub mod health;

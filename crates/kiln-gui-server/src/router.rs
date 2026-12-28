@@ -11,27 +11,17 @@ use crate::judging::{JudgingSource, Unavailable};
 use crate::reader::{ReadError, Reader};
 use crate::views;
 
-/// The shared limit of issues in flight.
-pub const IN_FLIGHT_LIMIT: u32 = 5;
-/// The shared limit of open pull requests.
-pub const PR_LIMIT: u32 = 5;
+/// What heavy builds, when known, are counted against.
+pub const HEAVY_BUILD_LIMIT: u32 = 5;
 /// Longest route key accepted, in bytes.
 const MAX_KEY: usize = 100;
 
 pub struct GuiConfig {
-    pub repo: String,
-    pub projects: Vec<ProjectEntry>,
     /// Default 1800.
     pub stale_after_secs: i64,
     pub heavy_builds: Option<u32>,
     /// Where the hidden-test token is read from; the binary calls `hidden::load_token` on it.
     pub hidden_token_file: Option<PathBuf>,
-}
-
-pub struct ProjectEntry {
-    pub name: String,
-    pub tracker_project_id: String,
-    pub paused: bool,
 }
 
 pub struct App {
@@ -79,10 +69,11 @@ impl App {
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
-            ["", "api", "attention"] => self.respond(views::attention::attention(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
-            ["", "api", "pipeline", raw] => match route_key(raw) {
-                Some(project) => self.respond(views::pipeline::pipeline(self, &project)),
+            ["", "api", "pipeline"] => self.respond(views::pipeline::pipeline(self, None)),
+            // A product's name is free text, only compared with the catalog's: any character may be in it.
+            ["", "api", "pipeline", raw] => match decoded(raw) {
+                Some(product) => self.respond(views::pipeline::pipeline(self, Some(&product))),
                 None => not_found(),
             },
             ["", "api", "run", raw] => match raw.parse::<i64>() {
@@ -118,6 +109,14 @@ impl App {
 
 /// A path segment, percent-decoded once, if it is a plausible name or key.
 pub(crate) fn route_key(raw: &str) -> Option<String> {
+    let text = decoded(raw)?;
+    let ok = text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
+    // Dots are allowed in names, but a bare dot segment is a path trick.
+    (ok && text != "." && text != "..").then_some(text)
+}
+
+/// A path segment, percent-decoded once: not empty, not too long, valid UTF-8.
+fn decoded(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -136,9 +135,7 @@ pub(crate) fn route_key(raw: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8(out).ok()?;
-    let ok = !text.is_empty() && text.len() <= MAX_KEY && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'.' | b'-'));
-    // Dots are allowed in names, but a bare dot segment is a path trick.
-    (ok && text != "." && text != "..").then_some(text)
+    (!text.is_empty() && text.len() <= MAX_KEY).then_some(text)
 }
 
 /// A path segment that is a time: digits only, within `i64`.
@@ -172,25 +169,21 @@ pub(crate) mod support {
     pub const NOW: i64 = 10_000;
 
     pub fn config() -> GuiConfig {
-        GuiConfig {
-            repo: REPO.into(),
-            projects: vec![
-                ProjectEntry { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false },
-                ProjectEntry { name: "my site".into(), tracker_project_id: "p2".into(), paused: true },
-                ProjectEntry { name: "third".into(), tracker_project_id: "p3".into(), paused: false },
-            ],
-            stale_after_secs: 1800,
-            heavy_builds: None,
-            hidden_token_file: None,
-        }
+        GuiConfig { stale_after_secs: 1800, heavy_builds: None, hidden_token_file: None }
     }
 
     pub fn app(dir: &TempDir) -> App {
         App::new(Reader::open(&dir.db()), config(), 4321, Box::new(|| NOW))
     }
 
+    /// A full store with the catalog the tests share: one repository, the product `Cityloom` and its three projects.
     pub fn db(dir: &TempDir) -> rusqlite::Connection {
-        testdb::full(&dir.db())
+        let db = testdb::full(&dir.db());
+        testdb::catalog_repo(&db, REPO, true, (5, 5), None);
+        for (id, name, paused) in [("p1", "cityloom", false), ("p2", "my site", true), ("p3", "third", false)] {
+            testdb::catalog_project(&db, REPO, id, "Cityloom", name, paused);
+        }
+        db
     }
 
     pub fn put(db: &rusqlite::Connection, project: &str, key: &str, place: &str, owner: &str, at: i64, title: Option<&str>) {
@@ -200,6 +193,8 @@ pub(crate) mod support {
             rusqlite::params![REPO, project, key, place, owner, at, title],
         )
         .unwrap();
+        // The recording pass that wrote the row also recorded its repository.
+        db.execute("UPDATE catalog_repos SET recorded_at = MAX(COALESCE(recorded_at, 0), ?1)", [at]).unwrap();
     }
 
     pub fn put_attempt(db: &rusqlite::Connection, issue: &str, outcome: &str, ended: i64) {
@@ -227,6 +222,7 @@ mod tests {
     use super::route_key;
     use super::support::*;
     use crate::testdb::TempDir;
+    use crate::testdb::catalog_project;
 
     #[test]
     fn odd_keys_are_404_and_never_reach_sql_as_text() {
@@ -242,8 +238,9 @@ mod tests {
                 assert_eq!(body["error"], "not found");
             }
         }
-        // A project name with a space, percent-encoded, still routes.
-        assert_eq!(get(&app, "/api/pipeline/my%20site").0, 200);
+        // A product name with a space, percent-encoded, still routes.
+        catalog_project(&db, REPO, "p4", "My Shop", "shop", false);
+        assert_eq!(get(&app, "/api/pipeline/My%20Shop").0, 200);
     }
 
     #[test]
@@ -331,7 +328,7 @@ mod tests {
     fn unknown_routes_are_404_and_a_query_is_ignored() {
         let dir = TempDir::new();
         let app = app(&dir);
-        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/pipeline", "/api/pipeline/a/b", "/api/line/cityloom", "/api/issue/"] {
+        for path in ["/", "/api", "/api/nothing", "/api/overview/extra", "/api/pipeline/", "/api/pipeline/a/b", "/api/line/cityloom", "/api/issue/"] {
             assert_eq!(get(&app, path).0, 404, "{path}");
         }
         assert_eq!(get(&app, "/api/overview?x=1").0, 200);
@@ -353,7 +350,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
+        for path in ["/api/overview", "/api/pipeline", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -377,7 +374,7 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         put(&db, "p2", "CLM-2", "Plan", "intake", 9_900, None);
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1"] {
+        for path in ["/api/overview", "/api/pipeline/Cityloom", "/api/issue/CLM-1"] {
             let (status, body) = get(&app, path);
             assert_eq!(status, 200, "{path}");
             assert_eq!(body["fresh"], serde_json::json!({"as_of": 9900, "stale": false}), "{path}");

@@ -3,7 +3,6 @@
 use leptos::prelude::*;
 
 use crate::activity::view::ActivityScreen;
-use crate::attention::view::AttentionScreen;
 use crate::health::view::HealthScreen;
 use crate::issue::view::IssueScreen;
 use crate::overview::view::OverviewScreen;
@@ -18,22 +17,52 @@ use crate::shared::shell::Shell;
 pub fn App() -> impl IntoView {
     let route = use_route();
     let nav = Signal::derive(move || nav_items(&route.get()));
+    let shown = Memo::new(move |_| screen_of(&route.get()));
+    let product = Memo::new(move |previous: Option<&String>| match route.get() {
+        Route::Pipeline(product) => product,
+        _ => previous.cloned().unwrap_or_default(),
+    });
     view! {
-        <Shell nav=nav>{move || screen(&route.get())}</Shell>
+        <Shell nav=nav>
+            {move || screen(&shown.get(), product.into())}
+        </Shell>
     }
 }
 
-/// The screen for a route.
-pub fn screen(route: &Route) -> AnyView {
+/// The route whose screen shows `route`. The Pipeline's one screen shows every product, so that choosing one leaves its
+/// filter, and a reader's focus on it, alone.
+fn screen_of(route: &Route) -> Route {
+    match route {
+        Route::Pipeline(_) => Route::Pipeline(String::new()),
+        other => other.clone(),
+    }
+}
+
+/// The screen for a route. The Pipeline's product is read from `product`, not from `route`, so that it can change under
+/// the screen.
+fn screen(route: &Route, product: Signal<String>) -> AnyView {
     match route {
         Route::Overview => view! { <OverviewScreen /> }.into_any(),
         Route::Agent { issue, station, started_at } => {
             view! { <ActivityScreen issue=issue.clone() station=station.clone() started_at=*started_at /> }.into_any()
         }
-        Route::Attention => view! { <AttentionScreen /> }.into_any(),
-        Route::Pipeline(project) => view! { <PipelineScreen project=project.clone() /> }.into_any(),
+        Route::Pipeline(_) => view! { <PipelineScreen product=product /> }.into_any(),
         Route::Run(id) => view! { <RunScreen id=*id /> }.into_any(),
         Route::Issue(key) => view! { <IssueScreen key=key.clone() /> }.into_any(),
         Route::Health => view! { <HealthScreen /> }.into_any(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_product_keeps_the_screen() {
+        let board = |product: &str| screen_of(&Route::Pipeline(product.into()));
+        assert_eq!(board("Cityloom"), board("Kiln"));
+        assert_eq!(board(""), board("Kiln"));
+        assert_ne!(screen_of(&Route::Issue("CLM-1".into())), screen_of(&Route::Issue("CLM-2".into())));
+        assert_ne!(screen_of(&Route::Overview), board(""));
     }
 }

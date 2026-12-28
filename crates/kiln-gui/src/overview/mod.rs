@@ -1,4 +1,4 @@
-//! The Overview screen: project cards, the shared limits and "Waiting for you".
+//! The Overview screen: the "Recently Completed", "Needs Attention" and "Running" cards.
 
 pub mod running;
 pub mod view;

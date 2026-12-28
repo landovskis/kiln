@@ -5,7 +5,18 @@ use kiln_api::{CheckKind, Column, Fresh, IssueCard, Owner, Pipeline, PipelineCol
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
 
 pub fn card(key: &str, title: Option<&str>, place: PlaceName, owner: Owner) -> IssueCard {
-    IssueCard { key: key.into(), title: title.map(Into::into), place, owner, pr: None, at: 1_709_214_000, waits_for: None, last_run: None }
+    IssueCard {
+        product: "Cityloom".into(),
+        project: "web".into(),
+        key: key.into(),
+        title: title.map(Into::into),
+        place,
+        owner,
+        pr: None,
+        at: 1_709_214_000,
+        waits_for: None,
+        last_run: None,
+    }
 }
 
 /// A recorded run of `phase` on `item`.
@@ -31,7 +42,8 @@ pub fn pipeline() -> Pipeline {
     let column = |column, last_run, cards| PipelineColumn { column, last_run, cards };
     Pipeline {
         fresh: Fresh { as_of: Some(1_709_214_720), stale: false },
-        project: "cityloom".into(),
+        product: Some("Cityloom".into()),
+        products: vec!["Cityloom".into()],
         columns: vec![
             column(Column::Intake, None, vec![card("CLM-910", Some("Plan the ramp"), PlaceName::TriageQueue, Owner::Intake)]),
             column(Column::Plan, None, vec![card("CLM-911", Some("Mark the bus stops"), PlaceName::Plan, Owner::Plan)]),

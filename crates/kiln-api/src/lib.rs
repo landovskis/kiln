@@ -1,7 +1,6 @@
 //! The wire types shared by the Kiln GUI server and its browser client.
 
 pub mod activity;
-pub mod attention;
 pub mod fresh;
 pub mod health;
 pub mod issue;
@@ -12,7 +11,6 @@ pub mod place;
 pub mod run;
 
 pub use activity::*;
-pub use attention::*;
 pub use fresh::*;
 pub use health::*;
 pub use issue::*;
@@ -47,8 +45,7 @@ mod tests {
 
     fn limits() -> Limits {
         Limits {
-            in_flight: Counted { used: 2, of: 5 },
-            prs_awaiting: Counted { used: 1, of: 5 },
+            products: vec![ProductLimits { product: "Cityloom".into(), in_flight: Counted { used: 2, of: 5 }, prs_awaiting: Counted { used: 1, of: 5 } }],
             merging: Some(MergingNote { held: true, reason: "deploy pending".into() }),
             heavy_builds: None,
         }
@@ -60,10 +57,38 @@ mod tests {
 
     #[test]
     fn an_overview_without_unlisted_issues_still_parses_as_zero() {
-        let mut v = serde_json::to_value(Overview { fresh: fresh_sample(), projects: vec![], limits: limits(), waiting: vec![], unlisted_issues: 4 }).unwrap();
+        let mut v = serde_json::to_value(Overview {
+            fresh: fresh_sample(),
+            projects: vec![],
+            limits: limits(),
+            waiting: vec![],
+            check: vec![],
+            no_action: vec![],
+            completed: vec![],
+            unlisted_issues: 4,
+        })
+        .unwrap();
         v.as_object_mut().unwrap().remove("unlisted_issues");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.unlisted_issues, 0);
+    }
+
+    #[test]
+    fn an_overview_without_completed_still_parses_as_empty() {
+        let mut v = serde_json::to_value(Overview {
+            fresh: fresh_sample(),
+            projects: vec![],
+            limits: limits(),
+            waiting: vec![],
+            check: vec![],
+            no_action: vec![],
+            completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
+            unlisted_issues: 0,
+        })
+        .unwrap();
+        v.as_object_mut().unwrap().remove("completed");
+        let back: Overview = serde_json::from_value(v).unwrap();
+        assert_eq!(back.completed, vec![]);
     }
 
     #[test]
@@ -71,6 +96,7 @@ mod tests {
         round_trips(Overview {
             fresh: fresh_sample(),
             projects: vec![ProjectSummary {
+                product: "Cityloom".into(),
                 name: "cityloom".into(),
                 paused: false,
                 in_flight: 1,
@@ -80,6 +106,9 @@ mod tests {
             }],
             limits: limits(),
             waiting: vec![WaitingRow { key: "CLM-2".into(), project: "cityloom".into(), title: None, what: Waiting::Decide, detail: "x".into() }],
+            check: vec![row()],
+            no_action: vec![row()],
+            completed: vec![CompletedRow { key: "CLM-4".into(), project: "cityloom".into(), title: None, at: 7 }],
             unlisted_issues: 2,
         });
         let summary = RunSummary {
@@ -91,11 +120,14 @@ mod tests {
         };
         round_trips(Pipeline {
             fresh: fresh_sample(),
-            project: "cityloom".into(),
+            product: Some("Cityloom".into()),
+            products: vec!["Cityloom".into()],
             columns: vec![PipelineColumn {
                 column: Column::Merge,
                 last_run: Some(summary.clone()),
                 cards: vec![IssueCard {
+                    product: "Cityloom".into(),
+                    project: "web".into(),
                     key: "CLM-3".into(),
                     title: Some("T".into()),
                     place: PlaceName::InReview,
@@ -110,6 +142,7 @@ mod tests {
         round_trips(Issue {
             fresh: fresh_sample(),
             key: "CLM-4".into(),
+            product: "Cityloom".into(),
             project: "cityloom".into(),
             title: None,
             state: Some("Todo".into()),
@@ -131,6 +164,7 @@ mod tests {
         round_trips(JudgingRun { key: "CLM-5".into(), project: "cityloom".into(), at: 9, reason: "r".into(), attempt: 1, of: 3 });
         round_trips(Health {
             fresh: fresh_sample(),
+            repositories: vec![RepositoryRecording { repo: "o/r".into(), recorded_at: None, stale: true }],
             providers: vec![ProviderState { name: "claude".into(), state: "ok".into(), until: Some(10), note: "".into() }],
             queue: vec![QueueRow { key: "CLM-6".into(), project: "cityloom".into(), next_step: "plan".into(), why: "w".into() }],
             webhooks: vec![WebhookState { source: "linear".into(), last_delivery: None, state: "idle".into() }],
@@ -139,10 +173,10 @@ mod tests {
             judging: vec![],
             unrecorded: vec!["heavy builds: not recorded yet".into()],
         });
-        round_trips(Attention { fresh: fresh_sample(), decide: vec![row()], check: vec![], no_action: vec![row()] });
         round_trips(Run {
             fresh: fresh_sample(),
             summary: RunSummary { end: RunEnd::Stopped { phrase: "p".into(), why: "w".into() }, ..summary.clone() },
+            product: Some("Cityloom".into()),
             project: Some("cityloom".into()),
             tasks: vec![TaskRunView {
                 task: "post the record".into(),

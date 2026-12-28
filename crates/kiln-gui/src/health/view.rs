@@ -117,9 +117,9 @@ mod tests {
     #[test]
     fn the_sections_come_in_order() {
         let h = render(&sample::recorded());
-        assert_eq!(tags(&h, "h2").len(), 6);
+        assert_eq!(tags(&h, "h2").len(), 7);
         let text = said(&h);
-        let order = ["Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes", "Judging with no result"];
+        let order = ["Repositories", "Providers", "Queue", "Webhooks", "Sweep", "Intake, plan and merge passes", "Judging with no result"];
         let places: Vec<_> = order.iter().map(|w| text.find(w).unwrap_or_else(|| panic!("{w}"))).collect();
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
     }
@@ -234,5 +234,13 @@ mod tests {
         assert!(said(&render(&h)).contains("may be old"));
         let before = said(&html(|| view! { <HealthView page=HealthPage { notice: Some("n".into()), data: None } /> }.into_any()));
         assert!(before.contains("Waiting for the first reading from the line."));
+    }
+
+    #[test]
+    fn each_repository_says_when_it_was_last_recorded_or_that_it_never_was() {
+        let text = section(&render(&sample::recorded()), "Repositories");
+        for want in ["o/r", "Last recorded 2024-02-29 13:52 UTC", "o/site", "Never recorded without errors"] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
     }
 }

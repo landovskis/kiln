@@ -1,18 +1,21 @@
 //! The Pipeline view-model: plain strings and flags, no DOM.
 
-use kiln_api::{IssueCard, Overview, Pipeline, Waiting, waits_for_person};
+use kiln_api::{IssueCard, Pipeline, Waiting, waits_for_person};
 
 use crate::shared::banner::{Freshness, freshness};
 use crate::shared::feed::Feed;
 use crate::shared::router::{Route, encode};
 use crate::shared::runs::{RunLineVm, column_heading, owner, phase_loop};
+use crate::shared::text::project_label;
 
 pub const NOTHING_WAITING: &str = "Nothing waiting here.";
-pub const NO_SUCH_PROJECT: &str = "No project is called that.";
+pub const NO_SUCH_PRODUCT: &str = "No product is called that.";
+pub const ALL_PRODUCTS: &str = "All products";
+pub const NO_PRODUCTS: &str = "No products are recorded yet.";
 pub const DECIDE_WAIT: &str = "Waiting for you: decide whether the code, the plan or a test is wrong";
 pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
 
-/// What the project screen shows for its feed's current state.
+/// What the Pipeline screen shows for its feed's current state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelinePage {
     pub notice: Option<String>,
@@ -32,7 +35,9 @@ pub enum PipelineState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PipelineVm {
-    pub project: String,
+    pub filters: Vec<FilterLink>,
+    /// Said when the store holds no product.
+    pub none: Option<&'static str>,
     pub freshness: Freshness,
     pub columns: Vec<ColumnVm>,
 }
@@ -54,6 +59,8 @@ pub struct ColumnVm {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardVm {
     pub key: String,
+    /// "product · project".
+    pub source: String,
     /// `#/issue/<key>`.
     pub href: String,
     /// `None` when the issue has no title: the key is then shown once, as the link.
@@ -68,28 +75,29 @@ pub struct CardVm {
     pub run: Option<RunLineVm>,
 }
 
-/// The screen that lists the projects when none is chosen (`#/pipeline`).
+/// One choice of the product filter.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ChoosePage {
-    pub notice: Option<String>,
-    pub choose: Option<ChooseVm>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChooseVm {
-    pub freshness: Freshness,
-    pub projects: Vec<ProjectLink>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectLink {
-    pub name: String,
+pub struct FilterLink {
+    pub label: String,
     pub href: String,
+    pub current: bool,
 }
 
-/// The API path of a project's pipeline; the name is percent-encoded.
-pub fn pipeline_path(project: &str) -> String {
-    format!("/api/pipeline/{}", encode(project))
+/// The filter over `products` with `current` chosen; `""` is all of them.
+pub fn filters(products: &[String], current: &str) -> Vec<FilterLink> {
+    std::iter::once("")
+        .chain(products.iter().map(String::as_str))
+        .map(|product| FilterLink {
+            label: if product.is_empty() { ALL_PRODUCTS.to_string() } else { product.to_string() },
+            href: Route::Pipeline(product.to_string()).href(),
+            current: product == current,
+        })
+        .collect()
+}
+
+/// The API path of a product's pipeline, or for `""` of all of them; the name is percent-encoded.
+pub fn pipeline_path(product: &str) -> String {
+    if product.is_empty() { "/api/pipeline".to_string() } else { format!("/api/pipeline/{}", encode(product)) }
 }
 
 pub fn page(feed: &Feed<Pipeline>) -> PipelinePage {
@@ -101,14 +109,6 @@ pub fn page(feed: &Feed<Pipeline>) -> PipelinePage {
     // A 404 before any data is the answer, not a failed poll.
     let notice = if matches!(state, PipelineState::NotFound { .. }) { None } else { feed.notice() };
     PipelinePage { notice, state }
-}
-
-pub fn choose_page(feed: &Feed<Overview>) -> ChoosePage {
-    let choose = feed.data().map(|overview| ChooseVm {
-        freshness: freshness(&overview.fresh).aged(feed.aged()),
-        projects: overview.projects.iter().map(|p| ProjectLink { name: p.name.clone(), href: Route::Pipeline(p.name.clone()).href() }).collect(),
-    });
-    ChoosePage { notice: feed.notice(), choose }
 }
 
 fn count(n: usize) -> String {
@@ -124,7 +124,8 @@ impl PipelineVm {
 
     pub fn from_api(line: &Pipeline) -> PipelineVm {
         PipelineVm {
-            project: line.project.clone(),
+            none: line.products.is_empty().then_some(NO_PRODUCTS),
+            filters: filters(&line.products, line.product.as_deref().unwrap_or_default()),
             freshness: freshness(&line.fresh),
             columns: line
                 .columns
@@ -154,6 +155,7 @@ impl CardVm {
         };
         CardVm {
             key: card.key.clone(),
+            source: project_label(&card.product, &card.project),
             href: Route::Issue(card.key.clone()).href(),
             title: card.title.clone(),
             owner: owner(card.owner).to_string(),
@@ -168,7 +170,7 @@ impl CardVm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::sample::{self, HOSTILE};
+    use crate::pipeline::sample;
     use crate::shared::api::ApiFailure;
     use crate::shared::banner::STALE_WARNING;
     use kiln_api::PlaceName;
@@ -180,7 +182,6 @@ mod tests {
     #[test]
     fn the_pipeline_has_one_column_per_phase_then_the_rest_with_counts() {
         let vm = vm();
-        assert_eq!(vm.project, "cityloom");
         assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
         let headings: Vec<_> = vm.columns.iter().map(|c| c.heading).collect();
         assert_eq!(headings, ["Intake", "Plan", "Build", "Merge", "Deploy", "Handed back", "Done", "Other"]);
@@ -312,29 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn choosing_lists_every_project_as_a_link_to_its_pipeline() {
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&crate::overview::sample::overview()).unwrap()), 1_709_214_720);
-        let choose = choose_page(&feed).choose.unwrap();
-        let links: Vec<_> = choose.projects.iter().map(|p| (p.name.as_str(), p.href.as_str())).collect();
-        assert_eq!(links, [("cityloom", "#/pipeline/cityloom"), ("forge", "#/pipeline/forge"), ("tools", "#/pipeline/tools")]);
-        assert_eq!(choose.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
-        assert_eq!(choose_page(&Feed::default()), ChoosePage { notice: None, choose: None });
-    }
-
-    #[test]
-    fn a_project_name_with_odd_characters_links_encoded() {
-        let mut o = crate::overview::sample::overview();
-        o.projects[0].name = HOSTILE.into();
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&o).unwrap()), 1);
-        let href = choose_page(&feed).choose.unwrap().projects[0].href.clone();
-        assert!(href.starts_with("#/pipeline/%3Cimg"), "{href}");
-    }
-
-    #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::pipeline()).unwrap()), 1_000);
@@ -353,18 +333,44 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             .warning,
-            Some(STALE_WARNING)
+            Some(AGED_WARNING)
         );
     }
 
     #[test]
-    fn an_aged_feed_also_warns_on_the_project_chooser() {
-        use crate::overview::sample as overview_sample;
-        use crate::shared::feed::POLL_STALE_SECS;
-        let mut feed = Feed::<Overview>::default();
-        feed.apply(Ok(serde_json::to_string(&overview_sample::overview()).unwrap()), 1_000);
-        assert_eq!(choose_page(&feed).choose.unwrap().freshness.warning, None);
-        feed.age(1_000 + POLL_STALE_SECS + 1);
-        assert_eq!(choose_page(&feed).choose.unwrap().freshness.warning, Some(STALE_WARNING));
+    fn the_filter_lists_all_products_and_marks_the_current_one() {
+        let mut line = sample::pipeline();
+        line.products = vec!["Cityloom".into(), "Énergie & Co".into()];
+        line.product = None;
+        let filters = |line: &Pipeline| PipelineVm::from_api(line).filters.into_iter().map(|f| (f.label, f.href, f.current)).collect::<Vec<_>>();
+        let link = |label: &str, href: &str, current: bool| (label.to_string(), href.to_string(), current);
+        assert_eq!(
+            filters(&line),
+            [
+                link("All products", "#/pipeline", true),
+                link("Cityloom", "#/pipeline/Cityloom", false),
+                link("Énergie & Co", "#/pipeline/%C3%89nergie%20%26%20Co", false)
+            ]
+        );
+        line.product = Some("Cityloom".into());
+        assert_eq!(filters(&line).iter().map(|f| f.2).collect::<Vec<_>>(), [false, true, false]);
+    }
+
+    #[test]
+    fn a_card_says_its_product_and_project() {
+        assert_eq!(vm().columns[0].cards[0].source, "Cityloom · web");
+    }
+
+    #[test]
+    fn the_board_of_all_products_has_its_own_path() {
+        assert_eq!(pipeline_path(""), "/api/pipeline");
+    }
+
+    #[test]
+    fn a_board_with_no_product_says_none_is_recorded() {
+        let mut line = sample::pipeline();
+        assert_eq!(PipelineVm::from_api(&line).none, None);
+        line.products.clear();
+        assert_eq!(PipelineVm::from_api(&line).none, Some("No products are recorded yet."));
     }
 }

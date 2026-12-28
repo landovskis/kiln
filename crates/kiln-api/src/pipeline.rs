@@ -1,4 +1,4 @@
-//! One project's pipeline: its issues in its phases' columns, each phase with its loop's latest run.
+//! The pipeline of every product, or of one: its issues in its phases' columns, each phase with its loop's latest run.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +7,10 @@ use crate::{Column, Fresh, Owner, PlaceName, RunSummary};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pipeline {
     pub fresh: Fresh,
-    pub project: String,
+    /// The product shown; `None` is all of them.
+    pub product: Option<String>,
+    /// Every product, for the filter.
+    pub products: Vec<String>,
     pub columns: Vec<PipelineColumn>,
 }
 
@@ -22,6 +25,8 @@ pub struct PipelineColumn {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IssueCard {
     pub key: String,
+    pub product: String,
+    pub project: String,
     pub title: Option<String>,
     pub place: PlaceName,
     pub owner: Owner,

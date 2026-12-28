@@ -1,4 +1,4 @@
-//! The Pipeline screen: one project's issues by column, or the list of projects to choose from.
+//! The Pipeline screen: the issues of every product, or of one, by column.
 
 pub mod view;
 pub mod vm;

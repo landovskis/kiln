@@ -12,6 +12,7 @@ use crate::shared::feed::{Feed, UNREACHABLE};
 use crate::shared::router::{Route, encode};
 use crate::shared::runs::{PHASES, RunLineVm, column_heading, owner};
 use crate::shared::strings;
+use crate::shared::text::project_label;
 use crate::shared::time::utc_text;
 
 pub const NO_SUCH_ISSUE: &str = "No issue is called that.";
@@ -206,8 +207,8 @@ impl IssueVm {
         IssueVm {
             key: issue.key.clone(),
             title: issue.title.clone(),
-            project: issue.project.clone(),
-            project_href: Route::Pipeline(issue.project.clone()).href(),
+            project: project_label(&issue.product, &issue.project),
+            project_href: Route::Pipeline(issue.product.clone()).href(),
             state: issue.state.clone().unwrap_or_else(|| UNKNOWN_STATE.to_string()),
             freshness: freshness(&issue.fresh),
             phases: phase_strip(&columns),
@@ -438,8 +439,8 @@ mod tests {
     #[test]
     fn the_header_has_key_title_project_link_and_state() {
         let vm = ready(&sample::issue());
-        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "cityloom"));
-        assert_eq!(vm.project_href, "#/pipeline/cityloom");
+        assert_eq!((vm.key.as_str(), vm.title.as_deref(), vm.project.as_str()), ("CLM-904", Some("Widen the street editor"), "Cityloom · cityloom"));
+        assert_eq!(vm.project_href, "#/pipeline/Cityloom");
         assert_eq!(vm.state, "implementing");
         let mut i = sample::issue();
         i.state = None;
@@ -778,7 +779,7 @@ mod tests {
 
     #[test]
     fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
-        use crate::shared::banner::STALE_WARNING;
+        use crate::shared::banner::AGED_WARNING;
         use crate::shared::feed::POLL_STALE_SECS;
         let mut feed = Feed::default();
         feed.apply(Ok(serde_json::to_string(&sample::issue()).unwrap()), 1_000);
@@ -797,7 +798,13 @@ mod tests {
                 other => panic!("{other:?}"),
             }
             .warning,
-            Some(STALE_WARNING)
+            Some(AGED_WARNING)
         );
+    }
+
+    #[test]
+    fn the_project_link_opens_its_product_s_board() {
+        let vm = IssueVm::from_api(&crate::issue::sample::issue());
+        assert_eq!((vm.project.as_str(), vm.project_href.as_str()), ("Cityloom · cityloom", "#/pipeline/Cityloom"));
     }
 }

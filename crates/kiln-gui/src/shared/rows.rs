@@ -1,4 +1,4 @@
-//! A row that points somewhere (Attention): the API's `AttentionRow` as plain strings, and
+//! A row that points somewhere (the overview's Check and No action): the API's `AttentionRow` as plain strings, and
 //! its markup. A link from the server becomes an anchor only when it is exactly a route of this app.
 
 use kiln_api::AttentionRow;
@@ -19,7 +19,7 @@ pub fn checked_href(href: &str) -> Option<String> {
 pub enum RowLink {
     /// A link inside the app.
     Anchor { label: String, href: String },
-    /// The server's link did not check out: its label, as text.
+    /// A label shown as text: the server's link did not check out, or it sent an empty one for a label that goes nowhere.
     Text(String),
 }
 
@@ -31,10 +31,9 @@ pub struct RowVm {
     pub link: RowLink,
 }
 
-/// `key_fallback`: when the server's link does not check out but the row has a key, link to that issue.
-pub fn row_vm(row: &AttentionRow, key_fallback: bool) -> RowVm {
+pub fn row_vm(row: &AttentionRow) -> RowVm {
     let label = if row.link.label.is_empty() { "Open".to_string() } else { row.link.label.clone() };
-    let href = checked_href(&row.link.href).or_else(|| key_fallback.then(|| row.key.as_ref().map(|key| Route::Issue(key.clone()).href())).flatten());
+    let href = checked_href(&row.link.href);
     RowVm {
         key: row.key.clone(),
         title: row.title.clone(),
@@ -72,7 +71,7 @@ mod tests {
 
     #[test]
     fn only_the_exact_spelling_of_a_known_route_is_accepted() {
-        for ok in ["#/overview", "#/attention", "#/health", "#/pipeline", "#/pipeline/cityloom", "#/pipeline/a%20b", "#/issue/CLM-904", "#/run/12"] {
+        for ok in ["#/overview", "#/health", "#/pipeline", "#/pipeline/cityloom", "#/pipeline/a%20b", "#/issue/CLM-904", "#/run/12"] {
             assert_eq!(checked_href(ok).as_deref(), Some(ok), "{ok}");
         }
         for bad in [
@@ -99,25 +98,23 @@ mod tests {
 
     #[test]
     fn a_good_link_is_an_anchor_and_a_bad_one_is_text() {
-        let vm = row_vm(&row(Some("K-1"), "#/health"), false);
+        let vm = row_vm(&row(Some("K-1"), "#/health"));
         assert_eq!(vm.link, RowLink::Anchor { label: "go".into(), href: "#/health".into() });
-        assert_eq!(row_vm(&row(Some("K-1"), "javascript:x"), false).link, RowLink::Text("go".into()));
-        assert_eq!(row_vm(&row(Some("K-1"), "javascript:x"), true).link, RowLink::Anchor { label: "go".into(), href: "#/issue/K-1".into() });
-        assert_eq!(row_vm(&row(None, "javascript:x"), true).link, RowLink::Text("go".into()));
+        assert_eq!(row_vm(&row(Some("K-1"), "javascript:x")).link, RowLink::Text("go".into()));
     }
 
     #[test]
     fn an_empty_label_still_reads_as_something() {
         let mut r = row(None, "#/health");
         r.link.label.clear();
-        assert_eq!(row_vm(&r, false).link, RowLink::Anchor { label: "Open".into(), href: "#/health".into() });
+        assert_eq!(row_vm(&r).link, RowLink::Anchor { label: "Open".into(), href: "#/health".into() });
     }
 
     #[test]
     fn the_view_draws_an_anchor_only_for_an_anchor() {
-        let a = html(|| view! { <RowView row=row_vm(&row(Some("K-1"), "#/health"), false) /> }.into_any());
+        let a = html(|| view! { <RowView row=row_vm(&row(Some("K-1"), "#/health")) /> }.into_any());
         assert_eq!(tags(&a, "a").iter().map(|t| attr(t, "href")).collect::<Vec<_>>(), [Some("#/health")]);
-        let t = html(|| view! { <RowView row=row_vm(&row(Some("K-1"), "javascript:x"), false) /> }.into_any());
+        let t = html(|| view! { <RowView row=row_vm(&row(Some("K-1"), "javascript:x")) /> }.into_any());
         assert!(tags(&t, "a").is_empty() && !t.contains("javascript"), "{t}");
         assert!(said(&t).contains("go"));
     }

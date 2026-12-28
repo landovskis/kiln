@@ -1,25 +1,23 @@
 //! `GET /api/run/{id}`.
 
-use kiln_api::{Run, fresh};
+use kiln_api::Run;
 
+use super::freshness;
 use crate::reader::ReadError;
 use crate::router::App;
 
-/// `Ok(None)` when the store holds no run of this repository with that id.
+/// `Ok(None)` when the store holds no run of a catalogued repository with that id.
 pub fn run(app: &App, id: i64) -> Result<Option<Run>, ReadError> {
-    let repo = &app.config.repo;
-    let Some(summary) = app.reader.run(repo, id)? else {
+    let catalog = app.reader.catalog()?;
+    let repos = catalog.repos();
+    let Some(summary) = app.reader.run(&repos, id)? else {
         return Ok(None);
     };
     let tasks = app.reader.run_tasks(id)?;
-    let project = app
-        .reader
-        .decision_history(repo, &summary.item)?
-        .last()
-        .and_then(|row| app.config.projects.iter().find(|p| p.tracker_project_id == row.project_id))
-        .map(|p| p.name.clone());
-    let newest = app.reader.newest_decision_at(repo)?;
-    Ok(Some(Run { fresh: fresh(newest, app.now(), app.config.stale_after_secs), summary, project, tasks }))
+    let history = app.reader.decision_history(&repos, &summary.item)?;
+    let entry = history.last().and_then(|row| catalog.project(&row.project_id));
+    let (project, product) = (entry.map(|p| p.name.clone()), entry.map(|p| p.product.clone()));
+    Ok(Some(Run { fresh: freshness(app, &catalog, &repos), summary, project, product, tasks }))
 }
 
 #[cfg(test)]
@@ -43,6 +41,7 @@ mod tests {
         assert_eq!(status, 200);
         let run: Run = serde_json::from_value(v).unwrap();
         assert_eq!((run.summary.id, run.summary.end, run.project.as_deref()), (id, RunEnd::Finished, Some("my site")));
+        assert_eq!(run.product.as_deref(), Some("Cityloom"));
         assert_eq!(run.tasks.len(), 1);
         assert_eq!(run.tasks[0].rounds[0].detail, "posted the record");
     }
@@ -54,7 +53,8 @@ mod tests {
         let id = loop_run(&db, REPO, "merge", "pass", 200, FINISHED);
         let (status, v) = get(&app(&dir), &format!("/api/run/{id}"));
         assert_eq!(status, 200);
-        assert_eq!(serde_json::from_value::<Run>(v).unwrap().project, None);
+        let run = serde_json::from_value::<Run>(v).unwrap();
+        assert_eq!((run.project, run.product), (None, None));
     }
 
     #[test]

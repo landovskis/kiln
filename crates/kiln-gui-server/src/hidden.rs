@@ -352,7 +352,7 @@ mod tests {
     fn the_report_never_appears_elsewhere() {
         let dir = TempDir::new();
         let app = fixture(&dir);
-        let paths = ["/api/overview", "/api/pipeline/cityloom", "/api/issue/CLM-1", "/api/issue/CLM-2", "/api/attention", "/api/health"];
+        let paths = ["/api/overview", "/api/pipeline", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/issue/CLM-2", "/api/health"];
         let bearer = format!("Bearer {TOKEN}");
         for path in paths {
             for auth in [None, Some(bearer.as_str())] {
@@ -381,10 +381,9 @@ mod tests {
         let wrong = "Bearer wrong-token-value";
         let paths = [
             "/api/overview",
-            "/api/pipeline/cityloom",
+            "/api/pipeline/Cityloom",
             "/api/issue/CLM-1",
             "/api/issue/CLM-2",
-            "/api/attention",
             "/api/health",
             "/api/issue/CLM-1/hidden-tests",
             "/api/issue/CLM-2/hidden-tests",

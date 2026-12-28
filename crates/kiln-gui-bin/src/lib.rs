@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use kiln_gui_server::hidden::load_token;
 use kiln_gui_server::http::{Req, Resp};
 use kiln_gui_server::reader::Reader;
-use kiln_gui_server::router::{App, GuiConfig, ProjectEntry};
+use kiln_gui_server::router::{App, GuiConfig};
 use kiln_gui_server::static_files::static_response;
 
 use config::{BIND_ADDRESS, Config};
@@ -18,19 +18,24 @@ pub fn bind_addr(config: &Config) -> SocketAddr {
     SocketAddr::from((BIND_ADDRESS, config.port))
 }
 
+/// What to tell someone whose file still sets keys that are no longer read; `None` when it sets none.
+pub fn ignored_keys(config: &Config) -> Option<String> {
+    let mut keys = Vec::new();
+    if config.repo.is_some() {
+        keys.push("repo");
+    }
+    if !config.projects.is_empty() {
+        keys.push("projects");
+    }
+    (!keys.is_empty()).then(|| format!("{} no longer used: the repositories and projects come from the store", keys.join(" and ")))
+}
+
 /// Builds the app over the read-only store; a configured token file must load.
 pub fn build_app(config: &Config, now: Box<dyn Fn() -> i64 + Send + Sync>) -> Result<App, String> {
-    let gui = GuiConfig {
-        repo: config.repo.clone(),
-        projects: config
-            .projects
-            .iter()
-            .map(|p| ProjectEntry { name: p.name.clone(), tracker_project_id: p.tracker_project_id.clone(), paused: p.paused })
-            .collect(),
-        stale_after_secs: config.stale_after_secs,
-        heavy_builds: None,
-        hidden_token_file: config.hidden_token_file.clone(),
-    };
+    if let Some(said) = ignored_keys(config) {
+        eprintln!("kiln-gui: {said}");
+    }
+    let gui = GuiConfig { stale_after_secs: config.stale_after_secs, heavy_builds: None, hidden_token_file: config.hidden_token_file.clone() };
     // The reader opens nothing here: a missing database reads as empty and is never created.
     // Phase 3 (the daemon) supplies the real judging and hidden-test sources; until then the
     // defaults (judging unavailable, no hidden reports) stay.
@@ -76,15 +81,7 @@ mod tests {
     }
 
     fn config(dir: &TempDir, port: u16) -> Config {
-        Config {
-            db_path: dir.db(),
-            repo: "o/r".into(),
-            port,
-            static_dir: dir.path().join("site"),
-            hidden_token_file: None,
-            stale_after_secs: 1800,
-            projects: vec![],
-        }
+        Config { db_path: dir.db(), repo: None, port, static_dir: dir.path().join("site"), hidden_token_file: None, stale_after_secs: 1800, projects: vec![] }
     }
 
     #[test]
@@ -238,6 +235,8 @@ mod tests {
         let dir = TempDir::new();
         let db = testdb::full(&dir.db());
         testdb::decision(&db, "o/r", "CLM-1", "WaitingForPerson", "implement", 100);
+        testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
+        testdb::catalog_project(&db, "o/r", "p1", "Cityloom", "cityloom", false);
         std::fs::create_dir_all(dir.path().join("site")).unwrap();
         std::fs::write(dir.path().join("site/index.html"), "<h1>fixture</h1>").unwrap();
         let token_file = dir.path().join("token");
@@ -247,7 +246,6 @@ mod tests {
         let port = free_port();
         let mut c = config(&dir, port);
         c.hidden_token_file = Some(token_file);
-        c.projects = vec![config::Project { name: "cityloom".into(), tracker_project_id: "p1".into(), paused: false }];
         let app = build_app(&c, Box::new(|| 200)).unwrap().with_hidden(Box::new(Planted));
         let h = serve_on(bind_addr(&c), handler(app, c.static_dir.clone())).unwrap();
         let host = format!("127.0.0.1:{port}");
@@ -256,7 +254,6 @@ mod tests {
             "/",
             "/index.html",
             "/api/overview",
-            "/api/attention",
             "/api/health",
             "/api/line/cityloom",
             "/api/line/nothing",

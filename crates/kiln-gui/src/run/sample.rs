@@ -17,6 +17,7 @@ pub fn run() -> Run {
             end: RunEnd::Blocked { task: "wait for the deploy".into(), gate: "deployed".into(), check: CheckKind::Running, why: Some("CI pending".into()) },
         },
         project: Some("cityloom".into()),
+        product: Some("Cityloom".into()),
         tasks: vec![
             TaskRunView {
                 task: "move to deploying".into(),

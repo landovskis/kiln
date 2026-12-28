@@ -2,9 +2,10 @@
 
 use std::cmp::Reverse;
 
-use kiln_api::{Health, PassNote, QueueRow, SweepState, WebhookState, fresh};
+use kiln_api::{Health, PassNote, QueueRow, RepositoryRecording, SweepState, WebhookState, fresh};
 
-use super::{intake_summary, merge_summary, plan_summary, utc};
+use super::{freshness, intake_summary, merge_summary, plan_summary, utc};
+use crate::catalog::Catalog;
 use crate::daemon::{DaemonMeta, LoopRow, SourceRow, WakeRow};
 use crate::reader::ReadError;
 use crate::router::App;
@@ -53,9 +54,9 @@ fn reason_words(reason: &str) -> String {
     }
 }
 
-fn queue_row(app: &App, w: &WakeRow) -> QueueRow {
+fn queue_row(catalog: &Catalog, w: &WakeRow) -> QueueRow {
     let project = match &w.project {
-        Some(id) => app.config.projects.iter().find(|p| &p.tracker_project_id == id).map_or_else(|| id.clone(), |p| p.name.clone()),
+        Some(id) => catalog.project(id).map_or_else(|| id.clone(), |p| p.name.clone()),
         None => "every project".to_string(),
     };
     let when = match w.taken_at {
@@ -96,20 +97,30 @@ pub fn health(app: &App) -> Result<Health, ReadError> {
         .collect();
     passes.sort_by_key(|p| Reverse(p.ended_at));
     passes.truncate(PASS_LIMIT);
+    let catalog = app.reader.catalog()?;
     let meta = app.reader.daemon_meta()?;
     let loops = app.reader.daemon_loops()?;
     // The daemon writes `started_at` when it starts; a loop row alone also shows one ran here.
     let ran = meta.started_at.is_some() || !loops.is_empty();
     let mut unrecorded = vec![NO_PROVIDERS.to_string()];
     let (queue, webhooks, sweep) = if ran {
-        let queue = app.reader.pending_wakeups(QUEUE_LIMIT)?.iter().map(|w| queue_row(app, w)).collect();
+        let queue = app.reader.pending_wakeups(QUEUE_LIMIT)?.iter().map(|w| queue_row(&catalog, w)).collect();
         (queue, webhooks(&app.reader.hook_sources()?), Some(sweep(&meta, &loops)))
     } else {
         unrecorded.extend(["Queue", "Webhooks", "Sweep"].iter().map(|name| format!("{name}: {NO_DAEMON}")));
         (Vec::new(), Vec::new(), None)
     };
     Ok(Health {
-        fresh: fresh(app.reader.newest_decision_at(&app.config.repo)?, app.now(), app.config.stale_after_secs),
+        repositories: catalog
+            .repos
+            .iter()
+            .map(|r| RepositoryRecording {
+                repo: r.repo.clone(),
+                recorded_at: r.recorded_at,
+                stale: fresh(r.recorded_at, app.now(), app.config.stale_after_secs).stale,
+            })
+            .collect(),
+        fresh: freshness(app, &catalog, &catalog.repos()),
         providers: Vec::new(),
         queue,
         webhooks,
@@ -240,7 +251,7 @@ mod tests {
         let h = body(&app);
         assert_eq!(h.judging, vec![run]);
         let mut all = String::new();
-        for path in ["/api/health", "/api/attention"] {
+        for path in ["/api/health", "/api/overview"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 200, "{path}");
             all.push_str(&String::from_utf8(resp.body).unwrap());
@@ -272,7 +283,7 @@ mod tests {
         req.host = Some("evil.test".into());
         assert_eq!(app.handle(&req).status, 403);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
-        for path in ["/api/attention", "/api/health"] {
+        for path in ["/api/overview", "/api/health"] {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
@@ -280,10 +291,26 @@ mod tests {
         db.execute_batch("ROLLBACK").unwrap();
         let bad = TempDir::new();
         std::fs::write(bad.db(), "this is not a database, and it is long enough to be read as one").unwrap();
-        for path in ["/api/attention", "/api/health"] {
+        for path in ["/api/overview", "/api/health"] {
             let resp = crate::router::support::app(&bad).handle(&request(path));
             assert_eq!(resp.status, 500, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store unreadable\"}");
         }
+    }
+
+    #[test]
+    fn every_catalogued_repository_is_listed_with_its_last_clean_recording() {
+        let dir = TempDir::new();
+        let db = crate::router::support::db(&dir);
+        crate::testdb::catalog_repo(&db, "o/r", true, (5, 5), Some(100));
+        crate::testdb::unrecorded_repo(&db, "o/site", "Cityloom");
+        let now = crate::router::support::app(&dir).now();
+        crate::testdb::catalog_repo(&db, "o/new", false, (5, 5), Some(now));
+        let h = body(&crate::router::support::app(&dir));
+        assert_eq!(
+            h.repositories.iter().map(|r| (r.repo.as_str(), r.recorded_at, r.stale)).collect::<Vec<_>>(),
+            // The test's clock is far past 100.
+            [("o/new", Some(now), false), ("o/r", Some(100), true), ("o/site", None, true)]
+        );
     }
 }
