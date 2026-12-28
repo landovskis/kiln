@@ -1,0 +1,36 @@
+$ GET /api/overview
+{"fresh":{"as_of":1798416736,"stale":false},"projects":[{"name":"CityLoom","product":"CityLoom","paused":false,"in_flight":2,"prs_awaiting":1,"waiting":2,"now":[{"key":"CLM-103","title":"Widen the street editor","what":"to build","task":"gr
+HTTP 200
+
+$ GET /api/health
+{"fresh":{"as_of":1798416736,"stale":false},"repositories":[{"repo":"alandovskis/cityloom","recorded_at":1798416736,"stale":false},{"repo":"alandovskis/kiln","recorded_at":1798416736,"stale":false}],"providers":[],"queue":[],"webhooks":[],"
+HTTP 200
+
+$ GET /api/pipeline
+{"fresh":{"as_of":1798416736,"stale":false},"product":null,"products":["CityLoom","Kiln & Co"],"columns":[{"column":"Intake","last_run":{"id":7,"phase":"intake","item":"pass","at":1798402406,"end":"Finished"},"cards":[{"key":"CLM-101","prod
+HTTP 200
+
+$ GET /api/pipeline/CityLoom
+{"fresh":{"as_of":1798416736,"stale":false},"product":"CityLoom","products":["CityLoom","Kiln & Co"],"columns":[{"column":"Intake","last_run":{"id":7,"phase":"intake","item":"pass","at":1798402406,"end":"Finished"},"cards":[{"key":"CLM-101"
+HTTP 200
+
+$ GET /api/running
+{"items":[{"issue":"TRD-21","name":"red","kind":"Gate","started_at":1798416136,"age_secs":807,"last_action_age_secs":null,"finished_waiting":true},{"issue":"batch 20261226-0900","name":"just test","kind":"Command","started_at":1798416336,"a
+HTTP 200
+
+$ GET /api/issue/CLM-102
+{"fresh":{"as_of":1798416736,"stale":false},"key":"CLM-102","project":"CityLoom","product":"CityLoom","title":"LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
+HTTP 200
+
+$ GET /api/issue/CLM-102/hidden-tests
+{"error":"not available"}
+HTTP 404
+
+$ GET /api/run/4
+{"fresh":{"as_of":1798416736,"stale":false},"summary":{"id":4,"phase":"intake","item":"CLM-102","at":1798344794,"end":"Finished"},"project":"CityLoom","product":"CityLoom","tasks":[{"task":"triage","rounds":[{"round":1,"outcome":"ran","deta
+HTTP 200
+
+$ GET /api/agent/CLM-104/implement/1798416604
+{"issue":"CLM-104","station":"implement","state":"Running","withheld":false,"capped":false,"earlier_not_shown":0,"last_action_age_secs":93,"actions":[{"seq":1,"at":1798416616,"tool":"Read","text":"crates/kiln-runtime/src/store/mod.rs"},{"se
+HTTP 200
+

@@ -1,0 +1,2 @@
+$ just policy-test   (exit 0)
+PASS: 30/30

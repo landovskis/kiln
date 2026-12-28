@@ -1,0 +1,15 @@
+$ cargo tree -p kiln-workbench --target wasm32-unknown-unknown -e normal | grep -cE "rusqlite|tiny_http"
+0
+$ grep -c kiln-workbench crates/kiln-runtime/Cargo.toml
+0
+$ ls crates crates/kiln-workbench/dist
+crates:
+kiln-api
+kiln-core
+kiln-runtime
+kiln-workbench
+
+crates/kiln-workbench/dist:
+index.html
+kiln-workbench-d0cca7b68a3c3ec6_bg.wasm
+kiln-workbench-e469768e38405490.js

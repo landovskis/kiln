@@ -1,0 +1,10 @@
+$ RUSTFLAGS="-D warnings" just check   (exit 0)
+all test binaries: passed 3295 failed 0 ignored 25
+test store::tests::the_catalog_is_stored_as_the_workbench_reads_it ... ok
+test store::tests::the_feeds_are_stored_as_the_workbench_reads_them ... ok
+test store::tests::the_store_writes_the_values_the_workbench_reads ... ok
+test store::tests::the_store_makes_the_tables_kiln_api_declares ... ok
+test command::tests::lint_compiles_the_fixture_example ... ok
+test command::tests::the_guide_says_how_to_leave_the_old_names ... ok
+2026-12-28T00:13:59.339912Z  INFO applying new distribution
+2026-12-28T00:13:59.341720Z  INFO ✅ success

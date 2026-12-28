@@ -1,0 +1,36 @@
+$ git grep -nIi -e kiln-gui -e kiln_gui -e 'kiln\.gui' -e build-gui -- . ':!docs/superpowers' | cut -c1-110
+crates/kiln-workbench/src/command/mod.rs:134:            "launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui
+crates/kiln-workbench/src/command/mod.rs:138:            "rm -rf crates/kiln-gui crates/kiln-gui-server crates
+docs/coordinator.md:543:#### Upgrading from `kiln-gui`
+docs/coordinator.md:545:The command, its config file and its launchd job were called `kiln-gui`; the old names
+docs/coordinator.md:548:1. Stop the old service: `launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui`, then 
+docs/coordinator.md:549:   `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`. If you started it by hand ins
+docs/coordinator.md:550:2. In the checkout, delete what is left of the old crates: `rm -rf crates/kiln-gui cra
+docs/coordinator.md:553:3. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
+$ ls deploy scripts
+deploy:
+cloudflared.example.yml
+ideate.agent.example.md
+kiln-workbench.example.toml
+kiln.daemon.plist.example
+kiln.deploy.plist.example
+kiln.example.toml
+kiln.implement.plist.example
+kiln.intake.plist.example
+kiln.merge.plist.example
+kiln.workbench.plist.example
+
+scripts:
+build-workbench.sh
+factory
+$ just --list | grep -E "build|check|lint"
+    build               # Build every crate of the workspace.
+    build-wasm          # A type-check of the workbench's wasm-only code, which the host tests do not compile.
+    build-workbench     # Build the workbench's front end into crates/kiln-workbench/dist (needs trunk).
+    check               # Every check: format, lint, tests and both front-end builds.
+    format-check        # Only check the formatting, as CI does.
+    lint                # Clippy over every target; a warning fails.
+$ kiln-workbench
+usage: kiln-workbench --config <kiln-workbench.toml>
+$ grep -n "unknown\|old names" docs/coordinator.md | grep "not read"
+545:The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. Do these in order,

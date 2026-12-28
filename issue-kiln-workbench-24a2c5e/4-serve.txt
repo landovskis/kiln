@@ -1,0 +1,6 @@
+$ kiln-workbench --config kiln-workbench.fixture.toml
+kiln-workbench listening on http://127.0.0.1:8799/
+$ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8799/
+200
+$ curl -s http://127.0.0.1:8799/api/overview | head -c 600
+{"fresh":{"as_of":1798416736,"stale":false},"projects":[{"name":"CityLoom","product":"CityLoom","paused":false,"in_flight":2,"prs_awaiting":1,"waiting":2,"now":[{"key":"CLM-103","title":"Widen the street editor","what":"to build","task":"green gate running"},{"key":"CLM-105","title":"Colour the districts by density","what":"PR in review","task":"review succeeded"}]},{"name":"Docs","product":"CityLoom","paused":true,"in_flight":1,"prs_awaiting":0,"waiting":0,"now":[{"key":"DOC-5","title":"Write the README","what":"planned, worktree to make","task":"plan succeeded"}]},{"name":"Kiln","product":"K
