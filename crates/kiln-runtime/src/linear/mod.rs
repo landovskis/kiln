@@ -1,6 +1,7 @@
 //! Linear, through its GraphQL API. The read methods use a read-only key; the
 //! write methods (see `write.rs`) need a key with write access.
 
+pub(crate) mod history;
 pub(crate) mod plan_routing;
 pub(crate) mod projects;
 pub(crate) mod team_projects;

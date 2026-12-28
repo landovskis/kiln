@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::facts::RawIssue;
+use crate::history::HistoryEvent;
 use crate::record::Comment;
 
 /// An issue in a state the queue reads, with what the rules need of it.
@@ -32,12 +33,21 @@ pub struct Candidate {
 
 /// Everything Kiln asks of a tracker of work items. Implemented for every type that has each part.
 pub trait Tracker:
-    WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+    WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter + WorkItemHistory
 {
 }
 
 impl<T> Tracker for T where
-    T: WorkItemSource + TeamLister + WorkItemReader + QueueSource + ProjectLister + TeamStates + WorkItemWriter + WorkItemCreator + ProposalWriter
+    T: WorkItemSource
+        + TeamLister
+        + WorkItemReader
+        + QueueSource
+        + ProjectLister
+        + TeamStates
+        + WorkItemWriter
+        + WorkItemCreator
+        + ProposalWriter
+        + WorkItemHistory
 {
 }
 
@@ -166,6 +176,13 @@ pub trait ProposalWriter {
     fn create_proposal(&self, team: &str, title: &str, description: &str, state: &str, project_id: Option<&str>) -> Result<String, SourceError>;
 }
 
+/// Reads a work item's state and label changes.
+pub trait WorkItemHistory {
+    /// Every state and label change of the work item, oldest first, each with its actor and time (milliseconds). An
+    /// error, never a shorter list, when any part of it could not be read.
+    fn history(&self, identifier: &str) -> Result<Vec<HistoryEvent>, SourceError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +266,12 @@ mod tests {
         }
     }
 
+    impl WorkItemHistory for Memory {
+        fn history(&self, _identifier: &str) -> Result<Vec<HistoryEvent>, SourceError> {
+            Ok(Vec::new())
+        }
+    }
+
     #[test]
     fn whatever_has_every_part_of_a_tracker_is_a_tracker() {
         let tracker: &dyn Tracker = &Memory::default();
@@ -256,6 +279,7 @@ mod tests {
         assert_eq!(tracker.team_projects("T").unwrap(), [("p1".to_string(), "Docs".to_string())]);
         assert!(tracker.state_exists("T", "Proposed").unwrap());
         assert_eq!(tracker.create_proposal("T", "x", "y", "Proposed", None).unwrap(), "T-3");
+        assert!(tracker.history("T-1").unwrap().is_empty());
     }
 
     #[test]
