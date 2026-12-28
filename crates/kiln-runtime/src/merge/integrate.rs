@@ -25,7 +25,7 @@ pub use kiln_core::code_host::{IntegrationPr, MergeRead, PrBranch, PrReads as IG
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
-const CARGO_TIMEOUT: Duration = Duration::from_secs(900);
+const SETUP_TIMEOUT: Duration = Duration::from_secs(900);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 /// How long after a long command's timeout its note in the store still counts, in seconds.
 const RUN_LEASE_MARGIN: i64 = 300;
@@ -38,7 +38,11 @@ const SHOWN: usize = 1500;
 const MAX_REBUILDS: u32 = 3;
 /// Git verbs this run never uses: the runbook's **Never** list. Merges go through `batch.py merge` alone.
 const FORBIDDEN_VERBS: [&str; 5] = ["merge", "rebase", "cherry-pick", "revert", "--amend"];
-const VERSION_FILES: [&str; 2] = ["Cargo.lock", "crates/cityloom_editor/Cargo.toml"];
+/// The one file a batch's version commit changes.
+const VERSION_FILE: &str = "version.bzl";
+/// What step 5.3 runs before the format check, each with the database's URL. The type-check of the wasm-only code is
+/// not run when the host's tests fail: it would fail on the same code, later.
+const TEST_RECIPES: [[&str; 2]; 2] = [["test-host", "--config=ci"], ["test-wasm", "--config=ci"]];
 
 /// Where the one infrastructure re-run per batch is remembered between passes (the store, in
 /// the real run). Both are `Err` when the answer is not known: the run then does not re-run.
@@ -102,7 +106,7 @@ pub struct Env<'a> {
     pub approved: &'a [ApprovedPr],
     pub rerun: &'a dyn RerunLog,
     pub runs: &'a dyn RunNotes,
-    /// The configured limit of `just test` (`test_timeout_minutes`).
+    /// The configured limit of each test recipe and of the format check (`test_timeout_minutes`).
     pub test_timeout: Duration,
     /// Whether Sonar analyses pull requests: when not, step 6 does not require its check.
     pub pr_analysis: bool,
@@ -218,23 +222,16 @@ pub struct Stop {
     pub state_left: String,
 }
 
-/// Whether the working tree holds only a version change (step 4.3): `--numstat` lines that each
-/// say one line added and one removed in one of the two version files (each file once), and a
-/// zero-context diff whose changed lines are all `version = "` lines.
+/// Whether the working tree holds only a version change (step 4.3): at most one `--numstat` line, saying one line added
+/// and one removed in the version file, and a zero-context diff whose changed lines are all `VERSION = "` lines.
 pub fn version_diff_ok(numstat: &str, diff: &str) -> bool {
-    let mut seen: Vec<&str> = Vec::new();
-    for line in numstat.lines() {
-        let Some(file) = line.strip_prefix("1\t1\t") else {
-            return false;
-        };
-        if !VERSION_FILES.contains(&file) || seen.contains(&file) {
-            return false;
-        }
-        seen.push(file);
+    let mut lines = numstat.lines();
+    if lines.next().is_some_and(|line| line.strip_prefix("1\t1\t") != Some(VERSION_FILE)) || lines.next().is_some() {
+        return false;
     }
     diff.lines()
         .filter(|l| (l.starts_with('-') || l.starts_with('+')) && !l.starts_with("--- ") && !l.starts_with("+++ "))
-        .all(|l| l.starts_with("-version = \"") || l.starts_with("+version = \""))
+        .all(|l| l.starts_with("-VERSION = \"") || l.starts_with("+VERSION = \""))
 }
 
 /// `yyyymmdd-hhmm`, UTC.
@@ -428,13 +425,6 @@ fn raise_version(env: &Env, w: &Path, start: &str, levels: &[Level]) -> Result<O
         }
     };
     let version = levels.iter().any(|l| *l != Level::None).then_some(printed);
-    let mut update = Cmd::new("cargo", &["update", "-q", "-p", "cityloom_editor"], CARGO_TIMEOUT);
-    update.env_remove = no_secrets();
-    update.cwd = Some(w.to_path_buf());
-    let done = env.shell.run(&update);
-    if done.status != Some(0) {
-        return Err(("step 4.2", format!("cargo update failed (status {:?}): {}", done.status, shown(&done.stderr))));
-    }
     let numstat = env.git_ok(w, &["diff", "--numstat"]).map_err(|e| ("step 4.3", e))?;
     let diff = env.git_ok(w, &["diff", "-U0"]).map_err(|e| ("step 4.3", e))?;
     if !version_diff_ok(&numstat, &diff) {
@@ -442,10 +432,10 @@ fn raise_version(env: &Env, w: &Path, start: &str, levels: &[Level]) -> Result<O
     }
     if !numstat.trim().is_empty() {
         let Some(version) = &version else {
-            return Err(("step 4.4", format!("the version files changed ({}) but every level is none: no version", shown(&numstat))));
+            return Err(("step 4.4", format!("the version file changed ({}) but every level is none: no version", shown(&numstat))));
         };
         let message = format!("Raise the version to {version}");
-        env.git_ok(w, &["commit", "-q", "-m", &message, "--", VERSION_FILES[0], VERSION_FILES[1]]).map_err(|e| ("step 4.4", e))?;
+        env.git_ok(w, &["commit", "-q", "-m", &message, "--", VERSION_FILE]).map_err(|e| ("step 4.4", e))?;
     }
     Ok(version)
 }
@@ -473,7 +463,7 @@ pub fn build_batch(env: &Env, approved: &[ApprovedPr]) -> Result<Batch, Stop> {
     if branch.trim() != "main" {
         return Err(early("step 1", format!("the main checkout is on `{}`, not `main`", branch.trim())));
     }
-    let script = m.join(".claude/factory/batch.py");
+    let script = env.batch.scripts_dir.join("batch.py");
     let found = env.shell.run(&Cmd::new("test", &["-f", &script.to_string_lossy()], GIT_TIMEOUT));
     if found.status != Some(0) {
         return Err(early("step 1", format!("{} is not found", script.display())));
@@ -841,7 +831,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     let label = format!("batch {}", b.stamp);
 
     // 5.1 The setup.
-    let mut db = Cmd::new("just", &["db"], CARGO_TIMEOUT);
+    let mut db = Cmd::new("just", &["db"], SETUP_TIMEOUT);
     db.env_remove = no_secrets();
     db.cwd = Some(m.clone());
     let db = env.run_noted(&label, &db);
@@ -857,7 +847,7 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
             ));
         }
     };
-    let mut npm = Cmd::new("npm", &["ci"], CARGO_TIMEOUT);
+    let mut npm = Cmd::new("npm", &["ci"], SETUP_TIMEOUT);
     npm.env_remove = no_secrets();
     npm.cwd = Some(w.join("tests/e2e"));
     let npm = env.run_noted(&label, &npm);
@@ -878,38 +868,49 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
     }
 
     // 5.3 Test, then the format check, each with the configured limit.
-    let mut test = Cmd::new("just", &["test"], env.test_timeout);
-    test.cwd = Some(w.clone());
-    test.env_remove = no_secrets();
-    test.env = vec![("DATABASE_URL".to_string(), url), ("RUSTFLAGS".to_string(), "-D warnings".to_string())];
-    let mut format = Cmd::new("just", &["format-check"], env.test_timeout);
-    format.cwd = Some(w.clone());
-    format.env_remove = no_secrets();
-    let test_out = env.run_noted(&label, &test);
-    let format_out = env.run_noted(&label, &format);
-    // A test run that was stopped by the signal has failed nothing: it is not read as a failure.
+    let recipe = |args: &[&str]| {
+        let mut cmd = Cmd::new("just", args, env.test_timeout);
+        cmd.cwd = Some(w.clone());
+        cmd.env_remove = no_secrets();
+        cmd
+    };
+    // The recipes that failed, each with its status and its log.
+    let mut failed: Vec<(String, Option<i32>, String)> = Vec::new();
+    let mut test_log = String::new();
+    for args in TEST_RECIPES {
+        let mut test = recipe(&args);
+        test.env = vec![("DATABASE_URL".to_string(), url.clone())];
+        let out = env.run_noted(&label, &test);
+        // A test run that was stopped by the signal has failed nothing: it is not read as a failure.
+        if env.signalled() {
+            return Err(signalled());
+        }
+        let log = format!("{}{}", out.stdout, out.stderr);
+        test_log.push_str(&log);
+        if out.status != Some(0) {
+            failed.push((format!("just {}", args[0]), out.status, log));
+            break;
+        }
+    }
+    let format_out = env.run_noted(&label, &recipe(&["format-check"]));
     if env.signalled() {
         return Err(signalled());
     }
-    let test_log = format!("{}{}", test_out.stdout, test_out.stderr);
     let format_log = format!("{}{}", format_out.stdout, format_out.stderr);
     // The logs are written to the private scratch directory, which the command deletes when the pass ends; the
     // report quotes the tail of what failed.
     let _ = write_private(&env.scratch.join("test.log"), &test_log);
     let _ = write_private(&env.scratch.join("format.log"), &format_log);
+    if format_out.status != Some(0) {
+        failed.push(("just format-check".to_string(), format_out.status, format_log.clone()));
+    }
 
     // 5.4 A failure of either: RED when a log shows a real failure, a STOP otherwise.
-    let mut failed = Vec::new();
-    if test_out.status != Some(0) {
-        failed.push("just test");
-    }
-    if format_out.status != Some(0) {
-        failed.push("just format-check");
-    }
     if !failed.is_empty() {
         return Err(match local_failure(&test_log, &format_log) {
             Some(lines) => {
-                let mut what = format!("{}: {}", failed.join(" and "), lines.join("\n"));
+                let recipes: Vec<&str> = failed.iter().map(|(recipe, _, _)| recipe.as_str()).collect();
+                let mut what = format!("{}: {}", recipes.join(" and "), lines.join("\n"));
                 let names = failed_test_names(&test_log);
                 if !names.is_empty() {
                     what.push_str(&format!("\nfailed tests: {}", names.join("\n")));
@@ -918,11 +919,8 @@ pub fn test_and_push(env: &Env, b: &Batch) -> Result<Tip, Progress> {
             }
             None => {
                 let mut why = String::from("a broken setup: no log shows a failing test, a compiler error or a format finding.");
-                if test_out.status != Some(0) {
-                    why.push_str(&format!("\njust test (status {:?}), last lines:\n{}", test_out.status, tail(&test_log)));
-                }
-                if format_out.status != Some(0) {
-                    why.push_str(&format!("\njust format-check (status {:?}), last lines:\n{}", format_out.status, tail(&format_log)));
+                for (recipe, status, log) in &failed {
+                    why.push_str(&format!("\n{recipe} (status {status:?}), last lines:\n{}", tail(log)));
                 }
                 stop("step 5.4", why)
             }
@@ -2129,7 +2127,7 @@ mod tests {
             let ok = Recorder::ok;
             let in_w = format!("git -C {W} ");
             match line.as_str() {
-                "test -f /m/.claude/factory/batch.py" => ok(""),
+                "test -f /f/scripts/batch.py" => ok(""),
                 "git -C /m rev-parse --abbrev-ref HEAD" => ok("main\n"),
                 "git -C /m fetch -q origin" => ok(""),
                 "git -C /m worktree list --porcelain" => ok("worktree /m\nHEAD aaaa\nbranch refs/heads/main\n\n"),
@@ -2141,9 +2139,8 @@ mod tests {
                 l if l.contains("batch.py merge") => ok(&format!("merged {MERGED}\n")),
                 l if l.contains("batch.py bump") => ok("0.38.0\n"),
                 l if l.starts_with(&in_w) && l.contains("merge-base --is-ancestor") => status(1, "", ""),
-                "cargo update -q -p cityloom_editor" => ok(""),
-                l if l == format!("git -C {W} diff --numstat") => ok("1\t1\tCargo.lock\n1\t1\tcrates/cityloom_editor/Cargo.toml\n"),
-                l if l == format!("git -C {W} diff -U0") => ok("--- a/Cargo.lock\n+++ b/Cargo.lock\n-version = \"0.37.0\"\n+version = \"0.38.0\"\n"),
+                l if l == format!("git -C {W} diff --numstat") => ok("1\t1\tversion.bzl\n"),
+                l if l == format!("git -C {W} diff -U0") => ok("--- a/version.bzl\n+++ b/version.bzl\n-VERSION = \"0.37.0\"\n+VERSION = \"0.38.0\"\n"),
                 l if l.starts_with(&format!("git -C {W} commit -q -m ")) => ok(""),
                 l if l == format!("git -C {W} status --porcelain --untracked-files=normal") => ok(""),
                 l if l.starts_with(&format!("{W}/scripts/check-version.sh")) => ok(""),
@@ -2301,7 +2298,7 @@ mod tests {
 
     fn run_with_clock(prs: &[ApprovedPr], gh: FakeGh, shell: Sim, clock: impl Fn() -> i64) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let batch = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let slept = RefCell::new(Vec::new());
         let sleep = |d: Duration| slept.borrow_mut().push(d);
         let rerun = FakeRerun { used: RefCell::new(false), at: None, notes: RefCell::new(Vec::new()) };
@@ -2387,7 +2384,7 @@ mod tests {
         for m in merges {
             let repo = m.args.iter().position(|a| a == "--repo").unwrap();
             assert_eq!(m.args[repo + 1], W);
-            assert_eq!(m.args[0], "/m/.claude/factory/batch.py");
+            assert_eq!(m.args[0], "/f/scripts/batch.py");
         }
         assert_eq!(batch.stamp, STAMP);
         assert_eq!(batch.start, START);
@@ -2509,27 +2506,25 @@ mod tests {
     }
 
     #[test]
-    fn version_diff_ok_accepts_only_two_one_line_changes() {
-        let lock = "1\t1\tCargo.lock";
-        let toml = "1\t1\tcrates/cityloom_editor/Cargo.toml";
-        let diff = "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-version = \"0.37.0\"\n+version = \"0.38.0\"\n";
+    fn version_diff_ok_accepts_only_the_version_line_of_version_bzl() {
+        let line = "1\t1\tversion.bzl";
+        let diff = "--- a/version.bzl\n+++ b/version.bzl\n@@ -3 +3 @@\n-VERSION = \"0.37.0\"\n+VERSION = \"0.38.0\"\n";
         assert!(version_diff_ok("", ""));
-        assert!(version_diff_ok(&format!("{lock}\n{toml}\n"), diff));
-        assert!(version_diff_ok(&format!("{toml}\n"), diff));
+        assert!(version_diff_ok(&format!("{line}\n"), diff));
         for numstat in [
-            "2\t2\tCargo.lock\n",
-            "1\t1\tCargo.toml\n",
-            "1\t1\tsrc/lib.rs\n",
-            "1\t0\tCargo.lock\n",
-            "-\t-\tCargo.lock\n",
-            &format!("{lock}\n{lock}\n"),
-            &format!("{lock}\n{toml}\n1\t1\tCargo.toml\n"),
-            &format!("{lock}\n\n"),
+            "2\t2\tversion.bzl\n",
+            "1\t1\tCargo.lock\n",
+            "1\t1\tcrates/version.bzl\n",
+            "1\t0\tversion.bzl\n",
+            "-\t-\tversion.bzl\n",
+            &format!("{line}\n{line}\n"),
+            &format!("{line}\n1\t1\tMODULE.bazel\n"),
+            &format!("{line}\n\n"),
         ] {
             assert!(!version_diff_ok(numstat, diff), "{numstat:?}");
         }
-        for bad in ["-name = \"x\"\n+name = \"y\"\n", "-version = \"1\"\n+edition = \"2\"\n", "+version = \"1\"\n+ version = \"2\"\n", "-dep = 1\n"] {
-            assert!(!version_diff_ok(lock, bad), "{bad:?}");
+        for bad in ["-NAME = \"x\"\n+NAME = \"y\"\n", "-VERSION = \"1\"\n+EDITION = \"2\"\n", "+VERSION = \"1\"\n+ VERSION = \"2\"\n", "-version = \"1\"\n"] {
+            assert!(!version_diff_ok(line, bad), "{bad:?}");
         }
     }
 
@@ -2578,19 +2573,24 @@ mod tests {
     }
 
     #[test]
-    fn the_only_commit_is_the_version_commit_message() {
+    fn the_bump_commits_version_bzl_alone_and_runs_no_cargo() {
         let prs = [approved(5, 'a', Some("CLM-1")), approved(6, 'b', None)];
         let r = run(&prs, |_| None);
         r.result.unwrap();
         let commits: Vec<&Cmd> = r.cmds.iter().filter(|c| c.program == "git" && c.args.iter().any(|a| a == "commit")).collect();
         assert_eq!(commits.len(), 1);
-        assert_eq!(commits[0].args, ["-C", W, "commit", "-q", "-m", "Raise the version to 0.38.0", "--", "Cargo.lock", "crates/cityloom_editor/Cargo.toml"]);
-        let update = r.cmds.iter().find(|c| c.program == "cargo").unwrap();
-        assert_eq!(update.args, ["update", "-q", "-p", "cityloom_editor"]);
-        assert_eq!(update.cwd.as_deref(), Some(Path::new(W)));
+        assert_eq!(commits[0].args, ["-C", W, "commit", "-q", "-m", "Raise the version to 0.38.0", "--", "version.bzl"]);
+        assert!(!r.cmds.iter().any(|c| c.program == "cargo"), "{:?}", r.calls);
         // The bump asks for one level per included PR, from the start.
         let bump = r.calls.iter().find(|c| c.contains("batch.py bump")).unwrap();
         assert!(bump.ends_with(&format!("--repo {W} --base {START} --level patch --level patch")), "{bump}");
+    }
+
+    #[test]
+    fn a_factory_folder_without_batch_py_stops_at_step_1_before_any_fetch() {
+        let r = run(&[approved(5, 'a', None)], |l| (l == "test -f /f/scripts/batch.py").then(|| status(1, "", "")));
+        assert!(stop_of(&r).why.contains("/f/scripts/batch.py"), "{:?}", stop_of(&r));
+        assert!(!r.calls.iter().any(|c| c.contains("fetch")), "{:?}", r.calls);
     }
 
     #[test]
@@ -2649,11 +2649,11 @@ mod tests {
                     );
                 }
             } else {
-                assert!(matches!(cmd.program.as_str(), "python3" | "test" | "cargo") || cmd.program.ends_with("check-version.sh"), "{cmd:?}");
+                assert!(matches!(cmd.program.as_str(), "python3" | "test") || cmd.program.ends_with("check-version.sh"), "{cmd:?}");
             }
-            // batch.py is run from the main checkout's factory directory, never from the worktree.
+            // batch.py is the factory folder's, run in the main checkout, never in the worktree.
             if cmd.program == "python3" {
-                assert!(cmd.args[0].starts_with("/m/") && cmd.cwd.as_deref() == Some(Path::new("/m/.claude/factory")), "{cmd:?}");
+                assert!(cmd.args[0].starts_with("/f/scripts/") && cmd.cwd.as_deref() == Some(Path::new("/m")), "{cmd:?}");
             }
         }
     }
@@ -2745,14 +2745,13 @@ mod tests {
     }
 
     #[test]
-    fn the_cargo_update_and_the_version_check_run_without_the_tokens_of_the_factory() {
+    fn the_version_check_runs_without_the_tokens_of_the_factory() {
         let prs = [approved(5, 'a', None)];
         let r = run(&prs, |l| (l.ends_with("diff --numstat") || l.ends_with("diff -U0")).then(|| Recorder::ok("")));
         assert!(r.result.is_ok());
-        for cmd in [r.cmds.iter().find(|c| c.program == "cargo").unwrap(), r.cmds.iter().find(|c| c.program.ends_with("check-version.sh")).unwrap()] {
-            for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
-                assert!(cmd.env_remove.contains(&name.to_string()), "{} keeps {name}", cmd.program);
-            }
+        let cmd = r.cmds.iter().find(|c| c.program.ends_with("check-version.sh")).unwrap();
+        for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
+            assert!(cmd.env_remove.contains(&name.to_string()), "{} keeps {name}", cmd.program);
         }
     }
 
@@ -2863,8 +2862,8 @@ mod tests {
         let w = format!("git -C {W} ");
         Some(match l {
             "just db" => ok("export DATABASE_URL=postgres://u:p@127.0.0.1:55432/d\n"),
-            "npm ci" | "just test" | "just format-check" => ok(""),
-            "python3 /m/.claude/factory/factory.py token" => ok(&format!("{TOKEN}\n")),
+            "npm ci" | "just test-host --config=ci" | "just test-wasm --config=ci" | "just format-check" => ok(""),
+            "python3 /f/scripts/app_token.py" => ok(&format!("{TOKEN}\n")),
             "git -C /m rev-parse origin/main" => ok(&format!("{START}\n")),
             l if l == format!("{w}log --first-parent --format=%P | %s {START}..HEAD") => {
                 let mut lines = Vec::new();
@@ -2993,7 +2992,7 @@ mod tests {
             let runs = FakeRuns { events };
             let dir = tempfile::tempdir().unwrap();
             let scratch = private_scratch(dir.path()).unwrap();
-            let batch_py = BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+            let batch_py = BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
             let slept = RefCell::new(Vec::new());
             let sleep = |d: Duration| slept.borrow_mut().push(d);
             let rerun = FakeRerun { used: RefCell::new(rerun_used), at: rerun_at, notes: RefCell::new(Vec::new()) };
@@ -3034,11 +3033,12 @@ mod tests {
     fn a_test_failure_in_the_log_is_red_even_with_a_setup_error_in_it() {
         let r = setup(batch(Some("0.38.0")))
             .over(|l| {
-                (l == "just test").then(|| status(101, "test shared::x::t ... FAILED\nconnection refused\ntest result: FAILED. 0 passed; 1 failed\n", ""))
+                (l == "just test-host --config=ci")
+                    .then(|| status(101, "test shared::x::t ... FAILED\nconnection refused\ntest result: FAILED. 0 passed; 1 failed\n", ""))
             })
             .go(test_and_push);
         let Err(Progress::Red(red)) = &r.result else { panic!("{:?}", r.result) };
-        assert!(red.what.contains("just test") && red.what.contains("test result: FAILED"), "{}", red.what);
+        assert!(red.what.contains("just test-host") && red.what.contains("test result: FAILED"), "{}", red.what);
         assert!(red.what.contains("test shared::x::t ... FAILED"), "the names of the failed tests: {}", red.what);
         assert_eq!(red.included, batch(None).included);
         assert!(red.state_left.contains("kept") && red.state_left.contains("nothing was pushed"), "{}", red.state_left);
@@ -3053,7 +3053,7 @@ mod tests {
     fn a_broken_setup_with_no_failing_line_is_a_stop_quoting_the_log_tails() {
         let r = setup(batch(Some("0.38.0")))
             .over(|l| match l {
-                "just test" => Some(status(1, "setup\nconnection refused\nno space left on device\n", "")),
+                "just test-host --config=ci" => Some(status(1, "setup\nconnection refused\nno space left on device\n", "")),
                 "just format-check" => Some(status(127, "", "just: command not found: cargo-fmt")),
                 _ => None,
             })
@@ -3064,39 +3064,77 @@ mod tests {
         assert!(!r.has("git -C /w/integration push"));
         // `could not compile` alone and error[E0463] are not a real failure either.
         let r = setup(batch(None))
-            .over(|l| (l == "just test").then(|| status(101, "error[E0463]: can't find crate\ncould not compile `x`\n", "")))
+            .over(|l| (l == "just test-host --config=ci").then(|| status(101, "error[E0463]: can't find crate\ncould not compile `x`\n", "")))
             .go(test_and_push);
         let Err(p) = &r.result else { panic!("{:?}", r.result) };
         stopped(p);
         // A command cut off by its time limit has no exit status and is not a pass.
         let r = setup(batch(None))
-            .over(|l| (l == "just test").then(|| CmdOut { stdout: "running\n".into(), stderr: String::new(), status: None }))
+            .over(|l| (l == "just test-host --config=ci").then(|| CmdOut { stdout: "running\n".into(), stderr: String::new(), status: None }))
             .go(test_and_push);
         assert!(matches!(&r.result, Err(Progress::Stopped(_))), "{:?}", r.result);
     }
 
     #[test]
-    fn the_tests_run_with_the_configured_timeout_in_the_worktree_with_the_database() {
+    fn merge_runs_the_bazel_recipes() {
         let r = setup(batch(Some("0.38.0"))).go(test_and_push);
         assert_eq!(r.result, Ok(Tip(TIP.to_string())));
-        let test = r.cmd("just test");
-        assert_eq!(test.timeout, Duration::from_secs(180 * 60));
-        assert_eq!(test.cwd.as_deref(), Some(Path::new(W)));
-        assert!(test.env.contains(&("DATABASE_URL".to_string(), "postgres://u:p@127.0.0.1:55432/d".to_string())));
-        assert!(test.env.contains(&("RUSTFLAGS".to_string(), "-D warnings".to_string())));
+        for recipe in ["just test-host --config=ci", "just test-wasm --config=ci", "just format-check"] {
+            let cmd = r.cmd(recipe);
+            assert_eq!(cmd.timeout, Duration::from_secs(180 * 60), "{recipe}");
+            assert_eq!(cmd.cwd.as_deref(), Some(Path::new(W)), "{recipe}");
+            assert!(!cmd.env.iter().any(|(name, _)| name == "RUSTFLAGS"), "{recipe}: Bazel takes --config=ci");
+        }
+        for tests in ["just test-host --config=ci", "just test-wasm --config=ci"] {
+            assert!(r.cmd(tests).env.contains(&("DATABASE_URL".to_string(), "postgres://u:p@127.0.0.1:55432/d".to_string())), "{tests}");
+        }
         assert_eq!(r.cmd("just db").cwd.as_deref(), Some(Path::new("/m")));
         assert_eq!(r.cmd("npm ci").cwd.as_deref(), Some(Path::new("/w/integration/tests/e2e")));
-        assert_eq!(r.cmd("just format-check").cwd.as_deref(), Some(Path::new(W)));
         assert!(
             r.index("just db") < r.index("npm ci")
                 && r.index("npm ci") < r.index("git -C /w/integration log")
-                && r.index("just test") < r.index("just format-check")
+                && r.index("just test-host") < r.index("just test-wasm")
+                && r.index("just test-wasm") < r.index("just format-check")
         );
+    }
+
+    #[test]
+    fn a_failed_host_test_skips_the_wasm_tests_but_not_the_format_check() {
+        let r = setup(batch(Some("0.38.0")))
+            .over(|l| (l == "just test-host --config=ci").then(|| status(1, "test result: FAILED. 0 passed; 1 failed\n", "")))
+            .go(test_and_push);
+        assert!(matches!(&r.result, Err(Progress::Red(red)) if red.what.contains("just test-host")), "{:?}", r.result);
+        assert!(!r.has("just test-wasm") && r.has("just format-check"));
+        // The type-check of the wasm-only code is a failure of its own.
+        let r = setup(batch(Some("0.38.0")))
+            .over(|l| (l == "just test-wasm --config=ci").then(|| status(1, "error[E0308]: mismatched types\n", "")))
+            .go(test_and_push);
+        assert!(matches!(&r.result, Err(Progress::Red(red)) if red.what.contains("just test-wasm")), "{:?}", r.result);
+    }
+
+    #[test]
+    fn a_wasm_check_cut_off_with_no_failing_line_is_a_stop_that_names_it() {
+        let r = setup(batch(Some("0.38.0")))
+            .over(|l| (l == "just test-wasm --config=ci").then(|| CmdOut { stdout: "analyzing\n".into(), stderr: String::new(), status: None }))
+            .go(test_and_push);
+        let Err(p) = &r.result else { panic!("{:?}", r.result) };
+        let why = &stopped(p).why;
+        assert!(why.contains("just test-wasm") && why.contains("analyzing") && !why.contains("just test-host"), "{why}");
+        assert!(!r.has("git -C /w/integration push"));
+    }
+
+    #[test]
+    fn a_captured_bazel_failure_is_red() {
+        for (log, named) in [(include_str!("testdata/bazel-test-failure.log"), true), (include_str!("testdata/bazel-compile-error.log"), false)] {
+            let r = setup(batch(Some("0.38.0"))).over(move |l| (l == "just test-host --config=ci").then(|| status(1, log, ""))).go(test_and_push);
+            let Err(Progress::Red(red)) = &r.result else { panic!("{:?}", r.result) };
+            assert!(!named || red.what.contains("failed tests: "), "{}", red.what);
+        }
     }
 
     /// The notes and the commands they are around, leaving every other command out.
     fn noted(events: &Rc<RefCell<Vec<String>>>) -> Vec<String> {
-        let long = ["run just db", "run npm ci", "run just test", "run just format-check"];
+        let long = ["run just db", "run npm ci", "run just test-host --config=ci", "run just test-wasm --config=ci", "run just format-check"];
         events.borrow().iter().filter(|e| !e.starts_with("run ") || long.contains(&e.as_str())).cloned().collect()
     }
 
@@ -3110,7 +3148,13 @@ mod tests {
         let events = s.events.clone();
         assert_eq!(s.go(test_and_push).result, Ok(Tip(TIP.to_string())));
         let configured = 180 * 60;
-        let all = [around("just db", 900), around("npm ci", 900), around("just test", configured), around("just format-check", configured)];
+        let all = [
+            around("just db", 900),
+            around("npm ci", 900),
+            around("just test-host --config=ci", configured),
+            around("just test-wasm --config=ci", configured),
+            around("just format-check", configured),
+        ];
         assert_eq!(noted(&events), all.concat());
     }
 
@@ -3179,7 +3223,7 @@ mod tests {
     fn the_setup_and_test_commands_run_without_the_tokens_of_the_factory() {
         let r = setup(batch(Some("0.38.0"))).go(test_and_push);
         assert_eq!(r.result, Ok(Tip(TIP.to_string())));
-        for line in ["just db", "npm ci", "just test", "just format-check"] {
+        for line in ["just db", "npm ci", "just test-host --config=ci", "just test-wasm --config=ci", "just format-check"] {
             let removed = &r.cmd(line).env_remove;
             for name in ["GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "MCP_SENTINEL_TOKEN_NAME"] {
                 assert!(removed.contains(&name.to_string()), "{line} keeps {name}");
@@ -3200,7 +3244,7 @@ mod tests {
             let r = setup(batch(Some("0.38.0"))).over(move |l| l.contains(" log --first-parent").then(|| Recorder::ok(&log))).go(test_and_push);
             let Err(p) = &r.result else { panic!("{what}: {:?}", r.result) };
             assert_eq!(stopped(p).step, "step 5.2", "{what}");
-            assert!(!r.has("just test"), "{what}");
+            assert!(!r.has("just test-"), "{what}");
         }
         // The last line must start from `<start>`.
         let r = setup(batch(None))
@@ -3247,7 +3291,7 @@ mod tests {
         for a in &pushes[0].args {
             assert!(!a.contains("force") && a != "-f" && !a.starts_with('+') && !a.contains("main"), "{a}");
         }
-        assert!(r.index("just test") < r.index("git -C /w/integration push") && r.index("just format-check") < r.index("git -C /w/integration push"));
+        assert!(r.index("just test-wasm") < r.index("git -C /w/integration push") && r.index("just format-check") < r.index("git -C /w/integration push"));
     }
 
     // 5.7 to 5.9
@@ -3336,7 +3380,7 @@ mod tests {
         assert!(!format!("{stop:?}").contains(TOKEN), "{stop:?}");
         // Without the App's token nothing is opened.
         let none = setup(batch(Some("0.38.0")))
-            .over(|l| (l.starts_with("python3 ") && l.ends_with("token")).then(|| status(1, "", "no key")))
+            .over(|l| (l.starts_with("python3 ") && l.ends_with("app_token.py")).then(|| status(1, "", "no key")))
             .go(|env, b| open_pr(env, b, &Tip(TIP.to_string())));
         assert!(none.result.is_err() && !none.has("gh pr create"));
         // Anything but one PR URL is a stop.
@@ -3779,7 +3823,7 @@ mod tests {
 
     #[test]
     fn a_signal_during_the_test_run_pushes_nothing_and_is_no_broken_setup() {
-        let r = signalled_at(setup(batch(Some("0.38.0"))), "just test").go(test_and_push);
+        let r = signalled_at(setup(batch(Some("0.38.0"))), "just test-host --config=ci").go(test_and_push);
         let Err(Progress::Idle { why }) = &r.result else { panic!("{:?}", r.result) };
         assert!(why.contains("stopped by signal, nothing merged") && why.contains("nothing was pushed"), "{why}");
         assert!(!r.calls.iter().any(|c| c.contains(" push ") || c.starts_with("gh pr ")), "{:?}", r.calls);
@@ -4184,7 +4228,7 @@ mod tests {
     }
 
     fn nothing_changed(r: &Out<Progress>) {
-        for bad in ["git -C /m worktree add", "git -C /m worktree remove", "gh pr close", "python3 /m/.claude/factory/batch.py", "git -C /w/integration push"] {
+        for bad in ["git -C /m worktree add", "git -C /m worktree remove", "gh pr close", "python3 /f/scripts/batch.py", "git -C /w/integration push"] {
             assert!(!r.has(bad), "`{bad}` ran: {:?}", r.calls);
         }
     }
@@ -4250,7 +4294,7 @@ mod tests {
         let Progress::Merged(m) = &r.result else { panic!("{:?}", r.result) };
         assert_eq!((m.pr, m.version.as_str()), (B, "0.38.0"));
         assert_eq!(m.included.iter().map(|i| (i.pr, i.level)).collect::<Vec<_>>(), [(5, Level::Patch), (7, Level::Minor)]);
-        let batch_py = "python3 /m/.claude/factory/batch.py";
+        let batch_py = "python3 /f/scripts/batch.py";
         let add = r.index(&format!("git -C /m worktree add --detach {W} {START}"));
         let m5 = r.index(&format!("{batch_py} merge --repo {W} --head {} --message Merge #5 (CLM-1)", head('a')));
         let m7 = r.index(&format!("{batch_py} merge --repo {W} --head {} --message Merge #7", head('b')));
@@ -4406,7 +4450,7 @@ mod tests {
         assert_eq!(r.cmd("gh pr close").args, ["pr", "close", "49", "--repo", REPO, "--delete-branch"]);
         assert!(r.has(&format!("git -C /m worktree remove --force {W}")) && r.has("git -C /m branch -D integration/20261204-0900"));
         assert!(r.index("gh pr close") < r.index("git -C /m worktree remove"));
-        for bad in ["git -C /m worktree add", "python3 /m/.claude/factory/batch.py", "gh pr create", "just test"] {
+        for bad in ["git -C /m worktree add", "python3 /f/scripts/batch.py", "gh pr create", "just test-"] {
             assert!(!r.has(bad), "{bad}: {:?}", r.calls);
         }
         assert_eq!(store.lineage_for(OLD).unwrap().unwrap().rebuilds, 3, "a refused rebuild is not counted");

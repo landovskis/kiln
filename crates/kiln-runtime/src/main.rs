@@ -1286,8 +1286,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let base = std::fs::canonicalize(dir.path()).unwrap();
             let root = base.join("repo");
-            std::fs::create_dir_all(root.join(".claude/factory")).unwrap();
-            std::fs::write(root.join(".claude/factory/batch.py"), "# batch\n").unwrap();
+            std::fs::create_dir(&root).unwrap();
+            std::fs::create_dir_all(base.join("factory/scripts")).unwrap();
+            std::fs::write(base.join("factory/scripts/batch.py"), "# batch\n").unwrap();
             std::fs::create_dir(base.join("tmp")).unwrap();
             let token = base.join("token");
             std::fs::write(&token, "lin_api_key\n").unwrap();
@@ -1295,6 +1296,7 @@ mod tests {
             let mut cfg = shared::testutil::config(vec![]);
             cfg.allowed_authors = vec!["u-1".into()];
             cfg.main_checkout = root.clone();
+            cfg.factory_dir = base.join("factory");
             cfg.worktrees = base.join("w");
             cfg.db_path = base.join("state").join("kiln.db");
             cfg.tracker_token_file = token;
@@ -1465,11 +1467,14 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_without_batch_py_is_refused_by_the_self_check() {
+    fn a_factory_folder_without_batch_py_is_refused_by_the_self_check_which_names_it() {
         let w = MergeWorld::new(false);
-        std::fs::remove_file(w.root.join(".claude/factory/batch.py")).unwrap();
+        // The checkout holds no factory of its own, and is not asked for one.
+        assert!(!w.root.join(".claude").exists());
+        let script = w.cfg.factory_dir.join("scripts/batch.py");
+        std::fs::remove_file(&script).unwrap();
         let e = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![worktree_list(&w)]).result.unwrap_err();
-        assert!(e.contains("batch.py"), "{e}");
+        assert!(e.contains(&script.display().to_string()), "{e}");
     }
 
     #[test]
@@ -1480,11 +1485,12 @@ mod tests {
         assert!(main_dir_from("HEAD aaaa\n").is_err());
         // A relative path from git is not a main checkout.
         assert!(main_dir_from("worktree main\n").is_err());
-        // Run from a linked worktree, the pass still uses the main checkout git names.
-        let w = MergeWorld::new(false);
+        // Run from a linked worktree, a live pass still asks for the main checkout git names.
+        let w = MergeWorld::new(true);
         let elsewhere = w.dir.path().join("elsewhere");
-        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: true }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
-        assert!(ran.result.unwrap_err().contains("batch.py"), "the self-check looks in git's main checkout");
+        let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
+        let e = ran.result.unwrap_err();
+        assert!(e.contains(&elsewhere.display().to_string()), "{e}");
     }
 
     #[test]
@@ -1564,7 +1570,7 @@ mod tests {
 
     fn preflight_run(script: Vec<CmdOut>) -> (Result<(), String>, Vec<Cmd>) {
         let shell = Recorder::new(script);
-        let batch = merge::batch_cmd::BatchPy { shell: &shell, factory_dir: PathBuf::from("/m/.claude/factory") };
+        let batch = merge::batch_cmd::BatchPy { shell: &shell, scripts_dir: PathBuf::from("/f/scripts"), checkout: PathBuf::from("/m") };
         let result = preflight(&batch, &shell);
         let calls = shell.calls.borrow().clone();
         (result, calls)
@@ -1583,7 +1589,7 @@ mod tests {
         let (result, calls) = preflight_run(all_ok());
         assert_eq!(result, Ok(()));
         let lines: Vec<String> = calls.iter().map(cmd_line).collect();
-        assert!(lines[0].ends_with("factory.py token") && lines[1] == "gh auth status", "{lines:?}");
+        assert!(lines[0].ends_with("app_token.py") && lines[1] == "gh auth status", "{lines:?}");
         assert_eq!(&lines[2..], ["just --version", "npm --version", "docker info"]);
         // `gh auth status` is asked as the person.
         assert!(calls[1].env_remove.contains(&"GH_TOKEN".to_string()) && calls[1].env_remove.contains(&"GITHUB_TOKEN".to_string()));
@@ -1621,8 +1627,7 @@ mod tests {
     fn a_live_pass_run_from_a_linked_worktree_is_refused() {
         let w = MergeWorld::new(true);
         let elsewhere = w.dir.path().join("elsewhere");
-        std::fs::create_dir_all(elsewhere.join(".claude/factory")).unwrap();
-        std::fs::write(elsewhere.join(".claude/factory/batch.py"), "#\n").unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
         let ran = run_merge_in(&w, MergeCmd::Once { dry_run: false }, vec![Recorder::ok(&format!("worktree {}\n\n", elsewhere.display()))]);
         let e = ran.result.unwrap_err();
         assert!(e.contains("--root") && e.contains("main checkout"), "{e}");

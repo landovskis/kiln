@@ -11,6 +11,7 @@ build:
 # Every test of the workspace.
 test:
     cargo test --workspace
+    cd factory/cityloom/scripts/testdata/checkout && python3 -B -m unittest discover -s ../.. -p 'test_*.py'
 
 # kiln-core only: a file of another crate matches nothing here, so run `cargo mutants` itself for those.
 # For one file: `just mutants -f crates/kiln-core/src/claude.rs`
