@@ -7,8 +7,8 @@ legend right
   Every other step is done by Kiln or its agents.
   Each box is one loop pass. A pass never waits for a person: it ends, and a later pass
   carries on. The boxes are stacked for reading, not chained: they hand over only through the work item's tracker state (see states.puml).
-  Every move into a state a person must act on notifies that person, and notifies again
-  after the escalation time. "Handed back" always names its reason in a comment.
+  Every move into a state a person must act on assigns the work item to that person and mentions them, and reminds them
+  after the escalation time (4 hours). "Handed back" always names its reason in a comment.
   The red gate and the green gate are fixed programs, not models.
 endlegend
 
@@ -48,18 +48,17 @@ partition "Ideation" {
         endwhile
 
         while (Spec approved feature work item?)
-            :Break specification down into tasks;
+            :Break specification down into independent tasks (a chain of dependent changes is one task);
             while (task left?)
                 :Create a work item in To triage;
                 :Link task work item to the feature work item;
-                :Record the task's dependencies on other tasks;
             endwhile
             :Move feature work item to In delivery;
         endwhile
 
-        if (exploratory testing due on schedule?) then (yes)
+        if (daily exploratory testing due?) then (yes)
             :Create exploratory testing work item;
-            :Agent does exploratory testing against the product's test environment;
+            :Agent does exploratory testing against a sandbox build of main;
             note right: ends at its turn limit or time limit
             while (bug found?)
                 if (bug matches a work item in any state?) then (no)
@@ -120,13 +119,17 @@ partition "Plan" {
             if (Finding?) then (yes)
                 :Move work item to Handed back; <<stop>>
             else (no)
-                :Move work item to Plan review;
+                if (task of an approved specification?) then (yes)
+                    :Move work item to Plan approved;
+                else (no)
+                    :Move work item to Plan review;
+                endif
             endif
         endwhile
     stop
 }
 
-partition "Human gate: plan" {
+partition "Human gate: plan (items with no approved specification)" {
     start
         :Read Plan review work items;
         :Human reviews plan; <<human>>
@@ -140,8 +143,7 @@ partition "Human gate: plan" {
 
 partition "Implement" {
     start
-        :Read Plan approved items from issue tracker,
-        only those whose dependencies are merged to main;
+        :Read Plan approved items from issue tracker;
         while (Plan approved work item AND NOT in-progress limit reached?)
             :Move work item to In progress;
             :Create worktree and branch;
@@ -227,8 +229,15 @@ partition "Integrate" {
                     :Merge integration pull request as the person;
                     :Move every work item in the batch to Deploy;
                 else (no)
-                    :Move every work item in the batch to Handed back; <<stop>>
-                    :Record a stop; <<stop>>
+                    :Bisect the batch: re-run CI on subsets to find the items that break it;
+                    note right: bounded by the bisect limit
+                    if (culprit found?) then (yes)
+                        :Move the culprit work items to Handed back; <<stop>>
+                        :Close the integration pull request (the other items stay in Integrate for the next batch);
+                    else (no)
+                        :Move every work item in the batch to Handed back; <<stop>>
+                        :Record a stop; <<stop>>
+                    endif
                 endif
             endif
         endif

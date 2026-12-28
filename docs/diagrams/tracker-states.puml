@@ -6,13 +6,14 @@ hide stereotype
 legend right
   The tracker fixes a few state categories; Kiln's states are the tracker states inside them.
   Each box names the state and the loop that reads it. Amber waits for a person,
-  red is a hand-back or a failure, green is done. This mapping is a proposal (Q9 in the PRD).
+  red is a hand-back or a failure, green is done.
 endlegend
 
 package "Linear: Triage or Backlog\nJira: To Do" as todo {
     rectangle "To triage\n<size:10>read by Triage</size>" as s1
     rectangle "Needs revision\n<size:10>a person revises</size>" as s2 <<human>>
     rectangle "Bug review\n<size:10>a person judges the bug</size>" as s3 <<human>>
+    rectangle "Handed back\n<size:10>a person decides; the comment says why</size>" as s4 <<stop>>
 }
 
 package "Linear: Started\nJira: In Progress (feature requests)" as feature {
@@ -34,7 +35,6 @@ package "Linear: Started\nJira: In Progress (delivery)" as delivery {
     rectangle "Integrate\n<size:10>read by Integrate</size>" as d8
     rectangle "Deploy\n<size:10>read by Deploy</size>" as d9
     rectangle "Deploy failed\n<size:10>waits for its fix work item</size>" as d10 <<stop>>
-    rectangle "Handed back\n<size:10>a person decides; the comment says why</size>" as d11 <<stop>>
 }
 
 package "Linear: Completed\nJira: Done" as completed {
@@ -52,6 +52,7 @@ c1 -[hidden]down-> x1
 
 s1 -[hidden]down-> s2
 s2 -[hidden]down-> s3
+s3 -[hidden]down-> s4
 f1 -[hidden]down-> f2
 f2 -[hidden]down-> f3
 f3 -[hidden]down-> f4
@@ -65,5 +66,4 @@ d6 -[hidden]down-> d7
 d7 -[hidden]down-> d8
 d8 -[hidden]down-> d9
 d9 -[hidden]down-> d10
-d10 -[hidden]down-> d11
 @enduml

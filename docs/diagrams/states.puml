@@ -20,7 +20,8 @@ ToTriage --> Planning : triage passes
 ToTriage --> NeedsRevision : triage finding
 NeedsRevision --> ToTriage : human revises
 
-Planning --> PlanReview : plan has no findings
+Planning --> PlanReview : plan has no findings, and the work item\nhas no approved specification
+Planning --> PlanApproved : plan has no findings, and the task has\nan approved specification
 Planning --> HandedBack : finding left at loop limit
 PlanReview --> PlanApproved : human approves plan
 PlanReview --> Planning : human requests changes
@@ -36,7 +37,8 @@ PRApproval --> Integrate : a person other than the author approves the PR head
 PRApproval --> Reviewing : human requests changes
 
 Integrate --> Deploy : integration PR merged to main
-Integrate --> HandedBack : head changed, conflict, or CI fails (a stop is recorded)
+Integrate --> HandedBack : head changed, conflict, or it breaks CI;\nthe whole batch and a stop if the culprit is not found
+Integrate --> Integrate : batch bisected; the other items retry in the next batch
 
 Deploy --> Done : pipeline and health probe pass
 Deploy --> DeployFailed : pipeline or probe fails, or times out (a stop is recorded)
