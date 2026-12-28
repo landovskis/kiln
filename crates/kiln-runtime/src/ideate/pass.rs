@@ -287,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn room_is_max_open_minus_open_and_max_lowers_it_never_raises_it() {
+    fn room_is_max_open_minus_open() {
         let answer = Reply::Done(vec![p("One"), p("Two"), p("Three"), p("Four")]);
         let (report, station, creator) = go(world(proposed(2), answer), opts());
         assert_eq!(station.calls.borrow()[0].0, 3);
