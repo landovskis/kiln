@@ -743,16 +743,14 @@ pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkIte
     };
     let scope = Scope::new(env.cfg, opts.project.as_deref(), opts.issue.as_deref());
     let (working, waits) = (&env.cfg.place.working, &env.cfg.place.wait_labels);
-    let mut listed = match queue.working_items(team, working) {
+    release_held(env, queue, history, team, &scope, opts.dry_run, &mut report);
+    let listed = match queue.working_items(team, working) {
         Ok(listed) => listed,
         Err(e) => {
             report.errors.push(format!("the issues in {working} could not be listed: {e}"));
             return report;
         }
     };
-    for w in listed.iter_mut().filter(|w| scope.admits(&w.identifier, w.project_id.as_deref())) {
-        release_from_handed_back(env, history, w, opts.dry_run, &mut report);
-    }
     let feasible = listed.into_iter().filter(|w| {
         w.labels.contains(&env.cfg.feasible_label) && !w.labels.iter().any(|l| waits.contains(l)) && scope.admits(&w.identifier, w.project_id.as_deref())
     });
@@ -786,15 +784,40 @@ pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkIte
     report
 }
 
-/// Removes the wait labels of a work item a trusted person moved out of Handed Back: the move is the answer. An
-/// unreadable history changes nothing and is noted in the report; so is a label that could not be removed.
-fn release_from_handed_back(env: &IntakeEnv, history: &dyn WorkItemHistory, w: &mut WorkingIssue, dry_run: bool, report: &mut IntakeReport) {
+/// Removes the wait labels of the work items a trusted person moved out of Handed Back: the move is the answer. The
+/// working, intake, fallback and review states are read, the states a person moves a handed-back item to; an item in
+/// Handed Back is in none of them. An unreadable history or listing changes nothing and is noted in the report.
+fn release_held(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkItemHistory, team: &str, scope: &Scope, dry_run: bool, report: &mut IntakeReport) {
     let place = &env.cfg.place;
-    let Some(handed_back) = &place.handed_back else { return };
-    if !w.labels.iter().any(|l| place.wait_labels.contains(l)) {
+    if place.handed_back.is_none() {
         return;
     }
-    let id = &w.identifier;
+    let held = |labels: &[String]| labels.iter().any(|l| place.wait_labels.contains(l));
+    match queue.working_items(team, &place.working) {
+        Ok(items) => {
+            for w in items.into_iter().filter(|w| held(&w.labels) && scope.admits(&w.identifier, w.project_id.as_deref())) {
+                release(env, history, &w.identifier, w.labels, dry_run, report);
+            }
+        }
+        Err(e) => report.errors.push(format!("the issues in {} could not be listed: {e}", place.working)),
+    }
+    for state in std::iter::once(&place.intake).chain(&place.fallback).chain(std::iter::once(&place.review)) {
+        match queue.candidates(team, state) {
+            Ok(found) => {
+                // Linear's filter also matches a state's type; only the exact name is the state.
+                for c in found.into_iter().filter(|c| &c.status == state && held(&c.labels) && scope.admits(&c.identifier, c.project_id.as_deref())) {
+                    release(env, history, &c.identifier, c.labels, dry_run, report);
+                }
+            }
+            Err(e) => report.errors.push(format!("the issues in {state} could not be listed: {e}")),
+        }
+    }
+}
+
+/// One work item, not in Handed Back, with its labels.
+fn release(env: &IntakeEnv, history: &dyn WorkItemHistory, id: &str, labels: Vec<String>, dry_run: bool, report: &mut IntakeReport) {
+    let place = &env.cfg.place;
+    let Some(handed_back) = &place.handed_back else { return };
     let events = match history.history(id) {
         Ok(events) => events,
         Err(e) => {
@@ -802,17 +825,13 @@ fn release_from_handed_back(env: &IntakeEnv, history: &dyn WorkItemHistory, w: &
             return;
         }
     };
-    let clear = labels_to_clear(&events, &w.labels, &place.wait_labels, handed_back, &|author| env.trust.allows(author));
-    for label in clear {
+    for label in labels_to_clear(&events, &labels, &place.wait_labels, handed_back, &|author| env.trust.allows(author)) {
         if dry_run {
             report.lines.push(format!("{id}: would remove {label} (a person moved it out of {handed_back})"));
             continue;
         }
         match env.writer.remove_label(id, &label) {
-            Ok(()) => {
-                w.labels.retain(|l| l != &label);
-                report.lines.push(format!("{id}: removed {label} (a person moved it out of {handed_back})"));
-            }
+            Ok(()) => report.lines.push(format!("{id}: removed {label} (a person moved it out of {handed_back})")),
             Err(e) => report.errors.push(format!("{id}: the label {label} could not be removed: {e}")),
         }
     }
@@ -2469,7 +2488,12 @@ mod tests {
             actor: Actor { id: TRUSTED.to_string(), kind },
             change: Change::State { from: Some(from.into()), to: to.into() },
         };
-        vec![event(1, kiln_core::history::ActorKind::Bot, "In Progress", "Handed Back"), event(2, who, "Handed Back", "In Progress")]
+        let label = HistoryEvent {
+            at: 1,
+            actor: Actor { id: TRUSTED.to_string(), kind: kiln_core::history::ActorKind::Bot },
+            change: Change::LabelAdded("S-needs-review".into()),
+        };
+        vec![label, event(1, kiln_core::history::ActorKind::Bot, "In Progress", "Handed Back"), event(2, who, "Handed Back", "In Progress")]
     }
 
     fn released_cfg() -> Config {
@@ -2494,6 +2518,61 @@ mod tests {
         assert_eq!(got.writes.first().map(String::as_str), Some("unlabel CLM-1 S-needs-review"), "{:?}", got.writes);
         assert!(got.report.errors.is_empty(), "{:?}", got.report.errors);
         assert!(got.report.lines.iter().any(|l| l.contains("CLM-1") && l.contains("S-needs-review")), "{:?}", got.report.lines);
+    }
+
+    /// A plan pass whose only waiting item, CLM-1, sits in `state` with the wait label and was moved there by a trusted
+    /// person; answers the writes.
+    fn released_in(state: &str) -> Vec<String> {
+        let mut history = FakeHistory::default();
+        history.by_item.insert("CLM-1".into(), Ok(person_moved_it_out(kiln_core::history::ActorKind::Person)));
+        let mut q = FakeQueue::new(vec![vec![]]);
+        let held = cand(1, state, &["S-needs-review"]);
+        if state == "Todo" {
+            q.intake = RefCell::new(vec![vec![held]].into());
+        } else {
+            q.by_state.insert(state.to_string(), vec![held]);
+        }
+        let got = plan_pass_with(released_cfg(), &history, q, vec![], vec![], IntakeOpts::default());
+        assert!(got.report.errors.is_empty(), "{:?}", got.report.errors);
+        got.writes
+    }
+
+    #[test]
+    fn the_plan_pass_releases_an_item_a_person_moved_back_to_the_intake_state() {
+        assert_eq!(released_in("Todo"), ["unlabel CLM-1 S-needs-review"]);
+    }
+
+    #[test]
+    fn the_plan_pass_releases_an_item_a_person_moved_back_to_a_fallback_state() {
+        assert_eq!(released_in("Backlog"), ["unlabel CLM-1 S-needs-review"]);
+    }
+
+    #[test]
+    fn the_plan_pass_releases_an_item_a_person_moved_back_to_the_review_state() {
+        assert_eq!(released_in("In Review"), ["unlabel CLM-1 S-needs-review"]);
+    }
+
+    #[test]
+    fn the_plan_pass_keeps_a_label_added_after_the_person_moved_the_item_out() {
+        let mut history = FakeHistory::default();
+        let mut events = person_moved_it_out(kiln_core::history::ActorKind::Person);
+        events.push(kiln_core::history::HistoryEvent {
+            at: 3,
+            actor: kiln_core::history::Actor { id: TRUSTED.to_string(), kind: kiln_core::history::ActorKind::Bot },
+            change: kiln_core::history::Change::LabelAdded("S-needs-review".into()),
+        });
+        history.by_item.insert("CLM-1".into(), Ok(events));
+        let got = plan_pass_with(released_cfg(), &history, waiting_queue(), vec![], vec![], IntakeOpts::default());
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+    }
+
+    #[test]
+    fn a_dry_plan_pass_says_what_it_would_release_and_writes_nothing() {
+        let mut history = FakeHistory::default();
+        history.by_item.insert("CLM-1".into(), Ok(person_moved_it_out(kiln_core::history::ActorKind::Person)));
+        let got = plan_pass_with(released_cfg(), &history, waiting_queue(), vec![], vec![], IntakeOpts { dry_run: true, ..Default::default() });
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert!(got.report.lines.iter().any(|l| l.contains("would remove S-needs-review")), "{:?}", got.report.lines);
     }
 
     #[test]

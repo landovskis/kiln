@@ -2,7 +2,7 @@
 //!
 //! `labels_to_clear` does no I/O: it takes the history a tracker part read, oldest first.
 
-use kiln_core::history::{ActorKind, HistoryEvent, entered_at, last_move_out_of};
+use kiln_core::history::{ActorKind, Change, HistoryEvent, entered_at, last_move_out_of};
 use kiln_core::place::PlaceConfig;
 use kiln_core::tracker::WorkItemWriter;
 
@@ -14,7 +14,10 @@ pub(crate) fn enter_handed_back(writer: &dyn WorkItemWriter, place: &PlaceConfig
 }
 
 /// The wait labels among `labels_now` to remove: those of a work item that is out of `handed_back` now, whose latest
-/// move out came after its latest entry and was made by a person `trusted` says is trusted. A work item still in it,
+/// move out came after its latest entry and was made by a person `trusted` says is trusted, and only the labels whose
+/// latest addition came before that move: a label added later is held for a new reason, and a label with no addition
+/// in the history cannot be told, so both stay. The caller lists only work items that are not in `handed_back` now:
+/// the rule reads the history, not the current state. A work item still in it,
 /// one with no entry into it, or one moved out by a bot, an app, an unknown actor or an untrusted person keeps its
 /// labels: nothing is guessed.
 pub(crate) fn labels_to_clear(
@@ -29,13 +32,17 @@ pub(crate) fn labels_to_clear(
     if out.at <= entered || out.actor.kind != ActorKind::Person || !trusted(&out.actor.id) {
         return vec![];
     }
-    wait_labels.iter().filter(|w| labels_now.contains(w)).cloned().collect()
+    let added_before_exit = |label: &String| {
+        let latest = events.iter().rev().find(|e| matches!(&e.change, Change::LabelAdded(l) if l == label));
+        latest.is_some_and(|e| e.at < out.at)
+    };
+    wait_labels.iter().filter(|w| labels_now.contains(w) && added_before_exit(w)).cloned().collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiln_core::history::{Actor, Change};
+    use kiln_core::history::Actor;
     use kiln_core::tracker::SourceError;
     use std::cell::RefCell;
 
@@ -98,6 +105,10 @@ mod tests {
         HistoryEvent { at, actor: by, change: Change::State { from: from.map(str::to_string), to: to.to_string() } }
     }
 
+    fn added(at: i64, name: &str) -> HistoryEvent {
+        HistoryEvent { at, actor: actor(ActorKind::Bot), change: Change::LabelAdded(name.to_string()) }
+    }
+
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
@@ -108,8 +119,41 @@ mod tests {
 
     #[test]
     fn labels_to_clear_names_wait_labels_when_a_trusted_person_moved_it_out() {
-        let ev = [moved(1, actor(ActorKind::Bot), Some("In Progress"), "Handed Back"), moved(2, actor(ActorKind::Person), Some("Handed Back"), "In Progress")];
+        let ev = [
+            added(1, "needs-review"),
+            moved(1, actor(ActorKind::Bot), Some("In Progress"), "Handed Back"),
+            moved(2, actor(ActorKind::Person), Some("Handed Back"), "In Progress"),
+        ];
         assert_eq!(clear(&ev, true), ["needs-review"]);
+    }
+
+    #[test]
+    fn labels_to_clear_keeps_a_label_added_after_the_move_out() {
+        let ev = [
+            added(1, "needs-review"),
+            moved(1, actor(ActorKind::Bot), Some("In Progress"), "Handed Back"),
+            moved(2, actor(ActorKind::Person), Some("Handed Back"), "In Progress"),
+            added(3, "needs-review"),
+        ];
+        assert!(clear(&ev, true).is_empty());
+    }
+
+    #[test]
+    fn labels_to_clear_keeps_a_label_with_no_add_in_the_history() {
+        let ev = [moved(1, actor(ActorKind::Bot), Some("In Progress"), "Handed Back"), moved(2, actor(ActorKind::Person), Some("Handed Back"), "In Progress")];
+        assert!(clear(&ev, true).is_empty());
+    }
+
+    #[test]
+    fn labels_to_clear_clears_only_the_labels_added_before_the_move_out() {
+        let ev = [
+            added(1, "needs-review"),
+            moved(1, actor(ActorKind::Bot), Some("In Progress"), "Handed Back"),
+            moved(2, actor(ActorKind::Person), Some("Handed Back"), "In Progress"),
+            added(3, "blocked"),
+        ];
+        let now = strings(&["needs-review", "blocked"]);
+        assert_eq!(labels_to_clear(&ev, &now, &strings(&["needs-review", "blocked"]), "Handed Back", &|_| true), ["needs-review"]);
     }
 
     #[test]
