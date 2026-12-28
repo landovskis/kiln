@@ -91,8 +91,8 @@ pub struct Config {
     pub workspace: Option<WorkspaceConfig>,
     pub db_path: PathBuf,
     pub tracker_token_file: PathBuf,
-    /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
-    /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
+    /// The optional `[runner]` section, checked as a whole: what only reads and reports never
+    /// looks at it, so a problem here is held until a station asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
     /// The optional `[deploy]` section, held the same way as `runner`: only the deploy loop asks for it.
     pub deploy: Result<DeployConfig, Vec<String>>,
@@ -122,9 +122,9 @@ pub struct Config {
     /// `linear.states.*` and the triage state (blank when a name is missing).
     pub states: StateNames,
     /// The optional `[implement]` section together with the factory keys the implement loop needs, held the same way
-    /// as `merge`: only the implement loop asks for it, so a problem in either never stops another command loading.
+    /// as `merge`: only the implement loop asks for it, so a problem in either never stops the rest of the file loading.
     pub implement: Result<ImplementConfig, Vec<String>>,
-    /// `[daemon]`, defaults applied. Held like `merge`: only the daemon asks, so a bad key never stops another command loading.
+    /// `[daemon]`, defaults applied. Held like `merge`: only the daemon asks, so a bad key never stops the rest of the file loading.
     pub daemon: Result<DaemonConfig, Vec<String>>,
     /// `[hooks]`, `None` when the section is absent (no receiver).
     pub hooks: Result<Option<HooksConfig>, Vec<String>>,

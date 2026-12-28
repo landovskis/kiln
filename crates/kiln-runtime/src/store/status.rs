@@ -1,4 +1,4 @@
-//! What the silent-source warning and the daemon keep in the database: each webhook source's quiet state
+//! What the daemon and its silent-source warning keep in the database: each webhook source's quiet state
 //! (`hook_sources`), the daemon's own facts (`daemon_meta`) and the count of unfinished wake-ups. Nothing here holds
 //! a payload, a secret or a webhook address.
 
@@ -25,7 +25,7 @@ pub struct HookSourceRow {
 
 impl Store {
     /// Opens an existing database for reading only: it creates no folder or file, does no schema work and cannot
-    /// write. A missing file is an error. the daemon keep uses it, so it changes nothing, running daemon or not.
+    /// write. A missing file is an error. Tests look at a running daemon through it without changing anything.
     #[cfg(test)]
     pub fn open_read_only(path: &Path) -> Result<Store, StoreError> {
         if !path.is_file() {

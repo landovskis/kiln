@@ -22,7 +22,7 @@ use crate::{
 /// Whether a run acts or only looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// What the command does today, given its flags and the owner check.
+    /// The loop acts, if its own refusal function allows it.
     Live,
     /// A dry run, whatever the owner: nothing is changed.
     DryRun,
@@ -48,7 +48,7 @@ pub struct LoopArgs {
     pub root: PathBuf,
 }
 
-/// Why a merge command may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
+/// Why a merge pass may not run, or `Ok`. A live pass needs `[merge] enabled = true`; a dry run does not (it takes
 /// no lock, opens no database and runs no command with an effect).
 pub(crate) fn merge_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     if dry_run {
@@ -146,7 +146,7 @@ pub(crate) fn finish_merge_pass(
     ok
 }
 
-/// What the merge commands touch outside the repository's files: the real ones from `run_merge`, fakes in the tests.
+/// What a merge pass touches outside the repository's files: the real ones, or fakes in the tests.
 pub(crate) struct MergeDeps<'a, R: github::GhRunner> {
     pub(crate) linear_url: &'a str,
     /// A fresh `gh` runner for each reader the pass builds.

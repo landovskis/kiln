@@ -816,7 +816,9 @@ You run every step.
    - Linear: a webhook for the team Cityloom. URL `https://<public hostname>/hooks/linear`, the Linear secret, resources:
      issues and comments.
 4. **Dry run.** `kiln-runtime --dry-run --config <kiln.toml> --root <main checkout>` and watch its output. A bad `[daemon]`
-   or `[hooks]` key stops it, and it says which loops it does not run and why. Every loop runs in its own dry-run mode,
+   or `[hooks]` key stops it. A dry run does not check the loops' switches or `[sandbox]`: a live daemon says at start-up
+   which loops it does not run and why, and refuses a sandbox pass when the sandboxes' infrastructure is not ready. Every
+   configured loop runs in its own dry-run mode,
    enabled or not, so nothing is written to Linear, GitHub or git. Trigger a few events (comment on an issue, push a
    branch) and read the `hook ...` lines. Stop it with Ctrl-C or SIGTERM.
 5. **Capture, once.** Set `capture = true` in `[hooks]` and restart the dry run. The receiver keeps the latest verified body of

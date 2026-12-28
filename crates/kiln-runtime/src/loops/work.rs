@@ -21,7 +21,7 @@ use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
 use crate::{gates::faults, git::github, intake::station_host, sandbox};
 
-/// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
+/// What a run of intake or implement may work on. Both `None` is every issue the loop reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Restrict {
     /// Only issues of the project with this Linear project id.
@@ -55,8 +55,7 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
 }
 
 /// One intake pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
-/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
-/// the issues taken from the queue.
+/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both.
 ///
 /// `changed` is true when a live pass took, planned or handed back an issue.
 pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
@@ -71,8 +70,7 @@ pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn 
 }
 
 /// One plan pass, as [`run_intake_loop`] runs an intake pass and in the same repository (the product's primary): it
-/// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`; `max`
-/// bounds the items planned.
+/// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`.
 pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     let opts = IntakeOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
@@ -203,8 +201,7 @@ fn intake_pass_once(
 }
 
 /// One implement pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
-/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
-/// the issues worked.
+/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both.
 ///
 /// `changed` is true when a live pass moved an issue at least one step or handed one back.
 pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {

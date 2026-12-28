@@ -36,7 +36,7 @@ use loops::{
 
 const USAGE: &str = "usage: kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]";
 
-/// The exit code of a station command that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
+/// The exit code of a sandboxed run that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
 
 /// The live site the deploy loop probes (`.claude/agents/deploy.md`, step 3).
@@ -157,7 +157,7 @@ pub(crate) fn plan_refusal(cfg: &Config, dry_run: bool) -> Result<(), String> {
     }
 }
 
-/// The exit code of a command: 130 when Ctrl-C or SIGTERM ended it, whatever it answered; else 0 (finished), 1
+/// The exit code of a run: 130 when Ctrl-C or SIGTERM ended it, whatever it answered; else 0 (finished), 1
 /// (errors or a stopped batch) or 2 (refused, usage).
 fn exit_code(result: &Result<bool, String>, interrupted: bool) -> u8 {
     match (interrupted, result) {
@@ -352,7 +352,7 @@ fn run(args: &[String]) -> Result<bool, String> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = run(&args);
-    // Set only by the handlers a station or merge command installs: the run was ended by Ctrl-C or SIGTERM, and its
+    // Set only by the handlers a sandboxed run installs: the run was ended by Ctrl-C or SIGTERM, and its
     // sandbox was removed on the way out.
     let interrupted = sandbox::interrupted();
     match &result {

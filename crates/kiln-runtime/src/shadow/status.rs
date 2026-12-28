@@ -84,6 +84,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn utc_time_is_civil_time() {
+        assert_eq!(utc_time(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(utc_time(951_782_400), "2000-02-29 00:00:00 UTC");
+        assert_eq!(utc_time(1_796_205_600), "2026-12-02 10:00:00 UTC");
+    }
+
+    #[test]
     fn status_shows_the_last_intake_pass() {
         assert_eq!(last_intake_pass_line(None), "Kiln intake · no pass has run yet");
         let pass = IntakePass { started_at: 1_796_205_600, ended_at: 1_796_205_725, taken: 2, planned: 1, handed_back: 1, stopped_on: None };

@@ -179,7 +179,7 @@ pub(crate) fn ideate_each_product(
 }
 
 /// One ideate pass over every product against the real Linear, Docker sandboxes, git and clock, written to `out` and `err`.
-/// `Mode::DryRun` takes no lock, opens no database and needs no `enabled`; `max` lowers the room for proposals.
+/// `Mode::DryRun` takes no lock, opens no database and needs no `enabled`.
 ///
 /// `changed` is true when a live pass created an issue.
 pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {

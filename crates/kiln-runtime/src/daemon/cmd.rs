@@ -684,12 +684,6 @@ pub fn assemble(opts: AssembleOpts) -> Result<Daemon, StartError> {
     Ok(Daemon { stop, disarm, notify, slots, receiver, loops_running, workers, scheduler, watchdog, _supervisor: supervisor, _lock: lock })
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// status
-
-// ---------------------------------------------------------------------------------------------------------------
-// check
-
 #[cfg(test)]
 mod tests {
     use crate::shared::shell::Recorder as FakeShell;
@@ -1223,7 +1217,7 @@ mod tests {
         let daemon = start(&rig, &[LoopKind::Merge], runner);
         assert!(rig.log().contains("merge loop's lock is held"), "{}", rig.log());
         wait_until("the first busy answer", || tried.load(Ordering::SeqCst) >= 1);
-        assert_eq!(ran.load(Ordering::SeqCst), 0, "the daemon ran the loop beside the once command");
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "the daemon ran the loop beside the lock holder");
         let store = Store::open_read_only(&db).unwrap();
         assert_eq!(store.unfinished_wakeups(LoopKind::Merge).unwrap(), 1, "the wake-up was put back, not dropped");
         drop(held);
@@ -1403,10 +1397,18 @@ mod tests {
         });
     }
 
-    // --- status
-
     fn project(id: &str) -> crate::config::ProjectConfig {
         crate::config::ProjectConfig { name: id.to_uppercase(), tracker_project_id: id.to_string(), team: "T".to_string(), paused: false }
+    }
+
+    #[test]
+    fn a_bad_daemon_or_hooks_section_stops_the_daemon_from_starting() {
+        let mut cfg = testutil::config(vec![project("p1")]);
+        cfg.daemon = Err(vec!["daemon.colour is not a setting".into()]);
+        assert_eq!(sections(&cfg).unwrap_err(), "the daemon will not start: [daemon] has problems:\n  daemon.colour is not a setting");
+        cfg.daemon = Ok(DaemonConfig::default());
+        cfg.hooks = Err(vec!["hooks.public_host is missing".into()]);
+        assert_eq!(sections(&cfg).unwrap_err(), "the daemon will not start: [hooks] has problems:\n  hooks.public_host is missing");
     }
 
     #[test]
@@ -1433,8 +1435,6 @@ mod tests {
         assert!(load_each(&roots, &none, &mut Vec::new()).unwrap_err().contains("boom"));
         assert_eq!(load_each(&roots[..1], &none, &mut Vec::new()).unwrap_err(), "boom", "one root: the error as it is");
     }
-
-    // --- check
 
     #[test]
     fn the_launchd_example_waits_longer_than_the_grace_period_before_it_kills() {
