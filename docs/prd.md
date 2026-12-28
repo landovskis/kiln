@@ -3,13 +3,27 @@
 - **Status:** draft
 - **Owner:** the factory's owner
 - **Created:** 2026-12-28
-- **Related:** `docs/design.md` describes Kiln as built. This PRD says what Kiln is to do end to end; where the two differ
-  (ideation, the pull request walkthrough, exploratory testing), the PRD is the target.
+- **Related:** `docs/design.md` describes Kiln as built; `docs/coordinator.md` is the operator's guide.
 
 ## Objective
 
 Cut the time from an idea to a deployed change, without removing the people who must decide. Agents do the work between the
 decisions; people make the decisions.
+
+## What exists and what is new
+
+Built (see `docs/design.md`): triage, planning, implementation with the red and green gates, review, evidence, the pull
+request, the merge of a batch only after a person approves a PR head, the deploy watch, and ideate proposals.
+
+New in this PRD, each to be specified in a note under `docs/superpowers/specs/` before it is built, as `docs/design.md`
+requires:
+
+- ideation from a human's request (questions, PRD, specification, task breakdown) and exploratory testing;
+- a person's approval of the plan, and of the specification;
+- the guided walkthrough on the pull request;
+- notifying the person a state waits for, and escalating;
+- the hand-back, stop and cancel rules, as the flow and state diagrams define them;
+- the lead time and guardrail measures.
 
 ## Target users
 
@@ -19,31 +33,44 @@ decisions; people make the decisions.
 
 ## Success metrics
 
+The unit is the **request**: a feature work item made from a human's request (its lead time covers its tasks), or a
+standalone work item (a bug, a fix) on its own. A cancelled work item is not counted.
+
 | Goal | Metric | Target |
 | ---- | ------ | ------ |
-| Speed up development | Lead time: from a human's request reaching ideation (or an exploratory testing work item being created) to the work item reaching Done. Median over a month. | < 1 day |
-| Show where the time goes | Human wait time: the share of lead time a work item spends in a state waiting for a person (Plan review, PR approval, Handed back, or an unanswered question). Reported beside lead time. | Reported, no target |
-| Speed is not bought with quality | Hand-back rate: the share of work items that reach Handed back at least once. | Set after the baseline (Q1) |
-| Speed is not bought with quality | Change failure rate: the share of deployed batches that fail the pipeline or the health probe. | Set after the baseline (Q1) |
-| No gate is skipped | Merges to main of a pull request head no person approved. | 0 |
+| Speed up development | Lead time: from the request's work item being created to its being Done (a feature is Done when every task is Done or Cancelled). Median per month. | < 1 day |
+| Show where the time goes | Human wait time: the share of lead time spent in a state a person must act on. Reported beside lead time. | Reported, no target |
+| Speed is not bought with quality | Change failure rate: the share of deployed batches that fail the pipeline or probe, or that have a valid bug or an Urgent fix work item linked to them within 7 days. | Set after the baseline (Q1) |
+| Limits are not loosened to look good | Hand-back rate, with its reasons, and every change to a limit's value. Reported, not targeted: a hand-back is the safety valve. | Reported, no target |
+| No gate is skipped | Merges to main of an integration pull request holding a head no person other than its author approved. | 0 |
+
+Every request has a record from its first moment (the feature work item is created when the request is received), so lead
+time is computable from recorded state changes, including the ideation stage.
 
 ## Assumptions
 
 - The product's work is tracked in an issue tracker with states Kiln can read and write (Linear in milestone 1, Jira in
-  milestone 2).
+  milestone 2). The tracker's existing `Proposed` state is the ideate loop's output, which no loop reads; the flow's
+  first state is `To triage`.
 - The code host is GitHub. GitLab merge requests are out of scope (Q2).
 - The served repository has CI, a deploy pipeline triggered by a merge to main, and a health probe.
-- A person is available to answer within the day. Lead time counts their wait, so slow humans slow the line.
-- Agents run in sandboxes. A branch written by an agent is untrusted code.
+- A person is reachable. Lead time counts their wait, so slow people slow the line; R12 makes the wait visible.
+- Agents run in sandboxes, and a branch an agent wrote is untrusted code. Security and privacy follow `docs/design.md`.
 
 ## Milestones
 
-No dates are set yet.
+No dates are set yet. Milestone 1 is staged so that each stage can finish on its own.
 
 ### Milestone 1: End-to-end flow with Linear
 
-Exit: one work item goes from a human's request in ideation to Done on Linear and GitHub, through every gate in
-[the flow](./diagrams/flow.puml), and its lead time and human wait time are reported.
+- **Stage 1, the delivery line** (`To triage` to Done): plan approval, the walkthrough, the stop rules, the Cancelled and
+  Deploy failed states, and notification. Exit: one work item goes through every gate on Linear and GitHub, and its lead
+  time and human wait time are reported.
+- **Stage 2, ideation:** a human's request to tasks in `To triage`. Exit: one request reaches In delivery.
+- **Stage 3, exploratory testing:** a scheduled run files bugs in `Bug review`. Exit: one run's bugs are judged.
+
+The < 1 day target is judged on the monthly median once there are enough work items to read it; the milestone's exit
+needs only that the metric is reported.
 
 ### Milestone 2: End-to-end flow with Jira
 
@@ -53,30 +80,33 @@ Exit: the same, on Jira. Needs the tracker to be a configuration choice, which i
 
 | ID | Requirement | User story | Importance | Acceptance criteria | Work item |
 | -- | ----------- | ---------- | ---------- | ------------------- | --------- |
-| R1 | Tracking in issue tracker | As a product owner, I want the work taken from the product's issue tracker | High | Every work item the flow touches is in the tracker; its state matches [the state diagram](./diagrams/states.puml) at every moment. | |
-| R2 | Reviewable in Git forge | As a software engineer, I want to review the work as a pull request | High | Every change reaches main only through a pull request that a person approved at its current head. | |
-| R3 | End-to-end flow | As a software engineer, I want the work to go from ideation to deploy with the human gates of R5 | High | One work item completes the whole flow with no step done by hand other than the gates. | |
-| R4 | Guided walkthrough of the pull request | As a software engineer, I want a guided walkthrough to orient myself in the pull request | Medium | The pull request carries a walkthrough (what changed, in what order to read it, the evidence) before it reaches PR approval. | |
-| R5 | Human gates | As a software engineer, I want a person to decide at the points where a wrong decision is costly | High | The flow stops for a person at: specification approval, plan approval, pull request approval, bug validity, and every Handed back item. Nothing moves past a gate until a person acts. | |
-| R6 | Bounded loops | As a software engineer, I want every agent loop to end | High | Every loop has a limit. A work item that reaches a limit with findings or failures is Handed back with the reason in a comment, never advanced. | |
-| R7 | Safe agent work | As a software engineer, I want agent-written code kept from harming the host or its own tests | High | Agent turns run in a sandbox. A work item is Handed back if the new tests were never red, or if the implementer changed a test file. | |
-| R8 | Failure handling | As a software engineer, I want a failed integration or deploy to stop the line and tell me | High | A conflict, a changed head, failing integration tests, or a failed deploy or probe hands back every affected work item and, for a deploy, files a fix work item. | |
+| R1 | Tracking in issue tracker | As a product owner, I want the work taken from the product's issue tracker | High | Every work item the flow touches is in the tracker, from the request's first moment; its state matches [the state diagram](./diagrams/states.puml). | |
+| R2 | Reviewable in Git forge | As a software engineer, I want to review the work as a pull request | High | Every change reaches main only through an integration pull request whose batched heads a person other than their author approved, and whose CI passed. | |
+| R3 | End-to-end flow | As a software engineer, I want the work to go from ideation to deploy with the human gates of R5 | High | One request completes the whole flow with no step done by hand other than the gates. | |
+| R4 | Guided walkthrough of the pull request | As a software engineer, I want a guided walkthrough to orient myself in the pull request | High | The pull request carries a walkthrough (what changed, in what order to read it, the evidence) before it reaches PR approval. | |
+| R5 | Human gates | As a software engineer, I want a person to decide where a wrong decision is costly | High | The flow waits for a person at: answers to the agent's questions, specification approval, plan approval, pull request approval, bug validity, and every Handed back item. Nothing passes a gate until a person acts. | |
+| R6 | Bounded loops and waits | As a software engineer, I want every agent loop and wait to end | High | Every loop has a limit, including the question rounds, the review loops, the turn limits, the exploratory run and the deploy wait. A work item at a limit is Handed back with its reason, never advanced. Queue limits count: plan queue = Planning + Plan review; implement queue = Plan approved + In progress + Reviewing + In review + PR approval. | |
+| R7 | Safe agent work | As a software engineer, I want agent-written code kept from harming the host or its own tests | High | Agent turns run in a sandbox. The red gate (new tests fail by assertion, not by a build error) and the green gate (new and existing tests, build and lint) are fixed programs. A work item is Handed back if the red gate never passes, or an implementer or a review fix changed a test file. | |
+| R8 | Failure stops the line | As a software engineer, I want a failed integration or deploy to stop later batches and tell me | High | A conflict, a changed head, or failing CI hands back the batch's work items. A failed or timed-out deploy moves them to Deploy failed and files an Urgent fix work item. Either records a stop; no later batch merges until a person clears it. | |
 | R9 | Recoverable and observable | As a product owner, I want to see where a work item is and have a crashed pass resume without repeating a push, merge or comment | Medium | A pass killed at any step and restarted repeats no irreversible action; each pass's decisions are recorded. | |
-| R10 | Measured lead time | As a product owner, I want to see whether the line is fast enough | High | Lead time and human wait time of every work item are computable from recorded state changes. | |
-| R11 | Exploratory testing | As a validation engineer, I want to judge the bugs an agent finds | Medium | Each bug the agent reports waits for a person's valid or not-valid; only valid bugs become work items, and rejections are recorded for the next run. | |
+| R10 | Measured lead time | As a product owner, I want to see whether the line is fast enough | High | Lead time, human wait time and the guardrails are computable from recorded state changes. | |
+| R11 | Exploratory testing | As a validation engineer, I want to judge the bugs an agent finds | Medium | A scheduled run ends at its limit and files each bug not already a work item (any state) in `Bug review`. A valid bug goes to `To triage`; a rejected one is Cancelled with its reason, which later runs read. | |
+| R12 | Notify people | As a software engineer, I want to be told when work waits for me, and reminded if it keeps waiting | High | Moving a work item into a state a person must act on notifies the person; a state older than the escalation time notifies again (Q8). | |
+| R13 | Who may approve | As a product owner, I want approval to be a real person's | High | Only a person, not a bot and not the work's author, approves a pull request head; an agent's identity never counts at any gate. | |
+| R14 | Bounded spend | As a product owner, I want agent cost capped | Medium | Each work item has a cost budget. Reaching it hands the work item back. | |
 
 ## Out of Scope
 
 - A second code host or merge requests (Q2).
 - Hosting Kiln as a service, running on several machines, or any multi-user mode.
 - Replacing the stations' prompts or the served repository's own checks.
-- Rolling back a failed deploy automatically (Q3).
-- Finding which work item broke an integration batch; the whole batch is handed back (Q4).
+- Reverting a failed deploy automatically (Q3): the line stops and a person decides.
+- Finding which work item broke an integration batch: the whole batch is handed back (Q4).
 
 ## Design
 
-- [`diagrams/flow.puml`](./diagrams/flow.puml): the loops, from ideation to Done. Each lane is one loop pass, and lanes
-  hand over only through the work item's state.
+- [`diagrams/flow.puml`](./diagrams/flow.puml): the loops, from ideation to Done. Each lane is one pass, which never
+  waits for a person; lanes hand over only through the work item's state.
 - [`diagrams/states.puml`](./diagrams/states.puml): the work item's tracker states and the transitions between them.
 
 Render with `plantuml -tsvg docs/diagrams/*.puml`.
@@ -85,13 +115,14 @@ Render with `plantuml -tsvg docs/diagrams/*.puml`.
 
 | ID | Question | Answer | Date Answered |
 | -- | -------- | ------ | ------------- |
-| Q1 | What are today's lead time, hand-back rate and change failure rate, to set the guardrail targets against? | | |
+| Q1 | What are today's lead time and change failure rate, to set the guardrail target against? | | |
 | Q2 | Is GitLab (merge requests) wanted, and if so in which milestone? The requirements say "pull request" until it is. | | |
-| Q3 | Should a failed deploy be reverted by Kiln, or only handed back with a fix work item (the current flow)? | | |
-| Q4 | When integration tests fail, is handing back the whole batch acceptable, or must Kiln find the culprit? | | |
+| Q3 | Should a failed deploy be reverted by Kiln, or only stop the line with an Urgent fix work item (the current flow)? | | |
+| Q4 | When integration CI fails, is handing back the whole batch acceptable, or must Kiln find the culprit? | | |
 | Q5 | Are both a specification approval and a plan approval needed, or is one enough? Each costs human wait time. | | |
-| Q6 | Which environment does exploratory testing run against? | | |
-| Q7 | Does the PRD replace the target in `docs/design.md`, or does the design change under `docs/superpowers/specs/` first? | | |
+| Q6 | Which environment does exploratory testing run against, and how often? | | |
+| Q7 | A task starts once its dependencies are merged to main, and a batch waits for the previous deploy, so a chain of dependent tasks goes through one batch each. Is that fast enough for < 1 day, or should dependent tasks build on each other's branches? | | |
+| Q8 | What is the escalation time, and which channel carries the notification? | | |
 
 ## Reference Links
 

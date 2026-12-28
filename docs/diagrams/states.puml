@@ -1,18 +1,20 @@
 @startuml
 title Kiln: a work item's tracker states
 
+state "To triage" as ToTriage
 state "Needs revision" as NeedsRevision
 state "Plan review" as PlanReview
 state "Plan approved" as PlanApproved
 state "In progress" as InProgress
+state "In review" as InReview
 state "PR approval" as PRApproval
+state "Deploy failed" as DeployFailed
 state "Handed back" as HandedBack
 
-[*] --> Proposed : ideation creates it
-
-Proposed --> Planning : triage passes
-Proposed --> NeedsRevision : triage finding
-NeedsRevision --> Proposed : human revises
+[*] --> ToTriage : a task is created from a specification,\na bug is judged valid, or a fix is filed
+ToTriage --> Planning : triage passes
+ToTriage --> NeedsRevision : triage finding
+NeedsRevision --> ToTriage : human revises
 
 Planning --> PlanReview : plan has no findings
 Planning --> HandedBack : finding left at loop limit
@@ -20,30 +22,59 @@ PlanReview --> PlanApproved : human approves plan
 PlanReview --> Planning : human requests changes
 
 PlanApproved --> InProgress : in-progress limit allows
-InProgress --> Reviewing : tests red then green, test files unchanged
-InProgress --> HandedBack : turn limit, or tests never red
+InProgress --> Reviewing : red gate then green gate pass, test files unchanged
+InProgress --> HandedBack : turn limit, or a gate fails
 
-Reviewing --> PRApproval : review clean, PR and walkthrough ready
-Reviewing --> HandedBack : finding left at review limit
-PRApproval --> Integrate : human approves PR head
+Reviewing --> InReview : in-review limit allows
+InReview --> PRApproval : review clean, gates pass, PR and walkthrough ready
+InReview --> HandedBack : finding left at review limit, or a gate fails
+PRApproval --> Integrate : a person other than the author approves the PR head
 PRApproval --> Reviewing : human requests changes
 
-Integrate --> Deploy : merged to main
-Integrate --> HandedBack : head changed, conflict or integration tests fail
+Integrate --> Deploy : integration PR merged to main
+Integrate --> HandedBack : head changed, conflict, or CI fails (a stop is recorded)
 
 Deploy --> Done : pipeline and health probe pass
-Deploy --> HandedBack : pipeline or probe fails
+Deploy --> DeployFailed : pipeline or probe fails, or times out (a stop is recorded)
+DeployFailed --> Done : its fix work item is Done
 
-HandedBack --> Proposed : human decides
+HandedBack --> ToTriage : human decides
 HandedBack --> Planning : human decides
 HandedBack --> PlanApproved : human decides
 HandedBack --> Reviewing : human decides
-HandedBack --> Done : human cancels
+HandedBack --> Cancelled : human cancels
 
 Done --> [*]
+Cancelled --> [*]
 
 note right of HandedBack
   The comment names the loop and the reason.
   A person chooses where the work item goes next.
+  A work item already on main is never handed back.
 end note
+
+state "Feature work items (from a human's request)" as Feature {
+    state "Ideating" as Ideating
+    state "Needs answers" as NeedsAnswers
+    state "Spec review" as SpecReview
+    state "Spec approved" as SpecApproved
+    state "In delivery" as InDelivery
+    state "Handed back " as FeatureHandedBack
+
+    [*] --> Ideating : request received
+    Ideating --> NeedsAnswers : missing details
+    NeedsAnswers --> Ideating : human answers
+    Ideating --> SpecReview : PRD and specification have no findings
+    Ideating --> FeatureHandedBack : question or review limit
+    FeatureHandedBack --> Ideating : human decides
+    SpecReview --> SpecApproved : human approves
+    SpecReview --> Ideating : human requests changes
+    SpecApproved --> InDelivery : tasks created in To triage
+    InDelivery --> [*] : every task Done or Cancelled
+}
+
+state "Bug review" as BugReview
+[*] --> BugReview : exploratory testing finds a bug
+BugReview --> ToTriage : a person judges it valid
+BugReview --> Cancelled : a person judges it not valid
 @enduml
