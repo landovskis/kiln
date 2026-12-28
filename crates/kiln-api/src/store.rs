@@ -1,6 +1,7 @@
-//! The store's tables, as the coordinator writes them and the workbench server reads them: both make them from here. Only
-//! what the server reads is here, and each batch is safe to run on a database that has the tables already. Columns
-//! added to older databases are the coordinator's to migrate.
+//! The store's tables, as the coordinator writes them and the workbench server reads them: both make them from here.
+//! These are the tables the server reads, with the few only the coordinator reads that belong in a batch with them
+//! (such as `deliveries`). Each batch is safe to run on a database that has the tables already. Columns added to older
+//! databases are the coordinator's to migrate.
 
 /// What the line is made of: repositories and projects.
 pub const CATALOG: &str = "CREATE TABLE IF NOT EXISTS catalog_repos (

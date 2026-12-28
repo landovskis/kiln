@@ -110,7 +110,7 @@ Kiln was built in phases, each one switched on separately:
 
 ### Shape
 
-The workspace has six crates:
+The workspace has four crates:
 
 | Crate | Role |
 | --- | --- |
