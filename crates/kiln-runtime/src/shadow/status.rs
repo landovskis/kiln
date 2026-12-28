@@ -25,6 +25,7 @@ pub fn place_phrase(p: Place) -> String {
         Place::Closed => "closed".to_string(),
         Place::WatchDeploy => "merged, deploy to watch".to_string(),
         Place::WaitingForPerson => "handed back".to_string(),
+        Place::AwaitPlanApproval => "plan awaits approval".to_string(),
         Place::InReview => "PR in review".to_string(),
         Place::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
         Place::FindingsAtHead => "review findings to fix".to_string(),

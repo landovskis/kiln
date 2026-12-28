@@ -48,6 +48,8 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
             review: "In Review".to_string(),
             closed: vec!["Done".to_string(), "Canceled".to_string(), "Duplicate".to_string()],
             wait_labels: vec!["S-needs-review".to_string()],
+            plan_review: None,
+            handed_back: None,
         },
         caps_in_flight: 5,
         caps_awaiting_approval: 3,

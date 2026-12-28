@@ -634,6 +634,19 @@ fn text(config: &Value, path: &str, problems: &mut Vec<String>) -> String {
     String::new()
 }
 
+/// A text that is not blank when the key is present; `None` when it is absent; a problem when it is present but blank or
+/// not text.
+fn optional_text(config: &Value, path: &str, problems: &mut Vec<String>) -> Option<String> {
+    match get(config, path) {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(_) => {
+            problems.push(format!("{path} must be a text that is not blank"));
+            None
+        }
+    }
+}
+
 /// A whole number above 0, or a problem.
 fn count(config: &Value, path: &str, problems: &mut Vec<String>) -> u32 {
     match get(config, path) {
@@ -1481,6 +1494,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let working = text(f, "linear.states.working", &mut problems);
     let review = text(f, "linear.states.review", &mut problems);
     let done = text(f, "linear.states.done", &mut problems);
+    let plan_review = optional_text(f, "linear.states.planReview", &mut problems);
+    let handed_back = optional_text(f, "linear.states.handedBack", &mut problems);
     let done_state = done.clone();
     let mut closed = vec![done];
     for extra in ["Canceled", "Duplicate"] {
@@ -1628,7 +1643,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     Ok(Config {
         repo,
         allowed_authors,
-        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels },
+        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back },
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
@@ -2199,6 +2214,32 @@ mod tests {
         let toml = toml_for(dir.path(), &good_toml(&token));
         let problems = load(dir.path(), &toml).unwrap_err();
         assert!(problems.iter().any(|p| p.contains("linear.labels.feasible")), "{problems:?}");
+    }
+
+    #[test]
+    fn the_new_states_are_optional_and_read_when_present() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!((cfg.place.plan_review, cfg.place.handed_back), (None, None));
+
+        let factory = factory_of(dir.path()).join("config.json");
+        let with = FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"planReview\": \"Plan Review\", \"handedBack\": \"Handed Back\"");
+        fs::write(&factory, with).unwrap();
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.place.plan_review.as_deref(), Some("Plan Review"));
+        assert_eq!(cfg.place.handed_back.as_deref(), Some("Handed Back"));
+    }
+
+    #[test]
+    fn a_blank_new_state_is_a_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let factory = factory_of(dir.path()).join("config.json");
+        fs::write(&factory, FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"planReview\": \"  \", \"handedBack\": 3")).unwrap();
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.states.planReview")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("linear.states.handedBack")), "{problems:?}");
     }
 
     #[test]

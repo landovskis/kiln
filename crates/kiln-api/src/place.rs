@@ -9,6 +9,7 @@ pub enum PlaceName {
     Closed,
     WatchDeploy,
     WaitingForPerson,
+    AwaitPlanApproval,
     InReview,
     RejectedNotBuilt { k: u32 },
     FindingsAtHead,
@@ -93,6 +94,7 @@ impl PlaceName {
             ("Closed", None) => PlaceName::Closed,
             ("WatchDeploy", None) => PlaceName::WatchDeploy,
             ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
+            ("AwaitPlanApproval", None) => PlaceName::AwaitPlanApproval,
             ("InReview", None) => PlaceName::InReview,
             ("FindingsAtHead", None) => PlaceName::FindingsAtHead,
             ("ReviewOwed", None) => PlaceName::ReviewOwed,
@@ -118,6 +120,7 @@ impl PlaceName {
             PlaceName::Closed => "closed".to_string(),
             PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
+            PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
             PlaceName::InReview => "PR in review".to_string(),
             PlaceName::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
             PlaceName::FindingsAtHead => "review findings to fix".to_string(),
@@ -151,7 +154,7 @@ impl PlaceName {
             | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
             PlaceName::WatchDeploy => Column::Deploy,
-            PlaceName::WaitingForPerson => Column::HandedBack,
+            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval => Column::HandedBack,
             PlaceName::Closed => Column::Done,
             PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
         }
@@ -212,6 +215,11 @@ mod tests {
     }
 
     #[test]
+    fn await_plan_approval_round_trips() {
+        assert_eq!(PlaceName::parse("AwaitPlanApproval"), PlaceName::AwaitPlanApproval);
+    }
+
+    #[test]
     fn unknown_text_is_kept_not_guessed() {
         let p = PlaceName::parse("Banana");
         assert_eq!(p, PlaceName::Unknown("Banana".into()));
@@ -226,6 +234,7 @@ mod tests {
             (Closed, "closed"),
             (WatchDeploy, "merged, deploy to watch"),
             (WaitingForPerson, "handed back"),
+            (AwaitPlanApproval, "plan awaits approval"),
             (InReview, "PR in review"),
             (RejectedNotBuilt { k: 3 }, "rejected 3 times, to build again"),
             (FindingsAtHead, "review findings to fix"),
@@ -285,6 +294,7 @@ mod tests {
             (EvidenceAndPr, C::Build),
             (InReview, C::Merge),
             (WaitingForPerson, C::HandedBack),
+            (AwaitPlanApproval, C::HandedBack),
             (WatchDeploy, C::Deploy),
             (Closed, C::Done),
             (Unplaced, C::Other),
@@ -325,6 +335,7 @@ mod tests {
             Place::Closed
             | Place::WatchDeploy
             | Place::WaitingForPerson
+            | Place::AwaitPlanApproval
             | Place::InReview
             | Place::RejectedNotBuilt { .. }
             | Place::FindingsAtHead
@@ -343,6 +354,7 @@ mod tests {
             Place::Closed,
             Place::WatchDeploy,
             Place::WaitingForPerson,
+            Place::AwaitPlanApproval,
             Place::InReview,
             Place::RejectedNotBuilt { k: 2 },
             Place::FindingsAtHead,

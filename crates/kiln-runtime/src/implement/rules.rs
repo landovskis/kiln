@@ -198,6 +198,8 @@ mod tests {
             review: "In Review".into(),
             closed: vec!["Done".into(), "Canceled".into(), "Duplicate".into()],
             wait_labels: vec!["needsReview".into()],
+            plan_review: None,
+            handed_back: None,
         }
     }
 

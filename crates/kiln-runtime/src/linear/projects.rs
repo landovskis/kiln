@@ -74,6 +74,8 @@ mod tests {
                 review: "In Review".to_string(),
                 closed: vec![],
                 wait_labels: vec![],
+                plan_review: None,
+                handed_back: None,
             },
             caps_in_flight: 5,
             caps_awaiting_approval: 5,
