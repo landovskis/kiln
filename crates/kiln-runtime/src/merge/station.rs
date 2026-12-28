@@ -1159,8 +1159,7 @@ mod tests {
 
     #[test]
     fn a_gate_that_cannot_run_hands_the_pr_back() {
-        // What `merge::real` says when a gate answers `GateState::Error`, which is all a Cargo gate can answer for
-        // a repository that builds with Bazel.
+        // What `merge::real` says when a gate answers `GateState::Error`: the gate could not be run at all.
         let rig = Rig::new();
         *rig.sonar.0.borrow_mut() = Ok(issue_report());
         rig.station.answers.borrow_mut().push(fixed());

@@ -1,0 +1,9 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+schedule::tests::period_windows_and_day_kinds: test
+schedule::tests::periods_have_names_and_hourly_rates: test
+spike_panic::this_one_must_panic: test
+tests::retention_is_24_calendar_months: test
+
+4 tests, 0 benchmarks

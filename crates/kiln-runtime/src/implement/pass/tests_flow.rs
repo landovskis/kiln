@@ -1,6 +1,9 @@
 //! The tests flow of the implement pass (T1 and T2 of the design): the test-writer builds passing tests, `gate.py tests` proves
 //! each of them against the plan's faults, and the rest of the pass (review, evidence, PR, prepare) is the docs flow's.
 //!
+//! The flow is off (`super::allowed` hands its issues back) and `gate.py` has no `tests` or `faults` gate: none of this is
+//! reached.
+//!
 //! What this flow adds to the docs flow:
 //! - The test-writer is given the plan without its `## Faults`, the gate's BRIEF report or the review's findings, and an issue
 //!   text without the factory's records (which hold the faults and the full report). Nothing else, no path to either.

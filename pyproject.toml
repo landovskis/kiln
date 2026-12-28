@@ -1,0 +1,43 @@
+# The Python of the factory's folder (factory/cityloom/scripts). The scripts import the standard library only; these
+# are what tests and checks them. `just test`, `lint`, `format` and `format-check` run them through uv.
+[project]
+name = "kiln-factory"
+version = "0.0.0"
+# check_fetch.py reads lock files with tomllib, and the sandbox has 3.11 or newer (provision.sh).
+requires-python = ">=3.11"
+
+[dependency-groups]
+dev = ["pytest==9.2.0", "ruff==0.17.8"]
+
+[tool.uv]
+package = false
+# Where Kiln runs; it leaves Windows' own dependencies out of the lock.
+environments = ["sys_platform == 'darwin'", "sys_platform == 'linux'"]
+
+[tool.pytest.ini_options]
+testpaths = ["factory/cityloom/scripts"]
+# Nothing is written beside the tests but Python's own byte code.
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 140
+# testdata holds a copy of CityLoom's file, which stays as it is there. "*.md" keeps ruff to Python: it would otherwise
+# format the code blocks of Markdown too.
+extend-exclude = ["factory/cityloom/scripts/testdata/**", "*.md"]
+
+[tool.ruff.lint]
+# Errors and likely bugs (pyflakes and pycodestyle's syntax ones), named here because ruff's own default set grows with
+# its releases, and the scripts carried from CityLoom were not written to the wider one.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.format]
+# The scripts moved or carried from CityLoom keep their own layout; new files are formatted.
+exclude = [
+    "factory/cityloom/scripts/accept.py",
+    "factory/cityloom/scripts/app_token.py",
+    "factory/cityloom/scripts/batch.py",
+    "factory/cityloom/scripts/rust_text.py",
+    "factory/cityloom/scripts/gate.py",
+    "factory/cityloom/scripts/test_app_token.py",
+    "factory/cityloom/scripts/test_batch.py",
+]

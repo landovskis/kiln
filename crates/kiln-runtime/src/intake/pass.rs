@@ -9,7 +9,7 @@ use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 use std::path::Path;
 
-use crate::intake::intake_text::{self, handed_back, parse_feasible, triage_feasible};
+use crate::intake::intake_text::{self, TESTS_FLOW_OFF, handed_back, parse_feasible, triage_feasible};
 use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
@@ -124,6 +124,7 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
     let (label, question) = match &verdict {
         None => (&env.cfg.needs_review_label, NO_VERDICT),
         Some(r) => match r.verdict {
+            Verdict::Feasible if r.flow == Flow::Tests => (&env.cfg.needs_review_label, TESTS_FLOW_OFF),
             Verdict::Feasible => return record_feasible(env, taken, r),
             Verdict::NeedsReview => (&env.cfg.needs_review_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
             Verdict::NeedsSetup => (&env.cfg.needs_setup_label, r.question.as_deref().unwrap_or(NO_VERDICT)),
@@ -316,6 +317,13 @@ pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageT
     // A plan that is there already is not asked for again.
     if newest_counting(env, &issue, |k| matches!(k, RecordKind::Plan)).is_some() {
         return PlanEnd::AlreadyPlanned;
+    }
+    // An issue marked before the flow was switched off. The checks of its plan in `check_reply` stay, unreached.
+    if flow == Flow::Tests {
+        return match write_hand_back(env, identifier, "plan", &env.cfg.needs_review_label, TESTS_FLOW_OFF, false) {
+            Ok(text) => PlanEnd::HandedBack(text),
+            Err(reason) => PlanEnd::Failed(reason),
+        };
     }
     let mut returned_with: Option<String> = None;
     for attempt in 0..2 {
@@ -856,15 +864,25 @@ const PLANNER_RED_RULES: &str = "\
 The test-writer's commit is taken only if product code gains stubs and nothing else. So plan tests that need no changed line of product code: \
 no new parameter on a function there is, no changed signature or call site. Name tests of new items, or of functions there are, through the \
 signature they have; wiring new items into the code there is belongs to the implementer, and no new test may depend on it. A test may use only \
-what its crate already depends on: a new crate has no registry dependency until the implementer adds it, so its tests use the standard library. \
+what its crate already depends on in its `BUILD.bazel`. \
 Name no test under `scripts/`, `.github/` or `.claude/`, which the red commit may not change (but `scripts/ci/spec-map.json`, and additions to \
 `scripts/ci/features.json`). Additions to the tables of `dependency_guard.rs` and `i18n_guard.rs` and new messages in `.ftl` files are taken \
 too. Where something cannot be tested within this, leave its line out of `## Change` and say so and why in `## Tests`.
 
-## Manifests
+## Dependencies
 
-The implementer may change a `Cargo.toml` or `package.json` only if the plan names its path. When the change needs that, add a `## Dependencies` \
-section after `## Slice dependencies`, one line per manifest: its full path and what it gains. A lock file follows its manifest.
+The red commit may add a dependency on a crate of this repository: a `\"//crates/...\",` line in a dependency list of a `BUILD.bazel` that \
+is already there. A new such line from one slice's crate to another slice's (not to `cityloom_shared` or a crate that is no slice) also needs \
+its entry in `DEPENDS` of `bazel/slices.bzl`, both in the red commit: the implementer may not change that file, and the crate's build fails on \
+the line without the entry, or on an entry used by no target. For such an edge `## Dependencies` names `bazel/slices.bzl` too, with the reason \
+its entry gives. A slice depends only on one before it in `ORDER` there. The implementer may change the dependency lists of a `BUILD.bazel`, or a \
+`package.json`, only if the plan names its path. When the change needs that, add a `## Dependencies` section after `## Slice dependencies`, one \
+line per file: its full path and what it gains. A lock file follows its `package.json`.
+
+A list in a `BUILD.bazel` can change only when it has one entry per line: a change to a list written on one line, or one that adds `replaced = {}` \
+or `data`, needs a person. So does a new crate, a change to a third-party crate (`third_party/crates.MODULE.bazel` and the locks it resolves to), \
+a git dependency and a change to the build's rules (`MODULE.bazel`, `bazel/` but for `DEPENDS`, `.bazelrc`): plan none of them, and reply with \
+`QUESTION:` naming the change a person has to make first.
 
 ## What the evidence can show
 
@@ -1071,11 +1089,12 @@ mod tests {
         }
     }
 
+    /// The faults check is the tests flow's alone, which is off: no test may reach it.
     struct NoFaults;
 
     impl FaultsCheck for NoFaults {
         fn check(&self, _: &str, _: bool) -> FaultsOutcome {
-            FaultsOutcome::Passed
+            panic!("the faults check was called")
         }
     }
 
@@ -1194,6 +1213,19 @@ mod tests {
             ]
         );
         assert_eq!(got.end, TriageEnd::HandedBack("Install the tool".into()));
+    }
+
+    const OFF: &str = "the tests flow is off";
+
+    #[test]
+    fn a_tests_only_issue_is_returned_for_review() {
+        let got = run(vec![Reply::Done(Some(feasible(Flow::Tests)))]);
+        let TriageEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains(OFF), "{why}");
+        assert_eq!(
+            got.writes,
+            ["unlabel CLM-7 S-feasible".to_string(), "label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("triage", why))]
+        );
     }
 
     #[test]
@@ -1469,6 +1501,21 @@ mod tests {
     }
 
     #[test]
+    fn a_code_plan_is_told_how_bazel_names_dependencies_and_who_changes_a_crate() {
+        let first = planner_instructions("AGENT", Flow::Code, None);
+        for rule in ["third_party/crates.MODULE.bazel", "`BUILD.bazel`", "`bazel/slices.bzl`", "one entry per line", "`replaced = {}`", "`data`", "`QUESTION:`"]
+        {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for rule in ["both in the red commit", "`## Dependencies` names `bazel/slices.bzl`", "used by no target"] {
+            assert!(first.contains(rule), "{rule}: {first}");
+        }
+        for gone in ["Cargo", "repin"] {
+            assert!(!first.contains(gone), "{gone}: {first}");
+        }
+    }
+
+    #[test]
     fn a_bad_model_answer_is_not_a_failure_but_a_failed_run_is() {
         assert_eq!(triage_reply(Err(RunErr::Failed("invalid result: `verdict` is missing".into()))), Reply::Done(None));
         assert_eq!(triage_reply(Err(RunErr::Failed("no structured result".into()))), Reply::Done(None));
@@ -1489,7 +1536,6 @@ mod tests {
     use crate::shared::source::{BranchPrs, PrSource};
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
-    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
 
     fn texts() -> TriageTexts {
         TriageTexts { how_to_build: "build it".into(), how_to_test: "test it".into(), how_to_exercise: "exercise it".into() }
@@ -1527,37 +1573,18 @@ mod tests {
         }
     }
 
-    struct FakeFaults {
-        answers: RefCell<VecDeque<FaultsOutcome>>,
-        calls: RefCell<Vec<(String, bool)>>,
-    }
-
-    impl FakeFaults {
-        fn answering(answers: Vec<FaultsOutcome>) -> FakeFaults {
-            FakeFaults { answers: RefCell::new(answers.into()), calls: RefCell::default() }
-        }
-    }
-
-    impl FaultsCheck for FakeFaults {
-        fn check(&self, plan: &str, browser: bool) -> FaultsOutcome {
-            self.calls.borrow_mut().push((plan.to_string(), browser));
-            self.answers.borrow_mut().pop_front().expect("an unscripted faults call")
-        }
-    }
-
     struct Planned {
         end: PlanEnd,
         writes: Vec<String>,
         planner_calls: Vec<Option<String>>,
-        faults_calls: usize,
     }
 
-    fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
-        plan_run_seq(vec![issue], flow, plans, faults)
+    fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
+        plan_run_seq(vec![issue], flow, plans)
     }
 
-    fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
-        plan_run_in(config(vec![]), issues, flow, plans, faults)
+    fn plan_run_seq(issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
+        plan_run_in(config(vec![]), issues, flow, plans)
     }
 
     /// A config whose clone's repository (`o/r`) belongs to a product of the given repositories.
@@ -1569,19 +1596,18 @@ mod tests {
         cfg
     }
 
-    fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, faults: Vec<FaultsOutcome>) -> Planned {
+    fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::new(vec![issues]);
         let writer = FakeWriter::default();
         let stations = FakeStations::planning(plans);
-        let gate = FakeFaults::answering(faults);
         let env = IntakeEnv {
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
             writer: &writer,
             stations: &stations,
-            faults: &gate,
+            faults: &NoFaults,
             interrupted: &|| false,
             secrets: &[],
             dry_run: false,
@@ -1589,8 +1615,7 @@ mod tests {
         let end = plan_issue(&env, "CLM-7", flow, &texts());
         let writes = writer.calls.borrow().clone();
         let planner_calls = stations.plan_calls.borrow().clone();
-        let faults_calls = gate.calls.borrow().len();
-        Planned { end, writes, planner_calls, faults_calls }
+        Planned { end, writes, planner_calls }
     }
 
     fn plan_comment(author: &str, created_at: i64) -> Comment {
@@ -1599,24 +1624,28 @@ mod tests {
 
     #[test]
     fn a_valid_plan_is_checked_and_posted_with_the_exact_record_text() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok(CODE)], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok(CODE)]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
         assert_eq!(got.planner_calls, [None]);
-        // The code flow has no `## Faults`: the gate is not run.
-        assert_eq!(got.faults_calls, 0);
     }
 
     #[test]
-    fn the_tests_flow_runs_the_faults_gate_and_a_pass_is_posted() {
-        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Passed]);
-        assert_eq!(got.end, PlanEnd::Posted);
-        assert_eq!(got.faults_calls, 1);
+    fn plan_refuses_a_tests_issue() {
+        // No planner and no faults check: neither is scripted, so a call to either panics.
+        let got = plan_run(issue(vec![]), Flow::Tests, vec![]);
+        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains(OFF), "{why}");
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", why))]);
+        // Asked again with the comment there: it is not posted twice.
+        let asked = Comment { created_at: 5, ..comment(TRUSTED, &handed_back("plan", why)) };
+        let got = plan_run(issue_with_labels(&["S-needs-review"], vec![asked]), Flow::Tests, vec![]);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
     }
 
     #[test]
     fn a_question_hands_the_issue_back_and_posts_no_plan() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("QUESTION: Which page?\nmore")], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("QUESTION: Which page?\nmore")]);
         assert_eq!(got.end, PlanEnd::HandedBack("Which page?".into()));
         assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", "Which page?"))]);
         assert_eq!(got.planner_calls.len(), 1);
@@ -1624,7 +1653,7 @@ mod tests {
 
     #[test]
     fn a_failing_plan_returns_to_the_planner_once_with_the_problems_then_hands_back() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("## Change\nonly\n"), plan_ok("## Change\nstill only\n")], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("## Change\nonly\n"), plan_ok("## Change\nstill only\n")]);
         assert_eq!(got.planner_calls.len(), 2);
         assert_eq!(got.planner_calls[0], None);
         let returned = got.planner_calls[1].as_deref().expect("the second call carries the problems");
@@ -1636,7 +1665,7 @@ mod tests {
     }
 
     fn multi(plans: Vec<Reply<String>>) -> Planned {
-        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], Flow::Code, plans, vec![])
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], Flow::Code, plans)
     }
 
     #[test]
@@ -1668,101 +1697,42 @@ mod tests {
         assert!(got.writes.iter().all(|w| !w.contains("**Factory \u{b7} plan**")), "{:?}", got.writes);
     }
 
-    fn multi_in(flow: Flow, plan: &str, faults: Vec<FaultsOutcome>) -> Planned {
-        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], flow, vec![plan_ok(plan)], faults)
-    }
-
-    #[test]
-    fn a_tests_flow_plan_for_a_secondary_repo_is_handed_back_without_the_faults_gate() {
-        let plan = format!("Repo: o/site\n{TESTS}");
-        let got = multi_in(Flow::Tests, &plan, vec![]);
-        let text = "tests-flow plans for a secondary repository are not supported yet";
-        assert_eq!(got.end, PlanEnd::HandedBack(text.into()));
-        assert_eq!(got.faults_calls, 0);
-        assert_eq!(got.planner_calls.len(), 1, "retrying cannot help");
-        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", text))]);
-    }
-
-    #[test]
-    fn a_tests_flow_plan_for_the_primary_still_runs_the_faults_gate() {
-        let plan = format!("Repo: O/R\n{TESTS}");
-        let got = multi_in(Flow::Tests, &plan, vec![FaultsOutcome::Passed]);
-        assert_eq!(got.end, PlanEnd::Posted);
-        assert_eq!(got.faults_calls, 1);
+    fn multi_in(flow: Flow, plan: &str) -> Planned {
+        plan_run_in(product_config(&["o/r", "o/site"]), vec![issue(vec![])], flow, vec![plan_ok(plan)])
     }
 
     #[test]
     fn code_and_docs_flow_plans_for_a_secondary_repo_are_unaffected() {
         const DOCS: &str = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
         for (flow, body) in [(Flow::Code, CODE), (Flow::Docs, DOCS)] {
-            let got = multi_in(flow, &format!("Repo: o/site\n{body}"), vec![]);
+            let got = multi_in(flow, &format!("Repo: o/site\n{body}"));
             assert_eq!(got.end, PlanEnd::Posted, "{flow:?}");
-            assert_eq!(got.faults_calls, 0);
         }
     }
 
     #[test]
     fn a_single_repo_product_ignores_the_repo_line() {
         let plan = format!("Repo: x/y\n{CODE}");
-        let got = plan_run_in(product_config(&["o/r"]), vec![issue(vec![])], Flow::Code, vec![plan_ok(&plan)], vec![]);
+        let got = plan_run_in(product_config(&["o/r"]), vec![issue(vec![])], Flow::Code, vec![plan_ok(&plan)]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.planner_calls.len(), 1);
     }
 
     #[test]
     fn a_failing_first_plan_and_a_good_second_one_is_posted() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), plan_ok(CODE)], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), plan_ok(CODE)]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.planner_calls.len(), 2);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
     }
 
     #[test]
-    fn a_faults_failure_uses_the_same_single_return() {
-        // Headings fail first, then the faults gate fails on the return: handed back, the planner asked twice.
-        let got = plan_run(
-            issue(vec![]),
-            Flow::Tests,
-            vec![plan_ok("## Change\nonly\n"), plan_ok(TESTS)],
-            vec![FaultsOutcome::Failed("FAIL: nothing is faulted".into())],
-        );
-        assert_eq!(got.planner_calls.len(), 2);
-        assert_eq!(got.faults_calls, 1);
-        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
-        assert!(why.contains("FAIL: nothing is faulted"), "{why}");
-        // And a faults failure on the first plan is the one return.
-        let got =
-            plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS), plan_ok(TESTS)], vec![FaultsOutcome::Failed("FAIL: one".into()), FaultsOutcome::Passed]);
-        assert_eq!(got.end, PlanEnd::Posted);
-        assert!(got.planner_calls[1].as_deref().unwrap().contains("FAIL: one"));
-    }
-
-    #[test]
-    fn a_missing_cargo_mutants_hands_back_with_needs_setup_and_the_command_and_does_not_return() {
-        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup("cargo install cargo-mutants --locked".into())]);
-        assert_eq!(got.planner_calls.len(), 1);
-        let PlanEnd::HandedBack(why) = &got.end else { panic!("{:?}", got.end) };
-        assert!(why.contains("cargo install cargo-mutants --locked"), "{why}");
-        assert_eq!(got.writes[0], "label CLM-7 S-needs-setup");
-        assert!(got.writes[1].contains("cargo install cargo-mutants --locked"));
-        assert_eq!(got.writes.len(), 2);
-    }
-
-    #[test]
-    fn an_unavailable_gate_writes_nothing_and_is_reported() {
-        let got = plan_run(issue(vec![]), Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::Unavailable("the faults gate timed out".into())]);
-        assert_eq!(got.end, PlanEnd::Failed("the faults gate timed out".into()));
-        assert!(got.writes.is_empty());
-        assert_eq!(got.planner_calls.len(), 1);
-    }
-
-    #[test]
     fn a_planner_run_failure_writes_nothing() {
-        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("the Claude usage limit was reached".into())], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("the Claude usage limit was reached".into())]);
         assert_eq!(got.end, PlanEnd::Failed("the Claude usage limit was reached".into()));
         assert!(got.writes.is_empty());
         // Also on the return.
-        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), Reply::Failed("boom".into())], vec![]);
+        let got = plan_run(issue(vec![]), Flow::Code, vec![plan_ok("nope"), Reply::Failed("boom".into())]);
         assert_eq!(got.end, PlanEnd::Failed("boom".into()));
         assert!(got.writes.is_empty());
     }
@@ -1770,14 +1740,14 @@ mod tests {
     #[test]
     fn a_plan_already_posted_by_a_counting_author_is_not_posted_again() {
         // The plan appears while the planner runs: the second read has it.
-        let got = plan_run_seq(vec![issue(vec![]), issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![plan_ok(CODE)], vec![]);
+        let got = plan_run_seq(vec![issue(vec![]), issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![plan_ok(CODE)]);
         assert_eq!(got.end, PlanEnd::AlreadyPlanned);
         assert!(got.writes.is_empty(), "{:?}", got.writes);
     }
 
     #[test]
     fn an_issue_that_is_already_planned_does_not_run_the_planner() {
-        let got = plan_run(issue(vec![plan_comment(TRUSTED, 5)]), Flow::Code, vec![], vec![]);
+        let got = plan_run(issue(vec![plan_comment(TRUSTED, 5)]), Flow::Code, vec![]);
         assert_eq!(got.end, PlanEnd::AlreadyPlanned);
         assert!(got.planner_calls.is_empty() && got.writes.is_empty());
     }
@@ -1843,7 +1813,7 @@ mod tests {
 
     #[test]
     fn a_plan_comment_from_an_author_that_does_not_count_is_planned_over() {
-        let got = plan_run(issue(vec![plan_comment("stranger", 5)]), Flow::Code, vec![plan_ok(CODE)], vec![]);
+        let got = plan_run(issue(vec![plan_comment("stranger", 5)]), Flow::Code, vec![plan_ok(CODE)]);
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes.len(), 1);
     }
@@ -1882,7 +1852,7 @@ mod tests {
     }
 
     fn ask_again(issue: IssueText) -> Planned {
-        plan_run(issue, Flow::Code, vec![plan_ok("QUESTION: Which page?")], vec![])
+        plan_run(issue, Flow::Code, vec![plan_ok("QUESTION: Which page?")])
     }
 
     #[test]
@@ -1915,43 +1885,31 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_in_a_faults_report_a_setup_command_or_the_problems_is_redacted_in_the_hand_back() {
+    fn a_secret_in_the_problems_is_redacted_in_the_hand_back() {
         let secret = "hunter2-the-secret".to_string();
         let cfg = config(vec![]);
         let trust = Trust::new([TRUSTED.to_string()]);
         let leaky = format!("{CODE}\n## {secret}\nx\n");
-        let cases: Vec<(Flow, Vec<Reply<String>>, Vec<FaultsOutcome>)> = vec![
-            (
-                Flow::Tests,
-                vec![plan_ok(TESTS), plan_ok(TESTS)],
-                vec![FaultsOutcome::Failed(format!("FAIL {secret}")), FaultsOutcome::Failed(format!("FAIL {secret}"))],
-            ),
-            (Flow::Tests, vec![plan_ok(TESTS)], vec![FaultsOutcome::NeedsSetup(format!("cargo install --token {secret}"))]),
-            (Flow::Code, vec![plan_ok(&leaky), plan_ok(&leaky)], vec![]),
-        ];
-        for (flow, plans, faults) in cases {
-            let reader = SeqReader::one(issue(vec![]));
-            let writer = FakeWriter::default();
-            let stations = FakeStations::planning(plans);
-            let gate = FakeFaults::answering(faults);
-            let secrets = [secret.clone()];
-            let env = IntakeEnv {
-                cfg: &cfg,
-                trust: &trust,
-                issues: &reader,
-                writer: &writer,
-                stations: &stations,
-                faults: &gate,
-                interrupted: &|| false,
-                secrets: &secrets,
-                dry_run: false,
-            };
-            let end = plan_issue(&env, "CLM-7", flow, &texts());
-            let PlanEnd::HandedBack(text) = &end else { panic!("{end:?}") };
-            assert!(!text.contains(&secret) && text.contains("[redacted]"), "{text}");
-            let writes = writer.calls.borrow().clone();
-            assert!(writes.len() == 2 && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
-        }
+        let reader = SeqReader::one(issue(vec![]));
+        let writer = FakeWriter::default();
+        let stations = FakeStations::planning(vec![plan_ok(&leaky), plan_ok(&leaky)]);
+        let secrets = [secret.clone()];
+        let env = IntakeEnv {
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets: &secrets,
+            dry_run: false,
+        };
+        let end = plan_issue(&env, "CLM-7", Flow::Code, &texts());
+        let PlanEnd::HandedBack(text) = &end else { panic!("{end:?}") };
+        assert!(!text.contains(&secret) && text.contains("[redacted]"), "{text}");
+        let writes = writer.calls.borrow().clone();
+        assert!(writes.len() == 2 && writes.iter().all(|w| !w.contains(&secret)), "{writes:?}");
     }
 
     // The pass.

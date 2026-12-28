@@ -39,7 +39,9 @@ Note: on a Mac whose default rustup host is x86_64, prefix them with `RUSTUP_TOO
    loop, found in Linear each time a pass starts (a new one runs at once), and `paused_projects` lists, by name, those that
    must not start new steps. The factory's own settings (`config.json`, the station prompts and the
    merge scripts) are in the folder `factory_dir` names, outside every checkout; this repository carries CityLoom's in
-   `factory/cityloom`.
+   `factory/cityloom`. Its `scripts/` also hold the gates (`gate.py`) and the app capture (`capture-app.sh`): Kiln runs
+   them from there, on the host and, mounted read-only at `/opt/kiln/factory`, in the gate and app sandboxes. `gate.py`
+   is told the main checkout (`--main`) and reads CI's rules (`scripts/ci/`) there, never in the branch.
 4. Build the sandbox images, make the secret files and fill in `[sandbox]` (see below).
 5. Give `gh` a GitHub token for this run: `export GH_TOKEN=$(python3 /path/to/factory_dir/scripts/app_token.py)` (run
    from the served repository's root; the token lasts about an hour).
@@ -52,13 +54,20 @@ which asks a policy (OPA) about every request. Kiln starts the proxy, OPA and a 
 `kiln-opa`, `kiln-postgres`) and keeps them running. No sandbox holds a model credential: a station's Claude gets
 `http://kiln-proxy:3129` as its base URL and a placeholder for the key, and the proxy puts the real key in.
 
-1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads the `wasm-bindgen`
-   and Playwright versions there, and the Rust version its `rust-toolchain.toml` pins). Build it again after the `Dockerfile` or
-   one of those versions changes; until then, a sandbox refuses to start:
+1. Build the toolchain image every sandbox runs, from the served repository's main checkout (it reads Bazel's version
+   in `.bazelversion` and Playwright's in `tests/e2e/package-lock.json`). It holds Bazel, the C toolchain, `just`, Node,
+   Chromium and Claude Code; Bazel fetches compilers and crates itself. Kiln pins the sha256 of each Bazel release it
+   installs (today 9.4.0, on arm64 only), so another version or another architecture stops the build until its hash is in
+   the `Dockerfile`. Build the image again after the `Dockerfile` or one of those versions changes; until then, a sandbox
+   refuses to start. `[sandbox] image` names the tag (default `kiln-toolchain:3`):
 
    ```
-   crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:2
+   crates/kiln-runtime/sandbox/build-image.sh /path/to/cityloom kiln-toolchain:3
    ```
+
+   Gates and the code flow's stations run from a warm image (`kiln-warm:<key>`) that Kiln builds on top of it from a commit
+   of the served repository's main, with that commit's dependencies already downloaded (about 20 GB each; the two last used
+   are kept). The first job after a change of those files builds it, which takes tens of minutes.
 
 2. Build the proxy's image from the commit the `kiln-runtime` you run was built from. It is tagged `kiln-proxy:<commit>`, which
    is the version that `kiln-runtime` looks for, so build it again with each new build:
@@ -105,6 +114,8 @@ What to know:
 - **The live tests.** `cargo test -p kiln-runtime -- --ignored --test-threads 1` proves all of this on real Docker, with a
   made-up key and a stub for the provider. Stop the daemon first and remove `kiln-proxy` and `kiln-postgres` (`docker rm -f`;
   the database's volume stays): the tests use those names, and refuse to start while something has them.
+  The gate job and the station run among them need `CITYLOOM_ROOT` (a checkout of the served repository, else they are
+  skipped), and leave its warm image behind.
 - **The policy decides which hosts a sandbox may reach**, by `registries` in its `data.json` (which has `github.com` and
   `gitlab.com` too). The `registries` of `kiln.toml` allow nothing: Kiln only proves, from inside the sandbox, that the first
   of them answers. To add a host, add it to `data.json`.
@@ -193,8 +204,6 @@ site = "https://site.example.com"
   product's repositories (matched in any case). A missing or foreign one goes back to the planner once, then the issue is handed
   back. A single-repository product needs no line, and an older plan with no line belongs to the primary. The implement, merge
   and deploy loops run once per repository, and each takes only the issues whose plan names it.
-  A tests-flow plan for a secondary repository is handed back at once (its faults check cannot run in the primary's tree
-  yet), with the text "tests-flow plans for a secondary repository are not supported yet".
 - An issue whose newest counting plan names a repository the product no longer lists is skipped by every repository's loops,
   with one `<issue>: skipped, its plan names a repository that is not one of the product's` line on stderr per pass. To
   recover, have an allowed author post a new plan comment: the header line `**Factory · plan**`, a blank line, then
@@ -323,12 +332,18 @@ the key only when it starts, and a running station loses its access).
 First live pass: run `--dry-run`, then set `[intake] enabled = true` and run `--max 1`, watched. A failure
 there is a bug to fix, not a reason to post. Roll back by setting `enabled = false` again, between passes.
 
+## The `tests` flow is off
+
+It stays off until it can prove tests under Bazel: its proof puts faults into the code with cargo-mutants, which needs a
+Cargo manifest. An issue that triage judges to be of this flow (it asks only for tests) is labelled for review instead,
+with a comment saying why, and the plan and implement loops hand back, the same way, one that is already marked.
+`gate.py` has no `tests` or `faults` gate. What this guide says of the flow elsewhere describes code that is not reached.
+
 ## Running the plan loop
 
 `kiln-runtime plan once [--max <N>] [--dry-run] [--project <id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]`
 runs one pass of the plan loop: for every issue in the working state that carries the feasible label, waits on no person
-and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan (the faults
-gate for the tests flow) and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
+and has a counting feasible record but no plan, it runs the planner station in a sandbox, checks the plan and posts the `**Factory · plan**` record, or hands the issue back. It reads the queue's working
 state only and takes no new issue.
 
 - It has its own switch: live by default, it refuses (exit 2) unless the configuration has `[plan] enabled = true`,
@@ -360,8 +375,8 @@ Unproven until the first live pass (2b's live acceptance was skipped, and this i
 real): the `pkill` pattern on the `timeout ... claude` command line; Ctrl-C removing the sandbox; `timeout` in the
 sandbox image; `claude --json-schema` accepting the triage schema and the planner's output shape; deny-glob and
 compound-command behaviour; the Linear GraphQL fields for children and inverse relations;
-Claude reaching the provider through the proxy with the real key (proven with a stand-in for the provider). The planner may also be denied `cargo mutants` in the tests
-flow. A denied call never runs and is noted in the run's `station_attempts` row; the run is judged by its answer.
+Claude reaching the provider through the proxy with the real key (proven with a stand-in for the provider). A denied call
+never runs and is noted in the run's `station_attempts` row; the run is judged by its answer.
 
 ## Running the ideate loop
 
@@ -427,9 +442,11 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   `just test-wasm --config=ci` if the host's tests passed, then `just format-check`. The trial merge, the release level,
   the merge and the version are `<factory_dir>/scripts/batch.py`, run in the main checkout; the GitHub App's token is
   `<factory_dir>/scripts/app_token.py`.
-- Only the implement loop prepares a pull request that is behind, red or in conflict, and its gates are still Cargo's,
-  which cannot run for this repository. With the implement loop off, merge hands such a pull request back to a person
-  (the needs-review label and a comment) and leaves its state alone.
+- Only the implement loop prepares a pull request that is behind, red or in conflict: it rebases one that is behind (a
+  conflict goes to a person), has its `merge` station fix failing checks and findings, and checks the result with the
+  flow's own gate. The `merge` station's sandbox is not provisioned yet, and its runbook has it stop when it cannot run
+  the tests, so such a fix is left to a person for now. With the implement loop off, merge hands such a pull request back
+  to a person (the needs-review label and a comment) and leaves its state alone.
 - A live pass must be run with `--root` set to the **main checkout**: a linked worktree is refused (exit 2), since the
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses with exit 2 before anything is pushed.
@@ -675,13 +692,13 @@ columns existed show their keys only.
 ## Running the implement loop
 
 `kiln-runtime implement once [--dry-run] [--max N] --config <kiln.toml> --root <repository>` runs one pass of the implement
-loop for **all three flows** (docs, tests and code; the `factory-implement` skill's job, with its stations'
+loop for **all three flows** (docs, tests, which is off (above), and code; the `factory-implement` skill's job, with its stations'
 runbooks as code): it places every planned issue, and moves each on by as many stations as it can, side by side, from the
 worktree through the writer or test-writer, the gate, review, evidence and the PR to `linear.states.review`, posting the
 skill's records in the skill's shapes. The model stations (`planner`, `test_writer`, `writer`, `reviewer`, `evidence_check`
 and the `merge` station) run as `claude -p` in 2b's sandbox; their commits come back as a git bundle through the import
-checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the tests
-gate with `cargo-mutants`, and the code flow's red and green gates, evidence capture and product owner) runs only in
+checks. The docs gate (`gate.py docs`, `just db`, Docusaurus, Playwright), pushes and PRs run on the host; branch code (the
+code flow's red and green gates, evidence capture and product owner) runs only in
 sandboxes (below). With `"implement": "kiln"` the skill skips all three flows.
 
 ### The code flow
@@ -691,7 +708,8 @@ pass goes on from the records, the branch and the PR it finds: the `test-writer`
 commit** (kept local to the worktree); the **red gate** (`gate.py red`, in a gate sandbox) must pass; the `implement`
 station writes the code; the **green gate** (`gate.py green`, in a gate sandbox) must pass, and only then the branch is
 pushed as the GitHub App; the `reviewer` reads it; the evidence of the running app is captured in an app sandbox
-(`.claude/factory/capture-app.sh`); the PR is opened or edited; the `merge` station brings it up to date and green; the
+(`<factory_dir>/scripts/capture-app.sh`); the PR is opened or edited; the `merge` station brings it up to date and green (its
+sandbox is not provisioned yet: see [the merge loop](#running-the-merge-loop)); the
 product owner (`factory-accept`'s steps) judges the feature by using the running app and posts `accepted`, `rejected <k>`
 or `deferred`; the issue moves to `linear.states.review`. A rejection runs a **rejection round** in the same pass (a
 test-writer first when a finding needs a new test, then the implementer, green gate, review and evidence again) up to
@@ -702,7 +720,7 @@ deploy loops read them unchanged.
   database of its own on the shared Postgres (owned by its work item's role, not a superuser; dropped with the sandbox), provisioned by `crates/kiln-runtime/sandbox/provision.sh` (a fixed script a
   station cannot change) while the network allows only the hosts of the policy's `data.json` (`registries` there; `[implement.gate_sandbox] registries` only
   names what Kiln proves to be reachable, by its first host); the branch's dependencies
-  are fetched, then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
+  are fetched (below), then the network is closed for good before anything of the branch runs, as a restricted uid. The sandbox
   holds no GitHub, Linear or provider credential; the branch is cloned in, and only the main checkout and the tiles are mounted, read-only. The host never runs branch
   code or the app for the code flow, and a test proves the host gate path is closed to it. The sandboxes are counted
   against `heavy_limit` (gates and the app capture; a station's model run is not a heavy step and runs alone under the pass
@@ -710,12 +728,25 @@ deploy loops read them unchanged.
   When a sandbox is removed, its database goes, and so do the test databases (`_sqlx_test_*`) its role owns that nothing is
   connected to: `#[sqlx::test]` names them after the test alone, so one left behind would fail that test for every other issue.
   Gates of two issues that run at the same time can still meet: while one holds such a database, the same test fails in the other.
+- **The checked fetch.** Bazel runs programs while it fetches (patch scripts, repository rules), so while the network is
+  open it never works in the branch's tree. The sandbox starts from the warm image of the commit of `origin/<base>` that the
+  branch forked from. `check_fetch.py` (from `factory_dir`) writes `/work/fetch`: that commit, with the branch's crate
+  specs and lock files checked and written anew. Kiln runs `bazel mod deps` there, verifies the tree, fetches, verifies it
+  again and shuts Bazel down; only then does `npm ci --ignore-scripts` run on the branch's own files. All of this has 30
+  minutes. A branch the checker refuses fails the gate with its `FAIL fetch:` line (a forgotten repin is one), and a station
+  does not start on it: the implement loop hands such an issue to a person, with the line. Afterwards the network is closed,
+  Bazel is told to download nothing (`common --nofetch`), and the gate and the product owner get the fetch's
+  `MODULE.bazel.lock`. The test-writer and the implementer keep the branch's own lock, since their commits come back from
+  their clone.
 - **Provisioned stations.** The code flow's stations (`test_writer` red, `implement`, `product_owner`) run in the model
   sandbox with the gate or app role provisioned (offline inputs, a database). They reach the
   provider through the proxy with a placeholder key, so the key itself is not in the sandbox.
-  **Crates:** the implementer alone also reaches `crate_hosts` in the policy's `data.json` (`index.crates.io` and
-  `static.crates.io`, which only serve downloads), and Cargo is pointed at the proxy (`CARGO_HTTP_PROXY`), so it can add a
-  crate its plan names. The proxy checks only the host a connection asks for, not what is sent inside it, so this is one more
+  **Crates:** a change to a third-party crate goes to a person: no station makes one, and how to automate it is not
+  decided. The implementer alone still reaches `crate_hosts` in the policy's `data.json` (`index.crates.io` and
+  `static.crates.io`, which only serve downloads), and Bazel alone is pointed at the proxy (by the station user's bazelrc),
+  for downloading crates. **`just repin` cannot be run there:** the workspace has a git dependency, a repin runs `git fetch`
+  on it, and GitHub is not one of those two hosts. The proxy checks only the host a connection asks for, not what is sent
+  inside it, so this is one more
   way out of a sandbox that runs the model. The policy is read from `[sandbox] policy_dir`: it must be as new as the daemon,
   or the implementer's sandbox is refused.
   **Scan:** as a second barrier, before anything leaves the sandbox Kiln looks on the host for the API key's value in
@@ -742,11 +773,11 @@ deploy loops read them unchanged.
 - `--max N` limits how many issues a pass works on. `--dry-run` does not need `enabled`, may run from a linked
   worktree, takes no lock, opens no database, and runs no station, gate, build, push or write: it prints placement and the
   intended action per issue. It still reads Linear and GitHub.
-- A live pass must be run with `--root` set to the **main checkout** (the worktrees, the gates and the factory scripts are
-  found from it); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
+- A live pass must be run with `--root` set to the **main checkout** (the worktrees are found from it, and the gates read
+  CI's rules there; the gates and the factory scripts themselves are in `factory_dir`); a linked worktree is refused (exit 2). Before work it checks the host, in this order: the GitHub App's
   key yields a token, `gh auth status` succeeds as the person (without `GH_TOKEN`), `just`, `npm`, `npx` and `python3`
   answer `--version`, `docker info` succeeds (a running daemon), and `lsof` is on `PATH`; the first
-  failure refuses with exit 2. The tests gate finds its pinned `cargo-mutants` itself and refuses when it is missing.
+  failure refuses with exit 2. The `tests` flow is off (above).
 - `allowed_authors` must include **your own Linear user id** (and the Linear key's own user). The loop hands an issue back to
   a person by a comment and a label, and only a comment from a listed author counts: without your id, your `continue`
   after a hand-back is ignored and the issue stays handed back.
@@ -818,19 +849,18 @@ Schedule it with launchd (`deploy/kiln.implement.plist.example`, every 600 secon
 
 **Unproven until the first live pass.** The real adapters were only tested through fakes. In particular: the bundle
 import from a real sandbox; a writing station under the guard
-inside the sandbox; `gate.py docs` and `gate.py tests` run from a launchd or cron environment (database, Node, Chromium,
-`cargo-mutants`); Docusaurus serve and Playwright screenshots under Kiln; the App-token push from a credential helper;
+inside the sandbox; `gate.py docs` run from a launchd or cron environment (database, Node, Chromium); Docusaurus serve and
+Playwright screenshots under Kiln; the App-token push from a credential helper;
 PR-body parity with the skill's; five issues at once with the heavy-step limit; killing a pass mid-gate; and `gh`
 reaching its credential (keychain) under launchd.
 
-**Unproven until the first live code-flow pass.** Everything above, plus, from the design: Postgres, Cargo, Playwright and
+**Unproven until the first live code-flow pass.** Everything above, plus, from the design: Postgres, Bazel, Playwright and
 Chromium inside a sandbox with no network after the fetch step; the non-superuser database role; `gate.py
-red|green|tests` from inside a sandbox (paths, `cargo-mutants`); the product owner driving the app in its sandbox;
+red|green` from inside a sandbox (paths); the product owner driving the app in its sandbox;
 screenshots coming out as data; two or more gate sandboxes in parallel under the heavy-step limit; killing a pass mid-gate
 leaving no sandbox or database behind. And these known gaps:
 
-- `.claude/factory/capture-app.sh` has never run, and lives only on the branch until it is merged: the code flow cannot
-  capture before it is on `main`.
+- `<factory_dir>/scripts/capture-app.sh` has never run.
 - The capture is a cold initial load. A page that needs a project (map, street, intersection) may be the redirect page
   `index.html?missing=1`; the named spec or a seeded project is not exercised.
 - Sandbox commands only exercised by scripted fakes: `mkdir -m 0700` and `chown`, the output format of `find`, `/usr/bin/node` and the Playwright browsers for the restricted uid, the app and

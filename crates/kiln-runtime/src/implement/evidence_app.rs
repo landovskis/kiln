@@ -25,6 +25,7 @@ use kiln_core::record::Flow;
 use crate::config::GateSandboxConfig;
 use crate::gates::cmd::GateCmd;
 use crate::gates::sandbox::{GateSandboxJob, JobResult, lease_for, run_job};
+use crate::gates::warm_image::WarmImages;
 use crate::implement::evidence::{
     self, Capture, Facts, Gap, Plan, TextSource, file_name, new_evidence_dir, plain_segment, plan_capture, spec, sweep, write_new,
 };
@@ -33,8 +34,8 @@ use crate::sandbox::Sandbox;
 use crate::store::{Step as Lease, Store};
 use kiln_core::sandbox::StaleInfra;
 
-/// The trusted capture script, run in place from the read-only main checkout (as `gate.py` is).
-pub const APP_SCRIPT: &str = "/opt/kiln/main/.claude/factory/capture-app.sh";
+/// The trusted capture script, run in place from the factory folder's mount (as `gate.py` is).
+pub const APP_SCRIPT: &str = "/opt/kiln/factory/scripts/capture-app.sh";
 /// The step name of the capture's lease (the host capture's too: one capture at a time per issue).
 const CAPTURE_STEP: &str = "capture";
 /// The most of the gate reports the PR's code block shows.
@@ -290,12 +291,14 @@ pub struct SandboxRunner<'a> {
     /// The stale sweep's part beside the sandboxes, as each job's sweep runs it.
     pub infra: &'a dyn StaleInfra,
     pub cfg: &'a GateSandboxConfig,
+    /// The warm images its sandboxes are made from.
+    pub(crate) warm: &'a dyn WarmImages,
     pub now: &'a dyn Fn() -> i64,
 }
 
 impl AppRunner for SandboxRunner<'_> {
     fn run(&self, job: &GateSandboxJob) -> JobResult {
-        run_job(self.sandbox, self.infra, self.cfg, job, self.now)
+        run_job(self.sandbox, self.infra, self.warm, self.cfg, job, self.now)
     }
 }
 
@@ -422,6 +425,7 @@ impl AppCapturer<'_> {
             step: "app".to_string(),
             workspace: req.dir.to_path_buf(),
             main: self.main.clone(),
+            factory: self.gate.factory.clone(),
             head: req.head.to_string(),
             base: self.base.clone(),
             red: None,
@@ -530,6 +534,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("web")).unwrap();
         let gate = GateCmd {
             main,
+            factory: root.join("factory"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
             worktrees,
@@ -883,7 +888,8 @@ mod tests {
         let job = &jobs[0];
         assert_eq!((job.step.as_str(), job.workspace.as_path(), job.head.as_str(), job.port), ("app", w.wt.as_path(), HEAD, 20007));
         let command = job.command.clone().unwrap();
-        assert_eq!(command[..3], ["sh", APP_SCRIPT, "20007"]);
+        assert_eq!(command[..3], ["sh", "/opt/kiln/factory/scripts/capture-app.sh", "20007"]);
+        assert_eq!(job.factory, w.gate.factory);
         assert_eq!(command[3..], ["en-CA", "http://127.0.0.1:20007/map.html", "02-map-en.png", "fr-CA", "http://127.0.0.1:20007/map.html", "03-map-fr-CA.png"]);
         assert_eq!(job.outputs, ["02-map-en.png", "03-map-fr-CA.png"]);
         assert!(job.red.is_none() && job.faults_file.is_none() && job.report.is_none());
@@ -1011,7 +1017,7 @@ mod tests {
     fn a_branch_with_no_page_is_evidenced_by_the_gate_reports_alone() {
         let w = world();
         let runner = fake(pictures);
-        let backend = paths(&["crates/cityloom_server/src/a.rs", "Cargo.lock"]);
+        let backend = paths(&["crates/cityloom_api/src/a.rs", "crates/cityloom_store/src/b.rs", "crates/cityloom_worker/src/c.rs", "third_party/crates.lock"]);
         let captured = capturer(&w, &runner, 5, vec![]).capture(&req(&w, &backend, "red\n\ngreen")).unwrap();
         assert!(runner.jobs.borrow().is_empty(), "no app job is started");
         assert_eq!(captured.shots.len(), 1);

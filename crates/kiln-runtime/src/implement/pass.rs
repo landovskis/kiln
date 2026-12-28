@@ -31,6 +31,7 @@ use crate::implement::import_check::Mode;
 use crate::implement::pr_text::{PrInput, ProofItem, Release, RiskLevel, evidence_url};
 use crate::implement::rules::{RoundK, Step, issue_flow, latest_plan, latest_review, next_step, review_round};
 use crate::implement::text::{self as implement_text, Finding};
+use crate::sandbox::runner_provision::FETCH_REFUSED;
 use kiln_core::claude::{redact, redact_except};
 use kiln_core::facts::{IssueFacts, RawIssue};
 use kiln_core::record::{Flow, RecordKind, Verdict, parse_record};
@@ -43,6 +44,7 @@ use crate::gates::cmd_accept::AcceptGates;
 use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
+use crate::intake::intake_text::TESTS_FLOW_OFF;
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
@@ -505,7 +507,17 @@ fn dry_line(env: &ImplementEnv, raw: &RawIssue) -> Result<Option<String>, String
     let (facts, _) = read_facts(env, raw)?;
     let id = &raw.key.identifier;
     let flow = issue_flow(&facts, env.trust);
-    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(step, flow))))
+    Ok(next_step(&facts, &env.cfg.place, env.trust).map(|step| format!("{id}: would {}", describe(allowed(step, flow), flow))))
+}
+
+/// The step the pass takes: the `tests` flow is off, so whatever its issue would do next is a hand-back instead. The
+/// flow's own steps stay, unreached.
+fn allowed(step: Step, flow: Flow) -> Step {
+    match step {
+        Step::Skip(_) | Step::HandBack(_) => step,
+        _ if flow == Flow::Tests => Step::HandBack(TESTS_FLOW_OFF),
+        _ => step,
+    }
 }
 
 fn describe(step: Step, flow: Flow) -> String {
@@ -567,7 +579,7 @@ fn work_issue(env: &ImplementEnv, raw: &RawIssue) -> (End, Vec<String>) {
             } else {
                 step
             };
-        match act(env, raw, &facts, &text, step, flow, &hooked) {
+        match act(env, raw, &facts, &text, allowed(step, flow), flow, &hooked) {
             Next::Again(what) => actions.push(what),
             Next::Moved(what) => {
                 actions.push(what);
@@ -764,6 +776,11 @@ fn ask<T>(env: &ImplementEnv, id: &str, what: &str, mut call: impl FnMut() -> Re
                 return Ok(value);
             }
             Reply::Bad(why) => last = why,
+            // The checker refuses the same head every time: left to itself the pass would ask again for ever.
+            Reply::Failed(why) if why.starts_with(FETCH_REFUSED) => {
+                let text = format!("The {what} could not start on this branch, and would not on a later pass: {}", code_flow::defused(&why));
+                return Err(code_flow::ends(env, id, &env.cfg.needs_review_label, &text));
+            }
             Reply::Failed(why) => return failed(why),
             Reply::Wasted(why) => return Err(wasted(env, id, what, why)?),
             Reply::Stop(stop) => return Err(End::Stop(stop)),

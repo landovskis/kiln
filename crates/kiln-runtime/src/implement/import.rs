@@ -11,10 +11,10 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::implement::import_check::{ImportLimits, Mode, RawEntry, check_import, parse_raw_diff};
-use crate::implement::import_rules::{check_green_extras, check_red_commits, is_red_change};
+use crate::implement::import_rules::{VERSION_MANIFEST, check_green_extras, check_red_commits, is_red_change};
 
 use crate::git::host::GitHost;
-use crate::implement::import_modes::{dependencies_section, is_manifest_or_lock, read_change, version_line_changed};
+use crate::implement::import_modes::{build_file_faults, dependencies_section, is_dependency_file, read_change};
 
 /// The ref the runner's `git bundle create <base>..HEAD` produces, and the only one an import accepts.
 const BUNDLE_REF: &str = "HEAD";
@@ -25,9 +25,9 @@ const MAX_HEADER_LINES: usize = 64;
 const REFUSED_DIR: &str = "refused";
 const REFUSED_KEPT: usize = 20;
 
-/// What an import is told besides the bundle: the plan (its `## Dependencies` section names the manifests the green
+/// What an import is told besides the bundle: the plan (its `## Dependencies` section names the dependency files the green
 /// commits may touch) and the issue key the red commit's `Factory-Red:` line must carry. Both default to nothing, which
-/// refuses: no plan allows no manifest change, no key refuses a red import.
+/// refuses: no plan allows no dependency change, no key refuses a red import.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ImportCtx<'a> {
     pub plan: &'a str,
@@ -329,12 +329,10 @@ fn checked_tip(
                 }
                 Err(e) => faults.push(format!("import failed: reading the commit messages: {e}")),
             }
-            let changed: Vec<String> = entries.iter().filter(|e| is_manifest_or_lock(&e.path)).map(|e| e.path.clone()).collect();
-            let version = version_line_changed(git, &entries, expect_head, &import_ref).unwrap_or_else(|why| {
-                faults.push(why);
-                false
-            });
-            if let Err(more) = check_green_extras(&changed, &dependencies_section(ctx.plan), version) {
+            let changed: Vec<String> = entries.iter().filter(|e| is_dependency_file(&e.path)).map(|e| e.path.clone()).collect();
+            let version_changed = entries.iter().any(|e| e.path == VERSION_MANIFEST);
+            faults.extend(build_file_faults(git, &entries, expect_head, &import_ref));
+            if let Err(more) = check_green_extras(&changed, &dependencies_section(ctx.plan), version_changed) {
                 faults.extend(more);
             }
         }
@@ -1143,82 +1141,99 @@ mod tests {
         assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("")), "Factory-Red"), "any key");
     }
 
-    #[test]
-    fn a_green_bundle_adding_a_dependency_the_plan_does_not_name_is_refused() {
-        let w = World::new();
-        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
-        let faults = w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("## Dependencies\n\nNone.\n\n## Other\n\n`Cargo.toml` is mentioned here.\n"));
-        assert!(mentions(&faults, "Cargo.toml") && mentions(&faults, "Dependencies"), "{faults:?}");
-        let w = World::new();
-        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
-        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green("")), "Cargo.toml"));
-        // Named in the Dependencies section: allowed.
-        let w = World::new();
-        commit_file(&w.station, "Cargo.toml", "[dependencies]\nserde = \"1\"\n", "green");
-        w.import_with(Mode::Green, &w.bundle(), &w.base, &green("## Dependencies\n\n- `Cargo.toml`: serde\n\n## Next\n")).unwrap();
+    const BUILD: &str =
+        "cityloom_library(\n    name = \"lib\",\n    deps = [\n        \"//crates/a:lib\",\n    ],\n    tags = [\n        \"manual\",\n    ],\n)\n";
+    const BUILD_PLAN: &str = "## Dependencies\n\n- `crates/x/BUILD.bazel`: b\n\n## Next\n";
+
+    /// A world whose base has `crates/x/BUILD.bazel`.
+    fn with_build() -> World {
+        let mut w = World::new();
+        w.rebase_on("crates/x/BUILD.bazel", BUILD);
+        w
     }
 
     #[test]
-    fn a_green_bundle_raising_the_version_line_is_refused_even_when_the_manifest_is_named() {
-        let version_manifest = "crates/cityloom_editor/Cargo.toml";
-        let plan = format!("## Dependencies\n\n- `{version_manifest}`\n");
-        let mut w = World::new();
-        w.rebase_on(version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n");
-        commit_file(&w.station, version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.38.0\"\n", "green");
-        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(&plan)), "version line"));
-        // A change elsewhere in that manifest is the plan's business.
-        let mut w = World::new();
-        w.rebase_on(version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n");
-        commit_file(&w.station, version_manifest, "[package]\nname = \"cityloom_editor\"\nversion = \"0.37.0\"\n\n[dependencies]\nserde = \"1\"\n", "green");
-        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(&plan)).unwrap();
-    }
-
-    /// Imports a green commit that rewrites the editor's manifest from `old` to `new`, the plan naming that manifest.
-    fn import_of_manifest_edit(old: &str, new: &str) -> Result<Imported, ImportRefusal> {
-        let version_manifest = "crates/cityloom_editor/Cargo.toml";
-        let plan = format!("## Dependencies\n\n- `{version_manifest}`\n");
-        let mut w = World::new();
-        w.rebase_on(version_manifest, old);
-        commit_file(&w.station, version_manifest, new, "green");
-        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(&plan))
+    fn a_green_build_file_change_needs_the_plan_to_name_it() {
+        let new = BUILD.replace("\"//crates/a:lib\",\n", "\"//crates/a:lib\",\n        \"//crates/b:lib\",\n");
+        for plan in ["", "## Dependencies\n\nNone.\n\n## Other\n\n`crates/x/BUILD.bazel` is mentioned here.\n"] {
+            let w = with_build();
+            commit_file(&w.station, "crates/x/BUILD.bazel", &new, "green");
+            let faults = w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(plan));
+            assert!(mentions(&faults, "crates/x/BUILD.bazel") && mentions(&faults, "Dependencies"), "{faults:?}");
+        }
+        let w = with_build();
+        commit_file(&w.station, "crates/x/BUILD.bazel", &new, "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)).unwrap();
     }
 
     #[test]
-    fn a_version_change_is_refused_however_the_manifest_is_written() {
-        for (old, new) in [
-            ("[package] # x\nversion = \"1\"\n", "[package] # x\nversion = \"2\"\n"),
-            ("[ package ]\nversion = \"1\"\n", "[ package ]\nversion = \"2\"\n"),
-            ("[\"package\"]\nversion = \"1\"\n", "[\"package\"]\nversion = \"2\"\n"),
-            ("[package]\n\"version\" = \"1\"\n", "[package]\n\"version\" = \"2\"\n"),
-            ("package.version = \"1\"\n", "package.version = \"2\"\n"),
-            ("[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"1\"\n", "[package]\ndescription = \"\"\"\n[x]\n\"\"\"\nversion = \"2\"\n"),
-            ("[package]\nversion = \"1\"\n", "[package]\nversion.workspace = true\n"),
-            ("[package]\nversion.workspace = true\n", "[package]\n"),
+    fn a_named_build_file_takes_only_dependency_entries() {
+        for new in [
+            BUILD.replace("\"manual\",\n", "\"manual\",\n        \"external\",\n"),
+            BUILD.replace("name = \"lib\"", "name = \"other\""),
+            format!("{BUILD}genrule(name = \"g\")\n"),
         ] {
-            let refusal = import_of_manifest_edit(old, new).err().unwrap_or_else(|| panic!("accepted: {old:?} -> {new:?}"));
-            assert!(mentions(&refusal.0, "version line"), "{old:?} -> {new:?}: {:?}", refusal.0);
+            let w = with_build();
+            commit_file(&w.station, "crates/x/BUILD.bazel", &new, "green");
+            let faults = w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN));
+            assert!(mentions(&faults, "dependency list"), "{faults:?}");
         }
     }
 
     #[test]
-    fn an_edit_that_leaves_the_version_alone_imports() {
-        for (old, new) in [
-            ("[package]\nversion = \"1\" # a\n", "[package]\nversion = \"1\" # b\n"),
-            ("[package]\nversion = \"1\"\n", "[package] # x\nversion = '1' # y\n"),
-            ("[package]\nversion.workspace = true\n", "[package]\nversion = { workspace = true } # x\n"),
-        ] {
-            import_of_manifest_edit(old, new).unwrap_or_else(|e| panic!("refused: {old:?} -> {new:?}: {:?}", e.0));
-        }
+    fn a_named_build_file_may_gain_and_lose_third_party_crates() {
+        let mut w = World::new();
+        w.rebase_on("crates/x/BUILD.bazel", "x(\n    crates = [\n        \"serde\",\n    ],\n)\n");
+        commit_file(&w.station, "crates/x/BUILD.bazel", "x(\n    crates = [\n        \"toml\",\n    ],\n)\n", "green");
+        w.import_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)).unwrap();
     }
 
     #[test]
-    fn a_manifest_that_is_not_toml_is_refused_naming_the_side_and_line() {
-        let good = "[package]\nversion = \"1\"\n";
-        let broken = "[package]\nversion = \"1\"\n[broken\n";
-        for (old, new, side) in [(good, broken, "after"), (broken, good, "before")] {
-            let refusal = import_of_manifest_edit(old, new).expect_err("accepted");
-            let want = format!("{side} the change it is not valid TOML (line 3)");
-            assert!(mentions(&refusal.0, &want), "{:?}", refusal.0);
+    fn a_build_file_that_cannot_be_read_is_refused() {
+        let w = with_build();
+        commit_file(&w.station, "crates/x/BUILD.bazel", &format!("{BUILD}{}", "#\n".repeat(300 * 1024)), "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)), "bytes, over"));
+    }
+
+    #[test]
+    fn a_new_or_removed_build_file_is_refused_even_when_named() {
+        let w = World::new();
+        commit_file(&w.station, "crates/x/BUILD.bazel", "", "green");
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)), "add or remove"));
+        let w = with_build();
+        git(&w.station, &["rm", "-q", "crates/x/BUILD.bazel"]);
+        git(&w.station, &["commit", "-q", "-m", "green"]);
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(BUILD_PLAN)), "add or remove"));
+    }
+
+    #[test]
+    fn the_version_file_is_refused_even_when_named() {
+        let mut w = World::new();
+        w.rebase_on("version.bzl", "VERSION = \"2.3.0\"\n");
+        commit_file(&w.station, "version.bzl", "VERSION = \"2.4.0\"\n", "green");
+        let plan = "## Dependencies\n\n- `version.bzl`\n";
+        assert!(mentions(&w.refused_with(Mode::Green, &w.bundle(), &w.base, &green(plan)), "version.bzl"));
+    }
+
+    #[test]
+    fn a_red_bundle_is_held_to_the_additions_of_bazels_files() {
+        let slices = "DEPENDS = {\n}\n";
+        let base = || {
+            let mut w = with_build();
+            w.rebase_on("bazel/slices.bzl", slices);
+            w
+        };
+        let w = base();
+        commit_file(&w.station, "crates/x/BUILD.bazel", &BUILD.replace("\"//crates/a:lib\",\n", "\"//crates/a:lib\",\n        \"//crates/b:lib\",\n"), RED);
+        commit_file(&w.station, "bazel/slices.bzl", "DEPENDS = {\n    \"x\": {\"a\": \"Why.\"},\n}\n", "slices");
+        w.import_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")).unwrap();
+        for (path, content) in [
+            ("crates/x/BUILD.bazel", BUILD.replace("\"manual\",\n", "\"manual\",\n        \"//crates/b:lib\",\n")),
+            ("bazel/slices.bzl", "DEPENDS = {\n}\nDEPENDS = {}\n".to_string()),
+        ] {
+            let w = base();
+            commit_file(&w.station, path, &content, RED);
+            assert!(mentions(&w.refused_with(Mode::Red, &w.bundle(), &w.base, &red("CLM-12")), path));
         }
     }
 

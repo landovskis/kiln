@@ -1,0 +1,9 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+
+running 4 tests
+test schedule::tests::periods_have_names_and_hourly_rates ... ok
+test tests::retention_is_24_calendar_months ... ok
+test schedule::tests::period_windows_and_day_kinds ... ok
+-- Test timed out at 2026-12-27 17:54:35 UTC --

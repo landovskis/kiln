@@ -1,3 +1,5 @@
 target/
 crates/kiln-workbench/dist/
 mutants.out*/
+.venv/
+__pycache__/

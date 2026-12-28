@@ -25,20 +25,17 @@ case "$ROLE" in
 esac
 
 # Fixed locations. Task 9 and 12 create the sandbox with these in-sandbox paths.
-MAIN_MOUNT=/opt/kiln/main     # read-only mount of the main checkout: Cargo.lock; gate.py runs from it
+MAIN_MOUNT=/opt/kiln/main     # read-only mount of the main checkout: the pinned versions; CI's rules
+FACTORY_MOUNT=/opt/kiln/factory # read-only mount of the factory folder, in a gate or app sandbox alone: gate.py runs from it
 TILES_MOUNT=/opt/kiln/tiles   # read-only mount of the metro tiles
 WORKSPACE_DIR=/work/repo         # the clone of the branch under test
-TOOLS_DIR=/opt/kiln/tools     # cargo-mutants and wasm-bindgen are installed here
-MUTANTS_VERSION=27.1.0           # as gate.py pins it (MUTANTS_VERSION)
 
 # The clone is branch-controlled and the registries are open while this runs: nothing below may read configuration
-# from it. Leave it (cargo, rustup and npm look for .cargo/config.toml, rust-toolchain.toml and .npmrc from the cwd up)
+# from it. Leave it (bazel and npm look for .bazelrc, tools/bazel and .npmrc from the cwd up)
 # and give the tools their configuration and caches under a trusted directory.
 cd /
 TRUSTED_HOME=/opt/kiln/home
 export HOME="$TRUSTED_HOME"
-export CARGO_HOME="$TRUSTED_HOME/cargo"
-export RUSTUP_HOME="${RUSTUP_HOME:-/opt/kiln/rustup}"
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/opt/kiln/browsers}"
 export npm_config_userconfig="$TRUSTED_HOME/npmrc"
 export npm_config_globalconfig="$TRUSTED_HOME/npmrc-global"
@@ -49,17 +46,23 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "provision.sh: must run as root" >&2
     exit 77
 fi
-for path in "$MAIN_MOUNT/Cargo.lock" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$MAIN_MOUNT/.claude/factory/gate.py" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
+for path in "$MAIN_MOUNT/MODULE.bazel" "$MAIN_MOUNT/.bazelversion" "$MAIN_MOUNT/tests/e2e/package-lock.json" "$TILES_MOUNT" "$WORKSPACE_DIR"; do
     if [ ! -e "$path" ]; then
         echo "provision.sh: missing $path" >&2
         exit 66
     fi
 done
 
+# A model station's sandbox has no factory folder; one that is mounted holds the gate.
+if [ -d "$FACTORY_MOUNT" ] && [ ! -e "$FACTORY_MOUNT/scripts/gate.py" ]; then
+    echo "provision.sh: missing $FACTORY_MOUNT/scripts/gate.py" >&2
+    exit 66
+fi
+
 export DEBIAN_FRONTEND=noninteractive
 log() { echo "provision: $*" >&2; }
 
-mkdir -p "$CARGO_HOME" "$npm_config_cache" "$XDG_CONFIG_HOME"
+mkdir -p "$npm_config_cache" "$XDG_CONFIG_HOME"
 : >"$npm_config_userconfig"
 : >"$npm_config_globalconfig"
 
@@ -93,21 +96,24 @@ clone_link() {
 # The toolchain is in the image (Dockerfile, build-image.sh): the registries are reachable now only for the fetch that follows,
 # so nothing is installed here. A missing tool is a stale image, and the script says so.
 log "the image's toolchain"
-for tool in rustup cargo rustc just wasm-bindgen node npm npx python3 git lsof pkill pgrep; do
+for tool in bazel just node npm npx python3 git lsof pkill pgrep; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "provision.sh: $tool is not in the image; build it again (build-image.sh)" >&2
         exit 69
     fi
 done
-for path in "$TOOLS_DIR/bin/just" "$TOOLS_DIR/bin/wasm-bindgen" "$PLAYWRIGHT_BROWSERS_PATH"; do
-    if [ ! -e "$path" ]; then
-        echo "provision.sh: $path is not in the image; build it again (build-image.sh)" >&2
-        exit 69
-    fi
-done
-WASM_BINDGEN_VERSION="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/[^0-9.]/, "", $0); print; exit }' "$MAIN_MOUNT/Cargo.lock")"
-if [ "$("$TOOLS_DIR/bin/wasm-bindgen" --version | awk '{print $2}')" != "$WASM_BINDGEN_VERSION" ]; then
-    echo "provision.sh: the image's wasm-bindgen is not the $WASM_BINDGEN_VERSION that Cargo.lock pins; build the image again" >&2
+if [ ! -e "$PLAYWRIGHT_BROWSERS_PATH" ]; then
+    echo "provision.sh: $PLAYWRIGHT_BROWSERS_PATH is not in the image; build it again (build-image.sh)" >&2
+    exit 69
+fi
+# Another Bazel would not use what the image and main's lock files were made with.
+BAZEL_VERSION="$(tr -d '[:space:]' <"$MAIN_MOUNT/.bazelversion")"
+if [ -z "$BAZEL_VERSION" ]; then
+    echo "provision.sh: no Bazel version in $MAIN_MOUNT/.bazelversion" >&2
+    exit 65
+fi
+if [ "$(cat /opt/kiln/bazel-version 2>/dev/null)" != "$BAZEL_VERSION" ]; then
+    echo "provision.sh: the image's Bazel is not the $BAZEL_VERSION that .bazelversion pins; build the image again (build-image.sh)" >&2
     exit 69
 fi
 # A Playwright starts only its own build of the browser: with another in the image, every browser test fails.
@@ -117,35 +123,10 @@ if [ -z "$PLAYWRIGHT_VERSION" ]; then
     exit 65
 fi
 if [ "$(cat /opt/kiln/playwright-version 2>/dev/null)" != "$PLAYWRIGHT_VERSION" ]; then
-    echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that tests/e2e/package-lock.json pins; build the image again" >&2
+    echo "provision.sh: the image's browser is not the one of Playwright $PLAYWRIGHT_VERSION that tests/e2e/package-lock.json pins; build the image again (build-image.sh)" >&2
     exit 69
 fi
-# rustup downloads a pinned Rust it does not have at the first cargo command in the checkout, which a sandbox may not.
-if [ -e "$MAIN_MOUNT/rust-toolchain.toml" ]; then
-    RUST_VERSION="$(sed -n 's/^channel = "\([^"]*\)".*$/\1/p' "$MAIN_MOUNT/rust-toolchain.toml")"
-    if [ -z "$RUST_VERSION" ]; then
-        echo "provision.sh: no channel in $MAIN_MOUNT/rust-toolchain.toml" >&2
-        exit 65
-    fi
-    if ! rustup toolchain list | grep -qF "$RUST_VERSION-"; then
-        echo "provision.sh: the image has no Rust $RUST_VERSION, which rust-toolchain.toml pins; build the image again" >&2
-        exit 69
-    fi
-fi
-if [ "$ROLE" = gate ]; then
-    if [ ! -e "$TOOLS_DIR/bin/cargo-mutants" ]; then
-        echo "provision.sh: cargo-mutants is not in the image; build it again (build-image.sh)" >&2
-        exit 69
-    fi
-    clone_dir "$WORKSPACE_DIR/.tools"
-    # A worktree carries the factory's own (ignored) .tools/bin, host binaries that cannot run here: the image's replace it.
-    if [ -d "$WORKSPACE_DIR/.tools/bin" ] && [ ! -L "$WORKSPACE_DIR/.tools/bin" ]; then
-        rm -rf "$WORKSPACE_DIR/.tools/bin"
-    fi
-    clone_link "$TOOLS_DIR/bin" "$WORKSPACE_DIR/.tools/bin"
-fi
-
-log "trusted inputs: the tiles (gate.py runs in place from $MAIN_MOUNT, next to the scripts it imports)"
+log "trusted inputs: the tiles (gate.py runs in place from $FACTORY_MOUNT, next to the scripts it imports)"
 clone_dir "$WORKSPACE_DIR/web/data"
 clone_link "$TILES_MOUNT" "$WORKSPACE_DIR/web/data/metro"
 

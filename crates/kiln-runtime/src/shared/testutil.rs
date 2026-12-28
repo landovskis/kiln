@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -247,22 +246,6 @@ pub fn committed_factory() -> PathBuf {
     std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../factory/cityloom")).unwrap()
 }
 
-/// A root that holds only what this repository commits of the factory: `.claude/factory` is a link to `scripts/factory`,
-/// so `config.json` and the gates are found where the code looks for them in a cityloom checkout. The
-/// root's name holds a hash of the link's target, so two checkouts testing at once do not share a link.
-pub fn committed_root() -> PathBuf {
-    let factory_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory");
-    let target = std::fs::canonicalize(factory_dir).unwrap();
-    let mut hasher = DefaultHasher::new();
-    target.hash(&mut hasher);
-    let root = std::env::temp_dir().join(format!("kiln-committed-root-{}-{:x}", std::process::id() / 100_000, hasher.finish()));
-    let factory = root.join(".claude/factory");
-    std::fs::create_dir_all(factory.parent().unwrap()).unwrap();
-    // Another test thread may make it first; the link is the same.
-    let _ = std::os::unix::fs::symlink(target, &factory);
-    root
-}
-
 /// A cityloom checkout (its `web/`, `website/` and `.claude/skills`), named by `CITYLOOM_ROOT`; `None` skips the tests that read
 /// the product's own files, which are not in this repository.
 pub fn cityloom_root() -> Option<PathBuf> {
@@ -323,19 +306,4 @@ pub fn branch_main_has_passed(dir: &Path) -> String {
     git(&["checkout", "-q", "-b", "work", &fork]);
     git(&["commit", "-q", "--allow-empty", "-m", "the issue's work"]);
     fork
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn committed_root_links_this_checkout() {
-        let factory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/factory").canonicalize().unwrap();
-        let root = committed_root();
-        assert_eq!(root.join(".claude/factory").canonicalize().unwrap(), factory);
-        let mut hasher = DefaultHasher::new();
-        factory.hash(&mut hasher);
-        assert!(root.to_str().unwrap().ends_with(&format!("-{:x}", hasher.finish())));
-    }
 }

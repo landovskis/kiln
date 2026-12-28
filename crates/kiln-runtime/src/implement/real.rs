@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::gates::warm_image::WarmImages;
 use crate::implement::accept::OwnerInputs;
 use crate::implement::answers::{self as answers, EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
@@ -176,6 +177,8 @@ pub struct ClaudeImplementStations<'a> {
     /// The repository root.
     pub root: &'a Path,
     pub sandbox: &'a dyn Sandbox,
+    /// The warm images the provisioned stations' sandboxes are made from.
+    pub(crate) warm: &'a dyn WarmImages,
     pub store: &'a Store,
     pub now: &'a dyn Fn() -> i64,
     pub secrets: &'a [String],
@@ -626,12 +629,12 @@ pub struct HostCapturer<'a> {
     pub heavy_limit: u32,
 }
 
-/// The most new tests whose own run is captured: each is a `cargo test` of its own.
+/// The most new tests whose own run is captured: each is a `bazel test` of its own.
 const MAX_NEW_TESTS: usize = 20;
 
 /// The new Rust tests the tests gate's report names (`  new test: <name>`), for the capture to run each one by itself: the
 /// evidence is the gate report and each new test's own output. A browser test is named `<spec>::<title path>::<project>`, which
-/// carries no line, so it is left out until the report does; so is any name that is not a plain Rust test path.
+/// carries no line, so it is left out until the report does. A Rust test is `<label>::<path>`, which the plan checks.
 fn new_rust_tests(flow: Flow, gate_report: &str) -> Vec<NewTest> {
     if flow != Flow::Tests {
         return Vec::new();
@@ -640,7 +643,7 @@ fn new_rust_tests(flow: Flow, gate_report: &str) -> Vec<NewTest> {
         .lines()
         .filter_map(|line| line.trim().strip_prefix("new test: "))
         .map(str::trim)
-        .filter(|name| !name.is_empty() && !name.starts_with(':') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':')))
+        .filter(|name| name.starts_with("//") && !name.contains(char::is_whitespace))
         .take(MAX_NEW_TESTS)
         .map(|name| NewTest::Rust { name: name.to_string() })
         .collect()
@@ -923,6 +926,7 @@ mod tests {
         cfg.worktrees = root.join("wts");
         let gate = GateCmd {
             main: root.join("main"),
+            factory: root.join("factory"),
             worktrees: root.join("wts"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
@@ -1052,9 +1056,9 @@ mod tests {
 
     #[test]
     fn the_tests_flows_capture_runs_each_new_rust_test_the_gate_report_names() {
-        let report = "tests gate: PASS\n  new test: a::b::it_works\n  new test: street.spec.ts::draws > a street::chromium\n  new test: --help\n  new test: c::other\nfaults: x\n";
+        let report = "tests gate: PASS\n  new test: //crates/x:unit::a::b\n  new test: street.spec.ts::draws > a street::chromium\n  new test: --help\n  new test: //bazel:all-x::c::other\nfaults: x\n";
         let tests = new_rust_tests(Flow::Tests, report);
-        assert_eq!(tests, [NewTest::Rust { name: "a::b::it_works".into() }, NewTest::Rust { name: "c::other".into() }]);
+        assert_eq!(tests, [NewTest::Rust { name: "//crates/x:unit::a::b".into() }, NewTest::Rust { name: "//bazel:all-x::c::other".into() }]);
         // The docs flow has none, whatever the report says.
         assert!(new_rust_tests(Flow::Docs, report).is_empty());
         // The plan runs each of them exactly, after the gate report itself.
@@ -1069,7 +1073,7 @@ mod tests {
             })
             .collect();
         assert_eq!(runs.len(), 2, "{:?}", plan.captures);
-        assert_eq!(runs[0], &["test", "a::b::it_works", "--", "--exact"]);
+        assert_eq!(runs[0], &["test", "//crates/x:unit", "--test_arg=a::b", "--test_arg=--exact", "--test_output=all"]);
     }
 
     #[test]

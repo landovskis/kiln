@@ -2,6 +2,10 @@
 
 use crate::intake::triage::{Flow, TriageResult};
 
+/// What an issue of the `tests` flow is told: no loop runs that flow, since its proof needs cargo-mutants, which cannot
+/// prove tests under Bazel.
+pub(crate) const TESTS_FLOW_OFF: &str = "the tests flow is off until it can prove tests under Bazel: a person has to take this issue";
+
 /// The feasible record: `Flow:` is its second non-blank line and `From:` its
 /// third, as the triage skill's **Reading `From:`** demands. A newline or CR
 /// in `from_state` becomes a space, so a state name never adds a line.

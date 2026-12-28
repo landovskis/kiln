@@ -21,7 +21,8 @@ records and checks, and refuses to act when it cannot tell that acting is safe.
 
 ## Background
 
-The **software factory** is a line of agents defined in the served repository (`.claude/factory/README.md` there). It
+The **software factory** is a line of agents that serves a repository: its settings, prompts and gate scripts
+are in the factory folder, `factory_dir`. It
 takes a work item through triage, a plan, failing tests, code, review, evidence, a pull request (PR), a merge and a deploy.
 It runs as four Claude Code skills, `/factory-intake`, `/factory-implement`, `/factory-merge` and `/factory-deploy`, each
 kept going by `/loop`.
@@ -56,7 +57,7 @@ Kiln was built in phases, each one switched on separately:
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
 - `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
 - `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads today's served repository's layout.
-- In the served repository: `.claude/factory/README.md` (the factory) and `.claude/agents/*.md` (the stations' prompts).
+- `factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `agents/`, `scripts/`).
 
 ## Goals
 
@@ -78,8 +79,8 @@ Kiln was built in phases, each one switched on separately:
 
 ## Non-goals
 
-- **Replacing the stations.** The prompts in `.claude/agents/` and the checks in `.claude/factory/*.py` belong to the
-  served repository. Kiln runs them; it does not change them.
+- **Replacing the stations.** The prompts in the factory folder's `agents/` and the checks in its `scripts/` are one
+  served repository's own. Kiln runs them; it does not change them.
 - **Merging on a model's word.** In Kiln, only a person's approval of a PR's current head merges it. The product owner's
   `accepted` record is advice. (The `factory-merge` skill does merge on acceptance; Kiln does not port that.)
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
@@ -192,8 +193,8 @@ run as passes with named steps, and they move onto the runner one at a time (see
 | Loop | Command | What a live pass does |
 | --- | --- | --- |
 | Intake | `kiln-runtime intake once` | Takes work items from the queue (the ready state first, then triage and backlog when none is ready). Runs the triage station and posts its record, labels and state move; a feasible work item waits in the working state for the plan loop. |
-| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan (the faults gate for the tests flow) and posts it, or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
-| Build (implement) | `kiln-runtime implement once` | Runs the docs, tests and code flows: worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
+| Plan | `kiln-runtime plan once` | Plans the work items intake left feasible: runs the planner station, checks the plan and posts it (the tests flow is off), or hands the work item back. Its own switch (`[plan] enabled`), lock and pass rows, apart from intake's. |
+| Build (implement) | `kiln-runtime implement once` | Runs the docs and code flows (the tests flow is off): worktree, test-writer or writer, gates, implementer, review, evidence, PR, merge station, product owner. |
 | Merge | `kiln-runtime merge once` | Merges the PRs a person approved as one batch: an integration branch, one version commit, the tests, one integration PR, CI, then a merge commit made as the person. No model is involved. |
 | Deploy | `kiln-runtime deploy once --apply` | Waits for each batch's deploy, probes the repository's `site`, posts `deployed` and closes the work items, or hands them back if the deploy failed. |
 | Ideate | `kiln-runtime ideate once` | A read-only station proposes new work items, which Kiln files in the tracker's proposal state. No other loop reads that state. |
@@ -262,9 +263,9 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
   `kiln-runtime intake|plan|implement|merge|deploy|ideate once`, `kiln-runtime merge clear`, and `kiln-runtime daemon [check|status]`. The verdicts and
   reports go to stdout; progress and reasons go to stderr. Each command's exit codes are listed in `docs/coordinator.md`.
 - **Configuration.** `kiln.toml` (example: `deploy/kiln.example.toml`) holds the products, the tracker's key file, the
-  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. Each served repository's
-  `.claude/factory/config.json` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
-  and Kiln reads it from that repository's clone.
+  loop switches, `[runner]`, `[daemon]` and `[hooks]`. An unknown key is refused. The `config.json` of each served repository's
+  `factory_dir` holds the factory's own settings (the tracker's team and states, rounds, the code host's repository and branches),
+  and Kiln reads it from there, never from a checkout.
 - **Records.** Kiln writes and reads `**Factory · …**` comments on work items, in the skills' shapes. These comments are the
   contract between Kiln, the skills and the person.
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
@@ -279,7 +280,7 @@ These are the things that are hard to change:
 | Dependency | Used for |
 | --- | --- |
 | **The tracker** | Work items, their states, labels, relations and comments: the factory's source of truth. Reached through kiln-core's `Tracker` trait (see Shape). |
-| **The served repository's factory** | The station prompts (`.claude/agents/`), the gate and batch scripts (`gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from the main checkout. Kiln's copies in `scripts/factory/` are for reference. |
+| **The served repository's factory folder** (`factory_dir`) | The station prompts (`agents/`), the gate and batch scripts (`scripts/`: `gate.py`, `batch.py`, `faults.py`, `capture-app.sh`) and `config.json`, read from that folder, outside every checkout. CityLoom's is carried in `factory/cityloom/`. |
 | **The code host**, and `git` | Behind kiln-core's `CodeHost` trait: reading PRs, reviews and checks; pushing as the factory's own identity; merging as the person. |
 | **Docker** | The sandboxes stations and gates run in (containers of the toolchain image), and what serves them: the credential proxy, OPA and a shared Postgres. It is behind kiln-core's `Sandbox` trait (create, set the network, exec, copy a file in or out, list, remove). Kiln provisions them with `crates/kiln-runtime/sandbox/provision.sh`. |
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
@@ -444,7 +445,7 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
   `tracker_org` and `code_host_secret_file`. The old `linear_*` and `github_secret_file` names are still read, and
   setting both names of one key is refused.
 - **The loop switches.** Each loop has its own `enabled` in `kiln.toml`. Kiln no longer reads
-  `.claude/factory/owners.json`.
+  the served repository's `owners.json`.
 
 ## Alternatives considered
 

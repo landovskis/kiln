@@ -877,6 +877,30 @@ fn the_reviews_findings_go_to_the_implementer_and_the_fix_is_gated_and_pushed() 
 }
 
 #[test]
+fn a_station_the_checker_keeps_from_starting_hands_the_issue_to_a_person_with_its_line() {
+    let line = "FAIL fetch: third_party/crates.lock: not what Kiln wrote; run just repin";
+    let rig = at_red();
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Failed(format!("REFUSED provisioning: {line}")));
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
+    assert!(handed_back_text(&rig).contains(line) && handed_back_text(&rig).contains("implementer"), "{}", handed_back_text(&rig));
+    assert_eq!(rig.w.called("implement"), 1);
+    // The next pass leaves it to the person.
+    rig.run();
+    assert_eq!(rig.w.called("implement"), 1);
+    // The red test-writer, likewise.
+    let rig = fresh();
+    rig.w.s.borrow_mut().red_writers.push_back(Reply::Failed(format!("REFUSED provisioning: {line}")));
+    assert_eq!(rig.run().handed_back, 1);
+    assert!(handed_back_text(&rig).contains(line) && handed_back_text(&rig).contains("red test-writer"), "{}", handed_back_text(&rig));
+    // Any other refusal to start may pass: the issue stays as it is.
+    let rig = at_red();
+    rig.w.s.borrow_mut().implementers.push_back(Reply::Failed("REFUSED provisioning: the registries could not be allowed".into()));
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (0, 1), "{report:?}");
+}
+
+#[test]
 fn an_implementer_with_no_commits_or_the_wrong_head_or_a_refused_import_is_handed_back() {
     // No bundle.
     let rig = at_red();

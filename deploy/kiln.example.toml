@@ -1,5 +1,5 @@
-# Kiln's own settings. The factory's settings (config.json, the station prompts, the merge scripts) are in the folder
-# factory_dir names.
+# Kiln's own settings. The factory's settings (config.json, the station prompts, the gates and merge scripts) are in the
+# folder factory_dir names.
 
 # Linear user ids (not names, not GitHub logins) whose comments count as a person's; list at least one. To find an id,
 # send `{ viewer { id } }` to the Linear API with your read-only key (never paste the key into a chat or an issue).
@@ -45,7 +45,7 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # product's primary.
 # [[products.repos]]
 # repo = "alandovskis/cityloom"
-# The folder with this repository's factory: config.json, the station prompts (agents/) and the merge scripts
+# The folder with this repository's factory: config.json, the station prompts (agents/), the gates and merge scripts
 # (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"
 # The https address the deploy loop probes after a deploy of this repository. Without a [workspace] the built-in site
@@ -120,7 +120,7 @@ paused = false
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: `kiln-runtime implement once` is live by
 # default and refuses unless enabled is true here, and the
-# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees, the gates and the factory scripts are found from it). The loop also reads
+# sections [implement.sonar], [implement.gate_sandbox] and [runner] are set. A live pass needs --root to be the main checkout (the worktrees are found from it, and the gates read CI's rules there; the gates and scripts are in factory_dir). The loop also reads
 # rounds.red, rounds.green, rounds.review, rounds.evidence, rounds.accept, github.base, github.evidenceBranch, linear.team and linear.states.* from
 # the factory's config.json; a missing one is reported when the implement loop asks, and no other command minds. The product
 # owner's acceptance step (code flow) takes nothing else from here: the issue's origin is linear.intake of config.json, a
@@ -156,7 +156,7 @@ paused = false
 # token_file = "/etc/kiln/sonar-token"
 # pull_requests = true
 
-# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate execute branch code in. Required while
+# The sandbox the code flow's gates (red, green and the app runs) and the tests flow's gate (that flow is off) execute branch code in. Required while
 # the loop is enabled, and every key is required: the pass refuses without it, because only a closed sandbox may run a branch's
 # code. A dry run needs none. Paths are absolute. Each job gets its own sandbox (named kiln-gate-<epoch>-<id>) with a
 # database of its own on the shared Postgres; a pass removes the stale ones of that name when it starts.
@@ -181,8 +181,8 @@ paused = false
 # or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.
 # [sandbox]
-# The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:2".
-# image = "kiln-toolchain:2"
+# The toolchain image every sandbox runs, built by crates/kiln-runtime/sandbox/build-image.sh. Default "kiln-toolchain:3".
+# image = "kiln-toolchain:3"
 # The file holding the provider's API key. The credential proxy sends it, and Kiln looks for it in what leaves a sandbox; no
 # sandbox ever sees it. No default.
 # api_key_file = "/etc/kiln/api-key"
@@ -193,6 +193,9 @@ paused = false
 # The directory holding the OPA policy: it must contain kiln.rego (and data.json, which lists the hosts a sandbox may
 # reach). Kiln's next pass or gate takes up a change. No default.
 # policy_dir = "/srv/kiln/policy"
+# The gates run from a warm image (kiln-warm:<key>), which Kiln builds from a job's base commit on top of the toolchain image
+# and keeps the two last used of (about 20 GB each). Its build alone also reaches data.json's warm_image_hosts (where Bazel,
+# its modules and Rust come from): a policy_dir copied before that list needs the new kiln.rego and data.json.
 # Where the proxy keeps its usage file; it need not exist yet. Default "~/.local/share/kiln/proxy".
 # state_dir = "~/.local/share/kiln/proxy"
 # The proxy's admin port on this host. Default 47830.

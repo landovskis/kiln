@@ -1,5 +1,5 @@
 {
-  "_comment": "The software factory's own settings (.claude/factory/README.md). The GitHub App, how to run the app, how to capture evidence and which workflow deploys are read from .github/issue-flow.json. factory.py validates both.",
+  "_comment": "The software factory's own settings. The GitHub App, how to run the app, how to capture evidence and which workflow deploys are read from .github/issue-flow.json. Kiln validates both.",
   "linear": {
     "team": "Cityloom",
     "intake": "Todo",

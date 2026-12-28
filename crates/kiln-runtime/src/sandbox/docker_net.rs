@@ -1899,7 +1899,7 @@ mod tests {
         assert!(matches!(nets.prepare("kiln-gate-1-a", &Caller::gate("WI-12", "red"), false), Err(SandboxError::Failed(m)) if m.contains("boom")));
     }
 
-    /// Needs Docker, network access, `kiln-toolchain:2`, `openpolicyagent/opa:1.23.3`, `postgres:18.7` and a proxy image (`KILN_LIVE_PROXY_IMAGE`,
+    /// Needs Docker, network access, `kiln-toolchain:3`, `openpolicyagent/opa:1.23.3`, `postgres:18.7` and a proxy image (`KILN_LIVE_PROXY_IMAGE`,
     /// default `kiln-proxy:<this commit>` from `build-proxy-image.sh`), and no containers named `kiln-proxy` or `kiln-postgres`:
     /// `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::docker_net::tests::each_state_is_proven_against_a_real_proxy_live --ignored --nocapture`.
     /// A real proxy with the default policy, sandboxes made by `Docker::create` through `DockerNetworks`, each state set and

@@ -10,6 +10,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::gates::sandbox::{FETCH_TIMEOUT, NETWORK_SLACK, PROVISION_TIMEOUT};
+use crate::gates::warm_image::WARM_BUILD_TIME;
 use crate::ideate::proposals as ideate;
 use crate::implement::accept_verdict::{OWNER_SCHEMA, parse_owner_verdict};
 use crate::implement::answers;
@@ -217,6 +219,17 @@ pub fn setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
         vec!["chmod", "700", HOME, &claude_dir],
     ];
     steps.into_iter().map(|step| step.into_iter().map(String::from).collect()).collect()
+}
+
+/// `setup_commands` for a provisioned station, whose warm image holds the user and its home: no `useradd`, and only what
+/// is made here changes owner (the home holds the Bazel caches, which a recursive change would copy whole).
+pub(crate) fn warm_setup_commands(uid: u32, clone: &str) -> Vec<Vec<String>> {
+    let owner = format!("{uid}:{uid}");
+    let mut steps = setup_commands(uid, clone);
+    steps.retain(|step| step[0] != "useradd" && step[0] != "chown");
+    let chown = ["chown", "-R", "-h", &owner, &format!("{HOME}/.claude"), &format!("{HOME}/.gitconfig")].map(String::from).to_vec();
+    steps.insert(steps.len() - 1, chown);
+    steps
 }
 
 /// The root commands that make a station's clone of a linked worktree, which is mounted read-only: the clone at the worktree's
@@ -1063,6 +1076,8 @@ const SWEEP_SLACK_SECS: u64 = 300;
 /// never removes a run that is still going. That is the create (`CREATE_TIMEOUT`), each setup step (`STEP_TIMEOUT`, with a
 /// linked worktree's clone steps, since a run's workspace may be one),
 /// Claude's own timeout, the stop signal (`STOP_TIMEOUT`), the removal and its listing (two `QUICK_TIMEOUT`), and slack.
+/// A provisioned station does more before Claude, which a gate's `lease_for` counts too: a warm build, `provision.sh`, the
+/// fetch and the changes of network. It is added for every station, since a name does not say which kind it is.
 pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
     let source = cfg.source_repo.to_string_lossy();
     let steps = (worktree_steps(cfg.restricted_uid, &source).len() + setup_commands(cfg.restricted_uid, &source).len()) as u64;
@@ -1076,6 +1091,11 @@ pub fn sweep_age_secs(cfg: &RunnerConfig) -> i64 {
         .saturating_add(steps * STEP_TIMEOUT.as_secs())
         .saturating_add(STOP_TIMEOUT.as_secs())
         .saturating_add(2 * QUICK_TIMEOUT.as_secs())
+        // A provisioned station's sandbox is named before its warm image is, perhaps, built.
+        .saturating_add(WARM_BUILD_TIME.as_secs())
+        .saturating_add(PROVISION_TIMEOUT.as_secs())
+        .saturating_add(FETCH_TIMEOUT.as_secs())
+        .saturating_add(NETWORK_SLACK.as_secs())
         .saturating_add(SWEEP_SLACK_SECS);
     i64::try_from(total).unwrap_or(i64::MAX)
 }
@@ -1106,8 +1126,10 @@ pub fn remove_stale(sandbox: &dyn Sandbox, now: i64, max_age_secs: i64) -> Sweep
             return sweep;
         }
     };
-    // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age.
-    for name in names.into_iter().filter(|n| n.starts_with(SANDBOX_PREFIX) && !n.starts_with(crate::gates::sandbox::GATE_PREFIX)) {
+    // A gate or app sandbox is another module's (`gates::sandbox`), which sweeps its own by its own, longer, age. A warm
+    // build's (`gates::warm_image`) has no start time in its name: its key's lock says whether it is running.
+    let others = [crate::gates::sandbox::GATE_PREFIX, crate::gates::warm_image::WARM_PREFIX];
+    for name in names.into_iter().filter(|n| n.starts_with(SANDBOX_PREFIX) && !others.iter().any(|p| n.starts_with(p))) {
         if started_at_of(&name).is_some_and(|started| started >= now.saturating_sub(max_age_secs)) {
             sweep.skipped.push(name);
             continue;
@@ -1570,8 +1592,19 @@ mod tests {
     }
 
     #[test]
+    fn the_station_sweep_spares_a_warm_build_whatever_its_key_looks_like() {
+        let mut fake = Fake::answering(done(String::new()));
+        // A key of hex digits, and one of digits alone, which reads as a start time.
+        fake.listing = vec!["kiln-warm-abcdef0123456789-aaaaaaaa".into(), "kiln-warm-1111111111111111-bbbbbbbb".into()];
+        let sweep = remove_stale(&fake, i64::MAX, 1_200);
+        assert!(sweep.removed.is_empty() && sweep.skipped.is_empty(), "{sweep:?}");
+        assert!(fake.removed().is_empty());
+    }
+
+    #[test]
     fn the_sweep_age_covers_the_longest_possible_run() {
         let c = cfg();
+        use crate::gates::sandbox::{FETCH_TIMEOUT, NETWORK_SLACK, PROVISION_TIMEOUT};
         // The setup and a linked worktree's clone steps (three, and the chown).
         let steps = setup_commands(c.restricted_uid, "/srv/repo").len() as u64 + 4;
         let longest = c.timeout_seconds
@@ -1580,10 +1613,15 @@ mod tests {
             + STOP_TIMEOUT.as_secs()
             + 2 * QUICK_TIMEOUT.as_secs()
             + 2 * STEP_TIMEOUT.as_secs()
-            + TRANSFER_TIMEOUT.as_secs();
+            + TRANSFER_TIMEOUT.as_secs()
+            + crate::gates::warm_image::WARM_BUILD_TIME.as_secs()
+            // What a provisioned station does before Claude, as `lease_for` counts it.
+            + PROVISION_TIMEOUT.as_secs()
+            + FETCH_TIMEOUT.as_secs()
+            + NETWORK_SLACK.as_secs();
         let age = sweep_age_secs(&c);
         assert!(age >= longest as i64 + 300, "{age} < {longest} + 300");
-        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300);
+        assert_eq!(age, 900 + 600 + 11 * 60 + 30 + 120 + 300 + 2 * 60 + 300 + 2 * 3600 + 1800 + 1800 + 300);
         // A sandbox that has been running that long, less a second, is left alone by the sweep.
         let mut fake = Fake::answering(done(String::new()));
         fake.listing = vec![format!("kiln-triage-{}-aaaaaaaa", 100_000 - (age - 1)), format!("kiln-triage-{}-bbbbbbbb", 100_000 - (age + 1))];

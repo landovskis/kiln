@@ -4,8 +4,8 @@ verdict carries its proof (`gate.py verdict`).
 An accepted pull request merges with no action from the user, and merging deploys, so this fails closed: what cannot be
 read or parsed is refused. A change waits for the user when it touches a path outside those a feature is made of, a path
 with a name that starts with a dot, or a type of file its folder does not admit (`ALLOWED`), or what the product owner
-is judged by (`PROTECTED`), or is of a risky kind (`RISKY`), or changes more than the editor's version in the Cargo
-files. The shared lists a feature must add itself to (`LISTS`) may only gain entries. So does a change that is not to an
+is judged by (`PROTECTED`), or is of a risky kind (`RISKY`), or changes more than the version in `version.bzl`
+(`VERSION_FILES`). The shared lists a feature must add itself to (`LISTS`) may only gain entries. So does a change that is not to an
 ordinary file's content: a link, a submodule or a mode.
 
 A verdict passes only in the shape the product owner returns, naming the judged head, and with the screenshot and the
@@ -13,19 +13,16 @@ script of each criterion it reports as files in the judgment's own scratch folde
 one of the screenshots nor the verdict file. That says nothing of whether the judgment is sound. It fails closed too:
 what the shape does not have is refused.
 
-Standard library only; scripts/include/tests/test_factory_accept.py tests it.
+Standard library only; test_accept.py and test_gate.py test it. `ci.bind` comes before accept-scope (ci.py).
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Callable, List, Mapping, NamedTuple, Optional, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ci"))
-
-from ci_changes import glob  # noqa: E402
+from ci import glob
 
 _EDITOR = "crates/cityloom_editor"
 
@@ -53,13 +50,14 @@ _TOOLS = "configuration of a tool that builds, checks or reads the change"
 # allowed folder's included. These and `RISKY` are matched without regard to case (`_names`).
 PROTECTED = (
     ("**/.claude/**", "the factory itself"),
+    (".kiln/**", "what Kiln runs on its host"),
     (".github/**", "the repository's automation and CI"),
     ("scripts/**", "the scripts that check and ship the product"),
-    (f"{_EDITOR}/src/i18n_guard.rs", "a guard"),
-    (f"{_EDITOR}/src/layout_guard.rs", "a guard"),
-    (f"{_EDITOR}/src/dependency_guard.rs", "a guard"),
-    (f"{_EDITOR}/src/shared/contrast.rs", "a guard"),
     ("crates/*/src/**/*_guard.rs", "a guard"),
+    (f"{_EDITOR}/src/guard_sources.rs", "a guard"),
+    ("crates/cityloom_shared/src/shared/contrast.rs", "a guard"),
+    ("**/BUILD.bazel", "what Bazel builds and tests"),
+    ("**/*.bzl", "the rules Bazel builds and tests by"),
     ("PRODUCT.md", "the standard a feature is judged by"),
     ("**/CLAUDE.md", "the rules the code is written by"),
     ("DESIGN.md", "the rules of the design"),
@@ -93,18 +91,51 @@ _DEPLOYMENT = "deployment"
 
 # The first entry that names a path gives its reason.
 RISKY = (
-    ("crates/cityloom_server/migrations/**", _STORED),
-    ("crates/cityloom_server/**", f"the server ({_ACCOUNTS})"),
-    (f"{_EDITOR}/src/**/store.rs", _STORED),
-    (f"{_EDITOR}/src/**/store/**", _STORED),
-    (f"{_EDITOR}/src/project/migrate.rs", _STORED),
-    (f"{_EDITOR}/src/project/migrate/**", _STORED),
-    (f"{_EDITOR}/src/account/**", _ACCOUNTS),
-    (f"{_EDITOR}/src/share/**", _ACCOUNTS),
-    (f"{_EDITOR}/src/sync/**", _ACCOUNTS),
-    # Their code runs in the deploy job, while it holds RAILWAY_TOKEN.
-    ("crates/citymodel_builder/**", _DEPLOYMENT),
-    ("crates/cityloom_model/**", _DEPLOYMENT),
+    ("crates/cityloom_store/**", _STORED),
+    ("**/store.rs", _STORED),
+    ("**/store/**", _STORED),
+    ("crates/cityloom_project/src/project/migrate.rs", _STORED),
+    ("crates/cityloom_project/src/project/migrate/**", _STORED),
+    ("crates/cityloom_api/**", f"the server ({_ACCOUNTS})"),
+    ("crates/cityloom_worker/**", f"the worker ({_ACCOUNTS})"),
+    ("crates/cityloom_account/**", _ACCOUNTS),
+    ("crates/cityloom_share/**", _ACCOUNTS),
+    ("crates/cityloom_sync/**", _ACCOUNTS),
+    # Tests that need more than one slice: what holds the sync, the accounts, sharing and the stored data to their
+    # behaviour.
+    (f"{_EDITOR}/src/across/city_store.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_store.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_migration.rs", _STORED),
+    (f"{_EDITOR}/src/across/project_freed_streets.rs", _STORED),
+    (f"{_EDITOR}/src/across/sync_vm.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/sync_local.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/account_vm.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/shell_session.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/shell_page.rs", _ACCOUNTS),
+    (f"{_EDITOR}/src/across/project_home.rs", _ACCOUNTS),
+    ("web/account.*", _ACCOUNTS),
+    ("web/share.*", _ACCOUNTS),
+    # The offline copies the worker answers from, and the script that reads the browser's storage when a page fails.
+    ("web/sw.js", _STORED),
+    ("web/boot.js", _STORED),
+    # What keeps a person's work, signs them in, shares it or carries it to the sync: the browser's storage and the
+    # ports to it, the header's sign-in and share menus, a project's context and copies, and each slice's records.
+    ("crates/cityloom_shared/src/shared/platform.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/scoped.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/offline.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/keeper.rs", _STORED),
+    ("crates/cityloom_shared/src/shared/ports.rs", _STORED),
+    ("crates/cityloom_shell/src/shell/session.rs", _ACCOUNTS),
+    ("crates/cityloom_shell/src/shell/session_view.rs", _ACCOUNTS),
+    ("crates/cityloom_shell/src/shell/share_view.rs", _ACCOUNTS),
+    ("crates/cityloom_project/src/project/copies.rs", _ACCOUNTS),
+    ("crates/cityloom_project/src/project/context.rs", _ACCOUNTS),
+    ("crates/cityloom_presentation/src/presentation/offline.rs", _STORED),
+    ("crates/*/src/*/records.rs", _ACCOUNTS),
+    # The street model builder and the crates it is built from: their code runs in the deploy job.
+    ("crates/streets/cityloom_streetmodel_builder/**", _DEPLOYMENT),
+    ("crates/streets/cityloom_streetsmodel/**", _DEPLOYMENT),
+    ("crates/transit/cityloom_transitmodel/**", _DEPLOYMENT),
     ("**/node_modules/**", _DEPENDENCIES),
     ("web/vendor/**", _DEPENDENCIES),
     ("web/pkg/**", "what the build makes"),
@@ -119,9 +150,8 @@ RISKY = (
     ("**/.railway*", _DEPLOYMENT),
 )
 
-# The two Cargo files a feature changes, in the editor's version alone; any other change to a Cargo file is refused.
-VERSION_FILES = (f"{_EDITOR}/Cargo.toml", "Cargo.lock")
-_CARGO_FILES = ("**/Cargo.toml", "**/Cargo.lock")
+# The file a feature changes to raise the product's version, in that line alone.
+VERSION_FILES = ("version.bzl",)
 
 # A feature adds itself to these, which are in protected folders or decide which tests run.
 _SPEC_MAP = "scripts/ci/spec-map.json"
@@ -249,18 +279,17 @@ def _problem(path: str, mode: Tuple[str, str], read: Reader, version_only: Versi
         return why
     if path in LISTS:  # before PROTECTED, which names the folder of two of them
         return _list_problem(path, *read(path))
+    if path in VERSION_FILES:  # before PROTECTED, which names every .bzl file
+        before, after = read(path)
+        if before is not None and after is not None and version_only(path, before, after):
+            return None
+        return "protected: only the version may change in this file"
     reason = _reason_in(PROTECTED, path)
     if reason:
         return f"protected: {reason}"
     reason = _reason_in(RISKY, path)
     if reason:
         return f"risky: {reason}"
-    if any(_names(pattern, path) for pattern in _CARGO_FILES):
-        if path in VERSION_FILES:
-            before, after = read(path)
-            if before is not None and after is not None and version_only(path, before, after):
-                return None
-        return f"risky: {_DEPENDENCIES} (only the version of cityloom_editor may change)"
     return _place_problem(path)
 
 
