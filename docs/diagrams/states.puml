@@ -1,0 +1,49 @@
+@startuml
+title Kiln: a work item's tracker states
+
+state "Needs revision" as NeedsRevision
+state "Plan review" as PlanReview
+state "Plan approved" as PlanApproved
+state "In progress" as InProgress
+state "PR approval" as PRApproval
+state "Handed back" as HandedBack
+
+[*] --> Proposed : ideation creates it
+
+Proposed --> Planning : triage passes
+Proposed --> NeedsRevision : triage finding
+NeedsRevision --> Proposed : human revises
+
+Planning --> PlanReview : plan has no findings
+Planning --> HandedBack : finding left at loop limit
+PlanReview --> PlanApproved : human approves plan
+PlanReview --> Planning : human requests changes
+
+PlanApproved --> InProgress : in-progress limit allows
+InProgress --> Reviewing : tests red then green, test files unchanged
+InProgress --> HandedBack : turn limit, or tests never red
+
+Reviewing --> PRApproval : review clean, PR and walkthrough ready
+Reviewing --> HandedBack : finding left at review limit
+PRApproval --> Integrate : human approves PR head
+PRApproval --> Reviewing : human requests changes
+
+Integrate --> Deploy : merged to main
+Integrate --> HandedBack : head changed, conflict or integration tests fail
+
+Deploy --> Done : pipeline and health probe pass
+Deploy --> HandedBack : pipeline or probe fails
+
+HandedBack --> Proposed : human decides
+HandedBack --> Planning : human decides
+HandedBack --> PlanApproved : human decides
+HandedBack --> Reviewing : human decides
+HandedBack --> Done : human cancels
+
+Done --> [*]
+
+note right of HandedBack
+  The comment names the loop and the reason.
+  A person chooses where the work item goes next.
+end note
+@enduml

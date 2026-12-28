@@ -1,140 +1,220 @@
 @startuml
+title Kiln: a work item from idea to deploy
+
+legend right
+  Orange steps are done by a person (a human gate).
+  Every other step is done by Kiln or its agents.
+  Each lane is one loop pass. Lanes hand over only through the work item's
+  tracker state: see states.puml. "Handed back" always names its reason in a comment.
+endlegend
+
 |Ideation|
 start
 
 if (human initiated?) then (true)
-    :Agent looks for missing details;
-    while (agent found missing details?)
-       :Agent asks questions;
-    endwhile
+    repeat
+        :Agent looks for missing details;
+        if (missing details?) then (yes)
+            :Agent asks questions;
+            :Human answers; <<#Orange>>
+        endif
+    repeat while (missing details AND NOT question-round limit?) is (yes) not (no)
+    if (missing details still?) then (yes)
+        :Report to the human what is unclear;
+        stop
+    endif
 
     :Write PRD;
-    :Review PRD;
-    while (PRD has findings?)
-        :Agent resolves finding;
-    endwhile
+    repeat
+        :Review PRD;
+        backward:Agent resolves findings;
+    repeat while (PRD has findings AND NOT review limit?) is (yes) not (no)
+    if (PRD has findings?) then (yes)
+        :Report open findings to the human;
+        stop
+    endif
 
     :Write specification;
-    :Review specification;
-    while (Specification has findings?)
-        :Agent resolves finding;
-    endwhile
+    repeat
+        repeat
+            :Review specification;
+            backward:Agent resolves findings;
+        repeat while (Specification has findings AND NOT review limit?) is (yes) not (no)
+        if (Specification has findings?) then (yes)
+            :Report open findings to the human;
+            stop
+        endif
+        :Human reviews specification; <<#Orange>>
+    backward:Agent revises specification from the human's comments;
+    repeat while (human requests changes?) is (yes) not (approved)
 
+    :Create parent work item holding the PRD and specification;
     :Break specification down into tasks;
     while (task left?)
-        :Create a work item;
+        :Create a work item in Proposed;
         :Link task work item to parent work item;
+        :Record the task's dependencies on other tasks;
     endwhile
 else (agent initiated)
     :Create exploratory testing work item;
-    :Agent does exploratory testing;
-    if (bug found?) then (yes)
-        if (Human says valid?) then (valid)
-            :Create work item;
+    :Agent does exploratory testing against the product's test environment;
+    while (bug found and not yet judged?)
+        :Human says bug is valid?; <<#Orange>>
+        if (valid?) then (valid)
+            :Create work item in Proposed;
             :Link to exploratory work item;
+        else (not valid)
+            :Record the rejection and why, as feedback for the next exploratory run;
         endif
-    endif
+    endwhile
+    :Close exploratory work item;
 endif
 stop
 
 |Triage|
 start
-    :Read proposed work items from product issue tracker;
+    :Read Proposed work items from product issue tracker, highest priority first;
     while (Proposed work item AND plan queue not full?)
         :Triage work item;
-        if (Finding?)
-            :Move work item to needs revision;
-        else
-            :Move work item to planning;
+        if (Finding?) then (yes)
+            :Move work item to Needs revision;
+        else (no)
+            :Move work item to Planning;
         endif
     endwhile
 stop
 
 |Plan|
 start
-    :Read planning work items from issue tracker;
-
+    :Read Planning work items from issue tracker;
     while (Planning work item AND implement queue not full?)
         :Write implementation plan for work item;
-
-        while (Finding AND NOT loop limit)
-           :Address finding;
-        endwhile
-
-        if (Loop limit AND finding) then
-            :Move work item to needs review;
-        else
-            :Move work item to plan review;
+        repeat
+            :Review plan;
+        backward:Address findings;
+        repeat while (Finding AND NOT loop limit?) is (yes) not (no)
+        if (Finding?) then (yes)
+            :Move work item to Handed back;
+        else (no)
+            :Move work item to Plan review;
         endif
     endwhile
+stop
 
-    :Wait till a plan review work item transitions to Plan approved;
+|Human|
+start
+    :Read Plan review work items;
+    :Human reviews plan; <<#Orange>>
+    if (approved?) then (yes)
+        :Move work item to Plan approved;
+    else (changes requested)
+        :Move work item to Planning with comments;
+    endif
 stop
 
 |Implement|
 start
-    :Read plan approved items from issue tracker;
+    :Read Plan approved items from issue tracker, dependencies done first;
+    while (Plan approved work item AND NOT in-progress limit reached?)
+        :Move work item to In progress;
+        :Create worktree and branch;
+        group "Test writing (in a sandbox)" {
+            repeat
+                :Run agent turn implementing tests;
+            repeat while (new tests NOT red for the right reason AND NOT turn limit?) is (yes) not (no)
+        }
 
-    while (Plan approved work item?)
-        if (NOT In progress limit reached) then
-            group "Test writing" {
-                while (new tests are NOT red?)
-                    if (NOT turn limit)
-                        :Run agent turn implementing tests;
-                    endif
-                endwhile
+        if (new tests red?) then (yes)
+            group "Building (in a sandbox)" {
+                repeat
+                    :Run agent turn building;
+                repeat while (new tests red OR build, lint or existing tests fail AND NOT turn limit?) is (yes) not (no)
             }
-
-            group "Building" {
-                while (new tests are red?)
-                    if (NOT turn limit)
-                        :Run agent turn building;
-                    endif
-                endwhile
-                :Move work item to reviewing;
-            }
+            if (all green AND test files unchanged by the implementer?) then (yes)
+                :Move work item to Reviewing;
+            else (no)
+                :Move work item to Handed back;
+            endif
+        else (no)
+            :Move work item to Handed back;
         endif
     endwhile
 stop
 
 |Review|
 start
-    :Read reviewing items from issue tracker;
-
-    while (Reviewing work item left?)
-        if (NOT in review limit reached?)
+    :Read Reviewing items from issue tracker;
+    while (Reviewing work item AND NOT in-review limit reached?)
+        repeat
             :Run code review;
-
-            while (Findings and NOT code review limit reached?)
-                :Address findings;
-                :Run code review;
-            endwhile
-
-            :Move work item to integrate;
+            backward:Address findings, including any human PR comments;
+        repeat while (Findings AND NOT code review limit?) is (yes) not (no)
+        if (Findings?) then (yes)
+            :Move work item to Handed back;
+        else (no)
+            :Open or update pull request;
+            :Capture evidence;
+            :Write guided walkthrough on the pull request;
+            :Move work item to PR approval;
         endif
     endwhile
 stop
 
+|Human|
+start
+    :Read PR approval work items;
+    :Human reviews pull request using the walkthrough; <<#Orange>>
+    if (approves the pull request head?) then (yes)
+        :Move work item to Integrate;
+    else (changes requested)
+        :Move work item to Reviewing with comments;
+    endif
+stop
+
 |Integrate|
 start
-    :Read integrate items from issue tracker;
-    while (Integrate work item left?)
-        :Merge work item branch into integration branch;
-    endwhile
-    :Test integration branch;
-    :Merge integration branch into main branch;
-    :Move work item to deploy;
+    :Read Integrate items from issue tracker;
+    if (any item?) then (yes)
+        :Create integration branch from main;
+        while (Integrate work item left?)
+            if (branch head is the approved head AND merges without conflict?) then (yes)
+                :Merge work item branch into integration branch;
+            else (no)
+                :Move work item to Handed back;
+            endif
+        endwhile
+        :Test integration branch;
+        if (batch not empty AND tests pass?) then (yes)
+            :Merge integration branch into main branch;
+            :Move every work item in the batch to Deploy;
+        else (no)
+            :Move every work item in the batch to Handed back;
+        endif
+    endif
 stop
 
 |Deploy|
 start
-    :Wait for deploy pipeline to finish;
-    while (Deploy failed AND NOT deploy limit reached?)
-        :Address failures;
-        :Wait for deploy pipeline to finish;
-    endwhile
+    :Read Deploy items from issue tracker;
+    if (any item?) then (yes)
+        repeat
+            :Read deploy pipeline result for the batch;
+        repeat while (pipeline running?) is (yes) not (finished)
+        if (pipeline succeeded AND health probe passes?) then (yes)
+            :Move every work item in the batch to Done;
+            :Close the parent work item when all its tasks are Done;
+        else (no)
+            :Move every work item in the batch to Handed back;
+            :Create fix work item in Proposed, linked to the batch;
+        endif
+    endif
+stop
 
-    :Move work item to done;
+|Human|
+start
+    :Read Handed back work items;
+    :Human resolves the reason in the comment; <<#Orange>>
+    :Move work item to the state the human chose;
 stop
 
 @enduml
