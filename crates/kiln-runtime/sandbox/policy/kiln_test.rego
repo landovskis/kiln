@@ -244,3 +244,51 @@ test_no_crate_host_in_the_provider_state if {
 	i := implementer("station", "index.crates.io", "CONNECT", "")
 	not kiln.decision.allow with input as object.union(i, {"request": object.union(i.request, {"state": "Provider"})})
 }
+
+# The warm image's build fetches Bazel, its modules and Rust; no other caller may.
+warm_fetch(host) := object.union(fetch(host), {"caller": {"work_item": null, "role": "gate", "name": "warm-image"}})
+
+warm_hosts := [
+	"bcr.bazel.build",
+	"releases.bazel.build",
+	"static.rust-lang.org",
+	"github.com",
+	"release-assets.githubusercontent.com",
+	"objects.githubusercontent.com",
+]
+
+test_the_warm_build_reaches_its_hosts_and_the_gate_registries if {
+	every host in array.concat(warm_hosts, ["index.crates.io", "static.crates.io", "registry.npmjs.org", "gitlab.com"]) {
+		d := kiln.decision with input as warm_fetch(host)
+		d == {"allow": true, "reason": "allowed"}
+	}
+}
+
+test_a_gate_is_refused_the_warm_hosts if {
+	every host in ["bcr.bazel.build", "releases.bazel.build", "static.rust-lang.org", "release-assets.githubusercontent.com", "objects.githubusercontent.com"] {
+		d := kiln.decision with input as fetch(host)
+		d == {"allow": false, "reason": "host not in registries"}
+	}
+}
+
+# The warm build is a gate caller of that name: a station of the same name is not it.
+test_a_station_of_that_name_is_refused_the_warm_hosts if {
+	i := object.union(warm_fetch("bcr.bazel.build"), {"caller": {"role": "station"}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "host not in registries"}
+}
+
+test_the_warm_build_keeps_the_rules_of_a_registry_request if {
+	d := kiln.decision with input as warm_fetch("example.invalid")
+	d == {"allow": false, "reason": "host not in registries"}
+	e := kiln.decision with input as object.union(warm_fetch("bcr.bazel.build"), {"request": {"port": 80}})
+	e == {"allow": false, "reason": "registry request must be a CONNECT to port 443"}
+	f := kiln.decision with input as object.union(warm_fetch("bcr.bazel.build"), {"request": {"state": "None"}})
+	f == {"allow": false, "reason": "no network in this state"}
+}
+
+test_a_warm_named_caller_with_a_work_item_is_refused_the_warm_hosts if {
+	i := object.union(warm_fetch("bcr.bazel.build"), {"caller": {"work_item": "WI-12"}})
+	d := kiln.decision with input as i
+	d == {"allow": false, "reason": "host not in registries"}
+}

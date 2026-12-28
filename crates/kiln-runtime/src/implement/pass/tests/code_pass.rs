@@ -455,7 +455,7 @@ fn run_through_host_accept(rig: &Rig, shell: &HostShell) {
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .to_vec();
-    let accept = HostAccept { main: "/m".into(), parent_env, shell };
+    let accept = HostAccept { main: "/m".into(), factory: "/f".into(), parent_env, shell };
     for _ in 0..4 {
         let before = rig.w.written().len();
         rig.run_over_all(&rig.w, &rig.w, &accept);
@@ -488,16 +488,17 @@ fn a_code_issue_never_touches_the_host_gate_path() {
         // Every later call finds it.
         assert!(rig.w.calls.borrow().iter().filter(|c| c.starts_with("ensure_workspace")).count() >= 1);
         // The ONLY commands the host ran in the whole pass are the data-only acceptance gates and the past-conflict check, run from the
-        // main checkout's scripts in the worktree with an allow-listed environment: no `just`, no `cargo`, no `npm`, no `node`, no shell,
+        // factory folder's scripts with an allow-listed environment: no `just`, no `cargo`, no `npm`, no `node`, no shell,
         // no script of the branch.
         let seen = shell.seen.borrow();
         assert!(!seen.is_empty(), "{name}");
         for cmd in seen.iter() {
             assert_eq!(cmd.program, "python3", "{name}: {:?}", cmd.args);
             let script = cmd.args[0].as_str();
-            assert!(script == "/m/.claude/factory/gate.py" || script == "/m/.claude/factory/batch.py", "{name}: {script}");
+            assert!(script == "/f/scripts/gate.py" || script == "/f/scripts/batch.py", "{name}: {script}");
             assert!(["accept-scope", "verdict", "past-conflict"].contains(&cmd.args[1].as_str()), "{name}: {:?}", cmd.args);
-            assert_eq!(cmd.cwd.as_deref(), Some(rig.w.dir.as_path()), "{name}");
+            let cwd = if script.ends_with("batch.py") { std::path::Path::new("/m") } else { rig.w.dir.as_path() };
+            assert_eq!(cmd.cwd.as_deref(), Some(cwd), "{name}");
             let env: Vec<&str> = cmd.env_only.as_ref().expect("an allow-listed environment").iter().map(|(k, _)| k.as_str()).collect();
             assert_eq!(env.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>(), ["HOME", "PATH"], "{name}");
             for banned in ["just", "cargo", "npm", "npx", "node", "bash", "sh", "make", "git", "gh", "docker"] {
@@ -513,7 +514,7 @@ fn a_code_issue_never_touches_the_host_gate_path() {
         assert!(verbs.contains(&"accept-scope") && verbs.contains(&"past-conflict"), "{name}: {verbs:?}");
         // The accept-scope gate is given the merge base the worktree reports, never a branch ref.
         let scope = seen.iter().find(|c| c.args[1] == "accept-scope").unwrap();
-        assert_eq!(scope.args[2..], ["--repo", rig.w.dir.to_str().unwrap(), "--base", sha(0).as_str()], "{name}");
+        assert_eq!(scope.args[2..], ["--main", "/m", "--repo", rig.w.dir.to_str().unwrap(), "--base", sha(0).as_str()], "{name}");
         // And the `accepted` record still follows its verdict gate.
         assert!(!rig.w.accepted_early.get(), "{name}");
     }
@@ -587,6 +588,7 @@ fn pass_through_real_gates(rig: &Rig) -> Through {
     let root = rig._tmp.path().canonicalize().unwrap();
     let gate = GateCmd {
         main: root.join("main"),
+        factory: root.join("factory"),
         worktrees: rig.w.dir.parent().unwrap().to_path_buf(),
         logs_dir: root.join("logs"),
         scratch_dir: root.join("gate-scratch"),

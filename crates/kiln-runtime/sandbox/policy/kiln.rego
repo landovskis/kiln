@@ -32,12 +32,23 @@ container_requests_hour := object.get(input, ["usage", "container", "requests_ho
 
 work_item_tokens_day := object.get(input, ["usage", "work_item", "tokens_day"], null)
 
+# The registry hosts of this caller. The warm image's build (Kiln's own caller, which runs main's code alone) also reaches
+# where Bazel, its modules and Rust come from; a gate or a station never does.
+registry_host if input.request.host in data.registries
+
+registry_host if {
+	input.caller.role == "gate"
+	input.caller.name == "warm-image"
+	not has_work_item
+	input.request.host in data.warm_image_hosts
+}
+
 # What the request's state lets through.
 permitted if {
 	input.request.state == "Registries"
 	input.request.method == "CONNECT"
 	input.request.port == 443
-	input.request.host in data.registries
+	registry_host
 }
 
 # The implementer's run may add a crate. Both hosts only serve downloads.
@@ -80,7 +91,7 @@ refusal := "usage unavailable" if {
 	input.request.state == "None"
 } else := "host not in registries" if {
 	input.request.state == "Registries"
-	not input.request.host in data.registries
+	not registry_host
 } else := "registry request must be a CONNECT to port 443" if {
 	input.request.state == "Registries"
 	not permitted

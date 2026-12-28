@@ -78,8 +78,10 @@ pub enum GateVerdict {
 
 #[derive(Debug, Clone)]
 pub struct GateCmd {
-    /// The main checkout, where `.claude/factory/gate.py` is.
+    /// The main checkout: `gate.py --main`, where it reads CI's rules.
     pub main: PathBuf,
+    /// The factory folder (`factory_dir`), whose `scripts/` hold the gates.
+    pub factory: PathBuf,
     /// The folder of the `clm-<n>` worktrees.
     pub worktrees: PathBuf,
     pub logs_dir: PathBuf,
@@ -108,6 +110,7 @@ impl GateCmd {
         let implement = cfg.implement().map_err(|problems| GateError::Config(problems.join("; ")))?;
         Ok(GateCmd {
             main: cfg.main_checkout.clone(),
+            factory: cfg.factory_dir.clone(),
             worktrees: cfg.worktrees.clone(),
             logs_dir: implement.logs_dir.clone(),
             scratch_dir: implement.scratch_dir.clone(),
@@ -210,6 +213,7 @@ impl GateCmd {
             step: step.to_string(),
             workspace: wt.to_path_buf(),
             main: self.main.clone(),
+            factory: self.factory.clone(),
             head: head.to_string(),
             base: base.to_string(),
             red: red.map(str::to_string),
@@ -263,7 +267,7 @@ impl GateCmd {
         Ok(dir)
     }
 
-    /// `python3 <main>/.claude/factory/gate.py <step> --repo <wt> --base <base> <flags>` in the worktree, with the filtered
+    /// `python3 <factory>/scripts/gate.py <step> --main <main> --repo <wt> --base <base> <flags>` in the worktree, with the filtered
     /// environment and the issue's port (and database).
     #[allow(clippy::too_many_arguments)]
     fn run(
@@ -277,9 +281,11 @@ impl GateCmd {
         port: u16,
         database_url: Option<&str>,
     ) -> GateRun {
-        let script = self.main.join(".claude/factory/gate.py").to_string_lossy().into_owned();
+        let script = factory_script(&self.factory, "gate.py");
+        let main = self.main.to_string_lossy().into_owned();
         let mut cmd = Cmd::new("python3", &[], timeout);
-        cmd.args = vec![script, step.to_string(), "--repo".to_string(), wt.to_string_lossy().into_owned(), "--base".to_string(), base.to_string()];
+        cmd.args = vec![script, step.to_string(), "--main".to_string(), main];
+        cmd.args.extend(["--repo".to_string(), wt.to_string_lossy().into_owned(), "--base".to_string(), base.to_string()]);
         cmd.args.extend(flags);
         cmd.cwd = Some(wt.to_path_buf());
         let mut extra = vec![("E2E_PORT".to_string(), port.to_string())];
@@ -287,6 +293,11 @@ impl GateCmd {
         cmd.env_only = Some(host_env(self.parent_env.iter().cloned(), &extra));
         GateRun { step, cmd, files }
     }
+}
+
+/// The script `name` of the factory folder, as a program's argument.
+pub(crate) fn factory_script(factory: &Path, name: &str) -> String {
+    factory.join("scripts").join(name).to_string_lossy().into_owned()
 }
 
 /// `file` is an absolute path of `dir` with no `.` or `..` in it.
@@ -374,6 +385,7 @@ mod tests {
         std::fs::create_dir_all(worktrees.join("clm-7")).unwrap();
         let gates = GateCmd {
             main,
+            factory: root.join("factory"),
             logs_dir: worktrees.join("implement-logs"),
             scratch_dir: worktrees.join("implement-scratch"),
             worktrees,
@@ -426,12 +438,12 @@ mod tests {
     }
 
     #[test]
-    fn the_docs_gate_runs_the_main_checkouts_gate_in_the_worktree() {
+    fn gate_command_runs_the_factory_folders_gate() {
         let w = world();
         let run = w.docs(2).unwrap();
-        let gate = w.gates.main.join(".claude/factory/gate.py").to_string_lossy().into_owned();
+        let gate = w.gates.factory.join("scripts/gate.py").to_string_lossy().into_owned();
         let wt = w.wt();
-        let args = ["docs", "--repo", wt.to_str().unwrap(), "--base", "origin/main"];
+        let args = ["docs", "--main", w.gates.main.to_str().unwrap(), "--repo", wt.to_str().unwrap(), "--base", "origin/main"];
         assert_eq!(run.cmd.program, "python3");
         assert_eq!(run.cmd.args, [gate.as_str()].into_iter().chain(args).collect::<Vec<_>>());
         assert_eq!((run.cmd.cwd.as_ref(), run.cmd.timeout, run.step), (Some(&w.wt()), Duration::from_secs(1800), "docs"));
@@ -490,6 +502,7 @@ mod tests {
         assert_eq!(run.job.faults_file, Some(faults));
         assert_eq!(run.job.proved.as_deref(), Some("fedcba9876"));
         assert_eq!((run.job.base.as_str(), run.job.workspace.as_path(), run.step), ("origin/main", w.wt().as_path(), "tests"));
+        assert_eq!((&run.job.main, &run.job.factory), (&w.gates.main, &w.gates.factory));
         assert_eq!(run.job.timeout, Duration::from_secs(7200));
         assert!(!w.gates.logs_dir.join("clm-7").exists(), "nothing of the tests gate is made under logs");
         // A plan file anywhere but the issue's scratch folder is refused: under logs, beside it, or by `..`.

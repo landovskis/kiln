@@ -103,7 +103,15 @@ impl ClaudeImplementStations<'_> {
             Ok(sandbox) => sandbox,
             Err(why) => return Reply::Failed(why),
         };
-        let provisioning = Provisioning { gate, main: self.root, api_key_file: &sandbox.api_key_file, port, out_dir: Some(scratch) };
+        let provisioning = Provisioning {
+            gate,
+            main: self.root,
+            factory: &self.cfg.factory_dir,
+            warm: self.warm,
+            api_key_file: &sandbox.api_key_file,
+            port,
+            out_dir: Some(scratch),
+        };
         let job = owner_job(&key, &block, &agent_file, dir, provisioning, self.secrets);
         owner_ran(run_station(self.sandbox, self.store, self.runner, &job, self.now))
     }
@@ -116,6 +124,7 @@ mod tests {
 
     use super::*;
     use crate::config::GateSandboxConfig;
+    use crate::sandbox::runner_testkit::OneImage;
 
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const PLAN: &str = "**Factory \u{b7} plan**\n\n## Change\nDraw the street.\n\n## Where\nIMPLEMENTER-WHERE-NOTE\n\n## Release\nminor\n";
@@ -170,8 +179,15 @@ mod tests {
         let block = owner_block(&inputs(), HEAD, 20007, "/tmp/owner-1");
         let dir = Path::new("/work/clm-7");
         let secrets = vec!["s3cret".to_string()];
-        let provisioning =
-            Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: Path::new("/srv/api-key"), port: 20007, out_dir: Some("/tmp/owner-1") };
+        let provisioning = Provisioning {
+            gate: &gate,
+            main: Path::new("/srv/main"),
+            factory: Path::new("/srv/factory"),
+            warm: &OneImage,
+            api_key_file: Path::new("/srv/api-key"),
+            port: 20007,
+            out_dir: Some("/tmp/owner-1"),
+        };
         let job = owner_job(&key, &block, "AGENT", dir, provisioning, &secrets);
         assert_eq!((job.station, job.mode, job.provision), (Station::ProductOwner, StationMode::Default, Some(Role::App)));
         assert_eq!(job.issue_block, block);

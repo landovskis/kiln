@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kiln's capture of the running app, run by `gates::sandbox::run_job` for the `app` step as the restricted user in the clone
-# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the read-only main checkout (/opt/kiln/main), never from the
-# branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
+# (`/work/repo`), with no network. FIXED and TRUSTED: it is read from the factory folder's read-only mount (/opt/kiln/factory),
+# never from the branch. It builds the app, serves it on the issue's port, and takes one full-page screenshot for each `<lang> <url> <file>` it is
 # given, writing `<file>` into /tmp/gate-out (the only folder Kiln reads from). Its exit status is 0 only when every screenshot
 # was made; nothing it prints is evidence. The pictures are INITIAL loads of the pages (a cold load, not the feature exercised; a page that needs
 # a project may land on index.html?missing=1, which this script cannot tell).
@@ -20,17 +20,16 @@ cd /work/repo
 PATH="/opt/kiln/tools/bin:$PATH"
 export PATH
 
-# The WebAssembly module and the test-provider server, from the locked and already fetched dependencies.
-./scripts/build.sh >&2
-node scripts/precompress.mjs web/pkg web/vendor >&2
-CARGO_NET_OFFLINE=true cargo build --locked -p cityloom_server --features test-provider >&2
-./scripts/pin-server.sh >&2
+# The WebAssembly module and the test-provider server, as CityLoom's browser tests build them, from the already fetched
+# dependencies (the user's bazelrc has `common --nofetch`).
+just build >&2
+just server >&2
 
 # The server's keys are fixed test values, not secrets (as tests/e2e/playwright.config.ts has them); DATABASE_URL is the sandbox's own.
 b64() { head -c "$2" /dev/zero | tr '\0' "$1" | base64 | tr -d '\n'; }
 WEB_ROOT=web E2E_PORT="$port" BASE_URL="http://127.0.0.1:$port" FAKE_PROVIDER=1 \
     COOKIE_KEY="$(b64 '\007' 64)" DATA_KEYS="1:$(b64 '\001' 32)" DATA_KEY_CURRENT=1 LOOKUP_KEY="$(b64 '\003' 32)" \
-    target/e2e/cityloom_server >/tmp/server.log 2>&1 &
+    target/e2e/cityloom_api >/tmp/server.log 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT INT TERM
 

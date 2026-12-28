@@ -1,5 +1,8 @@
 # Common operations. `just` lists them.
 
+# The Python of factory/ runs through uv, with the interpreter the machine has: uv fetches none.
+export UV_PYTHON_DOWNLOADS := "never"
+
 [private]
 default:
     @just --list
@@ -8,10 +11,10 @@ default:
 build:
     cargo build --workspace
 
-# Every test of the workspace.
+# Every test of the workspace and of the factory folder's scripts.
 test:
     cargo test --workspace
-    cd factory/cityloom/scripts/testdata/checkout && python3 -B -m unittest discover -s ../.. -p 'test_*.py'
+    cd factory/cityloom/scripts/testdata/checkout && PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q ../..
 
 # kiln-core only: a file of another crate matches nothing here, so run `cargo mutants` itself for those.
 # For one file: `just mutants -f crates/kiln-core/src/claude.rs`
@@ -23,9 +26,10 @@ mutants *args:
 mutants-rules *args:
     cargo mutants -p kiln-runtime -f crates/kiln-runtime/src/deploy/rules.rs -f crates/kiln-runtime/src/merge/plan.rs -f crates/kiln-runtime/src/merge/gates.rs -f crates/kiln-runtime/src/merge/ci.rs -f crates/kiln-runtime/src/implement/rules.rs -f crates/kiln-runtime/src/implement/answers.rs -f crates/kiln-runtime/src/implement/text.rs -f crates/kiln-runtime/src/implement/code_answers.rs -f crates/kiln-runtime/src/implement/accept.rs -f crates/kiln-runtime/src/implement/accept_record.rs -f crates/kiln-runtime/src/implement/accept_verdict.rs -f crates/kiln-runtime/src/implement/pr_text.rs -f crates/kiln-runtime/src/implement/pr_text/owner.rs -f crates/kiln-runtime/src/implement/import_check.rs -f crates/kiln-runtime/src/implement/import_rules.rs -f crates/kiln-runtime/src/implement/rust_text.rs -f crates/kiln-runtime/src/intake/triage.rs -f crates/kiln-runtime/src/intake/intake_text.rs -f crates/kiln-runtime/src/intake/plan_check.rs -f crates/kiln-runtime/src/intake/plan_repo.rs -f crates/kiln-runtime/src/intake/queue_rules.rs -f crates/kiln-runtime/src/ideate/proposals.rs {{args}}
 
-# Clippy over every target; a warning fails.
+# Clippy over every target, and ruff over the Python; a warning fails.
 lint:
     cargo clippy --all-targets -- -D warnings
+    uv run --locked ruff check
 
 # Build the GUI's front end into crates/kiln-gui/dist (needs trunk).
 build-gui:
@@ -35,13 +39,15 @@ build-gui:
 build-wasm:
     cargo build --target wasm32-unknown-unknown -p kiln-gui
 
-# Format the Rust code.
+# Format the Rust code, and the Python that pyproject.toml does not exclude.
 format:
     cargo fmt --all
+    uv run --locked ruff format
 
 # Only check the formatting, as CI does.
 format-check:
     cargo fmt --all --check
+    uv run --locked ruff format --check
 
 # Every check: format, lint, tests and both GUI builds.
 check: format-check lint test build-wasm build-gui

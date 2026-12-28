@@ -16,6 +16,7 @@ use kiln_core::record::Flow;
 
 use super::{Brief, ClaudeImplementStations, RedCtx, Written, agent_name, brief_block, brief_block_for, ran};
 use crate::config::GateSandboxConfig;
+use crate::gates::warm_image::WarmImages;
 use crate::sandbox::runner::{StationJob, StationMode};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 
@@ -37,19 +38,16 @@ as many lines as formatting gives them. No `match`, no logic, no finished test d
 through new items, and leave the wiring to the implementer; name it in your notes.
 - No file under `scripts/`, `.github/` or `.claude/`, but `scripts/ci/spec-map.json`, and additions to `scripts/ci/features.json`.
 - Besides stubs, you may add to the tables of `dependency_guard.rs` and `i18n_guard.rs`, and add messages to `.ftl` files.
-- For a new crate: its `crates/<name>/Cargo.toml`, and the `Cargo.lock` entry that adds. The manifest is like this, with no other table or key \
-(`version`, `publish`, `description` and `license` may also be in `[package]`):
-```toml
-[package]
-name = \"name\"
-version = \"0.1.0\"
-edition = \"2024\"
-
-[dependencies]
-other = { path = \"../other\" }
+- A dependency on a crate of this repository that is not there yet: a `\"//crates/...\",` line in a dependency list (`deps`, or a list \
+it is built from) of a `BUILD.bazel` that is already there, and its entry in `DEPENDS` of `bazel/slices.bzl`, one to a line, such as:
+```starlark
+BUILD: \"//crates/cityloom_city:lib\",
+DEPENDS: \"city\": \"Why the slice needs it.\",
 ```
-A dependency is `{ path = \"../<crate>\" }` or `{ workspace = true }`, with nothing else beside it. No other change to a manifest or lock file, \
-and none to `BUILD.bazel` or `MODULE.bazel`: the implementer writes those, so name them in your notes.
+The list has one entry per line: a list written on one line cannot be changed, and neither `replaced = {..}` nor `data` can be added: \
+such a change needs a person. No new crate either, and no change to a third-party crate (`third_party/crates.MODULE.bazel` and its locks): each needs a person. \
+No other change to a `BUILD.bazel`, a `.bzl` file, `MODULE.bazel` or a lock file: the implementer writes the dependency lines a plan \
+allows, so name them in your notes.
 ";
 
 /// What the red test-writer is given: the brief, the issue's port, and the red gate's problems on a later round.
@@ -105,6 +103,8 @@ fn implement_job<'a>(
     brief: &'a Brief,
     gate: &'a GateSandboxConfig,
     main: &'a Path,
+    factory: &'a Path,
+    warm: &'a dyn WarmImages,
     api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],
@@ -117,7 +117,7 @@ fn implement_job<'a>(
         schema: Some(code_answers::IMPLEMENT_SCHEMA),
         mode: StationMode::Default,
         provision: WRITERS_PROVISION,
-        provisioning: Some(Provisioning { gate, main, api_key_file, port: brief.port, out_dir: None }),
+        provisioning: Some(Provisioning { gate, main, factory, warm, api_key_file, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
         export_from: Some(brief.head.to_string()),
@@ -136,6 +136,8 @@ fn red_job<'a>(
     brief: &'a Brief,
     gate: &'a GateSandboxConfig,
     main: &'a Path,
+    factory: &'a Path,
+    warm: &'a dyn WarmImages,
     api_key_file: &'a Path,
     max_bundle_bytes: u64,
     secrets: &'a [String],
@@ -148,7 +150,7 @@ fn red_job<'a>(
         schema: Some(code_answers::RED_TEST_WRITER_SCHEMA),
         mode: StationMode::Red,
         provision: WRITERS_PROVISION,
-        provisioning: Some(Provisioning { gate, main, api_key_file, port: brief.port, out_dir: None }),
+        provisioning: Some(Provisioning { gate, main, factory, warm, api_key_file, port: brief.port, out_dir: None }),
         secrets,
         workspace: Some(brief.dir),
         export_from: Some(brief.head.to_string()),
@@ -179,7 +181,19 @@ impl ClaudeImplementStations<'_> {
         };
         let block = red_block(brief, &self.base_ref(), problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
-        let job = red_job(&key, &block, &agent_file, brief, gate, self.root, &sandbox.api_key_file, implement.max_import_bytes, self.secrets);
+        let job = red_job(
+            &key,
+            &block,
+            &agent_file,
+            brief,
+            gate,
+            self.root,
+            &self.cfg.factory_dir,
+            self.warm,
+            &sandbox.api_key_file,
+            implement.max_import_bytes,
+            self.secrets,
+        );
         ran(self.exec(&job), code_answers::parse_red)
     }
 
@@ -204,7 +218,19 @@ impl ClaudeImplementStations<'_> {
         };
         let block = implement_block(brief, &self.base_ref(), red, problems);
         let key = IssueKey { repo: self.cfg.repo.clone(), identifier: brief.issue.identifier.clone() };
-        let job = implement_job(&key, &block, &agent_file, brief, gate, self.root, &sandbox.api_key_file, implement.max_import_bytes, self.secrets);
+        let job = implement_job(
+            &key,
+            &block,
+            &agent_file,
+            brief,
+            gate,
+            self.root,
+            &self.cfg.factory_dir,
+            self.warm,
+            &sandbox.api_key_file,
+            implement.max_import_bytes,
+            self.secrets,
+        );
         ran(self.exec(&job), code_answers::parse_implement)
     }
 }
@@ -219,7 +245,7 @@ mod tests {
     use crate::config::{ImplementConfig, SonarConfig};
     use crate::gates::sandbox::CLONE;
     use crate::implement::pass::ImplementStations;
-    use crate::sandbox::runner_testkit::{Call, Fake, cfg, done, new_store, sandbox_settings, stream};
+    use crate::sandbox::runner_testkit::{Call, Fake, OneImage, cfg, done, new_store, sandbox_settings, stream};
     use crate::sandbox::{ExecUser, Network, SandboxError};
     use crate::shared::source::IssueText;
     use crate::shared::testutil::{config, project};
@@ -261,7 +287,19 @@ mod tests {
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let block = red_block(&brief, "origin/main", None);
         let secrets = vec!["s3cret".to_string()];
-        let job = red_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), Path::new("/srv/api-key"), 4096, &secrets);
+        let job = red_job(
+            &key,
+            &block,
+            "AGENT",
+            &brief,
+            &gate,
+            Path::new("/srv/main"),
+            Path::new("/srv/factory"),
+            &OneImage,
+            Path::new("/srv/api-key"),
+            4096,
+            &secrets,
+        );
         assert_eq!((job.station, job.mode, job.provision), (Station::TestWriter, StationMode::Red, Some(Role::Gate)));
         let provisioning = job.provisioning.expect("the settings provisioning needs");
         assert_eq!((provisioning.main, provisioning.api_key_file, provisioning.port), (Path::new("/srv/main"), Path::new("/srv/api-key"), 20012));
@@ -279,8 +317,9 @@ mod tests {
             "only stubs",
             "one line",
             "under `tests/`",
-            "crates/<name>/Cargo.toml",
+            "No new crate",
             "BUILD.bazel",
+            "`DEPENDS`",
             "MODULE.bazel",
             "#[async_trait]",
             "#[error(",
@@ -310,8 +349,15 @@ mod tests {
         let main = Path::new("/srv/main");
         // Each block is paired with its own job: the job's sandbox is provisioned, so its clone is at CLONE.
         let jobs = [
-            (red_job(&key, &red_text, "AGENT", &brief, &gate, main, Path::new("/srv/api-key"), 4096, &[]).provision, &red_text),
-            (implement_job(&key, &implement_text, "AGENT", &brief, &gate, main, Path::new("/srv/api-key"), 4096, &[]).provision, &implement_text),
+            (
+                red_job(&key, &red_text, "AGENT", &brief, &gate, main, Path::new("/srv/factory"), &OneImage, Path::new("/srv/api-key"), 4096, &[]).provision,
+                &red_text,
+            ),
+            (
+                implement_job(&key, &implement_text, "AGENT", &brief, &gate, main, Path::new("/srv/factory"), &OneImage, Path::new("/srv/api-key"), 4096, &[])
+                    .provision,
+                &implement_text,
+            ),
         ];
         for (provision, block) in jobs {
             assert!(provision.is_some(), "{block}");
@@ -364,7 +410,8 @@ mod tests {
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
-        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
         let ran = stations.red(&brief, Some("FAIL red gate: x"));
         (ran, fake)
     }
@@ -380,7 +427,8 @@ mod tests {
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
-        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
         let ran = stations.green(&brief, &red, Some("FAIL green gate: b_test"));
         (ran, fake)
@@ -401,7 +449,8 @@ mod tests {
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
-        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
         let ran = stations.red(&brief, None);
         assert!(matches!(&ran, Reply::Failed(why) if why.contains(&missing.display().to_string())), "{ran:?}");
     }
@@ -425,7 +474,19 @@ mod tests {
         let red = RedCtx { sha: RED, report: "FAIL red gate: a_test" };
         let block = implement_block(&brief, "origin/main", &red, None);
         let secrets = vec!["s3cret".to_string()];
-        let job = implement_job(&key, &block, "AGENT", &brief, &gate, Path::new("/srv/main"), Path::new("/srv/api-key"), 4096, &secrets);
+        let job = implement_job(
+            &key,
+            &block,
+            "AGENT",
+            &brief,
+            &gate,
+            Path::new("/srv/main"),
+            Path::new("/srv/factory"),
+            &OneImage,
+            Path::new("/srv/api-key"),
+            4096,
+            &secrets,
+        );
         assert_eq!((job.station, job.mode, job.provision), (Station::Implement, StationMode::Default, Some(Role::Gate)));
         let provisioning = job.provisioning.expect("the settings provisioning needs");
         assert_eq!((provisioning.main, provisioning.api_key_file, provisioning.port), (Path::new("/srv/main"), Path::new("/srv/api-key"), 20012));
@@ -488,7 +549,8 @@ mod tests {
         let fork = crate::shared::testutil::branch_main_has_passed(&work);
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
-        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
         let ran = stations.reviewer(&brief, 2, "The red gate's report:\nFAIL red gate: a_test\n\nThe green gate's report at the head:\nPASS green gate");
         assert!(matches!(ran, Reply::Done(_)), "{ran:?}");
         let claude = fake
@@ -525,7 +587,8 @@ mod tests {
         let work = PathBuf::from("/work/clm-12");
         let brief = Brief { issue: &text, plan: "## Change\nx", flow: Flow::Code, dir: &work, head: BASE, port: 20012 };
         let clock = || 100;
-        let stations = ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, store: &store, now: &clock, secrets: &[] };
+        let stations =
+            ClaudeImplementStations { cfg: &config, runner: &runner, root: &root, sandbox: &fake, warm: &OneImage, store: &store, now: &clock, secrets: &[] };
         let (red, green) = (stations.red(&brief, None), stations.green(&brief, &RedCtx { sha: RED, report: "r" }, None));
         assert!(matches!(&red, Reply::Failed(why) if why.contains("[sandbox] is not configured")), "{red:?}");
         assert!(matches!(&green, Reply::Failed(why) if why.contains("[sandbox] is not configured")), "{green:?}");
@@ -593,11 +656,26 @@ mod tests {
     }
 
     #[test]
-    fn the_test_writer_is_shown_a_manifest_and_arithmetic_the_import_takes() {
-        let manifest = RED_IMPORT_RULES.split("```toml\n").nth(1).and_then(|rest| rest.split("```").next()).expect("an example manifest");
-        let commit = crate::implement::import_rules::is_red_change("crates/name/Cargo.toml", "", manifest);
-        assert!(commit, "{manifest}");
-        for rule in ["lists of enum variants", "decimal integers joined by `+`, `-` or `*`", "nothing else beside it", "`#[from]`"] {
+    fn the_test_writer_is_shown_bazel_lines_and_arithmetic_the_import_takes() {
+        use crate::implement::import_rules::is_red_change;
+        let shown = |start: &str| RED_IMPORT_RULES.lines().find_map(|l| l.strip_prefix(start)).expect("an example line");
+        let build = "cityloom_library(\n    deps = [\n    ],\n)\n";
+        let new = build.replace("[\n", &format!("[\n        {}\n", shown("BUILD: ")));
+        assert!(is_red_change("crates/x/BUILD.bazel", build, &new), "{new}");
+        let slices = "DEPENDS = {\n    \"map\": {\n    },\n}\n";
+        let new = slices.replace("\"map\": {\n", &format!("\"map\": {{\n        {}\n", shown("DEPENDS: ")));
+        assert!(is_red_change("bazel/slices.bzl", slices, &new), "{new}");
+        assert!(!RED_IMPORT_RULES.contains("manifest"), "{RED_IMPORT_RULES}");
+        for rule in [
+            "one entry per line",
+            "`replaced = {..}`",
+            "`data`",
+            "third-party crate",
+            "a person",
+            "lists of enum variants",
+            "decimal integers joined by `+`, `-` or `*`",
+            "`#[from]`",
+        ] {
             assert!(RED_IMPORT_RULES.contains(rule), "{rule}");
         }
     }

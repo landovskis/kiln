@@ -378,6 +378,7 @@ mod tests {
         ];
         let gate = GateCmd {
             main: root.join("main"),
+            factory: root.join("factory"),
             worktrees: root.join("wts"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
@@ -509,7 +510,7 @@ mod tests {
         let argvs = spawner.argvs();
         assert_eq!(argvs.len(), 1);
         assert_eq!(argvs[0][0], "python3");
-        assert!(argvs[0][1].ends_with(".claude/factory/gate.py") && argvs[0][2] == "docs", "{:?}", argvs[0]);
+        assert!(argvs[0][1] == rig.gate.factory.join("scripts/gate.py").to_string_lossy() && argvs[0][2] == "docs", "{:?}", argvs[0]);
         assert!(argvs[0].windows(2).any(|w| w == ["--base", rig.fork.as_str()]), "the base is where the branch started: {:?}", argvs[0]);
         // The docs gate and the issue's database are the host's.
         assert_eq!(routed.database_url("CLM-7", 20007), Ok("postgres://issue7".to_string()));

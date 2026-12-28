@@ -6,6 +6,14 @@
     "github.com",
     "gitlab.com"
   ],
+  "warm_image_hosts": [
+    "bcr.bazel.build",
+    "releases.bazel.build",
+    "static.rust-lang.org",
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com"
+  ],
   "crate_hosts": [
     "index.crates.io",
     "static.crates.io"

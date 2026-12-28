@@ -1,4 +1,5 @@
 //! Tests of the tests flow of the implement pass, over the same fake `World` as the docs flow's.
+//! The flow is off (`pass::allowed`): the tests that need it to run are ignored until it is on again.
 
 use super::review_move::{ask_ready, rebased};
 use super::*;
@@ -46,6 +47,7 @@ fn handed_back(rig: &Rig) -> String {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_tests_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
     let rig = tests_rig();
     let report = rig.run();
@@ -66,6 +68,7 @@ fn a_tests_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn the_test_writer_never_receives_the_faults_or_the_full_report() {
     let rig = tests_rig();
     {
@@ -108,6 +111,7 @@ fn the_test_writer_never_receives_the_faults_or_the_full_report() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn bugs_are_filed_once_and_listed_in_the_tests_record_and_the_pr_unknowns() {
     let rig = tests_rig();
     {
@@ -130,6 +134,7 @@ fn bugs_are_filed_once_and_listed_in_the_tests_record_and_the_pr_unknowns() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn an_empty_tests_list_is_a_hand_back_naming_the_filed_issues() {
     let rig = tests_rig();
     rig.w.s.borrow_mut().test_writers.push_back(done(&[], vec![a_bug()], None, &sha(1)));
@@ -151,6 +156,7 @@ fn text_first_line(body: &str) -> String {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_hand_back() {
     let rig = tests_rig();
     for _ in 0..3 {
@@ -186,6 +192,7 @@ fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_ha
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
     let cases: Vec<(&str, Reply<String>, Option<FaultsOutcome>)> = vec![
         ("which faults?", Reply::Done("QUESTION: which faults?".into()), None),
@@ -235,6 +242,7 @@ fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_replan_resets_no_round_counter_and_the_old_tests_record_no_longer_matches() {
     let rig = tests_rig();
     {
@@ -283,6 +291,7 @@ fn rig_with_pushed_head() -> Rig {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn after_a_rebase_the_gate_runs_with_proved() {
     let rig = rig_with_pushed_head();
     // The branch was proved at sha(1) (a record newer than the plan); a rebase moved it to sha(2).
@@ -301,6 +310,7 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_missing_cargo_mutants_is_needs_setup_with_the_command() {
     let rig = tests_rig();
     let why = "REFUSED tests gate: cargo-mutants 27.1.0 is not at /m/.tools/bin/cargo-mutants (x): in the main checkout, run `cargo install cargo-mutants --version 27.1.0 --locked --root .tools`";
@@ -314,6 +324,7 @@ fn a_missing_cargo_mutants_is_needs_setup_with_the_command() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_tests_pass_killed_at_every_write_and_run_again_repeats_no_write() {
     let golden = || {
         let mut all = vec![bug_write()];
@@ -363,6 +374,7 @@ fn a_tests_write_that_fails_and_a_second_pass_never_duplicates_a_write() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_tests_pass_killed_after_a_write_applied_repeats_no_write() {
     // The evidence publish and the PR open are the writes whose fakes can die after they applied.
     for n in [4usize, 5] {
@@ -380,6 +392,7 @@ fn a_tests_pass_killed_after_a_write_applied_repeats_no_write() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_revised_plan_reaches_the_test_writer_without_its_header_its_revised_line_or_faults() {
     let rig = tests_rig();
     rig.w.add_comment("bot", &plan_revised(&tests_plan(&faults_json("REVISED-FAULT"))));
@@ -395,6 +408,7 @@ fn a_revised_plan_reaches_the_test_writer_without_its_header_its_revised_line_or
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn the_tests_flow_dry_run_names_its_own_steps() {
     let rig = tests_rig();
     let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
@@ -473,6 +487,7 @@ fn every_fault_line_shape_of_the_report_is_scrubbed_from_a_finding() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn the_problems_of_the_brief_report_are_scrubbed_before_the_test_writer_sees_them() {
     let rig = tests_rig();
     {
@@ -501,6 +516,7 @@ fn findings_at_h1(rig: &Rig, record_body: &str) {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_down_host_database_does_not_stop_the_tests_gate_which_has_its_own() {
     let rig = tests_rig();
     rig.w.s.borrow_mut().database_fails = true;
@@ -511,6 +527,7 @@ fn a_down_host_database_does_not_stop_the_tests_gate_which_has_its_own() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_full_report_that_cannot_be_read_never_sends_the_test_writer_a_round() {
     // The brief report names a fault in a problem line; without the full report the faults to scrub are not known, so the
     // round is not made (the pass fails, and the green counter takes the issue to a person after rounds.green passes).
@@ -530,6 +547,7 @@ fn a_full_report_that_cannot_be_read_never_sends_the_test_writer_a_round() {
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn findings_with_no_gate_record_to_scrub_from_never_send_the_test_writer_a_round() {
     let rig = tests_rig();
     findings_at_h1(&rig, "no report here");
@@ -541,6 +559,7 @@ fn findings_with_no_gate_record_to_scrub_from_never_send_the_test_writer_a_round
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn review_findings_after_the_evidence_was_published_are_a_hand_back_not_a_test_writer_round() {
     let rig = tests_rig();
     findings_at_h1(&rig, &format!("```\n{}\n```", full_report()));
@@ -552,6 +571,7 @@ fn review_findings_after_the_evidence_was_published_are_a_hand_back_not_a_test_w
 }
 
 #[test]
+#[ignore = "the tests flow is off"]
 fn a_gate_failure_after_the_pr_was_opened_is_a_hand_back_not_a_test_writer_round() {
     let rig = tests_rig();
     rig.run();

@@ -28,19 +28,30 @@ pub const GUARDED: &[&str] = &[
     ".github/**",
     "scripts/**",
     ".claude/**",
-    "crates/cityloom_editor/src/i18n_guard.rs",
-    "crates/cityloom_editor/src/layout_guard.rs",
-    "crates/cityloom_editor/src/dependency_guard.rs",
-    "crates/cityloom_editor/src/shared/contrast.rs",
+    ".kiln/**",
+    "bazel/**",
+    ".bazelrc",
+    ".bazelversion",
+    ".bazelignore",
+    "REPO.bazel",
+    "user.bazelrc",
+    "MODULE.bazel",
+    "third_party/BUILD.bazel",
+    "tools/**",
+    "justfile",
+    "tests/e2e/playwright.config.ts",
+    "crates/cityloom_editor/src/*_guard.rs",
+    "crates/cityloom_editor/src/guard_sources.rs",
+    "crates/cityloom_shared/src/shared/contrast.rs",
 ];
 
 /// The documentation site's configuration, code and dependencies (`gate.py` `SITE_CONFIGURATION`).
 pub const SITE_CONFIGURATION: &[&str] =
     &["website/docusaurus.config.ts", "website/package.json", "website/package-lock.json", "website/tsconfig.json", "website/src/**"];
 
-/// What the tests flow may change besides test files (`gate.py` `TESTS_FLOW_FILES`).
+/// What the tests flow may change besides test files. `gate.py` has no such list while the flow is off.
 pub const TESTS_FLOW_FILES: &[&str] =
-    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_editor/src/shared/contrast.rs"];
+    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_shared/src/shared/contrast.rs"];
 
 /// The paths of the first rule of `scripts/ci/spec-map.json`, the one marked `docs`: documentation as CI counts it.
 pub const DOCUMENTATION: &[&str] = &["website/**", "docs/**", "**/*.md", "LICENSE*"];
@@ -89,13 +100,29 @@ pub fn is_documentation(path: &str) -> bool {
     any_glob(DOCUMENTATION, path)
 }
 
+/// Whether a path is a check but for the case of its letters: `repo.bazel` is read as `REPO.bazel` on a file system that
+/// ignores case, and lowercasing the path alone does not find a pattern that has capitals.
+fn is_check_by_another_case(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !is_check(path) && GUARDED.iter().filter(|p| !TEST_FILES.contains(p)).any(|p| glob(&p.to_ascii_lowercase(), &lower))
+}
+
 fn is_site_configuration(path: &str) -> bool {
     any_glob(SITE_CONFIGURATION, path)
 }
 
-/// Guarded files the red commit may add to, and only add to (`test-writer.md` step 2: the tables the new code's guards
-/// need, and the feature list a new test file goes in): the caller proves the additions with `stub_only`.
-pub const RED_ADDITIONS: &[&str] = &["crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
+/// Guarded files the red commit may add to, and only add to (`gate.py` `RED_ADDITIONS`; `test-writer.md` step 2: the
+/// slices' dependencies and the tables the new code's guards need, and the feature list a new test file goes in): the
+/// caller proves the additions with `stub_only`.
+pub const RED_ADDITIONS: &[&str] =
+    &["bazel/slices.bzl", "crates/cityloom_editor/src/dependency_guard.rs", "crates/cityloom_editor/src/i18n_guard.rs", "scripts/ci/features.json"];
+
+/// A file that makes its folder a package of Bazel's, and says what is built there; by any case, since the host's file
+/// system may ignore it.
+pub fn is_build_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.eq_ignore_ascii_case("BUILD.bazel") || name.eq_ignore_ascii_case("BUILD")
+}
 
 /// A Fluent resource of a slice: a new message goes in both languages, additions only.
 fn is_fluent_resource(path: &str) -> bool {
@@ -220,18 +247,27 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
                 ],
                 &lower,
             ) {
-                Some("a program named `tests`, which Cargo builds as it does any other, which the red commit may not do")
+                Some("a program named `tests`, which is built as any other program is, which the red commit may not do")
             } else if is_build_script(path) {
                 Some("a build script, which runs when the crate is built, which the red commit may not add or change")
+            } else if is_build_file(path) && !is_check(path) {
+                // Before the test files: a build file in a tests folder is no test.
+                if deleted {
+                    Some("a build file, which the red commit may add to but not delete")
+                } else if stub_only(path) {
+                    None
+                } else {
+                    Some("a build file changed beyond added dependencies on crates of this repository, which the red commit may only add")
+                }
             } else if TEST_FILES.contains(&path) {
                 deleted.then_some("a test file, which the red commit may add to but not delete")
             } else if RED_ADDITIONS.contains(&path) || is_fluent_resource(path) {
                 if deleted {
-                    Some("a guard table, feature list or message file, which the red commit may add to but not delete")
+                    Some("a guard table, slice list, feature list or message file, which the red commit may add to but not delete")
                 } else if stub_only(path) {
                     None
                 } else {
-                    Some("a guard table, feature list or message file changed beyond additions, which the red commit may only add to")
+                    Some("a guard table, slice list, feature list or message file changed beyond additions, which the red commit may only add to")
                 }
             } else if is_check(path) {
                 Some("a check or the factory's own file, which the red commit may not change")
@@ -347,6 +383,9 @@ pub fn check_import(
             && exact != Some(why)
         {
             faults.push(format!("{path}: a case variant of {lower}, which is refused ({why})"));
+        }
+        if is_check_by_another_case(path) {
+            faults.push(format!("{path}: a case variant of a check or the factory's own file"));
         }
     }
     if faults.is_empty() { Ok(()) } else { Err(faults) }
@@ -526,7 +565,7 @@ mod tests {
             "scripts/x.py",
             ".claude/x",
             "crates/cityloom_editor/src/layout_guard.rs",
-            "crates/cityloom_editor/src/shared/contrast.rs",
+            "crates/cityloom_shared/src/shared/contrast.rs",
             "scripts/include/tests/x.py",
         ] {
             let faults = red(&[modified(path)], &|_| true).unwrap_err();
@@ -716,7 +755,7 @@ mod tests {
     }
     #[test]
     fn deleting_a_tests_flow_file_is_refused_in_the_tests_flow() {
-        for path in ["scripts/ci/spec-map.json", "tests/e2e/tiers.json", "scripts/ci/features.json", "crates/cityloom_editor/src/shared/contrast.rs"] {
+        for path in ["scripts/ci/spec-map.json", "tests/e2e/tiers.json", "scripts/ci/features.json", "crates/cityloom_shared/src/shared/contrast.rs"] {
             let gone = entry("100644", "000000", 'D', path);
             assert_eq!(refused(Mode::Tests, &[gone]).len(), 1, "{path}");
         }
@@ -733,6 +772,64 @@ mod tests {
         let kind = entry("100644", "100755", 'T', ".github/x.yml");
         for mode in [Mode::Green, Mode::Docs, Mode::Tests] {
             assert_eq!(refused(mode, std::slice::from_ref(&kind)).len(), 2, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_build_and_the_guards_are_checks() {
+        for path in [
+            "bazel/crate.bzl",
+            ".bazelrc",
+            ".bazelversion",
+            ".bazelignore",
+            "REPO.bazel",
+            "user.bazelrc",
+            "MODULE.bazel",
+            "third_party/BUILD.bazel",
+            "tools/bazel",
+            "justfile",
+            "crates/cityloom_editor/src/figures_guard.rs",
+            "crates/cityloom_editor/src/guard_sources.rs",
+            "crates/cityloom_shared/src/shared/contrast.rs",
+        ] {
+            assert_eq!(refused(Mode::Green, &[modified(path)]).len(), 1, "{path}");
+        }
+    }
+    #[test]
+    fn red_takes_the_slices_only_with_a_proof_of_their_additions() {
+        assert_eq!(red(&[modified("bazel/slices.bzl")], &|_| true), Ok(()));
+        for entry in [modified("bazel/slices.bzl"), entry("100644", "000000", 'D', "bazel/slices.bzl")] {
+            let faults = red(std::slice::from_ref(&entry), &|_| false).unwrap_err();
+            assert!(faults.len() == 1 && faults[0].contains("red commit"), "{faults:?}");
+        }
+        assert_eq!(refused(Mode::Green, &[modified("bazel/slices.bzl")]).len(), 1);
+        assert!(red(&[modified("Bazel/slices.bzl")], &|p| p == "bazel/slices.bzl").is_err());
+    }
+    #[test]
+    fn a_build_file_in_a_tests_folder_is_not_a_test_to_the_red_commit() {
+        for path in ["crates/x/tests/BUILD.bazel", "crates/x/tests/BUILD", "crates/x/tests/build.bazel", "tests/e2e/tests/BUILD.bazel"] {
+            assert!(red(&[added(path)], &|_| false).is_err(), "{path}");
+            assert!(red(&[entry("100644", "000000", 'D', path)], &|_| true).is_err(), "{path}");
+        }
+    }
+    #[test]
+    fn a_case_variant_of_a_check_with_capitals_is_refused() {
+        for mode in [Mode::Green, Mode::Docs, Mode::Tests, Mode::Red] {
+            for path in ["repo.bazel", "module.bazel", "Module.Bazel", "third_party/build.bazel"] {
+                let faults = check_import(mode, &[added(path)], 10, true, &LIMITS, &|_| true).expect_err(path);
+                assert!(faults.iter().any(|f| f.contains("case variant")), "{mode:?} {path}: {faults:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_hook_kiln_runs_on_its_host_is_the_factorys_own() {
+        let hook = ".kiln/hooks/pre-implement.d/10-tiles";
+        for mode in [Mode::Green, Mode::Docs, Mode::Tests, Mode::Red] {
+            for path in [hook, ".Kiln/hooks/pre-implement.d/10-tiles"] {
+                let changed = entry("100755", "100755", 'M', path);
+                assert!(check_import(mode, &[changed], 10, true, &LIMITS, &|_| true).is_err(), "{mode:?} {path}");
+            }
         }
     }
 
@@ -792,7 +889,7 @@ mod tests {
     }
 
     // ---- drift against gate.py
-    const GATE_PY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/factory/gate.py");
+    const GATE_PY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../factory/cityloom/scripts/gate.py");
 
     /// The strings of the tuple literal `NAME = ( ... )` of a Python file; `OTHER +` stands for that tuple's strings.
     fn python_tuple(text: &str, name: &str) -> Result<Vec<String>, String> {
@@ -851,9 +948,7 @@ mod tests {
 
     fn drift(gate_py: &str) -> Vec<String> {
         let mut faults = Vec::new();
-        for (name, ours) in
-            [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION), ("TESTS_FLOW_FILES", TESTS_FLOW_FILES)]
-        {
+        for (name, ours) in [("TEST_FILES", TEST_FILES), ("GUARDED", GUARDED), ("SITE_CONFIGURATION", SITE_CONFIGURATION), ("RED_ADDITIONS", RED_ADDITIONS)] {
             match python_tuple(gate_py, name) {
                 Ok(theirs) if theirs == ours => {}
                 Ok(theirs) => faults.push(format!("{name} drifted: gate.py has {theirs:?}, Kiln has {ours:?}")),
@@ -864,8 +959,8 @@ mod tests {
     }
 
     #[test]
-    fn the_path_lists_match_gate_py() {
-        let text = std::fs::read_to_string(GATE_PY).expect("the gate is at scripts/factory/gate.py");
+    fn the_guarded_set_is_gate_pys() {
+        let text = std::fs::read_to_string(GATE_PY).expect("the gate is at factory/cityloom/scripts/gate.py");
         assert_eq!(drift(&text), Vec::<String>::new());
     }
     #[test]
@@ -885,7 +980,6 @@ mod tests {
             ("\"tests/e2e/tiers.json\",\n    \"scripts/ci/spec-map.json\",\n)", "\"tests/e2e/tiers.json\",\n)"),
             ("    \".claude/**\",\n", "    \".claude/**\",\n    \"extra/**\",\n"),
             ("\"website/src/**\",", "\"website/src/**\",\n    \"website/more/**\","),
-            ("\"scripts/ci/features.json\",", "\"scripts/ci/other.json\","),
         ] {
             assert!(text.contains(from), "{from}");
             std::fs::write(&copy, text.replacen(from, to, 1)).unwrap();

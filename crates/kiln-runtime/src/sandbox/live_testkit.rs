@@ -21,7 +21,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The toolchain image the live tests run: `KILN_TEST_IMAGE`, or `[sandbox] image`'s default.
 pub(crate) fn toolchain_image() -> String {
-    std::env::var("KILN_TEST_IMAGE").unwrap_or_else(|_| "kiln-toolchain:2".to_string())
+    std::env::var("KILN_TEST_IMAGE").unwrap_or_else(|_| "kiln-toolchain:3".to_string())
 }
 
 /// Runs `docker` on the host; the status, stdout and stderr.

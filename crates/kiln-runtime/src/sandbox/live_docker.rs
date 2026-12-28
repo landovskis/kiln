@@ -3,13 +3,14 @@
 //! of it goes through the code Kiln runs (`infra::ensure`, `Docker`, `DockerNetworks`, `Db`, `run_job`, `run_station`) with the
 //! real proxy, OPA with the repository's policy, and Postgres; only the provider is a stub (`live_testkit`).
 //!
-//! Needs Docker, the toolchain image (`KILN_TEST_IMAGE`, default `kiln-toolchain:2`), the proxy's image
+//! Needs Docker, the toolchain image (`KILN_TEST_IMAGE`, default `kiln-toolchain:3`), the proxy's image
 //! (`KILN_LIVE_PROXY_IMAGE`, default `kiln-proxy:<this commit>`, from `sandbox/build-proxy-image.sh`) and the registries. No
 //! `kiln-proxy`, `kiln-postgres` or sandbox may exist on the machine: stop the daemon and remove them first. These tests:
 //! `cargo test -p kiln-runtime --bin kiln-runtime -- sandbox::live_docker --ignored --nocapture --test-threads 1`; every live
-//! test of the crate: `cargo test -p kiln-runtime -- --ignored --test-threads 1`. All they make is removed at the end.
+//! test of the crate: `cargo test -p kiln-runtime -- --ignored --test-threads 1`. All they make is removed at the end, but for the warm image
+//! (`kiln-warm:<key>`): the gate job and the station run need `CITYLOOM_ROOT` and make one.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::implement::code_answers::IMPLEMENT_SCHEMA;
@@ -18,18 +19,20 @@ use kiln_core::provider::{Outcome, Station};
 use serde_json::json;
 
 use crate::config::{GateSandboxConfig, RunnerConfig};
-use crate::gates::sandbox::{CLONE, GateSandboxJob, fetch_dependencies, fetch_env, run_job};
+use crate::gates::sandbox::{CLONE, GateSandboxJob, MAIN_MOUNT, run_job};
+use crate::gates::warm_image::MainWarm;
 use crate::proxy::registry::State;
 use crate::sandbox::db::database_name;
-use crate::sandbox::docker::Docker;
+use crate::sandbox::docker::{Docker, DockerCli};
 use crate::sandbox::docker_net::{DockerNetworks, POSTGRES_CONTAINER, PROXY_CONTAINER, network_name};
 use crate::sandbox::infra::reregister;
 use crate::sandbox::live_testkit::{LiveRig, host_docker, host_git, must, toolchain_image};
-use crate::sandbox::runner::{StationJob, remove_stale, run_station, setup_commands};
+use crate::sandbox::runner::{StationJob, remove_stale, run_station};
 use crate::sandbox::runner_provision::{Provisioning, Role};
 use crate::sandbox::runner_testkit::{API_KEY, cfg, job, new_store};
 use crate::sandbox::stale::DockerStale;
 use crate::sandbox::{Caller, ExecOutput, ExecUser, Network, Process, Sandbox, SandboxSpec};
+use crate::shared::testutil::cityloom_root;
 
 /// The restricted user of the runner's settings.
 const UID: u32 = 2001;
@@ -493,111 +496,74 @@ fn the_stale_sweep_removes_a_dead_runs_sandbox_and_leaves_the_infrastructure() {
     assert!(!databases().contains("kiln_db_"), "{}", databases());
 }
 
-/// The restricted user, and the clone of the sandbox's repository where the fetch looks for it.
-fn station_user(live: &Live, name: &str, repo: &Path) {
-    let mut steps = vec![vec!["mkdir".to_string(), "-p".into(), "/work".into()]];
-    steps.extend(crate::gates::sandbox::place_workspace(repo));
-    steps.extend(setup_commands(UID, CLONE));
-    steps.push(["chown", "-R", "-h", "2001:2001", CLONE].map(String::from).to_vec());
-    for step in steps {
-        let out = live.docker.exec(name, ExecUser::Root, &[], None, &step, Duration::from_secs(60)).unwrap();
-        assert_eq!(out.status, 0, "{step:?}: {}", out.stderr);
-    }
+/// The version of `tool` the image says it holds, in `/opt/kiln/<tool>-version`.
+fn image_pin(tool: &str) -> String {
+    must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", &format!("/opt/kiln/{tool}-version")]).trim().to_string()
 }
 
-const CRATE: &str = "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-const CRATE_LOCK: &str = "version = 4\n\n[[package]]\nname = \"tiny\"\nversion = \"0.1.0\"\n";
-const PACKAGE: &str = r#"{"name":"tiny","version":"1.0.0"}"#;
-const PACKAGE_LOCK: &str = r#"{"name":"tiny","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"tiny","version":"1.0.0"}}}"#;
+/// The part of `tests/e2e/package-lock.json` that pins Playwright.
+fn playwright_lock(version: &str) -> String {
+    format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{version}\"\n    }}\n  }}\n}}\n")
+}
 
 #[test]
-#[ignore = "live: see the module's text"]
-fn cargo_and_npm_fetch_through_the_proxy_in_registries_and_not_in_none() {
-    let live = Live::on(LiveRig::start(&[], &[]));
-    let with_crate = format!("{CRATE}\n[dependencies]\nitoa = \"1\"\n");
-    let with_package = r#"{"name":"tiny","version":"1.0.0","dependencies":{"ms":"2.1.3"}}"#;
-    let files = [("Cargo.toml", with_crate.as_str()), ("src/lib.rs", ""), ("package.json", with_package), ("tests/e2e/package.json", with_package)];
-    let repo = live.repository("fetch", &files);
-    let name = format!("live-fetch-{}", std::process::id());
-    let spec = SandboxSpec {
-        name: name.clone(),
-        source_repo: repo.clone(),
-        cpus: 2,
-        memory: "2g".into(),
-        network: registries(),
-        read_only_mounts: vec![],
-        image: None,
-        caller: Caller::gate(&live.work_item(1), "red"),
-        database: true,
+#[ignore = "live: needs Docker and the toolchain image"]
+fn provisioning_refuses_another_bazel_than_mains_and_needs_no_cargo_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, tiles) = (dir.path().join("main"), dir.path().join("tiles"));
+    std::fs::create_dir_all(main.join("tests/e2e")).unwrap();
+    std::fs::create_dir(&tiles).unwrap();
+    std::fs::write(main.join("MODULE.bazel"), "").unwrap();
+    std::fs::write(main.join("tests/e2e/package-lock.json"), playwright_lock(&image_pin("playwright"))).unwrap();
+    let provision = |bazel: &str| {
+        std::fs::write(main.join(".bazelversion"), format!("{bazel}\n")).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/provision.sh");
+        let mounts = [format!("{}:{MAIN_MOUNT}:ro", main.display()), format!("{}:/opt/kiln/tiles:ro", tiles.display()), format!("{script}:/provision.sh:ro")];
+        let mut args = vec!["run", "--rm", "--network", "none", "--tmpfs", CLONE];
+        args.extend(mounts.iter().flat_map(|m| ["--volume", m.as_str()]));
+        let image = toolchain_image();
+        args.extend([image.as_str(), "bash", "/provision.sh", "app"]);
+        host_docker(&args)
     };
-    live.docker.create(&spec).unwrap();
-    station_user(&live, &name, &repo);
-    // The locks, made with the fetch's own environment.
-    let env = fetch_env();
-    let lock = format!(
-        "mkdir -p /opt/kiln/home 2>/dev/null; cd / && cargo generate-lockfile --manifest-path {CLONE}/Cargo.toml && for d in {CLONE} {CLONE}/tests/e2e; do npm install --package-lock-only --prefix $d || exit; done"
-    );
-    let locked = live.sh_with(&name, &env, &lock);
-    assert_eq!(locked.status, 0, "{}", locked.stderr);
-    let fetched = || {
-        live.sh(
-            &name,
-            &format!("ls /home/station/.cargo/registry/cache/*/itoa-*.crate {CLONE}/node_modules/ms/index.js {CLONE}/tests/e2e/node_modules/ms/index.js"),
-        )
-    };
-    let forget = || live.said(&name, &format!("rm -rf /home/station/.cargo /home/station/.npm {CLONE}/node_modules {CLONE}/tests/e2e/node_modules"));
-
-    forget();
-    fetch_dependencies(&live.docker, &name, UID).unwrap();
-    assert_eq!(fetched().status, 0, "{}", fetched().stderr);
-    // npm goes through the proxy, not some other way: what it fetched is its lock's.
-    forget();
-    live.docker.set_network(&name, &Network::None).unwrap();
-    let refused = fetch_dependencies(&live.docker, &name, UID).unwrap_err().to_string();
-    assert!(refused.contains("cargo exited"), "{refused}");
-    let npm = live.sh_with(&name, &env, &format!("cd / && npm ci --ignore-scripts --prefix {CLONE}"));
-    assert!(npm.status != 0 && npm.stderr.contains("403"), "{npm:?}");
-    assert!(fetched().stdout.is_empty(), "nothing was fetched");
-    assert_eq!(live.psql(&name, "SELECT 1").stdout.trim(), "1", "the database answers in None");
+    let (status, _, stderr) = provision("0.0.1");
+    assert!(status == 69 && stderr.contains("build the image again"), "{status}: {stderr}");
+    let (status, _, stderr) = provision(&image_pin("bazel"));
+    assert_eq!(status, 0, "{stderr}");
 }
 
-/// `[implement.gate_sandbox]` with the real provisioning script, and the main checkout and tiles it wants, made up but for
-/// the wasm-bindgen and Playwright versions, which are the image's. `gate` is the checkout's `gate.py`.
-fn gate_settings(live: &Live, gate: &str) -> (GateSandboxConfig, PathBuf) {
-    let version = must(&["run", "--rm", "--network", "none", &toolchain_image(), "/opt/kiln/tools/bin/wasm-bindgen", "--version"]);
-    let lock = format!("[[package]]\nname = \"wasm-bindgen\"\nversion = \"{}\"\n", version.split(' ').nth(1).unwrap());
-    let playwright = must(&["run", "--rm", "--network", "none", &toolchain_image(), "cat", "/opt/kiln/playwright-version"]);
-    let package_lock =
-        format!("{{\n  \"packages\": {{\n    \"node_modules/playwright-core\": {{\n      \"version\": \"{}\"\n    }}\n  }}\n}}\n", playwright.trim());
-    let files = [("Cargo.lock", lock.as_str()), ("tests/e2e/package-lock.json", package_lock.as_str()), (".claude/factory/gate.py", gate)];
-    let main = live.repository("main", &files);
+/// `[implement.gate_sandbox]` with the real provisioning script and made-up tiles.
+fn gate_settings(live: &Live) -> GateSandboxConfig {
     let tiles_dir = live.dir.path().join("tiles");
     std::fs::create_dir_all(&tiles_dir).unwrap();
-    let settings = GateSandboxConfig {
-        cpus: 2,
-        memory: "2g".into(),
+    GateSandboxConfig {
+        cpus: 4,
+        memory: "8g".into(),
         red_timeout_min: 5,
         green_timeout_min: 5,
         app_timeout_min: 5,
         provision_script: concat!(env!("CARGO_MANIFEST_DIR"), "/sandbox/provision.sh").into(),
         tiles_dir,
         registries: REGISTRIES.map(String::from).to_vec(),
-    };
-    (settings, main)
+    }
 }
 
-/// A project with nothing to download, which `cargo fetch --locked` and `npm ci` accept.
-fn project(live: &Live) -> PathBuf {
-    let files = [
-        ("Cargo.toml", CRATE),
-        ("Cargo.lock", CRATE_LOCK),
-        ("src/lib.rs", ""),
-        ("package.json", PACKAGE),
-        ("package-lock.json", PACKAGE_LOCK),
-        ("tests/e2e/package.json", PACKAGE),
-        ("tests/e2e/package-lock.json", PACKAGE_LOCK),
-    ];
-    live.repository("project", &files)
+/// What a gate job and a provisioned station are run on: a clone of `CITYLOOM_ROOT` as the main checkout and another as the
+/// issue's workspace, a factory folder with the real `check_fetch.py`, and the warm images of that main. The first run
+/// builds the warm image, which downloads CityLoom's dependencies. `None` (nothing to run) without `CITYLOOM_ROOT`.
+fn cityloom(live: &Live, factory_files: &[(&str, &str)]) -> Option<(PathBuf, PathBuf, PathBuf, MainWarm<DockerCli<Process>>)> {
+    let root = cityloom_root()?;
+    let clone = |name: &str| {
+        let to = live.dir.path().join(name);
+        host_git(live.dir.path(), &["clone", "-q", root.to_str().unwrap(), to.to_str().unwrap()]);
+        to
+    };
+    let (main, workspace) = (clone("main"), clone("workspace"));
+    let checker = include_str!("../../../../factory/cityloom/scripts/check_fetch.py");
+    let mut files = vec![("scripts/check_fetch.py", checker)];
+    files.extend_from_slice(factory_files);
+    let factory = live.repository("factory", &files);
+    let warm = MainWarm::on_docker(toolchain_image(), "HEAD".to_string(), live.dir.path().join("state"));
+    Some((main, workspace, factory, warm))
 }
 
 fn epoch() -> i64 {
@@ -631,14 +597,15 @@ else:
     let live = Live::on(LiveRig::start(&[], &[]));
     let issue = format!("CLM-{}", std::process::id());
     live.rig.track(&issue);
-    let (settings, main) = gate_settings(&live, GATE);
-    let workspace = project(&live);
+    let settings = gate_settings(&live);
+    let Some((main, workspace, factory, warm)) = cityloom(&live, &[("scripts/gate.py", GATE)]) else { return };
     let head = host_git(&workspace, &["rev-parse", "HEAD"]);
     let gate = GateSandboxJob {
         issue: issue.clone(),
         step: "red".into(),
         workspace,
         main,
+        factory,
         head: head.clone(),
         base: head.clone(),
         red: None,
@@ -653,8 +620,11 @@ else:
         report: None,
     };
     let stale = DockerStale::from_config(&live.rig.infra().cfg).unwrap();
-    let result = run_job(&live.docker, &stale, &settings, &gate, &epoch);
-    assert_eq!((result.exit, result.out.trim()), (0, format!("PASS red red --repo {CLONE} --base {head}").as_str()));
+    let result = run_job(&live.docker, &stale, &warm, &settings, &gate, &epoch);
+    assert_eq!(
+        (result.exit, result.out.trim()),
+        (0, format!("PASS red red --main {MAIN_MOUNT} --repo {CLONE} --base {head} --lockfile /work/fetch/MODULE.bazel.lock").as_str())
+    );
     nothing_left(&live, &issue);
 }
 
@@ -677,8 +647,8 @@ open("made.txt", "w").write(f"database {sql.stdout.strip()}, key seen {seen}, cr
     let live = Live::on(LiveRig::start_with_stub());
     let identifier = format!("CLM-{}", std::process::id());
     live.rig.track(&identifier);
-    let (settings, main) = gate_settings(&live, "");
-    let workspace = project(&live);
+    let settings = gate_settings(&live);
+    let Some((main, workspace, factory, warm)) = cityloom(&live, &[]) else { return };
     let base = host_git(&workspace, &["rev-parse", "HEAD"]);
     let bash = |command: &str| json!([{ "type": "tool_use", "name": "Bash", "input": { "command": command, "description": "a step" } }]);
     let answer = json!({ "head": "{sha}", "commits": ["{sha} Make it"], "checks": "none", "notes": "made up" });
@@ -691,7 +661,15 @@ open("made.txt", "w").write(f"database {sql.stdout.strip()}, key seen {seen}, cr
         [{ "type": "tool_use", "name": "StructuredOutput", "input": answer }],
     ]));
     let issue = IssueKey { repo: "o/r".into(), identifier: identifier.clone() };
-    let provisioning = Provisioning { gate: &settings, main: &main, api_key_file: &live.rig.infra().cfg.api_key_file, port: 20007, out_dir: None };
+    let provisioning = Provisioning {
+        gate: &settings,
+        main: &main,
+        factory: &factory,
+        warm: &warm,
+        api_key_file: &live.rig.infra().cfg.api_key_file,
+        port: 20007,
+        out_dir: None,
+    };
     let station = StationJob {
         station: Station::Implement,
         agent_file_text: "Make the change.\n",

@@ -2,6 +2,7 @@
 //! implementer may change in manifests. Pure functions: the host reads git and the plan, and hands the facts here.
 
 use crate::implement::rust_text::{Block, Source};
+use crate::implement::starlark_text::{is_depends_addition, is_string_entry_addition};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -15,7 +16,7 @@ pub struct CommitInfo {
 
 /// `new`'s lines, each with whether `old` does not account for it; `None` if an old line was removed or changed.
 /// (Which of equal lines counts as the added one does not matter: the added lines are the same multiset either way.)
-fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
+pub(crate) fn align<'a>(old: &str, new: &'a str) -> Option<Vec<(&'a str, bool)>> {
     let mut old_lines = old.lines().peekable();
     let mut out = Vec::new();
     for line in new.lines() {
@@ -830,75 +831,21 @@ pub fn is_json_additions(old: &str, new: &str) -> bool {
     !has_duplicate_key(new) && json_contains(&parsed, &old)
 }
 
-/// The manifest of a crate that is not there yet, holding nothing but the package and crates of this repository: no
-/// build script, target or registry dependency of its own, which the implementer adds as the plan names them.
-fn is_new_crate_manifest(old: &str, new: &str) -> bool {
-    const PACKAGE: &[&str] = &["name", "version", "edition", "publish", "description", "license"];
-    let Ok(manifest) = new.parse::<toml::Table>() else {
-        return false;
-    };
-    let is_local = |dependency: &toml::Value| {
-        dependency.as_table().is_some_and(|keys| {
-            keys.len() == 1
-                && (keys.get("workspace").and_then(toml::Value::as_bool) == Some(true)
-                    || keys
-                        .get("path")
-                        .and_then(toml::Value::as_str)
-                        .and_then(|p| p.strip_prefix("../"))
-                        .is_some_and(|name| !name.contains(['/', '.']) && !name.eq_ignore_ascii_case("tests")))
-        })
-    };
-    // The judge lexes Rust as editions 2021 and 2024 do. An older one reads `cr"\\"` otherwise, which would hide code.
-    let edition = manifest.get("package").and_then(|package| package.get("edition")).and_then(toml::Value::as_str);
-    old.is_empty()
-        && matches!(edition, Some("2021" | "2024"))
-        && manifest.contains_key("package")
-        && manifest.iter().all(|(name, value)| {
-            value.as_table().is_some_and(|table| match name.as_str() {
-                "package" => table.keys().all(|key| PACKAGE.contains(&key.as_str())),
-                "dependencies" | "dev-dependencies" => table.values().all(is_local),
-                _ => false,
-            })
-        })
-}
-
-/// Whether the lock `new` is `old` plus packages of this repository: one with no `source` cannot be fetched from anywhere.
-fn is_local_lock_additions(old: &str, new: &str) -> bool {
-    let read = |text: &str| {
-        let mut lock = text.parse::<toml::Table>().ok()?;
-        let Some(toml::Value::Array(packages)) = lock.remove("package") else {
-            return None;
-        };
-        Some((lock, packages))
-    };
-    let (Some((old_rest, old_packages)), Some((new_rest, mut added))) = (read(old), read(new)) else {
-        return false;
-    };
-    for package in &old_packages {
-        let Some(at) = added.iter().position(|p| p == package) else {
-            return false;
-        };
-        added.remove(at);
-    }
-    old_rest == new_rest
-        && added.iter().all(|p| p.as_table().is_some_and(|keys| keys.keys().all(|k| ["name", "version", "dependencies"].contains(&k.as_str()))))
-}
-
 /// What the red commit may do to `path`, from its old and new content: the one proof the host hands `check_import` as
-/// `stub_only`. Guard tables, the feature list and Fluent files take additions of their own shapes; every other
-/// Rust file takes stubs only. A new crate takes its bare manifest and lock entry, without which its tests do not
-/// compile. A file of another kind takes nothing: a stub is a shape of Rust, and may run elsewhere.
+/// `stub_only`. Guard tables, the feature list, the slices' `DEPENDS`, Fluent files and `BUILD.bazel` files take
+/// additions of their own shapes; every other Rust file takes stubs only. A file of another kind takes nothing: a stub
+/// is a shape of Rust, and may run elsewhere.
 pub fn is_red_change(path: &str, old: &str, new: &str) -> bool {
-    if crate::implement::import_check::RED_ADDITIONS.contains(&path) {
+    if path == "bazel/slices.bzl" {
+        is_depends_addition(old, new)
+    } else if crate::implement::import_check::RED_ADDITIONS.contains(&path) {
         if path.ends_with(".json") { is_json_additions(old, new) } else { is_guard_table_additions(old, new) }
     } else if path.ends_with(".ftl") {
         is_fluent_additions(old, new)
     } else if path.ends_with(".rs") {
         is_stub_diff(old, new)
-    } else if crate::implement::import_check::glob("crates/*/Cargo.toml", path) {
-        is_new_crate_manifest(old, new)
-    } else if path == "Cargo.lock" {
-        is_local_lock_additions(old, new)
+    } else if path.rsplit('/').next() == Some("BUILD.bazel") {
+        is_string_entry_addition(old, new)
     } else {
         false
     }
@@ -1081,34 +1028,35 @@ pub fn check_red_commits(commits: &[CommitInfo], key: &str, version_path_ok: boo
     if faults.is_empty() { Ok(()) } else { Err(faults) }
 }
 
-/// The path of the editor's manifest, whose version line only the batch that merges the pull request raises.
-pub const VERSION_MANIFEST: &str = "crates/cityloom_editor/Cargo.toml";
+/// The file of the product's version, which only the batch that merges the pull request changes.
+pub const VERSION_MANIFEST: &str = "version.bzl";
 
-/// What the green commits may not change besides paths: the version line, and a manifest or lock the plan's
-/// `## Dependencies` section does not name. A manifest is named by its path. A lock follows its ecosystem: it is
-/// allowed once the section names a manifest of that ecosystem (a `Cargo.toml`, a `package.json`), since adding the
-/// dependency there rewrites the lock. A plan with no such section (empty text) allows none.
-pub fn check_green_extras(entries_manifest_or_lock_changed: &[String], plan_dependencies: &str, version_line_changed: bool) -> Result<(), Vec<String>> {
+/// The one Bazel file that names third-party crates, which the locks follow.
+const CRATES_MODULE: &str = "third_party/crates.MODULE.bazel";
+
+/// What the green commits may not change besides paths: the version, and a dependency file
+/// (`import_modes::is_dependency_file`) the plan's `## Dependencies` section does not name by its path. A lock follows
+/// what it locks: Bazel's once the section names `CRATES_MODULE`, npm's once it names a `package.json`, since adding
+/// the dependency there rewrites the lock. A plan with no such section (empty text) allows none.
+pub fn check_green_extras(dependency_files_changed: &[String], plan_dependencies: &str, version_changed: bool) -> Result<(), Vec<String>> {
     let mut faults = Vec::new();
-    if version_line_changed {
-        faults.push(format!("{VERSION_MANIFEST}: the version line changes, which only the batch that merges the pull request may do, never the implementer"));
+    if version_changed {
+        faults.push(format!("{VERSION_MANIFEST}: the version's file changes, which only the batch that merges the pull request may do, never the implementer"));
     }
     let tokens: Vec<&str> = plan_dependencies
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-')))
         .map(|t| t.trim_end_matches('.'))
         .filter(|t| !t.is_empty())
         .collect();
-    let names_manifest = |file: &str| tokens.iter().any(|t| *t == file || t.ends_with(&format!("/{file}")));
-    for path in entries_manifest_or_lock_changed {
-        let base = path.rsplit('/').next().unwrap_or(path);
+    let names_package = tokens.iter().any(|t| *t == "package.json" || t.ends_with("/package.json"));
+    for path in dependency_files_changed {
         let named = tokens.contains(&path.as_str())
-            || match base {
-                "Cargo.lock" => names_manifest("Cargo.toml"),
-                "package-lock.json" | "yarn.lock" | "pnpm-lock.yaml" => names_manifest("package.json"),
-                _ => false,
+            || match path.rsplit('/').next() {
+                Some("package-lock.json") => names_package,
+                _ => path.ends_with(".lock") && tokens.contains(&CRATES_MODULE),
             };
         if !named {
-            faults.push(format!("{path}: a manifest or lock the plan's `## Dependencies` does not name, which the implementer may not change"));
+            faults.push(format!("{path}: a dependency file the plan's `## Dependencies` does not name, which the implementer may not change"));
         }
     }
     if faults.is_empty() { Ok(()) } else { Err(faults) }
@@ -1883,51 +1831,6 @@ mod tests {
             assert!(is_stub_diff("", &format!("{line}\n")), "{line}");
         }
     }
-    const PACKAGE: &str = "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
-
-    #[test]
-    fn a_new_crate_brings_a_bare_manifest() {
-        let new = |extra: &str| is_red_change("crates/x/Cargo.toml", "", &format!("{PACKAGE}{extra}"));
-        for extra in ["", "\n[dependencies]\n", "\n[dependencies]\ny = { path = \"../y\" }\n\n[dev-dependencies]\nz = { workspace = true }\n"] {
-            assert!(new(extra), "{extra}");
-        }
-        for extra in [
-            "build = \"run.sh\"\n",
-            "\n[dependencies]\nzip = \"2\"\n",
-            "\n[dependencies]\ny = { git = \"https://example.com/y\" }\n",
-            "\n[dependencies]\ny = { path = \"../../y\" }\n",
-            "\n[lib]\nproc-macro = true\n",
-            "\n[profile.release]\nlto = true\n",
-            "\nnot toml",
-        ] {
-            assert!(!new(extra), "{extra}");
-        }
-        // An older edition lexes `cr"\\"` otherwise than the judge does, and the difference hides code from it.
-        for edition in ["edition = \"2015\"\n", "edition = \"2018\"\n", "edition = { workspace = true }\n", ""] {
-            let manifest = format!("[package]\nname = \"x\"\nversion = \"0.1.0\"\n{edition}");
-            assert!(!is_red_change("crates/x/Cargo.toml", "", &manifest), "{edition:?}");
-        }
-        // What is in a folder named `tests` is never judged, so no product crate may take it in.
-        for name in ["tests", "Tests"] {
-            assert!(!new(&format!("\n[dependencies]\nt = {{ path = \"../{name}\" }}\n")), "{name}");
-        }
-        assert!(!is_red_change("crates/x/Cargo.toml", PACKAGE, &format!("{PACKAGE}\n[dependencies]\n")), "an old manifest");
-        assert!(!is_red_change("Cargo.toml", "", PACKAGE), "not a crate's folder");
-        assert!(!is_red_change("crates/x/y/Cargo.toml", "", PACKAGE), "not directly under crates");
-    }
-
-    #[test]
-    fn the_lock_takes_only_packages_of_this_repository() {
-        let old = "version = 4\n\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\nchecksum = \"c\"\n";
-        let with = |extra: &str| is_red_change("Cargo.lock", old, &format!("{old}{extra}"));
-        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\n"));
-        assert!(with("\n[[package]]\nname = \"x\"\nversion = \"0.1.0\"\ndependencies = [\n \"a\",\n]\n"));
-        assert!(!with("\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"registry+x\"\n"), "from a registry");
-        assert!(!with("\n[patch]\n"), "another table");
-        assert!(!is_red_change("Cargo.lock", old, &old.replace("1.0.0", "1.0.1")), "an old package changed");
-        assert!(!is_red_change("Cargo.lock", old, "version = 4\n"), "an old package gone");
-    }
-
     #[test]
     fn only_rust_and_the_named_files_take_additions() {
         for (path, line) in [("x/index.html", "// <script>evil()</script>"), ("x/run.sh", "type $(evil);"), ("x/a.js", "  verify: false,"), ("Cargo.toml", "")]
@@ -2219,27 +2122,42 @@ mod tests {
         assert_eq!(check_green_extras(&[], "", false), Ok(()));
     }
     #[test]
-    fn green_refuses_an_unnamed_dependency() {
-        let faults = check_green_extras(&changed(&["crates/x/Cargo.toml", "Cargo.lock"]), "", false).unwrap_err();
-        assert_eq!(faults.len(), 2);
-        let faults = check_green_extras(&changed(&["crates/x/Cargo.toml"]), "Add `serde` to crates/y/Cargo.toml.", false).unwrap_err();
-        assert_eq!(faults.len(), 1);
-        // A prefix of a path is not the path.
-        assert!(check_green_extras(&changed(&["crates/x/Cargo.toml"]), "crates/x/Cargo.toml.bak", false).is_err());
-        assert!(check_green_extras(&changed(&["Cargo.lock"]), "Add serde.", false).is_err());
+    fn green_refuses_an_unnamed_dependency_file() {
+        let files = changed(&["crates/x/BUILD.bazel", "third_party/crates.MODULE.bazel", "third_party/crates.lock", "MODULE.bazel.lock"]);
+        assert_eq!(check_green_extras(&files, "", false).unwrap_err().len(), 4);
+        for plan in ["Add `serde` to crates/y/BUILD.bazel.", "crates/x/BUILD.bazel.bak", "x/third_party/crates.MODULE.bazel"] {
+            assert_eq!(check_green_extras(&files, plan, false).unwrap_err().len(), 4, "{plan}");
+        }
     }
     #[test]
-    fn green_allows_a_named_dependency() {
-        let plan = "- `serde` 1.0 in `crates/x/Cargo.toml`, for the wire format.\n";
-        assert_eq!(check_green_extras(&changed(&["crates/x/Cargo.toml"]), plan, false), Ok(()));
-        // Naming a manifest of the ecosystem names the lock that follows it.
-        assert_eq!(check_green_extras(&changed(&["crates/x/Cargo.toml", "Cargo.lock"]), plan, false), Ok(()));
-        assert!(check_green_extras(&changed(&["website/package-lock.json"]), plan, false).is_err(), "another ecosystem");
+    fn green_allows_a_named_dependency_file_and_the_locks_that_follow_it() {
+        let files = changed(&["crates/x/BUILD.bazel", "third_party/crates.MODULE.bazel", "third_party/crates.lock", "MODULE.bazel.lock"]);
+        let plan = "- `third_party/crates.MODULE.bazel`: serde.\n- `crates/x/BUILD.bazel`: it.\n";
+        assert_eq!(check_green_extras(&files, plan, false), Ok(()));
+        // A BUILD.bazel is not what a lock follows.
+        let faults = check_green_extras(&changed(&["third_party/crates.lock"]), "crates/x/BUILD.bazel", false).unwrap_err();
+        assert_eq!(faults.len(), 1);
+        let npm = changed(&["website/package.json", "website/package-lock.json"]);
+        assert_eq!(check_green_extras(&npm, "`website/package.json`: react.", false), Ok(()));
+        assert!(check_green_extras(&npm, "`third_party/crates.MODULE.bazel`", false).is_err(), "another ecosystem");
     }
     #[test]
     fn green_refusal_text_names_the_path_and_rule() {
-        let faults = check_green_extras(&changed(&["crates/x/Cargo.toml"]), "", true).unwrap_err();
-        assert!(faults.iter().any(|f| f.contains("crates/x/Cargo.toml") && f.contains("## Dependencies")), "{faults:?}");
-        assert!(faults.iter().any(|f| f.contains("crates/cityloom_editor/Cargo.toml") && f.contains("version")), "{faults:?}");
+        let faults = check_green_extras(&changed(&["crates/x/BUILD.bazel"]), "", true).unwrap_err();
+        assert!(faults.iter().any(|f| f.contains("crates/x/BUILD.bazel") && f.contains("## Dependencies")), "{faults:?}");
+        assert!(faults.iter().any(|f| f.contains("version.bzl") && f.contains("version")), "{faults:?}");
+    }
+    #[test]
+    fn red_adds_dependency_lines_and_slices_and_no_crate() {
+        let build = "cityloom_library(\n    deps = [\n    ],\n)\n";
+        let with = |line: &str| build.replace("[\n", &format!("[\n{line}\n"));
+        assert!(is_red_change("crates/x/BUILD.bazel", build, &with("        \"//crates/cityloom_city:lib\",")));
+        assert!(!is_red_change("crates/x/BUILD.bazel", build, &with("        \"serde\",")));
+        assert!(!is_red_change("crates/x/BUILD.bazel", "", build), "a new package");
+        let slices = "DEPENDS = {\n}\n";
+        assert!(is_red_change("bazel/slices.bzl", slices, "DEPENDS = {\n    \"a\": {\"b\": \"why\"},\n}\n"));
+        assert!(!is_red_change("bazel/slices.bzl", slices, "DEPENDS = {\n    \"x\",\n}\n"));
+        assert!(!is_red_change("crates/x/Cargo.toml", "", "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"), "a new crate");
+        assert!(!is_red_change("Cargo.lock", "version = 4\n", "version = 4\n"));
     }
 }

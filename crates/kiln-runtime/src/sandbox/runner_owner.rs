@@ -122,7 +122,7 @@ mod tests {
     use crate::sandbox::runner::{StationJob, StationRun, run_station};
     use crate::sandbox::runner_provision::{Provisioning, Role};
     use crate::sandbox::runner_testkit::{
-        API_KEY, Call, Fake, NONE, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
+        API_KEY, Call, Fake, NONE, OneImage, WORKSPACE, api_key_file, cfg, done, feed_of, job as base_job, key, new_store, reason, stream, tool_line,
     };
     use crate::store::Store;
 
@@ -170,7 +170,15 @@ mod tests {
             schema: Some(OWNER_SCHEMA),
             workspace: Some(Path::new(WORKSPACE)),
             provision: Some(Role::App),
-            provisioning: Some(Provisioning { gate: &gate, main: Path::new("/srv/main"), api_key_file: &api_key, port: 20007, out_dir: Some(DIR) }),
+            provisioning: Some(Provisioning {
+                gate: &gate,
+                main: Path::new("/srv/main"),
+                factory: Path::new("/srv/factory"),
+                warm: &OneImage,
+                api_key_file: &api_key,
+                port: 20007,
+                out_dir: Some(DIR),
+            }),
             ..base_job(&issue, NONE)
         };
         run_station(fake, store, &cfg(), &job, &|| 100)

@@ -18,12 +18,12 @@ First, the **flow**. Triage gives each feasible issue one, and the stations afte
 
 - the **code** flow is a change to the product, proved by tests written before the code and seen to fail first;
 - the **docs** flow is documentation only: a writer writes the pages from the plan, in both languages, and a check confirms that only documentation changed, that each page has its other language's and that the site builds; a reviewer holds every fact the pages state against the code. It asks for no release;
-- the **tests** flow is new tests of code that already works. Such a test cannot fail first, so each is proved by mutation instead: the plan names the code to fault, each fault is put in, the new tests run, and it is taken back. A new test must catch at least one. A test that fails on today's code has found a bug, which is filed as its own issue.
+- the **tests** flow is new tests of code that already works. It is off: such a test cannot fail first, and nothing proves it yet, so Kiln hands the issue to a person.
 
 Which one it is:
 
 - **docs** when the issue asks only for documentation: pages of the documentation site (`website/`, English and fr-CA), `docs/`, a `CLAUDE.md` or a README; every file it needs changed is documentation as `scripts/ci/spec-map.json`'s `docs` rule counts it, and none is a check or the factory's own (`.claude/`, `.github/`, `scripts/`, `tests/e2e/tests/`).
-- **tests** when the issue asks only for new tests of code that already works: no change to what the product does, and none to what an existing test asserts. Such a test cannot fail first; it is proved by faulting the code it tests instead.
+- **tests** when the issue asks only for new tests of code that already works: no change to what the product does, and none to what an existing test asserts. Such a test cannot fail first.
 - **code** otherwise, including an issue that asks for documentation and a change to the product, or to the site's configuration, code or dependencies (`docusaurus.config.ts`, `package.json`, `website/src/`), and an issue that asks for tests and for a change to the product, or to an existing test. Placing a page in `website/sidebars.ts` is part of the pages.
 
 Then decide one of:
@@ -38,10 +38,7 @@ Then decide one of:
   - Every fact the pages will state can be checked against the code, the repository's files or its history: what CityLoom does, how it is built, run or tested. Nothing rests on a fact the repository does not hold (a plan not yet made, a measure no one took).
   - It fits one pull request, and its changed files are all documentation (above).
   - It needs no decision only a person can make: a product claim, a page's audience or place in the site the issue leaves open.
-- **feasible**, for the **tests** flow: all of these hold.
-  - The issue says which behaviour the tests must check, clearly enough that two people would write the same tests, and the behaviour already works (read the code: a behaviour that is missing or wrong is a change, the **code** flow's).
-  - The tests are of a kind the repository already runs (native, component, server, builder, a guard such as `shared/contrast.rs`, or a Playwright spec of the ui or integration tier), and the code they check can be faulted for them: for a native test, any crate's Rust, a `view!`'s markup, a Fluent message or a CSS declaration; for a browser test, only the editor's wasm, its `.ftl` and its CSS. A browser test whose behaviour lives in the server, the builder, the PDF writer, `web/*.js` or a page's `*.html`, or a spec of the e2e tier (`E2E_ARCHIVE=1`), cannot be proved: needs-review, saying so.
-  - It fits one pull request and needs nothing the repository does not have.
+- **feasible**, for the **tests** flow: whenever that is what the issue asks. Kiln labels it for review and comments why.
 - **needs-review**: one of those does not hold. Do not guess and do not escalate out of caution: a clear issue with a way to test it is feasible. Put the single most useful question in `question`.
 - **needs-setup**: the change could be built and tested, but `run` or `evidence` is blank (whitespace counts as blank), or the issue needs something the machine lacks (a tool, data). Say what is missing in `question`.
 
@@ -54,7 +51,7 @@ Reply with only this JSON object:
 ```
 
 - `flow`: always given, for any verdict.
-- `howToBuild`: the slices and files the change goes in, and the approach, in a few sentences; for docs, the pages and the code they describe; for tests, the test files and the code they check.
-- `howToTest`: which kinds of test prove which behaviour, and for a browser test its tier; for docs, what the docs check covers (only documentation changed, each page has its other language's, the site builds) and which facts the reviewer must hold against which code; for tests, which code a fault must be put into for each test to fail (the functions, messages or declarations).
-- `howToExercise`: how to see the change working in the app, by `run`, captured as `evidence` says; for docs, the pages to open on the built site (`just docs-build`, then served), in both languages; for tests, the new tests' own output, and for a browser test its screenshots (nothing in the app changes).
+- `howToBuild`: the slices and files the change goes in, and the approach, in a few sentences; for docs, the pages and the code they describe.
+- `howToTest`: which kinds of test prove which behaviour, and for a browser test its tier; for docs, what the docs check covers (only documentation changed, each page has its other language's, the site builds) and which facts the reviewer must hold against which code.
+- `howToExercise`: how to see the change working in the app, by `run`, captured as `evidence` says; for docs, the pages to open on the built site (`just docs-build`, then served), in both languages.
 - `question`: required for `needs-review` and `needs-setup`, omitted for `feasible`. For those two, the other fields hold what you could work out, or an empty string.

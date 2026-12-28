@@ -21,5 +21,6 @@ pub(crate) mod pr_text;
 pub(crate) mod real;
 pub(crate) mod rules;
 pub(crate) mod rust_text;
+pub(crate) mod starlark_text;
 pub(crate) mod text;
 pub(crate) mod workspace;

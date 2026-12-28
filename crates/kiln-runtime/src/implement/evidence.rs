@@ -116,7 +116,7 @@ pub enum Capture {
         out: PathBuf,
         spec: Spec,
     },
-    /// A command whose output is the evidence (`cargo test <name> -- --exact`); it must exit 0.
+    /// A command whose output is the evidence (`bazel test <label> --test_arg=<path> --test_arg=--exact`); it must exit 0.
     Run {
         caption: String,
         file: String,
@@ -371,19 +371,30 @@ fn plan_docs(changed: &[String], facts: &Facts, port: u16, dir: &Path) -> Plan {
     Plan { captures: caps, skipped }
 }
 
+/// The label and the path of a test as the gate names it, `<label>::<path>` (`//crates/x:unit::model::tests::merges`), when both are
+/// plain enough to reach a command line: a target of this repository, and a Rust path.
+fn split_test_id(name: &str) -> Option<(&str, &str)> {
+    let (label, path) = name.split_once("::")?;
+    let (package, target) = label.strip_prefix("//")?.split_once(':')?;
+    let rust = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let known = (package.is_empty() || package.split('/').all(plain_segment)) && plain_segment(target) && !target.starts_with('-');
+    (known && path.split("::").all(rust)).then_some((label, path))
+}
+
 fn plan_tests(changed: &[String], new_tests: &[NewTest], port: u16) -> Plan {
     let mut caps = Vec::new();
     for test in new_tests {
         match test {
             NewTest::Rust { name } => {
-                let valid = !name.is_empty() && !name.starts_with(':') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'));
-                if !valid {
-                    caps.push(Capture::Gap(format!("the new test name {name:?} is not a Rust test path, so it is not run")));
+                let Some((label, path)) = split_test_id(name) else {
+                    caps.push(Capture::Gap(format!("the new test name {name:?} is not `<label>::<path>`, so it is not run")));
                     continue;
-                }
+                };
                 let file = file_name(caps.len() + 2, name, "txt");
-                let run = spec("cargo", &["test", name, "--", "--exact"], "");
-                caps.push(Capture::Run { caption: format!("`cargo test {name} -- --exact` at the head: its output"), file, spec: run });
+                // `--test_output=all`: Bazel prints a passing test's log, the evidence, only when asked.
+                let args = ["test", label, &format!("--test_arg={path}"), "--test_arg=--exact", "--test_output=all"];
+                let caption = format!("`bazel {}` at the head: its output", args.join(" "));
+                caps.push(Capture::Run { caption, file, spec: spec("bazel", &args, "") });
             }
             NewTest::Browser { spec: spec_file, line } => {
                 let in_changed = changed.iter().any(|c| c == &format!("tests/e2e/tests/{spec_file}"));
@@ -1165,14 +1176,39 @@ mod tests {
 
     #[test]
     fn the_tests_plan_has_the_report_and_each_new_tests_own_run() {
-        let tests = [NewTest::Rust { name: "a::b::it_works".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 12 }];
+        let tests = [NewTest::Rust { name: "//crates/x:unit::a::b".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 12 }];
         let caps = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/street.spec.ts"]), &tests, &dir());
         assert_eq!(caps.len(), 3);
         let Capture::Run { spec: rust, .. } = &caps[1] else { panic!("{caps:?}") };
-        assert_eq!(rust.args, ["test", "a::b::it_works", "--", "--exact"]);
+        assert_eq!(rust.program, "bazel");
+        assert_eq!(rust.args, ["test", "//crates/x:unit", "--test_arg=a::b", "--test_arg=--exact", "--test_output=all"]);
         let Capture::Browser { spec: browser, .. } = &caps[2] else { panic!("{caps:?}") };
         assert_eq!(browser.args, ["playwright", "test", "tests/street.spec.ts:12", "--trace", "on"]);
         assert_eq!((browser.cwd.as_str(), browser.env.clone()), ("tests/e2e", vec![("E2E_PORT".to_string(), "20007".to_string())]));
+    }
+
+    #[test]
+    fn a_test_name_that_is_not_a_label_and_a_path_is_a_gap() {
+        let names = [
+            "a::b",
+            "//crates/x:unit",
+            "//crates/x:unit::",
+            "//crates/x::a",
+            "//crates/x:unit::a::",
+            "//crates/../x:unit::a",
+            "//:-x::a",
+            "//crates/x:unit::--nocapture",
+            "//crates/x:unit::a b",
+            "@crates//:serde::a",
+        ];
+        for name in names {
+            let caps = plan_of(Flow::Tests, &[], &[NewTest::Rust { name: name.into() }], &dir());
+            assert!(matches!(&caps[1..], [Capture::Gap(why)] if why.contains(name)), "{name}: {caps:?}");
+        }
+        for name in ["//crates/streets/cityloom_streetsmodel:unit::a", "//crates/x:it-e2e::m::t_1"] {
+            let caps = plan_of(Flow::Tests, &[], &[NewTest::Rust { name: name.into() }], &dir());
+            assert!(matches!(&caps[1..], [Capture::Run { .. }]), "{name}: {caps:?}");
+        }
     }
 
     #[test]
@@ -1195,6 +1231,7 @@ mod tests {
         std::fs::create_dir_all(&wt).unwrap();
         let gates = GateCmd {
             main,
+            factory: root.join("factory"),
             logs_dir: root.join("logs"),
             scratch_dir: root.join("scratch"),
             worktrees,
@@ -1320,7 +1357,7 @@ mod tests {
                     std::fs::write(cmd.args.last().unwrap(), &*self.screenshot_bytes.borrow()).unwrap();
                     ok("")
                 }
-                ("cargo", ..) | ("npx", Some("playwright"), Some("test")) => {
+                ("bazel", ..) | ("npx", Some("playwright"), Some("test")) => {
                     CmdOut { stdout: "test ... ok".into(), stderr: String::new(), status: self.test_status.get() }
                 }
                 _ => ok(""),
@@ -1580,14 +1617,14 @@ mod tests {
         let run = run_dir();
         let (shell, spawner, answers) = (FakeShell::new(), FakeSpawner::default(), free_then_up());
         let env = Env { shell: &shell, spawner: &spawner, answers: &answers, parent_env: parent(), secrets: vec![], timing: timing() };
-        let tests = [NewTest::Rust { name: "a::it_works".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 9 }];
+        let tests = [NewTest::Rust { name: "//crates/x:unit::a::it_works".into() }, NewTest::Browser { spec: "street.spec.ts".into(), line: 9 }];
         let plan = plan_of(Flow::Tests, &changed(&["tests/e2e/tests/street.spec.ts"]), &tests, &run.dir);
         let mut req = request(&run, "full tests report");
         req.database_url = Some("postgres://issue7");
         let steps = run_capture(&env, &req, &plan).unwrap();
         assert_eq!(steps.len(), 3);
         let text = std::fs::read_to_string(run.dir.join(&steps[1].file)).unwrap();
-        assert!(text.starts_with("$ cargo test a::it_works -- --exact\nexit status: 0"), "{text}");
+        assert!(text.starts_with("$ bazel test //crates/x:unit --test_arg=a::it_works --test_arg=--exact --test_output=all\nexit status: 0"), "{text}");
         let calls = shell.calls.borrow();
         let browser = calls.iter().find(|c| c.program == "npx").unwrap();
         let env_of = |c: &Cmd, n: &str| c.env_only.as_ref().unwrap().iter().find(|(k, _)| k == n).map(|(_, v)| v.clone());
@@ -1638,7 +1675,7 @@ mod tests {
         }
         let (spawner, answers) = (FakeSpawner::default(), free_then_up());
         let env = Env { shell: &Leaky, spawner: &spawner, answers: &answers, parent_env: parent(), secrets: vec![], timing: timing() };
-        let tests = [NewTest::Rust { name: "a::it_works".into() }];
+        let tests = [NewTest::Rust { name: "//crates/x:unit::a::it_works".into() }];
         let gap = run_capture(&env, &request(&run, "r"), &plan_of(Flow::Tests, &[], &tests, &run.dir)).unwrap_err();
         assert!(gap.0.contains("did not pass") && gap.0.contains("a Linear key"), "{gap}");
         assert_eq!(std::fs::read_dir(&run.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("a--it-works")).count(), 0);

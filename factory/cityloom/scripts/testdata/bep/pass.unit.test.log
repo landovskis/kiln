@@ -1,0 +1,11 @@
+exec ${PAGER:-/usr/bin/less} "$0" || exit 1
+Executing tests from //crates/transit/cityloom_transitmodel:unit
+-----------------------------------------------------------------------------
+
+running 3 tests
+test schedule::tests::period_windows_and_day_kinds ... ok
+test tests::retention_is_24_calendar_months ... ok
+test schedule::tests::periods_have_names_and_hourly_rates ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
