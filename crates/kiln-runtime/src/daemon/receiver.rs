@@ -264,10 +264,53 @@ fn with_connection_close(head: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Follows a request as it is forwarded, to tell when all of it has arrived: the headers, then `Content-Length` bytes
+/// of body. A chunked request, or one with more than `HEAD_LIMIT` bytes of headers, is never called whole.
+#[derive(Default)]
+struct Framing {
+    /// The header bytes seen, until the blank line that ends them.
+    head: Vec<u8>,
+    /// The body bytes still to come, once the headers are complete.
+    left: Option<usize>,
+}
+
+impl Framing {
+    /// Takes the next bytes of the request and says whether it is now whole.
+    fn take(&mut self, bytes: &[u8]) -> bool {
+        if let Some(left) = &mut self.left {
+            *left = left.saturating_sub(bytes.len());
+        } else if self.head.len() <= HEAD_LIMIT {
+            self.head.extend_from_slice(bytes);
+            if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n") {
+                let body = self.head.len() - (end + 4);
+                self.left = body_length(&self.head[..end]).map(|n| n.saturating_sub(body));
+            }
+        }
+        self.left == Some(0)
+    }
+}
+
+/// The body length the headers announce: 0 when they name none, `None` when it cannot be told (chunked, or not a
+/// number).
+fn body_length(head: &[u8]) -> Option<usize> {
+    let mut length = 0;
+    for line in String::from_utf8_lossy(head).lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        if name.eq_ignore_ascii_case("Transfer-Encoding") {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("Content-Length") {
+            length = value.trim().parse().ok()?;
+        }
+    }
+    Some(length)
+}
+
 /// Copies one connection to the HTTP server and back. Every connection serves one request: the request gets a
 /// `Connection: close` header, which makes `tiny_http` close after answering (it ignores the header on a response), and
 /// so does the answer, which tells the client. Otherwise a client that pools connections (cloudflared does) could send
-/// a delivery on one this side had just closed, get a 502 and the sender would not redeliver. Every read has `limits.read`, every write 5 s, and the whole
+/// a delivery on one this side had just closed, get a 502 and the sender would not redeliver. Every read has `limits.read`
+/// (except of a client whose request is whole: it is silent because it waits for the answer), every write 5 s, and the whole
 /// connection (both directions, the response included) `limits.lifetime`. Any end closes both sockets, which
 /// unblocks the server's read of a stalled client.
 fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: Limits) {
@@ -292,9 +335,14 @@ fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: L
         // off with nothing forwarded.
         let mut head: Vec<u8> = Vec::new();
         let mut injected = false;
+        let mut framing = Framing::default();
+        let mut whole = false;
         loop {
-            match read_within(&mut client_r, &mut buf, read, deadline, &inward_stop) {
+            // Once the request is whole, only the lifetime (or the answer's end) ends the wait for more.
+            let wait = if whole { limits.lifetime } else { read };
+            match read_within(&mut client_r, &mut buf, wait, deadline, &inward_stop) {
                 Got::Data(n) if injected => {
+                    whole = framing.take(&buf[..n]);
                     if upstream_w.write_all(&buf[..n]).is_err() {
                         break;
                     }
@@ -310,6 +358,7 @@ fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: L
                                 break;
                             }
                             injected = true;
+                            whole = framing.take(&head);
                             head = Vec::new();
                         }
                         None if head.len() >= HEAD_LIMIT => break,
@@ -950,6 +999,32 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(4), "still open after {:?}", started.elapsed());
         }
         assert_eq!(h.github("push", "good-2", PUSH_MAIN), 200);
+    }
+
+    #[test]
+    fn an_answer_slower_than_the_read_timeout_still_reaches_the_client() {
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_secs(8), max_conns: 64 });
+        // Another writer holds the database, so the handler cannot answer until it lets go.
+        let db = Connection::open(&h.db).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        assert_eq!(h.github("push", "slow-answer", PUSH_MAIN), 200);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_request_is_whole_once_its_headers_and_announced_body_have_arrived() {
+        let mut f = Framing::default();
+        assert!(!f.take(b"POST / HTTP/1.1\r\nContent-Le"));
+        assert!(!f.take(b"ngth: 4\r\n\r"));
+        assert!(!f.take(b"\nab"));
+        assert!(f.take(b"cd"));
+        assert!(Framing::default().take(b"GET / HTTP/1.1\r\n\r\n"), "no body announced");
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"));
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: many\r\n\r\n"));
     }
 
     #[test]
