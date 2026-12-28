@@ -226,7 +226,9 @@ enum Got {
     Data(usize),
     /// The peer finished sending.
     Eof,
-    /// A timeout, an error, the deadline or the stop flag: the connection ends.
+    /// Nothing came within the read's wait.
+    Quiet,
+    /// An error, the deadline or the stop flag: the connection ends.
     Cut,
 }
 
@@ -241,6 +243,7 @@ fn read_within(from: &mut TcpStream, buf: &mut [u8], read: Duration, deadline: I
     match from.read(buf) {
         Ok(0) => Got::Eof,
         Ok(n) => Got::Data(n),
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Got::Quiet,
         Err(_) => Got::Cut,
     }
 }
@@ -265,7 +268,8 @@ fn with_connection_close(head: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Follows a request as it is forwarded, to tell when all of it has arrived: the headers, then `Content-Length` bytes
-/// of body. A chunked request, or one with more than `HEAD_LIMIT` bytes of headers, is never called whole.
+/// of body. A chunked request, one with two `Content-Length`s that differ, or one with more than `HEAD_LIMIT` bytes of
+/// headers is never called whole.
 #[derive(Default)]
 struct Framing {
     /// The header bytes seen, until the blank line that ends them.
@@ -281,7 +285,7 @@ impl Framing {
             *left = left.saturating_sub(bytes.len());
         } else if self.head.len() <= HEAD_LIMIT {
             self.head.extend_from_slice(bytes);
-            if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n") {
+            if let Some(end) = self.head.windows(4).position(|w| w == b"\r\n\r\n").filter(|end| end + 4 <= HEAD_LIMIT) {
                 let body = self.head.len() - (end + 4);
                 self.left = body_length(&self.head[..end]).map(|n| n.saturating_sub(body));
             }
@@ -293,17 +297,20 @@ impl Framing {
 /// The body length the headers announce: 0 when they name none, `None` when it cannot be told (chunked, or not a
 /// number).
 fn body_length(head: &[u8]) -> Option<usize> {
-    let mut length = 0;
+    let mut length = None;
     for line in String::from_utf8_lossy(head).lines().skip(1) {
         let Some((name, value)) = line.split_once(':') else { continue };
         if name.eq_ignore_ascii_case("Transfer-Encoding") {
             return None;
         }
         if name.eq_ignore_ascii_case("Content-Length") {
-            length = value.trim().parse().ok()?;
+            let n = value.trim().parse().ok()?;
+            if length.replace(n).is_some_and(|before| before != n) {
+                return None;
+            }
         }
     }
-    Some(length)
+    Some(length.unwrap_or(0))
 }
 
 /// Copies one connection to the HTTP server and back. Every connection serves one request: the request gets a
@@ -375,11 +382,17 @@ fn relay(client: TcpStream, inner: SocketAddr, stop: &Arc<AtomicBool>, limits: L
         let _ = upstream_w.shutdown(Shutdown::Both);
         let _ = client_r.shutdown(Shutdown::Both);
     });
-    // Server to client; the answer may take a moment, so it waits at least 5 s per read.
+    // Server to client. The answer may take as long as the lifetime allows: a quiet read only looks at the stop flag and
+    // the deadline again. A request that stalls is ended by the other direction, which closes the server's side.
     let (mut from, mut to) = (upstream_r, client_w);
     let mut buf = [0u8; 8192];
     let mut first = true;
-    while let Got::Data(n) = read_within(&mut from, &mut buf, limits.read.max(Duration::from_secs(5)), deadline, stop) {
+    loop {
+        let n = match read_within(&mut from, &mut buf, limits.read, deadline, stop) {
+            Got::Data(n) => n,
+            Got::Quiet => continue,
+            Got::Eof | Got::Cut => break,
+        };
         let chunk = if std::mem::take(&mut first) { with_connection_close(&buf[..n]) } else { None };
         if to.write_all(chunk.as_deref().unwrap_or(&buf[..n])).is_err() {
             break;
@@ -1001,17 +1014,70 @@ mod tests {
         assert_eq!(h.github("push", "good-2", PUSH_MAIN), 200);
     }
 
-    #[test]
-    fn an_answer_slower_than_the_read_timeout_still_reaches_the_client() {
-        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_secs(8), max_conns: 64 });
-        // Another writer holds the database, so the handler cannot answer until it lets go.
+    /// Another writer takes the database for `held`, so no handler can answer until it lets go.
+    fn hold_database(h: &Harness, held: Duration) -> std::thread::JoinHandle<()> {
         let db = Connection::open(&h.db).unwrap();
         db.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
+        std::thread::spawn(move || {
+            std::thread::sleep(held);
             db.execute_batch("COMMIT").unwrap();
-        });
+        })
+    }
+
+    fn short_read(lifetime: Duration) -> Harness {
+        Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime, max_conns: 64 })
+    }
+
+    #[test]
+    fn an_answer_slower_than_the_read_timeout_still_reaches_the_client() {
+        let h = short_read(Duration::from_secs(8));
+        let writer = hold_database(&h, Duration::from_millis(1200));
         assert_eq!(h.github("push", "slow-answer", PUSH_MAIN), 200);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn an_answer_slower_than_five_seconds_still_reaches_the_client() {
+        let h = short_read(Duration::from_secs(9));
+        let writer = hold_database(&h, Duration::from_millis(5500));
+        assert_eq!(h.github("push", "very-slow-answer", PUSH_MAIN), 200);
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_body_sent_after_its_headers_also_waits_for_a_slow_answer() {
+        let h = short_read(Duration::from_secs(8));
+        let writer = hold_database(&h, Duration::from_millis(1200));
+        let request = signed_post("late-body", "");
+        let (head, body) = request.split_at(request.len() - PUSH_MAIN.len());
+        let (reply, _, _) = exchange(&h, &[head, body]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_whole_request_with_no_answer_is_closed_at_the_lifetime() {
+        let h = short_read(Duration::from_millis(1500));
+        let writer = hold_database(&h, Duration::from_secs(4));
+        let (reply, took, eof) = exchange(&h, &[&signed_post("no-answer", "")]);
+        assert_eq!(answers(&reply), 0, "{reply:?}");
+        assert!(eof && took >= Duration::from_millis(1400) && took < Duration::from_secs(3), "eof={eof} after {took:?}");
+        writer.join().unwrap();
+    }
+
+    /// The end of a chunked body is not tracked, so its sender's silence still counts against the read timeout.
+    #[test]
+    fn a_chunked_request_is_still_cut_off_at_the_read_timeout() {
+        let h = short_read(Duration::from_secs(8));
+        let writer = hold_database(&h, Duration::from_secs(3));
+        let sig = format!("sha256={}", sign(GH_SECRET, PUSH_MAIN.as_bytes()));
+        let request = format!(
+            "POST /hooks/github HTTP/1.1\r\nHost: 127.0.0.1\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: chunked\r\nX-Hub-Signature-256: {sig}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{PUSH_MAIN}\r\n0\r\n\r\n",
+            PUSH_MAIN.len()
+        );
+        let (reply, took, eof) = exchange(&h, &[request.as_bytes()]);
+        assert_eq!(answers(&reply), 0, "{reply:?}");
+        assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
         writer.join().unwrap();
     }
 
@@ -1025,6 +1091,25 @@ mod tests {
         assert!(Framing::default().take(b"GET / HTTP/1.1\r\n\r\n"), "no body announced");
         assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"));
         assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: many\r\n\r\n"));
+    }
+
+    #[test]
+    fn header_names_are_read_in_any_case_and_extra_bytes_are_ignored() {
+        let mut f = Framing::default();
+        assert!(f.take(b"POST / HTTP/1.1\r\ncontent-length: 2\r\n\r\nabcd"));
+        assert!(f.take(b"more"));
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n"));
+    }
+
+    #[test]
+    fn two_content_lengths_that_differ_are_never_called_whole() {
+        assert!(!Framing::default().take(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nContent-Length: 0\r\n\r\n"));
+    }
+
+    #[test]
+    fn headers_over_the_limit_are_never_called_whole() {
+        let long = format!("GET / HTTP/1.1\r\nX-Long: {}\r\n\r\n", "a".repeat(HEAD_LIMIT));
+        assert!(!Framing::default().take(long.as_bytes()));
     }
 
     #[test]
