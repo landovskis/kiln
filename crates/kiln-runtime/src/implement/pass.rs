@@ -50,6 +50,7 @@ use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
 use crate::merge::integrate::pr_number_of;
 use crate::merge::station::PrepOutcome;
+use crate::shared::handback::enter_handed_back;
 use crate::shared::source::{BranchPrs, GitSource, IssueReader, IssueSource, IssueText, PrSource, to_facts};
 use crate::store::Store;
 use kiln_core::faults::FaultsCheck;
@@ -719,7 +720,7 @@ fn plan_body(facts: &IssueFacts, text: &IssueText, trust: &Trust) -> Option<Stri
 
 // ----------------------------------------------------------------------------------------------------- hand-backs
 
-/// A person decides: the comment first, then the label, so that a pass killed between the two finds the same hand-back as the
+/// A person decides: the comment first, then the label, then the move to Handed Back (when configured), so that a pass killed between the two finds the same hand-back as the
 /// newest comment next time and only adds the label. The issue is read again first. Text is redacted.
 fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<(), End> {
     let text = redact(&shown(text), env.secrets);
@@ -738,7 +739,7 @@ fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text
     if !now.labels.iter().any(|l| l == label) {
         env.writer.add_label(id, label).map_err(|e| End::Failed(format!("{id}: the label could not be added: {e}")))?;
     }
-    Ok(())
+    enter_handed_back(env.writer, &env.cfg.place, id).map_err(End::Failed)
 }
 
 fn handed(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<Next, End> {

@@ -2,6 +2,7 @@
 //! trusted roots and test fixtures.
 
 pub(crate) mod bgstep;
+pub(crate) mod handback;
 pub(crate) mod lock;
 pub(crate) mod shell;
 pub(crate) mod source;

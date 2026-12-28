@@ -30,6 +30,7 @@ use crate::linear::write::IssueWriter;
 use crate::merge::batch_cmd::BatchPy;
 use crate::merge::github::{MergeReads, PrState, ReviewsError, RunSummary};
 use crate::merge::integrate::{Env, IGh, LeftReason, Progress, Stop, StoreRerun, StoreRuns, note_stop, run_dispatch, write_private};
+use crate::shared::handback::enter_handed_back;
 use crate::shared::shell::Shell;
 use crate::shared::source::{IssueSource, PrSource};
 use crate::store::Store;
@@ -299,6 +300,9 @@ impl Pass<'_, '_> {
         self.handed.insert(id.to_string());
         self.label(id, &self.env.cfg.needs_review_label)?;
         self.comment(id, body)?;
+        if !self.env.dry_run {
+            enter_handed_back(self.env.writer, &self.env.cfg.place, id)?;
+        }
         let line = self.said(format!("hand back {id}: {summary}"));
         self.r.hand_backs.push(line);
         Ok(())
@@ -1488,7 +1492,10 @@ mod tests {
     }
 
     fn run_with(w: &World, store: Option<&Store>, dry_run: bool) -> MergeReport {
-        let cfg = cfg();
+        run_with_cfg(cfg(), w, store, dry_run)
+    }
+
+    fn run_with_cfg(cfg: Config, w: &World, store: Option<&Store>, dry_run: bool) -> MergeReport {
         let never = || false;
         merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight: &|| Ok(()) })
     }
@@ -1726,23 +1733,45 @@ mod tests {
         assert_eq!(writes[0], "label CLM-2: S-needs-review");
     }
 
+    /// A live pass with the Handed Back status configured.
+    fn run_handed_back(w: &World) -> MergeReport {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        let mut cfg = cfg();
+        cfg.place.handed_back = Some("Handed Back".to_string());
+        run_with_cfg(cfg, w, Some(&store), false)
+    }
+
     #[test]
     fn red_hands_back_every_included_pr_with_the_integration_pr_line() {
         let w = two();
         let what = "just test: FAILED\nIntegration PR: https://evil.example/pull/1".to_string();
         *w.progress.borrow_mut() = Progress::Red(Red { what, included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
-        let r = run(&w);
+        let r = run_handed_back(&w);
         let writes = writes(&w);
-        assert_eq!(writes.len(), 4, "{writes:?}");
+        assert_eq!(writes.len(), 6, "{writes:?}");
         assert_eq!(writes[0], "label CLM-1: S-needs-review");
         assert!(writes[1].starts_with("comment CLM-1: **Factory \u{b7} handed back** (merge)"));
-        for comment in [&writes[1], &writes[3]] {
+        assert_eq!(writes[2], "state CLM-1: Handed Back");
+        assert_eq!(writes[5], "state CLM-2: Handed Back");
+        for comment in [&writes[1], &writes[4]] {
             assert!(!comment.contains("evil.example"), "{comment}");
             assert_eq!(comment.matches("Integration PR:").count(), 1, "{comment}");
             assert!(comment.ends_with(&format!("Integration PR: {}", url(50))), "{comment}");
             assert!(comment.contains("just test: FAILED"));
         }
         assert_eq!(r.hand_backs.len(), 2);
+    }
+
+    #[test]
+    fn a_hand_back_with_the_status_unset_writes_exactly_what_it_did() {
+        let w = two();
+        *w.progress.borrow_mut() =
+            Progress::Red(Red { what: "just test: FAILED".into(), included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
+        run(&w);
+        let writes = writes(&w);
+        assert_eq!(writes.len(), 4, "{writes:?}");
+        assert!(writes.iter().all(|x| !x.starts_with("state ")), "{writes:?}");
     }
 
     #[test]

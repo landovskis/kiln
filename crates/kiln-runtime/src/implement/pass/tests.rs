@@ -1185,7 +1185,8 @@ fn a_read_failure_posts_and_pushes_nothing_for_that_issue_and_the_pass_reports_i
 
 #[test]
 fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_green() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
+    rig.cfg.place.handed_back = Some("Handed Back".into());
     for _ in 0..10 {
         rig.w
             .s
@@ -1201,9 +1202,10 @@ fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_gre
     assert!(seen[1..].iter().all(|p| p.as_deref().is_some_and(|p| p.contains("fr-CA twin"))), "{seen:?}");
     assert_eq!(report.handed_back, 1, "{report:?}");
     let writes = rig.w.written();
-    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert_eq!(writes.len(), 3, "{writes:?}");
     assert!(writes[0].starts_with("comment **Factory \u{b7} handed back** (implement)"));
     assert_eq!(writes[1], "label+ S-needs-review");
+    assert_eq!(writes[2], "state Handed Back");
     let last = rig.w.s.borrow().comments.last().unwrap().body.clone();
     assert!(last.contains("fr-CA twin") && last.contains("failed 4 times"), "{last}");
     assert!(!writes.iter().any(|w| w.starts_with("push")), "nothing is pushed before the gate passes");
@@ -1313,6 +1315,17 @@ fn a_failed_station_run_writes_nothing() {
     let report = rig.run();
     assert!(rig.w.written().is_empty());
     assert!(report.errors[0].contains("timed out"));
+}
+
+#[test]
+fn a_hand_back_with_the_status_unset_writes_exactly_what_it_did() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Done(Written { answer: WriterAnswer::Question("Which page?".into()), bundle: None }));
+    rig.run();
+    let writes = rig.w.written();
+    assert_eq!(writes.len(), 2, "{writes:?}");
+    assert!(writes[0].starts_with("comment **Factory \u{b7} handed back** (implement)"));
+    assert_eq!(writes[1], "label+ S-needs-review");
 }
 
 #[test]
