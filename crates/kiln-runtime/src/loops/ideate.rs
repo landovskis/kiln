@@ -182,8 +182,8 @@ pub(crate) fn ideate_each_product(
 /// `Mode::DryRun` takes no lock, opens no database and needs no `enabled`; `max` lowers the room for proposals.
 ///
 /// `changed` is true when a live pass created an issue.
-pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = IdeateOpts { max, dry_run: mode == Mode::DryRun };
+pub fn run_ideate_loop(args: &LoopArgs, mode: Mode, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IdeateOpts { dry_run: mode == Mode::DryRun };
     ideate_each_product(
         args,
         &RealShell { interrupted: sandbox::interrupted },

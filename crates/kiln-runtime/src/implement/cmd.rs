@@ -893,7 +893,7 @@ mod tests {
     }
 
     fn opts(dry_run: bool) -> ImplementOpts {
-        ImplementOpts { max: None, dry_run, ..Default::default() }
+        ImplementOpts { dry_run, ..Default::default() }
     }
 
     /// A Linear that answers the key's user and an empty list of issues.

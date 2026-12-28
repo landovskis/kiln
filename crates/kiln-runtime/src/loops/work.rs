@@ -59,8 +59,8 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
 /// the issues taken from the queue.
 ///
 /// `changed` is true when a live pass took, planned or handed back an issue.
-pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
         args,
         &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
@@ -73,8 +73,8 @@ pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u3
 /// One plan pass, as [`run_intake_loop`] runs an intake pass and in the same repository (the product's primary): it
 /// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`; `max`
 /// bounds the items planned.
-pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
         args,
         &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
@@ -207,14 +207,14 @@ fn intake_pass_once(
 /// the issues worked.
 ///
 /// `changed` is true when a live pass moved an issue at least one step or handed one back.
-pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     crate::git::repos::each(args, &crate::shared::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, err| {
-        run_implement_loop_one(a, mode, r, max, out, err)
+        run_implement_loop_one(a, mode, r, out, err)
     })
 }
 
-fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = ImplementOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = ImplementOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     match implement_pass_once(args, &opts, out, err) {
         Ok(ImplementEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(ImplementEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },

@@ -48,8 +48,6 @@ pub(crate) struct IdeateEnv<'a> {
 }
 
 pub(crate) struct IdeateOpts {
-    /// `--max`: lowers the room, never raises it.
-    pub max: Option<u32>,
     pub dry_run: bool,
 }
 
@@ -133,10 +131,7 @@ pub(crate) fn ideate_once(env: &IdeateEnv, opts: &IdeateOpts) -> IdeateReport {
         }
     };
     report.open = issues.iter().filter(|i| i.state == env.proposed_state).count();
-    let mut room = (env.max_open as usize).saturating_sub(report.open);
-    if let Some(max) = opts.max {
-        room = room.min(max as usize);
-    }
+    let room = (env.max_open as usize).saturating_sub(report.open);
     report.room = room;
     if room == 0 {
         return report;
@@ -273,7 +268,7 @@ mod tests {
     }
 
     fn opts() -> IdeateOpts {
-        IdeateOpts { max: None, dry_run: false }
+        IdeateOpts { dry_run: false }
     }
 
     fn proposed(n: usize) -> Vec<TeamIssue> {
@@ -294,15 +289,11 @@ mod tests {
     #[test]
     fn room_is_max_open_minus_open_and_max_lowers_it_never_raises_it() {
         let answer = Reply::Done(vec![p("One"), p("Two"), p("Three"), p("Four")]);
-        let (report, station, creator) = go(world(proposed(2), answer.clone()), opts());
+        let (report, station, creator) = go(world(proposed(2), answer), opts());
         assert_eq!(station.calls.borrow()[0].0, 3);
         assert_eq!(report.room, 3);
         let titles: Vec<_> = creator.made.borrow().iter().map(|m| m.0.clone()).collect();
         assert_eq!(titles, ["One", "Two", "Three"], "only the first `room` are written");
-        let (report, station, creator) = go(world(proposed(2), answer.clone()), IdeateOpts { max: Some(1), dry_run: false });
-        assert_eq!((report.room, station.calls.borrow()[0].0, creator.made.borrow().len()), (1, 1, 1));
-        let (report, ..) = go(world(proposed(2), answer), IdeateOpts { max: Some(10), dry_run: false });
-        assert_eq!(report.room, 3, "--max never raises it");
     }
 
     #[test]
@@ -385,10 +376,10 @@ mod tests {
 
     #[test]
     fn dry_run_reads_and_reports_but_runs_no_station_and_creates_nothing() {
-        let (report, station, creator) = go(world(proposed(2), Reply::Done(vec![p("One")])), IdeateOpts { max: None, dry_run: true });
+        let (report, station, creator) = go(world(proposed(2), Reply::Done(vec![p("One")])), IdeateOpts { dry_run: true });
         assert!(station.calls.borrow().is_empty() && creator.made.borrow().is_empty());
         assert_eq!((report.open, report.room, report.would_run), (2, 3, true));
-        let (report, ..) = go(world(proposed(5), Reply::Done(vec![])), IdeateOpts { max: None, dry_run: true });
+        let (report, ..) = go(world(proposed(5), Reply::Done(vec![])), IdeateOpts { dry_run: true });
         assert!(!report.would_run);
     }
 

@@ -1183,8 +1183,8 @@ mod tests {
     fn the_documented_statement_closes_one_repositorys_stop() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
-        let mut a = scoped_store(&path, "o/a");
-        let mut b = scoped_store(&path, "o/b");
+        let a = scoped_store(&path, "o/a");
+        let b = scoped_store(&path, "o/b");
         a.record_stop(&stop(100)).unwrap();
         b.record_stop(&stop(100)).unwrap();
         rusqlite::Connection::open(&path)

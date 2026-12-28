@@ -206,9 +206,9 @@ fn stop_signals() -> u32 {
 // ---------------------------------------------------------------------------------------------------------------
 // The real runner
 
-type IdeateLoopFn = fn(&LoopArgs, Mode, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
+type IdeateLoopFn = fn(&LoopArgs, Mode, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
-type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, Option<u32>, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
+type WorkLoopFn = fn(&LoopArgs, Mode, &Restrict, &mut dyn Write, &mut dyn Write) -> LoopOutcome;
 
 /// The six loop entry points, so the mapping from a wake-up to a call is testable without running a loop.
 #[derive(Clone, Copy)]
@@ -249,11 +249,11 @@ impl Runner for RealRunner {
             // Deploy and merge are whole-loop: the restriction is for intake, plan and implement.
             LoopKind::Deploy => (self.loops.deploy)(&self.args, self.mode, self.mode == Mode::Live, &mut out, &mut err),
             LoopKind::Merge => (self.loops.merge)(&self.args, self.mode, &mut out, &mut err),
-            LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
-            LoopKind::Plan => (self.loops.plan)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
-            LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, None, &mut out, &mut err),
+            LoopKind::Intake => (self.loops.intake)(&self.args, self.mode, &restrict, &mut out, &mut err),
+            LoopKind::Plan => (self.loops.plan)(&self.args, self.mode, &restrict, &mut out, &mut err),
+            LoopKind::Implement => (self.loops.implement)(&self.args, self.mode, &restrict, &mut out, &mut err),
             // Ideate is whole-loop too: it proposes for every product, whatever project or issue woke it.
-            LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, None, &mut out, &mut err),
+            LoopKind::Ideate => (self.loops.ideate)(&self.args, self.mode, &mut out, &mut err),
         };
         if let LoopOutcome::Refused(message) = &outcome {
             eprintln!("kiln-runtime daemon: the {} loop was refused: {}", kind.name(), message.lines().next().unwrap_or_default());
@@ -1146,20 +1146,20 @@ mod tests {
             note(format!("merge {m:?}"));
             LoopOutcome::Ok { changed: false }
         }
-        fn intake(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
-            note(format!("intake {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+        fn intake(_: &LoopArgs, m: Mode, r: &Restrict, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("intake {m:?} {:?} {:?}", r.project, r.issue));
             LoopOutcome::Ok { changed: false }
         }
-        fn plan(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
-            note(format!("plan {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+        fn plan(_: &LoopArgs, m: Mode, r: &Restrict, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("plan {m:?} {:?} {:?}", r.project, r.issue));
             LoopOutcome::Ok { changed: false }
         }
-        fn implement(_: &LoopArgs, m: Mode, r: &Restrict, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
-            note(format!("implement {m:?} {:?} {:?} {max:?}", r.project, r.issue));
+        fn implement(_: &LoopArgs, m: Mode, r: &Restrict, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("implement {m:?} {:?} {:?}", r.project, r.issue));
             LoopOutcome::Refused("owner says no\nsecond line".to_string())
         }
-        fn ideate(_: &LoopArgs, m: Mode, max: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
-            note(format!("ideate {m:?} {max:?}"));
+        fn ideate(_: &LoopArgs, m: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            note(format!("ideate {m:?}"));
             LoopOutcome::Ok { changed: false }
         }
         let fakes = Loops { deploy, merge, intake, plan, implement, ideate };
@@ -1183,11 +1183,11 @@ mod tests {
             [
                 "deploy DryRun apply=false",
                 "merge DryRun",
-                "implement DryRun Some(\"p1\") Some(\"CLM-7\") None",
-                "intake DryRun Some(\"p1\") Some(\"CLM-7\") None",
-                "plan DryRun Some(\"p1\") Some(\"CLM-7\") None",
+                "implement DryRun Some(\"p1\") Some(\"CLM-7\")",
+                "intake DryRun Some(\"p1\") Some(\"CLM-7\")",
+                "plan DryRun Some(\"p1\") Some(\"CLM-7\")",
                 "deploy Live apply=true",
-                "intake Live None None None",
+                "intake Live None None",
             ]
         );
 
@@ -1379,13 +1379,13 @@ mod tests {
                 crate::sandbox::install_signal_handlers();
                 LoopOutcome::Ok { changed: false }
             }
-            fn other(_: &LoopArgs, _: Mode, _: &Restrict, _: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            fn other(_: &LoopArgs, _: Mode, _: &Restrict, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
                 LoopOutcome::Ok { changed: false }
             }
             fn deploy(_: &LoopArgs, _: Mode, _: bool, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
                 LoopOutcome::Ok { changed: false }
             }
-            fn ideate(_: &LoopArgs, _: Mode, _: Option<u32>, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
+            fn ideate(_: &LoopArgs, _: Mode, _: &mut dyn Write, _: &mut dyn Write) -> LoopOutcome {
                 LoopOutcome::Ok { changed: false }
             }
             install_process_handlers();
