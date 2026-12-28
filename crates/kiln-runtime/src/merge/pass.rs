@@ -95,6 +95,8 @@ pub trait IntegrateRunner {
 
 pub struct MergeEnv<'a> {
     pub cfg: &'a Config,
+    /// Tells the person a hand-back waits for; `None` when the loop notifies no one.
+    pub notify: Option<&'a crate::notify::NotifyEnv<'a>>,
     pub reads: &'a dyn MergeSources,
     pub writer: &'a dyn IssueWriter,
     pub integrate: &'a dyn IntegrateRunner,
@@ -302,6 +304,9 @@ impl Pass<'_, '_> {
         self.comment(id, body)?;
         if !self.env.dry_run {
             enter_handed_back(self.env.writer, &self.env.cfg.place, id)?;
+            if let Some(n) = self.env.notify {
+                crate::notify::on_wait(n, id, crate::notify::config::Gate::HandBack)?;
+            }
         }
         let line = self.said(format!("hand back {id}: {summary}"));
         self.r.hand_backs.push(line);
@@ -1474,6 +1479,16 @@ mod tests {
         }
     }
 
+    impl kiln_core::tracker::Notifier for World {
+        fn assign_if_unassigned(&self, id: &str, email: &str) -> Result<kiln_core::tracker::Assignee, SourceError> {
+            self.write(format!("assign {id}: {email}"))?;
+            Ok(kiln_core::tracker::Assignee::Assigned)
+        }
+        fn mention(&self, id: &str, email: &str, _: &str) -> Result<(), SourceError> {
+            self.write(format!("mention {id}: {email}"))
+        }
+    }
+
     impl IntegrateRunner for World {
         fn run(&self, d: Dispatch, _approved: &[ApprovedPr]) -> Progress {
             self.calls.borrow_mut().push(d);
@@ -1497,7 +1512,20 @@ mod tests {
 
     fn run_with_cfg(cfg: Config, w: &World, store: Option<&Store>, dry_run: bool) -> MergeReport {
         let never = || false;
-        merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight: &|| Ok(()) })
+        let trust = kiln_core::trust::Trust::new(["bot".to_string()]);
+        let notify = crate::notify::testkit::env(&cfg, &trust, w);
+        merge_once(&MergeEnv {
+            notify: notify.as_ref(),
+            cfg: &cfg,
+            reads: w,
+            writer: w,
+            integrate: w,
+            store,
+            now: 1_000,
+            interrupted: &never,
+            dry_run,
+            preflight: &|| Ok(()),
+        })
     }
 
     /// A live pass whose database records that this Kiln opened #50, the open integration PR of the tests.
@@ -1764,6 +1792,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_back_notifies_the_person_after_it_moves_the_issue() {
+        let w = two();
+        *w.progress.borrow_mut() =
+            Progress::Red(Red { what: "just test: FAILED".into(), included: vec![included(1)], left_out: vec![], state_left: STATE_LEFT.into() });
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        let mut cfg = cfg();
+        cfg.place.handed_back = Some("Handed Back".to_string());
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        run_with_cfg(cfg, &w, Some(&store), false);
+        let writes = writes(&w);
+        assert_eq!(&writes[2..5], ["state CLM-1: Handed Back", "assign CLM-1: ada@example.com", "mention CLM-1: ada@example.com"], "{writes:?}");
+    }
+
+    #[test]
     fn a_hand_back_with_the_status_unset_writes_exactly_what_it_did() {
         let w = two();
         *w.progress.borrow_mut() =
@@ -1879,6 +1922,7 @@ mod tests {
         };
         let cfg = cfg();
         let r = merge_once(&MergeEnv {
+            notify: None,
             cfg: &cfg,
             reads: &w,
             writer: &w,
@@ -1909,6 +1953,7 @@ mod tests {
         let interrupted = move || flag.get();
         let cfg = cfg();
         let r = merge_once(&MergeEnv {
+            notify: None,
             cfg: &cfg,
             reads: &w,
             writer: &w,
@@ -1927,7 +1972,7 @@ mod tests {
     fn run_preflighted(w: &World, store: Option<&Store>, dry_run: bool, preflight: &dyn Fn() -> Result<(), String>) -> MergeReport {
         let cfg = cfg();
         let never = || false;
-        merge_once(&MergeEnv { cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight })
+        merge_once(&MergeEnv { notify: None, cfg: &cfg, reads: w, writer: w, integrate: w, store, now: 1_000, interrupted: &never, dry_run, preflight })
     }
 
     #[test]
@@ -2087,6 +2132,7 @@ mod tests {
             let never = || false;
             let pass = || {
                 merge_once(&MergeEnv {
+                    notify: None,
                     cfg: &cfg,
                     reads: &w,
                     writer: &w,

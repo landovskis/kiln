@@ -71,6 +71,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         intake: Err(Vec::new()),
         plan: Err(Vec::new()),
         ideate: Err(Vec::new()),
+        notify: Ok(crate::notify::config::NotifyConfig::default()),
         merge: Err(Vec::new()),
         rounds_red: 3,
         rounds_green: 3,

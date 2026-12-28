@@ -183,6 +183,26 @@ pub trait WorkItemHistory {
     fn history(&self, identifier: &str) -> Result<Vec<HistoryEvent>, SourceError>;
 }
 
+/// Who a work item is assigned to after [`Notifier::assign_if_unassigned`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Assignee {
+    /// The work item had no assignee, and the person now is it.
+    Assigned,
+    /// The work item already had another assignee, who is kept.
+    AlreadyAssignedTo { email: String },
+}
+
+/// Tells a person that a work item waits for them. Separate from [`WorkItemWriter`]: a loop asks only for what it uses.
+/// People are named by email, which the tracker resolves to a user.
+pub trait Notifier {
+    /// Assigns the work item to the person when it has no assignee; one already assigned keeps its assignee, who is
+    /// answered. An email no user has is an error.
+    fn assign_if_unassigned(&self, id: &str, person_email: &str) -> Result<Assignee, SourceError>;
+    /// Posts `text` as a comment that mentions the person, after the text. A tracker that cannot make a mention it
+    /// knows to work writes nothing and answers an error.
+    fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +290,26 @@ mod tests {
         fn history(&self, _identifier: &str) -> Result<Vec<HistoryEvent>, SourceError> {
             Ok(Vec::new())
         }
+    }
+
+    impl Notifier for Memory {
+        fn assign_if_unassigned(&self, id: &str, person_email: &str) -> Result<Assignee, SourceError> {
+            self.writes.borrow_mut().push(format!("{id}: assign {person_email}"));
+            Ok(Assignee::Assigned)
+        }
+        fn mention(&self, id: &str, person_email: &str, text: &str) -> Result<(), SourceError> {
+            self.writes.borrow_mut().push(format!("{id}: mention {person_email} {text}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_notifier_is_a_part_of_its_own() {
+        let memory = Memory::default();
+        let notifier: &dyn Notifier = &memory;
+        assert_eq!(notifier.assign_if_unassigned("T-1", "a@b.c").unwrap(), Assignee::Assigned);
+        notifier.mention("T-1", "a@b.c", "look").unwrap();
+        assert_eq!(*memory.writes.borrow(), ["T-1: assign a@b.c", "T-1: mention a@b.c look"]);
     }
 
     #[test]

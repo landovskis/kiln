@@ -9,6 +9,7 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod notify;
 mod proxy;
 mod sandbox;
 mod shadow;
@@ -43,6 +44,7 @@ const USAGE: &str = "usage:
   kiln-runtime intake once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln-runtime plan once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
   kiln-runtime ideate once [--max <N>] [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime merge once [--dry-run] --config <kiln.toml> [--root <repository>]
   kiln-runtime merge clear --config <kiln.toml> [--root <repository>] [--repo <owner/name>]
   kiln-runtime implement once [--max <N>] [--dry-run] [--project <linear-project-id>] [--issue <KEY>] --config <kiln.toml> [--root <repository>]
@@ -646,6 +648,15 @@ fn run_ideate(args: &[String]) -> Result<bool, String> {
     answer(loops::ideate::run_ideate_loop(&largs, mode, parsed.max, &mut out, &mut err))
 }
 
+/// `kiln-runtime notify once`: the same answers as `run_intake`.
+fn run_notify(args: &[String]) -> Result<bool, String> {
+    let parsed = notify::cmd::parse(args, USAGE)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
+}
+
 /// `kiln-runtime implement once`: the same answers as `run_intake`.
 fn run_implement(args: &[String]) -> Result<bool, String> {
     let parsed = implement::cmd::parse(args)?;
@@ -674,6 +685,9 @@ fn run(args: &[String]) -> Result<bool, String> {
     }
     if args.first().map(String::as_str) == Some("ideate") {
         return run_ideate(args);
+    }
+    if args.first().map(String::as_str) == Some("notify") {
+        return run_notify(args);
     }
     if args.first().map(String::as_str) == Some("proxy") {
         // The credential proxy, run in its own container; it serves until killed.

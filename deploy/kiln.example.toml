@@ -177,6 +177,23 @@ paused = false
 # github.com and gitlab.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
 
+# Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
+# People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
+# comment; one already assigned keeps its assignee, who is mentioned as well. `kiln-runtime notify once` sends the reminders.
+# A gate with no person (no owner and no key of its own) hands the work item back with the reason "no person configured".
+# Unknown keys are refused.
+# [notify]
+# The person for every gate that has no key of its own. No default.
+# owner = "you@example.com"
+# A person for one gate instead of the owner: a plan to approve, a pull request to review, a hand-back to decide.
+# plan = "planner@example.com"
+# pull = "reviewer@example.com"
+# handback = "triager@example.com"
+# A work item that waited this many hours in one of those states is reminded, once each period. Default 4.
+# escalate_after_hours = 4
+# At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
+# escalate_max_reminders = 3
+
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
 # or [ideate] is enabled; `daemon check` reports a missing table or a bad setting. The three secret files must be regular, not empty and
 # usable by their owner only (mode 0600 or 0400). Paths are absolute, or start with ~/.

@@ -78,6 +78,10 @@ pub enum RecordKind {
     HandedBack {
         station: String,
     },
+    /// A reminder that the work item still waits in `state`.
+    Reminder {
+        state: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +128,13 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
                 return None;
             }
             RecordKind::HandedBack { station: station.to_string() }
+        }
+        "reminder" => {
+            let state = tail.strip_prefix('(')?.strip_suffix(')')?;
+            if state.is_empty() {
+                return None;
+            }
+            RecordKind::Reminder { state: state.to_string() }
         }
         _ => {
             if let Some(k) = name.strip_prefix("rejected ") {
@@ -311,5 +322,12 @@ mod tests {
         ] {
             assert_eq!(parse(body), None, "{body:?}");
         }
+    }
+
+    #[test]
+    fn a_reminder_record_parses_with_its_state() {
+        assert_eq!(parse("**Factory \u{b7} reminder** (Plan Review)\nstill waiting"), Some(RecordKind::Reminder { state: s("Plan Review") }));
+        assert_eq!(parse("**Factory \u{b7} reminder**"), None);
+        assert_eq!(parse("**Factory \u{b7} reminder** ()"), None);
     }
 }

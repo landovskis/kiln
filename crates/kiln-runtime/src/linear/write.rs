@@ -10,7 +10,7 @@ pub use kiln_core::tracker::{ProposalWriter, WorkItemCreator as IssueCreator, Wo
 /// A list of `{ id name }` nodes; `hasNextPage` is asked so a cut list is seen.
 const LIST: &str = "{ nodes { id name } pageInfo { hasNextPage } }";
 
-const COMMENT: &str = "mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }";
+pub(super) const COMMENT: &str = "mutation($issueId: String!, $body: String!) { commentCreate(input: { issueId: $issueId, body: $body }) { success } }";
 const UPDATE: &str = "mutation($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }";
 
 type Named<'a> = Vec<(&'a str, &'a str)>;
@@ -46,7 +46,7 @@ fn by_name<'a>(entries: &Named<'a>, name: &str, what: &str) -> Result<Option<&'a
 
 impl LinearClient {
     /// The issue found by identifier, with `fields` of it, and `extra` beside it.
-    fn lookup(&self, identifier: &str, fields: &str, extra: &str) -> Result<Value, SourceError> {
+    pub(super) fn lookup(&self, identifier: &str, fields: &str, extra: &str) -> Result<Value, SourceError> {
         let data = self.query(&format!("query($id: String!) {{ issue(id: $id) {{ id {fields} }} {extra} }}"), json!({ "id": identifier }))?;
         if data.pointer("/issue/id").and_then(Value::as_str).is_none() {
             return Err(SourceError::Malformed(format!("no issue {identifier}")));
@@ -54,12 +54,12 @@ impl LinearClient {
         Ok(data)
     }
 
-    fn issue_id(data: &Value) -> &str {
+    pub(super) fn issue_id(data: &Value) -> &str {
         data.pointer("/issue/id").and_then(Value::as_str).unwrap_or_default()
     }
 
     /// Sends a mutation; only its own field, `field`, answering `success: true` is accepted.
-    fn mutate(&self, query: &str, variables: Value, field: &str) -> Result<(), SourceError> {
+    pub(super) fn mutate(&self, query: &str, variables: Value, field: &str) -> Result<(), SourceError> {
         let data = self.query(query, variables)?;
         match data.pointer(&format!("/{field}/success")).and_then(Value::as_bool) {
             Some(true) => Ok(()),
@@ -68,7 +68,7 @@ impl LinearClient {
         }
     }
 
-    fn update(&self, data: &Value, input: Value) -> Result<(), SourceError> {
+    pub(super) fn update(&self, data: &Value, input: Value) -> Result<(), SourceError> {
         self.mutate(UPDATE, json!({ "id": LinearClient::issue_id(data), "input": input }), "issueUpdate")
     }
 

@@ -166,7 +166,9 @@ fn intake_pass_once(
     let faults: &dyn kiln_core::faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
+    let notify = crate::notify::live_env(&cfg, &trust, &linear)?;
     let env = pass::IntakeEnv {
+        notify: Some(&notify),
         cfg: &cfg,
         trust: &trust,
         issues: &linear,

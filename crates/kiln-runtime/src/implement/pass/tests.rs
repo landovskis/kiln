@@ -459,6 +459,16 @@ impl IssueWriter for World {
     }
 }
 
+impl kiln_core::tracker::Notifier for World {
+    fn assign_if_unassigned(&self, _: &str, email: &str) -> Result<kiln_core::tracker::Assignee, SourceError> {
+        self.write(&format!("assign {email}")).map_err(SourceError::Command)?;
+        Ok(kiln_core::tracker::Assignee::Assigned)
+    }
+    fn mention(&self, _: &str, email: &str, _: &str) -> Result<(), SourceError> {
+        self.write(&format!("mention {email}")).map_err(SourceError::Command)
+    }
+}
+
 impl IssueCreator for World {
     fn create_in_triage(&self, _: &str, _: &str, title: &str, _: &str, related_to: &str) -> Result<String, SourceError> {
         assert_eq!(related_to, ID);
@@ -1003,7 +1013,9 @@ impl Rig {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
         let secrets = self.secrets.borrow().clone();
+        let notify = crate::notify::testkit::env(&self.cfg, &self.trust, &self.w);
         let env = ImplementEnv {
+            notify: notify.as_ref(),
             cfg: &self.cfg,
             trust: &self.trust,
             issues: &self.w,
@@ -1043,7 +1055,9 @@ impl Rig {
     fn run_over_all(&self, gates: &dyn Gates, prepare: &dyn Preparer, accept_gates: &dyn AcceptGates) -> ImplementReport {
         let now = || self.now.get();
         let interrupted = || self.stop.get();
+        let notify = crate::notify::testkit::env(&self.cfg, &self.trust, &self.w);
         let env = ImplementEnv {
+            notify: notify.as_ref(),
             cfg: &self.cfg,
             trust: &self.trust,
             issues: &self.w,
@@ -1209,6 +1223,21 @@ fn a_gate_fail_goes_back_to_the_writer_with_the_problems_and_stops_at_rounds_gre
     let last = rig.w.s.borrow().comments.last().unwrap().body.clone();
     assert!(last.contains("fr-CA twin") && last.contains("failed 4 times"), "{last}");
     assert!(!writes.iter().any(|w| w.starts_with("push")), "nothing is pushed before the gate passes");
+}
+
+#[test]
+fn a_hand_back_notifies_the_person_after_it_moves_the_issue() {
+    let mut rig = Rig::new();
+    rig.cfg.place.handed_back = Some("Handed Back".into());
+    rig.cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+    for _ in 0..10 {
+        rig.w.s.borrow_mut().gates.push_back(GateState::Done { verdict: GateVerdict::Fail("FAIL docs gate".into()), report: String::new() });
+    }
+    let report = rig.run();
+    assert_eq!(report.handed_back, 1, "{report:?}");
+    let writes = rig.w.written();
+    let n = writes.len();
+    assert_eq!(&writes[n - 3..], ["state Handed Back", "assign ada@example.com", "mention ada@example.com"]);
 }
 
 #[test]
@@ -1580,6 +1609,7 @@ fn an_interrupt_before_the_push_pushes_nothing() {
     let now = || rig.now.get();
     let interrupted = || rig.stop.get();
     let env = ImplementEnv {
+        notify: None,
         cfg: &rig.cfg,
         trust: &rig.trust,
         issues: &rig.w,
@@ -1651,6 +1681,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
     let now = || rig.now.get();
     let interrupted = || rig.stop.get();
     let env = ImplementEnv {
+        notify: None,
         cfg: &rig.cfg,
         trust: &rig.trust,
         issues: &two,

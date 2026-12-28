@@ -395,6 +395,7 @@ fn dry_pass<R: GhRunner>(
     let facts = GitFacts::new(cfg.worktrees.clone());
     let idle = Idle;
     let env = ImplementEnv {
+        notify: None,
         cfg,
         trust: &trust,
         issues: linear,
@@ -559,7 +560,9 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
     let accept_gates = HostAccept { main: live.root.to_path_buf(), factory: cfg.factory_dir.clone(), parent_env: std::env::vars().collect(), shell };
+    let notify = crate::notify::live_env(cfg, &trust, live.linear)?;
     let env = ImplementEnv {
+        notify: Some(&notify),
         cfg,
         trust: &trust,
         issues: live.linear,

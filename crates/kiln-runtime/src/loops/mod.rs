@@ -307,7 +307,10 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         db_path: cfg.db_path.clone(),
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
+    let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
+    let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
+        notify: Some(&notify),
         cfg,
         reads: &sources,
         writer: &linear,

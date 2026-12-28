@@ -55,6 +55,8 @@ pub trait Stations {
 
 pub struct IntakeEnv<'a> {
     pub cfg: &'a Config,
+    /// Tells the person a hand-back waits for; `None` when the loop notifies no one.
+    pub notify: Option<&'a crate::notify::NotifyEnv<'a>>,
     pub trust: &'a Trust,
     pub issues: &'a dyn IssueReader,
     pub writer: &'a dyn IssueWriter,
@@ -184,7 +186,13 @@ fn write_hand_back(env: &IntakeEnv, id: &str, station: &str, label: &str, text: 
         env.writer.post_comment(id, &body).map_err(|e| format!("{id}: the hand-back could not be posted: {e}"))?;
     }
     enter_handed_back(env.writer, &env.cfg.place, id)?;
+    notify_hand_back(env.notify, id)?;
     Ok(text)
+}
+
+/// Tells the person a hand-back waits for.
+fn notify_hand_back(notify: Option<&crate::notify::NotifyEnv>, id: &str) -> Result<(), String> {
+    notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::HandBack))
 }
 
 /// Removes the feasible label, adds the hand-back label and posts the question; the issue stays where it is.
@@ -1132,6 +1140,16 @@ mod tests {
         }
     }
 
+    impl kiln_core::tracker::Notifier for FakeWriter {
+        fn assign_if_unassigned(&self, id: &str, email: &str) -> Result<kiln_core::tracker::Assignee, SourceError> {
+            self.record(format!("assign {id} {email}"))?;
+            Ok(kiln_core::tracker::Assignee::Assigned)
+        }
+        fn mention(&self, id: &str, email: &str, text: &str) -> Result<(), SourceError> {
+            self.record(format!("mention {id} {email} {text}"))
+        }
+    }
+
     struct FakeReader {
         issue: IssueText,
     }
@@ -1196,7 +1214,9 @@ mod tests {
         let reader = FakeReader { issue };
         let writer = FakeWriter { fail_at, ..FakeWriter::default() };
         let stations = FakeStations::new(replies);
+        let notify = crate::notify::testkit::env(&cfg, &trust, &writer);
         let env = IntakeEnv {
+            notify: notify.as_ref(),
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -1275,6 +1295,29 @@ mod tests {
             ]
         );
         assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
+    }
+
+    #[test]
+    fn a_hand_back_notifies_the_person_after_it_moves_the_issue() {
+        let mut cfg = with_handed_back_status();
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        let replies = vec![Reply::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))];
+        let got = run_cfg(cfg, issue(vec![]), replies, "Todo", &[], false, None);
+        let n = got.writes.len();
+        assert_eq!(got.writes[n - 3], "state CLM-7 Handed Back");
+        assert_eq!(got.writes[n - 2], "assign CLM-7 ada@example.com");
+        assert!(got.writes[n - 1].starts_with("mention CLM-7 ada@example.com The factory handed this work item back"), "{:?}", got.writes);
+        assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
+    }
+
+    #[test]
+    fn a_failed_notification_fails_the_hand_back_pass_after_it_was_made() {
+        let mut cfg = with_handed_back_status();
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        let replies = vec![Reply::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))];
+        let got = run_cfg(cfg, issue(vec![]), replies, "Todo", &[], false, Some(4));
+        assert!(matches!(got.end, TriageEnd::Failed(ref m) if m.contains("could not be assigned")), "{:?}", got.end);
+        assert_eq!(got.writes.last().unwrap(), "state CLM-7 Handed Back");
     }
 
     #[test]
@@ -1692,6 +1735,7 @@ mod tests {
         let writer = FakeWriter::default();
         let stations = FakeStations::planning(plans);
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -1919,6 +1963,7 @@ mod tests {
             let stations = FakeStations::planning(vec![plan_ok(&reply)]);
             let secrets = [secret.clone()];
             let env = IntakeEnv {
+                notify: None,
                 cfg: &cfg,
                 trust: &trust,
                 issues: &reader,
@@ -1985,6 +2030,7 @@ mod tests {
         let stations = FakeStations::planning(vec![plan_ok(&leaky), plan_ok(&leaky)]);
         let secrets = [secret.clone()];
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -2124,6 +2170,7 @@ mod tests {
         let writer = FakeWriter::default();
         let stations = FakeStations { plans: RefCell::new(plans.into()), ..FakeStations::new(triage) };
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -2174,6 +2221,7 @@ mod tests {
         let writer = FakeWriter::default();
         let stations = FakeStations::planning(plans);
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -2624,6 +2672,7 @@ mod tests {
         let trust = Trust::new([TRUSTED.to_string()]);
         let (reader, writer, stations) = (SeqReader::new(vec![]), FakeWriter::default(), FakeStations::planning(vec![]));
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -2781,6 +2830,7 @@ mod tests {
         // The "signal" arrives while the first issue is being written: that issue is finished, the second never started.
         let stop = || !writer.calls.borrow().is_empty();
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -2979,6 +3029,7 @@ mod tests {
         queue_cfg.caps_in_flight = 5;
         let (reader, writer) = (SeqReader::new(vec![vec![recorded(1)], vec![recorded(2)]]), FakeWriter::default());
         let env = IntakeEnv {
+            notify: None,
             cfg: &queue_cfg,
             trust: &trust,
             issues: &reader,
@@ -2998,6 +3049,7 @@ mod tests {
         let reader = SeqReader::one(issue(vec![]));
         let writer = FakeWriter::default();
         let env = IntakeEnv {
+            notify: None,
             cfg: &cfg,
             trust: &trust,
             issues: &reader,

@@ -102,6 +102,8 @@ pub struct Config {
     pub plan: Result<PlanConfig, Vec<String>>,
     /// The optional `[ideate]` section, held the same way as `intake`: only the ideate loop asks for it.
     pub ideate: Result<IdeateConfig, Vec<String>>,
+    /// The optional `[notify]` section, held the same way as `merge`: only the loops that notify ask for it.
+    pub notify: Result<crate::notify::config::NotifyConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
     pub merge: Result<MergeConfig, Vec<String>>,
     /// `rounds.red`: how many times the implement loop sends a failing red gate back (0 when the key is missing, as below).
@@ -529,6 +531,7 @@ struct RawToml {
     intake: Option<toml::Value>,
     plan: Option<toml::Value>,
     ideate: Option<toml::Value>,
+    notify: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
     daemon: Option<toml::Value>,
@@ -1542,6 +1545,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut intake_section = Err(Vec::new());
     let mut plan_section = Err(Vec::new());
     let mut ideate_section = Err(Vec::new());
+    let mut notify_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
     let mut daemon = Err(Vec::new());
@@ -1553,6 +1557,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         intake_section = parse_intake(raw.intake.as_ref());
         plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
+        notify_section = crate::notify::config::parse_notify(raw.notify.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
             (Ok(section), true) => Ok(section),
@@ -1665,6 +1670,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         intake: intake_section,
         plan: plan_section,
         ideate: ideate_section,
+        notify: notify_section,
         merge: merge_section,
         rounds_red,
         rounds_green,
@@ -2403,6 +2409,16 @@ mod tests {
             None => good_toml(&token),
         };
         load(dir.path(), &toml_for(dir.path(), &body)).expect("loads")
+    }
+
+    #[test]
+    fn notify_is_read_from_its_section_and_refuses_unknown_keys() {
+        let (dir, token) = setup();
+        let with = |keys: &str| load(dir.path(), &toml_for(dir.path(), &format!("{}\n[notify]\n{keys}", good_toml(&token)))).expect("loads");
+        let ok = with("owner = \"ada@example.com\"\n").notify.unwrap();
+        assert_eq!((ok.owner.as_deref(), ok.escalate_after_hours), (Some("ada@example.com"), 4));
+        assert_eq!(with("owner = \"ada@example.com\"\nbogus = 1\n").notify.unwrap_err(), ["notify.bogus is not a setting"]);
+        assert!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap().notify.is_ok());
     }
 
     #[test]

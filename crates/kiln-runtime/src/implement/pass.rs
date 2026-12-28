@@ -313,6 +313,8 @@ pub trait Preparer {
 
 pub struct ImplementEnv<'a> {
     pub cfg: &'a Config,
+    /// Tells the person a hand-back waits for; `None` when the loop notifies no one.
+    pub notify: Option<&'a crate::notify::NotifyEnv<'a>>,
     pub trust: &'a Trust,
     pub issues: &'a dyn IssueSource,
     pub reader: &'a dyn IssueReader,
@@ -739,7 +741,8 @@ fn hand_back(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text
     if !now.labels.iter().any(|l| l == label) {
         env.writer.add_label(id, label).map_err(|e| End::Failed(format!("{id}: the label could not be added: {e}")))?;
     }
-    enter_handed_back(env.writer, &env.cfg.place, id).map_err(End::Failed)
+    enter_handed_back(env.writer, &env.cfg.place, id).map_err(End::Failed)?;
+    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::HandBack)).map_err(End::Failed)
 }
 
 fn handed(env: &ImplementEnv, id: &str, label: &str, round: Option<u32>, text: &str) -> Result<Next, End> {
