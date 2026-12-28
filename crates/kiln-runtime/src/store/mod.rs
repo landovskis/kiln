@@ -1178,6 +1178,23 @@ mod tests {
         Store::open(path).unwrap().scoped(repo).unwrap()
     }
 
+    /// docs/coordinator.md, "Clearing a stop": the statement a person runs. The daemon has no command for it.
+    #[test]
+    fn the_documented_statement_closes_one_repositorys_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let mut a = scoped_store(&path, "o/a");
+        let mut b = scoped_store(&path, "o/b");
+        a.record_stop(&stop(100)).unwrap();
+        b.record_stop(&stop(100)).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE merge_stops SET cleared_at = unixepoch() WHERE cleared_at IS NULL AND repo = 'o/a';")
+            .unwrap();
+        assert!(a.open_stop().unwrap().is_none());
+        assert!(b.open_stop().unwrap().is_some());
+    }
+
     #[test]
     fn two_repositories_with_the_same_pr_number_do_not_share_counters() {
         let dir = tempfile::tempdir().unwrap();
