@@ -127,6 +127,7 @@ impl LinearClient {
             project_id: text("/project/id"),
             branch: need("/branchName")?,
             comments,
+            has_sub_issues: has_sub_issues(node)?,
         })
     }
 }
@@ -141,6 +142,7 @@ impl IssueSource for LinearClient {
              {{ state: {{ name: {{ in: $states }} }} }}, \
              {{ state: {{ name: {{ eq: $done }} }}, updatedAt: {{ gte: $since }} }} ] }}) {{ \
              nodes {{ id identifier title state {{ name }} labels {{ nodes {{ name }} }} project {{ id }} branchName \
+             {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }} \
              comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
         );
         let since = iso_time(done_since);
@@ -329,9 +331,13 @@ fn label_names(node: &Value) -> Vec<String> {
     node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
 }
 
+fn has_sub_issues(node: &Value) -> Result<bool, SourceError> {
+    let nodes = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    Ok(!nodes.is_empty())
+}
+
 fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
     let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
-    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
     let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
     let mut open_blockers = Vec::new();
     // More relations than one page: the rest are unread, so the pass fails closed.
@@ -361,7 +367,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         labels: label_names(node),
         project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
-        has_sub_issues: !sub_issues.is_empty(),
+        has_sub_issues: has_sub_issues(node)?,
         open_blockers,
         unreadable_blocker,
     })
@@ -378,7 +384,8 @@ impl QueueSource for LinearClient {
     }
 
     fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
+        let fields = format!("identifier branchName labels {{ nodes {{ name }} }} project {{ id }} {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }}");
+        let nodes = self.issues_in_state(team, working_state, &fields)?;
         nodes
             .iter()
             .map(|n| {
@@ -388,6 +395,7 @@ impl QueueSource for LinearClient {
                     branch: text("branchName")?,
                     labels: label_names(n),
                     project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
+                    has_sub_issues: has_sub_issues(n)?,
                 })
             })
             .collect()
@@ -529,6 +537,7 @@ mod tests {
             assert_eq!(req["variables"]["since"], "2026-11-25T10:00:00Z", "seven days before the pass, as a Linear time");
             assert!(query.contains("team: { name: { eq: $team } }") && query.contains("updatedAt: { gte: $since }"), "{query}");
             assert!(!query.contains("$project"), "issues are read by team, not by project");
+            assert!(query.contains("children(first: 1)"), "{query}");
             match req["variables"]["after"].as_str() {
                 None => (200, include_str!("../../tests/fixtures/linear_issues_page1.json").to_string()),
                 Some("cursor-1") => (200, include_str!("../../tests/fixtures/linear_issues_page2.json").to_string()),
@@ -542,6 +551,7 @@ mod tests {
         assert_eq!(issues[0].labels, ["feasible"]);
         assert_eq!(issues[0].project_id.as_deref(), Some("proj-1"));
         assert_eq!(issues[1].project_id, None);
+        assert!(issues[0].has_sub_issues && !issues[1].has_sub_issues);
         assert_eq!(issues[0].branch, "alex/clm-12-show-the-bus-stops");
         assert_eq!(issues[0].comments.len(), 2);
         assert_eq!(issues[0].comments[0].created_at, 1_796_120_430_000);
@@ -699,11 +709,25 @@ mod tests {
     fn working_issues_carry_their_branch_and_labels() {
         let url = serve(|_, req| {
             assert_eq!(req["variables"]["state"], "In Progress");
-            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
-            (200, page(vec![node], None))
+            assert!(req["query"].as_str().unwrap().contains("children(first: 1)"), "the count needs the sub-issues");
+            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}, "children": {"nodes": []}});
+            let parent = json!({"identifier": "CLM-6", "branchName": "alex/clm-6", "labels": {"nodes": []}, "children": {"nodes": [{"id": "c"}]}});
+            (200, page(vec![node, parent], None))
         });
         let got = client(url).working_items("Cityloom", "In Progress").unwrap();
-        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
+        assert_eq!(
+            got,
+            [
+                WorkingIssue {
+                    identifier: "CLM-5".into(),
+                    branch: "alex/clm-5".into(),
+                    labels: vec!["S-blocked".into()],
+                    project_id: None,
+                    has_sub_issues: false
+                },
+                WorkingIssue { identifier: "CLM-6".into(), branch: "alex/clm-6".into(), labels: vec![], project_id: None, has_sub_issues: true },
+            ]
+        );
     }
 
     #[test]
@@ -748,7 +772,7 @@ mod tests {
             let page = |from: usize, to: usize, next: Option<&str>| json!({"nodes": (from..to).map(comment).collect::<Vec<_>>(), "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}});
             let answer = if vars["id"].is_null() {
                 let node = json!({"id": "id-1", "identifier": "CLM-1", "title": "t", "state": {"name": "Todo"}, "labels": {"nodes": []},
-                    "project": {"id": "proj-1"}, "branchName": "b", "comments": page(0, 50, Some("k1"))});
+                    "project": {"id": "proj-1"}, "branchName": "b", "children": {"nodes": []}, "comments": page(0, 50, Some("k1"))});
                 json!({"data": {"issues": {"nodes": [node], "pageInfo": {"hasNextPage": false, "endCursor": null}}}})
             } else {
                 assert_eq!(vars["id"], "id-1");
@@ -795,7 +819,7 @@ mod tests {
             let comments = json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": "same"}});
             let answer = if req["variables"]["id"].is_null() {
                 let node = json!({"id": "id-1", "identifier": "CLM-1", "title": "t", "state": {"name": "Todo"}, "labels": {"nodes": []},
-                    "project": null, "branchName": "b", "comments": comments});
+                    "project": null, "branchName": "b", "children": {"nodes": []}, "comments": comments});
                 json!({"data": {"issues": {"nodes": [node], "pageInfo": {"hasNextPage": false, "endCursor": null}}}})
             } else {
                 json!({"data": {"issue": {"comments": comments}}})

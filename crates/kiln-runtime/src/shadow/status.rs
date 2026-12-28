@@ -91,7 +91,8 @@ pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
 /// The report as **Status** in the factory's README, headed so it cannot be mistaken for
 /// the factory's own. It has no `This run` column: a shadow run does nothing.
 pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
-    let in_flight = r.decisions.iter().filter(|d| d.state == cfg.place.working).count();
+    // A parent only tracks its sub-issues, as the intake queue counts it.
+    let in_flight = r.decisions.iter().filter(|d| d.state == cfg.place.working && !r.parents.contains(&d.key)).count();
     let prs_open = r.decisions.iter().filter(|d| d.state == cfg.place.review && d.owner != Loop::Deploy).count();
     let waiting = r.decisions.iter().filter(|d| d.place == Place::WaitingForPerson).count();
     let at = r.decisions.first().map_or(r.at, |d| d.at);
@@ -347,7 +348,7 @@ Running: none
     }
 
     fn report(decisions: Vec<Decision>) -> ShadowReport {
-        ShadowReport { decisions, unplaced: vec![], errors: vec![], at: 1_796_205_600 }
+        ShadowReport { decisions, unplaced: vec![], parents: vec![], errors: vec![], at: 1_796_205_600 }
     }
 
     fn agreeing() -> ShadowReport {
@@ -369,6 +370,16 @@ Running: none
         assert!(text.contains("| Issue | Title | Loop | Where | Waits for |"));
         assert!(text.contains("| CLM-14 | Title 14 | merge | PR in review | — |"));
         assert!(text.contains("| CLM-17 | Title 17 | — | handed back | a person |"));
+    }
+
+    #[test]
+    fn a_parent_of_sub_issues_is_not_counted_in_flight() {
+        let cfg = config(vec![project("p1", false)]);
+        let mut r = agreeing();
+        r.parents = vec![r.decisions[0].key.clone()];
+        let text = render_status(&r, &cfg);
+        assert!(text.contains("In flight: 1/5 ·"), "{text}");
+        assert!(text.contains("| CLM-12 |"), "it is still listed");
     }
 
     #[test]

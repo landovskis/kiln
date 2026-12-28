@@ -125,6 +125,7 @@ mod tests {
             project_id: project_id.map(str::to_string),
             branch: String::new(),
             comments: vec![],
+            has_sub_issues: false,
         }
     }
 

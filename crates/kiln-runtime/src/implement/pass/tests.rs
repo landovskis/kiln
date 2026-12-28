@@ -363,6 +363,7 @@ impl World {
             project_id: Some("p1".into()),
             branch: BRANCH.into(),
             comments: s.comments.clone(),
+            has_sub_issues: false,
         }
     }
 }

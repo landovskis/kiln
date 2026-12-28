@@ -53,4 +53,6 @@ pub struct RawIssue {
     pub project_id: Option<String>,
     pub branch: String,
     pub comments: Vec<Comment>,
+    /// A parent of other work items.
+    pub has_sub_issues: bool,
 }

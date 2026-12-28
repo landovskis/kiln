@@ -2086,6 +2086,7 @@ mod tests {
             branch: format!("alex/clm-{n}"),
             labels: labels.iter().map(|l| l.to_string()).collect(),
             project_id: None,
+            has_sub_issues: false,
         }
     }
 

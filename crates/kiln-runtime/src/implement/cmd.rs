@@ -1139,7 +1139,7 @@ mod tests {
     fn issue_node(n: u32) -> serde_json::Value {
         serde_json::json!({
             "id": format!("id-{n}"), "identifier": format!("CLM-{n}"), "title": "A page", "description": "Write the page.",
-            "state": { "name": "In Progress" }, "labels": { "nodes": [] }, "project": { "id": "p1" },
+            "state": { "name": "In Progress" }, "labels": { "nodes": [] }, "project": { "id": "p1" }, "children": { "nodes": [] },
             "branchName": format!("clm-{n}-a-page"),
             "comments": { "nodes": [
                 { "id": "c1", "user": { "id": "u-1" }, "createdAt": "2026-12-01T10:00:00.000Z",

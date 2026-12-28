@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn once_fails_when_anything_could_not_be_read_and_still_prints_the_table() {
         let cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], errors: vec![], at: 1_796_205_600 };
+        let mut report = ShadowReport { decisions: vec![], unplaced: vec![], parents: vec![], errors: vec![], at: 1_796_205_600 };
         assert!(once_result(&report, &cfg).1);
         report.errors = vec![shadow::ProjectError { project: "name-p1".into(), message: "CLM-12: boom".into() }];
         let (text, ok) = once_result(&report, &cfg);

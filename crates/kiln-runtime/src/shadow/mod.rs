@@ -28,6 +28,8 @@ pub struct ShadowReport {
     pub decisions: Vec<Decision>,
     /// Issues the sources returned that no configured project holds.
     pub unplaced: Vec<IssueKey>,
+    /// Placed issues that are parents of sub-issues: they are not counted as in flight.
+    pub parents: Vec<IssueKey>,
     pub errors: Vec<ProjectError>,
     /// When the pass ran, seconds since the Unix epoch.
     pub at: i64,
@@ -84,6 +86,7 @@ pub fn shadow_once(
 
     let mut errors = Vec::new();
     let mut decisions = Vec::new();
+    let mut parents = Vec::new();
     let mut unplaced = Vec::new();
     for team in teams {
         // One read per team: it returns every issue of the team, so an issue in
@@ -108,6 +111,9 @@ pub fn shadow_once(
             match read_issue(raw, prs, git) {
                 Ok(facts) => {
                     let placement = place(&facts, &cfg.place, &trust);
+                    if raw.has_sub_issues {
+                        parents.push(raw.key.clone());
+                    }
                     decisions.push(Decision {
                         project: project.tracker_project_id.clone(),
                         key: raw.key.clone(),
@@ -129,7 +135,7 @@ pub fn shadow_once(
     }
     // The time advances only for a pass that read everything, so a repository that stops reading shows as stale.
     store.replace_catalog(&catalog(cfg), errors.is_empty().then_some(now))?;
-    Ok(ShadowReport { decisions, unplaced, errors, at: now })
+    Ok(ShadowReport { decisions, unplaced, parents, errors, at: now })
 }
 
 /// This repository, its caps and its projects, as the workbench reads them. A project's product is its team's `[[products]]`
@@ -197,6 +203,20 @@ mod tests {
         let other_calls = others.calls.borrow();
         assert_eq!(other_calls.len(), 4, "one PR read and one worktree read per issue");
         assert!(other_calls.iter().all(|c| c.starts_with("prs_for_branch ") || c.starts_with("worktree ")));
+    }
+
+    #[test]
+    fn shadow_reports_which_placed_issues_are_parents() {
+        let cfg = config(vec![project("p1", false)]);
+        let mut issues = FakeIssues::default();
+        let mut parent = issue(1, "In Progress", Some("p1"));
+        parent.has_sub_issues = true;
+        issues.by_team.insert("Cityloom".into(), Ok(vec![parent.clone(), issue(2, "In Progress", Some("p1"))]));
+        let dir = tempfile::tempdir().unwrap();
+
+        let report = run(&cfg, &issues, &FakeOthers::default(), &store_in(&dir));
+
+        assert_eq!(report.parents, [parent.key]);
     }
 
     #[test]
