@@ -1,15 +1,19 @@
 @startuml
+!include kiln.iuml
 title Kiln: a work item's tracker states
 
 state "To triage" as ToTriage
-state "Needs revision" as NeedsRevision
-state "Plan review" as PlanReview
+state "Needs revision" as NeedsRevision <<human>>
+state "Plan review" as PlanReview <<human>>
 state "Plan approved" as PlanApproved
 state "In progress" as InProgress
 state "In review" as InReview
-state "PR approval" as PRApproval
-state "Deploy failed" as DeployFailed
-state "Handed back" as HandedBack
+state "PR approval" as PRApproval <<human>>
+state "Deploy failed" as DeployFailed <<stop>>
+state "Handed back" as HandedBack <<stop>>
+
+state Done <<done>>
+state Cancelled <<stop>>
 
 [*] --> ToTriage : a task is created from a specification,\na bug is judged valid, or a fix is filed
 ToTriage --> Planning : triage passes
@@ -55,11 +59,11 @@ end note
 
 state "Feature work items (from a human's request)" as Feature {
     state "Ideating" as Ideating
-    state "Needs answers" as NeedsAnswers
-    state "Spec review" as SpecReview
+    state "Needs answers" as NeedsAnswers <<human>>
+    state "Spec review" as SpecReview <<human>>
     state "Spec approved" as SpecApproved
     state "In delivery" as InDelivery
-    state "Handed back " as FeatureHandedBack
+    state "Handed back " as FeatureHandedBack <<stop>>
 
     [*] --> Ideating : request received
     Ideating --> NeedsAnswers : missing details
@@ -73,7 +77,7 @@ state "Feature work items (from a human's request)" as Feature {
     InDelivery --> [*] : every task Done or Cancelled
 }
 
-state "Bug review" as BugReview
+state "Bug review" as BugReview <<human>>
 [*] --> BugReview : exploratory testing finds a bug
 BugReview --> ToTriage : a person judges it valid
 BugReview --> Cancelled : a person judges it not valid

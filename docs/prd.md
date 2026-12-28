@@ -105,11 +105,18 @@ Exit: the same, on Jira. Needs the tracker to be a configuration choice, which i
 
 ## Design
 
-- [`diagrams/flow.puml`](./diagrams/flow.puml): the loops, from ideation to Done. Each lane is one pass, which never
-  waits for a person; lanes hand over only through the work item's state.
+- [`diagrams/flow.puml`](./diagrams/flow.puml): the loops, from ideation to Done. Each box is one pass, which never
+  waits for a person; the boxes hand over only through the work item's state.
 - [`diagrams/states.puml`](./diagrams/states.puml): the work item's tracker states and the transitions between them.
 
-Render with `plantuml -tsvg docs/diagrams/*.puml`.
+Amber is a person, red is a stop or a hand-back, green is the line moving.
+
+![The flow, from ideation to Done](./diagrams/flow.svg)
+
+![A work item's tracker states](./diagrams/states.svg)
+
+The SVGs are rendered from the sources, which share the Kiln brand's look in `diagrams/kiln.iuml`: run `just diagrams`
+(needs `plantuml`) after changing a source.
 
 ## Open questions
 
@@ -128,4 +135,4 @@ Render with `plantuml -tsvg docs/diagrams/*.puml`.
 
 - `docs/design.md`: Kiln as built.
 - `docs/coordinator.md`: setting up and running each loop.
-- `docs/diagrams/flow.puml`, `docs/diagrams/states.puml`: the design diagrams.
+- `docs/diagrams/flow.puml`, `docs/diagrams/states.puml` (and their SVGs): the design diagrams.

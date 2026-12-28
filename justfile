@@ -52,6 +52,13 @@ format-check:
 # Every check: format, lint, tests and both front-end builds.
 check: format-check lint test build-wasm build-workbench
 
+# Render the PlantUML diagrams in docs/diagrams to SVG beside their sources (needs plantuml).
+# PlantUML quotes the whole font list as one family name, which no browser reads, so the quotes come off.
+diagrams:
+    plantuml -tsvg docs/diagrams/flow.puml docs/diagrams/states.puml
+    sed -i.bak -E "s|font-family=\"'([^\"]*)'\"|font-family=\"\\1\"|g" docs/diagrams/flow.svg docs/diagrams/states.svg
+    rm docs/diagrams/flow.svg.bak docs/diagrams/states.svg.bak
+
 # The default sandbox policy's tests, run by OPA in a container.
 policy-test:
     docker run --rm -v "$PWD/crates/kiln-runtime/sandbox/policy:/p:ro" openpolicyagent/opa:1.23.3 test /p -v
