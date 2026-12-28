@@ -1,26 +1,9 @@
-//! What the GUI shows the line as made of: each repository, its caps and when it was last recorded, and the projects and
-//! products the recording pass read there. The GUI has no other source for them.
+//! What the workbench shows the line as made of: each repository, its caps and when it was last recorded, and the projects and
+//! products the recording pass read there. The workbench has no other source for them.
 
 use rusqlite::{TransactionBehavior, params};
 
 use super::{Store, StoreError};
-
-pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS catalog_repos (
-        repo TEXT PRIMARY KEY COLLATE NOCASE,
-        is_primary INTEGER NOT NULL,
-        cap_in_flight INTEGER NOT NULL,
-        cap_awaiting_approval INTEGER NOT NULL,
-        recorded_at INTEGER,
-        product TEXT
-    );
-    CREATE TABLE IF NOT EXISTS catalog_projects (
-        repo TEXT NOT NULL COLLATE NOCASE,
-        project_id TEXT NOT NULL,
-        product TEXT NOT NULL,
-        project TEXT NOT NULL,
-        paused INTEGER NOT NULL,
-        PRIMARY KEY (repo, project_id)
-    );";
 
 /// One repository as the newest recording pass saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +45,7 @@ impl Store {
         Ok(())
     }
 
-    /// Catalogues each `(repo, product)` not there yet as never recorded, so that the GUI reads its product as stale
+    /// Catalogues each `(repo, product)` not there yet as never recorded, so that the workbench reads its product as stale
     /// until a pass reaches it.
     pub fn add_unrecorded_repos(&self, repos: &[(String, String)]) -> Result<(), StoreError> {
         for (repo, product) in repos {

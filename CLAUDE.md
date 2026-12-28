@@ -5,8 +5,8 @@ repository (CityLoom): paths such as `.claude/factory/...`, `.claude/skills/...`
 not here.
 
 Layout: every crate is in `crates/` (`kiln-runtime`, the loops' command and daemon; `kiln-core`, what any loop is built from; `kiln-api`, the types
-the GUI and its server share; `kiln-gui`, the Leptos front end; `kiln-gui-server`, its read-only API; `kiln-gui-bin`, the
-`kiln-gui` command). The root `Cargo.toml` is only the workspace. `factory/cityloom/` is CityLoom's factory folder, which `kiln.toml`'s
+the workbench's server and page share; `kiln-workbench`, the read-only view: its API, the `kiln-workbench` command and
+the Leptos front end). The root `Cargo.toml` is only the workspace. `factory/cityloom/` is CityLoom's factory folder, which `kiln.toml`'s
 `factory_dir` names: `config.json`, the station prompts (`agents/`) and the merge scripts (`scripts/`, tested by
 `just test`). `scripts/factory/` holds the Python gates; they expect to sit in the served repository's
 `.claude/factory/`, do not run on their own here, and are still to be ported to Bazel.
@@ -23,12 +23,12 @@ just lint          # clippy, warnings fail
 just mutants       # cargo-mutants on kiln-core: bugs no test catches; slow, not in CI or `just check`
 just mutants-rules # the same on the loops' rules in kiln-runtime
 just format        # rustfmt; `just format-check` only checks, as CI does
-just build-wasm    # type-check of the GUI's wasm-only code
-just build-gui     # trunk, into crates/kiln-gui/dist
-just check         # format check, lint, tests and both GUI builds
+just build-wasm    # type-check of the workbench's wasm-only code
+just build-workbench # trunk, into crates/kiln-workbench/dist
+just check         # format check, lint, tests and both front-end builds
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build` (clippy and the tests compile the crates already) and `build-gui`: the trunk build is checked only by `just check`.
+CI (`.github/workflows/ci.yml`) runs the same recipes with `RUSTFLAGS=-D warnings`, except `build` (clippy and the tests compile the crates already) and `build-workbench`: the trunk build is checked only by `just check`.
 
 ## Conventions
 

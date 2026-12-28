@@ -431,10 +431,10 @@ impl Runner for IdeateInterval {
 // ---------------------------------------------------------------------------------------------------------------
 // Recording the decisions
 
-/// The least time between two recordings of where every issue is (what the GUI reads), for each paired repository.
+/// The least time between two recordings of where every issue is (what the workbench reads), for each paired repository.
 const RECORD_EVERY_SECS: i64 = 300;
 
-/// The most the spacing grows to, so the newest record stays well inside the GUI's default `stale_after_secs` (1800).
+/// The most the spacing grows to, so the newest record stays well inside the workbench's default `stale_after_secs` (1800).
 const RECORD_EVERY_MAX_SECS: i64 = 900;
 
 /// The shadow pass, for the daemon: places every issue and records the decisions, in every paired repository. Each
@@ -505,7 +505,7 @@ fn paired_count(config: &Path, root: &Path) -> usize {
 }
 
 /// Wraps a runner: after a live run of any loop it records where every issue is, at most every `every` seconds,
-/// so the stored line (and the GUI over it) follows what the loops do. A failed recording is logged and never fails the
+/// so the stored line (and the workbench over it) follows what the loops do. A failed recording is logged and never fails the
 /// run; a dry-run daemon records nothing.
 pub struct RecordingRunner {
     inner: Arc<dyn Runner>,

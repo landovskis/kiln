@@ -357,7 +357,7 @@ state only and takes no new issue.
   plan pass and an intake pass run side by side. Each live pass records a row in the database's `plan_passes` table and
   prints the `Kiln plan · last pass ...` status line. It also records a loop run (phase `plan`, in `loop_runs`) for each
   issue it planned, handed back, failed to plan or stopped on, its one task `plan` or `hand back`; a pass with no such
-  issue records one finished run of item `pass`. The GUI's Plan column shows the newest. An intake pass records its
+  issue records one finished run of item `pass`. The workbench's Plan column shows the newest. An intake pass records its
   runs the same way, phase `intake`, its task `triage` or `hand back`.
 - It runs once per product, in its primary's clone, and needs what the intake pass needs (the `[runner]` and
   `[sandbox]` sections, Docker). Its exit codes are intake's, with `[plan]` as the switch named in a refusal; a Claude login
@@ -490,18 +490,18 @@ with a session that still uses it; under launchd, `gh` reaching its credential (
 ports it faithfully (a bug in the runbook is ported with it); the **Resume** path for an open batch has never run live.
 `Waiting` and Resume's re-proof recompute the batch on every pass, which costs minutes.
 
-## The GUI
+## The workbench
 
-The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the GUI over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
+The daemon records where every issue is (the shadow pass, `shadow once`, in every paired repository) after a live run of any loop, at most every five minutes for each paired repository, up to 15 minutes (three repositories or more), so the stored line, and the workbench over it, follows what the loops do; a failed recording is logged and never fails the run, and a `--dry-run` daemon records nothing.
 
-`kiln-gui` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
+`kiln-workbench` is a read-only view of the stored line: overview (what was recently completed, what needs you and what is running), the pipeline of every product (its
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
 an agent run's activity (below) and health. The pipeline shows all products at once, or one chosen with the filter
-(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. Its crates are
-`kiln-api` (the shared types), `kiln-gui-server`, `kiln-gui-bin` (the `kiln-gui` command) and `kiln-gui`
-(the Leptos front end, compiled to WebAssembly).
+(`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes nothing, not to the database, Linear, GitHub or git. It is the
+`kiln-workbench` crate (the read-only API, the `kiln-workbench` command and the Leptos front end, compiled to
+WebAssembly), with the types they share in `kiln-api`.
 
 The overview has three cards:
 
@@ -517,13 +517,13 @@ The overview has three cards:
 Build the front end (once: `cargo install trunk --locked`), from the repository root:
 
 ```
-./scripts/build-gui.sh
+./scripts/build-workbench.sh
 ```
 
-The bundle is written to `crates/kiln-gui/dist` and is not committed. Prefix the script with
+The bundle is written to `crates/kiln-workbench/dist` and is not committed. Prefix the script with
 `RUSTUP_TOOLCHAIN=stable-aarch64-apple-darwin` on a Mac whose default rustup host is x86_64.
 
-Configure: copy `deploy/kiln-gui.example.toml` to a private path, for example `~/.config/kiln/kiln-gui.toml`. Keys:
+Configure: copy `deploy/kiln-workbench.example.toml` to a private path, for example `~/.config/kiln/kiln-workbench.toml`. Keys:
 `db_path` (Kiln's database; a missing file reads as empty and is never created), `port`,
 `static_dir` (the built `dist`; nothing outside it is served),
 and optionally `hidden_token_file` and `stale_after_secs` (default 1800). The server listens on 127.0.0.1 only, on a port
@@ -532,38 +532,54 @@ other than the webhook listener's. There is no bind option, and a `bind` key is 
 A screen calls itself stale when a repository it shows has not been recorded without read errors for
 `stale_after_secs`: a repository whose passes keep failing, or that no pass has reached, makes it stale even while
 others record. Health lists each repository with its last such recording and marks the stale ones. When upgrading, restart the daemon before
-`kiln-gui` (or run `shadow once`): until a pass has written the catalog, the GUI shows no projects and nothing waiting.
+`kiln-workbench` (or run `shadow once`): until a pass has written the catalog, the workbench shows no projects and nothing waiting.
 
 The repositories, products and projects come from the database, so there is nothing to list here. The daemon's recording
 pass (and `shadow once`) writes them from `kiln.toml`: a product is a `[[products]]` entry, or without a `[workspace]`
-the `team` of a project. A repository that leaves `[workspace]` leaves the GUI at the next recording. `/api/overview` counts
+the `team` of a project. A repository that leaves `[workspace]` leaves the workbench at the next recording. `/api/overview` counts
 each product's issues in flight and PRs awaiting approval against the caps of its primary repository; no page shows
 them. The old `repo`
-and `[[projects]]` keys are ignored, and `kiln-gui` says so when it starts.
+and `[[projects]]` keys are ignored, and `kiln-workbench` says so when it starts.
 
 Run:
 
 ```
-cargo run -p kiln-gui-bin --release -- --config ~/.config/kiln/kiln-gui.toml
+cargo run -p kiln-workbench --release -- --config ~/.config/kiln/kiln-workbench.toml
 ```
 
-or keep it running with launchd (`deploy/kiln.gui.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
+or keep it running with launchd (`deploy/kiln.workbench.plist.example`; copy it to `~/Library/LaunchAgents/`, replace the
 placeholders):
 
 ```
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.kiln.gui.plist
-launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist
+launchctl bootout gui/$(id -u)/app.cityloom.kiln.workbench
 ```
 
 Then open `http://127.0.0.1:<port>/`.
 
-To look at the GUI without a real store, write a fixture database and a matching config (it refuses to overwrite a file,
+#### Upgrading from `kiln-gui`
+
+The command, its config file and its launchd job were called `kiln-gui`; the old names are not read. Do these in order,
+so that the old service no longer holds the port:
+
+1. Stop the old service: `launchctl bootout gui/$(id -u)/app.cityloom.kiln.gui`, then delete
+   `~/Library/LaunchAgents/app.cityloom.kiln.gui.plist`. If you started it by hand instead, stop that process.
+2. In the checkout, delete what is left of the old crates: `rm -rf crates/kiln-gui crates/kiln-gui-server crates/kiln-gui-bin`.
+   Git leaves their untracked build output (`dist`) behind, and a folder under `crates/` without a `Cargo.toml` stops
+   every cargo command.
+3. Rename your `kiln-gui.toml` to `kiln-workbench.toml`.
+4. In it, set `static_dir` to the checkout's `crates/kiln-workbench/dist`.
+5. Build the front end (`./scripts/build-workbench.sh`) and the command (`cargo build --release -p kiln-workbench`).
+6. Copy `deploy/kiln.workbench.plist.example` to `~/Library/LaunchAgents/app.cityloom.kiln.workbench.plist`, replace
+   the placeholders, and `launchctl bootstrap` it as above.
+
+To look at the workbench without a real store, write a fixture database and a matching config (it refuses to overwrite a file,
 reads nothing real, and `--stale` makes the newest decision two hours old). It includes running work, a feed and a
 withheld feed, whose leases last six hours:
 
 ```
-cargo run -p kiln-gui-server --example make_fixture --features test-support -- /path/fixture.db
-kiln-gui --config /path/kiln-gui.fixture.toml
+cargo run -p kiln-workbench --example make_fixture --features test-support -- /path/fixture.db
+kiln-workbench --config /path/kiln-workbench.fixture.toml
 ```
 
 ### Running and agent activity
@@ -948,7 +964,7 @@ loop's back-off. After a sleep the daemon notices the clock jump and runs a swee
 
 **Journal mode (a deliberate deviation).** The design asked for SQLite's WAL journal. The store keeps the default rollback
 journal instead, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, because `kiln-runtime daemon status`
-(`Store::open_read_only`) and the phase 4 GUI's read-only reader must work without depending on `-wal` and `-shm` files
+(`Store::open_read_only`) and the phase 4 workbench's read-only reader must work without depending on `-wal` and `-shm` files
 (a read-only open of a WAL database needs them, and cannot create them).
 
 **Config.** `[daemon]` (sweep, merge window and cap, grace, lock retry, per-loop deadlines) and `[hooks]` (port, public host,

@@ -1,4 +1,4 @@
-//! Records what a station's agent does while it runs, for the GUI: the actions read from its output, and the lease that
+//! Records what a station's agent does while it runs, for the workbench: the actions read from its output, and the lease that
 //! keeps the run listed. It only watches. A write that fails never changes the run: it is reported on stderr and tried
 //! again, and it waits only briefly for the database lock (`store::feed`).
 //!

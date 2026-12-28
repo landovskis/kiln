@@ -239,95 +239,17 @@ impl Store {
         let db = Connection::open(path)?;
         // The intake and deploy passes share this file: wait for the other's write instead of failing at once.
         db.busy_timeout(BUSY_TIMEOUT)?;
-        db.execute_batch(catalog::SCHEMA)?;
+        for shared in [kiln_api::store::CATALOG, kiln_api::store::DECISIONS, kiln_api::store::PIPELINE] {
+            db.execute_batch(shared)?;
+        }
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS decisions (
-                repo TEXT NOT NULL,
-                project_id TEXT NOT NULL,
-                identifier TEXT NOT NULL,
-                place TEXT NOT NULL,
-                owner TEXT NOT NULL,
-                at INTEGER NOT NULL,
-                PRIMARY KEY (repo, project_id, identifier, at)
-            );
-            CREATE INDEX IF NOT EXISTS decisions_by_repo_issue ON decisions (repo, identifier, at);
-            CREATE TABLE IF NOT EXISTS deploy_actions (
-                repo TEXT NOT NULL,
-                identifier TEXT NOT NULL,
-                merge_sha TEXT NOT NULL,
-                action TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                at INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS station_attempts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                repo TEXT NOT NULL,
-                issue TEXT NOT NULL,
-                station TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                model TEXT,
-                sandbox TEXT NOT NULL,
-                outcome TEXT NOT NULL,
-                detail TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER NOT NULL
-            );
-            -- The GUI looks up one run's attempt on every poll.
-            CREATE INDEX IF NOT EXISTS station_attempts_by_run ON station_attempts (repo, issue, station, started_at);
-            CREATE TABLE IF NOT EXISTS station_runs (
-                repo TEXT NOT NULL,
-                issue TEXT NOT NULL,
-                station TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                PRIMARY KEY (repo, issue, station)
-            );
-            CREATE TABLE IF NOT EXISTS intake_passes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER NOT NULL,
-                taken INTEGER NOT NULL,
-                planned INTEGER NOT NULL,
-                handed_back INTEGER NOT NULL,
-                stopped_on TEXT
-            );
-            CREATE TABLE IF NOT EXISTS plan_passes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER NOT NULL,
-                planned INTEGER NOT NULL,
-                handed_back INTEGER NOT NULL,
-                stopped_on TEXT
-            );
-            CREATE TABLE IF NOT EXISTS ideate_passes (
+            "CREATE TABLE IF NOT EXISTS ideate_passes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 started_at INTEGER NOT NULL,
                 ended_at INTEGER NOT NULL,
                 product TEXT NOT NULL,
                 proposed INTEGER NOT NULL,
                 dropped INTEGER NOT NULL,
-                stopped_on TEXT
-            );
-            CREATE TABLE IF NOT EXISTS merge_stops (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                step TEXT NOT NULL,
-                reason TEXT NOT NULL,
-                integration_pr INTEGER,
-                head TEXT,
-                at INTEGER NOT NULL,
-                cleared_at INTEGER,
-                repo TEXT NOT NULL DEFAULT ''
-            );
-            CREATE TABLE IF NOT EXISTS merge_passes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                started_at INTEGER NOT NULL,
-                ended_at INTEGER NOT NULL,
-                outcome TEXT NOT NULL,
-                dispatched INTEGER NOT NULL,
-                merged INTEGER NOT NULL,
-                records INTEGER NOT NULL,
-                handed_back INTEGER NOT NULL,
-                errors INTEGER NOT NULL,
                 stopped_on TEXT
             );
             CREATE TABLE IF NOT EXISTS implement_passes (
@@ -342,18 +264,6 @@ impl Store {
             CREATE TABLE IF NOT EXISTS ports (
                 issue TEXT PRIMARY KEY,
                 port INTEGER NOT NULL UNIQUE
-            );
-            -- One live lease per issue and step; finishing or expiring a step removes its row.
-            CREATE TABLE IF NOT EXISTS steps (
-                issue TEXT NOT NULL,
-                step TEXT NOT NULL,
-                head TEXT NOT NULL,
-                pid INTEGER NOT NULL,
-                started_at INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                heavy INTEGER NOT NULL,
-                verdict_path TEXT,
-                PRIMARY KEY (issue, step)
             );
             CREATE TABLE IF NOT EXISTS implement_rounds (
                 issue TEXT NOT NULL,
@@ -466,7 +376,7 @@ impl Store {
     }
 
     /// Notes that a station is running for an issue, until `expires_at` (a run that dies without ending leaves its row, which
-    /// readers ignore once it has expired). The GUI reads it to show the task in progress.
+    /// readers ignore once it has expired). The workbench reads it to show the task in progress.
     pub fn begin_run(&self, repo: &str, issue: &str, station: &str, started_at: i64, expires_at: i64) -> Result<(), StoreError> {
         self.db.execute(
             "INSERT OR REPLACE INTO station_runs (repo, issue, station, started_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1454,11 +1364,31 @@ mod tests {
         assert!(a.record_stop(&stop(300)).is_ok());
     }
 
-    /// The GUI server's own tests make the feed tables by hand: this checks that it reads the real ones, and that its newest
-    /// actions are found by an index.
     #[test]
-    fn the_gui_reader_still_understands_the_feeds() {
-        use kiln_gui_server::reader::{NEWEST_ACTIONS, Reader};
+    fn the_store_makes_the_tables_kiln_api_declares() {
+        type Column = (String, String, i64, Option<String>, i64);
+        fn columns(db: &Connection, table: &str) -> Vec<Column> {
+            let mut statement = db.prepare("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info(?1)").unwrap();
+            let rows = statement.query_map([table], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        }
+        let declared = Connection::open_in_memory().unwrap();
+        for batch in kiln_api::store::ALL {
+            declared.execute_batch(batch).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("t.db")).unwrap();
+        let mut statement = declared.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").unwrap();
+        let tables: Vec<String> = statement.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(tables.len() >= 20, "{tables:?}");
+        for table in tables {
+            assert_eq!(columns(&store.db, &table), columns(&declared, &table), "{table}");
+        }
+    }
+
+    #[test]
+    fn the_feeds_are_stored_as_the_workbench_reads_them() {
+        use kiln_api::store::NEWEST_ACTIONS;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
@@ -1468,10 +1398,12 @@ mod tests {
         store.add_actions(&key, &[(101, kiln_core::activity::Action { tool: "Bash".into(), text: "ls".into() })], true).unwrap();
         store.begin_run("o/r", "CLM-7", "implement", 100, 500).unwrap();
 
-        let run = Reader::open(&path).agent_run("o/r", "CLM-7", "implement", 100, 500).unwrap().expect("the run");
-        assert_eq!((run.noted_until, run.total_actions, run.outcome.as_deref()), (Some(500), 1, None));
-        assert_eq!(run.feed.map(|f| (f.withheld, f.capped, f.last_action_at)), Some((false, true, Some(101))));
-        assert_eq!(run.actions.iter().map(|a| (a.seq, a.at, a.tool.as_str(), a.text.as_str())).collect::<Vec<_>>(), [(1, 101, "Bash", "ls")]);
+        assert_eq!(rows(&store.db, "SELECT repo, issue, station, started_at, expires_at FROM station_runs"), [["o/r", "CLM-7", "implement", "100", "500"]]);
+        assert_eq!(
+            rows(&store.db, "SELECT repo, issue, station, run_started_at, withheld, capped, last_action_at FROM station_feeds"),
+            [["o/r", "CLM-7", "implement", "100", "0", "1", "101"]]
+        );
+        assert_eq!(rows(&store.db, "SELECT seq, at, tool, text FROM station_actions"), [["1", "101", "Bash", "ls"]]);
 
         let db = Connection::open(&path).unwrap();
         let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {NEWEST_ACTIONS}")).unwrap();
@@ -1480,11 +1412,29 @@ mod tests {
         assert!(plan[0].starts_with("SEARCH station_actions USING INDEX"), "{plan:?}");
     }
 
-    /// The GUI server reads this file with its own SQL; renaming or dropping a column it needs fails here.
-    #[test]
-    fn the_gui_reader_still_understands_the_store() {
-        use kiln_gui_server::reader::Reader;
+    /// Every row of `sql`, each value as text; `NULL` is "NULL".
+    fn rows(db: &Connection, sql: &str) -> Vec<Vec<String>> {
+        use rusqlite::types::ValueRef;
+        let mut statement = db.prepare(sql).unwrap();
+        let columns = statement.column_count();
+        let rows = statement.query_map([], |r| {
+            (0..columns)
+                .map(|i| {
+                    Ok(match r.get_ref(i)? {
+                        ValueRef::Null => "NULL".to_string(),
+                        ValueRef::Integer(n) => n.to_string(),
+                        ValueRef::Real(n) => n.to_string(),
+                        ValueRef::Text(t) | ValueRef::Blob(t) => String::from_utf8_lossy(t).into_owned(),
+                    })
+                })
+                .collect()
+        });
+        rows.unwrap().map(Result::unwrap).collect()
+    }
 
+    /// The workbench reads these with its own SQL; a value written differently fails here.
+    #[test]
+    fn the_store_writes_the_values_the_workbench_reads() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let store = Store::open(&path).unwrap();
@@ -1534,37 +1484,20 @@ mod tests {
             .unwrap();
         store.record_stop(&stop(120)).unwrap();
 
-        let reader = Reader::open(&path);
-        let latest = reader.latest_decisions(&["o/r".to_string()]).unwrap();
-        assert_eq!(latest.len(), 1);
+        let read = |sql: &str| rows(&store.db, sql);
         assert_eq!(
-            (latest[0].identifier.as_str(), latest[0].title.as_deref(), latest[0].state.as_deref(), latest[0].at),
-            ("CLM-7", Some("t"), Some("Todo"), 100)
+            read("SELECT repo, identifier, place, owner, title, state, at, pr_number, pr_head FROM decisions"),
+            [["o/r", "CLM-7", "InReview", "merge", "t", "Todo", "100", "12", "abc"]]
         );
-        assert_eq!(latest[0].pr.as_ref().map(|p| (p.number, p.head.as_str())), Some((12, "abc")));
-        assert_eq!((latest[0].place.clone(), latest[0].owner), (kiln_gui_server::reader::PlaceName::InReview, kiln_gui_server::reader::Owner::Merge));
-        assert_eq!(reader.decision_history(&["o/r".to_string()], "CLM-7").unwrap().len(), 1);
-        let attempts = reader.attempts(&["o/r".to_string()], "CLM-7").unwrap();
-        assert_eq!(attempts.len(), 1);
-        assert_eq!((attempts[0].station.as_str(), attempts[0].provider.as_str(), attempts[0].model.as_deref()), ("build", "claude", Some("m")));
-        assert_eq!((attempts[0].sandbox.as_str(), attempts[0].outcome.as_str(), attempts[0].started_at, attempts[0].ended_at), ("sb", "succeeded", 1, 2));
-        let deploys = reader.deploy_actions(&["o/r".to_string()], "CLM-7").unwrap();
-        assert_eq!(deploys.len(), 1);
-        assert_eq!((deploys[0].merge_sha.as_str(), deploys[0].action.as_str(), deploys[0].detail.as_str(), deploys[0].at), ("sha", "deployed", "ok", 110));
-        let intake = reader.intake_passes(5).unwrap();
-        assert_eq!(intake.len(), 1);
-        assert_eq!((intake[0].taken, intake[0].planned, intake[0].handed_back, intake[0].stopped_on.clone()), (3, 2, 1, None));
-        let plans = reader.plan_passes(5).unwrap();
-        assert_eq!(plans.len(), 1);
-        assert_eq!((plans[0].ended_at, plans[0].planned, plans[0].handed_back, plans[0].stopped_on.as_deref()), (4, 2, 1, Some("interrupted")));
-        let merges = reader.merge_passes(5).unwrap();
-        assert_eq!(merges.len(), 1);
-        assert_eq!((merges[0].outcome.as_str(), merges[0].dispatched, merges[0].merged, merges[0].records), ("merged", true, 2, 1));
-        let open = reader.open_merge_stops(&["o/r".to_string()]).unwrap().remove(0);
         assert_eq!(
-            (open.step.as_str(), open.reason.as_str(), open.integration_pr, open.head.as_deref(), open.at),
-            ("5.1", "just db failed", Some(42), Some("abc"), 120)
+            read("SELECT repo, issue, station, provider, model, sandbox, outcome, started_at, ended_at FROM station_attempts"),
+            [["o/r", "CLM-7", "build", "claude", "m", "sb", "succeeded", "1", "2"]]
         );
+        assert_eq!(read("SELECT repo, identifier, merge_sha, action, detail, at FROM deploy_actions"), [["o/r", "CLM-7", "sha", "deployed", "ok", "110"]]);
+        assert_eq!(read("SELECT taken, planned, handed_back, stopped_on FROM intake_passes"), [["3", "2", "1", "NULL"]]);
+        assert_eq!(read("SELECT ended_at, planned, handed_back, stopped_on FROM plan_passes"), [["4", "2", "1", "interrupted"]]);
+        assert_eq!(read("SELECT outcome, dispatched, merged, records FROM merge_passes"), [["merged", "1", "2", "1"]]);
+        assert_eq!(read("SELECT step, reason, integration_pr, head, at, cleared_at FROM merge_stops"), [["5.1", "just db failed", "42", "abc", "120", "NULL"]]);
     }
 
     fn lease(issue: &str, step: &str, heavy: bool, expires_at: i64) -> Step {
@@ -1774,7 +1707,7 @@ mod tests {
     }
 
     #[test]
-    fn the_decisions_are_indexed_by_issue_for_the_gui() {
+    fn the_decisions_are_indexed_by_issue_for_the_workbench() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         Store::open(&path).unwrap();
@@ -1790,16 +1723,14 @@ mod tests {
     }
 
     #[test]
-    fn the_gui_reads_the_catalog_this_store_writes() {
-        use kiln_gui_server::reader::Reader;
+    fn the_catalog_is_stored_as_the_workbench_reads_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
         let project = CatalogProjectEntry { project_id: "p1".into(), product: "Shop".into(), name: "web".into(), paused: true };
         let entry = CatalogEntry { repo: "o/r".into(), primary: true, cap_in_flight: 4, cap_awaiting_approval: 2, projects: vec![project] };
         Store::open(&path).unwrap().replace_catalog(&entry, Some(7)).unwrap();
-        let catalog = Reader::open(&path).catalog().unwrap();
-        assert_eq!(catalog.products(), ["Shop"]);
-        assert_eq!((catalog.caps("Shop"), catalog.recorded_at(&catalog.repos())), ((4, 2), Some(7)));
-        assert_eq!(catalog.project("p1").map(|p| (p.name.as_str(), p.paused)), Some(("web", true)));
+        let db = Connection::open(&path).unwrap();
+        assert_eq!(rows(&db, "SELECT repo, is_primary, cap_in_flight, cap_awaiting_approval, recorded_at FROM catalog_repos"), [["o/r", "1", "4", "2", "7"]]);
+        assert_eq!(rows(&db, "SELECT repo, project_id, product, project, paused FROM catalog_projects"), [["o/r", "p1", "Shop", "web", "1"]]);
     }
 }

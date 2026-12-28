@@ -10,49 +10,7 @@ use crate::store::{Store, StoreError};
 
 /// Creates the daemon tables and their indexes when they are missing.
 pub(crate) fn create_tables(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS wakeups (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            kind TEXT NOT NULL,
-            project TEXT,
-            issue TEXT,
-            reason TEXT NOT NULL,
-            queued_at INTEGER NOT NULL,
-            not_before INTEGER NOT NULL,
-            taken_at INTEGER,
-            done_at INTEGER,
-            attempts INTEGER NOT NULL DEFAULT 0,
-            restarts INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS wakeups_kind ON wakeups (kind, done_at, taken_at);
-        CREATE INDEX IF NOT EXISTS wakeups_due ON wakeups (not_before) WHERE done_at IS NULL;
-        CREATE TABLE IF NOT EXISTS deliveries (
-            source TEXT NOT NULL,
-            id TEXT NOT NULL,
-            received_at INTEGER NOT NULL,
-            PRIMARY KEY (source, id)
-        );
-        CREATE TABLE IF NOT EXISTS daemon_loops (
-            kind TEXT PRIMARY KEY,
-            consecutive_timeouts INTEGER NOT NULL DEFAULT 0,
-            consecutive_panics INTEGER NOT NULL DEFAULT 0,
-            backoff_until INTEGER,
-            last_run_started INTEGER,
-            last_run_ended INTEGER,
-            last_outcome TEXT,
-            last_sweep INTEGER
-        );
-        CREATE TABLE IF NOT EXISTS hook_sources (
-            source TEXT PRIMARY KEY,
-            last_delivery INTEGER,
-            last_warned INTEGER,
-            silent INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE IF NOT EXISTS daemon_meta (
-            k TEXT PRIMARY KEY,
-            v TEXT NOT NULL
-        );",
-    )?;
+    db.execute_batch(kiln_api::store::DAEMON)?;
     // `restarts` arrived after the first daemon build: a table made without it gains it here.
     let has_restarts = db.prepare("SELECT 1 FROM pragma_table_info('wakeups') WHERE name = 'restarts'")?.exists([])?;
     if !has_restarts {

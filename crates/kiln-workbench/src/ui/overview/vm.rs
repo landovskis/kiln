@@ -1,0 +1,236 @@
+//! The Overview view-model: plain strings and flags, no DOM.
+
+use kiln_api::{Overview, Waiting};
+
+use crate::ui::shared::banner::{Freshness, freshness};
+use crate::ui::shared::feed::Feed;
+use crate::ui::shared::router::Route;
+use crate::ui::shared::rows::{RowVm, row_vm};
+use crate::ui::shared::strings;
+use crate::ui::shared::time::utc_text;
+
+/// Shown on rows that wait for an approval. Plain text: nothing here approves anything.
+pub const APPROVE_ON_GITHUB: &str = "Approve on GitHub";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverviewPage {
+    /// The poll-failure notice, if the newest poll failed.
+    pub notice: Option<String>,
+    /// `None` until the first good poll.
+    pub overview: Option<OverviewVm>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverviewVm {
+    pub freshness: Freshness,
+    /// Issues done lately, newest first.
+    pub completed: Vec<CompletedItem>,
+    /// What waits for a person.
+    pub waiting: Vec<WaitingItem>,
+    /// What a person should look at.
+    pub check: Vec<RowVm>,
+    /// Said when issues belong to projects the workbench configuration does not list.
+    pub unlisted: Option<String>,
+    /// Said when no project is configured.
+    pub no_projects: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompletedItem {
+    pub key: String,
+    /// The title, or the key when there is none.
+    pub title: String,
+    pub href: String,
+    pub project: String,
+    /// "completed 2024-02-29 13:40 UTC".
+    pub when: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitingItem {
+    pub key: String,
+    /// The title, or the key when there is none.
+    pub title: String,
+    pub href: String,
+    pub project: String,
+    /// "Decide" or "Approve".
+    pub kind: &'static str,
+    pub detail: String,
+    /// `Some("Approve on GitHub")` on approve rows.
+    pub approve_note: Option<&'static str>,
+}
+
+/// What the screen shows for the feed's current state.
+pub fn page(feed: &Feed<Overview>) -> OverviewPage {
+    OverviewPage { notice: feed.notice(), overview: feed.data().map(|o| OverviewVm::from_api(o).aged(feed.aged())) }
+}
+
+impl OverviewVm {
+    /// The same page, stale when the feed has gone too long without a good poll.
+    pub fn aged(mut self, aged: bool) -> OverviewVm {
+        self.freshness = self.freshness.aged(aged);
+        self
+    }
+
+    pub fn from_api(overview: &Overview) -> OverviewVm {
+        OverviewVm {
+            unlisted: match overview.unlisted_issues {
+                0 => None,
+                1 => Some("1 issue is in a project Kiln does not run.".to_string()),
+                n => Some(format!("{n} issues are in projects Kiln does not run.")),
+            },
+            no_projects: overview.projects.is_empty().then_some("No products are recorded yet."),
+            freshness: freshness(&overview.fresh),
+            completed: overview
+                .completed
+                .iter()
+                .map(|row| CompletedItem {
+                    key: row.key.clone(),
+                    title: row.title.clone().unwrap_or_else(|| row.key.clone()),
+                    href: Route::Issue(row.key.clone()).href(),
+                    project: row.project.clone(),
+                    when: strings::COMPLETED_AT.fill("time", &utc_text(row.at)),
+                })
+                .collect(),
+            check: overview.check.iter().map(row_vm).collect(),
+            waiting: overview
+                .waiting
+                .iter()
+                .map(|row| WaitingItem {
+                    key: row.key.clone(),
+                    title: row.title.clone().unwrap_or_else(|| row.key.clone()),
+                    href: Route::Issue(row.key.clone()).href(),
+                    project: row.project.clone(),
+                    kind: match row.what {
+                        Waiting::Decide => "Decide",
+                        Waiting::Approve => "Approve",
+                    },
+                    detail: row.detail.clone(),
+                    approve_note: (row.what == Waiting::Approve).then_some(APPROVE_ON_GITHUB),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::overview::sample::{self, HOSTILE};
+    use crate::ui::shared::api::Api;
+    use crate::ui::shared::api::ApiFailure;
+    use crate::ui::shared::banner::STALE_WARNING;
+    use crate::ui::shared::ports::Clock;
+    use crate::ui::shared::testing::{FakeApi, FakeClock, block_on};
+
+    #[test]
+    fn overview_vm_shows_freshness_and_waiting() {
+        let vm = OverviewVm::from_api(&sample::overview());
+        assert_eq!(vm.freshness.text, "Last recorded 2024-02-29 13:52 UTC");
+        assert_eq!(vm.freshness.warning, None);
+        assert_eq!(vm.waiting.len(), 3);
+        let first = &vm.waiting[0];
+        assert_eq!((first.title.as_str(), first.href.as_str(), first.kind), ("Widen the street editor", "#/issue/CLM-904", "Decide"));
+        assert_eq!(first.detail, "Handed back: needs a decision");
+        assert_eq!(first.approve_note, None);
+        let untitled = &vm.waiting[1];
+        assert_eq!(untitled.title, "CLM-901");
+        assert_eq!((untitled.kind, untitled.approve_note), ("Approve", Some("Approve on GitHub")));
+        assert_eq!(vm.waiting[2].title, HOSTILE);
+    }
+
+    #[test]
+    fn completed_rows_show_title_or_key_project_and_time() {
+        let vm = OverviewVm::from_api(&sample::overview());
+        let got: Vec<_> = vm.completed.iter().map(|c| (c.key.as_str(), c.title.as_str(), c.href.as_str(), c.project.as_str(), c.when.as_str())).collect();
+        assert_eq!(
+            got,
+            [
+                ("CLM-890", "Done thing", "#/issue/CLM-890", "cityloom", "completed 2024-02-29 13:40 UTC"),
+                ("TOOLS-2", "TOOLS-2", "#/issue/TOOLS-2", "tools", "completed 2024-02-29 12:33 UTC"),
+            ]
+        );
+    }
+
+    #[test]
+    fn check_rows_are_carried_and_a_bad_link_is_not_rebuilt() {
+        let mut overview = sample::overview();
+        assert_eq!(OverviewVm::from_api(&overview).check, vec![]);
+        overview.check = vec![sample::row(Some("CLM-7"), "a", "#/issue/CLM-7"), sample::row(Some("CLM-8"), "c", "javascript:alert(1)")];
+        let check = OverviewVm::from_api(&overview).check;
+        assert_eq!(check.len(), 2);
+        assert_eq!(check[1].link, crate::ui::shared::rows::RowLink::Text("Open c".into()));
+    }
+
+    #[test]
+    fn issues_of_unlisted_projects_get_a_note_and_none_gets_none() {
+        let mut overview = sample::overview();
+        assert_eq!(OverviewVm::from_api(&overview).unlisted, None);
+        overview.unlisted_issues = 1;
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("1 issue is in a project Kiln does not run."));
+        overview.unlisted_issues = 3;
+        assert_eq!(OverviewVm::from_api(&overview).unlisted.as_deref(), Some("3 issues are in projects Kiln does not run."));
+    }
+
+    #[test]
+    fn no_projects_say_so() {
+        let mut overview = sample::overview();
+        overview.projects.clear();
+        let vm = OverviewVm::from_api(&overview);
+        assert_eq!(vm.no_projects, Some("No products are recorded yet."));
+        assert_eq!(OverviewVm::from_api(&sample::overview()).no_projects, None);
+    }
+
+    #[test]
+    fn issue_links_are_encoded_so_a_hostile_key_cannot_break_out() {
+        let mut overview = sample::overview();
+        overview.waiting[0].key = "\"><script>x".into();
+        let vm = OverviewVm::from_api(&overview);
+        assert_eq!(vm.waiting[0].href, "#/issue/%22%3E%3Cscript%3Ex");
+    }
+
+    #[test]
+    fn a_stale_overview_shows_the_warning() {
+        let mut overview = sample::overview();
+        overview.fresh.stale = true;
+        let vm = OverviewVm::from_api(&overview);
+        assert_eq!(vm.freshness.warning, Some(STALE_WARNING));
+    }
+
+    #[test]
+    fn nothing_before_the_first_poll() {
+        let page = page(&Feed::default());
+        assert_eq!(page, OverviewPage { notice: None, overview: None });
+    }
+
+    #[test]
+    fn a_failed_poll_keeps_the_last_data_and_shows_a_notice() {
+        let api = FakeApi::default();
+        let clock = FakeClock(1_709_214_800);
+        let mut feed = Feed::<Overview>::default();
+        let good = serde_json::to_string(&sample::overview()).unwrap();
+        api.answers.borrow_mut().extend([Ok(good), Err(ApiFailure::Busy)]);
+
+        feed.apply(block_on(api.get_json("/api/overview")), clock.now_secs());
+        let before = page(&feed);
+        assert_eq!(before.notice, None);
+        assert!(before.overview.is_some());
+
+        feed.apply(block_on(api.get_json("/api/overview")), clock.now_secs() + 5);
+        let after = page(&feed);
+        assert_eq!(after.overview, before.overview);
+        assert_eq!(after.notice.as_deref(), Some("Could not reach the line's store. Showing the last data from 2024-02-29 13:53 UTC."));
+        assert_eq!(*api.asked.borrow(), ["/api/overview", "/api/overview"]);
+    }
+
+    #[test]
+    fn an_aged_feed_shows_the_stale_warning_though_the_server_said_fresh() {
+        use crate::ui::shared::banner::AGED_WARNING;
+        use crate::ui::shared::feed::POLL_STALE_SECS;
+        let mut feed = Feed::default();
+        feed.apply(Ok(serde_json::to_string(&sample::overview()).unwrap()), 1_000);
+        assert_eq!(page(&feed).overview.unwrap().freshness.warning, None);
+        feed.age(1_000 + POLL_STALE_SECS + 1);
+        assert_eq!(page(&feed).overview.unwrap().freshness.warning, Some(AGED_WARNING));
+    }
+}

@@ -1,4 +1,4 @@
-//! What each station run's agent did, kept for the GUI to show while it runs: one row per run (`station_feeds`) and one
+//! What each station run's agent did, kept for the workbench to show while it runs: one row per run (`station_feeds`) and one
 //! per action (`station_actions`). A run is (repo, issue, station, started_at), which `station_runs` and
 //! `station_attempts` already carry. Every write here waits only briefly for the database lock, so that showing a run
 //! never holds it up.
@@ -17,16 +17,7 @@ const BRIEF_TIMEOUT: Duration = Duration::from_millis(200);
 const KEPT_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 pub(crate) fn create_tables(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS station_feeds (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
-            run_started_at INTEGER NOT NULL, withheld INTEGER NOT NULL, capped INTEGER NOT NULL, last_action_at INTEGER,
-            PRIMARY KEY (repo, issue, station, run_started_at));
-        CREATE TABLE IF NOT EXISTS station_actions (repo TEXT NOT NULL, issue TEXT NOT NULL, station TEXT NOT NULL,
-            run_started_at INTEGER NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, tool TEXT NOT NULL,
-            text TEXT NOT NULL, PRIMARY KEY (repo, issue, station, run_started_at, seq));
-        -- Old feeds are deleted by age while the write lock is held.
-        CREATE INDEX IF NOT EXISTS station_actions_by_start ON station_actions (run_started_at);",
-    )
+    db.execute_batch(kiln_api::store::FEEDS)
 }
 
 /// The run a feed belongs to.
@@ -123,7 +114,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use kiln_gui_server::reader::ATTEMPT_OUTCOME;
+    use kiln_api::store::ATTEMPT_OUTCOME;
     use std::time::{Duration, Instant};
 
     use kiln_core::activity::Action;

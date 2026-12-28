@@ -11,7 +11,7 @@ that holds the work, a **work item** for one unit of work in it (an issue, a tic
 the service that holds the repositories, their pull requests (PRs), reviews, checks and CI runs, and **the served
 repository** for the repository of the product Kiln ships. Today's tracker, code host and product, and what in Kiln is
 still tied to them, are under [Today's tracker, code host and product](#todays-tracker-code-host-and-product). kiln-core uses these words; the `kiln-runtime`
-crate, its database and its GUI still say "issue", and import kiln-core's tracker names under their old ones.
+crate, its database and its workbench still say "issue", and import kiln-core's tracker names under their old ones.
 
 ## Objective
 
@@ -48,14 +48,14 @@ Kiln was built in phases, each one switched on separately:
    its verdict with the skill's.
 3. **The loops, one at a time.** Deploy, intake, plan, merge, implement and ideate, each behind its own `enabled` switch, each
    first run with `--dry-run` and then watched for one pass.
-4. **The daemon and the GUI.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
+4. **The daemon and the workbench.** One long-running process with webhooks, and a read-only web view of what Kiln has stored.
 
 ### Related documents
 
 - `docs/coordinator.md`: how to set up, run and watch every command; exit codes; what is still unproven.
 - `docs/superpowers/specs/2026-12-17-tasks-gates-guards-design.md`: the model of flows, phases, loops, tasks, gates and
   guards, with its diagrams in the folder of the same name. Status: approved, partly built.
-- `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the GUI's pipeline, work item and run pages.
+- `docs/superpowers/specs/2026-12-18-gui-around-the-model-design.md`: the workbench's pipeline, work item and run pages.
 - `docs/superpowers/specs/2026-12-13-cityloom-structure-design.md`: how Kiln reads today's served repository's layout.
 - `factory/cityloom/` in the Kiln repository: CityLoom's factory folder (`config.json`, `agents/`, `scripts/`).
 
@@ -74,7 +74,7 @@ Kiln was built in phases, each one switched on separately:
 - **Kiln and the skills are interchangeable.** Kiln posts the same `**Factory · …**` records the skills post, in the same
   shapes. A loop can be handed back to its skill (or taken from it) between two passes, and the other loops read its
   records unchanged.
-- **Every pass is recorded.** What each pass decided and why goes into Kiln's database, where the GUI and
+- **Every pass is recorded.** What each pass decided and why goes into Kiln's database, where the workbench and
   `kiln-runtime daemon status` read it.
 
 ## Non-goals
@@ -84,9 +84,9 @@ Kiln was built in phases, each one switched on separately:
 - **Merging on a model's word.** In Kiln, only a person's approval of a PR's current head merges it. The product owner's
   `accepted` record is advice. (The `factory-merge` skill does merge on acceptance; Kiln does not port that.)
 - **A hosted service.** Kiln runs on one machine the owner controls (launchd on a Mac is the documented setup). There is
-  no multi-user mode, no remote API and no authentication other than the GUI's token for hidden tests.
+  no multi-user mode, no remote API and no authentication other than the workbench's token for hidden tests.
 - **Working on several machines at once.** Every lock is a file beside the database.
-- **Writing from the GUI.** The GUI reads; it never writes to the database, the tracker, the code host or git.
+- **Writing from the workbench.** The workbench reads; it never writes to the database, the tracker, the code host or git.
 
 ## Scenarios
 
@@ -104,23 +104,21 @@ Kiln was built in phases, each one switched on separately:
 4. **A batch cannot be merged.** The last deploy is still running, or a check fails. The merge loop records a **stop**,
    which says what step stopped, why, and what state was left. Every later pass reads and records but merges nothing
    until the person fixes the state and runs `kiln-runtime merge clear`.
-5. **The owner wants to know where things stand.** They open `kiln-gui`. It shows each project's pipeline, each work item's
+5. **The owner wants to know where things stand.** They open `kiln-workbench`. It shows each project's pipeline, each work item's
    phase and loop runs, each run's gate and guard checks, and the daemon's health.
 
 ## Design
 
 ### Shape
 
-The workspace has six crates:
+The workspace has four crates:
 
 | Crate | Role |
 | --- | --- |
 | `kiln-core` | What any loop is built from: the runner of tasks, gates and guards and the run types; the `Tracker`, `CodeHost`, `Sandbox` and `Provider` interfaces; and what every loop shares, such as where a work item is (`place`), its records and whose records count. No I/O. |
 | `kiln-runtime` | The `kiln-runtime` command and the daemon: configuration, the tracker, the code host, git, the sandbox, the gates, the loops and each loop's rules, the store. |
-| `kiln-api` | The types the GUI and its server share. |
-| `kiln-gui-server` | A read-only HTTP API over Kiln's SQLite file. |
-| `kiln-gui-bin` | The `kiln-gui` command, which serves the API and the built front end. |
-| `kiln-gui` | The Leptos front end, compiled to WebAssembly. |
+| `kiln-api` | The types the workbench's server and page share, and the store's tables, which the coordinator and the workbench both use. |
+| `kiln-workbench` | The `kiln-workbench` command: a read-only HTTP API over Kiln's SQLite file, and the Leptos front end, compiled to WebAssembly, that it serves. |
 
 `crates/kiln-runtime/src` is grouped by feature (`intake`, `implement`, `merge`, `deploy`, `ideate`, `daemon`, `shadow`), with
 the adapters beside them (the tracker's, `git`, `sandbox`, `gates`, `store`, `config`, `shared`). A loop's rules, the pure
@@ -229,7 +227,7 @@ follows:
 - SIGTERM lets a running pass finish for `grace_secs`, then interrupts it.
 
 After a live loop run, the daemon records where every work item is (a shadow pass), at most every five minutes for each
-repository. This is how the GUI keeps up with the loops.
+repository. This is how the workbench keeps up with the loops.
 
 ### Storage
 
@@ -244,11 +242,11 @@ Kiln stores everything in one SQLite file at `db_path`. The tables are:
 | Runs | `loop_runs`, `task_runs`, `task_rounds`, `gate_runs`, `guard_runs` |
 | Daemon | `wakeups`, `deliveries`, `daemon_loops`, `hook_sources`, `daemon_meta` |
 
-A missing table reads as empty, so the GUI and `daemon status` work on an older database.
+A missing table reads as empty, so the workbench and `daemon status` work on an older database.
 
 The store uses SQLite's default rollback journal, with short `IMMEDIATE` transactions and a 10 s `busy_timeout`, instead
 of WAL. This is a deliberate departure from the original design: a read-only open of a WAL database needs the `-wal` and
-`-shm` files and cannot create them, and both `daemon status` and the GUI open the file read-only.
+`-shm` files and cannot create them, and both `daemon status` and the workbench open the file read-only.
 
 ### Diagrams
 
@@ -272,7 +270,7 @@ The editable PlantUML sources are in `docs/superpowers/specs/2026-12-17-tasks-ga
   contract between Kiln, the skills and the person.
 - **Webhooks.** One route for the code host and one for the tracker answer, and each delivery's signature is checked against
   its source's secret.
-- **GUI.** `kiln-gui` (config: `deploy/kiln-gui.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
+- **Workbench.** `kiln-workbench` (config: `deploy/kiln-workbench.example.toml`) serves on 127.0.0.1 only. Its pages are the overview,
   the pipeline, a work item, a run (`#/run/<id>`) and health.
 
 ## Dependencies
@@ -288,7 +286,7 @@ These are the things that are hard to change:
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
-| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and GUI server), `toml`, `serde_json`, Leptos 0.8 (the GUI). |
+| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver and workbench server), `toml`, `serde_json`, Leptos 0.8 (the workbench). |
 
 ### Today's tracker, code host and product
 
@@ -342,7 +340,7 @@ a station outputs, is untrusted.
   `[sandbox]`'s, and its `state_dir`, are also refused in a folder that sandboxes mount: the main checkout, the worktrees, the
   source repository and the tiles. No secret, address or payload is ever written to the log.
 - **Webhooks.** The receiver binds to loopback only. Each delivery's signature is checked against its source's secret.
-- **The GUI.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
+- **The workbench.** It binds to loopback only, checks the `Host` and `Origin` headers, answers GET requests only, and answers
   with text only. The details of hidden tests are behind a separate bearer token, which the page keeps only in memory.
   A `bind` key in its configuration is refused.
 - **TLS.** Kiln's HTTPS clients trust the Mozilla roots. If `SSL_CERT_FILE` names a PEM bundle, its certificates replace
@@ -374,9 +372,9 @@ writes files with mode 0600) to compare real payloads with the fixtures. The dat
 - A webhook source counts as **silent** when it has delivered nothing for `silent_secs` (1800 by default) while a sweep
   found work. The code host's silence is logged as a warning, once per window. The tracker's is logged only as `info`, because
   a tracker may not send events for the factory's own changes.
-- `kiln-runtime daemon status` and the GUI's health page read the daemon's records: when it started, each loop's last run and
+- `kiln-runtime daemon status` and the workbench's health page read the daemon's records: when it started, each loop's last run and
   sweep, the queue, back-offs, and when each webhook source was last heard.
-- Nothing sends alerts. The operator reads the GUI, `daemon status` or the log.
+- Nothing sends alerts. The operator reads the workbench, `daemon status` or the log.
 
 ## Constraints and service levels
 
@@ -390,13 +388,13 @@ No availability or latency targets are set; Kiln has one operator. The limits th
 ## Timeline
 
 Built so far: shadow mode, the read-only stations, the deploy, intake, plan, merge, implement and ideate loops, the daemon and
-webhooks, the GUI, the runner, and runs recorded in the database. What remains comes from the tasks, gates and guards
+webhooks, the workbench, the runner, and runs recorded in the database. What remains comes from the tasks, gates and guards
 note, and each step is its own PR with its own tests:
 
 1. The remaining loops move onto the runner: build (one flow at a time), then merge, intake and ideate.
 2. Flow pipelines replace `LoopKind`. The daemon's keys become phases.
 3. The optional plan phase: a flow may leave the phase out. (Planning has already left the intake loop for a loop of its
-   own: `kiln-runtime plan once`, `[plan] enabled`, `plan.lock`; and the GUI's pipeline has its Plan column.)
+   own: `kiln-runtime plan once`, `[plan] enabled`, `plan.lock`; and the workbench's pipeline has its Plan column.)
 4. One merge batch per flow.
 5. Blockers: merge and deploy wait for a work item's blockers, and a cancelled blocker hands the work item back.
 6. Products and repositories worked in parallel.
@@ -458,5 +456,5 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
 - **A split judge sandbox and app sandbox for the product owner.** Rejected by the owner for the scan-and-accept design
   under Security, with its residual risk stated.
 - **WAL journal.** Rejected; see Storage.
-- **Exposing the GUI beyond loopback.** Rejected: no bind option exists, and the operator is told never to tunnel the
+- **Exposing the workbench beyond loopback.** Rejected: no bind option exists, and the operator is told never to tunnel the
   port.

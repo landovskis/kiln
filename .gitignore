@@ -1,5 +1,5 @@
 target/
-crates/kiln-gui/dist/
+crates/kiln-workbench/dist/
 mutants.out*/
 .venv/
 __pycache__/

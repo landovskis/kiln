@@ -28,16 +28,16 @@ mutants-rules *args:
 
 # Clippy over every target, and ruff over the Python; a warning fails.
 lint:
-    cargo clippy --all-targets -- -D warnings
+    cargo clippy --all-targets --features kiln-workbench/test-support -- -D warnings
     uv run --locked ruff check
 
-# Build the GUI's front end into crates/kiln-gui/dist (needs trunk).
-build-gui:
-    ./scripts/build-gui.sh
+# Build the workbench's front end into crates/kiln-workbench/dist (needs trunk).
+build-workbench:
+    ./scripts/build-workbench.sh
 
-# A type-check of the GUI's wasm-only code, which the host tests do not compile.
+# A type-check of the workbench's wasm-only code, which the host tests do not compile.
 build-wasm:
-    cargo build --target wasm32-unknown-unknown -p kiln-gui
+    cargo build --target wasm32-unknown-unknown -p kiln-workbench --lib
 
 # Format the Rust code, and the Python that pyproject.toml does not exclude.
 format:
@@ -49,8 +49,8 @@ format-check:
     cargo fmt --all --check
     uv run --locked ruff format --check
 
-# Every check: format, lint, tests and both GUI builds.
-check: format-check lint test build-wasm build-gui
+# Every check: format, lint, tests and both front-end builds.
+check: format-check lint test build-wasm build-workbench
 
 # The default sandbox policy's tests, run by OPA in a container.
 policy-test:
