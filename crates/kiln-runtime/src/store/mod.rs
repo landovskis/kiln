@@ -1,10 +1,12 @@
-//! The only thing Kiln writes: its own decisions, in SQLite. Where an issue
-//! stands is never read back from here; losing the file changes no placement.
+//! The only thing Kiln writes: its own decisions and records, in SQLite. Where an issue
+//! stands is never read back from here; losing the file changes no placement. Which projects are paused is read
+//! back (`pauses`): losing the file loses every change made to that since `kiln.toml` gave it.
 
 pub(crate) mod daemon;
 pub(crate) mod feed;
 pub(crate) mod loops;
 pub(crate) mod metrics;
+pub(crate) mod pauses;
 pub(crate) mod runs;
 pub(crate) mod status;
 
@@ -537,6 +539,8 @@ impl Store {
     }
 
     /// Closes the open stop at `now`; false when none was open.
+    /// The tests' stand-in for the person who closes a stop in the database (docs/coordinator.md, "Clearing a stop").
+    #[cfg(test)]
     pub fn clear_stop(&self, now: i64) -> Result<bool, StoreError> {
         let n = self.db.execute("UPDATE merge_stops SET cleared_at = ?1 WHERE cleared_at IS NULL AND repo = ?2", params![now, self.repo])?;
         Ok(n > 0)
@@ -1216,6 +1220,23 @@ mod tests {
 
     fn scoped_store(path: &Path, repo: &str) -> Store {
         Store::open(path).unwrap().scoped(repo).unwrap()
+    }
+
+    /// docs/coordinator.md, "Clearing a stop": the statement a person runs. The daemon has no command for it.
+    #[test]
+    fn the_documented_statement_closes_one_repositorys_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let a = scoped_store(&path, "o/a");
+        let b = scoped_store(&path, "o/b");
+        a.record_stop(&stop(100)).unwrap();
+        b.record_stop(&stop(100)).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE merge_stops SET cleared_at = unixepoch() WHERE cleared_at IS NULL AND repo = 'o/a';")
+            .unwrap();
+        assert!(a.open_stop().unwrap().is_none());
+        assert!(b.open_stop().unwrap().is_some());
     }
 
     #[test]

@@ -19,7 +19,7 @@ mod native {
     use kiln_workbench::command::{bind_addr, build_app, handler};
     use kiln_workbench::server::serve::serve;
 
-    const USAGE: &str = "usage: kiln-workbench --config <kiln-workbench.toml>";
+    const USAGE: &str = "usage: kiln-workbench --config <kiln.toml>";
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();

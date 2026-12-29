@@ -74,7 +74,7 @@ extern "C" fn on_signal(signal: libc::c_int) {
 static DAEMON_OWNS_SIGNALS: AtomicBool = AtomicBool::new(false);
 
 /// From now on [`install_signal_handlers`] installs nothing: the passes the daemon runs call it, and it must not
-/// replace the daemon's handlers. The once-commands never call this, so they behave as before.
+/// replace the daemon's handlers.
 pub fn set_daemon_owns_signals() {
     DAEMON_OWNS_SIGNALS.store(true, Ordering::SeqCst);
 }

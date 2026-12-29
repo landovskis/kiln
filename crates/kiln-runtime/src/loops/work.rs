@@ -1,6 +1,5 @@
-//! The intake and implement loops as plain functions, like `loops` does for deploy and merge: `kiln-runtime intake once`,
-//! `kiln-runtime implement once` and the daemon call the same ones, so they cannot diverge. Each may be restricted to one
-//! project and/or one issue (`Restrict`); `Restrict::default()` is the whole loop, as the commands always ran it.
+//! The intake, plan and implement loops as plain functions the daemon calls. Each may be restricted to one project and/or
+//! one issue (`Restrict`); `Restrict::default()` is the whole loop.
 
 use std::cell::OnceCell;
 use std::io::Write;
@@ -20,9 +19,9 @@ use crate::sandbox::docker::Docker;
 use crate::sandbox::stale::DockerStale;
 use crate::shared::shell::RealShell;
 use crate::shared::source::SecretString;
-use crate::{gates::faults, git::github, intake::triage_cmd, sandbox};
+use crate::{gates::faults, git::github, intake::station_host, sandbox};
 
-/// What a run of intake or implement may work on. Both `None` is every issue the loop reads, as the commands ran it.
+/// What a run of intake or implement may work on. Both `None` is every issue the loop reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Restrict {
     /// Only issues of the project with this Linear project id.
@@ -56,12 +55,11 @@ pub(crate) fn intake_changed(report: &IntakeReport, dry_run: bool) -> bool {
 }
 
 /// One intake pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
-/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
-/// the issues taken from the queue.
+/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both.
 ///
 /// `changed` is true when a live pass took, planned or handed back an issue.
-pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
         args,
         &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
@@ -72,10 +70,9 @@ pub fn run_intake_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u3
 }
 
 /// One plan pass, as [`run_intake_loop`] runs an intake pass and in the same repository (the product's primary): it
-/// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`; `max`
-/// bounds the items planned.
-pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = IntakeOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+/// plans the work items that intake left feasible in the working state. `Mode::Live` needs `[plan] enabled`.
+pub fn run_plan_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = IntakeOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     intake_in_primary(
         args,
         &crate::shared::shell::RealShell { interrupted: sandbox::interrupted },
@@ -147,12 +144,12 @@ fn intake_pass_once(
     let mut backends = None;
     let (mut claude, mut gate) = (None, None);
     if let Some(store) = &store {
-        let runner = crate::station_config_refusal(&cfg).map_err(|(_, problems)| problems)?;
+        let runner = crate::station_config_refusal(&cfg)?;
         crate::require_allowed_writer(&linear, &cfg.allowed_authors)?;
         let (docker, stale) = &*backends.insert(sandbox::backends(&cfg).map_err(|why| format!("the sandboxes cannot be made: {why}"))?);
         // Stations run sandboxes: an interrupt must end the running one and remove it, not leave Claude running.
         sandbox::install_signal_handlers();
-        triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
+        station_host::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)?;
         claude = Some(pass::ClaudeStations { cfg: &cfg, runner, root: &args.root, sandbox: docker, store, now: &now, secrets: &secrets });
         gate = Some(faults::GateFaults {
             runner: &sandbox::Process,
@@ -207,18 +204,17 @@ fn intake_pass_once(
 }
 
 /// One implement pass against the real Linear, GitHub, Docker sandboxes, git and clock, written to `out` and `err`. `Mode::DryRun`
-/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both. `max` bounds
-/// the issues worked.
+/// takes no lock, opens no database and needs neither the owner nor `enabled`; `Mode::Live` needs both.
 ///
 /// `changed` is true when a live pass moved an issue at least one step or handed one back.
-pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+pub fn run_implement_loop(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
     crate::git::repos::each(args, &crate::shared::shell::RealShell { interrupted: sandbox::interrupted }, err, &mut |a, err| {
-        run_implement_loop_one(a, mode, r, max, out, err)
+        run_implement_loop_one(a, mode, r, out, err)
     })
 }
 
-fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, max: Option<u32>, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
-    let opts = ImplementOpts { max, dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
+fn run_implement_loop_one(args: &LoopArgs, mode: Mode, r: &Restrict, out: &mut dyn Write, err: &mut dyn Write) -> LoopOutcome {
+    let opts = ImplementOpts { dry_run: mode == Mode::DryRun, project: r.project.clone(), issue: r.issue.clone() };
     match implement_pass_once(args, &opts, out, err) {
         Ok(ImplementEnd::LockBusy) => LoopOutcome::LockBusy,
         Ok(ImplementEnd::Done { ok: true, changed }) => LoopOutcome::Ok { changed },
@@ -255,7 +251,7 @@ fn implement_pass_once(args: &LoopArgs, opts: &ImplementOpts, out: &mut dyn Writ
         now: Box::new(now),
         prepare_host: Box::new(|runner, err| {
             let (docker, stale) = backends()?;
-            triage_cmd::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)
+            station_host::prepare_host(runner, docker, stale, &sandbox::Process, &now, err)
         }),
         live: Box::new(|live| {
             let (docker, stale) = backends()?;

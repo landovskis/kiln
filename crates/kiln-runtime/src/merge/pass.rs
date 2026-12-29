@@ -651,8 +651,8 @@ impl Pass<'_, '_> {
                 Ok(Some(s)) => {
                     // The reads and records go on, but a loop that dispatches nothing must not look finished: the
                     // pass exits 1 until a person clears the stop.
-                    self.r.errors.push(format!("blocked by an open stop ({}: {}): `kiln-runtime merge clear` closes it", s.step, s.reason));
-                    Some(format!("a stop is open (at {}: {}): `kiln-runtime merge clear` closes it", s.step, s.reason))
+                    self.r.errors.push(format!("blocked by an open stop ({}: {}): see docs/coordinator.md, \"Clearing a stop\"", s.step, s.reason));
+                    Some(format!("a stop is open (at {}: {}): see docs/coordinator.md, \"Clearing a stop\"", s.step, s.reason))
                 }
                 Err(e) => {
                     self.r.errors.push(format!("the open stop could not be read: {e}"));
@@ -1199,7 +1199,7 @@ impl Pass<'_, '_> {
 }
 
 pub fn render_report(r: &MergeReport, dry_run: bool) -> (String, bool) {
-    let mut out = String::from("kiln-runtime merge once");
+    let mut out = String::from("merge pass");
     if dry_run {
         out.push_str(" (dry run: only reads ran, git fetch among them; nothing was written to Linear or GitHub and no integrate run started; ");
         out.push_str(if r.store_checked { "the store was read for an open stop)" } else { "the store was not consulted, so an open stop was not checked)" });
@@ -2648,6 +2648,8 @@ mod tests {
         let w = World::new();
         let r = run_with(&w, Some(&store), false);
         assert!(r.errors.iter().any(|e| e.contains("blocked by an open stop (step 7.1: main's deploy)")), "{:?}", r.errors);
+        assert!(r.errors.iter().any(|e| e.ends_with(r#": see docs/coordinator.md, "Clearing a stop""#)), "{:?}", r.errors);
+        assert!(format!("{r:?}").matches("Clearing a stop").count() >= 2, "the dispatch's reason says it too: {r:?}");
         assert!(!render_report(&r, false).1, "a stuck loop must not look finished");
         // The reads and records still ran: the pass dispatched nothing.
         assert!(w.calls.borrow().is_empty());

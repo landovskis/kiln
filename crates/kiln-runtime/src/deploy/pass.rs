@@ -1012,9 +1012,6 @@ mod tests {
                 None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
             }
         }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<kiln_core::tracker::WorkItemText>, SourceError> {
-            unreachable!("the deploy loop reads no list of work items")
-        }
     }
 
     struct World {

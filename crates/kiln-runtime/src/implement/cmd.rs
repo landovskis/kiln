@@ -1,5 +1,5 @@
-//! `kiln-runtime implement once [--dry-run] [--max N]`: one pass of the implement loop (docs and tests flows), and the wiring of its
-//! production parts. The pass itself is `implement::pass`; this module is the command around it: the refusals, the lock, the
+//! One pass of the implement loop (docs and tests flows), and the wiring of its
+//! production parts. The pass itself is `implement::pass`; this module is what surrounds it: the refusals, the lock, the
 //! checks of the host, the row and the status line, and the one place where the real adapters are assembled (`live_pass`).
 //!
 //! Order of a live pass (each step before the next, so a pass that is refused has touched nothing): the refusal (owner, enabled,
@@ -58,39 +58,6 @@ use crate::store::{ImplementPass, Store};
 use crate::{shadow::status, shared::lock};
 use kiln_core::faults::{FaultsCheck, FaultsOutcome};
 use kiln_core::sandbox::{StaleInfra, Swept};
-
-/// What the command line asked for.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Parsed {
-    pub config: PathBuf,
-    pub root: PathBuf,
-    pub opts: ImplementOpts,
-}
-
-/// `implement once [--dry-run] [--max N] [--project ID] [--issue KEY] --config <file> [--root <dir>]`.
-pub fn parse(args: &[String]) -> Result<Parsed, String> {
-    if !matches!((args.first().map(String::as_str), args.get(1).map(String::as_str)), (Some("implement"), Some("once"))) {
-        return Err(crate::USAGE.to_string());
-    }
-    let mut rest = args.iter().skip(2);
-    let (mut config, mut root, mut opts) = (None, PathBuf::from("."), ImplementOpts::default());
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--config" => config = Some(PathBuf::from(rest.next().ok_or("--config needs a file")?)),
-            "--root" => root = PathBuf::from(rest.next().ok_or("--root needs a folder")?),
-            "--project" => opts.project = Some(rest.next().ok_or("--project needs a Linear project id")?.clone()),
-            "--issue" => opts.issue = Some(rest.next().ok_or("--issue needs an issue identifier such as CLM-12")?.clone()),
-            "--dry-run" => opts.dry_run = true,
-            "--max" => {
-                let n = rest.next().ok_or("--max needs a number")?;
-                opts.max = Some(n.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(|| format!("--max must be a whole number above 0, not {n}"))?);
-            }
-            other => return Err(format!("unexpected argument {other}\n{}", crate::USAGE)),
-        }
-    }
-    let config = config.ok_or_else(|| format!("--config is required\n{}", crate::USAGE))?;
-    Ok(Parsed { config, root, opts })
-}
 
 /// Why a command may not run, or `Ok`. A live pass needs `[implement] enabled = true`, `[implement.sonar]` (the merge
 /// station reads Sonar for the head: without it a PR could be ready on CI alone), `[implement.gate_sandbox]` and
@@ -319,7 +286,7 @@ pub enum ImplementEnd {
     Done { ok: bool, changed: bool },
 }
 
-/// `kiln-runtime implement once`: Ok(true) when the pass finished (or another one runs), Ok(false) when it had errors or stopped, Err
+/// Ok(true) when the pass finished (or another one runs), Ok(false) when it had errors or stopped, Err
 /// for a refusal (configuration, owner, key, host). Refusal first: before the key, the lock or any file is touched.
 #[cfg(test)]
 pub fn run_with<R: GhRunner>(
@@ -804,28 +771,6 @@ mod tests {
     use crate::shared::shell::{CmdOut, Recorder};
     use crate::shared::testutil::{config as test_config, project, serve};
 
-    fn v(a: &[&str]) -> Vec<String> {
-        a.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn parse_takes_once_dry_run_max_config_and_root() {
-        let p = parse(&v(&["implement", "once", "--config", "t.toml"])).unwrap();
-        assert_eq!(p, Parsed { config: "t.toml".into(), root: ".".into(), opts: ImplementOpts::default() });
-        let p = parse(&v(&["implement", "once", "--dry-run", "--max", "3", "--config", "t.toml", "--root", "r"])).unwrap();
-        assert_eq!(p, Parsed { config: "t.toml".into(), root: "r".into(), opts: ImplementOpts { max: Some(3), dry_run: true, ..Default::default() } });
-    }
-
-    #[test]
-    fn parse_refuses_max_zero_a_missing_config_and_anything_else() {
-        assert!(parse(&v(&["implement", "once", "--max", "0", "--config", "t"])).unwrap_err().contains("above 0"));
-        assert!(parse(&v(&["implement", "once", "--max", "x", "--config", "t"])).unwrap_err().contains("--max"));
-        assert!(parse(&v(&["implement", "once"])).unwrap_err().contains("--config is required"));
-        assert!(parse(&v(&["implement", "once", "--apply", "--config", "t"])).unwrap_err().contains("unexpected argument --apply"));
-        assert!(parse(&v(&["implement", "clear", "--config", "t"])).is_err());
-        assert!(parse(&v(&["implement", "once", "--config"])).unwrap_err().contains("--config needs a file"));
-    }
-
     // ---------------------------------------------------------------------------------------------------- the world
 
     /// A root, a configuration, a key file and a database path that does not exist yet.
@@ -971,7 +916,7 @@ mod tests {
     }
 
     fn opts(dry_run: bool) -> ImplementOpts {
-        ImplementOpts { max: None, dry_run, ..Default::default() }
+        ImplementOpts { dry_run, ..Default::default() }
     }
 
     /// A Linear that answers the key's user and an empty list of issues.

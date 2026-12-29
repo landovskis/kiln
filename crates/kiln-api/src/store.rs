@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS catalog_projects (
     project TEXT NOT NULL,
     paused INTEGER NOT NULL,
     PRIMARY KEY (repo, project_id)
+);
+-- Whether each project is paused, and when that was last set. Unlike the catalog, no pass writes over a row.
+CREATE TABLE IF NOT EXISTS project_pauses (
+    project_id TEXT PRIMARY KEY,
+    paused INTEGER NOT NULL,
+    changed_at INTEGER NOT NULL
 );";
 
 /// Where every issue was, each time it was recorded.

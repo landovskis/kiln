@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Kiln workbench's front end into crates/kiln-workbench/dist (what `static_dir` in kiln-workbench.toml points at).
+# Builds the Kiln workbench's front end into crates/kiln-workbench/dist (what `[workbench] static_dir` in kiln.toml points at).
 set -euo pipefail
 
 cd "$(dirname "$0")/../crates/kiln-workbench"

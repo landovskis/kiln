@@ -51,6 +51,18 @@ impl Catalog {
         self.repos.iter().filter(|r| has(&r.repo) || r.product.as_deref() == Some(product)).map(|r| r.repo.clone()).collect()
     }
 
+    /// Every project once, in order of product, name and id: a product of several repositories has each project once
+    /// per repository.
+    pub fn listed_projects(&self) -> Vec<&CatalogProject> {
+        let mut listed: Vec<&CatalogProject> = Vec::new();
+        for p in &self.projects {
+            if !listed.iter().any(|l| l.project_id == p.project_id) {
+                listed.push(p);
+            }
+        }
+        listed
+    }
+
     pub fn project(&self, project_id: &str) -> Option<&CatalogProject> {
         self.projects.iter().find(|p| p.project_id == project_id)
     }
@@ -89,7 +101,14 @@ impl Reader {
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?;
-            let mut stmt = db.prepare("SELECT repo, project_id, product, project, paused FROM catalog_projects ORDER BY product, project, project_id")?;
+            // A stored pause beats the recorded one. A database made before pauses were stored has no table of them.
+            let has_pauses: bool =
+                db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_pauses')", params![], |r| r.get(0))?;
+            let (paused, join) =
+                if has_pauses { ("COALESCE(p.paused, c.paused)", "LEFT JOIN project_pauses p ON p.project_id = c.project_id") } else { ("c.paused", "") };
+            let mut stmt = db.prepare(&format!(
+                "SELECT c.repo, c.project_id, c.product, c.project, {paused} FROM catalog_projects c {join} ORDER BY c.product, c.project, c.project_id, c.repo"
+            ))?;
             let projects = stmt
                 .query_map(params![], |r| {
                     Ok(CatalogProject { repo: r.get(0)?, project_id: r.get(1)?, product: r.get(2)?, name: r.get(3)?, paused: r.get(4)? })
@@ -143,5 +162,39 @@ mod tests {
         assert_eq!(catalog.repos_of("Shop"), ["o/a", "o/b"]);
         assert_eq!(catalog.recorded_at(&catalog.repos_of("Shop")), None);
         assert_eq!(catalog.caps("Shop"), (4, 2), "a placeholder's caps are not the product's");
+    }
+
+    #[test]
+    fn a_stored_pause_beats_the_recorded_one() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::catalog_project(&db, "o/a", "p1", "Shop", "web", false);
+        testdb::catalog_project(&db, "o/a", "p2", "Shop", "cli", true);
+        db.execute("INSERT INTO project_pauses VALUES ('p1', 1, 100), ('p2', 0, 100)", []).unwrap();
+        let catalog = Reader::open(&dir.db()).catalog().unwrap();
+        assert_eq!(catalog.project("p1").map(|p| p.paused), Some(true));
+        assert_eq!(catalog.project("p2").map(|p| p.paused), Some(false));
+    }
+
+    #[test]
+    fn catalog_reads_a_database_without_the_pause_table() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::catalog_project(&db, "o/a", "p1", "Shop", "web", false);
+        testdb::catalog_project(&db, "o/a", "p2", "Shop", "cli", true);
+        db.execute_batch("DROP TABLE project_pauses").unwrap();
+        let catalog = Reader::open(&dir.db()).catalog().unwrap();
+        assert_eq!(catalog.project("p1").map(|p| p.paused), Some(false));
+        assert_eq!(catalog.project("p2").map(|p| p.paused), Some(true));
+    }
+
+    #[test]
+    fn a_project_its_repositories_disagree_on_is_listed_as_the_first_by_name_records_it() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        testdb::catalog_project(&db, "o/b", "p1", "Shop", "web", false);
+        testdb::catalog_project(&db, "o/a", "p1", "Shop", "web", true);
+        let catalog = Reader::open(&dir.db()).catalog().unwrap();
+        assert_eq!(catalog.listed_projects().iter().map(|p| (p.repo.as_str(), p.paused)).collect::<Vec<_>>(), [("o/a", true)]);
     }
 }

@@ -387,9 +387,6 @@ mod tests {
             let comments = self.comments.iter().find(|(i, _)| *i == id).map(|(_, c)| c.clone()).unwrap_or_default();
             Ok(WorkItemText { identifier: id.into(), title: String::new(), state: String::new(), description: String::new(), labels: vec![], comments })
         }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(vec![])
-        }
     }
 
     fn mv(at: i64, from: Option<&str>, to: &str) -> HistoryEvent {

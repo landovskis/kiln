@@ -23,9 +23,9 @@ fn candidates(cfg: &Config) -> Vec<LoopKind> {
     kinds
 }
 
-/// Which loops the daemon runs. A dry run runs every loop that is configured. A live daemon runs a loop only when `kiln <loop> once` would
-/// not refuse it: each loop's own refusal function decides, so the two cannot drift apart, and its first message line
-/// is the reason a loop is skipped.
+/// Which loops the daemon runs. A dry run runs every loop that is configured. A live daemon runs a loop only when the loop's own
+/// refusal function does not refuse it, so the two cannot drift apart; its first message line is the reason a loop is
+/// skipped.
 pub fn eligible_loops(cfg: &Config, dry_run: bool) -> Eligibility {
     let kinds = candidates(cfg);
     if dry_run {
@@ -56,10 +56,10 @@ pub fn eligible_loops_all(roots: &[(PathBuf, Config)], dry_run: bool) -> Eligibi
     out
 }
 
-/// Why `kiln <loop> once` would refuse to run live, by the loop's own check.
+/// Why the loop would refuse to run live, by its own check.
 fn refusal(kind: LoopKind, cfg: &Config) -> Result<(), String> {
     match kind {
-        // `--apply` is the live deploy pass.
+        // `true` asks for the live deploy pass.
         LoopKind::Deploy => crate::deploy_dry_run(cfg, true).map(|_| ()),
         LoopKind::Merge => crate::loops::merge_refusal(cfg, false),
         LoopKind::Intake => crate::intake_refusal(cfg, false),

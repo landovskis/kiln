@@ -119,6 +119,12 @@ impl Schedule {
         self.start_if(page.is_visible(), now)
     }
 
+    /// Something was changed at `now`: fetch at once, visible or not. A fetch already running may have been answered
+    /// before the change, so it is abandoned.
+    pub fn refresh(&mut self, now: i64) -> Ticket {
+        self.start(now)
+    }
+
     /// The fetch of `ticket` has finished, either way. True when its result is still wanted; false
     /// when it was abandoned (a newer fetch started), in which case nothing changes.
     pub fn finished(&mut self, ticket: Ticket) -> bool {
@@ -133,10 +139,14 @@ impl Schedule {
         if !visible || self.running.as_ref().is_some_and(|r| now - r.since <= FETCH_ABANDON_SECS) {
             return None;
         }
+        Some(self.start(now))
+    }
+
+    fn start(&mut self, now: i64) -> Ticket {
         self.generation += 1;
         let ticket = Ticket(self.generation);
         self.running = Some(Running { ticket, since: now });
-        Some(ticket)
+        ticket
     }
 }
 
@@ -269,6 +279,27 @@ mod tests {
         let stuck = schedule.on_tick(&FakePage(true), 100).unwrap();
         let again = schedule.on_visible(&FakePage(true), 100 + FETCH_ABANDON_SECS + 1);
         assert!(again.is_some_and(|t| t != stuck));
+    }
+
+    #[test]
+    fn a_refresh_fetches_at_once_and_drops_the_answer_of_the_fetch_it_overtakes() {
+        let mut schedule = Schedule::default();
+        // A poll sent before a change may answer with what was there before it.
+        let poll = schedule.on_tick(&FakePage(true), 100).unwrap();
+        let refresh = schedule.refresh(101);
+        assert!(!schedule.finished(poll));
+        assert!(schedule.on_tick(&FakePage(true), 102).is_none(), "the refresh is the fetch now running");
+        assert!(schedule.finished(refresh));
+    }
+
+    #[test]
+    fn only_the_newest_of_two_refreshes_counts() {
+        let mut schedule = Schedule::default();
+        // With nothing running, then over the refresh before it.
+        let first = schedule.refresh(100);
+        let second = schedule.refresh(100);
+        assert!(!schedule.finished(first));
+        assert!(schedule.finished(second));
     }
 
     #[test]

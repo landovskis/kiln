@@ -13,7 +13,7 @@ use kiln_core::station::Reply;
 use kiln_core::task::Stop;
 
 use crate::intake::pass::{STOP_LIMIT, STOP_LOGIN, is_bad_answer};
-use crate::intake::triage_cmd::run_result;
+use crate::intake::station_host::run_result;
 use crate::sandbox::Sandbox;
 use crate::sandbox::runner::{StationJob, StationMode, run_station};
 use crate::store::Store;

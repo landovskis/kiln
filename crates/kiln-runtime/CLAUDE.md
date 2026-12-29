@@ -1,21 +1,21 @@
 # `kiln-runtime`
 
-The `kiln-runtime` command and the daemon: the loops, their stations and gates. `src/` has one folder per feature; `main.rs` (the command line) is the only file beside them.
+The `kiln-runtime` daemon: the loops, their stations and gates. `src/` has one folder per feature; `main.rs` (the command line, which starts the daemon or runs `notify once` or `metrics`) is the only file beside them.
 New code goes in the folder of the feature that owns it.
 
 | Folder | Holds |
 | --- | --- |
-| `intake/` | the intake and plan loops: queue, triage station, pass; their rules (triage's and the plan's checks, the queue's ranking, the record texts) |
+| `intake/` | the intake and plan loops: queue, station host, pass; their rules (triage's and the plan's checks, the queue's ranking, the record texts) |
 | `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace; its rules (next step, station answers, acceptance, the import checks, the PR text) |
 | `ideate/` | the ideate loop: the station that proposes new issues, the check of its proposals, and the pass that files them in `Proposed` |
 | `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud; its rules (the merge plan, the per-PR gates, CI results) |
 | `notify/` | telling the person a work item waits for (assign, mention) and the reminders; `[notify]` settings; `kiln-runtime notify once` (also run by the plan loop's sweep); the reminder timing rule |
 | `metrics/` | `kiln-runtime metrics`: lead time, human wait, change failure and hand-backs per month from the tracker's history, stored in `metrics_months` for the workbench; the figures' rules |
 | `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup; its rule for whether a deploy went out |
-| `loops/` | the loops as plain functions, called by the commands and the daemon |
+| `loops/` | the loops as plain functions the daemon calls |
 | `daemon/` | the long-running process: queue, scheduler, webhooks, shutdown |
-| `shadow/` | the shadow pass and its status table |
-| `gates/` | the factory's gates as commands, and the sandbox branch code runs in |
+| `shadow/` | the shadow pass |
+| `gates/` | the factory's gates, and the sandbox branch code runs in |
 | `sandbox/` | the model stations' sandbox: runner, provisioning, scan, self-check |
 | `proxy/` | the credential proxy (`kiln-runtime proxy`): registry tunnel, provider forwarder, admin API and its client |
 | `git/` | git and GitHub |

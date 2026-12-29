@@ -228,9 +228,6 @@ pub(crate) mod testkit {
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Err(SourceError::NotFound(format!("no {id}")))
         }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(vec![])
-        }
     }
     impl TeamLister for Inert {
         fn list_team_work_items(&self, _: &str) -> Result<Vec<TeamWorkItem>, SourceError> {
@@ -288,9 +285,6 @@ pub(crate) mod testkit {
     impl WorkItemReader for Scripted {
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Ok(WorkItemText { identifier: id.into(), title: String::new(), state: String::new(), description: String::new(), labels: vec![], comments: vec![] })
-        }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(vec![])
         }
     }
     impl TeamLister for Scripted {
@@ -426,9 +420,6 @@ mod tests {
                 labels: vec![],
                 comments: self.reminders.clone(),
             })
-        }
-        fn recent_with_labels(&self, _: &str, _: &[String], _: usize) -> Result<Vec<WorkItemText>, SourceError> {
-            Ok(vec![])
         }
     }
     impl TeamLister for Fake {

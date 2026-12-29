@@ -116,7 +116,7 @@ impl PlaceName {
         }
     }
 
-    /// The coordinator's wording (`place_phrase` in `kiln/src/shadow/status.rs`).
+    /// The place in plain words.
     pub fn phrase(&self) -> String {
         match self {
             PlaceName::Closed => "closed".to_string(),

@@ -1,10 +1,12 @@
 //! A team's projects, found in Linear when a pass starts, so `kiln.toml` names the team and not each project's id.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::config::{self, Config, ProjectConfig};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::shared::source::{SecretString, SourceError};
+use crate::store::pauses::read_pauses;
 pub use kiln_core::tracker::ProjectLister;
 
 impl ProjectLister for LinearClient {
@@ -14,15 +16,31 @@ impl ProjectLister for LinearClient {
 }
 
 /// Adds the projects of every `[[products]]` team to `cfg.projects`. A project already listed under `[[projects]]` keeps its own
-/// entry. A name in `paused_projects` that matches no project of its team is refused: a typo must not leave a project
-/// running that was meant to be paused.
-pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister) -> Result<Config, String> {
+/// entry. A project with a value in `stored` (`store::pauses`) is paused or not as that says, whatever `kiln.toml` says.
+/// A name in `paused_projects` that matches no project of its team is refused while a project of that team has no stored
+/// value, as a typo must not leave it running when it was meant to be paused. Once all have one the file no longer
+/// decides anything, so the name is only warned about, until the team gets a project with no value.
+pub fn resolve(cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<String, bool>) -> Result<Config, String> {
+    resolve_warning(cfg, lister, stored, &mut |warning| eprintln!("{warning}"))
+}
+
+/// `resolve`, with each warning given to `warn`.
+fn resolve_warning(mut cfg: Config, lister: &dyn ProjectLister, stored: &HashMap<String, bool>, warn: &mut dyn FnMut(&str)) -> Result<Config, String> {
     let mut problems = Vec::new();
     for product in cfg.products.clone() {
         let found = lister.team_projects(&product.team).map_err(|e| format!("the projects of team {} cannot be read: {e}", product.team))?;
+        let all_stored = found.iter().all(|(id, _)| stored.contains_key(id));
         for wanted in &product.paused_projects {
             if !found.iter().any(|(_, name)| name.eq_ignore_ascii_case(wanted)) {
-                problems.push(format!("product {}: paused project {wanted} is not a project of that team", product.name));
+                let problem = format!("product {}: paused project {wanted} is not a project of that team; correct paused_projects in kiln.toml", product.name);
+                if all_stored {
+                    warn(&format!(
+                        "warning: {problem}, or Kiln will refuse to run once a new project appears in team {}, until kiln.toml is fixed",
+                        product.team
+                    ));
+                } else {
+                    problems.push(problem);
+                }
             }
         }
         for (id, name) in found {
@@ -33,7 +51,17 @@ pub fn resolve(mut cfg: Config, lister: &dyn ProjectLister) -> Result<Config, St
             cfg.projects.push(ProjectConfig { name, tracker_project_id: id, team: product.team.clone(), paused });
         }
     }
+    apply_pauses(&mut cfg.projects, stored);
     if problems.is_empty() { Ok(cfg) } else { Err(problems.join("\n")) }
+}
+
+/// Sets `paused` on every project that has a stored value.
+fn apply_pauses(projects: &mut [ProjectConfig], stored: &HashMap<String, bool>) {
+    for project in projects {
+        if let Some(paused) = stored.get(&project.tracker_project_id) {
+            project.paused = *paused;
+        }
+    }
 }
 
 /// `config::load`; with a `[workspace]` the products that list the clone's own repository only, its worktrees beside its main checkout.
@@ -58,15 +86,18 @@ fn prepare(root: &Path, kiln_toml: &Path) -> Result<Config, String> {
 /// Builds the lister of a pass from its configuration.
 pub type MakeLister<'a> = dyn Fn(&Config) -> Result<Box<dyn ProjectLister>, String> + 'a;
 
-/// `prepare`, then the products' teams' projects from the lister `make` builds. With no `[[products]]` `make` is not called, so
-/// nothing is asked of Linear and no token file is read.
+/// `prepare`, then the products' teams' projects from the lister `make` builds, each paused as the database says when it
+/// says. A database that cannot be read refuses the load. With no `[[products]]` `make` is not called, so nothing is
+/// asked of Linear and no token file is read.
 pub fn load_with(root: &Path, kiln_toml: &Path, make: &MakeLister) -> Result<Config, String> {
-    let cfg = prepare(root, kiln_toml)?;
+    let mut cfg = prepare(root, kiln_toml)?;
+    let stored = read_pauses(&cfg.db_path).map_err(|e| e.to_string())?;
     if cfg.products.is_empty() {
+        apply_pauses(&mut cfg.projects, &stored);
         return Ok(cfg);
     }
     let lister = make(&cfg)?;
-    resolve(cfg, lister.as_ref())
+    resolve(cfg, lister.as_ref(), &stored)
 }
 
 /// `config::load`, then the products' teams' projects from the real Linear.
@@ -108,7 +139,7 @@ mod tests {
 
     #[test]
     fn every_project_of_the_team_runs_unless_named_paused() {
-        let cfg = resolve(with_product(&["docs"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")])).unwrap();
+        let cfg = resolve(with_product(&["docs"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")]), &HashMap::new()).unwrap();
         let got: Vec<_> = cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.name.as_str(), p.team.as_str(), p.paused)).collect();
         assert_eq!(got, [("p1", "CityLoom", "Cityloom", false), ("p2", "Docs", "Cityloom", true)], "a paused name matches in any case");
     }
@@ -117,21 +148,96 @@ mod tests {
     fn a_project_listed_by_hand_keeps_its_own_entry() {
         let mut cfg = with_product(&[]);
         cfg.projects = vec![crate::shared::testutil::project("p1", true)];
-        let cfg = resolve(cfg, &found(&[("p1", "CityLoom"), ("p2", "Other")])).unwrap();
+        let cfg = resolve(cfg, &found(&[("p1", "CityLoom"), ("p2", "Other")]), &HashMap::new()).unwrap();
         assert_eq!(cfg.projects.len(), 2);
         assert!(cfg.projects[0].paused && cfg.projects[0].name == "name-p1", "the hand-written entry is untouched");
     }
 
     #[test]
     fn a_paused_name_that_matches_nothing_is_refused() {
-        let err = resolve(with_product(&["Dcos"]), &found(&[("p2", "Docs")])).unwrap_err();
+        let err = resolve(with_product(&["Dcos"]), &found(&[("p2", "Docs")]), &HashMap::new()).unwrap_err();
         assert!(err.contains("paused project Dcos is not a project of that team"), "{err}");
     }
 
     #[test]
     fn a_linear_failure_stops_the_pass_instead_of_using_an_old_list() {
-        let err = resolve(with_product(&[]), &Fake(Err("down".into()))).unwrap_err();
+        let err = resolve(with_product(&[]), &Fake(Err("down".into())), &HashMap::new()).unwrap_err();
         assert!(err.contains("projects of team Cityloom cannot be read") && err.contains("down"), "{err}");
+    }
+
+    fn stored(rows: &[(&str, bool)]) -> HashMap<String, bool> {
+        rows.iter().map(|(id, paused)| (id.to_string(), *paused)).collect()
+    }
+
+    #[test]
+    fn a_stored_pause_beats_the_file() {
+        let cfg = resolve(with_product(&["Docs"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")]), &stored(&[("p1", true), ("p2", false)])).unwrap();
+        let got: Vec<_> = cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.paused)).collect();
+        assert_eq!(got, [("p1", true), ("p2", false)]);
+    }
+
+    #[test]
+    fn an_unmatched_name_is_refused_while_a_project_has_no_row() {
+        let err = resolve(with_product(&["Dcos"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")]), &stored(&[("p1", false)])).unwrap_err();
+        assert!(err.contains("Dcos") && err.contains("kiln.toml"), "{err}");
+    }
+
+    #[test]
+    fn an_unmatched_name_is_only_a_warning_once_all_have_rows() {
+        let rows = stored(&[("p1", false), ("p2", true)]);
+        let cfg = resolve(with_product(&["Dcos"]), &found(&[("p1", "CityLoom"), ("p2", "Docs")]), &rows).unwrap();
+        assert_eq!(cfg.projects.len(), 2);
+    }
+
+    #[test]
+    fn the_warning_says_a_new_project_will_make_kiln_refuse() {
+        let mut said = Vec::new();
+        let rows = stored(&[("p1", false)]);
+        resolve_warning(with_product(&["Dcos"]), &found(&[("p1", "CityLoom")]), &rows, &mut |w| said.push(w.to_string())).unwrap();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("warning: ") && said[0].contains("paused project Dcos"), "{said:?}");
+        assert!(said[0].contains("refuse to run once a new project appears in team Cityloom") && said[0].contains("until kiln.toml is fixed"), "{said:?}");
+    }
+
+    /// A kiln.toml with one hand-written project `p1`, not paused, no `[[products]]`, and its database at `db`.
+    fn by_hand(dir: &tempfile::TempDir, toml: &Path, db: &Path) {
+        let body = std::fs::read_to_string(toml).unwrap();
+        let body = body.split("[[products]]").next().unwrap().replace("[workspace]", "");
+        let body = body.replace(&format!("dir = \"{}\"\n", dir.path().join("ws").display()), "").replace("/var/t.db", &db.display().to_string());
+        let project = "[[projects]]\nname = \"p\"\ntracker_project_id = \"p1\"\nteam = \"T\"\npaused = false\n";
+        std::fs::write(toml, format!("factory_dir = \"{}\"\n{body}{project}", dir.path().join("factory").display())).unwrap();
+    }
+
+    #[test]
+    fn a_stored_pause_applies_to_a_hand_written_project() {
+        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
+        let db = dir.path().join("t.db");
+        by_hand(&dir, &toml, &db);
+        crate::store::Store::open(&db).unwrap().seed_pauses(&[crate::shared::testutil::project("p1", true)], 1).unwrap();
+        let cfg = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &|_| panic!("no product: no lister")).unwrap();
+        assert_eq!(cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.paused)).collect::<Vec<_>>(), [("p1", true)]);
+    }
+
+    #[test]
+    fn a_stored_pause_applies_to_a_products_project() {
+        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
+        let db = dir.path().join("t.db");
+        let body = std::fs::read_to_string(&toml).unwrap().replace("/var/t.db", &db.display().to_string());
+        std::fs::write(&toml, body).unwrap();
+        crate::store::Store::open(&db).unwrap().seed_pauses(&[crate::shared::testutil::project("p1", true)], 1).unwrap();
+        let cfg = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[("p1", "P")]))).unwrap();
+        assert_eq!(cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.paused)).collect::<Vec<_>>(), [("p1", true)]);
+    }
+
+    #[test]
+    fn an_unreadable_database_refuses_the_load() {
+        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
+        let db = dir.path().join("t.db");
+        std::fs::write(&db, b"not a database").unwrap();
+        let body = std::fs::read_to_string(&toml).unwrap().replace("/var/t.db", &db.display().to_string());
+        std::fs::write(&toml, body).unwrap();
+        let err = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[("p1", "P")]))).unwrap_err();
+        assert!(err.contains("cannot be read") && err.contains("t.db"), "{err}");
     }
 
     /// A `load_with` factory that hands out `fake`.

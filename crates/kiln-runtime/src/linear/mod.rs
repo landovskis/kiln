@@ -324,38 +324,6 @@ impl IssueReader for LinearClient {
             None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
         }
     }
-
-    fn recent_with_labels(&self, team: &str, labels: &[String], limit: usize) -> Result<Vec<IssueText>, SourceError> {
-        let mut issues = Vec::new();
-        if limit == 0 {
-            return Ok(issues);
-        }
-        let size = limit.min(PAGE as usize);
-        let query = format!(
-            "query($team: String!, $labels: [String!], $after: String) {{ \
-             issues(first: {size}, after: $after, orderBy: createdAt, filter: {{ team: {{ name: {{ eq: $team }} }}, labels: {{ name: {{ in: $labels }} }} }}) {{ \
-             nodes {{ {TEXT_FIELDS} comments(first: {PAGE}) {{ {COMMENT_FIELDS} }} }} pageInfo {{ hasNextPage endCursor }} }} }}"
-        );
-        let mut after: Option<String> = None;
-        for pages in 1.. {
-            let data = self.query(&query, json!({ "team": team, "labels": labels, "after": after }))?;
-            let page = data.get("issues").ok_or_else(|| missing("issues"))?;
-            for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| missing("issues.nodes"))? {
-                if issues.len() == limit {
-                    return Ok(issues);
-                }
-                issues.push(self.issue_text(node)?);
-            }
-            if issues.len() == limit {
-                return Ok(issues);
-            }
-            match next_cursor(page, after.as_deref(), pages)? {
-                Some(c) => after = Some(c),
-                None => break,
-            }
-        }
-        Ok(issues)
-    }
 }
 
 impl LinearClient {
@@ -422,9 +390,13 @@ fn label_names(node: &Value) -> Vec<String> {
     node.pointer("/labels/nodes").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("name")?.as_str().map(str::to_string)).collect()
 }
 
+fn has_sub_issues(node: &Value) -> Result<bool, SourceError> {
+    let nodes = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
+    Ok(!nodes.is_empty())
+}
+
 fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
     let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string).ok_or_else(|| missing(p));
-    let sub_issues = node.get(SUB_ISSUES_FIELD).and_then(|c| c.get("nodes")).and_then(Value::as_array).ok_or_else(|| missing(SUB_ISSUES_FIELD))?;
     let relations = node.get(RELATIONS_FIELD).ok_or_else(|| missing(RELATIONS_FIELD))?;
     let mut open_blockers = Vec::new();
     // More relations than one page: the rest are unread, so the pass fails closed.
@@ -454,7 +426,7 @@ fn candidate_of(node: &Value) -> Result<Candidate, SourceError> {
         labels: label_names(node),
         project_id: node.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
         created_at: parse_time(&text("/createdAt")?)?,
-        has_sub_issues: !sub_issues.is_empty(),
+        has_sub_issues: has_sub_issues(node)?,
         open_blockers,
         unreadable_blocker,
     })
@@ -471,7 +443,8 @@ impl QueueSource for LinearClient {
     }
 
     fn working_items(&self, team: &str, working_state: &str) -> Result<Vec<WorkingIssue>, SourceError> {
-        let nodes = self.issues_in_state(team, working_state, "identifier branchName labels { nodes { name } } project { id }")?;
+        let fields = format!("identifier branchName labels {{ nodes {{ name }} }} project {{ id }} {SUB_ISSUES_FIELD}(first: 1) {{ nodes {{ id }} }}");
+        let nodes = self.issues_in_state(team, working_state, &fields)?;
         nodes
             .iter()
             .map(|n| {
@@ -481,6 +454,7 @@ impl QueueSource for LinearClient {
                     branch: text("branchName")?,
                     labels: label_names(n),
                     project_id: n.pointer("/project/id").and_then(Value::as_str).map(str::to_string),
+                    has_sub_issues: has_sub_issues(n)?,
                 })
             })
             .collect()
@@ -897,11 +871,25 @@ mod tests {
     fn working_issues_carry_their_branch_and_labels() {
         let url = serve(|_, req| {
             assert_eq!(req["variables"]["state"], "In Progress");
-            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}});
-            (200, page(vec![node], None))
+            assert!(req["query"].as_str().unwrap().contains("children(first: 1)"), "the count needs the sub-issues");
+            let node = json!({"identifier": "CLM-5", "branchName": "alex/clm-5", "labels": {"nodes": [{"name": "S-blocked"}]}, "children": {"nodes": []}});
+            let parent = json!({"identifier": "CLM-6", "branchName": "alex/clm-6", "labels": {"nodes": []}, "children": {"nodes": [{"id": "c"}]}});
+            (200, page(vec![node, parent], None))
         });
         let got = client(url).working_items("Cityloom", "In Progress").unwrap();
-        assert_eq!(got, [WorkingIssue { identifier: "CLM-5".into(), branch: "alex/clm-5".into(), labels: vec!["S-blocked".into()], project_id: None }]);
+        assert_eq!(
+            got,
+            [
+                WorkingIssue {
+                    identifier: "CLM-5".into(),
+                    branch: "alex/clm-5".into(),
+                    labels: vec!["S-blocked".into()],
+                    project_id: None,
+                    has_sub_issues: false
+                },
+                WorkingIssue { identifier: "CLM-6".into(), branch: "alex/clm-6".into(), labels: vec![], project_id: None, has_sub_issues: true },
+            ]
+        );
     }
 
     #[test]
@@ -1102,43 +1090,5 @@ mod tests {
         assert_eq!(client(url).work_item("CLM-7").unwrap().description, "");
         let url = serve(|_, _| (200, json!({"data": {"issue": null}}).to_string()));
         assert!(matches!(client(url).work_item("CLM-404"), Err(SourceError::Malformed(m)) if m.contains("CLM-404")));
-    }
-
-    #[test]
-    fn recent_issues_with_the_labels_are_paged_and_cut_at_the_limit() {
-        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = calls.clone();
-        let url = serve(move |_, req| {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let query = req["query"].as_str().unwrap();
-            assert!(query.trim_start().starts_with("query") && !query.contains("mutation"), "{query}");
-            assert!(
-                query.contains("orderBy: createdAt") && query.contains("labels: { name: { in: $labels } }") && query.contains("team: { name: { eq: $team } }"),
-                "{query}"
-            );
-            let vars = &req["variables"];
-            assert_eq!((vars["team"].as_str(), &vars["labels"]), (Some("Cityloom"), &json!(["a", "b", "c"])));
-            let page = |from: usize, next: Option<&str>| {
-                let nodes: Vec<Value> = (from..from + 2).map(|n| text_node(n, &["a"], one_page(vec![comment(n)]))).collect();
-                json!({"data": {"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}}})
-            };
-            let answer = match vars["after"].as_str() {
-                None => page(10, Some("p1")),
-                Some("p1") => page(8, Some("p2")),
-                other => panic!("a third page was asked for ({other:?}): the limit was reached"),
-            };
-            (200, answer.to_string())
-        });
-        let issues = client(url).recent_with_labels("Cityloom", &["a".into(), "b".into(), "c".into()], 3).unwrap();
-        let ids: Vec<&str> = issues.iter().map(|i| i.identifier.as_str()).collect();
-        assert_eq!(ids, ["CLM-10", "CLM-11", "CLM-8"]);
-        assert_eq!(issues[0].comments.len(), 1);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn a_limit_of_zero_asks_for_nothing() {
-        let url = serve(|_, _| panic!("no request is made for a limit of 0"));
-        assert!(client(url).recent_with_labels("Cityloom", &["a".into()], 0).unwrap().is_empty());
     }
 }

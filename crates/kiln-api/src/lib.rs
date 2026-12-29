@@ -8,6 +8,7 @@ pub mod judging;
 pub mod overview;
 pub mod pipeline;
 pub mod place;
+pub mod projects;
 pub mod run;
 pub mod store;
 
@@ -19,6 +20,7 @@ pub use judging::*;
 pub use overview::*;
 pub use pipeline::*;
 pub use place::*;
+pub use projects::*;
 pub use run::*;
 
 use serde::{Deserialize, Serialize};
@@ -284,5 +286,12 @@ mod tests {
             });
         }
         round_trips(ApiError { error: "nope".into() });
+        round_trips(Projects { projects: vec![ProjectRow { id: "p1".into(), name: "web".into(), product: "Shop".into(), paused: true }] });
+        round_trips(PauseState { paused: true });
+    }
+
+    #[test]
+    fn a_pause_state_with_an_unknown_field_is_refused() {
+        assert!(serde_json::from_str::<PauseState>(r#"{"paused":true,"project":"p1"}"#).is_err());
     }
 }
