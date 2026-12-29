@@ -746,7 +746,7 @@ impl ReviewReads for Idle {
 }
 
 impl FaultsCheck for Idle {
-    fn check(&self, _: &str, _: bool) -> FaultsOutcome {
+    fn check(&self, _: &str) -> FaultsOutcome {
         FaultsOutcome::Unavailable(IDLE.to_string())
     }
 }

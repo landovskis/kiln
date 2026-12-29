@@ -15,7 +15,7 @@
 //! - The `tests` record holds the full report, the notes and the issues filed; the PR's Proof table lists test -> fault caught
 //!   and its Unknowns the faults nothing caught, those that were not run or gave no verdict, and the bugs filed.
 
-use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, parse_reply};
 use kiln_core::facts::IssueFacts;
 use kiln_core::record::Record;
 use kiln_core::station::Reply;
@@ -414,7 +414,7 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     if old.is_err() || old != new {
         return hand("The planner's revised plan changes more than its ## Faults, which is all it may replace.");
     }
-    match env.faults.check(&plan, has_browser_test(&plan)) {
+    match env.faults.check(&plan) {
         FaultsOutcome::Passed => {}
         FaultsOutcome::Failed(report) => {
             return hand(&format!("The planner's new faults fail the faults gate:\n{report}"));

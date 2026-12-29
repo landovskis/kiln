@@ -632,7 +632,7 @@ impl AcceptGates for World {
 }
 
 impl kiln_core::faults::FaultsCheck for World {
-    fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
+    fn check(&self, plan: &str) -> FaultsOutcome {
         self.call("faults_check");
         self.plan_checked.borrow_mut().push(plan.to_string());
         self.s.borrow_mut().faults.pop_front().unwrap_or(FaultsOutcome::Passed)

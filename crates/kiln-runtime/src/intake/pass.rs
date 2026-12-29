@@ -10,7 +10,7 @@ use kiln_core::task::Stop;
 use std::path::Path;
 
 use crate::intake::intake_text::{self, handed_back, parse_feasible, triage_feasible};
-use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test, parse_reply};
+use crate::intake::plan_check::{Reply as PlanReply, check_plan, parse_reply};
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
 use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
@@ -284,7 +284,7 @@ fn check_reply(env: &IntakeEnv, flow: Flow, reply: &str) -> Checked {
                 text: "tests-flow plans for a secondary repository are not supported yet".to_string(),
             };
         }
-        match env.faults.check(&plan, has_browser_test(&plan)) {
+        match env.faults.check(&plan) {
             FaultsOutcome::Passed => {}
             FaultsOutcome::Failed(report) => return Checked::Problems(vec![report]),
             FaultsOutcome::NeedsSetup(command) => {
@@ -1085,7 +1085,7 @@ mod tests {
     struct NoFaults;
 
     impl FaultsCheck for NoFaults {
-        fn check(&self, _: &str, _: bool) -> FaultsOutcome {
+        fn check(&self, _: &str) -> FaultsOutcome {
             panic!("the faults check was called")
         }
     }
@@ -1568,7 +1568,7 @@ mod tests {
 
     struct FakeFaults {
         answers: RefCell<VecDeque<FaultsOutcome>>,
-        calls: RefCell<Vec<(String, bool)>>,
+        calls: RefCell<Vec<String>>,
     }
 
     impl FakeFaults {
@@ -1578,8 +1578,8 @@ mod tests {
     }
 
     impl FaultsCheck for FakeFaults {
-        fn check(&self, plan: &str, browser: bool) -> FaultsOutcome {
-            self.calls.borrow_mut().push((plan.to_string(), browser));
+        fn check(&self, plan: &str) -> FaultsOutcome {
+            self.calls.borrow_mut().push(plan.to_string());
             self.answers.borrow_mut().pop_front().expect("an unscripted faults call")
         }
     }

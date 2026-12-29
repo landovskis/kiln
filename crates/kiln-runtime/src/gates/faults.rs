@@ -25,8 +25,7 @@ pub struct GateFaults<'a> {
 }
 
 impl FaultsCheck for GateFaults<'_> {
-    /// `browser` is not passed on: the Bazel proof cannot run browser tests, and the plan check refuses such plans first.
-    fn check(&self, plan: &str, _browser: bool) -> FaultsOutcome {
+    fn check(&self, plan: &str) -> FaultsOutcome {
         let file = match write_plan(&self.scratch, plan) {
             Ok(file) => file,
             Err(why) => return FaultsOutcome::Unavailable(why),
@@ -136,25 +135,25 @@ mod tests {
         }
     }
 
-    fn run_with(fake: &Fake, browser: bool) -> FaultsOutcome {
+    fn run_with(fake: &Fake) -> FaultsOutcome {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         std::fs::create_dir(&clone).unwrap();
         let gate = GateFaults { runner: fake, factory: "/f".into(), clone, scratch: dir.path().join("scratch") };
-        gate.check("## Faults\n", browser)
+        gate.check("## Faults\n")
     }
 
     #[test]
     fn exit_0_is_passed() {
-        assert_eq!(run_with(&Fake::exit(0, "ok"), false), FaultsOutcome::Passed);
+        assert_eq!(run_with(&Fake::exit(0, "ok")), FaultsOutcome::Passed);
     }
 
     #[test]
     fn exit_1_is_failed_with_the_report() {
-        assert_eq!(run_with(&Fake::exit(1, "problem: a survived"), false), FaultsOutcome::Failed("problem: a survived".to_string()));
+        assert_eq!(run_with(&Fake::exit(1, "problem: a survived")), FaultsOutcome::Failed("problem: a survived".to_string()));
         // Multi-byte characters across the cut point: a byte-slicing cut would panic or split one.
         let long = format!("{}{}", "é✓".repeat(3000), "end");
-        let FaultsOutcome::Failed(cut) = run_with(&Fake::exit(1, &long), false) else { panic!() };
+        let FaultsOutcome::Failed(cut) = run_with(&Fake::exit(1, &long)) else { panic!() };
         assert_eq!(cut.chars().count(), REPORT_LIMIT);
         assert!(cut.starts_with("é✓é✓") && !cut.contains("end"));
     }
@@ -162,7 +161,7 @@ mod tests {
     #[test]
     fn exit_1_with_no_report_is_unavailable() {
         for stdout in ["", "  \n\t"] {
-            assert_eq!(run_with(&Fake::exit(1, stdout), false), FaultsOutcome::Unavailable("the faults gate produced no report".to_string()));
+            assert_eq!(run_with(&Fake::exit(1, stdout)), FaultsOutcome::Unavailable("the faults gate produced no report".to_string()));
         }
     }
 
@@ -176,7 +175,7 @@ mod tests {
             format!("REFUSED faults gate: `cargo mutants --list` exited 101: is cargo-mutants 27.1.0 installed? in the main checkout, run `{install}`"),
         ];
         for text in texts {
-            assert_eq!(run_with(&Fake::exit(2, &text), false), FaultsOutcome::NeedsSetup(DEFAULT_SETUP.to_string()), "{text}");
+            assert_eq!(run_with(&Fake::exit(2, &text)), FaultsOutcome::NeedsSetup(DEFAULT_SETUP.to_string()), "{text}");
         }
     }
 
@@ -192,40 +191,40 @@ mod tests {
             "REFUSED faults gate: cargo-mutants 27.1.0 is odd",
         ];
         for text in attacks {
-            let outcome = run_with(&Fake::exit(2, text), false);
+            let outcome = run_with(&Fake::exit(2, text));
             assert!(matches!(outcome, FaultsOutcome::Unavailable(_)), "{text}: {outcome:?}");
         }
     }
 
     #[test]
     fn another_refusal_is_unavailable() {
-        let FaultsOutcome::Unavailable(why) = run_with(&Fake::exit(2, "REFUSED faults gate: a fault is left by a stopped run"), false) else { panic!() };
+        let FaultsOutcome::Unavailable(why) = run_with(&Fake::exit(2, "REFUSED faults gate: a fault is left by a stopped run")) else { panic!() };
         assert!(!why.contains("stopped run"));
-        let FaultsOutcome::Unavailable(_) = run_with(&Fake::exit(2, "cargo-mutants is not at, but nobody refused"), false) else { panic!() };
+        let FaultsOutcome::Unavailable(_) = run_with(&Fake::exit(2, "cargo-mutants is not at, but nobody refused")) else { panic!() };
     }
 
     #[test]
     fn an_unknown_exit_is_unavailable() {
-        assert!(matches!(run_with(&Fake::exit(3, "boom"), false), FaultsOutcome::Unavailable(_)));
-        assert!(matches!(run_with(&Fake::exit(-1, ""), false), FaultsOutcome::Unavailable(_)));
+        assert!(matches!(run_with(&Fake::exit(3, "boom")), FaultsOutcome::Unavailable(_)));
+        assert!(matches!(run_with(&Fake::exit(-1, "")), FaultsOutcome::Unavailable(_)));
     }
 
     #[test]
     fn a_timeout_is_unavailable() {
-        assert!(matches!(run_with(&Fake::answering(Err(SandboxError::TimedOut)), false), FaultsOutcome::Unavailable(_)));
-        assert!(matches!(run_with(&Fake::answering(Err(SandboxError::Failed("no python3".into()))), false), FaultsOutcome::Unavailable(_)));
+        assert!(matches!(run_with(&Fake::answering(Err(SandboxError::TimedOut))), FaultsOutcome::Unavailable(_)));
+        assert!(matches!(run_with(&Fake::answering(Err(SandboxError::Failed("no python3".into())))), FaultsOutcome::Unavailable(_)));
     }
 
     #[test]
-    fn the_plan_file_is_outside_the_clone_and_browser_adds_no_flag() {
+    fn the_plan_file_is_outside_the_clone_and_no_flag_is_added() {
         let dir = tempfile::tempdir().unwrap();
         let clone = dir.path().join("clone");
         let scratch = dir.path().join("scratch");
         std::fs::create_dir(&clone).unwrap();
         let fake = Fake::exit(0, "");
         let gate = GateFaults { runner: &fake, factory: "/f".into(), clone: clone.clone(), scratch: scratch.clone() };
-        gate.check("the plan text", false);
-        gate.check("the plan text", true);
+        gate.check("the plan text");
+        gate.check("the plan text");
         let calls = fake.calls.borrow();
         let (program, args, stdin) = &calls[0];
         assert_eq!(program, "python3");
@@ -257,11 +256,11 @@ mod tests {
         let gate = GateFaults { runner: &fake, factory: "/f".into(), clone: clone.clone(), scratch: dir.path().join("scratch") };
 
         // Nothing is linked in, and what is there is neither replaced nor a reason to refuse.
-        assert_eq!(gate.check("p", false), FaultsOutcome::Passed);
+        assert_eq!(gate.check("p"), FaultsOutcome::Passed);
         assert!(std::fs::symlink_metadata(clone.join(".tools")).is_err());
         std::fs::create_dir(clone.join(".tools")).unwrap();
         std::fs::write(clone.join(".tools/keep"), "x").unwrap();
-        assert_eq!(gate.check("p", false), FaultsOutcome::Passed);
+        assert_eq!(gate.check("p"), FaultsOutcome::Passed);
         assert!(clone.join(".tools/keep").exists());
     }
 }
