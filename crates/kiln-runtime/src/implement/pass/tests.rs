@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WriterDone};
+use crate::implement::answers::{Bug, Finding as AnswerFinding, Proof, TestWriterDone, WalkthroughAnswer, WriterDone};
 use crate::implement::code_answers::{ImplementAnswer, ImplementDone, RedAnswer, RedDone};
 use kiln_core::approval::Review;
 use kiln_core::facts::{IssueKey, PrFacts, WorktreeFacts};
@@ -33,6 +33,33 @@ fn sha(n: u32) -> String {
 
 fn pass_answer() -> ReviewerAnswer {
     ReviewerAnswer { verdict: ReviewVerdict::Pass, findings: vec![], test_notes: "reads well".into(), changes_stored_data: false }
+}
+
+const WALKTHROUGH: &str = "## What changed\n- the page\n\n## Evidence\n- the screenshot";
+
+fn walkthrough_answer() -> WalkthroughAnswer {
+    WalkthroughAnswer { walkthrough: WALKTHROUGH.into() }
+}
+
+/// What a pass writes to move a PR whose head is `head` to review: its walkthrough (the PR comment, then the record), the move,
+/// and the notification of the pull gate's person (`Rig::new` has one).
+fn to_review(head: &str) -> Vec<String> {
+    vec![
+        format!("pr comment walkthrough for {head}\n\n{WALKTHROUGH}\n"),
+        format!("comment **Factory \u{b7} walkthrough** `{head}`"),
+        "state In Review".to_string(),
+        "assign ada@example.com".to_string(),
+        "mention ada@example.com".to_string(),
+    ]
+}
+
+/// `writes` as the kill sweeps compare them: a walkthrough comment posted again (a pass killed between it and its record does) taken out
+/// once, and the pull gate's notification left out (a pass killed between the move to review and the notification loses it: it is
+/// best-effort, and the reminders find the work item later; `review_move` says so on its own).
+fn settled(mut writes: Vec<String>) -> Vec<String> {
+    writes.dedup_by(|a, b| a.starts_with("pr comment walkthrough for ") && a == b);
+    writes.retain(|w| w != "assign ada@example.com" && w != "mention ada@example.com");
+    writes
 }
 
 fn findings_answer() -> ReviewerAnswer {
@@ -89,6 +116,8 @@ struct State {
     writers: VecDeque<Reply<Written<WriterAnswer>>>,
     reviewers: VecDeque<Reply<ReviewerAnswer>>,
     evidence: VecDeque<Reply<EvidenceAnswer>>,
+    /// The walkthrough station's replies, in turn; a valid walkthrough when none is left.
+    walkthroughs: VecDeque<Reply<WalkthroughAnswer>>,
     captures: VecDeque<Result<Captured, CaptureError>>,
     head_lie: bool,
     // The tests flow.
@@ -165,6 +194,8 @@ struct World {
     problems_seen: RefCell<Vec<Option<String>>>,
     /// The round and the gate report each reviewer call was given.
     reviewer_seen: RefCell<Vec<(u32, String)>>,
+    /// The attempt each walkthrough call was given.
+    walkthrough_seen: RefCell<Vec<u32>>,
     prepared: RefCell<Vec<u32>>,
     /// Runs when the merge station answers `Ready`: what changes in the world between that answer and the pass's fresh reads.
     on_ready: RefCell<Option<Hook>>,
@@ -272,6 +303,7 @@ impl World {
             gate_reqs: RefCell::default(),
             problems_seen: RefCell::default(),
             reviewer_seen: RefCell::default(),
+            walkthrough_seen: RefCell::default(),
             prepared: RefCell::default(),
             on_ready: RefCell::default(),
             nwrites: Cell::new(0),
@@ -523,6 +555,12 @@ impl ImplementStations for World {
         self.call("reviewer");
         self.reviewer_seen.borrow_mut().push((k, report.to_string()));
         self.s.borrow_mut().reviewers.pop_front().unwrap_or(Reply::Done(pass_answer()))
+    }
+
+    fn walkthrough(&self, _: &Brief, k: u32) -> Reply<WalkthroughAnswer> {
+        self.call("walkthrough");
+        self.walkthrough_seen.borrow_mut().push(k);
+        self.s.borrow_mut().walkthroughs.pop_front().unwrap_or(Reply::Done(walkthrough_answer()))
     }
 
     fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
@@ -817,6 +855,13 @@ impl Publisher for World {
         Ok(())
     }
 
+    fn post_pr_comment(&self, pr: u64, body: &str) -> Result<(), String> {
+        assert_eq!(pr, 9);
+        self.write(&format!("pr comment {body}"))?;
+        self.after_write();
+        Ok(())
+    }
+
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError> {
         assert_eq!(number, 9);
         let held = self.s.borrow().body_extra.clone();
@@ -998,6 +1043,8 @@ impl Rig {
         cfg.needs_review_label = "S-needs-review".into();
         cfg.needs_setup_label = "S-needs-setup".into();
         cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: None });
+        // A move to review tells the person of the pull gate; the other gates have none here, so a hand-back tells no one.
+        cfg.notify = Ok(crate::notify::config::NotifyConfig { pull: Some("ada@example.com".into()), ..Default::default() });
         cfg.implement = Ok(ImplementConfig {
             enabled: true,
             scratch_dir: tmp.path().join("scratch"),

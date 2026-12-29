@@ -11,7 +11,7 @@
 //! checks, a head that moved, the evidence's link, a person's change request, a `deferred` record, a wait label), a hand-back
 //! for what a person must look at (a PR that is closed or not the App's).
 
-use crate::implement::rules::green_at;
+use crate::implement::rules::{green_at, walkthrough_at};
 use kiln_core::approval::{Review, changes_requested};
 
 use super::*;
@@ -104,10 +104,45 @@ pub(super) fn ready(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<Next, En
     {
         return Ok(next);
     }
+    // The guided walkthrough of this head is on the PR before the person is asked to look at it.
+    let (now, _) = read_facts(env, cx.raw).map_err(End::Failed)?;
+    if !walkthrough_at(&now, env.trust, &head) {
+        walkthrough(env, cx, pr)?;
+    }
     interrupted(env)?;
     let review = &env.cfg.place.review;
     env.writer.set_state(id, review).map_err(|e| End::Failed(format!("{id} could not be moved to {review}: {e}")))?;
+    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::Pull)).map_err(End::Failed)?;
     Ok(Next::Moved(format!("moved to {review}; PR #{} waits for the merge loop", pr.number)))
+}
+
+/// The walkthrough station's answer for the head, posted as a comment on the PR, then the record that says it was. The comment's
+/// first line is `walkthrough for <sha>`. A pass killed between the two posts the comment again next time: a known, bounded
+/// duplicate (one more comment, which the line above lets a reader see), never a second record. A walkthrough the station cannot
+/// give twice is a hand-back, as for any station.
+fn walkthrough(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<(), End> {
+    let id = cx.id;
+    interrupted(env)?;
+    let brief = cx.brief();
+    let mut attempt = 0;
+    let answer = ask(env, id, "walkthrough", || {
+        attempt += 1;
+        env.stations.walkthrough(&brief, attempt)
+    })?;
+    interrupted(env)?;
+    env.pubr
+        .post_pr_comment(pr.number, &implement_text::walkthrough_comment(&cx.head, &answer.walkthrough))
+        .map_err(|e| End::Failed(format!("the walkthrough could not be posted on PR #{}: {e}", pr.number)))?;
+    // Not interrupted between the two posts: the record is what stops the next pass writing the comment again.
+    let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;
+    let recorded =
+        now.comments.iter().filter_map(parse_record).any(|r| env.trust.counts(&r) && matches!(&r.kind, RecordKind::Walkthrough { sha } if *sha == cx.head));
+    if !recorded {
+        env.writer
+            .post_comment(id, &implement_text::walkthrough_record(&cx.head))
+            .map_err(|e| End::Failed(format!("{id}: the walkthrough record could not be posted: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Capture, check, publish and edit the link in, for the head the PR has now. The body is edited once per head: a body that

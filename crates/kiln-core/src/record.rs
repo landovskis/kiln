@@ -82,6 +82,10 @@ pub enum RecordKind {
     Reminder {
         state: String,
     },
+    /// The guided walkthrough posted on the PR for the head `sha`.
+    Walkthrough {
+        sha: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +115,7 @@ pub fn parse_record(c: &Comment) -> Option<Record> {
         "green" => RecordKind::Green { sha: sha(tail)?, fixes_rejection: fixes_rejection(lines) },
         "docs" => RecordKind::Docs { sha: sha(tail)? },
         "tests" => RecordKind::Tests { sha: sha(tail)? },
+        "walkthrough" => RecordKind::Walkthrough { sha: sha(tail)? },
         "PR" => RecordKind::Pr { url: url_first(tail)?.0 },
         "judging" => RecordKind::Judging { sha: sha(tail).unwrap_or_default() },
         "judging void" => RecordKind::JudgingVoid { sha: sha(tail)? },
@@ -240,6 +245,7 @@ mod tests {
             Some(RecordKind::Deployed { url: s("https://github.com/o/r/actions/runs/1") })
         );
         assert_eq!(parse("**Factory \u{b7} handed back** (build)\nwhy"), Some(RecordKind::HandedBack { station: s("build") }));
+        assert_eq!(parse("**Factory \u{b7} walkthrough** `abc123`\nbody"), Some(RecordKind::Walkthrough { sha: s("abc123") }));
     }
 
     const CLM95_DEPLOYED: &str = "**Factory \u{b7} deployed** https://github.com/alandovskis/cityloom/actions/runs/46292014168 (nothing to deploy)\n\n#344 merged as `3b9266b1`; its Postsubmit run passed every check and skipped Build for deploy and Deploy to Railway, as nothing the site is built from changed (tests and the version only). https://cityloom.app/ answers 200, and `/api/me` answers 401 `{\"error\":\"signed-out\"}`.";
@@ -319,9 +325,19 @@ mod tests {
             "**Factory \u{b7} review 1: maybe** `abc`",
             "**Factory \u{b7} rejected** `abc`",
             "**Factory \u{b7} handed back**",
+            "**Factory \u{b7} walkthrough**",
+            "**Factory \u{b7} walkthrough** abc123",
         ] {
             assert_eq!(parse(body), None, "{body:?}");
         }
+    }
+
+    #[test]
+    fn a_walkthrough_record_parses_with_its_sha() {
+        assert_eq!(parse("**Factory \u{b7} walkthrough** `abc123`"), Some(RecordKind::Walkthrough { sha: s("abc123") }));
+        assert_eq!(parse("**Factory \u{b7} walkthrough**"), None);
+        assert_eq!(parse("**Factory \u{b7} walkthrough** abc123"), None);
+        assert_eq!(parse("**Factory \u{b7} walkthrough** ``"), None);
     }
 
     #[test]

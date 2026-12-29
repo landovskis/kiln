@@ -588,6 +588,18 @@ impl Pub<'_> {
         Ok(())
     }
 
+    /// Posts `body` as a comment on the open PR `number`, as the App.
+    pub fn post_pr_comment(&self, number: u64, body: &str) -> Result<(), String> {
+        let token = self.fresh().map_err(|e| format!("no token of the App: {}", scrub(&e, &[])))?;
+        let secret = [token.expose()];
+        let (_dir, file) = private_body(body, token.expose())?;
+        let out = self.gh(&["pr", "comment", &number.to_string(), "--repo", self.repo, "--body-file", &file.to_string_lossy()], &token, true);
+        if out.status != Some(0) {
+            return Err(format!("gh pr comment failed (status {:?}): {}", out.status, scrub(&out.stderr, &secret)));
+        }
+        Ok(())
+    }
+
     /// The release level `batch.py level` finds for `head` against `origin/<base>`, for an existing PR whose `body` has no
     /// `Release:` line.
     #[allow(dead_code)] // for an existing PR with no `Release:` line, which only the code flow (the skill's) meets: the pass always writes the line
@@ -753,6 +765,7 @@ mod tests {
             "gh pr view",
             "gh pr create",
             "gh pr edit",
+            "gh pr comment",
             "python3 batch.py level",
         ];
         for cmd in calls {
@@ -817,6 +830,22 @@ mod tests {
 
     fn publisher<'a>(shell: &'a dyn Shell, tok: &'a dyn Fn() -> Result<Secret, String>) -> Pub<'a> {
         Pub { git: GitHost { shell, repo: PathBuf::from("/m") }, shell, token: tok, repo: "o/r", base: "main", evidence_branch: "factory-evidence" }
+    }
+
+    #[test]
+    fn a_pr_comment_is_written_from_a_private_file_as_the_app_and_never_names_the_token() {
+        let shell = Recorder::new(vec![Recorder::ok("")]);
+        publisher(&shell, &token).post_pr_comment(12, &format!("walkthrough for {HEAD}\n\nbody {TOKEN}")).unwrap();
+        let calls = shell.calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args[..5], ["pr", "comment", "12", "--repo", "o/r"]);
+        assert_eq!(calls[0].args[5], "--body-file");
+        assert!(!format!("{:?}", calls.iter().map(|c| &c.args).collect::<Vec<_>>()).contains(TOKEN), "the token is never in argv");
+        assert_allowed(&calls.iter().cloned().collect::<Vec<_>>());
+        drop(calls);
+        let failing = Recorder::new(vec![failed("boom")]);
+        assert!(publisher(&failing, &token).post_pr_comment(12, "x").unwrap_err().contains("gh pr comment failed"));
+        assert!(publisher(&Recorder::new(vec![]), &token).post_pr_comment(12, &"x".repeat(MAX_BODY_CHARS + 1)).is_err());
     }
 
     #[test]

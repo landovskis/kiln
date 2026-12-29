@@ -53,6 +53,8 @@ pub enum Station {
     Merge,
     ProductOwner,
     Ideate,
+    /// Writes the guided walkthrough of a PR; read-only.
+    Walkthrough,
 }
 
 /// How a provider's run ended. A gate failure is the workflow's to judge, not
@@ -164,6 +166,7 @@ mod tests {
             Station::Merge,
             Station::ProductOwner,
             Station::Ideate,
+            Station::Walkthrough,
         ] {
             assert_eq!(qualifies(&p, s), Ok(()), "{s:?}");
         }

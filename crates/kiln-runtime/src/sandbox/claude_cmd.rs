@@ -105,7 +105,7 @@ const PRODUCT_OWNER_DENIED: [&str; 11] = [
 
 /// Whether a station only reads.
 fn read_only(station: Station) -> bool {
-    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::Ideate)
+    matches!(station, Station::Triage | Station::Planner | Station::Reviewer | Station::EvidenceCheck | Station::Ideate | Station::Walkthrough)
 }
 
 /// Whether a station judges with its own tool list ([`PRODUCT_OWNER_ALLOWED`]): it runs the app and exports nothing.
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn read_only_stations_disallow_write_tools_and_bare_is_never_passed() {
-        for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck] {
+        for station in [Station::Triage, Station::Planner, Station::Reviewer, Station::EvidenceCheck, Station::Walkthrough] {
             let argv = build(station, "p", Some(SCHEMA), &cfg(), "r1", NONCE).unwrap().argv;
             let denied = argv.iter().position(|a| a == "--disallowedTools").expect("denies write tools");
             assert_eq!(argv[denied + 1..], DENIED.map(s));
@@ -665,6 +665,7 @@ mod tests {
         }
         // The configured list is the read-only stations' own, whatever it holds.
         assert_eq!(allowed_tools(Station::Reviewer, &cfg()), allowed());
+        assert_eq!(allowed_tools(Station::Walkthrough, &cfg()), allowed());
         // A station the runner does not run is still an error.
         assert!(build(Station::Capture, "p", Some(SCHEMA), &cfg(), "r1", NONCE).is_err());
     }

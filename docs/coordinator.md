@@ -806,8 +806,8 @@ deploy loops read them unchanged.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
   the factory's `config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
-  `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge` and
-  `product_owner`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
+  `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge`,
+  `product_owner` and `walkthrough`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
 - **`Waiting`**: an issue that needs nothing from a person but is not ready (a gate or build still running, CI pending, the
   PR not yet `CLEAN`, the heavy-step limit reached, the pass interrupted) is reported `waiting: <why>` and left for the next
   pass, which reads Linear, GitHub and the store again; nothing is written for it. A gate runs as a detached host

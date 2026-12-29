@@ -253,6 +253,17 @@ pub fn pr_record(url: &str) -> String {
     format!("**Factory \u{b7} PR** {}\n", url.trim())
 }
 
+/// `**Factory · walkthrough** \`<sha>\``: the guided walkthrough is on the PR for the head `sha`.
+pub fn walkthrough_record(sha: &str) -> String {
+    format!("**Factory \u{b7} walkthrough** `{sha}`\n")
+}
+
+/// The PR comment that carries a walkthrough: it begins with the line `walkthrough for <sha>`, so a reader (and a pass that was
+/// killed before the record and posts it again) can tell which head it is for.
+pub fn walkthrough_comment(sha: &str, walkthrough: &str) -> String {
+    format!("walkthrough for {sha}\n\n{}\n", walkthrough.trim())
+}
+
 /// A new `**Factory · plan**` record: the faults were revised, then the plan.
 pub fn plan_revised(plan: &str) -> String {
     format!("**Factory \u{b7} plan**\n\nThe faults were revised.\n\n{}\n", plan.trim())
@@ -358,6 +369,15 @@ mod tests {
             assert!(tests_record(bad, "r", "", &[]).is_err());
             assert!(review_record(1, Verdict::Pass, bad, false, &[], "").is_err());
         }
+    }
+
+    #[test]
+    fn a_walkthrough_record_and_comment_name_the_head() {
+        assert_eq!(kind(&walkthrough_record(SHA)), Some(RecordKind::Walkthrough { sha: SHA.into() }));
+        assert_eq!(walkthrough_record(SHA), format!("**Factory \u{b7} walkthrough** `{SHA}`\n"));
+        let c = walkthrough_comment(SHA, "  ## What changed\n");
+        assert_eq!(c.lines().next(), Some(format!("walkthrough for {SHA}").as_str()));
+        assert!(c.ends_with("## What changed\n"), "{c:?}");
     }
 
     #[test]

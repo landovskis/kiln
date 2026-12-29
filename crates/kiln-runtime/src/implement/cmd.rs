@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
 use crate::implement::import_check::{ImportLimits, Mode};
 use crate::implement::pr_text::PrInput;
@@ -615,6 +615,9 @@ impl ImplementStations for Idle {
     fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
         Reply::Failed(IDLE.to_string())
     }
+    fn walkthrough(&self, _: &Brief, _: u32) -> Reply<WalkthroughAnswer> {
+        Reply::Failed(IDLE.to_string())
+    }
     fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Reply<Written<TestWriterAnswer>> {
         Reply::Failed(IDLE.to_string())
     }
@@ -729,6 +732,9 @@ impl Publisher for Idle {
     }
     fn set_owner_block(&self, _: u64, _: Option<&str>) -> Result<(), PrError> {
         Err(PrError::Failed(IDLE.to_string()))
+    }
+    fn post_pr_comment(&self, _: u64, _: &str) -> Result<(), String> {
+        idle()
     }
 }
 

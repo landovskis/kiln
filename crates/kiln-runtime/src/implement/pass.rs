@@ -25,7 +25,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::answers::{EvidenceAnswer, EvidenceVerdict, ReviewVerdict, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
 use crate::implement::import_check::Mode;
 use crate::implement::pr_text::{PrInput, ProofItem, Release, RiskLevel, evidence_url};
@@ -143,6 +143,9 @@ pub trait ImplementStations {
     /// Reads the head against the plan: `report` is the gate's report.
     fn reviewer(&self, brief: &Brief, k: u32, report: &str) -> Reply<ReviewerAnswer>;
     fn evidence_check(&self, brief: &Brief, captured: &Captured) -> Reply<EvidenceAnswer>;
+    /// The pull request walkthrough: reads the diff, the plan and the issue and writes the guided walkthrough the PR gets before
+    /// the work item moves to review. Read-only: no bundle. `k` is the attempt.
+    fn walkthrough(&self, brief: &Brief, k: u32) -> Reply<WalkthroughAnswer>;
     /// The tests flow's test-writer. The pass hands it a `brief` whose plan is cut of its `## Faults` and whose issue text holds
     /// none of the factory's records; `brief_report` is the tests gate's brief report and `findings` the review's, either may
     /// be empty. It is never given the faults or the full report.
@@ -290,6 +293,8 @@ pub trait Publisher {
     fn edit_pr(&self, number: u64, input: &PrInput) -> Result<(), PrError>;
     /// Sets (`Some`) or removes (`None`) the PR body's `### Product owner` block and changes nothing else of the body.
     fn set_owner_block(&self, number: u64, block: Option<&str>) -> Result<(), PrError>;
+    /// Posts `body` as a comment on the PR `pr`, as the App.
+    fn post_pr_comment(&self, pr: u64, body: &str) -> Result<(), String>;
 }
 
 pub struct PrepareReq<'a> {

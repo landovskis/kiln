@@ -326,6 +326,7 @@ fn validator(station: Station, mode: StationMode) -> Option<Validator> {
         Station::EvidenceCheck => Some(|v, raw| reply(v, raw, answers::parse_evidence_check)),
         Station::Merge => Some(|v, raw| reply(v, raw, answers::parse_merge_station)),
         Station::Ideate => Some(|v, raw| reply(v, raw, ideate::parse_proposals)),
+        Station::Walkthrough => Some(|v, raw| reply(v, raw, answers::parse_walkthrough)),
         Station::Capture => None,
     }
 }
@@ -347,7 +348,8 @@ fn code_schema(station: Station, mode: StationMode) -> Option<&'static str> {
             | Station::Capture
             | Station::EvidenceCheck
             | Station::Merge
-            | Station::Ideate,
+            | Station::Ideate
+            | Station::Walkthrough,
             StationMode::Default | StationMode::Red,
         ) => None,
     }

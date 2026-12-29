@@ -116,12 +116,14 @@ fn deferred() -> String {
     format!("comment **Factory \u{b7} deferred** `{}`", head())
 }
 
-fn in_review() -> String {
-    "state In Review".to_string()
+/// `writes` and then the move to review with its walkthrough.
+fn then_review(mut writes: Vec<String>) -> Vec<String> {
+    writes.extend(to_review(&head()));
+    writes
 }
 
 fn golden_accept() -> Vec<String> {
-    vec![judging(), format!("accept {} 1 c1.png,c2.png,c3.png,c4.png", head()), accepted(), "owner block set".to_string(), in_review()]
+    then_review(vec![judging(), format!("accept {} 1 c1.png,c2.png,c3.png,c4.png", head()), accepted(), "owner block set".to_string()])
 }
 
 /// The comments of the issue that begin with `**Factory · <kind>`.
@@ -214,7 +216,7 @@ fn two_judging_records_never_double_dispatch() {
     let said = ready(&rig);
     assert!(said.starts_with("moved: "), "{said}");
     assert_eq!(owner_calls(&rig), 0);
-    assert_eq!(writes(&rig), vec![deferred(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec![deferred()]));
     assert!(comments_of(&rig, "deferred")[0].contains("Reason: "));
     assert!(comments_of(&rig, "accepted").is_empty());
 }
@@ -234,7 +236,7 @@ fn two_failing_verdicts_defer() {
     assert!(said.starts_with("moved: "), "{said}");
     assert_eq!(owner_calls(&rig), 2);
     assert_eq!(comments_of(&rig, "judging").len(), 2, "a new judging record for the second dispatch");
-    assert_eq!(writes(&rig), vec![judging(), judging(), deferred(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec![judging(), judging(), deferred()]));
     no_outcome_but_deferred(&rig);
     // Two dispatches, two folders: a retry never reuses one.
     let asked = rig.w.owner_asked.borrow().clone();
@@ -258,7 +260,7 @@ fn a_failing_verdict_then_a_passing_one_is_accepted_with_a_second_judging() {
     assert_eq!(owner_calls(&rig), 2);
     assert_eq!(
         writes(&rig),
-        vec![judging(), judging(), format!("accept {} 1 c1.png,c2.png,c3.png,c4.png", head()), accepted(), "owner block set".into(), in_review()]
+        then_review(vec![judging(), judging(), format!("accept {} 1 c1.png,c2.png,c3.png,c4.png", head()), accepted(), "owner block set".into()])
     );
 }
 
@@ -349,7 +351,7 @@ fn a_deferred_comment_appears_during_judging_and_nothing_is_posted() {
     let said = ready(&rig);
     assert!(said.starts_with("moved: "), "{said}");
     // The judging and the person's own record are all there is: the step posts no outcome and moves the issue to review.
-    assert_eq!(writes(&rig), vec![judging(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec![judging()]));
     assert!(comments_of(&rig, "accepted").is_empty() && comments_of(&rig, "rejected").is_empty());
     assert_eq!(rig.w.s.borrow().body_extra, "");
 }
@@ -391,7 +393,7 @@ fn a_kill_after_judging_defers_next_pass() {
     let said = ready(&rig);
     assert!(said.starts_with("moved: "), "{said}");
     assert_eq!(owner_calls(&rig), 0, "a judging nobody resolved is never dispatched again");
-    assert_eq!(writes(&rig), vec![judging(), deferred(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec![judging(), deferred()]));
     assert!(comments_of(&rig, "deferred")[0].contains("never recorded"), "{:?}", comments_of(&rig, "deferred"));
     assert!(comments_of(&rig, "accepted").is_empty());
 }
@@ -438,7 +440,7 @@ fn a_cannot_judge_verdict_defers() {
     rig.w.s.borrow_mut().owners.push_back(run_of(cannot_json()));
     let said = ready(&rig);
     assert!(said.starts_with("moved: "), "{said}");
-    assert_eq!(writes(&rig), vec![judging(), deferred(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec![judging(), deferred()]));
     assert!(comments_of(&rig, "deferred")[0].contains("Reason: cannot-judge: the app did not start"), "{:?}", comments_of(&rig, "deferred"));
     assert!(comments_of(&rig, "accepted").is_empty());
 }
@@ -513,7 +515,7 @@ fn the_accepted_record_is_never_posted_for_an_ineligible_issue() {
         let said = ready(&rig);
         assert!(said.starts_with("moved: "), "{name}: {said}");
         assert_eq!(owner_calls(&rig), 0, "{name}");
-        assert_eq!(writes(&rig), vec![in_review()], "{name}");
+        assert_eq!(writes(&rig), then_review(vec![]), "{name}");
         assert!(!rig.w.accepted_early.get() && comments_of(&rig, "judging").is_empty(), "{name}");
         no_outcome(&rig);
     }
@@ -540,11 +542,11 @@ fn a_person_who_has_approved_or_deferred_is_not_judged() {
         submitted_at: 1_800_000_100,
     });
     assert!(ready(&rig).starts_with("moved: "));
-    assert_eq!((owner_calls(&rig), writes(&rig)), (0, vec![in_review()]));
+    assert_eq!((owner_calls(&rig), writes(&rig)), (0, then_review(vec![])));
     let rig = eligible();
     rig.w.add_comment("alex", &deferred_record(&head(), "my call", &[], None).unwrap());
     assert!(ready(&rig).starts_with("moved: "));
-    assert_eq!((owner_calls(&rig), writes(&rig)), (0, vec![in_review()]));
+    assert_eq!((owner_calls(&rig), writes(&rig)), (0, then_review(vec![])));
 }
 
 #[test]
@@ -566,7 +568,7 @@ fn an_unjudged_move_to_review_takes_a_stale_owner_block_out_of_the_pr() {
     triage_from(&rig, "From: Backlog");
     rig.w.s.borrow_mut().body_extra = "### Product owner\nAccepted `old`.\n".to_string();
     assert!(ready(&rig).starts_with("moved: "));
-    assert_eq!(writes(&rig), vec!["owner block removed".to_string(), in_review()]);
+    assert_eq!(writes(&rig), then_review(vec!["owner block removed".to_string()]));
 }
 
 // ----------------------------------------------------------------------------------------------------- judged already
@@ -589,7 +591,7 @@ fn an_accepted_head_is_not_judged_again_and_only_its_block_and_move_are_finished
     let verdict = crate::implement::text::verdict_for_record(&accept_json()).unwrap();
     rig.w.add_comment("bot", &crate::implement::text::accepted_record(&head(), &shots, &verdict).unwrap());
     assert!(ready(&rig).starts_with("moved: "));
-    assert_eq!((owner_calls(&rig), writes(&rig)), (0, vec!["owner block set".to_string(), in_review()]));
+    assert_eq!((owner_calls(&rig), writes(&rig)), (0, then_review(vec!["owner block set".to_string()])));
     assert!(rig.w.s.borrow().body_extra.contains("https://x/accept-1/c3.png"));
 }
 
@@ -597,7 +599,7 @@ fn an_accepted_head_is_not_judged_again_and_only_its_block_and_move_are_finished
 
 #[test]
 fn a_pass_killed_at_any_write_of_an_accepted_run_repeats_none_and_never_accepts_early() {
-    let golden = golden_accept();
+    let golden = settled(golden_accept());
     for n in 1..=golden.len() {
         for after in [false, true] {
             let rig = eligible();
@@ -613,7 +615,8 @@ fn a_pass_killed_at_any_write_of_an_accepted_run_repeats_none_and_never_accepts_
             rig.w.fail_at.set(None);
             rig.w.kill_after.set(None);
             let said = ready(&rig);
-            let all = writes(&rig);
+            // The sweeps compare `settled` writes: see there for the walkthrough comment posted again and the notification a kill loses.
+            let all = settled(writes(&rig));
             let what = format!("write {n}, after: {after}: {all:?} ({said})");
             // No write twice, no second judging, one dispatch at most per judging, never an acceptance before the gate passed.
             let mut sorted = all.clone();
@@ -632,7 +635,7 @@ fn a_pass_killed_at_any_write_of_an_accepted_run_repeats_none_and_never_accepts_
                 assert_eq!(all, golden, "{what}");
             } else {
                 assert_eq!(comments_of(&rig, "deferred").len(), 1, "{what}");
-                assert_eq!(all.last(), Some(&in_review()), "{what}");
+                assert_eq!(all[all.len() - 3..], to_review(&head())[..3], "{what}");
             }
             assert_eq!(rig.w.s.borrow().state, "In Review", "{what}");
         }
@@ -782,7 +785,8 @@ fn a_pass_killed_at_any_write_of_a_retried_or_rejected_run_repeats_none() {
     for (name, make, dispatches) in [("retry", retry_run as fn() -> Rig, 2usize), ("reject", reject_run, 1)] {
         let whole = make();
         ready(&whole);
-        let total = writes(&whole).len();
+        // Only a write that applies something can be killed after: the notification of the move is none (`settled`).
+        let total = settled(writes(&whole)).len();
         for n in 1..=total {
             for after in [false, true] {
                 let rig = make();
@@ -796,7 +800,7 @@ fn a_pass_killed_at_any_write_of_a_retried_or_rejected_run_repeats_none() {
                 rig.w.fail_at.set(None);
                 rig.w.kill_after.set(None);
                 let said = ready(&rig);
-                let all = writes(&rig);
+                let all = settled(writes(&rig));
                 let what = format!("{name}: write {n}, after: {after}: {all:?} ({said})");
                 let mut sorted = all.clone();
                 sorted.sort();

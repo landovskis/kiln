@@ -691,5 +691,6 @@ fn a_fix_the_merge_station_imported_is_checked_then_pushed_over_two_passes() {
     let third = rig.run_over(&gates, &prepare);
     assert_eq!(leases.started.get(), 1, "{third:?}");
     assert_eq!((third.handed_back, rig.w.s.borrow().pushed.clone()), (0, Some(sha(2))), "{third:?}");
-    assert_eq!(rig.w.written().last().map(String::as_str), Some("state In Review"), "{:?} {third:?}", rig.w.written());
+    let written = rig.w.written();
+    assert_eq!(written[written.len() - 5..], to_review("H2"), "{written:?} {third:?}");
 }
