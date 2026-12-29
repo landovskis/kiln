@@ -291,7 +291,7 @@ These are the things that are hard to change:
 | **`claude -p`** | Running each station. It reaches the provider through the proxy, which adds the API key. |
 | **SonarCloud** | The merge station reads its findings for the PR's head. |
 | **launchd and Cloudflare Tunnel** | Keeping the daemon running, and reaching the webhook receiver. |
-| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `tiny_http` (webhook receiver), `httparse` (the workbench's own server), `toml`, `serde_json`, Leptos 0.8 (the workbench). |
+| **Crates** | `rusqlite` (bundled SQLite), `ureq` (HTTPS), `httparse` (the webhook receiver, the proxy and the workbench's server), `toml`, `serde_json`, Leptos 0.8 (the workbench). |
 
 ### Today's tracker, code host and product
 
