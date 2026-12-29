@@ -112,8 +112,16 @@ pub struct MetricsRow {
     pub lead_p90_s: i64,
     /// Time waiting for a person, as a share (0 to 1) of lead time.
     pub human_wait_share: f64,
-    /// The share (0 to 1) of requests that failed in use.
-    pub change_failure_rate: f64,
+    /// The share (0 to 1) of the month's deployed batches that failed: `failed_batches` of `batches`. `None` when no batch
+    /// was deployed (or failed its deploy) in the month. JSON stored before it was a share of batches reads as it was.
+    pub change_failure_rate: Option<f64>,
+    /// The batches that belong to the month: deployed in it, or failed their deploy and were never deployed. Older JSON
+    /// without it reads as 0.
+    #[serde(default)]
+    pub batches: u32,
+    /// How many of `batches` failed. Older JSON without it reads as 0.
+    #[serde(default)]
+    pub failed_batches: u32,
     /// How many of the requests had their waiting time measured from the built line's states (`Plan Review`, `In Review`,
     /// `Handed Back`) and how many from past work's `In Review` and wait labels. Older JSON without them reads as 0.
     #[serde(default)]

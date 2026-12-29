@@ -646,16 +646,26 @@ when it finished, 1 when a read or the store failed, 2 when it was refused (conf
 - **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
   `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on. The table's "Built line"
   and "Past work" columns, and the card, say how many of the month's requests each rule measured.
-- **Change failure** (a share of requests, not of deployed batches): the share of requests that are in a batch whose deploy failed (a trusted `handed back (deploy)`
-  record), are related to the fix filed for such a batch (its `deploy-fix` record), or have a valid bug related to them
-  created within 7 days after they were done. A valid bug carries the label `linear.labels.bug` of the factory's
-  `config.json` and is not Cancelled. The key is optional: without it no work item is a valid bug (the other two signals
-  still count). Add `"bug": "Bug"` under `linear.labels` to turn it on.
+- **Change failure** (a share of deployed batches, as the PRD defines it): a batch is what the merge loop merges together and
+  the deploy loop deploys together, and its identity is its merge sha, which each of its work items carries in its trusted
+  `merged` record (only a work item's newest merge counts, so a reworked item's old merge is another batch). A batch is
+  **deployed** at the earliest trusted `deployed` record of its work items, and **failed** when any of them has a trusted
+  `handed back (deploy)` or `deploy-fix` record of that merge, or, once deployed, a valid bug related to one of them
+  created from the deploy to 7 days after. A batch belongs to the UTC month it was deployed in; one that failed its deploy
+  and was never deployed belongs to the month of its failure. **The denominator is those batches of the month** (deployed
+  that month, plus failed and never deployed that month); a batch merged and not yet deployed is in no month. The rate is
+  failed over that, a failed batch counts once however many work items carry the record, and a month with no such batch
+  shows no rate (`-`; the card says "no deployed batch"). The table and the card show the batches too (`25% (1/4)`). Work
+  items with no trusted `merged` record (past work) are in no batch. A valid bug carries the label `linear.labels.bug` of
+  the factory's `config.json` and is not Cancelled. The key is optional: without it no work item is a valid bug (the failed
+  deploy still counts). Add `"bug": "Bug"` under `linear.labels` to turn it on.
 - **Hand-backs**: each trusted `handed back` record is one, in the month it was posted, with the first line of its text as
   the reason; a move into `Handed Back` with no record within 10 minutes is one too, with `no reason recorded`. The deploy
   loop and past work hand back with a label and a record and no move into `Handed Back`, so the records are what counts.
-  The comments are read only of work items whose history ever entered `Handed Back` or ever had `deployFailed`,
-  `needsReview`, `needsSetup` or `blocked` added.
+  The comments are read of every work item that is Done (its `completedAt`, or a move to Done) and of those whose
+  history ever entered `Handed Back` or ever had a wait label (`deployFailed`, `needsReview`, `needsSetup`, `blocked`)
+  added; the latter include a batch whose deploy failed and was never finished, which is not Done. A work item never
+  Done and never handed back is not read, and neither is a Cancelled one.
 - **Left out**: a work item that ended in the month but whose history could not be read is counted under "Left out" and
   does not enter any figure; the run exits 1 and names each on stderr.
 - **A degraded run keeps what was stored**: if Linear rate limits the run (HTTP 429 or a `RATELIMITED` answer) it stops, and
@@ -670,7 +680,8 @@ the answer Linear gives a rate-limited key.
 
 The workbench never reaches the tracker, so its card shows what the last run stored; an older database without the table
 shows "No figures yet". The run reads the history of every work item that is not Cancelled, one request each: expect it
-to take a while on a large team.
+to take a while on a large team: one request for the history of each work item that is not Cancelled, and one for the
+comments (every page) of each that is Done or was handed back, so up to twice as many requests as before the batches.
 
 ## Running the merge loop
 

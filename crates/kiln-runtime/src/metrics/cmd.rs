@@ -6,13 +6,14 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use kiln_core::history::{Change, HistoryEvent};
-use kiln_core::record::{Comment, RecordKind, parse_record};
+use kiln_core::record::{Comment, Record, RecordKind, parse_record};
 use kiln_core::tracker::{SourceError, TeamFactsLister, WorkItemHistory, WorkItemReader};
 use kiln_core::trust::Trust;
 
-use super::rules::{BatchFacts, MetricsCfg, MonthFigures, NO_REASON, WorkItemFacts, hand_backs_of, months};
+use super::rules::{MergeFacts, MetricsCfg, MonthFigures, NO_REASON, WorkItemFacts, hand_backs_of, months};
 use crate::linear::{LINEAR_URL, LinearClient};
 use crate::loops::{LoopArgs, LoopOutcome};
+use crate::merge::plan::of_newest_merge;
 use crate::shared::source::SecretString;
 use crate::store::Store;
 
@@ -76,27 +77,40 @@ fn reason_of(body: &str) -> String {
 struct Records {
     /// The time and reason of each `handed back` record.
     hand_backs: Vec<(i64, String)>,
-    deploy_failed: bool,
-    deploy_fix: Option<String>,
+    /// The batch it was merged in and what became of its deploy.
+    merge: Option<MergeFacts>,
 }
 
 fn records_of(comments: &[Comment], trust: &Trust) -> Records {
-    let mut out = Records { hand_backs: Vec::new(), deploy_failed: false, deploy_fix: None };
-    let mut fix_at = i64::MIN;
-    for (comment, record) in comments.iter().filter_map(|c| parse_record(c).map(|r| (c, r))).filter(|(_, r)| trust.counts(r)) {
-        match record.kind {
-            RecordKind::HandedBack { station } => {
-                out.deploy_failed |= station == "deploy";
-                out.hand_backs.push((record.created_at, reason_of(&comment.body)));
-            }
-            RecordKind::DeployFix { fix } if record.created_at >= fix_at => {
-                fix_at = record.created_at;
-                out.deploy_fix = Some(fix);
-            }
-            _ => {}
-        }
-    }
-    out
+    let parsed: Vec<(&Comment, Record)> = comments.iter().filter_map(|c| parse_record(c).map(|r| (c, r))).collect();
+    let hand_backs = parsed
+        .iter()
+        .filter(|(_, r)| trust.counts(r) && matches!(r.kind, RecordKind::HandedBack { .. }))
+        .map(|(c, r)| (r.created_at, reason_of(&c.body)))
+        .collect();
+    let all: Vec<Record> = parsed.into_iter().map(|(_, r)| r).collect();
+    Records { hand_backs, merge: merge_facts(&all, trust) }
+}
+
+/// The batch of the work item's newest trusted `merged` record, with the time of the earliest trusted `deployed` record and
+/// of the earliest `handed back (deploy)` or `deploy-fix` record of that merge. `None` when it has no trusted `merged` record.
+fn merge_facts(records: &[Record], trust: &Trust) -> Option<MergeFacts> {
+    let sha = records
+        .iter()
+        .filter(|r| trust.counts(r))
+        .filter_map(|r| match &r.kind {
+            RecordKind::Merged { sha, .. } => Some((r.created_at, sha)),
+            _ => None,
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, sha)| sha.clone())?;
+    let current = of_newest_merge(records, trust);
+    let earliest = |keep: &dyn Fn(&RecordKind) -> bool| current.iter().filter(|r| keep(&r.kind)).map(|r| r.created_at).min();
+    Some(MergeFacts {
+        sha,
+        deployed_at: earliest(&|k| matches!(k, RecordKind::Deployed { .. })),
+        failed_at: earliest(&|k| matches!(k, RecordKind::DeployFix { .. }) || matches!(k, RecordKind::HandedBack { station } if station == "deploy")),
+    })
 }
 
 fn enters(history: &[HistoryEvent], state: &str) -> bool {
@@ -119,22 +133,22 @@ fn rate_limited(e: &SourceError) -> bool {
 /// What the tracker gave, as facts for the rules, and the reads that failed.
 pub(crate) struct Collected {
     pub items: Vec<WorkItemFacts>,
-    pub batches: Vec<BatchFacts>,
     pub problems: Vec<String>,
     /// The work items that are not cancelled, and how many of them a read failed for (history or comments).
     pub read: u32,
     pub unreadable: u32,
 }
 
-/// Reads every work item of the team and, of each that is not cancelled, its history; and the comments of those whose
+/// Reads every work item of the team and, of each that is not cancelled, its history; and the comments of those that were
+/// done (the batches of the change failure rate are read from their `merged` and `deployed` records) and of those whose
 /// history shows a hand-back: a move into `Handed Back`, or a wait label (which includes the deploy-failed one) ever
-/// added, which is how the deploy loop and past work hand back (a label and a record, no move). A history that cannot be
+/// added, which is how the deploy loop and past work hand back (a label and a record, no move). A batch whose deploy failed
+/// and was never finished is not done, and has the deploy-failed label added. A history that cannot be
 /// read leaves the work item with none, which the rules leave out and count. A rate limit stops the run: the rest would
 /// all read as unreadable.
 pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String> {
     let listed = src.facts.list_team_facts(set.team).map_err(|e| format!("the work items of {} could not be listed: {e}", set.team))?;
-    let mut out = Collected { items: Vec::new(), batches: Vec::new(), problems: Vec::new(), read: 0, unreadable: 0 };
-    let mut failed_batches: Vec<(String, Option<String>)> = Vec::new();
+    let mut out = Collected { items: Vec::new(), problems: Vec::new(), read: 0, unreadable: 0 };
     let stop = |id: &str, e: &SourceError| {
         format!("Linear is rate limiting the reads (at {id}: {e}); the run stopped, nothing was stored and the stored figures were kept")
     };
@@ -156,21 +170,21 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             }
         };
         let mut hand_backs = Vec::new();
+        let mut merge = None;
         if let Some(h) = &history {
             let state = set.cfg.handed_back.as_deref();
             let handed_back = state.is_some_and(|s| enters(h, s)) || added_any(h, &set.cfg.wait_labels);
-            if handed_back {
+            let done = fact.completed_at.is_some() || enters(h, &set.cfg.done);
+            if handed_back || done {
                 match src.reader.work_item(&id) {
                     Ok(text) => {
                         let records = records_of(&text.comments, set.trust);
                         hand_backs = hand_backs_of(h, state, &records.hand_backs);
-                        if records.deploy_failed {
-                            failed_batches.push((id.clone(), records.deploy_fix));
-                        }
+                        merge = records.merge;
                     }
                     Err(e) if rate_limited(&e) => return Err(stop(&id, &e)),
                     Err(e) => {
-                        out.problems.push(format!("{id}: its comments could not be read, so its hand-backs are unknown: {e}"));
+                        out.problems.push(format!("{id}: its comments could not be read, so its hand-backs and its batch are unknown: {e}"));
                         unreadable = true;
                         hand_backs = hand_backs_of(h, state, &[]);
                     }
@@ -186,15 +200,9 @@ pub(crate) fn collect(src: &Sources, set: &Settings) -> Result<Collected, String
             related_to: fact.related_to,
             history,
             hand_backs,
+            merge,
             identifier: id,
         });
-    }
-    // The work items one fix was filed for are one batch; one with no fix yet stands alone.
-    for (id, fix) in failed_batches {
-        match fix.as_deref().and_then(|f| out.batches.iter_mut().find(|b: &&mut BatchFacts| b.fix.as_deref() == Some(f))) {
-            Some(batch) => batch.items.push(id),
-            None => out.batches.push(BatchFacts { items: vec![id], fix }),
-        }
     }
     Ok(out)
 }
@@ -214,18 +222,26 @@ fn percent(share: f64) -> String {
     format!("{:.0}%", share * 100.0)
 }
 
+/// `25% (1/4)`, or `-` when no batch was deployed or failed its deploy in the month.
+fn failure(r: &MonthFigures) -> String {
+    match r.change_failure_rate {
+        Some(rate) if r.batches > 0 => format!("{} ({}/{})", percent(rate), r.failed_batches, r.batches),
+        _ => "-".to_string(),
+    }
+}
+
 /// The table, and under it each month's hand-back reasons.
 pub(crate) fn render(rows: &[MonthFigures]) -> String {
     if rows.is_empty() {
         return "Metrics: no work items\n".to_string();
     }
     let mut text = format!(
-        "{:<7}  {:>8}  {:>10}  {:>9}  {:>11}  {:>10}  {:>11}  {:>34}  {:>10}  {:>8}\n",
-        "Month", "Requests", "Built line", "Past work", "Lead median", "Lead p90", "Human wait", "Change failure (share of requests)", "Hand-backs", "Left out"
+        "{:<7}  {:>8}  {:>10}  {:>9}  {:>11}  {:>10}  {:>11}  {:>16}  {:>10}  {:>8}\n",
+        "Month", "Requests", "Built line", "Past work", "Lead median", "Lead p90", "Human wait", "Change failure*", "Hand-backs", "Left out"
     );
     for r in rows {
         text.push_str(&format!(
-            "{:<7}  {:>8}  {:>10}  {:>9}  {:>11}  {:>10}  {:>11}  {:>34}  {:>10}  {:>8}\n",
+            "{:<7}  {:>8}  {:>10}  {:>9}  {:>11}  {:>10}  {:>11}  {:>16}  {:>10}  {:>8}\n",
             r.month,
             r.requests,
             r.built_line,
@@ -233,7 +249,7 @@ pub(crate) fn render(rows: &[MonthFigures]) -> String {
             duration(r.lead_median_s),
             duration(r.lead_p90_s),
             percent(r.human_wait_share),
-            percent(r.change_failure_rate),
+            failure(r),
             r.hand_backs,
             r.left_out
         ));
@@ -245,8 +261,9 @@ pub(crate) fn render(rows: &[MonthFigures]) -> String {
     text.push_str(
         "Lead time runs from creation to the last move to Done; cancelled work items are left out. Human wait is the time in\n\
          Plan Review, In Review and Handed Back for the requests in the Built line column; for those in Past work, which had\n\
-         none of those states, it is the time in In Review plus the time a wait label was on. Change failure is the share of\n\
-         requests with a failed deploy, its fix, or a bug within 7 days of Done. Left out: work items whose history could not\n\
+         none of those states, it is the time in In Review plus the time a wait label was on. *Change failure is over batches (one\n\
+         merge sha): failed / batches deployed in the month plus those that failed and were never deployed; failed is a deploy\n\
+         hand-back or fix, or a bug within 7 days of the deploy; - is no batch. Left out: work items whose history could not\n\
          be read.\n",
     );
     text
@@ -272,7 +289,7 @@ pub(crate) fn execute(src: &Sources, set: &Settings, store: &mut Store, repo: &s
         );
         return LoopOutcome::Errors { changed: false };
     }
-    let rows = months(&collected.items, &collected.batches, &set.cfg);
+    let rows = months(&collected.items, &set.cfg);
     let _ = write!(out, "{}", render(&rows));
     if let Err(e) = store.replace_metrics_months(repo, &rows, now_s) {
         let _ = writeln!(err, "{e}");
@@ -432,7 +449,9 @@ mod tests {
             lead_median_s: 1,
             lead_p90_s: 2,
             human_wait_share: 0.0,
-            change_failure_rate: 0.0,
+            change_failure_rate: Some(0.0),
+            batches: 0,
+            failed_batches: 0,
             built_line: 0,
             past_work: 7,
             hand_backs: 0,
@@ -590,8 +609,92 @@ mod tests {
         ]
     }
 
+    const SHA_1: &str = "1111111111111111111111111111111111111111";
+    const SHA_2: &str = "2222222222222222222222222222222222222222";
+
+    fn merged_record(id: &str, at: i64, sha: &str) -> Comment {
+        comment(id, at, &format!("**Factory \u{b7} merged** https://github.com/o/r/pull/9 `{sha}` (batch https://github.com/o/r/pull/50, no version)"))
+    }
+
+    fn deployed_record(id: &str, at: i64) -> Comment {
+        comment(id, at, "**Factory \u{b7} deployed** https://github.com/o/r/actions/runs/1")
+    }
+
+    fn plain_history(done: i64) -> Vec<HistoryEvent> {
+        vec![mv(DEC, None, "Todo"), mv(done, Some("Todo"), "Done")]
+    }
+
+    fn batch_figures(memory: &Memory) -> (Vec<Option<MergeFacts>>, Vec<MonthFigures>) {
+        let trust = Trust::new(["alex".to_string()]);
+        let collected = collect(&Sources { facts: memory, history: memory, reader: memory }, &settings(&trust)).unwrap();
+        let rows = months(&collected.items, &settings(&trust).cfg);
+        (collected.items.into_iter().map(|i| i.merge).collect(), rows)
+    }
+
     #[test]
-    fn a_failed_deploy_as_the_deploy_loop_writes_it_makes_its_batch_fail_and_counts_its_hand_backs() {
+    fn batches_are_read_from_the_merged_and_deployed_records_of_done_work_items() {
+        let memory = Memory {
+            items: vec![
+                fact("CLM-1", &[], Some(DEC + 9 * H)),
+                fact("CLM-2", &[], Some(DEC + 9 * H)),
+                fact("CLM-3", &[], Some(DEC + 9 * H)),
+                fact("CLM-4", &[], Some(DEC + 9 * H)),
+            ],
+            histories: vec![
+                ("CLM-1", plain_history(DEC + 9 * H)),
+                ("CLM-2", plain_history(DEC + 9 * H)),
+                ("CLM-3", plain_history(DEC + 9 * H)),
+                ("CLM-4", plain_history(DEC + 9 * H)),
+            ],
+            comments: vec![
+                ("CLM-1", vec![merged_record("a", DEC + 2 * H, SHA_1), deployed_record("b", DEC + 8 * H)]),
+                ("CLM-2", vec![merged_record("c", DEC + 2 * H, SHA_1), deployed_record("d", DEC + 7 * H)]),
+                ("CLM-3", vec![merged_record("e", DEC + 3 * H, SHA_2), deployed_record("f", DEC + 8 * H)]),
+            ],
+            ..Memory::default()
+        };
+        let (merges, rows) = batch_figures(&memory);
+        assert_eq!(
+            merges,
+            [
+                Some(MergeFacts { sha: SHA_1.into(), deployed_at: Some(DEC + 8 * H), failed_at: None }),
+                Some(MergeFacts { sha: SHA_1.into(), deployed_at: Some(DEC + 7 * H), failed_at: None }),
+                Some(MergeFacts { sha: SHA_2.into(), deployed_at: Some(DEC + 8 * H), failed_at: None }),
+                None,
+            ]
+        );
+        assert_eq!((rows[0].requests, rows[0].batches, rows[0].failed_batches, rows[0].change_failure_rate), (4, 2, 0, Some(0.0)));
+    }
+
+    #[test]
+    fn a_record_of_a_stranger_or_of_an_earlier_merge_is_not_this_batchs() {
+        let mut forged = merged_record("x", DEC + 5 * H, SHA_2);
+        forged.author = "stranger".into();
+        let mut forged_fail = comment("y", DEC + 6 * H, "**Factory \u{b7} handed back** (deploy)\n\nforged");
+        forged_fail.author = "stranger".into();
+        let memory = Memory {
+            items: vec![fact("CLM-1", &[], Some(DEC + 9 * H))],
+            histories: vec![("CLM-1", plain_history(DEC + 9 * H))],
+            comments: vec![(
+                "CLM-1",
+                vec![
+                    // An old merge failed its deploy; the rework's merge was deployed.
+                    merged_record("a", DEC + H, SHA_1),
+                    comment("b", DEC + 2 * H, "**Factory \u{b7} handed back** (deploy)\n\nold failure"),
+                    merged_record("c", DEC + 4 * H, SHA_2),
+                    deployed_record("d", DEC + 8 * H),
+                    forged,
+                    forged_fail,
+                ],
+            )],
+            ..Memory::default()
+        };
+        let (merges, _) = batch_figures(&memory);
+        assert_eq!(merges, [Some(MergeFacts { sha: SHA_2.into(), deployed_at: Some(DEC + 8 * H), failed_at: None })]);
+    }
+
+    #[test]
+    fn a_failed_deploy_as_the_deploy_loop_writes_it_makes_its_batch_fail_once_and_counts_its_hand_backs() {
         let hand = |id: &str| comment(id, DEC + 3 * H, "**Factory \u{b7} handed back** (deploy)\n\nthe site is down");
         let fix = |id: &str| comment(id, DEC + 4 * H, "**Factory \u{b7} deploy-fix** CLM-9");
         let memory = Memory {
@@ -601,14 +704,15 @@ mod tests {
                 ("CLM-2", deploy_failed_history(DEC + 9 * H)),
                 ("CLM-3", vec![mv(DEC, None, "Todo"), mv(DEC + 9 * H, Some("Todo"), "Done")]),
             ],
-            comments: vec![("CLM-1", vec![hand("a"), fix("b")]), ("CLM-2", vec![hand("c"), fix("d")])],
+            comments: vec![
+                ("CLM-1", vec![merged_record("m1", DEC + 2 * H, SHA_1), hand("a"), fix("b")]),
+                ("CLM-2", vec![merged_record("m2", DEC + 2 * H, SHA_1), hand("c"), fix("d")]),
+                ("CLM-3", vec![merged_record("m3", DEC + 5 * H, SHA_2), deployed_record("e", DEC + 8 * H)]),
+            ],
             ..Memory::default()
         };
-        let trust = Trust::new(["alex".to_string()]);
-        let collected = collect(&Sources { facts: &memory, history: &memory, reader: &memory }, &settings(&trust)).unwrap();
-        assert_eq!(collected.batches, [BatchFacts { items: vec!["CLM-1".into(), "CLM-2".into()], fix: Some("CLM-9".into()) }]);
-        let rows = months(&collected.items, &collected.batches, &settings(&trust).cfg);
-        assert!((rows[0].change_failure_rate - 2.0 / 3.0).abs() < 1e-9);
+        let (_, rows) = batch_figures(&memory);
+        assert_eq!((rows[0].batches, rows[0].failed_batches, rows[0].change_failure_rate), (2, 1, Some(0.5)));
         assert_eq!((rows[0].hand_backs, rows[0].hand_back_reasons.clone()), (2, vec![("the site is down".to_string(), 2)]));
     }
 
@@ -632,8 +736,11 @@ mod tests {
     }
 
     #[test]
-    fn only_work_items_that_were_handed_back_have_their_comments_read() {
+    fn only_done_or_handed_back_work_items_have_their_comments_read() {
         let (mut items, mut histories) = crowd(5);
+        // A work item still in progress that was never handed back is not read.
+        items.push(TeamWorkItemFacts { completed_at: None, ..fact("W-0", &[], None) });
+        histories.push(("W-0", vec![mv(DEC, None, "Todo"), mv(DEC + H, Some("Todo"), "In Progress")]));
         items.push(fact("W-1", &[], Some(DEC + 10 * H)));
         histories
             .push(("W-1", vec![mv(DEC, None, "Todo"), label_event(DEC + H, Change::LabelAdded("blocked".into())), mv(DEC + 10 * H, Some("Todo"), "Done")]));
@@ -646,15 +753,17 @@ mod tests {
         histories.push(("W-3", vec![mv(DEC, None, "Todo"), mv(DEC + H, Some("Todo"), "Handed Back"), mv(DEC + 10 * H, Some("Handed Back"), "Done")]));
         let memory = Memory { items, histories, ..Memory::default() };
         run(&memory);
-        // `blocked` is not one of this configuration's wait labels.
-        assert_eq!(*memory.comment_reads.borrow(), ["W-2", "W-3"]);
+        assert_eq!(memory.comment_reads.borrow().iter().filter(|id| id.starts_with("W-")).collect::<Vec<_>>(), ["W-1", "W-2", "W-3"]);
     }
 
     #[test]
-    fn the_table_says_which_work_each_figure_covers_and_that_failure_is_a_share_of_requests() {
-        let row = MonthFigures { built_line: 3, past_work: 1, ..prior_row() };
+    fn the_table_says_which_work_each_figure_covers_and_that_failure_is_a_share_of_batches() {
+        let row = MonthFigures { built_line: 3, past_work: 1, batches: 4, failed_batches: 1, change_failure_rate: Some(0.25), ..prior_row() };
         let table = render(&[row]);
-        assert!(table.contains("Built line") && table.contains("Past work") && table.contains("Change failure (share of requests)"), "{table}");
+        assert!(table.contains("Built line") && table.contains("Past work") && table.contains("Change failure*"), "{table}");
+        assert!(table.contains("25% (1/4)") && table.contains("Change failure is over batches"), "{table}");
+        let none = render(&[prior_row()]);
+        assert!(none.lines().nth(1).unwrap().contains(" -  "), "{none}");
         assert!(table.lines().nth(1).unwrap().contains("  3  ") || table.lines().nth(1).unwrap().contains(" 3 "), "{table}");
     }
 

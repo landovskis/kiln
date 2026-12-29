@@ -78,7 +78,9 @@ catalogue! {
     METRICS_REQUESTS = "metrics_requests": "{count} requests", "{count} demandes";
     METRICS_LEAD = "metrics_lead": "Lead time: median {median}, 90th percentile {p90}", "D\u{e9}lai de livraison\u{a0}: m\u{e9}diane {median}, 90e centile {p90}";
     METRICS_WAIT = "metrics_wait": "Waiting for a person: {share} of lead time", "Attente d\u{2019}une personne\u{a0}: {share} du d\u{e9}lai de livraison";
-    METRICS_FAILURE = "metrics_failure": "Changes that failed: {share} of requests", "Changements en \u{e9}chec\u{a0}: {share} des demandes";
+    METRICS_FAILURE = "metrics_failure": "Changes that failed: {share} of {count} deployed batches", "Changements en \u{e9}chec\u{a0}: {share} des {count} lots d\u{e9}ploy\u{e9}s";
+    METRICS_FAILURE_ONE = "metrics_failure_one": "Changes that failed: {share} of 1 deployed batch", "Changements en \u{e9}chec\u{a0}: {share} du lot d\u{e9}ploy\u{e9}";
+    METRICS_NO_BATCH = "metrics_no_batch": "Changes that failed: no deployed batch", "Changements en \u{e9}chec\u{a0}: aucun lot d\u{e9}ploy\u{e9}";
     METRICS_KINDS = "metrics_kinds": "Waiting time measured on {built} requests of the built line and {past} of past work", "Temps d\u{2019}attente mesur\u{e9} sur {built} demandes de la cha\u{ee}ne actuelle et {past} du travail pass\u{e9}";
     METRICS_HAND_BACK = "metrics_hand_back": "{count} hand-back", "{count} renvoi";
     METRICS_HAND_BACKS = "metrics_hand_backs": "{count} hand-backs", "{count} renvois";

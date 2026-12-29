@@ -311,8 +311,11 @@ These were settled without the owner, after a reader's questions; each is marked
   so is the release of a hand-back's labels. CityLoom has the plan loop off today.
 - **Emails are resolved to Linear users on first use**, not when the settings are checked: a wrong email shows as a failed
   notification. The settings check covers only that the configured states exist in the team.
-- **The change failure rate is over requests**, not batches as the PRD defines it. Whether the target is set against requests
-  or batches is an open decision of the owner (PRD Q1).
+- **The change failure rate is over deployed batches**, as the PRD defines it (the owner's decision). A batch is its merge
+  sha; it is deployed at its earliest trusted `deployed` record and failed with a `handed back (deploy)` or `deploy-fix`
+  record or a valid bug within 7 days of the deploy. The denominator of a month is the batches deployed in it plus those
+  that failed their deploy and were never deployed in it; no such batch shows no rate. This replaces the text above, which
+  counted a request. `metrics` now reads the comments of every Done work item, not only of those handed back.
 - **A fix work item moved to another team is not detected**; one that is Cancelled, closed by hand or deleted leaves its
   batch for a person.
 - **After a failed Deploy job, `main`'s newest Postsubmit run is red**, and the merge loop and the integrate runbook refuse to

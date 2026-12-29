@@ -468,8 +468,9 @@ Every loop's first live pass is a milestone of its own: `--dry-run`, then one pa
   `Plan Review`. A person edits the issue or hands it back. *Next step:* stage 2, with the approved specification.
 - **A fix moved to another team is not detected.** A fix work item that is Cancelled or deleted leaves its batch for a
   person, and the pass says so; one moved to another team is not told from one that is still open.
-- **Change failure is counted per request, not per batch.** The PRD defines the rate over deployed batches; `metrics`
-  divides by requests. *Next step:* the owner decides which the target is set against (PRD Q1).
+- **Change failure is over deployed batches.** A batch is a merge sha; its figures are read from its work items'
+  `merged`, `deployed`, `handed back (deploy)` and `deploy-fix` records, so `metrics` reads the comments of every Done work
+  item, about as many requests again as its histories. *Next step:* measure the cost on the first live run.
 - **Settings checks.** `[intake]` and `[implement]` keys are still not checked for unknown names, unlike `[merge]`, `[deploy]`,
   `[plan]`, `[notify]` and `[budget]`. A `[notify]` email is resolved on first use, not when the settings are checked.
 - **Unproven against the real world.** Many adapters have only run through fakes: real webhook payload shapes,

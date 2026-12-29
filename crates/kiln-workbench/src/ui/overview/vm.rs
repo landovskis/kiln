@@ -80,7 +80,11 @@ fn month_of(row: &MetricsRow) -> MetricsMonth {
         requests: strings::plural(row.requests, strings::METRICS_REQUEST, strings::METRICS_REQUESTS).fill("count", &count(row.requests)),
         lead: strings::METRICS_LEAD.fill_all(&[("median", &duration(row.lead_median_s)), ("p90", &duration(row.lead_p90_s))]),
         human_wait: strings::METRICS_WAIT.fill("share", &percent(row.human_wait_share)),
-        change_failure: strings::METRICS_FAILURE.fill("share", &percent(row.change_failure_rate)),
+        change_failure: match row.change_failure_rate.filter(|_| row.batches > 0) {
+            Some(rate) if row.batches == 1 => strings::METRICS_FAILURE_ONE.fill("share", &percent(rate)),
+            Some(rate) => strings::METRICS_FAILURE.fill_all(&[("share", &percent(rate)), ("count", &count(row.batches))]),
+            None => strings::METRICS_NO_BATCH.fill_all(&[]),
+        },
         kinds: strings::METRICS_KINDS.fill_all(&[("built", &count(row.built_line)), ("past", &count(row.past_work))]),
         hand_backs: strings::plural(row.hand_backs, strings::METRICS_HAND_BACK, strings::METRICS_HAND_BACKS).fill("count", &count(row.hand_backs)),
         reasons: row.hand_back_reasons.iter().map(|(reason, n)| strings::METRICS_REASON.fill_all(&[("count", &count(*n)), ("reason", reason)])).collect(),
@@ -198,6 +202,16 @@ mod tests {
     }
 
     #[test]
+    fn the_change_failure_line_says_the_batches_and_has_no_share_without_one() {
+        let row = |rate: Option<f64>, batches: u32| MetricsRow { change_failure_rate: rate, batches, ..sample::overview().metrics[0].clone() };
+        assert_eq!(month_of(&row(Some(0.5), 2)).change_failure, "Changes that failed: 50% of 2 deployed batches");
+        assert_eq!(month_of(&row(Some(1.0), 1)).change_failure, "Changes that failed: 100% of 1 deployed batch");
+        assert_eq!(month_of(&row(None, 0)).change_failure, "Changes that failed: no deployed batch");
+        // Figures stored before the rate was over batches carry a share and no batches: no share is shown for them.
+        assert_eq!(month_of(&row(Some(0.5), 0)).change_failure, "Changes that failed: no deployed batch");
+    }
+
+    #[test]
     fn the_months_are_newest_first_and_worded_with_their_units() {
         let vm = OverviewVm::from_api(&sample::overview());
         let months: Vec<_> = vm.metrics.iter().map(|m| m.month.as_str()).collect();
@@ -206,7 +220,7 @@ mod tests {
         assert_eq!(m.requests, "4 requests");
         assert_eq!(m.lead, "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min");
         assert_eq!(m.human_wait, "Waiting for a person: 38% of lead time");
-        assert_eq!(m.change_failure, "Changes that failed: 25% of requests");
+        assert_eq!(m.change_failure, "Changes that failed: 25% of 4 deployed batches");
         assert_eq!(m.kinds, "Waiting time measured on 2 requests of the built line and 1 of past work");
         assert_eq!(m.hand_backs, "3 hand-backs");
         assert_eq!(m.reasons, ["2 x tests do not pass", "1 x no person configured"]);

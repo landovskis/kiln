@@ -4,8 +4,23 @@
 //! last move to Done; Cancelled work items are left out; a work item whose history could not be read is left out and
 //! counted. A request belongs to the (UTC) month it ended in. Human wait is the time in `Plan Review`, `In Review` and
 //! `Handed Back`; past work has no `Plan Review` or `Handed Back`, so its wait is the time in `In Review` plus the time a
-//! wait label was on. A request failed when it is in a batch that failed its deploy, is related to the fix filed for such
-//! a batch, or has a valid bug related to it that was created within 7 days after it was done.
+//! wait label was on.
+//!
+//! Change failure is over **deployed batches**, as the PRD defines it, not over requests. A batch is what the merge loop
+//! merges together and the deploy loop deploys together; its identity is its merge sha, which every work item of the batch
+//! carries in its trusted `merged` record (the newest merge of the work item counts: an earlier merge of a reworked item is
+//! another batch's). Per batch the figures read, from its work items' trusted records of that newest merge:
+//!
+//! - **deployed at**: the earliest trusted `deployed` record of any of its work items;
+//! - **failed at**: the earliest trusted `handed back (deploy)` or `deploy-fix` record of any of its work items.
+//!
+//! A batch belongs to the (UTC) month it was deployed in; one that failed its deploy and was never deployed belongs to the
+//! month of its failure. A batch that is merged and not yet deployed, or whose records could not be read, is in no month.
+//! The **denominator** of a month is the batches that belong to it (deployed that month, plus failed and never deployed
+//! that month). A batch **failed** when it has a failure record, or, if deployed, when a work item of it has a valid bug
+//! related to it created from the deploy to 7 days after. A failed batch is counted once, however many of its work items
+//! carry the record. The rate is failed over denominator, and there is none (`None`) when the denominator is zero.
+//! Work items with no `merged` record (past work) are in no batch.
 
 use kiln_core::history::{Change, HistoryEvent, entered_at, label_time, time_in_states};
 
@@ -49,15 +64,19 @@ pub struct WorkItemFacts {
     /// Every work item it is related to, whichever way the relation was made.
     pub related_to: Vec<String>,
     pub hand_backs: Vec<HandBack>,
+    /// The batch it was merged in; `None` with no trusted `merged` record, or when its comments were not read.
+    pub merge: Option<MergeFacts>,
 }
 
-/// A batch whose deploy failed.
+/// What a work item's trusted records of its newest merge say of the batch it was merged in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BatchFacts {
-    /// The work items of the batch.
-    pub items: Vec<String>,
-    /// The fix work item filed for it, once there is one.
-    pub fix: Option<String>,
+pub struct MergeFacts {
+    /// The merge sha: the batch's identity.
+    pub sha: String,
+    /// Milliseconds since the Unix epoch of its trusted `deployed` record.
+    pub deployed_at: Option<i64>,
+    /// Of its earliest trusted `handed back (deploy)` or `deploy-fix` record.
+    pub failed_at: Option<i64>,
 }
 
 /// One month's figures: the row the workbench's overview shows.
@@ -112,13 +131,40 @@ fn human_wait(history: &[HistoryEvent], cfg: &MetricsCfg, until: i64) -> (i64, b
     }
 }
 
-/// Whether a request failed: see the module's text.
-fn failed(item: &WorkItemFacts, done: i64, items: &[WorkItemFacts], batches: &[BatchFacts]) -> bool {
-    let related = |other: &WorkItemFacts| other.related_to.contains(&item.identifier) || item.related_to.contains(&other.identifier);
-    let in_failed_batch = batches.iter().any(|b| b.items.contains(&item.identifier));
-    let fixed = batches.iter().filter_map(|b| b.fix.as_deref()).any(|fix| items.iter().any(|o| o.identifier == fix && related(o)));
-    let bug = items.iter().any(|o| o.is_bug && !o.cancelled && related(o) && o.created_at >= done && o.created_at <= done + BUG_WINDOW_MS);
-    in_failed_batch || fixed || bug
+/// A batch as its work items say it.
+struct Batch<'a> {
+    items: Vec<&'a WorkItemFacts>,
+    deployed_at: Option<i64>,
+    failed_at: Option<i64>,
+}
+
+fn earliest(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The batches, by merge sha.
+fn batches_of(items: &[WorkItemFacts]) -> Vec<Batch<'_>> {
+    let mut by_sha: std::collections::BTreeMap<&str, Batch> = std::collections::BTreeMap::new();
+    for item in items {
+        let Some(merge) = &item.merge else { continue };
+        let batch = by_sha.entry(merge.sha.as_str()).or_insert(Batch { items: Vec::new(), deployed_at: None, failed_at: None });
+        batch.items.push(item);
+        batch.deployed_at = earliest(batch.deployed_at, merge.deployed_at);
+        batch.failed_at = earliest(batch.failed_at, merge.failed_at);
+    }
+    by_sha.into_values().collect()
+}
+
+/// Whether a deployed batch has a valid bug: a work item of the batch has a bug related to it, created from the deploy to 7
+/// days after.
+fn has_valid_bug(batch: &Batch, deployed: i64, items: &[WorkItemFacts]) -> bool {
+    batch.items.iter().any(|item| {
+        let related = |other: &WorkItemFacts| other.related_to.contains(&item.identifier) || item.related_to.contains(&other.identifier);
+        items.iter().any(|o| o.is_bug && !o.cancelled && related(o) && o.created_at >= deployed && o.created_at <= deployed + BUG_WINDOW_MS)
+    })
 }
 
 fn median(sorted: &[i64]) -> i64 {
@@ -139,15 +185,16 @@ fn p90(sorted: &[i64]) -> i64 {
 struct Month {
     leads_ms: Vec<i64>,
     wait_ms: i64,
-    failed: u32,
+    batches: u32,
+    failed_batches: u32,
     hand_backs: Vec<String>,
     left_out: u32,
     built_line: u32,
     past_work: u32,
 }
 
-/// The figures of every month that has a request, a left-out work item or a hand-back, oldest month first.
-pub fn months(items: &[WorkItemFacts], batches: &[BatchFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
+/// The figures of every month that has a request, a batch, a left-out work item or a hand-back, oldest month first.
+pub fn months(items: &[WorkItemFacts], cfg: &MetricsCfg) -> Vec<MonthFigures> {
     let mut by_month: std::collections::BTreeMap<String, Month> = std::collections::BTreeMap::new();
     for item in items.iter().filter(|i| !i.cancelled) {
         for hb in &item.hand_backs {
@@ -165,7 +212,12 @@ pub fn months(items: &[WorkItemFacts], batches: &[BatchFacts], cfg: &MetricsCfg)
         month.wait_ms += wait.clamp(0, lead);
         month.built_line += u32::from(built_line);
         month.past_work += u32::from(!built_line);
-        month.failed += u32::from(failed(item, done, items, batches));
+    }
+    for batch in batches_of(items) {
+        let Some(at) = batch.deployed_at.or(batch.failed_at) else { continue };
+        let month = by_month.entry(month_of(at)).or_default();
+        month.batches += 1;
+        month.failed_batches += u32::from(batch.failed_at.is_some() || batch.deployed_at.is_some_and(|d| has_valid_bug(&batch, d, items)));
     }
     by_month
         .into_iter()
@@ -188,7 +240,9 @@ pub fn months(items: &[WorkItemFacts], batches: &[BatchFacts], cfg: &MetricsCfg)
                 lead_median_s: median(&leads),
                 lead_p90_s: p90(&leads),
                 human_wait_share: if lead_total > 0 { m.wait_ms as f64 / lead_total as f64 } else { 0.0 },
-                change_failure_rate: if requests > 0 { f64::from(m.failed) / f64::from(requests) } else { 0.0 },
+                batches: m.batches,
+                failed_batches: m.failed_batches,
+                change_failure_rate: (m.batches > 0).then(|| f64::from(m.failed_batches) / f64::from(m.batches)),
                 hand_backs: m.hand_backs.len() as u32,
                 hand_back_reasons: reasons,
                 left_out: m.left_out,
@@ -236,6 +290,7 @@ mod tests {
             is_bug: false,
             related_to: vec![],
             hand_backs: vec![],
+            merge: None,
         }
     }
 
@@ -244,15 +299,15 @@ mod tests {
         item(id, DEC, Some(DEC + hours * H), vec![mv(DEC, None, "Todo"), mv(DEC + hours * H, Some("Todo"), "Done")])
     }
 
-    fn one(items: &[WorkItemFacts], batches: &[BatchFacts]) -> MonthFigures {
-        let got = months(items, batches, &cfg());
+    fn one(items: &[WorkItemFacts]) -> MonthFigures {
+        let got = months(items, &cfg());
         assert_eq!(got.len(), 1, "{got:?}");
         got.into_iter().next().unwrap()
     }
 
     #[test]
     fn lead_time_runs_from_creation_to_the_last_done() {
-        let m = one(&[done_in("A-1", 10)], &[]);
+        let m = one(&[done_in("A-1", 10)]);
         assert_eq!((m.month.as_str(), m.requests, m.lead_median_s, m.lead_p90_s), ("2026-12", 1, 10 * 3600, 10 * 3600));
     }
 
@@ -260,7 +315,7 @@ mod tests {
     fn a_cancelled_item_is_left_out() {
         let mut gone = done_in("A-2", 5);
         gone.cancelled = true;
-        let m = one(&[done_in("A-1", 10), gone], &[]);
+        let m = one(&[done_in("A-1", 10), gone]);
         assert_eq!((m.requests, m.left_out), (1, 0));
     }
 
@@ -272,13 +327,13 @@ mod tests {
             mv(DEC + 2 * H, Some("Done"), "In Progress"),
             mv(DEC + 5 * H, Some("In Progress"), "Done"),
         ];
-        let m = one(&[item("A-1", DEC, Some(DEC + 5 * H), history)], &[]);
+        let m = one(&[item("A-1", DEC, Some(DEC + 5 * H), history)]);
         assert_eq!(m.lead_median_s, 5 * 3600);
     }
 
     #[test]
     fn an_item_that_is_not_done_is_no_request() {
-        assert!(months(&[item("A-1", DEC, None, vec![mv(DEC, None, "Todo")])], &[], &cfg()).is_empty());
+        assert!(months(&[item("A-1", DEC, None, vec![mv(DEC, None, "Todo")])], &cfg()).is_empty());
     }
 
     #[test]
@@ -292,7 +347,7 @@ mod tests {
             mv(DEC + 8 * H, Some("In Progress"), "In Review"),
             mv(DEC + 10 * H, Some("In Review"), "Done"),
         ];
-        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)], &[]);
+        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
         assert!((m.human_wait_share - 0.4).abs() < 1e-9, "{}", m.human_wait_share);
     }
 
@@ -306,7 +361,7 @@ mod tests {
             ev(DEC + 7 * H, Change::LabelRemoved("needs-review".into())),
             mv(DEC + 10 * H, Some("In Progress"), "Done"),
         ];
-        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)], &[]);
+        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
         assert!((m.human_wait_share - 0.4).abs() < 1e-9, "{}", m.human_wait_share);
     }
 
@@ -314,7 +369,7 @@ mod tests {
     fn an_item_with_no_history_is_left_out_and_counted() {
         let mut blind = done_in("A-2", 5);
         blind.history = None;
-        let m = one(&[done_in("A-1", 10), blind], &[]);
+        let m = one(&[done_in("A-1", 10), blind]);
         assert_eq!((m.requests, m.left_out, m.lead_median_s), (1, 1, 10 * 3600));
     }
 
@@ -325,54 +380,173 @@ mod tests {
         b
     }
 
+    const SHA_1: &str = "1111111111111111111111111111111111111111";
+    const SHA_2: &str = "2222222222222222222222222222222222222222";
+
+    /// A request merged in batch `sha`, deployed at `deployed` and failed at `failed`.
+    fn merged(mut item: WorkItemFacts, sha: &str, deployed: Option<i64>, failed: Option<i64>) -> WorkItemFacts {
+        item.merge = Some(MergeFacts { sha: sha.into(), deployed_at: deployed, failed_at: failed });
+        item
+    }
+
+    fn rate(m: &MonthFigures) -> (u32, u32, Option<f64>) {
+        (m.batches, m.failed_batches, m.change_failure_rate)
+    }
+
     #[test]
-    fn change_failure_counts_a_failed_batch_a_fix_item_and_a_valid_bug_within_seven_days() {
-        let fix = {
-            let mut f = item("FIX-1", DEC + 20 * H, None, vec![]);
-            f.related_to = vec!["A-2".into()];
-            f
-        };
-        let items = [done_in("A-1", 10), done_in("A-2", 10), done_in("A-3", 10), done_in("A-4", 10), fix, bug("BUG-1", "A-3", DEC + 10 * H + 6 * DAY_MS)];
-        let batches = [BatchFacts { items: vec!["A-1".into()], fix: Some("FIX-1".into()) }];
-        let m = one(&items, &batches);
-        assert_eq!(m.requests, 4);
-        assert!((m.change_failure_rate - 0.75).abs() < 1e-9, "{}", m.change_failure_rate);
+    fn a_batch_of_several_items_is_counted_once() {
+        let at = Some(DEC + 11 * H);
+        let items = [
+            merged(done_in("A-1", 10), SHA_1, at, None),
+            merged(done_in("A-2", 10), SHA_1, Some(DEC + 12 * H), None),
+            merged(done_in("A-3", 10), SHA_1, at, None),
+            merged(done_in("A-4", 10), SHA_2, at, None),
+        ];
+        let m = one(&items);
+        assert_eq!((m.requests, rate(&m)), (4, (2, 0, Some(0.0))));
+    }
+
+    #[test]
+    fn a_failed_batch_is_counted_once_however_many_items_carry_the_record() {
+        let items = [
+            merged(done_in("A-1", 10), SHA_1, Some(DEC + 11 * H), Some(DEC + 9 * H)),
+            merged(done_in("A-2", 10), SHA_1, Some(DEC + 11 * H), Some(DEC + 9 * H)),
+            merged(done_in("A-3", 10), SHA_1, Some(DEC + 11 * H), None),
+            merged(done_in("A-4", 10), SHA_2, Some(DEC + 11 * H), None),
+        ];
+        assert_eq!(rate(&one(&items)), (2, 1, Some(0.5)));
+    }
+
+    #[test]
+    fn one_item_failing_fails_its_whole_batch() {
+        let items = [merged(done_in("A-1", 10), SHA_1, Some(DEC + 11 * H), None), merged(done_in("A-2", 10), SHA_1, Some(DEC + 11 * H), Some(DEC + 9 * H))];
+        assert_eq!(rate(&one(&items)), (1, 1, Some(1.0)));
+    }
+
+    #[test]
+    fn a_batch_that_failed_and_was_never_deployed_is_in_the_denominator_in_the_month_it_failed() {
+        // Not Done: the deploy failed and nobody has finished it.
+        let stuck = merged(item("A-1", DEC, None, vec![mv(DEC, None, "Todo")]), SHA_1, None, Some(DEC + 9 * H));
+        let ok = merged(done_in("A-2", 10), SHA_2, Some(DEC + 11 * H), None);
+        let m = one(&[stuck, ok]);
+        assert_eq!((m.requests, rate(&m)), (1, (2, 1, Some(0.5))));
+    }
+
+    #[test]
+    fn a_fix_batch_is_a_batch_of_its_own() {
+        // The fix item is merged and deployed in its own batch; the batch it fixes failed.
+        let items = [merged(done_in("A-1", 10), SHA_1, Some(DEC + 11 * H), Some(DEC + 9 * H)), merged(done_in("FIX-1", 20), SHA_2, Some(DEC + 21 * H), None)];
+        assert_eq!(rate(&one(&items)), (2, 1, Some(0.5)));
+    }
+
+    #[test]
+    fn a_batch_belongs_to_the_month_it_was_deployed_in() {
+        let jan = DEC + 40 * DAY_MS;
+        let a = merged(done_in("A-1", 10), SHA_1, Some(DEC + 11 * H), Some(DEC + 9 * H));
+        // Merged (and built) in December, deployed in January.
+        let b = merged(item("A-2", DEC, Some(jan + H), vec![mv(DEC, None, "Todo"), mv(jan + H, Some("Todo"), "Done")]), SHA_2, Some(jan), None);
+        let got = months(&[a, b], &cfg());
+        assert_eq!(got.iter().map(|m| (m.month.as_str(), rate(m))).collect::<Vec<_>>(), [("2026-12", (1, 1, Some(1.0))), ("2027-01", (1, 0, Some(0.0)))]);
+    }
+
+    #[test]
+    fn a_deployed_batch_whose_failure_was_in_the_month_before_is_counted_where_it_was_deployed() {
+        // The deploy failed at the end of November and the batch was deployed in December.
+        let a = merged(done_in("A-1", 10), SHA_1, Some(DEC + 11 * H), Some(DEC - H));
+        let m = one(&[a]);
+        assert_eq!((m.month.as_str(), rate(&m)), ("2026-12", (1, 1, Some(1.0))));
+    }
+
+    #[test]
+    fn work_items_with_no_merge_record_are_in_no_batch_and_there_is_no_rate_without_batches() {
+        let m = one(&[done_in("A-1", 10), done_in("A-2", 10)]);
+        assert_eq!((m.requests, rate(&m)), (2, (0, 0, None)));
+    }
+
+    #[test]
+    fn a_batch_merged_and_not_yet_deployed_or_failed_is_in_no_month() {
+        let waiting = merged(done_in("A-1", 10), SHA_1, None, None);
+        assert_eq!(rate(&one(&[waiting, done_in("A-2", 10)])), (0, 0, None));
+    }
+
+    #[test]
+    fn a_valid_bug_within_seven_days_of_the_deploy_fails_the_batch() {
+        let deployed = DEC + 11 * H;
+        let items = [
+            merged(done_in("A-1", 10), SHA_1, Some(deployed), None),
+            merged(done_in("A-2", 10), SHA_1, Some(deployed), None),
+            merged(done_in("A-3", 10), SHA_2, Some(deployed), None),
+            bug("BUG-1", "A-2", deployed + 6 * DAY_MS),
+        ];
+        assert_eq!(rate(&one(&items)), (2, 1, Some(0.5)));
+    }
+
+    #[test]
+    fn a_bug_edge_is_inclusive_at_the_deploy_and_at_seven_days() {
+        let deployed = DEC + 11 * H;
+        for at in [deployed, deployed + 7 * DAY_MS] {
+            let items = [merged(done_in("A-1", 10), SHA_1, Some(deployed), None), bug("BUG-1", "A-1", at)];
+            assert_eq!(rate(&one(&items)), (1, 1, Some(1.0)), "{at}");
+        }
     }
 
     #[test]
     fn a_bug_after_seven_days_does_not_count() {
-        let items = [done_in("A-1", 10), bug("BUG-1", "A-1", DEC + 10 * H + 7 * DAY_MS + 1)];
-        assert_eq!(one(&items, &[]).change_failure_rate, 0.0);
+        let deployed = DEC + 11 * H;
+        let items = [merged(done_in("A-1", 10), SHA_1, Some(deployed), None), bug("BUG-1", "A-1", deployed + 7 * DAY_MS + 1)];
+        assert_eq!(rate(&one(&items)), (1, 0, Some(0.0)));
     }
 
     #[test]
-    fn a_bug_found_before_the_item_was_done_does_not_count() {
-        let items = [done_in("A-1", 10), bug("BUG-1", "A-1", DEC + H)];
-        assert_eq!(one(&items, &[]).change_failure_rate, 0.0);
+    fn a_bug_found_before_the_deploy_does_not_count() {
+        let deployed = DEC + 11 * H;
+        let items = [merged(done_in("A-1", 10), SHA_1, Some(deployed), None), bug("BUG-1", "A-1", deployed - 1)];
+        assert_eq!(rate(&one(&items)), (1, 0, Some(0.0)));
     }
 
     #[test]
     fn a_cancelled_bug_does_not_count() {
-        let mut b = bug("BUG-1", "A-1", DEC + 11 * H);
+        let deployed = DEC + 11 * H;
+        let mut b = bug("BUG-1", "A-1", deployed + H);
         b.cancelled = true;
-        assert_eq!(one(&[done_in("A-1", 10), b], &[]).change_failure_rate, 0.0);
+        assert_eq!(rate(&one(&[merged(done_in("A-1", 10), SHA_1, Some(deployed), None), b])), (1, 0, Some(0.0)));
+    }
+
+    #[test]
+    fn a_work_item_that_is_not_a_bug_does_not_fail_a_batch() {
+        let deployed = DEC + 11 * H;
+        let mut other = bug("X-1", "A-1", deployed + H);
+        other.is_bug = false;
+        assert_eq!(rate(&one(&[merged(done_in("A-1", 10), SHA_1, Some(deployed), None), other])), (1, 0, Some(0.0)));
     }
 
     #[test]
     fn a_bug_related_the_other_way_counts() {
-        let mut a = done_in("A-1", 10);
+        let deployed = DEC + 11 * H;
+        let mut a = merged(done_in("A-1", 10), SHA_1, Some(deployed), None);
         a.related_to = vec!["BUG-1".into()];
-        let mut b = bug("BUG-1", "X-9", DEC + 11 * H);
+        let mut b = bug("BUG-1", "X-9", deployed + H);
         b.related_to.clear();
-        assert_eq!(one(&[a, b], &[]).change_failure_rate, 1.0);
+        assert_eq!(rate(&one(&[a, b])), (1, 1, Some(1.0)));
+    }
+
+    #[test]
+    fn a_bug_of_another_batchs_item_does_not_fail_this_one() {
+        let deployed = DEC + 11 * H;
+        let items = [
+            merged(done_in("A-1", 10), SHA_1, Some(deployed), None),
+            merged(done_in("A-2", 10), SHA_2, Some(deployed), None),
+            bug("BUG-1", "A-2", deployed + H),
+        ];
+        assert_eq!(rate(&one(&items)), (2, 1, Some(0.5)));
     }
 
     #[test]
     fn the_median_and_p90_of_a_month() {
         let items: Vec<_> = (1..=10).map(|n| done_in(&format!("A-{n}"), n)).collect();
-        let m = one(&items, &[]);
+        let m = one(&items);
         assert_eq!((m.lead_median_s, m.lead_p90_s), ((5 * 3600 + 6 * 3600) / 2, 9 * 3600));
-        let m = one(&[done_in("A-1", 1), done_in("A-2", 2), done_in("A-3", 30)], &[]);
+        let m = one(&[done_in("A-1", 1), done_in("A-2", 2), done_in("A-3", 30)]);
         assert_eq!((m.lead_median_s, m.lead_p90_s), (2 * 3600, 30 * 3600));
     }
 
@@ -380,7 +554,7 @@ mod tests {
     fn requests_fall_in_the_month_they_ended() {
         let jan = DEC + 40 * DAY_MS;
         let late = item("A-2", DEC, Some(jan), vec![mv(DEC, None, "Todo"), mv(jan, Some("Todo"), "Done")]);
-        let got = months(&[done_in("A-1", 10), late], &[], &cfg());
+        let got = months(&[done_in("A-1", 10), late], &cfg());
         assert_eq!(got.iter().map(|m| (m.month.as_str(), m.requests)).collect::<Vec<_>>(), [("2026-12", 1), ("2027-01", 1)]);
     }
 
@@ -392,7 +566,7 @@ mod tests {
             HandBack { at: DEC + 2 * H, reason: "no person configured".into() },
             HandBack { at: DEC + 3 * H, reason: "tests fail".into() },
         ];
-        let m = one(&[a], &[]);
+        let m = one(&[a]);
         assert_eq!(m.hand_backs, 3);
         assert_eq!(m.hand_back_reasons, [("tests fail".to_string(), 2), ("no person configured".to_string(), 1)]);
     }
@@ -445,10 +619,8 @@ mod tests {
     fn the_work_kinds_are_counted_by_the_rule_that_measured_each_request() {
         let built = vec![mv(DEC, None, "Todo"), mv(DEC + H, Some("Todo"), "Plan Review"), mv(DEC + 2 * H, Some("Plan Review"), "Done")];
         let past = vec![mv(DEC, None, "Todo"), mv(DEC + 2 * H, Some("Todo"), "Done")];
-        let m = one(
-            &[item("A-1", DEC, Some(DEC + 2 * H), built), item("A-2", DEC, Some(DEC + 2 * H), past.clone()), item("A-3", DEC, Some(DEC + 2 * H), past)],
-            &[],
-        );
+        let m =
+            one(&[item("A-1", DEC, Some(DEC + 2 * H), built), item("A-2", DEC, Some(DEC + 2 * H), past.clone()), item("A-3", DEC, Some(DEC + 2 * H), past)]);
         assert_eq!((m.built_line, m.past_work, m.requests), (1, 2, 3));
     }
 
@@ -460,22 +632,22 @@ mod tests {
             mv(DEC + 4 * H, Some("Handed Back"), "Todo"),
             mv(DEC + 10 * H, Some("Todo"), "Done"),
         ];
-        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)], &[]);
+        let m = one(&[item("A-1", DEC, Some(DEC + 10 * H), history)]);
         assert!((m.human_wait_share - 0.2).abs() < 1e-9, "{}", m.human_wait_share);
     }
 
     #[test]
     fn a_request_done_the_moment_it_was_made_has_no_share_rather_than_nan() {
-        let m = one(&[item("A-1", DEC, Some(DEC), vec![mv(DEC, None, "Todo"), mv(DEC, Some("Todo"), "Done")])], &[]);
-        assert_eq!((m.requests, m.human_wait_share, m.change_failure_rate), (1, 0.0, 0.0));
+        let m = one(&[item("A-1", DEC, Some(DEC), vec![mv(DEC, None, "Todo"), mv(DEC, Some("Todo"), "Done")])]);
+        assert_eq!((m.requests, m.human_wait_share, m.change_failure_rate), (1, 0.0, None));
     }
 
     #[test]
     fn a_month_with_only_a_hand_back_has_no_requests_and_no_rates_to_speak_of() {
         let mut a = item("A-1", DEC, None, vec![]);
         a.hand_backs = vec![HandBack { at: DEC, reason: "r".into() }];
-        let m = one(&[a], &[]);
-        assert_eq!((m.requests, m.hand_backs, m.human_wait_share, m.change_failure_rate, m.lead_median_s, m.lead_p90_s), (0, 1, 0.0, 0.0, 0, 0));
+        let m = one(&[a]);
+        assert_eq!((m.requests, m.hand_backs, m.human_wait_share, m.change_failure_rate, m.lead_median_s, m.lead_p90_s), (0, 1, 0.0, None, 0, 0));
     }
 
     #[test]

@@ -354,7 +354,7 @@ mod tests {
             "4 requests",
             "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min",
             "Waiting for a person: 38% of lead time",
-            "Changes that failed: 25% of requests",
+            "Changes that failed: 25% of 4 deployed batches",
             "Waiting time measured on 2 requests of the built line and 1 of past work",
             "3 hand-backs",
             "2 x tests do not pass",
