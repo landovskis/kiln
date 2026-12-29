@@ -340,6 +340,16 @@ An issue that asks only for tests of code that already works. Its tests cannot b
 one another way: the plan names the code the tests guard, and the gate puts faults into that code and checks that the tests
 fail. Triage records `Flow: tests`; the plan loop checks the plan's `## Faults` (`gate.py faults`) before it posts it; the
 implement loop runs the test-writer and the tests gate (`gate.py tests`, in a gate sandbox), then review, evidence and the PR.
+The evidence is the gate's report: no test is run again for it.
+
+**Where the branch's code runs: only in sandboxes, until a person approves the PR.** The tests gate builds and runs it in a gate sandbox
+with the network closed; the test-writer, the reviewer, the evidence check and the merge station each work in a station's sandbox. The host
+runs none of it, and a tests gate that refuses is never answered by running `just setup` again. After the approval the merge loop
+runs the batch's test suite on the host, network included, for this flow as for the others.
+
+The host needs a working `bazel` for merged code only: `just setup` (CityLoom's is a `bazel run`), when the worktree is made and before
+the branch has a commit, and the pre-implement hooks, which are the main checkout's. A hook starts in the issue's workspace, so it must
+not build there: CityLoom's changes to the main checkout first.
 
 **A person reviews every pull request of this flow.** The proof has known holes (below), and a test that slips through one
 looks proved. The merge loop merges only on a person's approval: read the new tests before giving it.
@@ -355,10 +365,9 @@ off. It needs, besides what the loops need:
 - cargo-mutants 27.1.0 twice. For the plan's check, which runs on the host: in the main checkout,
   `cargo install cargo-mutants --version 27.1.0 --locked --root .tools` (or the same version on `PATH`, with `cargo`); without it
   the issue is handed back with the needs-setup label and that command. For the gate: in the sandbox image, which
-  carries it with Debian's `cargo`, so an older image must be built again (`crates/kiln-runtime/sandbox/build-image.sh`); there a
-  missing one is a hand-back for review whose text names the host's command, which does not mend an image. Both only list faults;
-  neither builds anything.
-- A CityLoom whose `main` has what the gates run. At `0c90dbab` (2026-12-29) it has no `scripts/ci/bazel_complete.py`, and its recipe is
+  carries it with Debian's `cargo`, so an older image must be built again (`crates/kiln-runtime/sandbox/build-image.sh`); a
+  missing one there is a hand-back for review that says so. Both only list faults; neither builds anything.
+- A CityLoom whose `main` has what the gates run. At `53c91000` (2026-12-29) it has no `scripts/ci/bazel_complete.py`, and its recipe is
   `check-format` where the red, green and tests gates run `just format-check`: until one side changes, those gates fail every head.
 
 First live pass, which is the owner's and has not been made: run intake, plan and implement each with `--dry-run`; then, for one
@@ -397,13 +406,15 @@ renamed.
   style faults yet: a person has to take this issue".
 - A plan for a repository that is not the product's primary: "tests-flow plans for a secondary repository are not supported yet".
 - A new test that reads files or starts a process, or calls a function of its crate that does: it could fail under a fault by reading the
-  faulted file, without running the code. The rule goes by names, so it refuses more than it must. Run over CityLoom's existing 7144 tests
-  (37 crates), it refuses 205 for what their own text reads and 18.8% of the rest for what they call. That is uneven: `streetmodel_builder`, `transitmodel_builder` and `api` 94 to 97%, `store` 21%,
+  faulted file, without running the code. The rule goes by names, so it refuses more than it must. Run over the 7166 tests CityLoom has at
+  `53c91000` (48 crates), it refuses 206 for what their own text reads and 18.1% of the rest for what they call. That is uneven: `streetmodel_builder`, `transitmodel_builder` and `api` 94 to 97%, `store` 21%,
   `junction` and `report_pdf` 0%. In the first three, expect almost every issue to come back.
 - A new test that calls a macro other than the standard library's value macros (`assert_eq!`, `vec!`, `format!` and the like). `json!`,
   `include_str!`, `date!` and `env!(CARGO_MANIFEST_DIR)` are refused, though CityLoom's tests use them: a macro can expand to
   anything. The list is narrow on purpose; widening it is a decision for the owner.
 - A new test that needs a helper, or a new dependency.
+- A new test, or a helper it calls, with `File::` or `Command::` inside a string, or that uses a type of that name which opens nothing (a
+  protocol's `Command`, renamed or not): refused though it reads no file.
 
 **Not seen, and so wrongly credited.** A new test that reads the faulted file in one of these ways can pass its proof while it exercises
 no code. This is what to look for in review:
@@ -413,13 +424,23 @@ no code. This is what to look for in review:
 - a function that reads files, used as a value (`let f = sources; f()`), renamed by a `use ... as` that the test module already has,
   or generated by a macro;
 - a method of a type that reads files (`x.load()`): no method call is refused;
-- a constant or static that holds a file's text. Every CityLoom crate with Fluent messages has one (`pub const RESOURCES`, made with
+- a constant or static that holds a file's text. Every CityLoom crate with Fluent messages has one (22 at `53c91000`: `pub const RESOURCES`, made with
   `include_str!`), so a test asserting on `RESOURCES.en` would "catch" any fault in that file;
 - a dependency that reads a file on the test's behalf.
 
-Also not seen: an old test weakened through state it shares with the new ones, since they run in one process; and whether a kept proof was
-ever made. After a rebase that changes nothing the proof rests on, the faults are not run again: Kiln passes `--proved` with the head
-of its last `tests` record, and the gate takes its word.
+Also not seen:
+
+- an old test weakened by a new one: through state they share, since they run in one process, or by a new test's or module's name that
+  shadows what an old test of a child file takes with `use super::*`, or what a `macro_rules!` body of another file names (the name is
+  looked for only in the file it is added to);
+- what a new test does besides: it may start a process, try the network (closed in the gate's sandbox, so a test that ignores the failed
+  connection passes there and connects wherever it runs later: CI, a developer's machine), or run SQL from a folder it adds
+  (`#[sqlx::test(migrations = .., fixtures(..))]`) on the shared Postgres;
+- whether a kept proof was ever made. After a rebase that changes nothing the proof rests on, the faults are not run again: Kiln passes
+  `--proved` with the head of its last `tests` record, and the gate takes its word. Kiln copies what that record shows of the faults into the
+  new one.
+
+A report longer than 60,000 characters is cut in the record (`[cut]`), and the evidence check then calls it a gap.
 
 ## Running the plan loop
 
