@@ -10,7 +10,7 @@ import re
 from typing import List, Optional, Tuple
 
 
-_RAW = re.compile(r"b?r(#*)\"")
+_RAW = re.compile(r"[bc]?r(#*)\"")  # r"..", br"..", cr".." (C strings: Rust 1.77)
 
 
 def code_mask(src: str, strings: bool = True) -> List[bool]:
@@ -41,7 +41,7 @@ def code_mask(src: str, strings: bool = True) -> List[bool]:
                     j += 1
             blank(i, j)
             i = j
-        elif c in "br" and _RAW.match(src, i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+        elif c in "bcr" and _RAW.match(src, i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
             raw = _RAW.match(src, i)
             close = '"' + raw.group(1)
             end = src.find(close, raw.end())

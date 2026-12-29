@@ -2125,7 +2125,7 @@ def test_a_fault_in_a_test_file_is_left_out(repo: Repo, proof_bazel: ProofBazel)
     [
         'let s = std::fs::read_to_string("crates/x/src/lib.rs").unwrap();\n    assert!(s.contains("1"));',
         'let s = fs::read("crates/x/src/lib.rs").unwrap();\n    assert!(!s.is_empty());',
-        'let f = File::open("src/lib.rs").unwrap();\n    drop(f);',
+        'let f = std::fs::File::open("src/lib.rs").unwrap();\n    drop(f);',
         'let out = std::process::Command::new("grep").output().unwrap();\n    drop(out);',
         'let d = std::env::var("CARGO_MANIFEST_DIR").unwrap();\n    assert!(!d.is_empty());',
         "assert_eq!(super::one(), 1);\n    let _ = read_to_string;",
@@ -2579,7 +2579,7 @@ def test_a_stopped_gate_exits_with_the_signals_code_not_a_traceback(
 # ---- the third round: the reader rule follows calls, the solo runs share the deadline, the signal path settles ----
 
 
-def test_readers_of_does_not_take_a_type_a_string_a_method_or_a_test_for_a_reader() -> None:
+def test_readers_of_does_not_take_a_type_a_string_or_a_method_for_a_reader_and_takes_a_test_that_reads() -> None:
     src = (
         "use std::path::Path;\n"
         "use std::fs::read;\n"
@@ -2594,7 +2594,7 @@ def test_readers_of_does_not_take_a_type_a_string_a_method_or_a_test_for_a_reade
         'mod tests { fn inside() { read("z").unwrap(); } }\n'
         'fn mentions() -> &\'static str { "Path" }\n'
     )
-    assert gate.readers_of([src]) == {"load", "calls_it", "by_path", "inside"}
+    assert gate.readers_of([src]) == {"load", "calls_it", "by_path", "inside", "a_test", "uses_the_test"}
 
 
 def test_a_method_call_is_not_refused_whatever_the_name_of_a_reader(repo: Repo, proof_bazel: ProofBazel) -> None:
@@ -2669,3 +2669,86 @@ def test_the_control_runs_only_for_the_files_of_the_faults_that_the_limit_keeps(
     report = prove(repo, proof_bazel, both, CAUGHT, plan, base_files=files)
     assert report.problems == [], report.problems
     assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + gate.CATCH_RUNS  # one control, one fault
+
+
+# ---- the fourth round: what the third round let through, and the std types ----
+
+SUPPORT = "crates/x/src/support.rs"
+
+
+def refused_as(report: gate.Report, called: str) -> bool:
+    return f"the new test {UNIT}::new calls {called}, which reads files, so its catches prove nothing" in report.problems
+
+
+def run_new(repo: Repo, bazel: ProofBazel, extra: dict[str, str], inner: str, prefix: str = "") -> gate.Report:
+    base = {**BASE_FILES, **extra, "crates/x/src/tests.rs": prefix + OLD_TESTS}
+    head = {"crates/x/src/tests.rs": prefix + OLD_TESTS + f"\n#[test]\nfn new() {{\n    {inner}\n}}\n"}
+    return prove(repo, bazel, lister_of("0"), CAUGHT, head_files=head, base_files=base)
+
+
+def test_a_new_test_that_calls_an_old_test_that_reads_files_is_refused(repo: Repo, proof_bazel: ProofBazel) -> None:
+    old = '#[test]\nfn src_has_one() {\n    assert!(std::fs::read_to_string("src/lib.rs").unwrap().contains("1"));\n}\n'
+    assert refused_as(run_new(repo, proof_bazel, {}, "src_has_one();", old), "src_has_one")
+
+
+def test_a_reader_that_shares_its_name_with_a_test_is_still_a_reader(repo: Repo, proof_bazel: ProofBazel) -> None:
+    product = (
+        'pub fn load() -> String {\n    std::fs::read_to_string("src/lib.rs").unwrap()\n}\n'
+        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn load() {\n        assert!(!super::load().is_empty());\n    }\n}\n"
+    )
+    assert refused_as(run_new(repo, proof_bazel, {SUPPORT: product}, 'assert!(crate::load().contains("1"));'), "load")
+
+
+def test_an_alias_of_a_reading_import_is_a_reader_whatever_its_case(repo: Repo, proof_bazel: ProofBazel) -> None:
+    product = (
+        "use std::fs::File as Src;\nuse std::io::Read;\npub fn slurp() -> Vec<u8> {\n    let mut s = Vec::new();\n"
+        '    Src::open("src/lib.rs").unwrap().read_to_end(&mut s).unwrap();\n    s\n}\n'
+    )
+    assert refused_as(run_new(repo, proof_bazel, {SUPPORT: product}, "assert!(!crate::slurp().is_empty());"), "slurp")
+    assert gate.readers_of([product]) == {"slurp"}
+
+
+@pytest.mark.parametrize("literal", ['cr"\\"', 'cr#"\\"#', 'c"\\""', 'br"\\"', 'b"\\""'])
+def test_the_tokenizer_stays_in_step_across_c_and_byte_strings(literal: str) -> None:
+    src = f'let q = {literal};\nlet code = 1;\nlet s = "x";\n'
+    mask = gate.code_mask(src)
+    start = src.index("let code")
+    assert all(mask[start : start + len("let code = 1;")])
+    assert not mask[src.index("x")]  # the next string is a string again
+
+
+@pytest.mark.parametrize(
+    "inner", ['let _q = cr"\\";\n    let _u = "//";\n    assert!(std::fs::read_to_string("src/lib.rs").unwrap().contains("1"));']
+)
+def test_a_c_raw_string_does_not_hide_a_read(repo: Repo, proof_bazel: ProofBazel, inner: str) -> None:
+    assert READS in run_new(repo, proof_bazel, {}, inner).problems
+
+
+def test_a_c_raw_string_does_not_hide_a_call_of_a_reader(repo: Repo, proof_bazel: ProofBazel) -> None:
+    product = GUARD.replace("mod guard_sources", "pub mod guard_sources")
+    inner = 'let _q = cr"\\";\n    ' + CALL_GUARD + '\n    let _r = "x";'
+    assert refused_as(run_new(repo, proof_bazel, {SUPPORT: product}, inner), "guard_sources")
+
+
+CALL_GUARD = 'assert!(crate::guard_sources::sources().contains("1"));'
+
+
+def test_a_std_type_is_a_read_only_where_it_is_std(repo: Repo, proof_bazel: ProofBazel) -> None:
+    own = "pub struct Path(pub u32);\nimpl Path {\n    pub fn new() -> Path {\n        Path(1)\n    }\n}\n"
+    inner = "assert_eq!(crate::Path::new().0, 1);"
+    assert run_new(repo, proof_bazel, {SUPPORT: own}, inner).problems == []
+    std_one = "use std::path::Path;\npub fn is_there() -> bool {\n    true\n}\n"
+    shown = run_new(repo, proof_bazel, {SUPPORT: std_one}, 'assert!(Path::new("a").is_relative());')
+    assert READS in shown.problems
+
+
+def test_a_name_that_only_ends_in_metadata_is_no_read(repo: Repo, proof_bazel: ProofBazel) -> None:
+    assert run_new(repo, proof_bazel, {}, "assert_eq!(crate::from_metadata(), 1);").problems == []
+    for read in ('std::fs::symlink_metadata("a")', "x.metadata()"):
+        assert READS in run_new(repo, proof_bazel, {}, f"let _m = {read};").problems
+
+
+def test_std_types_of_finds_the_std_types_a_crate_uses_and_does_not_define() -> None:
+    a = "use std::path::{Path, PathBuf};\nuse std::fs::File;\nstruct Command;\nuse std::process::Command;\n"
+    assert gate.std_types_of([a]) == {"Path", "PathBuf", "File"}
+    assert gate.std_types_of(["use my::Path;\n"]) == set()
