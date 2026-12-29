@@ -1878,6 +1878,7 @@ class ProofBazel(BranchBazel):
         self.exits: dict[tuple[str, str], int] = {}
         self.slow: set[tuple[str, str]] = set()
         self.info_slow = False  # `bazel info` never answers: the server is still busy
+        self.info_code = 0  # what `bazel info` exits with
         self.timeouts: list[float | None] = []
         self.during: list = []  # called, with the command, on each `bazel test` of a faulted file
 
@@ -1891,7 +1892,7 @@ class ProofBazel(BranchBazel):
         self.current = cmd
         if cmd[:2] == ["bazel", "info"]:
             self.calls.append(cmd)
-            return (gate.TIMED_OUT, "") if self.info_slow else (0, "")
+            return (gate.TIMED_OUT, "") if self.info_slow else (self.info_code, "")
         if cmd[:2] == ["bazel", "test"] and "--test_arg=--exact" in cmd:
             self.timeouts.append(timeout)
             state = self._state(cwd)
@@ -2049,7 +2050,7 @@ def test_faults_past_the_limit_are_left_out(repo: Repo, proof_bazel: ProofBazel,
 
 
 def test_faults_that_start_after_the_deadline_are_left_out(repo: Repo, proof_bazel: ProofBazel) -> None:
-    ticks = iter(range(0, 100_000, 1000))  # the control run starts the clock: 0, then 1000, 2000 (past the deadline)
+    ticks = iter([0] * (gate.REPEATS + 1) + list(range(1000, 100_000, 1000)))  # the solo runs and the control at 0, then 1000, 2000
     under = {(X_RS, faulted(r)): NEW_PASSING for r in "023"}
     report = prove(repo, proof_bazel, lister_of(*"023"), under, clock=lambda: float(next(ticks)))
     assert f"left out by the limit: 2 faults: {X_RS}: replace one -> u32 with 2; {X_RS}: replace one -> u32 with 3" in report.proof
@@ -2386,7 +2387,6 @@ def with_guard(repo: Repo, bazel: ProofBazel, inner: str) -> gate.Report:
     ("inner", "called"),
     [
         ('assert!(crate::guard_sources::sources().contains("1"));', "guard_sources"),
-        ('assert!(crate::guard_sources::sources().contains("1"));', "guard_sources"),
         ('assert!(crate::via().contains("1"));', "guard_sources"),
     ],
 )
@@ -2399,9 +2399,7 @@ def test_a_test_that_calls_a_helper_that_reads_files_is_refused(repo: Repo, proo
 
 def test_a_helper_that_reaches_a_reader_is_a_reader_too(repo: Repo, proof_bazel: ProofBazel) -> None:
     report = with_guard(repo, proof_bazel, 'assert!(crate::via().contains("1"));')
-    assert f"the new test {UNIT}::new calls guard_sources, which reads files, so its catches prove nothing" in report.problems or (
-        f"the new test {UNIT}::new calls via, which reads files, so its catches prove nothing" in report.problems
-    )
+    assert f"the new test {UNIT}::new calls via, which reads files, so its catches prove nothing" in report.problems
 
 
 def test_a_test_that_reads_a_csv_from_a_path_is_refused(repo: Repo, proof_bazel: ProofBazel) -> None:
@@ -2555,13 +2553,14 @@ def test_a_second_signal_while_the_file_is_put_back_is_ignored(
             with original(repo_, fault):
                 yield
         finally:
-            signal.raise_signal(signal.SIGTERM)
+            if fault.kind != "control":  # the control run is before the fault run that the first signal stops
+                signal.raise_signal(signal.SIGTERM)
 
     proof_bazel.during.append(lambda cmd: signal.raise_signal(signal.SIGTERM))
     monkeypatch.setattr(gate.fl, "applied", interrupted)
     with pytest.raises(KeyboardInterrupt) as stopped:
         prove(repo, proof_bazel, lister_of("0"), CAUGHT)
-    assert stopped.value.__context__ is None  # the second signal raised nothing over the first
+    assert proof_bazel.during and stopped.value.__context__ is None  # the second signal raised nothing over the first
     assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
 
 
@@ -2575,3 +2574,98 @@ def test_a_stopped_gate_exits_with_the_signals_code_not_a_traceback(
     args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "b", "--faults", "p.md"]
     assert gate.main(args) == 128 + 15
     assert capsys.readouterr().out.startswith("STOPPED tests gate")
+
+
+# ---- the third round: the reader rule follows calls, the solo runs share the deadline, the signal path settles ----
+
+
+def test_readers_of_does_not_take_a_type_a_string_a_method_or_a_test_for_a_reader() -> None:
+    src = (
+        "use std::path::Path;\n"
+        "use std::fs::read;\n"
+        "fn takes(p: &Path) -> bool { p.is_absolute() }\n"
+        'fn load() -> Vec<u8> { read("x").unwrap() }\n'
+        'fn text() -> &\'static str { "load(" }\n'
+        "fn method(s: S) -> u8 { s.load() }\n"
+        "fn calls_it() -> Vec<u8> { load() }\n"
+        "fn by_path() -> Vec<u8> { self::load() }\n"
+        '#[test]\nfn a_test() { read("y").unwrap(); }\n'
+        "fn uses_the_test() { a_test() }\n"
+        'mod tests { fn inside() { read("z").unwrap(); } }\n'
+        'fn mentions() -> &\'static str { "Path" }\n'
+    )
+    assert gate.readers_of([src]) == {"load", "calls_it", "by_path", "inside"}
+
+
+def test_a_method_call_is_not_refused_whatever_the_name_of_a_reader(repo: Repo, proof_bazel: ProofBazel) -> None:
+    files = {**BASE_FILES, X_RS: X_LIB + '\npub fn contains() -> String {\n    std::fs::read_to_string("a").unwrap()\n}\n'}
+    under = {(X_RS, X_LIB.replace("    1\n", "    0\n") + files[X_RS][len(X_LIB) :]): BROKEN}
+    inner = 'assert!(String::from("a1").contains("1"));'
+    report = prove(repo, proof_bazel, lister_of("0"), under, head_files=body_of(inner), base_files=files)
+    assert report.problems == [], report.problems
+
+
+def test_the_solo_runs_share_the_deadline(repo: Repo, proof_bazel: ProofBazel) -> None:
+    ticks = iter(range(0, 100_000, 1000))
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, clock=lambda: float(next(ticks)))
+    assert f"the new test {UNIT}::new could not be repeated in time" in report.problems
+    assert report.text().startswith("FAIL tests gate")
+    assert len(proof_bazel.selected("new")) < gate.REPEATS
+
+
+def test_a_signal_during_a_fault_run_waits_for_bazel_before_the_file_is_put_back(repo: Repo, proof_bazel: ProofBazel) -> None:
+    import signal
+
+    at_info: list[str] = []
+    original = proof_bazel.__call__
+
+    def watch(cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        if cmd[:2] == ["bazel", "info"]:
+            at_info.append((repo.root / X_RS).read_text(encoding="utf-8"))
+        return original(cmd, cwd, env, timeout)
+
+    proof_bazel.during.append(lambda cmd: signal.raise_signal(signal.SIGTERM))
+    proof_bazel.under = dict(CAUGHT)
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING, PROVED_FILES)
+    with pytest.raises(KeyboardInterrupt):
+        gate.Gate(repo.root, runner=watch).tests(base, faults_file(repo, json.dumps(X_PLAN)), lister=lister_of("0"))
+    assert at_info == [faulted("0")]  # still faulted when it asks
+    assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
+    assert not note_of(repo).exists()
+
+
+@pytest.mark.parametrize("code", [2, 127, gate.TIMED_OUT])
+def test_a_signal_when_bazel_does_not_settle_keeps_the_note(repo: Repo, proof_bazel: ProofBazel, code: int) -> None:
+    import signal
+
+    proof_bazel.info_code = code
+    proof_bazel.during.append(lambda cmd: signal.raise_signal(signal.SIGTERM))
+    with pytest.raises(KeyboardInterrupt):
+        prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert note_of(repo).exists()
+    assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
+
+
+def test_a_bazel_that_cannot_run_the_settle_command_keeps_the_note(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.slow = {(X_RS, faulted("0"))}
+    proof_bazel.info_code = 2
+    with pytest.raises(gate.Refused):
+        prove(repo, proof_bazel, lister_of("0"), None)
+    assert note_of(repo).exists()
+
+
+def test_the_control_runs_only_for_the_files_of_the_faults_that_the_limit_keeps(
+    repo: Repo, proof_bazel: ProofBazel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "LIMITS", {"native": 1})
+    other = "crates/x/src/other.rs"
+    files = {**BASE_FILES, other: X_LIB}
+
+    def both(listed: list[str]) -> list[dict]:
+        return [x_fault("0", X_RS), x_fault("0", other)]
+
+    plan = {"rust": [{"file": X_RS, "functions": ["one"]}, {"file": other, "functions": ["one"]}]}
+    report = prove(repo, proof_bazel, both, CAUGHT, plan, base_files=files)
+    assert report.problems == [], report.problems
+    assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + gate.CATCH_RUNS  # one control, one fault
