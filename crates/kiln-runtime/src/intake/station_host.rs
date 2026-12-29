@@ -299,6 +299,9 @@ mod tests {
         let f = fixture();
         let (result, err) = prepare(&f, &FakeSandbox::always("feasible"), &FakeGit { status: 0 });
         assert_eq!(result, Ok(()), "{err}");
+        // The log says which clone was brought to which commit: each repository of a workspace has its own.
+        let clone = f.cfg.runner().expect("runner").source_repo.display().to_string();
+        assert!(err.contains(&format!("source clone {clone} at {SHA}\n")), "{err}");
         let swept = err.find("stale networks removed: kiln-net-wi-9-0123456789").expect(&err);
         assert!(err.find("stale sandboxes:").is_some_and(|at| at < swept), "{err}");
     }

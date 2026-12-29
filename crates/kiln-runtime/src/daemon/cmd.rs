@@ -1645,4 +1645,18 @@ mod tests {
         let message = result.unwrap_err();
         assert!(message.contains("read errors") && message.contains("the catalog could not be updated"), "{message}");
     }
+
+    #[test]
+    fn the_daemon_says_that_a_workspaces_source_keys_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("kiln.toml");
+        // The warning comes before the configuration is checked, so this one needs no repository and reaches no network.
+        std::fs::write(&config, "[workspace]\n[runner]\nsource_repo = \"/x\"\nsource_remote = \"y\"\n").unwrap();
+        let mut err = Vec::new();
+        assert!(load_all(&config, dir.path(), &mut err).is_err());
+        let err = String::from_utf8(err).unwrap();
+        for key in ["source_repo", "source_remote"] {
+            assert!(err.contains(&format!("kiln-runtime daemon: runner.{key} is ignored")), "{err}");
+        }
+    }
 }
