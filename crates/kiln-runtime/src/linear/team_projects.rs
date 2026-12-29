@@ -201,6 +201,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_pause_applies_to_a_products_project() {
+        let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
+        let db = dir.path().join("t.db");
+        let body = std::fs::read_to_string(&toml).unwrap().replace("/var/t.db", &db.display().to_string());
+        std::fs::write(&toml, body).unwrap();
+        crate::store::Store::open(&db).unwrap().seed_pauses(&[crate::shared::testutil::project("p1", true)], 1).unwrap();
+        let cfg = load_with(&dir.path().join("ws/alandovskis/cityloom/main"), &toml, &lister(found(&[("p1", "P")]))).unwrap();
+        assert_eq!(cfg.projects.iter().map(|p| (p.tracker_project_id.as_str(), p.paused)).collect::<Vec<_>>(), [("p1", true)]);
+    }
+
+    #[test]
     fn an_unreadable_database_refuses_the_load() {
         let (dir, toml) = managed("../worktrees", &[("Mine", "alandovskis/cityloom")]);
         let db = dir.path().join("t.db");
