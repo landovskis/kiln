@@ -1,5 +1,8 @@
 //! Reads one webhook request off the public port. Anyone can send one, unsigned, so nothing here is sized by what it
 //! claims: the headers and the body are bounded, and every read has a deadline.
+//!
+//! The workbench's server (`kiln-workbench`, `server/serve.rs`) reads chunked bodies much the same way: a fix to the
+//! framing here probably belongs there too.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;

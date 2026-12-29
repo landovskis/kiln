@@ -251,6 +251,8 @@ fn read_exactly(reader: &mut impl BufRead, n: u64, body: &mut Vec<u8>) -> Result
     }
 }
 
+/// The daemon's webhook receiver (`kiln-runtime`, `daemon/request.rs`) reads chunked bodies much the same way: a fix to
+/// the framing here probably belongs there too.
 fn read_chunks(reader: &mut impl BufRead, body: &mut Vec<u8>) -> Result<(), Resp> {
     loop {
         let line = read_line(reader)?;

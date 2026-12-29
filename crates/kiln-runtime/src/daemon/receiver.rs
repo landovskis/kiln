@@ -6,7 +6,7 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver as Queue, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver as Queue, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -81,8 +81,9 @@ impl Receiver {
 }
 
 impl Drop for Receiver {
-    /// Sets the stop flag and joins the front door and the handlers, which both look at the flag at least every 100 ms.
-    /// The connection threads are not joined: each ends by itself within `Limits::lifetime`.
+    /// Sets the stop flag and joins the front door and the handlers. An idle one sees the flag within a few hundred
+    /// milliseconds; a handler acting on a delivery finishes it first, which the database's busy timeout bounds. Queued
+    /// deliveries are dropped. The connection threads are not joined: each ends by itself shortly after its lifetime.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         for t in self.threads.drain(..) {
@@ -210,6 +211,7 @@ fn handler_loop(ctx: &Ctx, store: &Store, queue: &Mutex<Queue<Job>>, stop: &Atom
 fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, stop: &AtomicBool, limits: Limits) {
     // Every connection's thread holds one `live`, and drops it however it ends.
     let live = Arc::new(());
+    let mut cannot_spawn = false;
     if listener.set_nonblocking(true).is_err() {
         return;
     }
@@ -229,11 +231,18 @@ fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, st
             continue; // dropped: closed without an answer
         }
         let (slot, ctx, jobs) = (live.clone(), ctx.clone(), jobs.clone());
-        // A thread that cannot be started drops its connection.
-        let _ = std::thread::Builder::new().spawn(move || {
+        let log = ctx.log.clone();
+        let spawned = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
             connection(client, &ctx, &jobs, limits);
         });
+        // Said once until a thread starts again, so that a burst of connections does not flood the log.
+        if let Err(e) = &spawned
+            && !cannot_spawn
+        {
+            log(format!("kiln-runtime daemon: hook connections are being dropped: {e}"));
+        }
+        cannot_spawn = spawned.is_err();
     }
 }
 
@@ -245,11 +254,23 @@ fn connection(mut client: TcpStream, ctx: &Ctx, jobs: &SyncSender<Job>, limits: 
     if client.set_write_timeout(Some(Duration::from_secs(5))).is_err() {
         return;
     }
-    let status = match request::read(&mut client, limits.read, deadline, |head| route(ctx, head)) {
+    // Set once the request is a delivery, so that one refused while its body is read still shows in the log. A scanner's
+    // requests never get that far.
+    let mut routed = None;
+    let read = request::read(&mut client, limits.read, deadline, |head| route(ctx, head).inspect(|source| routed = Some(*source)));
+    if let (Err(refused), Some(source)) = (&read, routed) {
+        let outcome = refused.map_or_else(|| "no whole body".to_string(), |status| format!("refused {status}"));
+        (ctx.log)(hook_line(source, "?", "?", &outcome));
+    }
+    let status = match read {
         Ok((source, head, body)) => {
             let (reply, outcome) = sync_channel(1);
-            if jobs.try_send(Job { delivery: Delivery { source, head, body }, reply }).is_err() {
-                (ctx.log)(format!("kiln-runtime daemon: hook {} ? ? -> queue full, dropped", source.name()));
+            if let Err(refused) = jobs.try_send(Job { delivery: Delivery { source, head, body }, reply }) {
+                let (TrySendError::Full(job) | TrySendError::Disconnected(job)) = refused;
+                let head = &job.delivery.head;
+                // Linear's event is in the body, which only a handler reads.
+                let event = if source == Source::Github { clean_event(header(head, "X-GitHub-Event")) } else { "?".to_string() };
+                (ctx.log)(hook_line(source, &event, delivery_id(source, head).unwrap_or("?"), "queue full, dropped"));
                 return;
             }
             let Some(status) = remaining(deadline).and_then(|left| outcome.recv_timeout(left).ok()) else {
@@ -333,8 +354,18 @@ fn handle(ctx: &Ctx, store: &Store, delivery: &Delivery) -> u16 {
         outcome: "panic",
     });
     let Answer { status, event, id, outcome } = answer;
-    (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", delivery.source.name()));
+    (ctx.log)(hook_line(delivery.source, &event, &id, outcome));
     status
+}
+
+/// The delivery id of a request from `source`, if it has a usable one.
+fn delivery_id(source: Source, head: &Head) -> Option<&str> {
+    clean_id(header(head, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" }))
+}
+
+/// The line for a delivery that no handler took. `event` and `id` are cleaned, and `?` when not known.
+fn hook_line(source: Source, event: &str, id: &str, outcome: &str) -> String {
+    format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", source.name())
 }
 
 /// What the daemon accepts for one paired repository.
@@ -349,10 +380,9 @@ fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
     }
     let Delivery { source, ref head, ref body } = *delivery;
     let now = ctx.clock.wall();
-    let id_header = header(head, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" });
     let sig_header = header(head, if source == Source::Github { "X-Hub-Signature-256" } else { "Linear-Signature" });
     let github_event = header(head, "X-GitHub-Event");
-    let id_for_log = clean_id(id_header).unwrap_or("?").to_string();
+    let id_for_log = delivery_id(source, head).unwrap_or("?").to_string();
     let refuse = |status: u16, event: &str, outcome: &'static str| Answer { status, event: event.to_string(), id: id_for_log.clone(), outcome };
 
     let verified = match source {
@@ -376,7 +406,7 @@ fn process(ctx: &Ctx, store: &Store, delivery: &Delivery) -> Answer {
     {
         (ctx.log)(format!("kiln-runtime daemon: hook {} {event} {id_for_log} -> capture failed", source.name()));
     }
-    let Some(id) = clean_id(id_header) else {
+    let Some(id) = delivery_id(source, head) else {
         return refuse(400, &event, "no delivery id");
     };
     match store.has_delivery(source, id) {
@@ -796,14 +826,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_lf_request_is_refused_or_closed_without_injecting_into_the_body() {
+    fn a_bare_lf_request_is_closed_unanswered() {
         let h = Harness::new(false);
         let lf = "POST /hooks/github HTTP/1.1\nHost: hooks.example.com\nX-GitHub-Event: push\nX-GitHub-Delivery: lf-1\nContent-Length: 2\n\n{}";
         let (reply, took, eof) = exchange(&h, &[lf.as_bytes()]);
-        assert_eq!(answers(&reply), 0, "a bare-LF request was forwarded: {reply:?}");
+        assert_eq!(answers(&reply), 0, "a bare-LF request was answered: {reply:?}");
         assert!(eof && took < Duration::from_secs(3), "eof={eof} after {took:?}");
         assert_eq!((h.count("deliveries"), h.count("wakeups")), (0, 0));
-        // The same without any CR in the first chunk but a body that holds a CRLF: still not forwarded.
+        // The same without any CR in the first chunk but a body that holds a CRLF: still not taken.
         let sneaky = "POST /hooks/github HTTP/1.1\nHost: x\n\nbody\r\n";
         let (reply, _, eof) = exchange(&h, &[sneaky.as_bytes()]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
@@ -825,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_line_that_never_ends_is_cut_off_with_nothing_forwarded() {
+    fn a_request_line_that_never_ends_is_closed_unanswered() {
         let h = Harness::new(false);
         let (reply, took, eof) = exchange(&h, &[&vec![b'a'; MAX_HEAD + 1]]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
@@ -1034,7 +1064,8 @@ mod tests {
             let (reply, _, _) = exchange(&h, &[&signed_post(&format!("q-{i}"), "")]);
             assert_eq!(answers(&reply), 0, "{reply:?}");
         }
-        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook github ? ? -> queue full, dropped".to_string()]);
+        // It names the lost delivery, so that it can be sent again.
+        assert_eq!(h.log_lines(), vec![format!("kiln-runtime daemon: hook github push q-{} -> queue full, dropped", HANDLERS + 1)]);
         writer.join().unwrap();
     }
 
@@ -1080,7 +1111,7 @@ mod tests {
             let reply = send_and_finish(&h, format!("{PUBLIC_POST}{rest}").as_bytes());
             assert!(reply.starts_with("HTTP/1.1 400"), "{rest:?}: {reply:?}");
         }
-        assert!(h.log_lines().is_empty(), "none reached a handler");
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook github ? ? -> refused 400".to_string(); 7]);
     }
 
     #[test]
@@ -1090,6 +1121,20 @@ mod tests {
         let (reply, took, eof) = exchange(&h, &[request.as_bytes()]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
         assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+    }
+
+    /// A sender whose deliveries are refused before they are verified must still show in the log.
+    #[test]
+    fn a_hook_request_refused_while_being_read_is_logged() {
+        let h = short_read(Duration::from_secs(8));
+        send_and_finish(&h, format!("{PUBLIC_POST}\r\n").as_bytes());
+        send_and_finish(&h, format!("{PUBLIC_POST}Content-Length: 2000000\r\n\r\n").as_bytes());
+        exchange(&h, &[format!("{PUBLIC_POST}Content-Length: 9\r\n\r\n{{}}").as_bytes()]);
+        // Not a delivery at all: a scanner's requests add no lines.
+        send_and_finish(&h, b"POST /nope HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
+        send_and_finish(&h, b"GET /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
+        let line = |outcome: &str| format!("kiln-runtime daemon: hook github ? ? -> {outcome}");
+        assert_eq!(h.log_lines(), vec![line("refused 411"), line("refused 413"), line("no whole body")]);
     }
 
     #[test]

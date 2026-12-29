@@ -1,4 +1,5 @@
-//! The bits of HTTP/1.1 both proxy endpoints share: reading a request header within limits, and answering a refusal.
+//! The bits of HTTP/1.1 that both proxy endpoints and the daemon's webhook receiver (`daemon::receiver`, open to the
+//! internet) share: reading a request header within limits, and answering a refusal.
 
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};

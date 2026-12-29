@@ -925,7 +925,10 @@ The workbench's health page shows what the daemon last recorded (see [The workbe
 The log (`kiln-daemon.log` in the plist) holds lines that start `kiln-runtime daemon:`:
 
 - `hook <source> <event> <id> -> <outcome>`: one delivery and what became of it (queued, nothing to queue, or why it was refused).
-  No secret, address or payload is logged.
+  No secret, address or payload is logged. A `?` is a part not known. `refused <status>` and `no whole body` are a hook
+  request turned down while being read, and `queue full, dropped` names a delivery to send again from its source. A request
+  with headers over the limits (16 KiB, 64 of them) is closed without a line.
+- `hook connections are being dropped: <error>`: the daemon cannot start a thread for them.
 - `the <loop> loop is not run: <reason>` (at start-up): it is not enabled, or its settings are incomplete, in `kiln.toml`.
 - `the <loop> loop was refused: ...`: the pass itself refused to run (a switch, the configuration or the host is not ready).
 - `warning: no GitHub webhook delivery for N min although sweeps found changes; check the webhook and the tunnel`: see below.
