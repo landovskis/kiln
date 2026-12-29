@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from contextlib import contextmanager
@@ -31,6 +32,7 @@ import mutants_stub
 from rust_text import code_mask, is_test_cfg, test_items  # noqa: F401  (the last two are part of this module's reading of Rust)
 
 KINDS = ("rust", "ftl")
+LIST_TIMEOUT = 5 * 60  # `cargo mutants --list` is killed after this many seconds
 _UNPROVABLE = ("markup", "css")
 
 
@@ -266,9 +268,11 @@ def rust_faults(listing: List[dict], src: str, file: str, function: str) -> List
 Lister = Callable[[List[str]], List[dict]]
 
 
-def lister(repo: Path, scratch: Path) -> Lister:
+def lister(repo: Path, scratch: Path, env: Optional[Dict[str, str]] = None) -> Lister:
     """A lister that runs `cargo mutants --list --json --file <f>…` in a stub workspace of `repo` written in `scratch`
-    (see `mutants_stub`), once, when first called. Its faults name files as `repo` does."""
+    (see `mutants_stub`), once, when first called, with `env` added to the environment. Its faults name files as `repo`
+    does. It raises what the run does: `FileNotFoundError` for no cargo, `subprocess.TimeoutExpired` after
+    `LIST_TIMEOUT` seconds, `ValueError` for output that is not JSON (and for a stub that cannot be written)."""
     root: List[Path] = []
 
     def list_faults(files: List[str]) -> List[dict]:
@@ -277,7 +281,7 @@ def lister(repo: Path, scratch: Path) -> Lister:
         cmd = ["cargo", "mutants", "--list", "--json"]
         for file in files:
             cmd += ["--file", file]
-        done = subprocess.run(cmd, cwd=root[0], capture_output=True, text=True)
+        done = subprocess.run(cmd, cwd=root[0], capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=LIST_TIMEOUT)
         if done.returncode != 0:
             raise SpecError(f"cargo mutants --list failed: {done.stderr.strip()[-2000:]}")
         return json.loads(done.stdout)

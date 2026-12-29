@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -119,3 +120,28 @@ def test_the_lister_lists_a_function_through_the_stub(tmp_path: Path) -> None:
     made = faults.rust_faults(listing, (repo / "crates/alpha/src/lib.rs").read_text(), "crates/alpha/src/lib.rs", "one")
     assert made and all(f.package == "alpha" for f in made)
     assert "0" in {f.replacement for f in made}
+
+
+def fake_cargo(folder: Path, body: str) -> Path:
+    """A `cargo` that runs `body` in place of the real one, first on PATH."""
+    folder.mkdir()
+    cargo = folder / "cargo"
+    cargo.write_text("#!/bin/sh\n" + body + "\n")
+    cargo.chmod(0o755)
+    return folder
+
+
+def test_the_lister_gives_cargo_the_environment_it_is_given(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = clone(tmp_path / "repo")
+    bin_folder = fake_cargo(tmp_path / "bin", 'echo "[\\"$MARK\\"]"')
+    monkeypatch.setenv("PATH", f"{bin_folder}:/usr/bin:/bin")
+    assert faults.lister(repo, tmp_path / "scratch", env={"MARK": "seen"})(["crates/alpha/src/lib.rs"]) == ["seen"]
+
+
+def test_the_lister_gives_up_after_its_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = clone(tmp_path / "repo")
+    bin_folder = fake_cargo(tmp_path / "bin", "sleep 30")
+    monkeypatch.setenv("PATH", f"{bin_folder}:/usr/bin:/bin")
+    monkeypatch.setattr(faults, "LIST_TIMEOUT", 0.5)
+    with pytest.raises(subprocess.TimeoutExpired):
+        faults.lister(repo, tmp_path / "scratch")(["crates/alpha/src/lib.rs"])

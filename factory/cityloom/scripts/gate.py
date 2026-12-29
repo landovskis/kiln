@@ -12,6 +12,8 @@ the branch (ci.py).
                                                                  the product owner's verdict of HEAD carries its proof
     gate.py resolved --main <main> --repo <worktree> --base <new base> --old <head before the rebase>
                                                                  a conflict's resolution at HEAD kept both sides
+    gate.py faults --main <main> --repo <checkout> --faults <file> [--folder <scratch>]
+                                                                 a plan's faults name code that yields faults
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
 before still passes, none newly ignored. A new test that already passes proves nothing and is refused, as is a red commit
@@ -53,8 +55,11 @@ and each criterion's screenshot and script are files of the judgment's scratch f
 rules). It wants the worktree clean, so that what was judged is HEAD, and the scratch folder a directory apart from it:
 neither in the worktree nor around it.
 
-An issue that asks only for tests of working code (the tests flow) has no gate: its proof put faults into the code with
-cargo-mutants, which needs a Cargo manifest, so the flow is off until it can prove tests under Bazel.
+The faults check is the tests flow's, before its plan is posted (it has no base): every file, function and Fluent message
+the plan's `## Faults` (faults.py has the shape) names is there and yields a fault, and the entries are no more than
+`LIMITS["native"]`. It lists Rust's faults with cargo-mutants (`MUTANTS_VERSION`) in a stub workspace written in
+`--folder` (a new temporary folder when none is given), never in the checkout, and builds nothing. Markup and CSS faults
+are not made: the flow cannot prove those kinds, and a plan that names them is refused.
 
 The resolved gate judges the rebase of a PR that conflicted with main, from the history alone: the old base (the merge
 base of `--old` and `--base`), the branch's head before the rebase (`--old`, which the caller takes from the PR, not
@@ -78,7 +83,9 @@ held: no gate runs at one.
 
 The red and green gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
 verdict do not.
-Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (a dirty worktree, a red commit not in the history, no
+Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (for faults, a plan that is malformed or names a kind
+the flow cannot prove, cargo-mutants not at `MUTANTS_VERSION` in the main checkout's `.tools/bin` or on PATH, or a
+`cargo mutants --list` that cannot run, times out or gives no JSON; a dirty worktree, a red commit not in the history, no
 database, a verdict file that cannot be read as JSON, a
 scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
 `--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, or a history git
@@ -110,6 +117,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import accept  # noqa: E402
 import bazel_results  # noqa: E402
 import ci  # noqa: E402
+import faults as fl  # noqa: E402
 from ci import glob, rule_for  # noqa: E402
 from bazel_results import ITSELF, Target, read_events  # noqa: E402
 from rust_text import code_mask, item_end, test_items  # noqa: E402
@@ -190,6 +198,27 @@ RESOLVED_CHECKS = (
     "MODULE.bazel.lock",
     "third_party/**",
 )
+
+# The faults check: cargo-mutants, pinned (kiln-runtime's DEFAULT_SETUP installs this version, and must keep matching it)
+# and installed once in the main checkout's .tools, or on PATH where the image puts it; and the most entries a plan may name
+# (CLM-100's design measured a fault at about 16 s).
+def _main_checkout() -> Path:
+    """The main checkout of the repository `--main` is in, from any of its worktrees (git's common directory's)."""
+    root = ci.root()
+    found = subprocess.run(
+        ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root, capture_output=True, text=True
+    )
+    return Path(found.stdout.strip()).parent if found.returncode == 0 and found.stdout.strip() else root
+
+
+def mutants_binary() -> Path:
+    """Where the main checkout keeps cargo-mutants; `Gate._mutants_ready` looks on PATH when it is not there."""
+    return _main_checkout() / ".tools" / "bin" / "cargo-mutants"
+
+
+MUTANTS_VERSION = "27.1.0"
+MUTANTS_INSTALL = f"cargo install cargo-mutants --version {MUTANTS_VERSION} --locked --root .tools"
+LIMITS = {"native": 40}  # entries a plan may name
 
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
 DOCS_PRETTIER = ("npx", "prettier", "--ignore-path", "../../.prettierignore", "--check", "../../website")
@@ -569,11 +598,13 @@ class Report:
     problems: List[str] = field(default_factory=list)
     new_tests: List[str] = field(default_factory=list)
     pages: List[str] = field(default_factory=list)
+    proof: List[str] = field(default_factory=list)  # the faults gate's entries
 
     def text(self) -> str:
         lines = [f"{'PASS' if not self.problems else 'FAIL'} {self.gate} gate"]
         lines += [f"  new test: {t}" for t in self.new_tests]
         lines += [f"  page: {p}" for p in self.pages]
+        lines += [f"  {p}" for p in self.proof]
         lines += [f"  problem: {p}" for p in self.problems]
         return "\n".join(lines)
 
@@ -1181,6 +1212,56 @@ class Gate:
 
     # ---- files at a commit ----------------------------------------------------------------------------------------
 
+    def _mutants_ready(self) -> Path:
+        """The cargo-mutants binary at `MUTANTS_VERSION`: the main checkout's, else the one on PATH; else a refusal."""
+        main = mutants_binary()
+        found = main if main.is_file() else shutil.which("cargo-mutants")
+        where = f"{main} nor on PATH"
+        if found is None:
+            raise Refused(f"cargo-mutants {MUTANTS_VERSION} is not at {where}: run `{MUTANTS_INSTALL}` in the main checkout")
+        code, out = self.run([str(found), "mutants", "--version"], self.repo)
+        if code != 0 or f"cargo-mutants {MUTANTS_VERSION}" not in out:
+            raise Refused(
+                f"cargo-mutants {MUTANTS_VERSION} is not at {found} ({_last_error(out)}): in the main checkout, run `{MUTANTS_INSTALL}`"
+            )
+        return Path(found)
+
+    def faults(self, faults_file: Path, scratch: Optional[Path] = None, lister: Optional[fl.Lister] = None) -> Report:
+        """The plan's faults against a checkout, before the plan is posted: every file, function and message there, each
+        entry yielding a fault, no more entries than the limit. Builds nothing. The stub workspace that lists Rust's faults
+        is written in `scratch` (a temporary folder when None); `lister` stands in for cargo-mutants."""
+        try:
+            spec = fl.read_spec(Path(faults_file).read_text(encoding="utf-8"))
+        except (OSError, fl.SpecError) as why:
+            raise Refused(f"the plan's faults: {why}") from None
+        binary = self._mutants_ready() if spec.get("rust") else None
+        with tempfile.TemporaryDirectory(prefix="faults-") if scratch is None else nullcontext(scratch) as folder:
+            if lister is None and binary is not None:
+                env = {"PATH": f"{binary.parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+                lister = fl.lister(self.repo, Path(folder), env)
+            try:
+                made, problems = fl.make(self.repo, spec, lister or (lambda files: []))
+            except (OSError, ValueError, fl.SpecError, subprocess.TimeoutExpired) as why:
+                if isinstance(why, subprocess.TimeoutExpired):
+                    what = f"timed out after {why.timeout:g} s"
+                elif isinstance(why, FileNotFoundError):
+                    what = f"could not run ({why})"
+                elif isinstance(why, json.JSONDecodeError):
+                    what = f"gave no JSON ({why})"
+                else:
+                    what = f"failed ({why})"
+                if isinstance(why, fl.SpecError):  # the lister's own words: `cargo mutants --list failed: …`
+                    what = str(why).removeprefix("cargo mutants --list ")
+                raise Refused(
+                    f"`cargo mutants --list` {what}: is cargo-mutants {MUTANTS_VERSION} installed? in the main checkout, run `{MUTANTS_INSTALL}`"
+                ) from None
+        report = Report("faults", problems=problems)
+        for entry, found in made:
+            report.proof.append(f"entry: {entry.kind} {entry.file} {entry.name}: {_count(len(found), 'fault')}")
+        if len(made) > LIMITS["native"]:
+            report.problems.append(f"{len(made)} entries: more than the {LIMITS['native']} faults a native test can be proved against")
+        return report
+
     def _show(self, rev: str, path: str) -> Optional[str]:
         shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
         return shown.stdout if shown.returncode == 0 else None
@@ -1367,6 +1448,10 @@ def _bazel_error(output: str) -> str:
     return next((line.strip() for line in output.splitlines() if line.startswith("ERROR:")), _last_error(output))
 
 
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def _last_error(output: str) -> str:
     lines = [line for line in output.splitlines() if line.strip()]
     errors = [line for line in lines if line.lstrip().startswith("error")]
@@ -1389,18 +1474,21 @@ def build_error(output: str, limit: int = 12) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "resolved"])
+    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "faults", "resolved"])
     parser.add_argument("--main", required=True, help="the served repository's main checkout, where CI's rules are read")
-    parser.add_argument("--repo", required=True, help="the issue's worktree")
-    parser.add_argument("--base", help="where the branch started (origin/main); all but verdict")
+    parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
+    parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
     parser.add_argument("--red", help="the red commit (green only)")
     parser.add_argument("--old", help="resolved: the branch's head before the rebase, as the PR had it")
     parser.add_argument("--verdict", help="verdict: the product owner's verdict, a JSON file")
     parser.add_argument("--lockfile", help="red and green: the MODULE.bazel.lock that Bazel is to see")
-    parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in")
+    parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in; faults: where the stub workspace is written (outside --repo)")
+    parser.add_argument("--faults", help="faults: the plan's ## Faults JSON, or the plan")
     args = parser.parse_args(argv)
-    if args.gate != "verdict" and not args.base:
+    if args.gate not in ("faults", "verdict") and not args.base:
         parser.error(f"{args.gate} needs --base")
+    if args.gate == "faults" and not args.faults:
+        parser.error("faults needs --faults")
     if args.gate == "resolved" and not args.old:
         parser.error("resolved needs --old")
     if args.gate == "verdict" and not (args.verdict and args.folder):
@@ -1424,6 +1512,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = gate.accept_scope(args.base)
         elif args.gate == "verdict":
             report = gate.verdict(Path(args.verdict), Path(args.folder))
+        elif args.gate == "faults":
+            report = gate.faults(Path(args.faults), Path(args.folder) if args.folder else None)
         else:
             if not args.red:
                 parser.error("green needs --red")

@@ -280,14 +280,158 @@ def test_bind_gives_the_checkouts_rules() -> None:
     assert ci.root() == CHECKOUT
 
 
-@pytest.mark.parametrize("name", ["tests", "faults"])
-def test_gate_has_no_tests_or_faults_step(name: str, repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+def test_gate_has_no_tests_step(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
     repo.commit({"a.txt": "a"})
-    args = [name, "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "plan.md"]
+    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "plan.md"]
     with pytest.raises(SystemExit) as stopped:
         gate.main(args)
     assert stopped.value.code == 2
-    assert f"invalid choice: '{name}'" in capsys.readouterr().err
+    assert "invalid choice: 'tests'" in capsys.readouterr().err
+
+
+# ---- the faults gate ----
+
+INSTALL = "cargo install cargo-mutants --version 27.1.0 --locked --root .tools"
+CRATE_LIB = "crates/a/src/lib.rs"
+ONE = [
+    {
+        "file": CRATE_LIB,
+        "function": {"function_name": "one"},
+        "name": f"{CRATE_LIB}:2:5: replace one -> u32 with 0",
+        "replacement": "0",
+        "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 6}},
+        "package": "a",
+    }
+]
+
+
+def mutants_runner(version: str = "27.1.0"):
+    seen: list[list[str]] = []
+
+    def runner(cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        seen.append(cmd)
+        return 0, f"cargo-mutants {version}\n"
+
+    runner.seen = seen  # type: ignore[attr-defined]
+    return runner
+
+
+@pytest.fixture
+def faults_repo(repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    """A repository with one crate, and a cargo-mutants where the main checkout keeps it."""
+    repo.commit({CRATE_LIB: "pub fn one() -> u32 {\n    1\n}\n"})
+    binary = tmp_path / "main" / ".tools" / "bin" / "cargo-mutants"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    monkeypatch.setattr(gate, "mutants_binary", lambda: binary)
+    return repo
+
+
+def plan(tmp_path: Path, spec: dict) -> Path:
+    file = tmp_path / "plan.json"
+    file.write_text(json.dumps(spec), encoding="utf-8")
+    return file
+
+
+RUST_PLAN = {"rust": [{"file": CRATE_LIB, "functions": ["one"]}]}
+
+
+def test_faults_passes_a_plan_whose_entries_all_yield_faults(faults_repo: Repo, tmp_path: Path) -> None:
+    report = gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), lister=lambda files: ONE)
+    assert report.problems == []
+    assert f"entry: rust {CRATE_LIB} one: 1 fault" in report.text()
+
+
+def test_faults_fails_an_entry_that_yields_none(faults_repo: Repo, tmp_path: Path) -> None:
+    report = gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), lister=lambda files: [])
+    assert [p for p in report.problems if "lists no fault for `one`" in p]
+
+
+def test_faults_fails_more_than_forty_faults(repo: Repo, tmp_path: Path) -> None:
+    names = [f"m{n}" for n in range(41)]
+    repo.commit({"a.ftl": "".join(f"{name} = text\n" for name in names)})
+    report = gate.Gate(repo.root).faults(plan(tmp_path, {"ftl": [{"file": "a.ftl", "messages": names}]}))
+    assert report.problems == ["41 entries: more than the 40 faults a native test can be proved against"]
+
+
+def test_faults_refuses_when_cargo_mutants_is_the_wrong_version(faults_repo: Repo, tmp_path: Path) -> None:
+    with pytest.raises(gate.Refused, match=re.escape(INSTALL)) as why:
+        gate.Gate(faults_repo.root, runner=mutants_runner("26.0.0")).faults(plan(tmp_path, RUST_PLAN), lister=lambda files: ONE)
+    assert "cargo-mutants 27.1.0 is not at" in str(why.value)
+
+
+def test_faults_refuses_a_markup_entry_with_the_reason(faults_repo: Repo, tmp_path: Path) -> None:
+    spec = {"markup": [{"file": "a.html", "elements": ["x"]}]}
+    with pytest.raises(gate.Refused, match="markup.*cannot prove"):
+        gate.Gate(faults_repo.root).faults(plan(tmp_path, spec))
+
+
+def test_faults_takes_cargo_mutants_from_path_when_the_main_checkout_has_none(
+    faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_path = tmp_path / "bin" / "cargo-mutants"
+    monkeypatch.setattr(gate, "mutants_binary", lambda: tmp_path / "none" / "cargo-mutants")
+    monkeypatch.setattr(gate.shutil, "which", lambda name: str(on_path))
+    runner = mutants_runner()
+    assert gate.Gate(faults_repo.root, runner=runner).faults(plan(tmp_path, RUST_PLAN), lister=lambda files: ONE).problems == []
+    assert runner.seen == [[str(on_path), "mutants", "--version"]]
+
+
+def test_faults_refusal_says_where_it_looked(faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "mutants_binary", lambda: tmp_path / "none" / "cargo-mutants")
+    monkeypatch.setattr(gate.shutil, "which", lambda name: None)
+    with pytest.raises(gate.Refused, match=re.escape(INSTALL)) as why:
+        gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), lister=lambda files: ONE)
+    assert str(tmp_path / "none" / "cargo-mutants") in str(why.value) and "PATH" in str(why.value)
+
+
+def fake_cargo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "cargo").write_text("#!/bin/sh\n" + body + "\n")
+    (folder / "cargo").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+
+
+@pytest.mark.parametrize("body", ["echo not json", "exit 3"])
+def test_faults_refuses_a_listing_that_fails_or_is_not_json(
+    faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    fake_cargo(tmp_path, monkeypatch, body)
+    with pytest.raises(gate.Refused, match=re.escape(INSTALL)) as why:
+        gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), scratch=tmp_path / "scratch")
+    assert "cargo mutants --list" in str(why.value)
+
+
+def test_faults_refuses_when_cargo_is_missing(faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    with pytest.raises(gate.Refused, match=re.escape(INSTALL)) as why:
+        gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), scratch=tmp_path / "scratch")
+    assert "cargo" in str(why.value)
+
+
+def test_faults_refuses_a_listing_that_times_out(faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_cargo(tmp_path, monkeypatch, "sleep 30")
+    monkeypatch.setattr(gate.fl, "LIST_TIMEOUT", 0.5)
+    with pytest.raises(gate.Refused, match=re.escape(INSTALL)) as why:
+        gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), scratch=tmp_path / "scratch")
+    assert "timed out" in str(why.value)
+
+
+def test_faults_writes_its_stub_outside_the_clone(faults_repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_cargo(tmp_path, monkeypatch, "echo '[]'")
+    report = gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN))
+    assert report.problems
+    assert faults_repo.git("status", "--porcelain") == ""
+    with pytest.raises(gate.Refused, match="outside|apart|inside"):
+        gate.Gate(faults_repo.root, runner=mutants_runner()).faults(plan(tmp_path, RUST_PLAN), scratch=faults_repo.root / "scratch")
+
+
+def test_faults_is_a_subcommand(faults_repo: Repo, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    spec = plan(tmp_path, {"markup": [{"file": "a.html", "elements": ["x"]}]})
+    args = ["faults", "--main", str(CHECKOUT), "--repo", str(faults_repo.root), "--faults", str(spec)]
+    assert gate.main(args) == 2
+    assert "REFUSED faults gate" in capsys.readouterr().out
 
 
 # ---- red and green under Bazel ----
