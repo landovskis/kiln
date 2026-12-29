@@ -114,6 +114,9 @@ fn load_each(roots: &[LoopArgs], loader: &dyn Fn(&Path, &Path) -> Result<Config,
 fn load_all(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
     let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    for line in crate::config::ignored_runner_keys(config) {
+        let _ = writeln!(err, "kiln-runtime daemon: {line}");
+    }
     let roots = crate::git::repos::roots(&args, &shell, err)?;
     load_each(&roots, &load, err)
 }

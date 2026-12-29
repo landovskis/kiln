@@ -19,6 +19,12 @@ pub fn repo_dirs(dir: &Path, repo: &str) -> (PathBuf, PathBuf) {
     (base.join("main"), base.join("worktrees"))
 }
 
+/// The clone a paired repository's stations read, `<dir>/<repo>/source`, and the address it is fetched from. It is apart
+/// from the main clone because a refresh forces its checkout.
+pub fn source_of(dir: &Path, repo: &str) -> (PathBuf, String) {
+    (dir.join(repo).join("source"), format!("https://github.com/{repo}.git"))
+}
+
 /// The `owner/name` a clone's main path was made for: `<dir>/<owner>/<name>/main` is `owner/name`. `None` for any
 /// other path, including one outside `dir`.
 pub fn repo_of_root(dir: &Path, root: &Path) -> Option<String> {
