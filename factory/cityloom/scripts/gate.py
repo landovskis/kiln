@@ -66,11 +66,19 @@ that is none of those is refused. Rule 2: every Rust test of the base is in the 
 included; so is every other item of the test code the base has (the helpers of a `#[cfg(test)]` module, split item by item
 with `rust_text.item_end`, and the whole of a test file such as `tests.rs` or `tests/support/mod.rs`: `test_code`), as
 written and in the module it was in, so that a copy elsewhere does not stand for it; no file of a test folder that is not
-Rust (golden files, fixtures) is changed or removed. What may be added: files, new tests in a test module that exists (and
-in a test file), new modules (not named as the file already names something) with whatever is in them; not a helper, `use`,
-`const`, `impl` or macro in a module that exists, which could change what an old test calls, and nothing under a `cfg` that
-is not plain `cfg(test)`, which could switch it off. A `#[cfg(test)]` counts only on an item (`rust_text.test_items`), never
-on a statement, expression or field. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
+Rust (golden files, fixtures) is changed or removed. What may be added, in a file or a module the head adds as in
+one that exists (a new file is all added code): new tests, new modules of them, and `use` of one explicit path (no glob,
+no `as`, no braces); so nothing a test can leave behind or bring in: no helper function, `const`, `static`, `impl`, `trait`,
+macro, `extern` or type in a module, no such item and no `use` in the body of a test, no attribute but `cfg(test)`, what a
+test is (`test`, `wasm_bindgen_test`, `tokio::test`, `should_panic`, `ignore`) and the lint ones (`allow`, `warn`, `deny`,
+`expect`, `rustfmt::skip`): `macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `cfg(any())` and the like are
+refused, raw (`r#`) or not. In a module that exists (and at the top of a whole test file) only a new test or a new module
+may be added, and its name may not occur in the file's code (not its comments or strings): a helper there could shadow
+what the old tests call (`use super::*`), and in the code under test only a new module may be added. The cost: a new test
+calls the product's code (by `crate::` paths) and std's, and brings no helper of its own; a test that needs one goes to a
+person. A `#[cfg(test)]` counts as test code only on an item (`rust_text.test_items(items_only=True)`: here, never on a
+statement, expression or field); `resolved` and the faults read it as code of any kind, to the end of its block.
+Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
 pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
@@ -329,7 +337,7 @@ def without_test_code(src: str) -> str:
     """A Rust file without the items built only for tests (`rust_text.test_items`: `test` or `all(test, …)`, never
     `any(test, …)`, which is product code too)."""
     kept, at = [], 0
-    for start, end in test_items(src):
+    for start, end in test_items(src, items_only=True):
         kept.append(src[at:start])
         at = end
     kept.append(src[at:])
@@ -396,26 +404,121 @@ def test_code(src: str, whole: bool) -> List[CodeItem]:
                 items.append(CodeItem(chain, text, "other", tuple(attributes)))
             pos = max(end, pos + 1)
 
-    for a, b in [(0, len(src))] if whole else test_items(src, mask):
+    for a, b in [(0, len(src))] if whole else test_items(src, mask, items_only=True):
         split(a, b, ())
     return items
+
+
+# The attributes that added test code may carry: what a test is (and how it is run), what is allowed to the compiler,
+# and `cfg(test)` alone. Any other (`macro_use`, `macro_export`, `path`, `derive`, `no_mangle`, `no_implicit_prelude`,
+# `cfg(any())`, `cfg_attr`, a proc-macro's) can reach beyond the item or switch it off.
+_PLAIN_ATTRIBUTES = {
+    "test", "wasm_bindgen_test", "wasm_bindgen_test::wasm_bindgen_test", "tokio::test", "should_panic", "ignore", "allow",
+    "warn", "deny", "expect", "rustfmt::skip",
+}  # fmt: skip
+_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*([\w:]+)")
+# What defines something that outlives the code that defines it, or a name that code can come to mean: in the body of an
+# added test none of it is allowed, nor an item (`fn`, `struct`, `use`, … local to the body).
+_BEYOND = re.compile(
+    r"(?<![\w'])(impl|trait|macro_rules|macro|extern|union|struct|enum|type|use|mod|static|const)(?![\w'])|\bfn\s+\w"
+)
+# The one item that may stand in added test code besides a test and a module: `use` of one explicit path.
+_PLAIN_USE = re.compile(r"use\s+(?:crate|self|super|std|core|alloc|[A-Za-z_]\w*)(?:\s*::\s*[A-Za-z_]\w*)*\s*;?")
+
+
+def _code_text(src: str) -> str:
+    """The code of `src` alone (a raw identifier as its plain one), the rest blanked: comments and strings say nothing."""
+    return "".join(c if m else " " for c, m in zip(src, code_mask(src))).replace("r#", "")
+
+
+def _code_words(src: str) -> set:
+    return set(re.findall(r"\w+", _code_text(src)))
+
+
+def _attributes_of(text: str) -> List[str]:
+    """Every attribute in the code of `text`, wherever it stands (an item's, a statement's, inner ones), as written."""
+    code, found = _code_text(text), []
+    for start in _ATTRIBUTE.finditer(code):
+        depth, at = 0, code.index("[", start.start())
+        while at < len(code):
+            depth += {"[": 1, "]": -1}.get(code[at], 0)
+            at += 1
+            if depth == 0:
+                break
+        found.append(code[start.start() : at])
+    return found
 
 
 def _odd_cfg(attributes: Tuple[str, ...]) -> Optional[str]:
     """The first attribute that is a `cfg` or `cfg_attr` and not plain `#[cfg(test)]`: it can switch the item off."""
     for attribute in attributes:
-        found = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", attribute, re.S)
+        code = _code_text(attribute)
+        found = re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\((.*)\)\s*\]", code, re.S)
         if found and found.group(1).strip() == "test":
             continue
-        if found or re.match(r"#\s*!?\s*\[\s*cfg_attr\b", attribute):
+        if found or re.match(r"#\s*!?\s*\[\s*cfg_attr\b", code):
             return attribute
     return None
 
 
+def _not_plain(item: CodeItem) -> Optional[str]:
+    """Why code added to the tests can reach beyond itself, or None: an attribute that is not `_PLAIN_ATTRIBUTES`
+    (a module is judged by its header alone, each of its items by its own), anything in the body of a test that defines
+    something (`_BEYOND`), an item that is neither a test, a module nor `use` of an explicit path."""
+    for attribute in _attributes_of(item.text):
+        named = _ATTRIBUTE.match(attribute).group(1)
+        if named == "cfg" and re.fullmatch(r"#\s*!?\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]", attribute):
+            continue
+        if named not in _PLAIN_ATTRIBUTES:
+            return f"carries `{_squash(attribute)[:40]}`, which can reach beyond it: only `#[cfg(test)]` and what a test is may"
+    code = _code_text(item.text)
+    if item.kind == "test":
+        body = re.search(r"\bfn\s+\w+", code)
+        found = _BEYOND.search(code, body.end() if body else 0)
+        if found:
+            return f"defines something (`{_squash(found.group(0))}`), and the body of a new test may not: it could change what an old test calls"
+    elif item.kind == "other":
+        bare = re.sub(r"#\s*!?\s*\[[^\]]*\]", "", code).strip()
+        if not _PLAIN_USE.fullmatch(bare):
+            return "is not a test, a module or `use` of one explicit path: new tests call the product's code and std's, and bring no helpers"
+    return None
+
+
+def _added_problem(
+    path: str, item: CodeItem, base: str, existing: set, whole: bool, new_file: bool, tests: frozenset = frozenset()
+) -> Optional[str]:
+    """What is wrong with an item the head adds to a file, or None. In a new file (`new_file`) it stands in no module
+    that exists; otherwise `existing` holds the chains of the modules of the base (the file's own level when `whole`), and
+    `base` is the file's text there and `tests` the names of its tests (a test of one of those names is the old one,
+    changed: said elsewhere)."""
+    shown = f"{path}: `{_squash(item.text)[:60]}`"
+    odd = _odd_cfg(item.attributes)
+    if odd:
+        return f"{shown} is added to the test code under `{_squash(odd)}`, which may switch it off"
+    if not new_file:
+        named = re.search(r"\b" + re.escape(item.name) + r"\b", _code_text(base)) if item.name else None
+        if item.kind == "mod" and item.chain in existing | {()}:
+            if named:
+                return f"{shown} is a module named as the file already names something: it could replace it"
+        elif item.chain == () and not whole:
+            return f"{shown} is added to the code under test, and only a new module may be"
+        elif item.chain in existing and item.kind not in ("test", "mod"):
+            return f"{shown} is added to a test module that exists, where only new tests may be: put it in a new module or file"
+        elif item.chain in existing and named and item.name not in tests:
+            return f"{shown} is a test named as the file already names something: in a module that exists it could replace a name"
+    why = _not_plain(item)
+    return f"{shown} {why}" if why else None
+
+
+def _new_file_problems(path: str, src: str, whole: bool) -> List[str]:
+    """The same for a file the head adds: all of it is added code."""
+    found = (_added_problem(path, item, "", set(), whole, True) for item in test_code(src, whole))
+    return [problem for problem in found if problem]
+
+
 def _kept_items(path: str, before: str, after: str, whole: bool) -> List[str]:
     """Rule 2 for the test code of a Rust file: each item the base has, in the module it was in, is in the head as it
-    was (a copy in another module does not count); what the head adds is a test function, or a module that no old test
-    can have named, or lies in a module of its own, and none of it can be switched off by a cfg that is not `test`."""
+    was (a copy in another module does not count); what the head adds is judged by `_added_problem`."""
     problems: List[str] = []
     old, new = test_code(before, whole), test_code(after, whole)
     held = Counter((i.chain, i.text) for i in new)
@@ -427,23 +530,16 @@ def _kept_items(path: str, before: str, after: str, whole: bool) -> List[str]:
         else:
             problems.append(f"{path}: the existing test helper `{_squash(item.text)[:60]}` is changed or gone")
     had = Counter((i.chain, i.text) for i in old)
+    tests = frozenset(i.name for i in old if i.kind == "test")
     # The modules of the base, where only tests may be added: the file's own level is one when it is all test code.
     existing = {i.chain + (_squash(i.text),) for i in old if i.kind == "mod" and i.text.endswith("{")} | ({()} if whole else set())
     for item in new:
         if had[(item.chain, item.text)]:
             had[(item.chain, item.text)] -= 1
             continue
-        shown = f"{path}: `{_squash(item.text)[:60]}`"
-        odd = _odd_cfg(item.attributes)
-        if odd:
-            problems.append(f"{shown} is added to the test code under `{_squash(odd)}`, which may switch it off")
-        elif item.kind == "mod" and item.chain in existing | {()}:
-            if re.search(r"\b" + re.escape(item.name) + r"\b", before):
-                problems.append(f"{shown} is a module named as the file already names something: it could replace it")
-        elif item.chain == () and not whole:
-            problems.append(f"{shown} is added to the code under test, and only a new module may be")
-        elif item.chain in existing and item.kind != "test":
-            problems.append(f"{shown} is added to a test module that exists, where only new tests may be: put it in a new module or file")
+        problem = _added_problem(path, item, before, existing, whole, False, tests)
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -1474,6 +1570,11 @@ class Gate:
         for path in sorted(changed):
             before = self._show(base, path)
             if before is None:
+                # A file the head adds is all added code, and a module declared in an old file brings it in.
+                added = self._show(head, path)
+                if path.endswith(".rs") and added is not None:
+                    whole = is_test_file(path) or self._declared_for_tests(head, path)
+                    problems += _new_file_problems(path, added, whole)
                 continue
             if not path.endswith(".rs"):
                 # What an old test reads from a test folder (golden files, fixtures) is as much its own as its text.
@@ -1579,7 +1680,7 @@ class Gate:
         name, folder = (file.parent.name, file.parent.parent) if file.stem == "mod" else (file.stem, file.parent)
         for parent in (folder / "mod.rs", folder.with_suffix(".rs"), folder / "lib.rs", folder / "main.rs"):
             src = self._show(rev, parent.as_posix())
-            if src and any(re.search(r"\bmod\s+" + re.escape(name) + r"\s*;", src[a:b]) for a, b in test_items(src)):
+            if src and any(re.search(r"\bmod\s+" + re.escape(name) + r"\s*;", src[a:b]) for a, b in test_items(src, items_only=True)):
                 return True
         return False
 

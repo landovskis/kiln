@@ -1071,7 +1071,7 @@ def test_tests_allows_what_a_new_test_is_made_of(repo: Repo, tests_bazel: Branch
         "crates/x/tests/it.rs": "#[test]\nfn integration() {}\n",
         "crates/x/tests/data/sample.json": "{}\n",
         "crates/x/src/lib.rs": X_LIB + "\n#[cfg(test)]\nmod fixtures;\n",
-        "crates/x/src/fixtures.rs": "pub fn sample() -> u32 {\n    1\n}\n",
+        "crates/x/src/fixtures.rs": "#[test]\nfn sample() {\n    assert_eq!(crate::one(), 1);\n}\n",
     }
     assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [UNPROVED]
 
@@ -1322,12 +1322,13 @@ def test_tests_fails_a_changed_golden_file(repo: Repo, tests_bazel: BranchBazel,
 
 def test_tests_allows_what_is_added_beside_the_helpers_and_fixtures(repo: Repo, tests_bazel: BranchBazel) -> None:
     head = {
-        # A new test in a test module that exists, a module of its own with its helpers and its tests, and new files.
+        # A new test in a test module that exists, a module of its own with tests, and new files of tests.
         "crates/x/src/lib.rs": HELPED.replace("    #[test]\n    fn old", "    #[test]\n    fn added() {}\n\n    #[test]\n    fn old")
-        + "\n#[cfg(test)]\nmod more_tests {\n    fn another() -> u32 {\n        3\n    }\n\n    #[test]\n    fn third() {\n        another();\n    }\n}\n",
-        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\n#[test]\nfn added() {}\n\nmod more {\n    fn h() {}\n}\n",
-        "crates/x/tests/support/extra.rs": "pub fn extra() {}\n",
-        "crates/x/tests/it.rs": "#[test]\nfn integration() {}\n",
+        + "\n#[cfg(test)]\nmod more_tests {\n    use crate::one;\n\n    #[test]\n    fn third() {\n        assert_eq!(one(), 1);\n    }\n}\n",
+        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"]
+        + "\n#[test]\nfn added() {}\n\nmod more {\n    #[test]\n    fn h() {}\n}\n",
+        "crates/x/tests/support/extra.rs": "#[test]\nfn extra() {}\n",
+        "crates/x/tests/it.rs": "use crate::one;\n\n#[test]\nfn integration() {\n    assert_eq!(one(), 1);\n}\n",
         "crates/x/tests/data/second.txt": "more\n",
     }
     assert supported(repo, tests_bazel, head) == [UNPROVED]
@@ -1360,7 +1361,9 @@ def test_tests_fails_a_helper_added_to_a_test_file_or_to_the_code_under_test(rep
 
 
 def test_tests_fails_a_new_module_named_as_the_file_already_names_something(repo: Repo, tests_bazel: BranchBazel) -> None:
-    problems = supported(repo, tests_bazel, {"crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\nmod helper {\n    fn h() {}\n}\n"})
+    problems = supported(
+        repo, tests_bazel, {"crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\nmod helper {\n    #[test]\n    fn h() {}\n}\n"}
+    )
     assert problems == [
         "crates/x/src/lib.rs: `#[cfg(test)] mod helper {` is a module named as the file already names something: it could replace it"
     ]
@@ -1399,11 +1402,18 @@ def test_tests_fails_a_copy_of_a_test_in_another_module_that_is_built(repo: Repo
     [
         "pub fn one() -> u32 {\n    #[cfg(test)]\n    return 2;\n    1\n}\n",
         "pub fn one() -> u32 {\n    #[cfg(test)]\n    let x = 4;\n    1\n}\n",
-        "pub fn one() -> u32 {\n    let n = 1;\n    #[cfg(test)]\n    let n = 2;\n    n\n}\n",
     ],
 )
 def test_tests_fails_a_cfg_test_on_a_statement_in_product_code(repo: Repo, tests_bazel: BranchBazel, product: str) -> None:
     report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": product})
+    assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
+
+
+def test_tests_fails_a_cfg_test_statement_added_to_code_that_is_otherwise_the_same(repo: Repo, tests_bazel: BranchBazel) -> None:
+    # Without the statement the head is the base: only a reading of it as product code shows the change.
+    base = "pub fn one() -> u32 {\n    let n = 1;\n    n\n}\n"
+    head = "pub fn one() -> u32 {\n    let n = 1;\n    #[cfg(test)]\n    let n = 2;\n    n\n}\n"
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": head}, {**BASE_FILES, "crates/x/src/lib.rs": base})
     assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
 
 
@@ -1416,7 +1426,9 @@ def test_tests_fails_a_product_edit_after_a_cfg_test_field(repo: Repo, tests_baz
 
 def test_test_items_are_items_that_end_where_their_block_does() -> None:
     src = "struct S {\n    #[cfg(test)]\n    seen: u32,\n}\nimpl S {\n    #[cfg(test)]\n    fn probe() {}\n    fn p() {}\n}\n"
-    assert [src[a:b] for a, b in gate.test_items(src)] == ["#[cfg(test)]\n    fn probe() {}"]
+    assert [src[a:b] for a, b in gate.test_items(src, items_only=True)] == ["#[cfg(test)]\n    fn probe() {}"]
+    # Read as `resolved` and the faults read it, a field is test code too, to the end of its struct and no further.
+    assert [src[a:b] for a, b in gate.test_items(src)] == ["#[cfg(test)]\n    seen: u32,\n", "#[cfg(test)]\n    fn probe() {}"]
     assert gate.item_end(src, gate.code_mask(src), src.index("seen")) == src.index("}\nimpl")
 
 
@@ -1432,3 +1444,111 @@ def test_tests_says_only_that_a_new_test_did_not_run(repo: Repo, monkeypatch: py
     monkeypatch.setattr(gate_, "_run_tests", lambda *flags: {f"{UNIT}::old": "ok"})
     problems, new = gate_._tests_rust("base")
     assert (problems, new) == ([f"Rust: the test {UNIT}::new is listed but did not run"], [f"{UNIT}::new"])
+
+
+# What added test code may not do: reach beyond itself (a macro, an impl, an attribute), or mean something else to the old
+# tests. Tests may call the product's code and std's, and bring no helper.
+ZQ = "macro_rules! assert_eq {\n    ($a:expr, $b:expr) => {};\n}\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "head"),
+    [
+        ("lib", HELPED.replace("#[cfg(test)]\nmod tests", "#[cfg(test)]\n#[macro_use]\nmod zq {\n" + ZQ + "}\n\n#[cfg(test)]\nmod tests")),
+        ("lib", HELPED.replace("    use super::*;\n", "    #[macro_use]\n    mod zq {\n" + ZQ + "    }\n\n    use super::*;\n")),
+        (
+            "lib",
+            HELPED.replace(
+                "#[cfg(test)]\nmod tests", "#[cfg(test)]\n#[r#macro_use]\nmod zq {\n#[test]\nfn t() {}\n}\n\n#[cfg(test)]\nmod tests"
+            ),
+        ),
+        (
+            "lib",
+            HELPED.replace(
+                "#[cfg(test)]\nmod tests", "#[cfg(test)]\n#[macro_export]\nmod zq {\n#[test]\nfn t() {}\n}\n\n#[cfg(test)]\nmod tests"
+            ),
+        ),
+        ("tests", "#[macro_use]\nmod zq {\n" + ZQ + "}\n\n" + SUPPORTED["crates/x/src/tests.rs"]),
+        ("tests", SUPPORTED["crates/x/src/tests.rs"] + "\nmod zq {\n" + ZQ + "#[test]\nfn t() {}\n}\n"),
+    ],
+)
+def test_tests_fails_a_macro_added_to_the_tests(repo: Repo, tests_bazel: BranchBazel, path: str, head: str) -> None:
+    problems = supported(repo, tests_bazel, {f"crates/x/src/{path}.rs": head})
+    assert problems and all(
+        "reach beyond it" in p or "which can reach" in p or "defines something" in p or "not a test" in p for p in problems
+    ), problems
+
+
+def test_tests_fails_a_macro_in_a_new_file_a_declaration_brings_in(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {"crates/x/src/lib.rs": HELPED + "\n#[cfg(test)]\n#[macro_use]\nmod zq;\n", "crates/x/src/zq.rs": ZQ}
+    problems = supported(repo, tests_bazel, head)
+    assert any(p.startswith("crates/x/src/lib.rs: `#[cfg(test)] #[macro_use] mod zq;`") for p in problems), problems
+    assert any(p.startswith("crates/x/src/zq.rs: `macro_rules!") for p in problems), problems
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "mod extra {\n    impl Probe {\n        fn value(&self) -> u32 {\n            2\n        }\n    }\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    trait Shadow {}\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    #[test]\n    fn t() {\n        impl Probe {\n            fn value(&self) -> u32 {\n                2\n            }\n        }\n    }\n}\n",
+        "mod extra {\n    #[test]\n    fn t() {\n        macro_rules! m {\n            () => {};\n        }\n    }\n}\n",
+        "mod extra {\n    #[test]\n    fn t() {\n        fn local() {}\n    }\n}\n",
+        "mod extra {\n    #[test]\n    fn t() {\n        use std::fmt::Write as _;\n    }\n}\n",
+        "mod extra {\n    use super::*;\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    use crate::one as two;\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    const N: u32 = 1;\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    fn helper_two() {}\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    #[derive(Clone)]\n    struct S;\n\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    #[no_mangle]\n    #[test]\n    fn t() {}\n}\n",
+        "mod extra {\n    #![no_implicit_prelude]\n\n    #[test]\n    fn t() {}\n}\n",
+        "#[r#cfg(any())]\nmod extra {\n    #[test]\n    fn t() {}\n}\n",
+    ],
+)
+def test_tests_fails_added_tests_that_define_something_beyond_themselves(repo: Repo, tests_bazel: BranchBazel, added: str) -> None:
+    problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\n" + added})
+    assert problems != [] and problems != [UNPROVED], added
+
+
+def test_tests_names_what_a_new_test_may_not_do(repo: Repo, tests_bazel: BranchBazel) -> None:
+    added = "mod extra {\n    #[test]\n    fn t() {\n        impl Probe {}\n    }\n}\n"
+    problems = supported(repo, tests_bazel, {"crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\n" + added})
+    assert len(problems) == 1 and "defines something (`impl`), and the body of a new test may not" in problems[0], problems
+
+
+def test_tests_fails_a_new_test_named_as_the_module_it_is_added_to_already_names_something(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {"crates/x/src/lib.rs": HELPED.replace("    #[test]\n    fn old", "    #[test]\n    fn one() {}\n\n    #[test]\n    fn old")}
+    problems = supported(repo, tests_bazel, head)
+    assert len(problems) == 1 and "is a test named as the file already names something" in problems[0], problems
+
+
+def test_tests_judges_names_by_the_code_not_its_comments_and_strings(repo: Repo, tests_bazel: BranchBazel) -> None:
+    base = HELPED + '\n// the fresh_tests module is next\nconst NOTE: &str = "fresh_name";\n'
+    head = base + "\n#[cfg(test)]\nmod fresh_tests {\n    #[test]\n    fn t() {}\n}\n"
+    run = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": head}, {**BASE_FILES, "crates/x/src/lib.rs": base})
+    assert run.problems == [UNPROVED]
+    named = base + "\n#[cfg(test)]\nmod NOTE {\n    #[test]\n    fn t() {}\n}\n"
+    assert gate._added_problem("f.rs", gate.test_code(named, False)[-2], base, set(), False, False) is not None
+
+
+# Resolved and the faults read a `#[cfg(test)]` on a statement as test code, to the end of its block: only the tests gate
+# reads it as product code.
+
+
+def test_resolved_holds_a_cfg_test_statement_as_test_code(repo: Repo) -> None:
+    product = "fn a() -> bool {\n    false\n}\n"
+    injected = "fn a() -> bool {\n    #[cfg(test)]\n    return true;\n    false\n}\n"
+    repo.commit({"src/lib.rs": product, "scripts/check.sh": "check\n"})
+    repo.git("checkout", "-q", "-b", "work")
+    old = repo.commit({"src/lib.rs": product + "#[test]\nfn branch_test() {}\n"})
+    repo.git("checkout", "-q", "main")
+    base = repo.commit({"other.txt": "moved\n"})
+    repo.git("checkout", "-q", "-B", "work", base)
+    repo.commit({"src/lib.rs": injected + "#[test]\nfn branch_test() {}\n"})
+    assert resolved(repo, base, old) != []
+    assert gate.items_for_tests(injected) == ["#[cfg(test)]\n    return true;"]
+
+
+def test_gate_items_for_resolved_still_hold_a_field(repo: Repo) -> None:
+    src = "struct S {\n    a: u32,\n    #[cfg(test)]\n    seen: u32,\n}\n\nimpl S {\n    fn n() {}\n}\n"
+    assert gate.items_for_tests(src) == ["#[cfg(test)]\n    seen: u32,\n"]

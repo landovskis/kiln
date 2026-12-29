@@ -158,15 +158,17 @@ _ITEM = re.compile(
 )
 
 
-def test_items(src: str, mask: Optional[List[bool]] = None) -> List[Tuple[int, int]]:
-    """The spans of the items built only for tests (`is_test_cfg`), from the attribute to the item's end. Only items: a
-    `#[cfg(test)]` on a statement, an expression or a field is not test code (`_ITEM`)."""
+def test_items(src: str, mask: Optional[List[bool]] = None, items_only: bool = False) -> List[Tuple[int, int]]:
+    """The spans of the code built only for tests (`is_test_cfg`), from the attribute to its end, which is the end of its
+    block at the latest (`item_end`). By default whatever the attribute is on: an item, a statement, an expression or a
+    field. With `items_only`, items alone (`_ITEM`): a `#[cfg(test)]` on a statement, an expression or a field (`#[cfg(test)]
+    return true;`) is then product code, which is how the tests gate reads a branch that may change only tests."""
     mask = mask or code_mask(src)
     spans: List[Tuple[int, int]] = []
     for found in _CFG.finditer(src):
         if not mask[found.start()] or not is_test_cfg(found.group(1)):
             continue
-        if not _ITEM.match(src, leading_attributes(src, mask, found.end())[1]):
+        if items_only and not _ITEM.match(src, leading_attributes(src, mask, found.end())[1]):
             continue
         if spans and found.start() < spans[-1][1]:
             continue  # inside an item already counted

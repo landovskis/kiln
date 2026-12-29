@@ -145,3 +145,14 @@ def test_the_lister_gives_up_after_its_timeout(tmp_path: Path, monkeypatch: pyte
     monkeypatch.setattr(faults, "LIST_TIMEOUT", 0.5)
     with pytest.raises(subprocess.TimeoutExpired):
         faults.lister(repo, tmp_path / "scratch")(["crates/alpha/src/lib.rs"])
+
+
+def test_rust_faults_skip_a_test_only_statement() -> None:
+    src = "pub fn one() -> u32 {\n    #[cfg(test)]\n    let _seen = 2;\n    1\n}\n"
+    listing = [
+        {"file": "a.rs", "function": {"function_name": "one"}, "name": "a.rs:3:17: replace 2 with 0", "replacement": "0",
+         "span": {"start": {"line": 3, "column": 17}, "end": {"line": 3, "column": 18}}},
+        {"file": "a.rs", "function": {"function_name": "one"}, "name": "a.rs:4:5: replace 1 with 0", "replacement": "0",
+         "span": {"start": {"line": 4, "column": 5}, "end": {"line": 4, "column": 6}}},
+    ]  # fmt: skip
+    assert [f.what for f in faults.rust_faults(listing, src, "a.rs", "one")] == ["replace 1 with 0"]
