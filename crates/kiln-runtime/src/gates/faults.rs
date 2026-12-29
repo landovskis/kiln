@@ -90,12 +90,12 @@ fn write_plan(scratch: &Path, plan: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// For the refusal that means "install cargo-mutants": always `DEFAULT_SETUP`, and only when the gate's own output names
+/// For the faults gate's refusal that means "install cargo-mutants" (another gate's output may echo text of the change): always `DEFAULT_SETUP`, and only when the output names
 /// exactly that command in backticks, as its two genuine refusals do (cargo-mutants missing or wrong, and the lister
 /// failing). The gate echoes names from the plan in its other refusals, so text of the output is never passed on as a
 /// command; any other refusal, or text that is not a refusal, is `None`.
 pub(crate) fn setup_command(stdout: &str) -> Option<String> {
-    let named = stdout.contains("REFUSED") && stdout.contains(&format!("`{DEFAULT_SETUP}`"));
+    let named = stdout.trim_start().starts_with("REFUSED faults gate: ") && stdout.contains(&format!("`{DEFAULT_SETUP}`"));
     named.then(|| DEFAULT_SETUP.to_string())
 }
 

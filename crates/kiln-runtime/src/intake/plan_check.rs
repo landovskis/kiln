@@ -197,13 +197,9 @@ pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
         section_problems(flow, section, &mut problems);
     }
     if flow == Flow::Tests {
-        let mut unprovable = has_browser_test(plan);
-        for section in found.iter().filter(|s| s.heading == "Faults") {
-            let (refused, others) = faults_problems(&section.body);
-            unprovable |= refused;
-            problems.extend(others);
-        }
-        if unprovable {
+        let (refused, others) = faults_problems(plan);
+        problems.extend(others);
+        if refused || has_browser_test(plan) {
             problems.push(UNPROVABLE.to_string());
         }
     }
@@ -216,26 +212,49 @@ const UNPROVABLE: &str = "the tests flow cannot prove browser tests or markup an
 /// The kinds `faults.py` reads (`KINDS`), with the keys an entry must and may have (`_KEYS`).
 const FAULT_KINDS: [(&str, &str); 2] = [("rust", "functions"), ("ftl", "messages")];
 
-/// A planner's text shown in a problem: control characters and backticks left out, cut to 40 characters.
+/// A planner's text shown in a problem: ASCII letters, digits and `_-.` only (anything else becomes `_`, so no link, mention,
+/// markup or control or bidi character gets through), cut to 40 characters.
 fn shown_name(name: &str) -> String {
-    let clean: String = name.chars().filter(|c| !c.is_control() && *c != '`').take(40).collect();
-    if clean.chars().count() < name.chars().filter(|c| !c.is_control() && *c != '`').count() { format!("{clean}...") } else { clean }
+    let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "_-.".contains(c) { c } else { '_' }).collect();
+    if plain.chars().count() > 40 { format!("{}...", plain.chars().take(40).collect::<String>()) } else { plain }
 }
 
-/// The problems of the `## Faults` json block as `faults.py`'s `read_spec` would find them, without running it: whether it
-/// holds a kind the proof cannot apply yet (`markup`, `css`, whatever their case or the spaces around them), and what else
-/// the gate would refuse (a kind it does not know, an entry that is not an object with exactly its keys). A block that is
-/// not json is not read here: the section's own check and the gate report that.
-fn faults_problems(body: &[&str]) -> (bool, Vec<String>) {
-    let json: String = body
-        .iter()
-        .skip_while(|l| !l.trim_start().starts_with("```json"))
-        .skip(1)
-        .take_while(|l| !l.trim_start().starts_with("```"))
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    let Ok(serde_json::Value::Object(kinds)) = serde_json::from_str::<serde_json::Value>(&json) else { return (false, Vec::new()) };
+/// The json the faults gate reads from a plan, found as `faults.py`'s `read_spec` finds it: after the first `## Faults`
+/// anywhere in the text, up to the next `\n## `, the first fence of ```` ```json ```` (spaces, then a line end) up to a
+/// closing fence at the start of a line. `None` when there is none.
+fn gate_block(plan: &str) -> Option<&str> {
+    const OPEN: &str = "```json";
+    let rest = plan.split_once("## Faults")?.1;
+    let section = rest.split("\n## ").next().unwrap_or(rest);
+    let mut from = 0;
+    while let Some(at) = section[from..].find(OPEN) {
+        let after = from + at + OPEN.len();
+        let spaces = section[after..].len() - section[after..].trim_start().len();
+        // `\s*\n`: the whitespace run must hold a line end, and the block starts after the last one in the run.
+        if let Some(last) = section[after..after + spaces].rfind('\n') {
+            let start = after + last + 1;
+            if let Some(end) = section[start..].find("\n```") {
+                return Some(&section[start..start + end]);
+            }
+        }
+        from = after;
+    }
+    None
+}
+
+/// The problems of the plan's faults as `faults.py`'s `read_spec` would find them, without running it, and whether they
+/// hold a kind the proof cannot apply yet (`markup`, `css`, whatever their case or the spaces around them): what the gate
+/// would refuse (no json block, not json, not an object, a kind it does not know, an entry that is not an object with exactly
+/// its keys, nothing to fault). The gate's refusal ends the plan as an infrastructure failure, so the plan check says it first.
+fn faults_problems(plan: &str) -> (bool, Vec<String>) {
+    let Some(json) = gate_block(plan) else {
+        return (false, vec!["## Faults has no json block the faults gate can read".to_string()]);
+    };
+    let kinds = match serde_json::from_str::<serde_json::Value>(json) {
+        Ok(serde_json::Value::Object(kinds)) => kinds,
+        Ok(_) => return (false, vec!["## Faults is not a JSON object".to_string()]),
+        Err(why) => return (false, vec![format!("## Faults is not JSON: line {} column {}", why.line(), why.column())]),
+    };
     let (mut refused, mut problems) = (false, Vec::new());
     for (kind, entries) in &kinds {
         let Some((_, names)) = FAULT_KINDS.iter().find(|(k, _)| k == kind) else {
@@ -268,6 +287,10 @@ fn faults_problems(body: &[&str]) -> (bool, Vec<String>) {
                 problems.push(format!("## Faults: an entry of {kind} must list its {names}, not empty"));
             }
         }
+    }
+    let named = FAULT_KINDS.iter().any(|(kind, _)| kinds.get(*kind).and_then(|v| v.as_array()).is_some_and(|l| !l.is_empty()));
+    if !named && !refused && problems.is_empty() {
+        problems.push("## Faults names nothing to fault".to_string());
     }
     (refused, problems)
 }
@@ -346,7 +369,7 @@ mod tests {
 
     const CODE: &str = "## Change\nOne thing.\n\n## Where\nsrc/a.rs\n\n## Slice dependencies\nNone\n\n## Tests\n- model: a.rs, a_test\n\n## Strings\nNone\n\n## Release\npatch, a fix\n\n## Out of scope\nNothing\n";
     const DOCS: &str = "## Change\nA page.\n\n## Where\n- website/docs/a.md and website/i18n/fr-CA/docusaurus-plugin-content-docs/current/a.md\n\n## Facts\n- It is so: src/a.rs\n\n## Translation\nNothing new\n\n## Out of scope\nNothing\n";
-    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
+    const TESTS: &str = "## Change\nA test.\n\n## Where\ntests/a.rs\n\n## Tests\n- model: a.rs, a_test\n\n## Faults\n```json\n{ \"rust\": [{\"file\": \"a.rs\", \"functions\": [\"f\"]}] }\n```\n\n## Release\npatch\n\n## Out of scope\nNothing\n";
 
     fn replace(plan: &str, from: &str, to: &str) -> String {
         assert!(plan.contains(from));
@@ -492,7 +515,7 @@ mod tests {
 
     #[test]
     fn a_tests_plan_needs_a_faults_section_with_content() {
-        let plan = replace(TESTS, "```json\n{ \"rust\": [] }\n```\n", "");
+        let plan = replace(TESTS, "```json\n{ \"rust\": [{\"file\": \"a.rs\", \"functions\": [\"f\"]}] }\n```\n", "");
         assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
         let plan = replace(TESTS, "```json", "```text");
         assert!(has(&check_plan(Flow::Tests, &plan), "## Faults"));
@@ -509,7 +532,7 @@ mod tests {
     const REFUSAL: &str = "the tests flow cannot prove browser tests or markup and style faults yet: a person has to take this issue";
 
     fn tests_with_faults(json: &str) -> String {
-        replace(TESTS, "{ \"rust\": [] }", json)
+        replace(TESTS, "{ \"rust\": [{\"file\": \"a.rs\", \"functions\": [\"f\"]}] }", json)
     }
 
     #[test]
@@ -594,6 +617,8 @@ mod tests {
     fn rust_and_ftl_entries_have_the_keys_the_gate_reads() {
         for json in [
             r#"{ "rust": [{"file": "a.rs"}] }"#,
+            r#"{ "rust": [{"functions": ["f"]}] }"#,
+            r#"{ "rust": [{"file": "a.rs", "functions": [""]}] }"#,
             r#"{ "rust": [{"file": "a.rs", "functions": []}] }"#,
             r#"{ "rust": [{"file": "a.rs", "functions": ["f"], "nth": 1}] }"#,
             r#"{ "ftl": [{"file": "a.ftl", "functions": ["f"]}] }"#,
@@ -608,7 +633,7 @@ mod tests {
 
     #[test]
     fn an_empty_faults_section_is_still_the_old_problem_only() {
-        let plan = replace(TESTS, "```json\n{ \"rust\": [] }\n```\n", "");
+        let plan = replace(TESTS, "```json\n{ \"rust\": [{\"file\": \"a.rs\", \"functions\": [\"f\"]}] }\n```\n", "");
         let problems = check_plan(Flow::Tests, &plan);
         assert!(has(&problems, "## Faults") && !problems.iter().any(|p| p == REFUSAL), "{problems:?}");
     }
@@ -620,6 +645,51 @@ mod tests {
         // The docs flow has no tests or faults sections to read, but its own text may say anything about them.
         let docs = replace(DOCS, "A page.", "A page about markup, css and Playwright tests/e2e/.");
         assert_eq!(check_plan(Flow::Docs, &docs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_spec_that_names_nothing_to_fault_is_a_problem() {
+        for json in ["{}", r#"{ "rust": [] }"#, r#"{ "rust": [], "ftl": [] }"#] {
+            let problems = check_plan(Flow::Tests, &tests_with_faults(json));
+            assert_eq!(problems, vec!["## Faults names nothing to fault"], "{json}");
+        }
+    }
+
+    #[test]
+    fn json_the_gate_cannot_read_is_a_problem() {
+        for json in ["{ \"rust\": ", "[1, 2]", "\"rust\"", "nope"] {
+            let problems = check_plan(Flow::Tests, &tests_with_faults(json));
+            assert_eq!(problems.len(), 1, "{json}: {problems:?}");
+            assert!(problems[0].starts_with("## Faults is not JSON") || problems[0] == "## Faults is not a JSON object", "{json}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn the_block_is_read_as_the_gate_reads_it() {
+        // The gate takes the first `## Faults` anywhere (here in the Change), then the first ```json fence after it.
+        let early = replace(TESTS, "A test.", "A test. See ## Faults below:\n```json\n{\"html\": [{}]}\n```");
+        // That earlier block ends the "section" at the next "\n## ", which is `## Where`: the gate sees the html block.
+        let problems = check_plan(Flow::Tests, &early);
+        assert!(has(&problems, "does not know"), "{problems:?}");
+        // An earlier mention with no fence before the next heading: the gate finds no block at all.
+        let none = replace(TESTS, "A test.", "A test, see ## Faults below.");
+        assert!(has(&check_plan(Flow::Tests, &none), "no json block"), "{:?}", check_plan(Flow::Tests, &none));
+        // An indented fence is a fence for the gate (its regex has no anchor), and a closing fence it needs is at column 0.
+        let indented = replace(TESTS, "```json\n", "  ```json\n");
+        assert_eq!(check_plan(Flow::Tests, &indented), Vec::<String>::new());
+        let indented_close = replace(TESTS, "\n```\n\n## Release", "\n  ```\n\n## Release");
+        assert!(has(&check_plan(Flow::Tests, &indented_close), "no json block") || has(&check_plan(Flow::Tests, &indented_close), "Faults"));
+        // The opening fence may be followed by spaces before the line end.
+        let spaced = replace(TESTS, "```json\n", "```json  \n");
+        assert_eq!(check_plan(Flow::Tests, &spaced), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_shown_name_has_only_plain_characters() {
+        for (key, shown) in [("[x](http://a.co)", "_x__http___a.co_"), ("@name", "_name"), ("a\u{202e}b", "a_b"), ("ok_name-1.2", "ok_name-1.2")] {
+            let plan = tests_with_faults(&format!(r#"{{ "rust": [{{"file": "a.rs", "functions": ["f"]}}], "{key}": [] }}"#));
+            assert_eq!(check_plan(Flow::Tests, &plan), vec![format!("## Faults has a kind the faults gate does not know: \"{shown}\"")], "{key}");
+        }
     }
 
     // has_browser_test
