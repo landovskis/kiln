@@ -1127,13 +1127,31 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_secret_of_no_known_shape_in_the_report_is_a_gap_too() {
+        const PLAIN: &str = "correct horse battery";
+        let w = world();
+        let report = format!("PASS tests gate\n  new test: //crates/x:unit::a::b\n  {PLAIN}");
+        let mut r = req(&w, &[], &report);
+        r.flow = Flow::Tests;
+        assert!((ReportCapturer { gate: &w.gate, secrets: vec![] }).capture(&r).is_ok(), "the scene: nothing knows it by its shape");
+        let Err(CaptureError::Gap(why)) = (ReportCapturer { gate: &w.gate, secrets: vec![PLAIN.into()] }).capture(&r) else { panic!("published") };
+        assert!(!why.contains(PLAIN), "{why}");
+        assert!(!w.gate.scratch_dir.join("clm-7/evidence-2/01-gate-report.txt").exists());
+    }
+
+    #[test]
     fn every_new_test_of_a_long_report_is_in_the_evidence() {
         let w = world();
-        let report = format!("PASS tests gate\n{}", (0..60).map(|n| format!("  new test: //crates/x:unit::a::t{n}\n")).collect::<String>());
+        let caught = |n: usize| format!("  caught: //crates/x:unit::a::t{n}: 1 fault, the first: crates/x/src/lib.rs: replace total -> u32 with {n}\n");
+        let report = format!("PASS tests gate\n{}", (0..100).map(|n| format!("  new test: //crates/x:unit::a::t{n}\n{}", caught(n))).collect::<String>());
+        assert!(report.chars().count() > TEXT_SHOWN, "longer than what the PR shows of it");
         let mut r = req(&w, &[], &report);
         r.flow = Flow::Tests;
         let captured = ReportCapturer { gate: &w.gate, secrets: vec![] }.capture(&r).unwrap();
-        assert_eq!(std::fs::read_to_string(captured.dir.join(&captured.shots[0].file)).unwrap(), report);
+        // The file is what the evidence check reads (`real::evidence_check`); the shot's text is only the PR's excerpt.
+        let file = std::fs::read_to_string(captured.dir.join(&captured.shots[0].file)).unwrap();
+        assert!((0..100).all(|n| file.contains(&caught(n))));
+        assert_eq!(file, report);
     }
 
     /// A shell and a spawner that nothing may reach.

@@ -301,6 +301,18 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
+fn a_proof_recorded_before_the_newest_plan_is_not_kept() {
+    let rig = rig_with_pushed_head();
+    rig.w.add_comment("bot", &tests_record(&sha(1), &full_report(), "", &[]).unwrap());
+    rig.w.add_comment("bot", &plan_revised(&tests_plan(&faults_json("REVISED-FAULT"))));
+    rig.w.s.borrow_mut().wt = Some(sha(2));
+    rig.w.s.borrow_mut().made = 2;
+    rig.run();
+    let reqs = rig.w.tests_reqs.borrow().clone();
+    assert_eq!((reqs.len(), reqs[0].head.clone(), reqs[0].proved.clone()), (1, sha(2), None), "{reqs:?}");
+}
+
+#[test]
 fn the_proved_head_is_kept_reachable_before_its_record_is_posted() {
     let rig = tests_rig();
     rig.run();
