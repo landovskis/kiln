@@ -204,6 +204,11 @@ fn handler_loop(ctx: &Ctx, store: &Store, queue: &Mutex<Queue<Job>>, stop: &Atom
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    // What is still queued will not be taken: name it, so that it can be sent again.
+    let queue = queue.lock().unwrap_or_else(PoisonError::into_inner);
+    while let Ok(job) = queue.try_recv() {
+        dropped(ctx, &job.delivery, "shutting down, dropped");
+    }
 }
 
 /// Accepts connections and serves each on its own thread. The listener is non-blocking and polled, so `stop` is seen
@@ -211,7 +216,7 @@ fn handler_loop(ctx: &Ctx, store: &Store, queue: &Mutex<Queue<Job>>, stop: &Atom
 fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, stop: &AtomicBool, limits: Limits) {
     // Every connection's thread holds one `live`, and drops it however it ends.
     let live = Arc::new(());
-    let mut cannot_spawn = false;
+    let (mut full, mut cannot_spawn) = (false, false);
     if listener.set_nonblocking(true).is_err() {
         return;
     }
@@ -227,8 +232,12 @@ fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, st
         if client.set_nonblocking(false).is_err() {
             continue;
         }
-        if Arc::strong_count(&live) > limits.max_conns {
-            continue; // dropped: closed without an answer
+        let open = Arc::strong_count(&live) - 1;
+        if first_of_a_spell(&mut full, open >= limits.max_conns) {
+            (ctx.log)(format!("kiln-runtime daemon: hook connections are being dropped: {open} already open"));
+        }
+        if full {
+            continue; // closed without an answer
         }
         let (slot, ctx, jobs) = (live.clone(), ctx.clone(), jobs.clone());
         let log = ctx.log.clone();
@@ -236,13 +245,11 @@ fn front_door(listener: &TcpListener, ctx: &Arc<Ctx>, jobs: &SyncSender<Job>, st
             let _slot = slot;
             connection(client, &ctx, &jobs, limits);
         });
-        // Said once until a thread starts again, so that a burst of connections does not flood the log.
-        if let Err(e) = &spawned
-            && !cannot_spawn
+        if first_of_a_spell(&mut cannot_spawn, spawned.is_err())
+            && let Err(e) = spawned
         {
             log(format!("kiln-runtime daemon: hook connections are being dropped: {e}"));
         }
-        cannot_spawn = spawned.is_err();
     }
 }
 
@@ -257,20 +264,20 @@ fn connection(mut client: TcpStream, ctx: &Ctx, jobs: &SyncSender<Job>, limits: 
     // Set once the request is a delivery, so that one refused while its body is read still shows in the log. A scanner's
     // requests never get that far.
     let mut routed = None;
-    let read = request::read(&mut client, limits.read, deadline, |head| route(ctx, head).inspect(|source| routed = Some(*source)));
-    if let (Err(refused), Some(source)) = (&read, routed) {
+    let read = request::read(&mut client, limits.read, deadline, |head| route(ctx, head).inspect(|source| routed = Some((*source, names(*source, head)))));
+    if let (Err(refused), Some((source, (event, id)))) = (&read, routed) {
         let outcome = refused.map_or_else(|| "no whole body".to_string(), |status| format!("refused {status}"));
-        (ctx.log)(hook_line(source, "?", "?", &outcome));
+        (ctx.log)(hook_line(source, &event, &id, &outcome));
     }
     let status = match read {
         Ok((source, head, body)) => {
             let (reply, outcome) = sync_channel(1);
             if let Err(refused) = jobs.try_send(Job { delivery: Delivery { source, head, body }, reply }) {
-                let (TrySendError::Full(job) | TrySendError::Disconnected(job)) = refused;
-                let head = &job.delivery.head;
-                // Linear's event is in the body, which only a handler reads.
-                let event = if source == Source::Github { clean_event(header(head, "X-GitHub-Event")) } else { "?".to_string() };
-                (ctx.log)(hook_line(source, &event, delivery_id(source, head).unwrap_or("?"), "queue full, dropped"));
+                let (job, why) = match refused {
+                    TrySendError::Full(job) => (job, "queue full, dropped"),
+                    TrySendError::Disconnected(job) => (job, "shutting down, dropped"),
+                };
+                dropped(ctx, &job.delivery, why);
                 return;
             }
             let Some(status) = remaining(deadline).and_then(|left| outcome.recv_timeout(left).ok()) else {
@@ -363,9 +370,30 @@ fn delivery_id(source: Source, head: &Head) -> Option<&str> {
     clean_id(header(head, if source == Source::Github { "X-GitHub-Delivery" } else { "Linear-Delivery" }))
 }
 
-/// The line for a delivery that no handler took. `event` and `id` are cleaned, and `?` when not known.
+/// The one line per delivery, whether or not a handler took it. `event` and `id` are cleaned, and `?` when not known.
 fn hook_line(source: Source, event: &str, id: &str, outcome: &str) -> String {
     format!("kiln-runtime daemon: hook {} {event} {id} -> {outcome}", source.name())
+}
+
+/// The event and delivery id as the headers name them, cleaned: what a line says of a delivery no handler read.
+/// Linear's event is in the body, which only a handler reads.
+fn names(source: Source, head: &Head) -> (String, String) {
+    let named = header(head, "X-GitHub-Event").filter(|_| source == Source::Github);
+    let event = named.map_or_else(|| "?".to_string(), |e| clean_event(Some(e)));
+    (event, delivery_id(source, head).unwrap_or("?").to_string())
+}
+
+/// Logs a delivery that was read whole and will not be acted on.
+fn dropped(ctx: &Ctx, delivery: &Delivery, why: &str) {
+    let (event, id) = names(delivery.source, &delivery.head);
+    (ctx.log)(hook_line(delivery.source, &event, &id, why));
+}
+
+/// Whether this is the first failure since the last success: a lasting trouble is logged once, not once a connection.
+fn first_of_a_spell(said: &mut bool, failing: bool) -> bool {
+    let first = failing && !*said;
+    *said = failing;
+    first
 }
 
 /// What the daemon accepts for one paired repository.
@@ -1087,12 +1115,34 @@ mod tests {
     }
 
     #[test]
+    fn deliveries_still_queued_at_shutdown_are_logged() {
+        let mut h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_millis(300), max_conns: 1 });
+        let writer = hold_database(&h, Duration::from_secs(3));
+        for i in 0..=HANDLERS {
+            exchange(&h, &[&signed_post(&format!("s-{i}"), "")]);
+        }
+        h.rx.take().unwrap().stop();
+        let dropped = format!("kiln-runtime daemon: hook github push s-{HANDLERS} -> shutting down, dropped");
+        assert!(h.log_lines().contains(&dropped), "{:?}", h.log_lines());
+        writer.join().unwrap();
+    }
+
+    #[test]
+    fn a_spell_of_trouble_is_said_once() {
+        let mut said = false;
+        let heard: Vec<bool> = [true, true, false, true].into_iter().map(|failing| first_of_a_spell(&mut said, failing)).collect();
+        assert_eq!(heard, [true, false, false, true]);
+    }
+
+    #[test]
     fn a_connection_over_the_cap_is_closed_unanswered() {
         let h = Harness::with_limits(false, Limits { read: Duration::from_secs(3), lifetime: Duration::from_secs(5), max_conns: 1 });
         let held = TcpStream::connect(h.addr()).unwrap();
         let (reply, took, eof) = exchange(&h, &[&signed_post("over", "")]);
         assert_eq!(answers(&reply), 0, "{reply:?}");
         assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+        exchange(&h, &[&signed_post("over-again", "")]);
+        assert_eq!(h.log_lines(), vec!["kiln-runtime daemon: hook connections are being dropped: 1 already open".to_string()]);
         drop(held);
         std::thread::sleep(Duration::from_millis(200));
         let (reply, _, _) = exchange(&h, &[&signed_post("freed", "")]);
@@ -1144,7 +1194,7 @@ mod tests {
     #[test]
     fn a_hook_request_refused_while_being_read_is_logged() {
         let h = short_read(Duration::from_secs(8));
-        send_and_finish(&h, format!("{PUBLIC_POST}\r\n").as_bytes());
+        send_and_finish(&h, format!("{PUBLIC_POST}X-GitHub-Event: push\r\nX-GitHub-Delivery: lost-1\r\n\r\n").as_bytes());
         send_and_finish(&h, format!("{PUBLIC_POST}Content-Length: 2000000\r\n\r\n").as_bytes());
         exchange(&h, &[format!("{PUBLIC_POST}Content-Length: 9\r\n\r\n{{}}").as_bytes()]);
         // Not a delivery at all: a scanner's requests add no lines.
@@ -1153,7 +1203,8 @@ mod tests {
         let line = |outcome: &str| format!("kiln-runtime daemon: hook github ? ? -> {outcome}");
         send_and_finish(&h, b"POST /hooks/linear HTTP/1.1\r\nHost: hooks.example.com\r\nContent-Length: +1\r\n\r\nPAYLOAD-MARKER");
         let linear = "kiln-runtime daemon: hook linear ? ? -> refused 400".to_string();
-        assert_eq!(h.log_lines(), vec![line("refused 411"), line("refused 413"), line("no whole body"), linear]);
+        let named = "kiln-runtime daemon: hook github push lost-1 -> refused 411".to_string();
+        assert_eq!(h.log_lines(), vec![named, line("refused 413"), line("no whole body"), linear]);
     }
 
     #[test]
