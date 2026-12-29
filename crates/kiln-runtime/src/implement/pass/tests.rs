@@ -1241,6 +1241,30 @@ fn a_hand_back_notifies_the_person_after_it_moves_the_issue() {
 }
 
 #[test]
+fn a_failed_notification_leaves_the_hand_back_intact_and_is_reported() {
+    let rig = || {
+        let mut rig = Rig::new();
+        rig.cfg.place.handed_back = Some("Handed Back".into());
+        rig.cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        for _ in 0..10 {
+            rig.w.s.borrow_mut().gates.push_back(GateState::Done { verdict: GateVerdict::Fail("FAIL docs gate".into()), report: String::new() });
+        }
+        rig
+    };
+    // A first pass counts the writes: the hand-back ends with the move, the assignment and the mention.
+    let first = rig();
+    first.run();
+    let total = first.w.nwrites.get();
+    let second = rig();
+    second.w.fail_at.set(Some(total - 1));
+    let report = second.run();
+    assert_eq!(report.handed_back, 1, "{report:?}");
+    let writes = second.w.written();
+    assert_eq!(writes.last().unwrap(), "state Handed Back", "the hand-back is intact and nothing follows: {writes:?}");
+    assert!(report.errors.iter().any(|e| e.contains("could not be assigned")), "{:?}", report.errors);
+}
+
+#[test]
 fn a_reviewer_reply_without_changes_stored_data_is_re_dispatched_once() {
     let rig = Rig::new();
     rig.w.s.borrow_mut().reviewers.extend([Reply::Bad("invalid result: changesStoredData is missing".into()), Reply::Done(pass_answer())]);

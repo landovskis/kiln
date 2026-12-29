@@ -4,15 +4,16 @@ use super::config::Gate;
 
 const HOUR_MS: i64 = 3_600_000;
 
-/// Whether a reminder is due: the work item entered its state at `entered_at` and `sent_since_entry` reminders went
-/// out since. The first is due one period after the entry, the next one period after that, and none after `max`.
-/// Times are milliseconds.
-pub fn reminder_due(entered_at: i64, now: i64, period_hours: u32, max: u32, sent_since_entry: u32) -> bool {
+/// Whether a reminder is due: the work item entered its state at `entered_at`, and `sent_since_entry` reminders went
+/// out since, the newest at `last_sent_at`. The first is due one period after the entry, each next one one period after
+/// the previous one (so a late reminder is not followed by a burst of overdue ones), and none after `max`. Reminders
+/// that cannot be dated are not guessed at: none is due. Times are milliseconds.
+pub fn reminder_due(entered_at: i64, last_sent_at: Option<i64>, now: i64, period_hours: u32, max: u32, sent_since_entry: u32) -> bool {
     if sent_since_entry >= max {
         return false;
     }
-    let due = entered_at.saturating_add(i64::from(period_hours).saturating_mul(HOUR_MS).saturating_mul(i64::from(sent_since_entry) + 1));
-    now >= due
+    let anchor = if sent_since_entry == 0 { Some(entered_at) } else { last_sent_at };
+    anchor.is_some_and(|from| now >= from.saturating_add(i64::from(period_hours).saturating_mul(HOUR_MS)))
 }
 
 /// The text a person is notified with when a work item enters a waiting state.
@@ -32,28 +33,43 @@ mod tests {
 
     #[test]
     fn no_reminder_before_the_period() {
-        assert!(!reminder_due(1_000, 1_000 + 4 * H - 1, 4, 3, 0));
-        assert!(!reminder_due(1_000, 1_000, 4, 3, 0));
+        assert!(!reminder_due(1_000, None, 1_000 + 4 * H - 1, 4, 3, 0));
+        assert!(!reminder_due(1_000, None, 1_000, 4, 3, 0));
     }
 
     #[test]
     fn one_reminder_at_the_period() {
-        assert!(reminder_due(1_000, 1_000 + 4 * H, 4, 3, 0));
-        assert!(reminder_due(1_000, 1_000 + 40 * H, 4, 3, 0), "a restart late in the period still sends");
+        assert!(reminder_due(1_000, None, 1_000 + 4 * H, 4, 3, 0));
+        assert!(reminder_due(1_000, None, 1_000 + 40 * H, 4, 3, 0), "a restart late in the period still sends");
     }
 
     #[test]
     fn none_after_the_maximum() {
-        assert!(!reminder_due(1_000, 1_000 + 400 * H, 4, 3, 3));
-        assert!(!reminder_due(1_000, 1_000 + 400 * H, 4, 0, 0));
+        assert!(!reminder_due(1_000, Some(1_000 + 12 * H), 1_000 + 400 * H, 4, 3, 3));
+        assert!(!reminder_due(1_000, None, 1_000 + 400 * H, 4, 0, 0));
     }
 
     #[test]
     fn the_next_is_due_one_period_after_the_last() {
-        assert!(!reminder_due(0, 8 * H - 1, 4, 3, 1));
-        assert!(reminder_due(0, 8 * H, 4, 3, 1));
-        assert!(!reminder_due(0, 12 * H - 1, 4, 3, 2));
-        assert!(reminder_due(0, 12 * H, 4, 3, 2));
+        assert!(!reminder_due(0, Some(5 * H), 9 * H - 1, 4, 3, 1));
+        assert!(reminder_due(0, Some(5 * H), 9 * H, 4, 3, 1), "exactly one period after the last");
+        assert!(!reminder_due(0, Some(9 * H), 13 * H - 1, 4, 3, 2));
+        assert!(reminder_due(0, Some(9 * H), 13 * H, 4, 3, 2));
+    }
+
+    #[test]
+    fn a_late_first_reminder_does_not_cause_a_burst() {
+        // The first goes out at 40 h (the process was down), not at 4 h.
+        assert!(reminder_due(0, None, 40 * H, 4, 3, 0));
+        assert!(!reminder_due(0, Some(40 * H), 41 * H, 4, 3, 1), "the second is not overdue");
+        assert!(!reminder_due(0, Some(40 * H), 44 * H - 1, 4, 3, 1));
+        assert!(reminder_due(0, Some(40 * H), 44 * H, 4, 3, 1));
+    }
+
+    #[test]
+    fn a_count_with_no_time_is_not_due() {
+        // Reminders were sent but none can be dated: nothing is guessed.
+        assert!(!reminder_due(0, None, 400 * H, 4, 3, 1));
     }
 
     #[test]

@@ -37,6 +37,11 @@ impl Default for NotifyConfig {
 }
 
 impl NotifyConfig {
+    /// Whether anyone is named to be told: the owner or a person of a gate.
+    pub fn has_person(&self) -> bool {
+        [&self.owner, &self.plan, &self.pull, &self.handback].iter().any(|p| p.is_some())
+    }
+
     /// The person for the gate: its own key, else the owner.
     pub fn person_for(&self, gate: Gate) -> Option<&str> {
         let own = match gate {
@@ -102,6 +107,13 @@ mod tests {
         assert_eq!(c.owner.as_deref(), Some("ada@example.com"));
         let absent = parse_notify(None).unwrap();
         assert_eq!((absent.owner, absent.escalate_after_hours, absent.escalate_max_reminders), (None, 4, 3));
+    }
+
+    #[test]
+    fn a_person_is_named_by_the_owner_or_any_gate() {
+        assert!(!parse_notify(None).unwrap().has_person());
+        assert!(parse("[notify]\nowner = \"a@b.c\"\n").unwrap().has_person());
+        assert!(parse("[notify]\npull = \"a@b.c\"\n").unwrap().has_person());
     }
 
     #[test]

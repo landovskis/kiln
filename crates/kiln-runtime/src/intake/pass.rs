@@ -648,9 +648,16 @@ impl QueueSource for ScopedQueue<'_> {
     }
 }
 
+/// intake once as the loops run it: the pass, then the notifications it could not send, as errors of its report.
+pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
+    let mut report = intake_once_run(env, src, opts);
+    report.errors.extend(crate::notify::take_failures(env.notify));
+    report
+}
+
 /// One intake pass: the owned issues first, then new ones from the queue, as many as `max` and the room allow. It
 /// triages only: planning is the plan loop's ([`plan_once`]).
-pub fn intake_once(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
+fn intake_once_run(env: &IntakeEnv, src: &IntakeSources, opts: &IntakeOpts) -> IntakeReport {
     let mut report = IntakeReport::default();
     let team = match one_team(env, "intake") {
         Ok(team) => team,
@@ -738,9 +745,21 @@ pub fn render_report(r: &IntakeReport, dry_run: bool) -> (String, bool) {
     (out, r.errors.is_empty())
 }
 
+/// plan once as the loops run it: the pass, then the notifications it could not send, as errors of its report.
+pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkItemHistory, opts: &IntakeOpts) -> IntakeReport {
+    let mut report = plan_once_run(env, queue, history, opts);
+    report.errors.extend(crate::notify::take_failures(env.notify));
+    // The sweep also reminds the people work items wait for. Best-effort and after the plan work: what it reports is a
+    // line, never an error of the plan pass. A dry run, an interrupted pass and an unconfigured `[notify]` send nothing.
+    if let Some(notify) = env.notify.filter(|_| !opts.dry_run && !(env.interrupted)()) {
+        report.lines.extend(crate::notify::remind_in_sweep(notify));
+    }
+    report
+}
+
 /// One plan pass: every issue in the working state that triage left feasible and that has no plan yet is planned, as
 /// many as `max` allows. The queue is not read: the plan loop takes no new issue, it only plans what intake took.
-pub fn plan_once(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkItemHistory, opts: &IntakeOpts) -> IntakeReport {
+fn plan_once_run(env: &IntakeEnv, queue: &dyn QueueSource, history: &dyn WorkItemHistory, opts: &IntakeOpts) -> IntakeReport {
     let mut report = IntakeReport::default();
     let team = match one_team(env, "plan") {
         Ok(team) => team,
@@ -1190,6 +1209,8 @@ mod tests {
         station_calls: usize,
         seen: Vec<IssueText>,
         attempts: usize,
+        /// The notifications that failed, as the pass reports them.
+        notify_failures: Vec<String>,
     }
 
     fn run_with(issue: IssueText, replies: Vec<Reply<Option<TriageResult>>>, from: &str, secrets: &[String], dry_run: bool) -> Run {
@@ -1233,7 +1254,8 @@ mod tests {
         let station_calls = stations.calls.borrow().len();
         let seen = stations.seen.borrow().clone();
         let attempts = *writer.attempts.borrow();
-        Run { end, writes, station_calls, seen, attempts }
+        let notify_failures = crate::notify::take_failures(notify.as_ref());
+        Run { end, writes, station_calls, seen, attempts, notify_failures }
     }
 
     fn run(replies: Vec<Reply<Option<TriageResult>>>) -> Run {
@@ -1311,13 +1333,16 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_notification_fails_the_hand_back_pass_after_it_was_made() {
+    fn a_failed_notification_leaves_the_hand_back_intact_and_is_reported() {
         let mut cfg = with_handed_back_status();
         cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
         let replies = vec![Reply::Done(Some(result(Verdict::NeedsReview, Flow::Code, Some("Which page?"))))];
         let got = run_cfg(cfg, issue(vec![]), replies, "Todo", &[], false, Some(4));
-        assert!(matches!(got.end, TriageEnd::Failed(ref m) if m.contains("could not be assigned")), "{:?}", got.end);
+        assert_eq!(got.end, TriageEnd::HandedBack("Which page?".into()));
         assert_eq!(got.writes.last().unwrap(), "state CLM-7 Handed Back");
+        assert_eq!(got.writes.len(), 4, "the hand-back's own writes, and no notification: {:?}", got.writes);
+        assert_eq!(got.notify_failures.len(), 1);
+        assert!(got.notify_failures[0].contains("could not be assigned"), "{:?}", got.notify_failures);
     }
 
     #[test]
@@ -2686,6 +2711,55 @@ mod tests {
         let report = plan_once(&env, &FakeQueue::new(vec![vec![]]), &FakeHistory::default(), &IntakeOpts::default());
         assert!(report.errors[0].starts_with("plan reads one Linear team"), "{:?}", report.errors);
         assert!(!render_plan_report(&report, false).1);
+    }
+
+    /// A plan pass over an empty queue, with `notify` configured as given and a work item that has waited in review since 0.
+    fn plan_pass_with_notify(notify: crate::notify::config::NotifyConfig, dry_run: bool) -> (IntakeReport, Vec<String>) {
+        let mut cfg = config(vec![crate::shared::testutil::project_in("a", "Cityloom")]);
+        cfg.notify = Ok(notify);
+        let trust = Trust::new([TRUSTED.to_string()]);
+        let tracker = crate::notify::testkit::Scripted { items: vec![("CLM-9", "In Review")], entered: 0, fail_notify: false, calls: Default::default() };
+        let clock = || 5 * 3_600_000;
+        let env_notify = crate::notify::testkit::scripted_env(&cfg, &trust, &tracker, &clock);
+        let (reader, writer, stations) = (SeqReader::new(vec![]), FakeWriter::default(), FakeStations::planning(vec![]));
+        let env = IntakeEnv {
+            notify: Some(&env_notify),
+            cfg: &cfg,
+            trust: &trust,
+            issues: &reader,
+            writer: &writer,
+            stations: &stations,
+            faults: &NoFaults,
+            interrupted: &|| false,
+            secrets: &[],
+            dry_run,
+        };
+        let opts = IntakeOpts { dry_run, ..IntakeOpts::default() };
+        let report = plan_once(&env, &FakeQueue::new(vec![vec![]]), &FakeHistory::default(), &opts);
+        let calls = tracker.calls.borrow().clone();
+        (report, calls)
+    }
+
+    #[test]
+    fn a_plan_pass_sends_a_due_reminder_and_reports_it() {
+        let (report, calls) = plan_pass_with_notify(crate::notify::testkit::owner("ada@example.com"), false);
+        assert_eq!(calls, ["mention CLM-9 ada@example.com **Factory \u{b7} reminder** (In Review)"]);
+        assert!(report.lines.contains(&"notify: reminded CLM-9 (In Review)".to_string()), "{:?}", report.lines);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn a_plan_pass_with_no_person_configured_is_unchanged() {
+        let (report, calls) = plan_pass_with_notify(crate::notify::config::NotifyConfig::default(), false);
+        assert!(calls.is_empty(), "{calls:?}");
+        assert!(report.errors.is_empty() && report.lines.is_empty(), "{report:?}");
+        assert!(report.lines.iter().all(|l| !l.starts_with("notify:")), "{:?}", report.lines);
+    }
+
+    #[test]
+    fn a_dry_plan_pass_sends_no_reminder() {
+        let (_, calls) = plan_pass_with_notify(crate::notify::testkit::owner("ada@example.com"), true);
+        assert!(calls.is_empty(), "{calls:?}");
     }
 
     #[test]

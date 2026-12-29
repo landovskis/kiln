@@ -397,8 +397,15 @@ fn shown(text: &str) -> String {
 
 // -------------------------------------------------------------------------------------------------------- the pass
 
-/// One pass: the working issues of the docs flow, each as far as it goes. `opts.dry_run` reads and says what it would do.
+/// implement once as the loops run it: the pass, then the notifications it could not send, as errors of its report.
 pub fn implement_once(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementReport {
+    let mut report = implement_once_run(env, opts);
+    report.errors.extend(crate::notify::take_failures(env.notify));
+    report
+}
+
+/// One pass: the working issues of the docs flow, each as far as it goes. `opts.dry_run` reads and says what it would do.
+fn implement_once_run(env: &ImplementEnv, opts: &ImplementOpts) -> ImplementReport {
     let mut report = ImplementReport::default();
     let implement = match env.cfg.implement() {
         Ok(implement) => implement,

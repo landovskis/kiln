@@ -179,7 +179,7 @@ paused = false
 
 # Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
 # People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
-# comment; one already assigned keeps its assignee, who is mentioned as well. `kiln-runtime notify once` sends the reminders.
+# comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so `[plan] enabled` must be on), `kiln-runtime notify once` sends them by hand.
 # A gate with no person (no owner and no key of its own) hands the work item back with the reason "no person configured".
 # Unknown keys are refused.
 # [notify]
@@ -189,7 +189,7 @@ paused = false
 # plan = "planner@example.com"
 # pull = "reviewer@example.com"
 # handback = "triager@example.com"
-# A work item that waited this many hours in one of those states is reminded, once each period. Default 4.
+# A work item that waited this many hours in one of those states is reminded, then once each period after the last reminder. Default 4.
 # escalate_after_hours = 4
 # At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
 # escalate_max_reminders = 3

@@ -146,7 +146,14 @@ pub struct MergeReport {
     pub refused: Option<String>,
 }
 
+/// merge once as the loops run it: the pass, then the notifications it could not send, as errors of its report.
 pub fn merge_once(env: &MergeEnv) -> MergeReport {
+    let mut report = merge_once_run(env);
+    report.errors.extend(crate::notify::take_failures(env.notify));
+    report
+}
+
+fn merge_once_run(env: &MergeEnv) -> MergeReport {
     let mut pass = Pass {
         env,
         trust: Trust::new(env.cfg.allowed_authors.clone()),
@@ -1804,6 +1811,26 @@ mod tests {
         run_with_cfg(cfg, &w, Some(&store), false);
         let writes = writes(&w);
         assert_eq!(&writes[2..5], ["state CLM-1: Handed Back", "assign CLM-1: ada@example.com", "mention CLM-1: ada@example.com"], "{writes:?}");
+    }
+
+    #[test]
+    fn a_failed_notification_leaves_the_hand_back_intact_and_the_pass_going() {
+        let w = two();
+        *w.progress.borrow_mut() =
+            Progress::Red(Red { what: "just test: FAILED".into(), included: vec![included(1), included(2)], left_out: vec![], state_left: STATE_LEFT.into() });
+        // Writes: label, comment, state, then the assignment of CLM-1 (index 3) fails.
+        w.fail_write.set(Some(3));
+        let dir = tempfile::tempdir().unwrap();
+        let store = store_that_opened(&dir, &[50]);
+        let mut cfg = cfg();
+        cfg.place.handed_back = Some("Handed Back".to_string());
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        let r = run_with_cfg(cfg, &w, Some(&store), false);
+        let writes = writes(&w);
+        assert_eq!(&writes[..3], ["label CLM-1: S-needs-review", writes[1].as_str(), "state CLM-1: Handed Back"], "{writes:?}");
+        assert!(writes.iter().any(|x| x == "state CLM-2: Handed Back"), "the second work item is still handed back: {writes:?}");
+        assert_eq!(r.hand_backs.len(), 2);
+        assert!(r.errors.iter().any(|e| e.contains("could not be assigned")), "{:?}", r.errors);
     }
 
     #[test]

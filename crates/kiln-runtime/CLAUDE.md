@@ -9,7 +9,7 @@ New code goes in the folder of the feature that owns it.
 | `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace; its rules (next step, station answers, acceptance, the import checks, the PR text) |
 | `ideate/` | the ideate loop: the station that proposes new issues, the check of its proposals, and the pass that files them in `Proposed` |
 | `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud; its rules (the merge plan, the per-PR gates, CI results) |
-| `notify/` | telling the person a work item waits for (assign, mention) and the reminders; `[notify]` settings; `kiln-runtime notify once`; the reminder timing rule |
+| `notify/` | telling the person a work item waits for (assign, mention) and the reminders; `[notify]` settings; `kiln-runtime notify once` (also run by the plan loop's sweep); the reminder timing rule |
 | `deploy/` | the deploy loop: what a merge needs deployed, the live site, cleanup; its rule for whether a deploy went out |
 | `loops/` | the loops as plain functions, called by the commands and the daemon |
 | `daemon/` | the long-running process: queue, scheduler, webhooks, shutdown |
