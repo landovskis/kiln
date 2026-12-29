@@ -2783,6 +2783,7 @@ COMMAND_HELPER = 'pub fn cat() -> Vec<u8> {\n    Command::new("cat").arg("src/li
         # (d) the same, renamed: the call no longer says `File` or `Command`, the `use` does
         "use tokio::process::Command as Cmd;\n" + COMMAND_HELPER.replace("Command::", "Cmd::"),
         "use fs_err::File as F;\n" + FILE_HELPER.replace("File::", "F::"),
+        "use tokio::process::{\n    Child,\n    Command as Cmd,\n};\n" + COMMAND_HELPER.replace("Command::", "Cmd::"),
     ],
 )
 def test_a_file_or_command_helper_is_a_reader_whatever_the_crate_defines(repo: Repo, proof_bazel: ProofBazel, support: str) -> None:
@@ -2806,7 +2807,29 @@ def test_a_new_test_with_file_or_command_colons_reads_whatever_the_crate_defines
 
 
 def test_file_and_command_colons_are_matched_on_word_boundaries_and_in_angle_brackets() -> None:
-    for text in ("let _ = <File>::open(p);", "let _ = <std::fs::File>::open(p);", "Command ::new(x)"):
+    for text in ("let _ = <File>::open(p);", "let _ = <std::fs::File>::open(p);", "Command ::new(x)", "<File as Read>::read(&mut f, b)"):
         assert gate._reads(text, set()), text
-    for text in ("MyFile::new()", "CommandKind::A", "FileId::from(1)", "// File::open is not called"):
+    for text in (
+        "MyFile::new()",
+        "CommandKind::A",
+        "FileId::from(1)",
+        "// File::open is not called",
+        "use a::MyFile as F;",
+        "use a::CommandKind as K;",
+    ):
         assert not gate._reads(gate.without_comments(text), set()), text
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        ["use tokio::fs::File;\ntype F = File;\n" + FILE_HELPER.replace("File::", "F::")],
+        ["pub use tokio::process::Command as Cmd;\n", "use crate::a::Cmd;\n" + COMMAND_HELPER.replace("Command::", "Cmd::")],
+        ["use tokio::fs as tfs;\n" + FILE_HELPER.replace("File::open", "tfs::read")],
+        [FILE_HELPER.replace("File::open", "fs_err::read")],
+    ],
+    ids=["a type alias", "a rename in another file", "a module renamed", "a crate's own functions"],
+)
+def test_the_spellings_the_docstring_says_are_not_seen(sources: list[str]) -> None:
+    # Known holes, not wishes: when one is closed, the docstring of gate.py and docs/coordinator.md say otherwise.
+    assert gate.readers_of(sources) == set()
