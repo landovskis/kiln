@@ -280,15 +280,6 @@ def test_bind_gives_the_checkouts_rules() -> None:
     assert ci.root() == CHECKOUT
 
 
-def test_gate_has_no_tests_step(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
-    repo.commit({"a.txt": "a"})
-    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "plan.md"]
-    with pytest.raises(SystemExit) as stopped:
-        gate.main(args)
-    assert stopped.value.code == 2
-    assert "invalid choice: 'tests'" in capsys.readouterr().err
-
-
 # ---- the faults gate ----
 
 INSTALL = "cargo install cargo-mutants --version 27.1.0 --locked --root .tools"
@@ -940,3 +931,280 @@ def test_a_lockfile_that_cannot_be_copied_leaves_the_commits_lock(repo: Repo, tm
     with pytest.raises(gate.Refused, match="cannot be put in the worktree"):
         gate.Gate(repo.root, runner=passing_runner, lockfile=lock)._bazel("build")
     assert (repo.root / "MODULE.bazel.lock").read_text(encoding="utf-8") == "committed\n"
+
+
+# ---- the tests gate: rules 1 to 4 ----
+
+X_LIB = "pub fn one() -> u32 {\n    1\n}\n"
+OLD_TESTS = "#[test]\nfn old() {\n    assert_eq!(super::one(), 1);\n}\n"
+BASE_FILES = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB, "crates/x/src/tests.rs": OLD_TESTS}
+DECLARED = X_LIB + "\n#[cfg(test)]\nmod tests;\n"
+PLAN = Path("plan.json")
+
+
+class BranchBazel(FakeBazel):
+    """The fake Bazel, whose answers are a test file of the commit (`crates/x/tests/fake.json`): the tests flow may
+    change it, and `tests.json` at the root it may not."""
+
+    @staticmethod
+    def _tests(repo: Path) -> dict:
+        return json.loads((repo / "crates" / "x" / "tests" / "fake.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def tests_bazel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BranchBazel:
+    monkeypatch.setenv("DATABASE_URL", "postgres://unused")
+    return BranchBazel(tmp_path / "testlogs")
+
+
+def commit_fake(repo: Repo, tests: dict, files: dict[str, str | None] | None = None) -> str:
+    return repo.commit({"crates/x/tests/fake.json": json.dumps(tests), **(files or {})})
+
+
+def run_tests_gate(
+    repo: Repo,
+    bazel: FakeBazel,
+    at_base: dict,
+    at_head: dict,
+    head_files: dict[str, str | None] | None = None,
+    base_files: dict[str, str | None] | None = None,
+) -> gate.Report:
+    base = commit_fake(repo, at_base, BASE_FILES if base_files is None else base_files)
+    commit_fake(repo, at_head, head_files)
+    return gate.Gate(repo.root, runner=bazel).tests(base, PLAN)
+
+
+def test_tests_fails_a_changed_product_file(repo: Repo, tests_bazel: BranchBazel) -> None:
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": X_LIB.replace("1", "2")})
+    assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
+    assert tests_bazel.of("test") == []  # rules 1 and 2 are judged from the history alone
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "BUILD.bazel",
+        "crates/x/BUILD.bazel",
+        "bazel/crate.bzl",
+        "crates/x/rules.bzl",
+        "MODULE.bazel",
+        "MODULE.bazel.lock",
+        ".bazelrc",
+        ".bazelversion",
+        "third_party/crates.MODULE.bazel",
+        "third_party/BUILD.bazel",
+        "third_party/patches/x.patch",
+        "justfile",
+        "crates/x/build.rs",
+        "crates/cityloom_editor/src/ui_guard.rs",
+        "crates/cityloom_shared/src/shared/contrast.rs",
+    ],
+)
+def test_tests_fails_a_changed_build_file(repo: Repo, tests_bazel: BranchBazel, path: str) -> None:
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {path: "# changed\n"})
+    assert [p for p in report.problems if p.startswith(path)] == [
+        f"{path}: a check or what decides what one runs, which the tests flow may not change"
+    ]
+    assert tests_bazel.of("test") == []
+
+
+@pytest.mark.parametrize(
+    "path", ["scripts/ci/features.json", "scripts/ci/spec-map.json", "scripts/ci/verify.py", ".github/workflows/x.yml"]
+)
+def test_tests_fails_a_changed_check_that_a_test_flow_once_could(repo: Repo, tests_bazel: BranchBazel, path: str) -> None:
+    # No new Rust test needs one (an unmapped test is on the inventory's own page), so none is let through.
+    assert gate.TESTS_FLOW_FILES == ()
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {path: "{}\n"})
+    assert any(p.startswith(f"{path}: a check") for p in report.problems), report.problems
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tests/e2e/tests/a.spec.ts",
+        "tests/e2e/tests/helpers.ts",
+        "tests/e2e/fixtures/x.json",
+        "tests/e2e/tiers.json",
+        "tests/e2e/playwright.config.ts",
+    ],
+)
+def test_tests_fails_a_changed_e2e_file_with_the_reason(repo: Repo, tests_bazel: BranchBazel, path: str) -> None:
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {path: "x\n"})
+    assert f"{path}: browser tests, which the tests flow cannot prove yet" in report.problems
+    assert tests_bazel.of("test") == []
+
+
+def test_tests_fails_documentation_and_a_file_that_is_no_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"Documentation/a.md": "x\n", "crates/x/src/other.rs": "pub fn two() {}\n", "crates/x/data.json": "{}\n"}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files)
+    assert report.problems == [
+        "Documentation/a.md: documentation, which the tests flow may not change",
+        "crates/x/data.json: not a test, and the tests flow changes only tests",
+        "crates/x/src/other.rs: not a test, and the tests flow changes only tests",
+    ]
+
+
+def test_tests_allows_what_a_new_test_is_made_of(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {
+        "crates/x/src/tests.rs": OLD_TESTS + "\n#[test]\nfn new() {\n    assert_eq!(super::one(), 1);\n}\n",
+        "crates/x/src/part/tests.rs": "#[test]\nfn other() {}\n",
+        "crates/x/tests/it.rs": "#[test]\nfn integration() {}\n",
+        "crates/x/tests/data/sample.json": "{}\n",
+        "crates/x/src/lib.rs": X_LIB + "\n#[cfg(test)]\nmod fixtures;\n",
+        "crates/x/src/fixtures.rs": "pub fn sample() -> u32 {\n    1\n}\n",
+    }
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == []
+
+
+def test_tests_allows_a_new_test_module_declaration_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/lib.rs": DECLARED, "crates/x/src/tests.rs": OLD_TESTS}
+    base = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB}
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base).problems == []
+
+
+def test_tests_fails_a_module_declaration_that_is_not_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/lib.rs": X_LIB + "\nmod tests;\n", "crates/x/src/tests.rs": OLD_TESTS}
+    base = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base)
+    assert report.problems == ["crates/x/src/lib.rs: product code changed, and only test code (#[cfg(test)]) may"]
+
+
+def test_tests_fails_a_new_file_that_only_a_product_module_declares(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/lib.rs": X_LIB + "\nmod extra;\n", "crates/x/src/extra.rs": "pub fn two() {}\n"}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files)
+    assert "crates/x/src/extra.rs: not a test, and the tests flow changes only tests" in report.problems
+
+
+def test_tests_fails_a_removed_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/tests.rs": "#[test]\nfn other() {}\n"}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files)
+    assert report.problems == ["crates/x/src/tests.rs: the existing test old is changed or gone"]
+    assert tests_bazel.of("test") == []
+
+
+def test_tests_fails_a_weakened_assertion(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/tests.rs": OLD_TESTS.replace("assert_eq!(super::one(), 1);", "assert!(true);")}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files)
+    assert report.problems == ["crates/x/src/tests.rs: the existing test old is changed or gone"]
+
+
+def test_tests_fails_a_test_ignored_by_an_attribute(repo: Repo, tests_bazel: BranchBazel) -> None:
+    files = {"crates/x/src/tests.rs": OLD_TESTS.replace("#[test]", "#[test]\n#[ignore]")}
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files)
+    assert report.problems == ["crates/x/src/tests.rs: the existing test old is changed or gone"]
+
+
+def test_tests_keeps_a_test_that_moved_within_its_file(repo: Repo, tests_bazel: BranchBazel) -> None:
+    new = "#[test]\nfn new() {}\n"
+    files = {"crates/x/src/tests.rs": new + "\n" + OLD_TESTS}
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == []
+
+
+def test_tests_finds_the_new_tests_by_listing(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {UNIT: {"old": "ok", "b_new": "ok", "a_new": "ok"}, RULES: "script"}
+    report = run_tests_gate(repo, tests_bazel, OLD, head)
+    assert (report.problems, report.new_tests) == ([], [f"{UNIT}::a_new", f"{UNIT}::b_new"])
+    assert f"  new test: {UNIT}::a_new" in report.text()
+    # The base is listed by checking it out, and the head as green lists and runs: warnings denied, nothing cached.
+    run = tests_bazel.of("test")[-1]
+    assert "--test_arg=--list" not in run and {"--config=ci", "--config=erase", "--nocache_test_results"} <= set(run)
+    assert [cmd for cmd in tests_bazel.of("test") if "--config=ci" in cmd and "--test_arg=--list" in cmd]
+    assert [cmd for cmd in tests_bazel.of("test") if "--config=ci" not in cmd and "--test_arg=--list" in cmd]
+
+
+def test_tests_fails_a_branch_that_adds_no_test(repo: Repo, tests_bazel: BranchBazel) -> None:
+    report = run_tests_gate(repo, tests_bazel, OLD, OLD)
+    assert (report.problems, report.new_tests) == (["the branch adds no test"], [])
+
+
+def test_tests_fails_a_new_test_that_is_ignored(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {UNIT: {"old": "ok", "new": "ignored"}, RULES: "script"}
+    assert run_tests_gate(repo, tests_bazel, OLD, head).problems == [f"Rust: the new test {UNIT}::new is ignored"]
+
+
+def test_tests_fails_a_failing_test_at_head(repo: Repo, tests_bazel: BranchBazel) -> None:
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_FAILING).problems == [f"Rust: {UNIT}::new fails"]
+
+
+@pytest.mark.parametrize(
+    ("head", "problems"),
+    [
+        ({UNIT: {"old": "failed", "new": "ok"}, RULES: "script"}, [f"Rust: {UNIT}::old fails"]),
+        ({UNIT: {"new": "ok"}, RULES: "script"}, [f"Rust: the test {UNIT}::old is gone"]),
+        ({UNIT: {"old": "ignored", "new": "ok"}, RULES: "script"}, [f"Rust: the test {UNIT}::old is ignored"]),
+        ({UNIT: {"old": "ok", "new": "ok"}}, [f"Rust: the test target {RULES} is gone"]),
+        ({UNIT: {"old": "ok", "new": "ok"}, RULES: "skipped"}, [f"Rust: the test target {RULES} is skipped: its tests did not run"]),
+        ({UNIT: "not_built", RULES: "script"}, [f"Rust: the tests do not compile with warnings denied: {UNIT}"]),
+    ],
+)
+def test_tests_holds_every_old_test_to_the_green_gates_rules(repo: Repo, tests_bazel: BranchBazel, head: dict, problems: list[str]) -> None:
+    assert run_tests_gate(repo, tests_bazel, OLD, head).problems == problems
+
+
+def test_tests_runs_the_checks_green_runs_and_reports_their_failure(repo: Repo, tests_bazel: BranchBazel) -> None:
+    tests_bazel.fails["check-version.sh"] = (1, "error: the version line changed\n")
+    tests_bazel.fails["bazel_complete.py"] = (1, "no BUILD.bazel\n")
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING)
+    base = repo.git("rev-parse", "HEAD~1")
+    assert report.problems == [
+        "`scripts/ci/bazel_complete.py` fails: no BUILD.bazel",
+        f"`scripts/check-version.sh --unchanged {base}` fails: error: the version line changed",
+    ]
+    assert ["just", "format-check"] in tests_bazel.calls
+
+
+def test_tests_refuses_a_base_whose_tests_cannot_be_listed(repo: Repo, tests_bazel: BranchBazel) -> None:
+    with pytest.raises(gate.Refused, match="Bazel cannot list the tests at"):
+        run_tests_gate(repo, tests_bazel, {UNIT: "not_built", RULES: "script"}, NEW_PASSING)
+
+
+def test_tests_leaves_the_worktree_where_it_was(repo: Repo, tests_bazel: BranchBazel) -> None:
+    run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING)
+    assert repo.git("rev-parse", "--abbrev-ref", "HEAD") == "main"
+    assert repo.git("status", "--porcelain") == ""
+
+
+def test_tests_refuses_a_head_that_is_not_after_the_base(repo: Repo, tests_bazel: BranchBazel) -> None:
+    base = commit_fake(repo, OLD, BASE_FILES)
+    with pytest.raises(gate.Refused, match="is not a commit after the base"):
+        gate.Gate(repo.root, runner=tests_bazel).tests(base, PLAN)
+
+
+def test_a_brief_report_leaves_the_faults_out() -> None:
+    full = gate.Report("tests", [], ["t"], proof=["entry: rust f: 2 faults", "caught nothing: t", "the faults run again: x"])
+    assert full.brief().proof == ["caught nothing: t", "the faults run again: x"]
+    assert full.brief().new_tests == ["t"]
+
+
+def test_tests_is_a_subcommand_and_needs_its_faults(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        gate.main(["tests", "--main", str(CHECKOUT), "--repo", ".", "--base", "HEAD"])
+    assert stopped.value.code == 2
+    assert "tests needs --faults" in capsys.readouterr().err
+
+
+def test_tests_writes_the_full_report_and_prints_the_brief_one(
+    repo: Repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen: dict = {}
+
+    def fake(self: gate.Gate, base: str, faults_file: Path, proved: str | None = None, brief: bool = False) -> gate.Report:
+        seen.update(base=base, faults=faults_file, proved=proved)
+        return gate.Report("tests", [], ["t"], proof=["entry: rust f: 2 faults", "caught nothing: t"])
+
+    monkeypatch.setattr(gate.Gate, "tests", fake)
+    out = tmp_path / "report.txt"
+    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "b", "--faults", "p.md", "--proved", "abc"]
+    assert gate.main([*args, "--brief", "--report", str(out)]) == 0
+    assert seen == {"base": "b", "faults": Path("p.md"), "proved": "abc"}
+    assert "entry: rust f" in out.read_text(encoding="utf-8")
+    printed = capsys.readouterr().out
+    assert "caught nothing: t" in printed and "entry: rust f" not in printed
+
+
+def test_tests_refusals_exit_2_and_say_so(repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgres://unused")
+    repo.commit({"a.txt": "a"})
+    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "p.md"]
+    assert gate.main(args) == 2
+    assert capsys.readouterr().out.startswith("REFUSED tests gate: HEAD ")

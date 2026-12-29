@@ -14,6 +14,8 @@ the branch (ci.py).
                                                                  a conflict's resolution at HEAD kept both sides
     gate.py faults --main <main> --repo <checkout> --faults <file> [--folder <scratch>]
                                                                  a plan's faults name code that yields faults
+    gate.py tests  --main <main> --repo <worktree> --base <rev> --faults <file> [--proved <sha>] [--brief] [--report <file>]
+                                                                 the tests flow's head changes only tests, and they pass
 
 The red gate passes a red commit when its new tests compile and every one of them fails, and every test that was there
 before still passes, none newly ignored. A new test that already passes proves nothing and is refused, as is a red commit
@@ -55,6 +57,20 @@ and each criterion's screenshot and script are files of the judgment's scratch f
 rules). It wants the worktree clean, so that what was judged is HEAD, and the scratch folder a directory apart from it:
 neither in the worktree nor around it.
 
+The tests gate is the tests flow's, for an issue that asks only for tests of code that already works: there is no red
+commit. Rule 1: the branch changes only tests: test files (`is_test_file`), the `#[cfg(test)]` items of other Rust files, and
+files only a `#[cfg(test)] mod` declares; no file that decides what a check runs (`TESTS_FLOW_CHECKS`: the guarded
+files, `RESOLVED_CHECKS`, every `BUILD.bazel` and `.bzl` file, `MODULE.bazel`, `.bazelrc`, `third_party/`), no
+documentation, and no browser test (`tests/e2e/`: the flow cannot prove those yet); `TESTS_FLOW_FILES` is empty, so a file
+that is none of those is refused. Rule 2: every Rust test of the base is in the head with the same text, attributes
+included. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
+passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
+ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
+pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
+Bazel. The proof by faults (`--proved <sha>` keeps the proof made at that head over a rebase that changed nothing it
+rests on; `--brief` leaves the faults out of what is printed, and `--report <file>` keeps the whole) is `_prove_native`'s,
+not built yet.
+
 The faults check is the tests flow's, before its plan is posted (it has no base): every file, function and Fluent message
 the plan's `## Faults` (faults.py has the shape) names is there and yields a fault, and the entries are no more than
 `LIMITS["native"]`. It lists Rust's faults with cargo-mutants (`MUTANTS_VERSION`) in a stub workspace written in
@@ -81,7 +97,7 @@ start; and, in order, each has the `Factory-Red:` line of the one it was, and ho
 test code and checks as HEAD is held to hold `--old`'s, judged from where that one left main. Other commits are not
 held: no gate runs at one.
 
-The red and green gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
+The red, green and tests gates need DATABASE_URL (the server's tests); the docs and resolved gates, accept-scope and
 verdict do not.
 Exit 0 passes, 1 fails with the problems listed, 2 refuses to run (for faults, a plan that is malformed or names a kind
 the flow cannot prove, cargo-mutants not at `MUTANTS_VERSION` in the main checkout's `.tools/bin` or on PATH, or a
@@ -89,7 +105,7 @@ the flow cannot prove, cargo-mutants not at `MUTANTS_VERSION` in the main checko
 database, a verdict file that cannot be read as JSON, a
 scratch folder that is not a directory, or is in or around the worktree; for resolved, a HEAD not after the new base, an
 `--old` already on it, with no commit of its own or with no single merge base with it, a grafts file, or a history git
-cannot read; for red and green, a listing Bazel cannot give at the base or the red commit, a Bazel that cannot run, or a
+cannot read; for red, green and tests, a listing Bazel cannot give at the base or the red commit, a Bazel that cannot run, or a
 `--lockfile` that is not a file).
 Standard library only; test_gate.py tests it, and test_accept.py the shared lists and modes of accept-scope.
 """
@@ -199,6 +215,22 @@ RESOLVED_CHECKS = (
     "third_party/**",
 )
 
+# Besides the test files, what the tests flow may change: nothing. The old list (the feature list, the spec map, the
+# tiers, the contrast measures) served browser tests and a Cargo-era check; a new Rust test needs none of them (a test no
+# feature's `code` names is on the inventory's own page), and a file that decides what a check runs is never one to
+# loosen in a branch that is to change only tests. Each file that would be let through is one more to guard.
+TESTS_FLOW_FILES: Tuple[str, ...] = ()
+# What decides what a check runs or lets pass, which no tests-only branch may change: the checks and the factory
+# (the guarded files that are not tests), what else `resolved` holds, and every Bazel file (a `BUILD.bazel` says which
+# tests a target runs and with what data, a `.bzl` file how, `MODULE.bazel`, `.bazelrc` and `third_party/` what they are
+# built with).
+TESTS_FLOW_CHECKS = tuple(p for p in GUARDED if p not in TEST_FILES) + RESOLVED_CHECKS + (
+    "BUILD.bazel",
+    "*.bzl",
+    "*.bazelrc",
+    "**/*.bazelrc",
+)
+
 # The faults check: cargo-mutants, pinned (kiln-runtime's DEFAULT_SETUP installs this version, and must keep matching it)
 # and installed once in the main checkout's .tools, or on PATH where the image puts it; and the most entries a plan may name
 # (CLM-100's design measured a fault at about 16 s).
@@ -269,6 +301,25 @@ def is_test_file(path: str) -> bool:
 
 def is_guarded(path: str) -> bool:
     return any(glob(p, path) for p in GUARDED)
+
+
+def is_tests_flow_check(path: str) -> bool:
+    return any(glob(p, path) for p in TESTS_FLOW_CHECKS)
+
+
+def without_test_code(src: str) -> str:
+    """A Rust file without the items built only for tests (`rust_text.test_items`: `test` or `all(test, …)`, never
+    `any(test, …)`, which is product code too)."""
+    kept, at = [], 0
+    for start, end in test_items(src):
+        kept.append(src[at:start])
+        at = end
+    kept.append(src[at:])
+    return "".join(kept)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ---- Playwright's output --------------------------------------------------------------------------------------------
@@ -599,6 +650,12 @@ class Report:
     new_tests: List[str] = field(default_factory=list)
     pages: List[str] = field(default_factory=list)
     proof: List[str] = field(default_factory=list)  # the faults gate's entries
+
+    def brief(self) -> "Report":
+        """The report without the faults (the tests gate's, for the test-writer): the new tests, those that caught
+        nothing, the notes on the proof, and the problems."""
+        kept = [p for p in self.proof if p.startswith(("caught nothing:", "the faults"))]
+        return Report(self.gate, self.problems, self.new_tests, self.pages, kept)
 
     def text(self) -> str:
         lines = [f"{'PASS' if not self.problems else 'FAIL'} {self.gate} gate"]
@@ -1262,6 +1319,105 @@ class Gate:
             report.problems.append(f"{len(made)} entries: more than the {LIMITS['native']} faults a native test can be proved against")
         return report
 
+    def _only_tests(self, base: str, head: str, changed: List[str]) -> List[str]:
+        """Rule 1: every changed file is a test, or test code, or a module only tests declare. Nothing that decides what a
+        check runs, no browser test (the flow cannot prove one yet), no documentation."""
+        problems = []
+        for path in sorted(changed):
+            before, after = self._show(base, path), self._show(head, path)
+            if path in TESTS_FLOW_FILES:
+                continue
+            elif path.startswith("tests/e2e/"):
+                problems.append(f"{path}: browser tests, which the tests flow cannot prove yet")
+            elif is_tests_flow_check(path):
+                problems.append(f"{path}: a check or what decides what one runs, which the tests flow may not change")
+            elif path.startswith("website/") or is_documentation(path):
+                problems.append(f"{path}: documentation, which the tests flow may not change")
+            elif is_test_file(path):
+                continue
+            elif path.endswith(".rs") and before is not None:
+                if after is None or _squash(without_test_code(before)) != _squash(without_test_code(after)):
+                    problems.append(f"{path}: product code changed, and only test code (#[cfg(test)]) may")
+            elif path.endswith(".rs") and after is not None and (
+                not _squash(without_test_code(after)) or self._declared_for_tests(head, path)
+            ):
+                continue
+            else:
+                problems.append(f"{path}: not a test, and the tests flow changes only tests")
+        return problems
+
+    def _tests_kept(self, base: str, head: str, changed: List[str]) -> List[str]:
+        """Rule 2: every test of the base is in the head with the same text (attributes included: not ignored)."""
+        problems = []
+        for path in sorted(changed):
+            before = self._show(base, path)
+            if before is None or not path.endswith(".rs"):
+                continue
+            left = Counter(text for _, text in test_functions(self._show(head, path) or ""))
+            for name, text in test_functions(before):
+                if left[text]:
+                    left[text] -= 1
+                else:
+                    problems.append(f"{path}: the existing test {name} is changed or gone")
+        return problems
+
+    def _tests_rust(self, base: str) -> Tuple[List[str], List[str]]:
+        """Rules 3 and 4: the problems of the tests at HEAD, listed and run as the green gate does (warnings denied)
+        against the base's listing, and the new tests: the listing of HEAD less the base's."""
+        labels_base, names_base, ignored_base = self._listing_at(base)
+        labels, names, _ = self._listing("--config=ci")
+        results = self._run_tests("--config=ci")
+        problems = _targets_gone(labels_base, labels)
+        problems += [f"Rust: {name} fails" for name, outcome in sorted(results.items()) if outcome == "failed"]
+        kept = {name: outcome for name, outcome in results.items() if name in names}
+        problems += judge_kept(names_base, ignored_base, kept)
+        unnamed = {name for name in results if name.endswith(f"::{ITSELF}")}
+        problems += _unlike_listing(names, results, unnamed)
+        new = sorted(names - names_base)
+        # A new test that did not run or ran ignored proves nothing; one that failed is said above.
+        problems += [f"Rust: the new test {name} is ignored" for name in new if results.get(name) not in _PASSED | _FAILED]
+        return problems, new
+
+    def tests(self, base: str, faults_file: Path, proved: Optional[str] = None, brief: bool = False) -> Report:
+        """The tests flow's gate, rules 1 to 4. `faults_file` and `proved` are the proof's (`_prove_native`)."""
+        self._ready()
+        base, head = self.git("rev-parse", base), self.git("rev-parse", "HEAD")
+        if base == head or not self._is_ancestor(base, head):
+            raise Refused(f"HEAD {head[:12]} is not a commit after the base {base[:12]}")
+        report = Report("tests")
+        changed = self._changed(base, head)
+
+        # Rules 1 and 2, from the history alone.
+        report.problems += self._only_tests(base, head, changed)
+        report.problems += self._tests_kept(base, head, changed)
+        if report.problems:
+            return report
+
+        # Rules 3 and 4.
+        report.problems += self._completeness()
+        try:
+            found, new = self._tests_rust(base)
+        except _Unjudged as why:
+            report.problems += why.said("Rust: the tests do not compile with warnings denied")
+            return report
+        report.problems += found
+        for cmd in (["just", "format-check"], ["scripts/check-version.sh", "--unchanged", base]):
+            with self._locked() if cmd[0] == "just" else nullcontext():  # the recipe runs Bazel
+                code, out = self._tool(cmd, self.repo)
+            if code != 0:
+                report.problems.append(f"`{' '.join(cmd)}` fails: {_last_error(out)}")
+        if not new and not report.problems:
+            report.problems.append("the branch adds no test")
+        if report.problems:
+            return report
+        report.new_tests = new
+        return report.brief() if brief else report
+
+    def _prove_native(self, *_: object) -> None:
+        """The proof step (the next task's): the faults of the plan, each run against the new tests. Not called yet, so
+        that a head that passes rules 1 to 4 is not taken for a proved one: `tests` hands the new tests back unproved."""
+        raise NotImplementedError("the tests gate's proof by faults is not built yet")
+
     def _show(self, rev: str, path: str) -> Optional[str]:
         shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
         return shown.stdout if shown.returncode == 0 else None
@@ -1474,7 +1630,7 @@ def build_error(output: str, limit: int = 12) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "faults", "resolved"])
+    parser.add_argument("gate", choices=["red", "green", "docs", "accept-scope", "verdict", "tests", "faults", "resolved"])
     parser.add_argument("--main", required=True, help="the served repository's main checkout, where CI's rules are read")
     parser.add_argument("--repo", required=True, help="the issue's worktree (faults: the main checkout)")
     parser.add_argument("--base", help="where the branch started (origin/main); all but faults and verdict")
@@ -1483,12 +1639,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--verdict", help="verdict: the product owner's verdict, a JSON file")
     parser.add_argument("--lockfile", help="red and green: the MODULE.bazel.lock that Bazel is to see")
     parser.add_argument("--folder", help="verdict: the judgment's scratch folder, which its screenshots and scripts are in; faults: where the stub workspace is written (outside --repo)")
-    parser.add_argument("--faults", help="faults: the plan's ## Faults JSON, or the plan")
+    parser.add_argument("--faults", help="tests and faults: the plan's ## Faults JSON, or the plan")
+    parser.add_argument("--proved", help="tests: the head the faults were last run at, kept over a rebase that changed nothing they rest on")
+    parser.add_argument("--brief", action="store_true", help="tests: name no fault in the report (for the test-writer)")
+    parser.add_argument("--report", help="tests: also write the full report to this file (with --brief, from the same run)")
     args = parser.parse_args(argv)
     if args.gate not in ("faults", "verdict") and not args.base:
         parser.error(f"{args.gate} needs --base")
-    if args.gate == "faults" and not args.faults:
-        parser.error("faults needs --faults")
+    if args.gate in ("tests", "faults") and not args.faults:
+        parser.error(f"{args.gate} needs --faults")
     if args.gate == "resolved" and not args.old:
         parser.error("resolved needs --old")
     if args.gate == "verdict" and not (args.verdict and args.folder):
@@ -1512,6 +1671,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             report = gate.accept_scope(args.base)
         elif args.gate == "verdict":
             report = gate.verdict(Path(args.verdict), Path(args.folder))
+        elif args.gate == "tests":
+            report = gate.tests(args.base, Path(args.faults), proved=args.proved)
+            if args.report:
+                Path(args.report).write_text(report.text() + "\n", encoding="utf-8")
+            if args.brief:
+                report = report.brief()
         elif args.gate == "faults":
             report = gate.faults(Path(args.faults), Path(args.folder) if args.folder else None)
         else:
