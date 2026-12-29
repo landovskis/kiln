@@ -1,0 +1,121 @@
+"""Tests of faults.py and mutants_stub.py: the faults the tests flow puts into code, and the stub workspace that lists them."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tomllib
+from pathlib import Path
+
+import pytest
+
+import faults
+import mutants_stub
+
+
+def clone(root: Path) -> Path:
+    """A served repository of its own: a library crate, a binary crate and a nested crate, and a folder that is no crate."""
+    (root / "crates/alpha/src").mkdir(parents=True)
+    (root / "crates/alpha/src/lib.rs").write_text("pub fn one() -> u32 {\n    1\n}\n")
+    (root / "crates/bravo/src").mkdir(parents=True)
+    (root / "crates/bravo/src/main.rs").write_text("fn main() {}\n")
+    (root / "crates/streets/charlie/src").mkdir(parents=True)
+    (root / "crates/streets/charlie/src/lib.rs").write_text("pub fn two() -> u32 {\n    2\n}\n")
+    (root / "crates/docs").mkdir(parents=True)
+    (root / "crates/docs/readme.txt").write_text("not a crate\n")
+    return root
+
+
+def test_the_stub_names_a_package_per_crate_folder(tmp_path: Path) -> None:
+    repo = clone(tmp_path / "repo")
+    stub = mutants_stub.write(repo, tmp_path / "scratch")
+    root = tomllib.loads((stub / "Cargo.toml").read_text())
+    assert root["workspace"]["resolver"] == "2"
+    assert sorted(root["workspace"]["members"]) == ["crates/alpha", "crates/bravo", "crates/streets/charlie"]
+    alpha = tomllib.loads((stub / "crates/alpha/Cargo.toml").read_text())
+    assert alpha["package"] == {"name": "alpha", "version": "0.0.0", "edition": "2024"}
+    assert alpha["lib"] == {"path": "src/lib.rs"}
+    assert "bin" not in alpha
+    bravo = tomllib.loads((stub / "crates/bravo/Cargo.toml").read_text())
+    assert bravo["bin"] == [{"name": "bravo", "path": "src/main.rs"}]
+    assert "lib" not in bravo
+    charlie = tomllib.loads((stub / "crates/streets/charlie/Cargo.toml").read_text())
+    assert charlie["package"]["name"] == "charlie"
+    assert not (stub / "crates/docs").exists()
+
+
+def test_the_stub_has_no_dependencies_and_symlinks_src(tmp_path: Path) -> None:
+    repo = clone(tmp_path / "repo")
+    stub = mutants_stub.write(repo, tmp_path / "scratch")
+    for manifest in stub.glob("crates/**/Cargo.toml"):
+        assert not {"dependencies", "dev-dependencies", "build-dependencies"} & set(tomllib.loads(manifest.read_text()))
+    link = stub / "crates/streets/charlie/src"
+    assert link.is_symlink()
+    assert link.resolve() == (repo / "crates/streets/charlie/src").resolve()
+
+
+def test_the_stub_is_outside_the_clone(tmp_path: Path) -> None:
+    repo = clone(tmp_path / "repo")
+    with pytest.raises(ValueError):
+        mutants_stub.write(repo, repo / "scratch")
+    assert not (repo / "scratch").exists()
+
+
+def test_a_markup_entry_is_a_spec_error() -> None:
+    with pytest.raises(faults.SpecError, match="cannot prove"):
+        faults.read_spec(json.dumps({"markup": [{"file": "a.rs", "functions": ["view"]}]}))
+
+
+def test_a_css_entry_is_a_spec_error() -> None:
+    with pytest.raises(faults.SpecError, match="cannot prove"):
+        faults.read_spec(json.dumps({"css": [{"file": "a.css", "rule": "a", "property": "color", "to": "red"}]}))
+
+
+def test_an_ftl_fault_removes_a_message_a_placeable_or_renames_a_variable() -> None:
+    src = "hello = Hi { $name }, you have { $count } items\nbye = Bye\n"
+    made = faults.ftl_faults(src, "hello", "a.ftl")
+    assert [f.what.split(" ")[0] for f in made] == ["remove", "remove", "remove", "rename", "rename"]
+    removed = made[0]
+    assert src[: removed.start] + removed.replacement + src[removed.end :] == "bye = Bye\n"
+    placeable = made[1]
+    assert (src[: placeable.start] + placeable.replacement + src[placeable.end :]).startswith("hello = Hi , you have")
+    renamed = made[3]
+    assert "$name-mutant" in src[: renamed.start] + renamed.replacement + src[renamed.end :]
+    assert [e.name for e in faults.entries(faults.read_spec(json.dumps({"ftl": [{"file": "a.ftl", "messages": ["hello", "bye"]}]})))] == [
+        "hello",
+        "bye",
+    ]
+
+
+def test_applied_puts_the_file_back_byte_for_byte_on_error(tmp_path: Path) -> None:
+    path = tmp_path / "a.ftl"
+    original = b"hello = Hi\r\nbye = Bye\r\n"
+    path.write_bytes(original)
+    fault = faults.ftl_faults(faults.read_text(path), "hello", "a.ftl")[0]
+    with pytest.raises(RuntimeError):
+        with faults.applied(tmp_path, fault):
+            assert path.read_bytes() == b"bye = Bye\r\n"
+            raise RuntimeError("boom")
+    assert path.read_bytes() == original
+
+
+def test_rust_faults_skip_test_only_items() -> None:
+    src = "pub fn one() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    fn helper() -> u32 {\n        2\n    }\n}\n"
+    listing = [
+        {"file": "a.rs", "function": {"function_name": "one"}, "name": "a.rs:1:5: replace one -> u32 with 0", "replacement": "0",
+         "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 6}}},
+        {"file": "a.rs", "function": {"function_name": "helper"}, "name": "a.rs:8:9: replace helper -> u32 with 0", "replacement": "0",
+         "span": {"start": {"line": 8, "column": 9}, "end": {"line": 8, "column": 10}}},
+    ]  # fmt: skip
+    assert len(faults.rust_faults(listing, src, "a.rs", "one")) == 1
+    with pytest.raises(faults.SpecError, match="helper"):
+        faults.rust_faults(listing, src, "a.rs", "helper")
+
+
+@pytest.mark.skipif(shutil.which("cargo-mutants") is None, reason="cargo-mutants is not installed")
+def test_the_lister_lists_a_function_through_the_stub(tmp_path: Path) -> None:
+    repo = clone(tmp_path / "repo")
+    listing = faults.lister(repo, tmp_path / "scratch")(["crates/alpha/src/lib.rs"])
+    made = faults.rust_faults(listing, (repo / "crates/alpha/src/lib.rs").read_text(), "crates/alpha/src/lib.rs", "one")
+    assert made and all(f.package == "alpha" for f in made)
+    assert "0" in {f.replacement for f in made}
