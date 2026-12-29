@@ -1051,6 +1051,85 @@ mod tests {
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
     }
 
+    /// Sends `request`, then finishes sending, and returns all that comes back.
+    fn send_and_finish(h: &Harness, request: &[u8]) -> String {
+        let mut s = TcpStream::connect(h.addr()).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(request).unwrap();
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        reply
+    }
+
+    const PUBLIC_POST: &str = "POST /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n";
+
+    #[test]
+    fn a_body_that_ends_early_or_is_badly_chunked_is_400() {
+        let h = Harness::new(false);
+        let chunked = |chunks: &str| format!("Transfer-Encoding: chunked\r\n\r\n{chunks}");
+        for rest in [
+            "Content-Length: 9\r\n\r\n{}".to_string(),
+            chunked("9\r\n{}"),
+            chunked("2\r\n{}\r\n"),
+            chunked(&format!("2;{}\r\n{{}}\r\n0\r\n\r\n", "x".repeat(200))),
+            chunked("\r\n"),
+            chunked("2\n{}\r\n0\r\n\r\n"),
+            chunked("2\r\n{}\n0\r\n\r\n"),
+        ] {
+            let reply = send_and_finish(&h, format!("{PUBLIC_POST}{rest}").as_bytes());
+            assert!(reply.starts_with("HTTP/1.1 400"), "{rest:?}: {reply:?}");
+        }
+        assert!(h.log_lines().is_empty(), "none reached a handler");
+    }
+
+    #[test]
+    fn a_chunked_body_that_stalls_is_closed_unanswered() {
+        let h = short_read(Duration::from_secs(8));
+        let request = format!("{PUBLIC_POST}Transfer-Encoding: chunked\r\n\r\n9\r\n{{}}");
+        let (reply, took, eof) = exchange(&h, &[request.as_bytes()]);
+        assert_eq!(answers(&reply), 0, "{reply:?}");
+        assert!(eof && took < Duration::from_secs(2), "eof={eof} after {took:?}");
+    }
+
+    #[test]
+    fn a_head_over_a_limit_is_closed_unanswered() {
+        let h = Harness::new(false);
+        for extra in ["X: a\r\n".repeat(65), format!("X-Long: {}\r\n", "a".repeat(MAX_HEAD))] {
+            let (reply, _, eof) = exchange(&h, &[&signed_post("too-much-head", &extra)]);
+            assert_eq!(answers(&reply), 0, "{reply:?}");
+            assert!(eof);
+        }
+        assert_eq!(h.count("deliveries"), 0);
+    }
+
+    #[test]
+    fn a_body_of_exactly_the_limit_is_taken_sized_or_chunked() {
+        let h = Harness::new(false);
+        // JSON allows the padding, so only the length is in question.
+        let body = format!("{PUSH_MAIN}{}", " ".repeat(request::BODY_LIMIT - PUSH_MAIN.len()));
+        assert_eq!(h.github("push", "sized-at-limit", &body), 200);
+        let sig = format!("sha256={}", sign(GH_SECRET, body.as_bytes()));
+        let (a, b) = body.split_at(request::BODY_LIMIT / 2);
+        let chunked = format!(
+            "{PUBLIC_POST}X-GitHub-Event: push\r\nX-GitHub-Delivery: chunked-at-limit\r\nX-Hub-Signature-256: {sig}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\nX-Trailer: 1\r\n\r\n",
+            a.len(),
+            b.len()
+        );
+        let (reply, _, _) = exchange(&h, &[chunked.as_bytes()]);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        assert_eq!(h.count("deliveries"), 2);
+    }
+
+    #[test]
+    fn a_body_is_not_asked_for_when_its_framing_is_refused() {
+        let h = Harness::new(false);
+        for (rest, status) in [("Content-Length: 2000000\r\n", "413"), ("Content-Length: +2\r\n", "400"), ("Transfer-Encoding: gzip\r\n", "400"), ("", "411")] {
+            let reply = send_and_finish(&h, format!("{PUBLIC_POST}Expect: 100-continue\r\n{rest}\r\n").as_bytes());
+            assert!(reply.starts_with(&format!("HTTP/1.1 {status}")), "{rest:?}: {reply:?}");
+        }
+    }
+
     #[test]
     fn capture_writes_a_0600_file_only_when_enabled() {
         use std::os::unix::fs::PermissionsExt;
