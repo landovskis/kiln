@@ -1069,6 +1069,23 @@ mod tests {
         writer.join().unwrap();
     }
 
+    /// The line is written before the signature is checked, so what a sender puts in it is cleaned first.
+    #[test]
+    fn the_line_for_a_dropped_delivery_holds_only_clean_names() {
+        let h = Harness::with_limits(false, Limits { read: Duration::from_millis(400), lifetime: Duration::from_millis(300), max_conns: 1 });
+        let writer = hold_database(&h, Duration::from_secs(5));
+        for i in 0..=HANDLERS {
+            exchange(&h, &[&signed_post(&format!("q-{i}"), "")]);
+        }
+        let post = |path: &str, headers: &str| format!("POST {path} HTTP/1.1\r\nHost: hooks.example.com\r\n{headers}Content-Length: 14\r\n\r\nPAYLOAD-MARKER");
+        exchange(&h, &[post("/hooks/linear", "Linear-Delivery: l-1\r\n").as_bytes()]);
+        exchange(&h, &[post("/hooks/github", "X-GitHub-Event: a b\r\nX-GitHub-Delivery: bad id!\r\n").as_bytes()]);
+        exchange(&h, &[post("/hooks/linear", "").as_bytes()]);
+        let dropped = |what: &str| format!("kiln-runtime daemon: hook {what} -> queue full, dropped");
+        assert_eq!(h.log_lines(), vec![dropped("linear ? l-1"), dropped("github unknown ?"), dropped("linear ? ?")]);
+        writer.join().unwrap();
+    }
+
     #[test]
     fn a_connection_over_the_cap_is_closed_unanswered() {
         let h = Harness::with_limits(false, Limits { read: Duration::from_secs(3), lifetime: Duration::from_secs(5), max_conns: 1 });
@@ -1134,7 +1151,9 @@ mod tests {
         send_and_finish(&h, b"POST /nope HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
         send_and_finish(&h, b"GET /hooks/github HTTP/1.1\r\nHost: hooks.example.com\r\n\r\n");
         let line = |outcome: &str| format!("kiln-runtime daemon: hook github ? ? -> {outcome}");
-        assert_eq!(h.log_lines(), vec![line("refused 411"), line("refused 413"), line("no whole body")]);
+        send_and_finish(&h, b"POST /hooks/linear HTTP/1.1\r\nHost: hooks.example.com\r\nContent-Length: +1\r\n\r\nPAYLOAD-MARKER");
+        let linear = "kiln-runtime daemon: hook linear ? ? -> refused 400".to_string();
+        assert_eq!(h.log_lines(), vec![line("refused 411"), line("refused 413"), line("no whole body"), linear]);
     }
 
     #[test]
@@ -1146,6 +1165,7 @@ mod tests {
             assert!(eof);
         }
         assert_eq!(h.count("deliveries"), 0);
+        assert!(h.log_lines().is_empty(), "{:?}", h.log_lines());
     }
 
     #[test]
