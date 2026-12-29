@@ -749,7 +749,7 @@ impl IssueCreator for Idle {
     fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
-    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+    fn create_work_item(&self, _: &kiln_core::tracker::WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
 

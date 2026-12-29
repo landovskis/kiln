@@ -529,7 +529,7 @@ impl IssueCreator for World {
         Ok(key)
     }
 
-    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+    fn create_work_item(&self, _: &kiln_core::tracker::WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
         unreachable!("the implement loop files no fix")
     }
 

@@ -6,7 +6,7 @@
 
 use kiln_core::run::{AnyLoopRun, Ended, GuardLog, Item, LoopRun};
 use kiln_core::task::{Check, Context, Gate, Loop, Ran, Task};
-use kiln_core::tracker::FixRequest;
+use kiln_core::tracker::WorkItemRequest;
 
 use crate::config::Config;
 use crate::deploy::pass::Writes;
@@ -173,7 +173,7 @@ fn file_fix(cx: &mut Cx<'_>) -> Result<String, SourceError> {
             (fix, unrelated)
         }
         None => {
-            let filed = creator.create_fix(&FixRequest {
+            let filed = creator.create_work_item(&WorkItemRequest {
                 team: &cfg.linear_team,
                 project_id: filing.project_id,
                 state: &cfg.place.intake,
@@ -265,7 +265,7 @@ mod tests {
         fn find_filed(&self, _: &str, _: &str) -> Result<Option<String>, SourceError> {
             unreachable!()
         }
-        fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+        fn create_work_item(&self, _: &kiln_core::tracker::WorkItemRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
             unreachable!()
         }
         fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {

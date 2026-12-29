@@ -781,7 +781,7 @@ mod tests {
     use crate::shared::testutil::{FakeIssues, FakeOthers, config, issue, project};
     use kiln_core::facts::{PrFacts, RawIssue};
     use kiln_core::record::Comment;
-    use kiln_core::tracker::{FixFiled, FixRequest};
+    use kiln_core::tracker::{FixFiled, WorkItemRequest};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -956,7 +956,7 @@ mod tests {
         fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError> {
             Ok(self.filed.borrow().iter().find(|f| f.title == title && f.related_to.iter().any(|r| r == related_to)).map(|f| f.key.clone()))
         }
-        fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError> {
+        fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
             self.note(
                 "create",
                 "fix",

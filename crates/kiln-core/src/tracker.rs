@@ -190,7 +190,7 @@ pub trait WorkItemWriter {
 
 /// A work item Kiln files itself, in a state it names, related to every work item it was filed for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FixRequest<'a> {
+pub struct WorkItemRequest<'a> {
     pub team: &'a str,
     /// Empty for a work item in no project.
     pub project_id: &'a str,
@@ -212,8 +212,8 @@ pub struct FixFiled {
     pub unrelated: Vec<(String, String)>,
 }
 
-/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a fix for a failed
-/// deploy, in the intake state.
+/// Files a bug found while building a work item, in the team's Triage, related to that work item; and a work item
+/// of Kiln's own, such as the fix for a failed deploy, in the intake state.
 pub trait WorkItemCreator {
     /// Files the bug in the team's Triage state, in the project, and relates it to
     /// `related_to` (a full identifier). Returns the new work item's identifier.
@@ -224,7 +224,7 @@ pub trait WorkItemCreator {
     /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
     /// An error means nothing was created. A relation that failed after the work item was created does not undo it: the
     /// work item is answered, with the relations that failed.
-    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError>;
+    fn create_work_item(&self, req: &WorkItemRequest) -> Result<FixFiled, SourceError>;
     /// Relates the fix to each of `related_to` it is not yet related to; the relations that failed, each with why.
     fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError>;
 }
@@ -349,7 +349,7 @@ mod tests {
         fn find_filed(&self, _related_to: &str, _title: &str) -> Result<Option<String>, SourceError> {
             Ok(None)
         }
-        fn create_fix(&self, _req: &FixRequest) -> Result<FixFiled, SourceError> {
+        fn create_work_item(&self, _req: &WorkItemRequest) -> Result<FixFiled, SourceError> {
             Ok(FixFiled { identifier: "T-4".into(), unrelated: vec![] })
         }
         fn relate_fix(&self, _fix: &str, _related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
