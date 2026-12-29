@@ -25,6 +25,7 @@
 - A task created but whose `task` record is not yet posted is not created twice (Task 5).
 - A person's release of a hand-back restarts the question and review counts and is not handed back at once again (Tasks 3, 4).
 - A draft over `max_record_chars` is never posted (Task 4); an item with a `request` record moved out of the feature statuses is never triaged as a task (Task 1).
+- A red `main` that is not the failed batch's own, or a fix that is not open, or a dispatch holding another pull request, still blocks the merge (Task 8).
 
 ---
 
@@ -134,6 +135,27 @@
 - [ ] **Step 2: Run to verify fail** — `cargo test -p kiln-runtime metrics:: && cargo test -p kiln-api && cargo test -p kiln-workbench --features test-support`.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the commands and `just check` — PASS. **Commit** `feat: report a feature's lead time beside the per-request figures`.
+
+---
+
+### Task 8: Let a deploy fix merge over its own batch's red `main`
+
+Closes stage 1's documented gap: after a failed Deploy job the newest Postsubmit run on `main` is red, and `deploy_clear` and integrate step 7.1 both refuse a red `main`, so the fix item cannot merge without a hand step (hand merge, push, or `gh run rerun`). Stage 1 keeps that step and documents it in `docs/coordinator.md` ("A failed deploy").
+
+**Files:**
+- Modify: `crates/kiln-runtime/src/merge/plan.rs` (`deploy_clear`, `MergedIssue`), `crates/kiln-runtime/src/merge/integrate.rs` (step 7.1, the "main is red" stop), `crates/kiln-runtime/src/merge/pass.rs` (the dispatch filter), the CI-run type `PostsubmitRun` and its reader in `crates/kiln-runtime/src/git/`, `docs/coordinator.md` ("A failed deploy": replace the hand-step text), `docs/design.md`
+- Test: the same modules' `tests`
+
+**Interfaces:**
+- Consumes (stage 1, names as built): `merge::plan::of_newest_merge(records, trust)`, the `deploy-fix` record and `deploy::pass::FixState`, `[deploy] file_fix`, the batch's merge sha on its `merged` record.
+- Produces: `PostsubmitRun.head_sha: String`; `MergedIssue.deploy_fix: Option<String>` (the open fix's id from the newest trusted `deploy-fix` record of the item's newest merge); a pure rule `merge::plan::red_main_is_its_own_fix(run, merged, open_fix_prs) -> bool` used by BOTH `deploy_clear` and step 7.1 (one function, not two copies).
+
+**The rule (all must hold, else the red `main` blocks as today):** the newest Postsubmit run's `head_sha` equals the failed batch's merge sha; every merged undeployed item is acknowledged with a trusted `deploy-fix` record naming a fix the tracker reports Open (an unreadable fix means no); the dispatch holds only the pull requests of those fixes (every other pull request waits); `[deploy] file_fix` is on. A red run for any other sha, a Done or Canceled fix, a second red run, or an unreadable run blocks.
+
+- [ ] **Step 1: Write the failing tests.** `plan.rs`: `a_red_main_blocks_when_its_head_is_not_the_failed_batch`, `a_red_main_of_the_failed_batch_lets_only_its_open_fix_merge`, `a_red_main_blocks_when_any_merged_item_has_no_open_fix`, `a_done_or_unreadable_fix_does_not_open_the_gate`, `a_dispatch_with_another_pull_request_waits`, `file_fix_off_keeps_the_old_block`; `integrate.rs`: `step_7_1_applies_the_same_rule_as_deploy_clear` (one table of cases run through both); a second red run of the fix itself blocks again.
+- [ ] **Step 2: Run** `cargo test -p kiln-runtime merge::` — FAIL.
+- [ ] **Step 3: Implement** the rule as one pure function and call it from both places; read `head_sha` where `PostsubmitRun` is built; add the fix id to `MergedIssue`; filter the dispatch. Update the docs.
+- [ ] **Step 4: Run** the commands and `just mutants-rules` on `merge/plan.rs` (0 missed on the new function) and `just lint` — PASS. Review it as stage 1's merge-safety tasks were: a reviewer on the most capable model. **Commit** `feat: let a failed batch's open fix merge over its own red main`.
 
 ---
 

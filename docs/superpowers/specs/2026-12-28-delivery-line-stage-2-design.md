@@ -97,6 +97,7 @@ Three new stations: `feature` (asks, writes and revises the PRD and specificatio
 5. Approval, breakdown with its independence review, task creation, the `task` record and the plan-approval exemption.
 6. `In delivery`, closing, notification gates, workbench columns.
 7. The feature lead-time figure.
+8. Stage 1's red-`main` gap (an addition at the owner's request, 2026-12-29): a failed batch's open fix may merge over that batch's own red `main`, by the narrow rule in plan task 8. It belongs to the delivery line's merge loop, not to ideation, and is built last because it relaxes a merge-safety rule.
 
 ## Documents to update
 
