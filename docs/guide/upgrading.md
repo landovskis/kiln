@@ -1,5 +1,12 @@
 # Upgrading
 
+## Each repository's own source clone (`[workspace]` only)
+
+With a `[workspace]`, the stations no longer read `[runner] source_repo` and `source_remote`. The first pass of each
+repository that runs a station clones `<dir>/<owner>/<repo>/source` from `https://github.com/<repo>.git`, with the
+host's git credentials (`gh auth setup-git`), even if `source_remote` was an SSH address. The old `source_repo` folder is
+left on disk and may be deleted, and the two keys may be removed. Without a `[workspace]` nothing changes.
+
 ## Upgrading from `kiln-workbench.toml`
 
 The workbench used to have a file of its own, which is not read any more. It can now also pause a project, and only a

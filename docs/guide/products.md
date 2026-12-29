@@ -54,4 +54,10 @@ site = "https://site.example.com"
   and `[implement]` `enabled`) are in the one `kiln.toml`, so they apply to every paired repository alike.
 - The webhook receiver accepts deliveries for every paired repository, and the daemon serves all of them. The receiver
   learns a Linear project created after start-up only at the next daemon start; the sweep still covers it.
-- Per-repository `[runner]`, sandbox and Sonar overrides do not exist yet: those settings stay global.
+- Each repository has a source clone of its own for the stations, `<dir>/<owner>/<repo>/source`, fetched from
+  `https://github.com/<repo>.git`. `[runner] source_repo` and `source_remote` are not read with a `[workspace]`; the
+  daemon says so at start-up if they are set.
+- A repository may name its Sonar project with `sonar_project_key`, and `sonar_pull_requests`, on its
+  `[[products.repos]]` entry. They take the place of `[implement.sonar] project_key` and `pull_requests` for that
+  repository, and need that table. Without them the table's values apply.
+- The rest of `[runner]`, the sandbox settings and Sonar's `base_url` and `token_file` are one for all repositories.
