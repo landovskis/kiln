@@ -661,6 +661,15 @@ mod tests {
         std::fs::copy(dir.db(), &copy).unwrap();
         std::fs::copy(dir.path().join("t.db-journal"), dir.path().join("copy.db-journal")).unwrap();
 
+        // A file that may not be written cannot be rolled back, and is not read as it stands.
+        let writable = std::fs::metadata(&copy).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&copy, read_only).unwrap();
+        let refused = Reader::open(&copy).latest_decisions(&repos(&["o/r"]));
+        assert!(matches!(refused, Err(ReadError::Broken(_))), "{refused:?}");
+        std::fs::set_permissions(&copy, writable).unwrap();
+
         let rows = Reader::open(&copy).latest_decisions(&repos(&["o/r"])).unwrap();
         assert_eq!(rows.len(), 2000);
         assert!(rows.iter().all(|r| r.at == 100), "the uncommitted change is not seen");

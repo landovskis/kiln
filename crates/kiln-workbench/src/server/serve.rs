@@ -480,6 +480,44 @@ mod tests {
     }
 
     #[test]
+    fn a_chunked_body_is_put_together() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        // One chunk, then two with an extension and a trailer.
+        for chunks in ["f\r\n{\"paused\":true}\r\n0\r\n\r\n", "5;a=b\r\n{\"pau\r\nA\r\nsed\":true}\r\n0\r\nX-T: 1\r\n\r\n"] {
+            let r = pause(port, &ours(port), &format!("Transfer-Encoding: chunked\r\n\r\n{chunks}"));
+            assert!(r.starts_with("HTTP/1.1 200"), "{chunks:?}: {r}");
+            assert!(r.ends_with(r#"{"paused":true}"#), "{chunks:?}: {r}");
+        }
+        assert_eq!(pauses(&db), 1);
+        h.stop();
+    }
+
+    #[test]
+    fn a_body_the_server_cannot_take_writes_nothing() {
+        let dir = TempDir::new();
+        let (h, port, db) = pausing(&dir);
+        let chunked = |chunks: &str| format!("Transfer-Encoding: chunked\r\n\r\n{chunks}");
+        let many = format!("{}0\r\n\r\n", format!("200\r\n{}\r\n", " ".repeat(512)).repeat(3));
+        for (rest, status) in [
+            (chunked(&many), "413"),
+            (chunked("10000000000000000\r\n"), "400"),
+            (chunked("2\r\n{}0\r\n\r\n"), "400"),
+            (chunked("f\r\n{\"pau"), "400"),
+            ("Transfer-Encoding: gzip\r\n\r\n".to_string(), "400"),
+            ("Content-Length: 20\r\n\r\n{\"paused\":true}".to_string(), "400"),
+        ] {
+            let s = send(port, &format!("POST /api/project/p1/pause HTTP/1.1\r\nHost: localhost:{port}\r\n{}{rest}", ours(port)));
+            // Nothing more is coming.
+            s.shutdown(std::net::Shutdown::Write).unwrap();
+            let r = until_closed(s);
+            assert!(r.starts_with(&format!("HTTP/1.1 {status}")), "{rest:.60?}: {r}");
+        }
+        assert_eq!(pauses(&db), 0);
+        h.stop();
+    }
+
+    #[test]
     fn a_pause_the_guard_refuses_writes_nothing() {
         let dir = TempDir::new();
         let (h, port, db) = pausing(&dir);
@@ -592,6 +630,19 @@ mod tests {
         h.stop();
     }
 
+    /// The deadline is for the whole request, so a byte now and then does not put it off.
+    #[test]
+    fn a_request_that_trickles_is_closed_at_the_deadline() {
+        let h = limited(300, 8, ok);
+        let mut s = send(h.port(), "GET / HTTP/1.1\r\nX: ");
+        let started = std::time::Instant::now();
+        while s.write_all(b"a").is_ok() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(2), "still open");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        h.stop();
+    }
+
     #[test]
     fn a_connection_over_the_cap_is_closed_unanswered() {
         let h = limited(5000, 1, ok);
@@ -615,6 +666,7 @@ mod tests {
             format!("{start}Content-Length: -1\r\n\r\n"),
             format!("{start}Content-Length: 1\r\nContent-Length: 2\r\n\r\n"),
             format!("{start}X: {}", "a".repeat(HEAD_LIMIT)),
+            format!("{start}{}\r\n", "X: a\r\n".repeat(100)),
         ] {
             let r = until_closed(send(p, &request));
             assert!(r.starts_with("HTTP/1.1 400"), "{:.80}: {r}", request);
@@ -632,6 +684,19 @@ mod tests {
         s.write_all(b"http://\xff\r\n\r\n").unwrap();
         let r = until_closed(s);
         assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+        h.stop();
+    }
+
+    #[test]
+    fn a_header_with_a_line_break_is_left_out() {
+        let h = serve_on("127.0.0.1:0".parse().unwrap(), |req| {
+            let headers = vec![("X-Ok".to_string(), "1".to_string()), ("X-Bad".to_string(), "1\r\nX-Added: 1".to_string())];
+            Resp { headers, ..ok(req) }
+        })
+        .unwrap();
+        let r = get(h.port(), &format!("localhost:{}", h.port()));
+        assert!(r.contains("X-Ok: 1"), "{r}");
+        assert!(!r.contains("X-Bad") && !r.contains("X-Added"), "{r}");
         h.stop();
     }
 
