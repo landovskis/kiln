@@ -196,8 +196,16 @@ pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
     for section in &found {
         section_problems(flow, section, &mut problems);
     }
-    if flow == Flow::Tests && (has_browser_test(plan) || found.iter().any(|s| s.heading == "Faults" && names_refused_kind(&s.body))) {
-        problems.push(UNPROVABLE.to_string());
+    if flow == Flow::Tests {
+        let mut unprovable = has_browser_test(plan);
+        for section in found.iter().filter(|s| s.heading == "Faults") {
+            let (refused, others) = faults_problems(&section.body);
+            unprovable |= refused;
+            problems.extend(others);
+        }
+        if unprovable {
+            problems.push(UNPROVABLE.to_string());
+        }
     }
     problems
 }
@@ -205,10 +213,20 @@ pub fn check_plan(flow: Flow, plan: &str) -> Vec<String> {
 /// What the tests flow's proof cannot cover yet: browser tests, and faults in markup or styles.
 const UNPROVABLE: &str = "the tests flow cannot prove browser tests or markup and style faults yet: a person has to take this issue";
 
-/// Whether the `## Faults` json block holds entries of a kind the proof cannot run (`markup`, `css`, whatever their case or
-/// the spaces around them). A kind with an empty list holds no fault and is not one. A block that is not json is not read:
-/// the faults gate reports that.
-fn names_refused_kind(body: &[&str]) -> bool {
+/// The kinds `faults.py` reads (`KINDS`), with the keys an entry must and may have (`_KEYS`).
+const FAULT_KINDS: [(&str, &str); 2] = [("rust", "functions"), ("ftl", "messages")];
+
+/// A planner's text shown in a problem: control characters and backticks left out, cut to 40 characters.
+fn shown_name(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| !c.is_control() && *c != '`').take(40).collect();
+    if clean.chars().count() < name.chars().filter(|c| !c.is_control() && *c != '`').count() { format!("{clean}...") } else { clean }
+}
+
+/// The problems of the `## Faults` json block as `faults.py`'s `read_spec` would find them, without running it: whether it
+/// holds a kind the proof cannot apply yet (`markup`, `css`, whatever their case or the spaces around them), and what else
+/// the gate would refuse (a kind it does not know, an entry that is not an object with exactly its keys). A block that is
+/// not json is not read here: the section's own check and the gate report that.
+fn faults_problems(body: &[&str]) -> (bool, Vec<String>) {
     let json: String = body
         .iter()
         .skip_while(|l| !l.trim_start().starts_with("```json"))
@@ -217,11 +235,41 @@ fn names_refused_kind(body: &[&str]) -> bool {
         .copied()
         .collect::<Vec<_>>()
         .join("\n");
-    let Ok(serde_json::Value::Object(kinds)) = serde_json::from_str::<serde_json::Value>(&json) else { return false };
-    kinds.iter().any(|(kind, entries)| {
-        let kind = kind.trim();
-        (kind.eq_ignore_ascii_case("markup") || kind.eq_ignore_ascii_case("css")) && !entries.as_array().is_some_and(Vec::is_empty) && !entries.is_null()
-    })
+    let Ok(serde_json::Value::Object(kinds)) = serde_json::from_str::<serde_json::Value>(&json) else { return (false, Vec::new()) };
+    let (mut refused, mut problems) = (false, Vec::new());
+    for (kind, entries) in &kinds {
+        let Some((_, names)) = FAULT_KINDS.iter().find(|(k, _)| k == kind) else {
+            let lower = kind.trim().to_lowercase();
+            if lower == "markup" || lower == "css" {
+                refused = true;
+            } else {
+                problems.push(format!("## Faults has a kind the faults gate does not know: \"{}\"", shown_name(kind)));
+            }
+            continue;
+        };
+        let Some(list) = entries.as_array() else {
+            problems.push(format!("## Faults: {kind} must be a list"));
+            continue;
+        };
+        for entry in list {
+            let Some(entry) = entry.as_object() else {
+                problems.push(format!("## Faults: an entry of {kind} is not an object"));
+                continue;
+            };
+            if let Some(key) = entry.keys().find(|k| !["file", names].contains(&k.as_str())) {
+                problems.push(format!("## Faults: {kind} has an entry with an unknown key \"{}\"", shown_name(key)));
+            }
+            if !entry.contains_key("file") {
+                problems.push(format!("## Faults: an entry of {kind} has no file"));
+            }
+            let listed =
+                entry.get(*names).and_then(|v| v.as_array()).is_some_and(|l| !l.is_empty() && l.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty())));
+            if !listed {
+                problems.push(format!("## Faults: an entry of {kind} must list its {names}, not empty"));
+            }
+        }
+    }
+    (refused, problems)
 }
 
 fn section_problems(flow: Flow, section: &Section, problems: &mut Vec<String>) {
@@ -500,15 +548,62 @@ mod tests {
 
     #[test]
     fn a_refused_kind_among_valid_ones_still_refuses_once() {
-        let plan = tests_with_faults(r#"{ "rust": [{"file": "a.rs"}], "ftl": [{"file": "a.ftl"}], "markup": [{"file": "b.rs"}], "css": [{"file": "a.css"}] }"#);
+        let plan = tests_with_faults(
+            r#"{ "rust": [{"file": "a.rs", "functions": ["f"]}], "ftl": [{"file": "a.ftl", "messages": ["m"]}], "markup": [{"file": "b.rs"}], "css": [{"file": "a.css"}] }"#,
+        );
         let plan = replace(&plan, "- model: a.rs, a_test", "- model: a.rs, a_test\n- browser: tests/e2e/a.spec.ts, x");
         assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL]);
     }
 
     #[test]
-    fn an_empty_refused_kind_proves_nothing_so_it_is_not_refused() {
-        let plan = tests_with_faults(r#"{ "rust": [{"file": "a.rs"}], "markup": [], "css": [] }"#);
-        assert_eq!(check_plan(Flow::Tests, &plan), Vec::<String>::new());
+    fn a_kind_the_gate_does_not_know_is_a_problem_naming_it_whatever_its_list() {
+        // faults.py `read_spec` raises on any kind but rust and ftl, an empty list included (`markup` and `css` too).
+        for key in ["html", "js", "ts", "wasm", "toml", "sql", "something"] {
+            for list in [r#"[{"file": "a", "functions": ["f"]}]"#, "[]"] {
+                let plan = tests_with_faults(&format!(r#"{{ "rust": [{{"file": "a.rs", "functions": ["f"]}}], "{key}": {list} }}"#));
+                assert_eq!(check_plan(Flow::Tests, &plan), vec![format!("## Faults has a kind the faults gate does not know: \"{key}\"")], "{key}");
+            }
+        }
+        // Kinds are case-sensitive for the gate.
+        let plan = tests_with_faults(r#"{ "Rust": [{"file": "a.rs", "functions": ["f"]}] }"#);
+        assert!(has(&check_plan(Flow::Tests, &plan), "does not know"));
+        // Empty markup and css lists are still the gate's refusal.
+        let plan = tests_with_faults(r#"{ "rust": [], "markup": [], "css": [] }"#);
+        assert_eq!(check_plan(Flow::Tests, &plan), vec![REFUSAL]);
+    }
+
+    #[test]
+    fn an_unknown_kind_is_shown_bounded_and_without_control_or_backtick_characters() {
+        let long = "x".repeat(500);
+        let plan = tests_with_faults(&format!(r#"{{ "rust": [], "a`b\nc\u0007{long}": [] }}"#));
+        let problems = check_plan(Flow::Tests, &plan);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].chars().count() < 120, "{}", problems[0]);
+        assert!(!problems[0].contains('`') && !problems[0].chars().any(char::is_control), "{}", problems[0]);
+    }
+
+    #[test]
+    fn a_mixed_plan_with_unknown_and_refused_kinds_reports_both_once() {
+        let plan = tests_with_faults(
+            r#"{ "rust": [{"file": "a.rs", "functions": ["f"]}], "html": [{"file": "a"}], "css": [{"file": "a.css"}], "markup": [{"file": "b"}] }"#,
+        );
+        assert_eq!(check_plan(Flow::Tests, &plan), vec!["## Faults has a kind the faults gate does not know: \"html\"".to_string(), REFUSAL.to_string()]);
+    }
+
+    #[test]
+    fn rust_and_ftl_entries_have_the_keys_the_gate_reads() {
+        for json in [
+            r#"{ "rust": [{"file": "a.rs"}] }"#,
+            r#"{ "rust": [{"file": "a.rs", "functions": []}] }"#,
+            r#"{ "rust": [{"file": "a.rs", "functions": ["f"], "nth": 1}] }"#,
+            r#"{ "ftl": [{"file": "a.ftl", "functions": ["f"]}] }"#,
+            r#"{ "rust": ["a.rs"] }"#,
+            r#"{ "rust": {"file": "a.rs"} }"#,
+        ] {
+            let problems = check_plan(Flow::Tests, &tests_with_faults(json));
+            assert!(!problems.is_empty(), "{json}");
+            assert!(problems.iter().all(|p| p.starts_with("## Faults")), "{json}: {problems:?}");
+        }
     }
 
     #[test]
