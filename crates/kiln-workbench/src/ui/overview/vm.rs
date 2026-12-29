@@ -57,6 +57,8 @@ pub struct MetricsMonth {
     pub lead: String,
     pub human_wait: String,
     pub change_failure: String,
+    /// Which kind of work the waiting time covers.
+    pub kinds: String,
     pub hand_backs: String,
     /// "2 x tests do not pass", most often first.
     pub reasons: Vec<String>,
@@ -79,6 +81,7 @@ fn month_of(row: &MetricsRow) -> MetricsMonth {
         lead: strings::METRICS_LEAD.fill_all(&[("median", &duration(row.lead_median_s)), ("p90", &duration(row.lead_p90_s))]),
         human_wait: strings::METRICS_WAIT.fill("share", &percent(row.human_wait_share)),
         change_failure: strings::METRICS_FAILURE.fill("share", &percent(row.change_failure_rate)),
+        kinds: strings::METRICS_KINDS.fill_all(&[("built", &count(row.built_line)), ("past", &count(row.past_work))]),
         hand_backs: strings::plural(row.hand_backs, strings::METRICS_HAND_BACK, strings::METRICS_HAND_BACKS).fill("count", &count(row.hand_backs)),
         reasons: row.hand_back_reasons.iter().map(|(reason, n)| strings::METRICS_REASON.fill_all(&[("count", &count(*n)), ("reason", reason)])).collect(),
         left_out: (row.left_out > 0)
@@ -203,7 +206,8 @@ mod tests {
         assert_eq!(m.requests, "4 requests");
         assert_eq!(m.lead, "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min");
         assert_eq!(m.human_wait, "Waiting for a person: 38% of lead time");
-        assert_eq!(m.change_failure, "Changes that failed: 25%");
+        assert_eq!(m.change_failure, "Changes that failed: 25% of requests");
+        assert_eq!(m.kinds, "Waiting time measured on 2 requests of the built line and 1 of past work");
         assert_eq!(m.hand_backs, "3 hand-backs");
         assert_eq!(m.reasons, ["2 x tests do not pass", "1 x no person configured"]);
         assert_eq!(m.left_out.as_deref(), Some("2 work items left out: their history could not be read."));

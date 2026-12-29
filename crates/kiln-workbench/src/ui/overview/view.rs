@@ -122,6 +122,7 @@ fn MetricsMonthView(month: MetricsMonth) -> impl IntoView {
             <div>{show(&month.lead)}</div>
             <div>{show(&month.human_wait)}</div>
             <div>{show(&month.change_failure)}</div>
+            <div class="muted">{show(&month.kinds)}</div>
             <div>{show(&month.hand_backs)}</div>
             {month.reasons.iter().map(|reason| view! { <div class="muted">{show(reason)}</div> }).collect_view()}
             {month.left_out.map(|text| view! { <div class="note">{show(&text)}</div> })}
@@ -353,7 +354,8 @@ mod tests {
             "4 requests",
             "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min",
             "Waiting for a person: 38% of lead time",
-            "Changes that failed: 25%",
+            "Changes that failed: 25% of requests",
+            "Waiting time measured on 2 requests of the built line and 1 of past work",
             "3 hand-backs",
             "2 x tests do not pass",
             "2 work items left out: their history could not be read.",

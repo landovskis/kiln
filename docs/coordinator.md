@@ -461,16 +461,29 @@ when it finished, 1 when a read or the store failed, 2 when it was refused (conf
 - **Lead time**: from the work item's creation to its last move to Done (a reopened work item counts to its last Done), in
   the UTC month it ended in. Cancelled work items are left out. The table gives the median and the 90th percentile.
 - **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
-  `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on.
-- **Change failure**: the share of requests that are in a batch whose deploy failed (a trusted `handed back (deploy)`
+  `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on. The table's "Built line"
+  and "Past work" columns, and the card, say how many of the month's requests each rule measured.
+- **Change failure** (a share of requests, not of deployed batches): the share of requests that are in a batch whose deploy failed (a trusted `handed back (deploy)`
   record), are related to the fix filed for such a batch (its `deploy-fix` record), or have a valid bug related to them
   created within 7 days after they were done. A valid bug carries the label `linear.labels.bug` of the factory's
   `config.json` and is not Cancelled. The key is optional: without it no work item is a valid bug (the other two signals
   still count). Add `"bug": "Bug"` under `linear.labels` to turn it on.
-- **Hand-backs**: moves into `Handed Back`, by month of the move, each with the first line of the trusted `handed back`
-  record nearest to it, or `no reason recorded`.
+- **Hand-backs**: each trusted `handed back` record is one, in the month it was posted, with the first line of its text as
+  the reason; a move into `Handed Back` with no record within 10 minutes is one too, with `no reason recorded`. The deploy
+  loop and past work hand back with a label and a record and no move into `Handed Back`, so the records are what counts.
+  The comments are read only of work items whose history ever entered `Handed Back` or ever had `deployFailed`,
+  `needsReview`, `needsSetup` or `blocked` added.
 - **Left out**: a work item that ended in the month but whose history could not be read is counted under "Left out" and
   does not enter any figure; the run exits 1 and names each on stderr.
+- **A degraded run keeps what was stored**: if Linear rate limits the run (HTTP 429 or a `RATELIMITED` answer) it stops, and
+  if more than 10% of the work items that are not Cancelled could not be read (history or comments, any cause) it stops
+  after reading; either way nothing is stored, the figures stored before are kept, and it exits 1 and says so. Up to 10% it
+  stores, counts the work items as left out and exits 1. Run it again later.
+
+Unproven until the first live pass: the facts query (`issues` with `completedAt`, `state { type }`, `labels`, `relations` and
+`inverseRelations`) against real Linear. Its page sizes (25 issues, 20 labels and 10 relations each way) are chosen to keep
+its complexity far under Linear's cap of 10,000; a work item with more labels or relations than that fails the run. Also unproven:
+the answer Linear gives a rate-limited key.
 
 The workbench never reaches the tracker, so its card shows what the last run stored; an older database without the table
 shows "No figures yet". The run reads the history of every work item that is not Cancelled, one request each: expect it

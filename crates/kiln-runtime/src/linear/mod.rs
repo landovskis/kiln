@@ -77,15 +77,27 @@ impl LinearClient {
     }
 
     pub(crate) fn query(&self, query: &str, variables: Value) -> Result<Value, SourceError> {
-        // A personal API key is sent as it is, without `Bearer`.
-        let mut response =
-            self.agent.post(&self.base_url).header("Authorization", self.token.expose()).send_json(json!({ "query": query, "variables": variables })).map_err(
-                |e| match e {
-                    ureq::Error::StatusCode(code) => SourceError::Status(code),
-                    other => SourceError::Transport(other.to_string()),
-                },
-            )?;
-        let body: Value = response.body_mut().read_json().map_err(|e| SourceError::Malformed(e.to_string()))?;
+        // A personal API key is sent as it is, without `Bearer`. A refused request is read, not turned into an error by the
+        // library, because Linear answers a rate limit with a 400 whose body says `RATELIMITED`.
+        let mut response = self
+            .agent
+            .post(&self.base_url)
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", self.token.expose())
+            .send_json(json!({ "query": query, "variables": variables }))
+            .map_err(|e| SourceError::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        let body: Result<Value, _> = response.body_mut().read_json();
+        let rate_limited = status == 429 || body.as_ref().is_ok_and(is_rate_limited);
+        if rate_limited {
+            return Err(SourceError::Status(429));
+        }
+        if status >= 400 {
+            return Err(SourceError::Status(status));
+        }
+        let body = body.map_err(|e| SourceError::Malformed(e.to_string()))?;
         if let Some(errors) = body.get("errors") {
             let messages: Vec<&str> = errors.as_array().into_iter().flatten().filter_map(|e| e.get("message")?.as_str()).collect();
             // A server may echo the request, so the key is cut out of what it says.
@@ -208,14 +220,22 @@ impl TeamLister for LinearClient {
     }
 }
 
+/// The page sizes of the facts query. Linear refuses a query whose complexity passes 10,000, counting each connection as
+/// its `first` times what its nodes cost, so a page of issues each with labels and both directions of relations must stay
+/// small: with these the worst case is about 1,500.
+const FACTS_PAGE: usize = 25;
+const FACTS_LABELS: usize = 20;
+const FACTS_RELATIONS: usize = 10;
+
 impl kiln_core::tracker::TeamFactsLister for LinearClient {
     fn list_team_facts(&self, team: &str) -> Result<Vec<kiln_core::tracker::TeamWorkItemFacts>, SourceError> {
         let query = format!(
             "query($team: String!, $after: String) {{ \
-             issues(first: {PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
-             nodes {{ identifier createdAt completedAt state {{ type }} labels {{ nodes {{ name }} }} \
-             relations(first: {PAGE}) {{ nodes {{ relatedIssue {{ identifier }} }} pageInfo {{ hasNextPage }} }} \
-             inverseRelations(first: {PAGE}) {{ nodes {{ issue {{ identifier }} }} pageInfo {{ hasNextPage }} }} }} \
+             issues(first: {FACTS_PAGE}, after: $after, includeArchived: true, filter: {{ team: {{ name: {{ eq: $team }} }} }}) {{ \
+             nodes {{ identifier createdAt completedAt state {{ type }} \
+             labels(first: {FACTS_LABELS}) {{ nodes {{ name }} pageInfo {{ hasNextPage }} }} \
+             relations(first: {FACTS_RELATIONS}) {{ nodes {{ relatedIssue {{ identifier }} }} pageInfo {{ hasNextPage }} }} \
+             inverseRelations(first: {FACTS_RELATIONS}) {{ nodes {{ issue {{ identifier }} }} pageInfo {{ hasNextPage }} }} }} \
              pageInfo {{ hasNextPage endCursor }} }} }}"
         );
         let mut items = Vec::new();
@@ -239,6 +259,10 @@ impl kiln_core::tracker::TeamFactsLister for LinearClient {
 fn facts_of(node: &Value) -> Result<kiln_core::tracker::TeamWorkItemFacts, SourceError> {
     let text = |p: &str| node.pointer(p).and_then(Value::as_str).map(str::to_string);
     let identifier = text("/identifier").ok_or_else(|| missing("issue identifier"))?;
+    // More labels than a page would hide the bug label: the run fails rather than count a shorter list.
+    if node.pointer("/labels/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(false) {
+        return Err(SourceError::Malformed(format!("{identifier} has more labels than one page, which are not read")));
+    }
     let mut related_to = Vec::new();
     for (field, far) in [("relations", "relatedIssue"), ("inverseRelations", "issue")] {
         let page = node.get(field).ok_or_else(|| missing(&format!("{identifier} {field}")))?;
@@ -468,6 +492,11 @@ fn iso_time(secs: i64) -> String {
     crate::shadow::status::utc_time(secs).replace(" UTC", "Z").replace(' ', "T")
 }
 
+/// Whether a GraphQL answer says the key is rate limited.
+fn is_rate_limited(body: &Value) -> bool {
+    body.get("errors").and_then(Value::as_array).into_iter().flatten().any(|e| e.pointer("/extensions/code").and_then(Value::as_str) == Some("RATELIMITED"))
+}
+
 fn missing(what: &str) -> SourceError {
     SourceError::Malformed(format!("{what} is missing"))
 }
@@ -680,15 +709,24 @@ mod tests {
         use kiln_core::tracker::{TeamFactsLister, TeamWorkItemFacts};
         let url = serve(|_, req| {
             let query = req["query"].as_str().unwrap();
-            for part in ["createdAt", "completedAt", "state { type }", "relations(first", "inverseRelations(first", "includeArchived: true"] {
+            for part in ["createdAt", "completedAt", "state { type }", "includeArchived: true"] {
                 assert!(query.contains(part), "{part}");
+            }
+            // Linear refuses a query whose worst case (every connection full, each multiplied by its `first`) passes its cap.
+            for part in [
+                format!("issues(first: {FACTS_PAGE}"),
+                format!("labels(first: {FACTS_LABELS}"),
+                format!("relations(first: {FACTS_RELATIONS}"),
+                format!("inverseRelations(first: {FACTS_RELATIONS}"),
+            ] {
+                assert!(query.contains(&part), "{part}: {query}");
             }
             facts_page(json!([
                 {"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": "2026-12-02T10:00:00.000Z", "state": {"type": "completed"},
-                 "labels": {"nodes": [{"name": "Bug"}]},
+                 "labels": {"nodes": [{"name": "Bug"}], "pageInfo": {"hasNextPage": false}},
                  "relations": {"nodes": [{"relatedIssue": {"identifier": "CLM-2"}}], "pageInfo": {"hasNextPage": false}},
                  "inverseRelations": {"nodes": [{"issue": {"identifier": "CLM-3"}}], "pageInfo": {"hasNextPage": false}}},
-                {"identifier": "CLM-2", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "canceled"}, "labels": {"nodes": []},
+                {"identifier": "CLM-2", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "canceled"}, "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
                  "relations": {"nodes": [], "pageInfo": {"hasNextPage": false}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}
             ]))
         });
@@ -717,11 +755,39 @@ mod tests {
     }
 
     #[test]
+    fn the_facts_query_stays_well_under_linears_complexity_cap() {
+        // A node costs 1; a connection costs its `first` times what each of its nodes costs.
+        let per_issue = 1 + FACTS_LABELS + 2 * FACTS_RELATIONS * (1 + 1) + 1;
+        assert!(FACTS_PAGE * per_issue < 5_000, "{}", FACTS_PAGE * per_issue);
+    }
+
+    #[test]
+    fn team_facts_fail_when_a_work_item_has_more_labels_than_a_page() {
+        use kiln_core::tracker::TeamFactsLister;
+        let url = serve(|_, _| {
+            facts_page(json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"},
+                "labels": {"nodes": [], "pageInfo": {"hasNextPage": true}},
+                "relations": {"nodes": [], "pageInfo": {"hasNextPage": false}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}]))
+        });
+        assert!(matches!(client(url).list_team_facts("Cityloom"), Err(SourceError::Malformed(m)) if m.contains("labels")));
+    }
+
+    #[test]
+    fn a_rate_limited_answer_is_a_429_whatever_status_linear_gave_it() {
+        let url = serve(|_, _| (400, json!({"errors": [{"message": "Rate limit exceeded", "extensions": {"code": "RATELIMITED"}}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(429));
+        let url = serve(|_, _| (400, json!({"errors": [{"message": "bad query"}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(400));
+        let url = serve(|_, _| (200, json!({"errors": [{"message": "Rate limit exceeded", "extensions": {"code": "RATELIMITED"}}]}).to_string()));
+        assert_eq!(client(url).viewer_id().unwrap_err(), SourceError::Status(429));
+    }
+
+    #[test]
     fn team_facts_fail_when_a_work_item_has_more_relations_than_a_page() {
         use kiln_core::tracker::TeamFactsLister;
         let url = serve(|_, _| {
             facts_page(
-                json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"}, "labels": {"nodes": []},
+                json!([{"identifier": "CLM-1", "createdAt": "2026-12-01T10:00:00.000Z", "completedAt": null, "state": {"type": "started"}, "labels": {"nodes": [], "pageInfo": {"hasNextPage": false}},
                 "relations": {"nodes": [], "pageInfo": {"hasNextPage": true}}, "inverseRelations": {"nodes": [], "pageInfo": {"hasNextPage": false}}}]),
             )
         });

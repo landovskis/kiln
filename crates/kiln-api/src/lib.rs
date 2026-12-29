@@ -83,6 +83,8 @@ mod tests {
             lead_p90_s: 90_000,
             human_wait_share: 0.25,
             change_failure_rate: 0.5,
+            built_line: 2,
+            past_work: 1,
             hand_backs: 3,
             hand_back_reasons: vec![("tests fail".into(), 2), ("no person configured".into(), 1)],
             left_out: 1,
@@ -106,6 +108,15 @@ mod tests {
         v.as_object_mut().unwrap().remove("metrics");
         let back: Overview = serde_json::from_value(v).unwrap();
         assert_eq!(back.metrics, vec![]);
+    }
+
+    #[test]
+    fn a_metrics_row_without_the_work_kinds_parses_as_zero() {
+        let mut v = serde_json::to_value(metrics_row()).unwrap();
+        v.as_object_mut().unwrap().remove("built_line");
+        v.as_object_mut().unwrap().remove("past_work");
+        let back: MetricsRow = serde_json::from_value(v).unwrap();
+        assert_eq!((back.built_line, back.past_work), (0, 0));
     }
 
     #[test]

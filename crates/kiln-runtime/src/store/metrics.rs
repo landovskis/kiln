@@ -37,6 +37,8 @@ mod tests {
             lead_p90_s: 2,
             human_wait_share: 0.5,
             change_failure_rate: 0.0,
+            built_line: 2,
+            past_work: 1,
             hand_backs: 0,
             hand_back_reasons: vec![],
             left_out: 0,

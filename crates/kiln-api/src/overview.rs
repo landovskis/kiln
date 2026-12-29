@@ -114,6 +114,12 @@ pub struct MetricsRow {
     pub human_wait_share: f64,
     /// The share (0 to 1) of requests that failed in use.
     pub change_failure_rate: f64,
+    /// How many of the requests had their waiting time measured from the built line's states (`Plan Review`, `In Review`,
+    /// `Handed Back`) and how many from past work's `In Review` and wait labels. Older JSON without them reads as 0.
+    #[serde(default)]
+    pub built_line: u32,
+    #[serde(default)]
+    pub past_work: u32,
     pub hand_backs: u32,
     /// Each reason and how often it was given, most often first. Text the tracker holds: show it as text only.
     pub hand_back_reasons: Vec<(String, u32)>,

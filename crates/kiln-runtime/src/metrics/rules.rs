@@ -68,19 +68,29 @@ pub fn month_of(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map_or_else(|| "1970-01".to_string(), |t| t.format("%Y-%m").to_string())
 }
 
-/// The moves into `Handed Back` of a history, each with the reason of the record nearest to it in time (each record
-/// serves one move); a move with no record left has [`NO_REASON`].
-pub fn pair_hand_backs(history: &[HistoryEvent], handed_back: &str, records: &[(i64, String)]) -> Vec<HandBack> {
-    let mut unused: Vec<&(i64, String)> = records.iter().collect();
-    history
-        .iter()
-        .filter(|e| matches!(&e.change, Change::State { to, .. } if to == handed_back))
-        .map(|e| {
-            let nearest = unused.iter().enumerate().min_by_key(|(_, r)| (r.0 - e.at).abs()).map(|(i, _)| i);
-            let reason = nearest.map_or_else(|| NO_REASON.to_string(), |i| unused.remove(i).1.clone());
-            HandBack { at: e.at, reason }
-        })
-        .collect()
+/// How near a move into `Handed Back` and a `handed back` record are when the record is that move's own, in milliseconds.
+const SAME_HAND_BACK_MS: i64 = 600_000;
+
+/// Every hand-back of a work item: each trusted `handed back` record is one, with its reason; a move into `Handed Back`
+/// that no record lies near is one too, with no reason. A move and a record within [`SAME_HAND_BACK_MS`] are the same
+/// hand-back, and a record serves one move. The deploy loop and past work hand back with a record and a label and no
+/// move, so the records are what is counted.
+pub fn hand_backs_of(history: &[HistoryEvent], handed_back: Option<&str>, records: &[(i64, String)]) -> Vec<HandBack> {
+    let mut moves: Vec<i64> =
+        history.iter().filter(|e| matches!(&e.change, Change::State { to, .. } if Some(to.as_str()) == handed_back)).map(|e| e.at).collect();
+    let mut sorted: Vec<&(i64, String)> = records.iter().collect();
+    sorted.sort_by_key(|r| r.0);
+    let mut out = Vec::new();
+    for (at, reason) in sorted {
+        let nearest = moves.iter().enumerate().min_by_key(|(_, m)| (**m - *at).abs()).filter(|(_, m)| (**m - *at).abs() <= SAME_HAND_BACK_MS).map(|(i, _)| i);
+        if let Some(i) = nearest {
+            moves.remove(i);
+        }
+        out.push(HandBack { at: *at, reason: reason.clone() });
+    }
+    out.extend(moves.into_iter().map(|at| HandBack { at, reason: NO_REASON.to_string() }));
+    out.sort_by_key(|h| h.at);
+    out
 }
 
 /// When the work item ended: its last move to Done when the history says so, else the tracker's completion time.
@@ -89,15 +99,16 @@ fn ended_at(item: &WorkItemFacts, cfg: &MetricsCfg) -> Option<i64> {
     item.done_at.and(from_history.or(item.done_at))
 }
 
-/// Milliseconds the work item waited for a person before it ended.
-fn human_wait(history: &[HistoryEvent], cfg: &MetricsCfg, until: i64) -> i64 {
+/// Milliseconds the work item waited for a person before it ended, and whether the built line's states measured it (else
+/// past work's `In Review` and wait labels did).
+fn human_wait(history: &[HistoryEvent], cfg: &MetricsCfg, until: i64) -> (i64, bool) {
     let visits = |state: &Option<String>| state.as_deref().is_some_and(|s| history.iter().any(|e| matches!(&e.change, Change::State { to, .. } if to == s)));
     if visits(&cfg.plan_review) || visits(&cfg.handed_back) {
         let states: Vec<&str> = [cfg.plan_review.as_deref(), Some(cfg.in_review.as_str()), cfg.handed_back.as_deref()].into_iter().flatten().collect();
-        time_in_states(history, &states, until)
+        (time_in_states(history, &states, until), true)
     } else {
         let labels: Vec<&str> = cfg.wait_labels.iter().map(String::as_str).collect();
-        time_in_states(history, &[cfg.in_review.as_str()], until) + label_time(history, &labels, until)
+        (time_in_states(history, &[cfg.in_review.as_str()], until) + label_time(history, &labels, until), false)
     }
 }
 
@@ -131,6 +142,8 @@ struct Month {
     failed: u32,
     hand_backs: Vec<String>,
     left_out: u32,
+    built_line: u32,
+    past_work: u32,
 }
 
 /// The figures of every month that has a request, a left-out work item or a hand-back, oldest month first.
@@ -148,7 +161,10 @@ pub fn months(items: &[WorkItemFacts], batches: &[BatchFacts], cfg: &MetricsCfg)
         };
         let lead = (done - item.created_at).max(0);
         month.leads_ms.push(lead);
-        month.wait_ms += human_wait(history, cfg, done).clamp(0, lead);
+        let (wait, built_line) = human_wait(history, cfg, done);
+        month.wait_ms += wait.clamp(0, lead);
+        month.built_line += u32::from(built_line);
+        month.past_work += u32::from(!built_line);
         month.failed += u32::from(failed(item, done, items, batches));
     }
     by_month
@@ -176,6 +192,8 @@ pub fn months(items: &[WorkItemFacts], batches: &[BatchFacts], cfg: &MetricsCfg)
                 hand_backs: m.hand_backs.len() as u32,
                 hand_back_reasons: reasons,
                 left_out: m.left_out,
+                built_line: m.built_line,
+                past_work: m.past_work,
             }
         })
         .collect()
@@ -379,22 +397,59 @@ mod tests {
         assert_eq!(m.hand_back_reasons, [("tests fail".to_string(), 2), ("no person configured".to_string(), 1)]);
     }
 
-    #[test]
-    fn a_hand_back_takes_the_reason_of_the_nearest_record() {
-        let history =
-            [mv(100, None, "Todo"), mv(1_000, Some("Todo"), "Handed Back"), mv(2_000, Some("Handed Back"), "Todo"), mv(5_000, Some("Todo"), "Handed Back")];
-        let records = [(5_010, "second".to_string()), (990, "first".to_string())];
-        let got = pair_hand_backs(&history, "Handed Back", &records);
-        assert_eq!(got.iter().map(|h| (h.at, h.reason.as_str())).collect::<Vec<_>>(), [(1_000, "first"), (5_000, "second")]);
-        let got = pair_hand_backs(&history, "Handed Back", &[]);
-        assert!(got.iter().all(|h| h.reason == NO_REASON) && got.len() == 2);
+    fn reasons(h: &[HandBack]) -> Vec<(i64, &str)> {
+        h.iter().map(|h| (h.at, h.reason.as_str())).collect()
     }
 
     #[test]
-    fn a_record_before_the_move_can_be_the_nearest() {
-        let history = [mv(1_000, Some("Todo"), "Handed Back"), mv(5_000, Some("Todo"), "Handed Back")];
-        let got = pair_hand_backs(&history, "Handed Back", &[(1_300, "near".to_string()), (200, "stray".to_string())]);
-        assert_eq!(got.iter().map(|h| h.reason.as_str()).collect::<Vec<_>>(), ["near", "stray"]);
+    fn a_record_is_a_hand_back_with_its_reason_and_needs_no_move() {
+        let records = [(5_000_000, "second".to_string()), (1_000_000, "first".to_string())];
+        assert_eq!(reasons(&hand_backs_of(&[], Some("Handed Back"), &records)), [(1_000_000, "first"), (5_000_000, "second")]);
+        assert_eq!(reasons(&hand_backs_of(&[], None, &records)).len(), 2);
+    }
+
+    #[test]
+    fn a_move_into_handed_back_and_its_record_are_one_hand_back() {
+        let history = [mv(1_000_000, Some("Todo"), "Handed Back")];
+        let got = hand_backs_of(&history, Some("Handed Back"), &[(1_300_000, "why".to_string())]);
+        assert_eq!(reasons(&got), [(1_300_000, "why")]);
+        // The record before the move serves it just the same.
+        let got = hand_backs_of(&history, Some("Handed Back"), &[(700_000, "why".to_string())]);
+        assert_eq!(reasons(&got), [(700_000, "why")]);
+    }
+
+    #[test]
+    fn a_move_with_no_record_near_it_is_a_hand_back_with_no_reason_and_a_far_record_stays_its_own() {
+        let history = [mv(1_000_000, Some("Todo"), "Handed Back")];
+        let got = hand_backs_of(&history, Some("Handed Back"), &[(1_000_000 + SAME_HAND_BACK_MS + 1, "deploy".to_string())]);
+        assert_eq!(reasons(&got), [(1_000_000, NO_REASON), (1_000_000 + SAME_HAND_BACK_MS + 1, "deploy")]);
+        // Exactly the window apart is still one.
+        let got = hand_backs_of(&history, Some("Handed Back"), &[(1_000_000 + SAME_HAND_BACK_MS, "same".to_string())]);
+        assert_eq!(reasons(&got), [(1_000_000 + SAME_HAND_BACK_MS, "same")]);
+    }
+
+    #[test]
+    fn a_record_serves_one_move_and_the_nearer_move_gets_it() {
+        let history = [mv(1_000_000, Some("Todo"), "Handed Back"), mv(1_100_000, Some("Todo"), "Handed Back")];
+        let got = hand_backs_of(&history, Some("Handed Back"), &[(1_090_000, "one".to_string())]);
+        assert_eq!(reasons(&got), [(1_000_000, NO_REASON), (1_090_000, "one")]);
+    }
+
+    #[test]
+    fn a_move_to_another_state_is_no_hand_back() {
+        let history = [mv(1_000_000, Some("Todo"), "In Review")];
+        assert!(hand_backs_of(&history, Some("Handed Back"), &[]).is_empty());
+    }
+
+    #[test]
+    fn the_work_kinds_are_counted_by_the_rule_that_measured_each_request() {
+        let built = vec![mv(DEC, None, "Todo"), mv(DEC + H, Some("Todo"), "Plan Review"), mv(DEC + 2 * H, Some("Plan Review"), "Done")];
+        let past = vec![mv(DEC, None, "Todo"), mv(DEC + 2 * H, Some("Todo"), "Done")];
+        let m = one(
+            &[item("A-1", DEC, Some(DEC + 2 * H), built), item("A-2", DEC, Some(DEC + 2 * H), past.clone()), item("A-3", DEC, Some(DEC + 2 * H), past)],
+            &[],
+        );
+        assert_eq!((m.built_line, m.past_work, m.requests), (1, 2, 3));
     }
 
     #[test]
