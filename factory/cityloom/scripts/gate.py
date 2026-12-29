@@ -120,7 +120,13 @@ has one in each of the 20 crates with .ftl files, the type being `Words` in thre
 Resources { en: include_str!("i18n/en.ftl"), ... }`, and Fluent faults do run on those files: `assert!(crate::RESOURCES.en.contains(..))` would be credited for a Fluent fault while it
 exercises no product code); a reader used as a value through an old `use` (`let f: fn() -> String = sources; f()`), an alias
 in the base module's `use` (`use ... as s; s()`), and a method of a type that reads files (`x.read()`: the receiver's type is
-unknown, so no method call is refused). `File::` and `Command::` are reads whatever the crate defines or imports. A `Path::new`
+unknown, so no method call is refused). `File::` and `Command::`, spelled so, are reads whatever the crate defines or imports
+under those two names, and so is a helper that calls what a `use` of its own file renames (`use tokio::process::Command as Cmd;
+Cmd::new(..)`). Not seen, and so credited, is a reader that spells neither: a type alias (`type F = File; F::open(..)`), a rename
+imported from another file (`pub use tokio::process::Command as Cmd;` there, `use crate::a::Cmd;` here), a module that is not
+std's under another name (`use tokio::fs as tfs; tfs::read(..)`), and a crate that reads by functions of its own
+(`fs_err::read(..)`; `fs_err::File::open` is seen). `--proved` rests on the caller's word: the gate keeps no record of the proofs
+it made. A `Path::new`
 (`Path`, `PathBuf`) is a read only where a file of the crate has `use std::...` bringing it in and no file of the crate defines
 the name (`std_types_of`, per file for a helper): a same-named definition elsewhere in the crate, a glob or `super::*` import, a
 re-export and a `tokio` or other crate's type of that name all hide it. `Path::new` alone reads no content: `metadata`,
@@ -2291,7 +2297,7 @@ _READS = re.compile(
     rf"\b{_STD}\s*::\s*(?:fs|process|env|path|os)\b"  # any use of those modules of std, `use` or full path
     r"|\bfs\s*::|\binclude(?:_str|_bytes)?\s*!|\bread_to_string\b|\bread_dir\b|\bOpenOptions\b|\bCARGO_MANIFEST_DIR\b"
     r"|\bfrom_path\b|\bReaderBuilder\b|\bcsv\s*::"  # a crate that reads a file by its path
-    r"|\b(?:File|Command)\s*>?\s*::"  # whatever the crate defines or imports: a type of that name is too often a reader
+    r"|\b(?:File|Command)(?:\s*>?\s*::|\s+as\b)"  # whatever the crate defines or imports under those names, and a rename of one
     r"|\b(?:symlink_)?metadata\s*\(|\bcanonicalize\s*\(|\benv\s*::\s*(?:vars?|var_os|args|current_dir|current_exe|temp_dir)\b"
 )
 _USE = re.compile(r"\buse\b[^;]*;")

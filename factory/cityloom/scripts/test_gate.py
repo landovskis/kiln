@@ -2780,6 +2780,9 @@ COMMAND_HELPER = 'pub fn cat() -> Vec<u8> {\n    Command::new("cat").arg("src/li
         "use tokio::fs::File;\n" + FILE_HELPER,
         "use tokio::process::Command;\n" + COMMAND_HELPER,
         "use fs_err::File;\n" + FILE_HELPER,
+        # (d) the same, renamed: the call no longer says `File` or `Command`, the `use` does
+        "use tokio::process::Command as Cmd;\n" + COMMAND_HELPER.replace("Command::", "Cmd::"),
+        "use fs_err::File as F;\n" + FILE_HELPER.replace("File::", "F::"),
     ],
 )
 def test_a_file_or_command_helper_is_a_reader_whatever_the_crate_defines(repo: Repo, proof_bazel: ProofBazel, support: str) -> None:
