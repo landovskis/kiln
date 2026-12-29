@@ -1537,7 +1537,7 @@ fn parse_sandbox(
     mounted: &[(&str, PathBuf)],
 ) -> Result<Option<SandboxConfig>, Vec<String>> {
     let table = match section {
-        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake] or [ideate] is enabled".to_string()]),
+        None if required => return Err(vec!["[sandbox] is missing: it is required while [implement], [intake], [ideate] or [feature] is enabled".to_string()]),
         None => return Ok(None),
         Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["sandbox must be a table".to_string()]),
@@ -1829,7 +1829,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         // Needed while a loop that makes sandboxes is on. A section that failed to read says nothing about being on: its own problem shows.
         let needed = implement_section.as_ref().is_ok_and(|i| i.enabled)
             || intake_section.as_ref().is_ok_and(|i| i.enabled)
-            || ideate_section.as_ref().is_ok_and(|i| i.enabled);
+            || ideate_section.as_ref().is_ok_and(|i| i.enabled)
+            || feature_section.as_ref().is_ok_and(|f| f.enabled);
         // The folders a station's or a gate's sandbox mounts, read-only but readable by what runs there.
         let mut mounted = vec![("the main checkout", root.to_path_buf()), ("the worktrees", worktrees_dir(root, BESIDE_MAIN))];
         if !worktrees.is_empty() {
@@ -3725,5 +3726,14 @@ mod tests {
         let files = sandbox_files();
         let body = format!("{}\n[sandbox]\n{}", good_toml(&token), sandbox_body(files.path(), "state_dir = \"/s\"\n"));
         assert_eq!(sandbox(&load(dir.path(), &toml_for(dir.path(), &body)).unwrap()), Ok(true), "given while off, it is still read");
+    }
+
+    #[test]
+    fn the_sandbox_is_required_while_the_feature_loop_is_enabled() {
+        let cfg = feature_cfg(Some("enabled = true\n"), true).expect("loads");
+        assert!(cfg.feature().is_ok_and(|f| f.enabled));
+        let problems = cfg.sandbox().unwrap_err();
+        assert!(problems.len() == 1 && problems[0].starts_with("[sandbox] is missing") && problems[0].contains("[feature]"), "{problems:?}");
+        assert_eq!(feature_cfg(Some("enabled = false\n"), true).expect("loads").sandbox().map_err(<[String]>::to_vec), Ok(None));
     }
 }

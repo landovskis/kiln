@@ -324,6 +324,10 @@ impl IssueReader for LinearClient {
             None => Err(SourceError::Malformed(format!("issue {identifier} was not found"))),
         }
     }
+
+    fn creator(&self, identifier: &str) -> Result<kiln_core::history::Actor, SourceError> {
+        self.read_creator(identifier)
+    }
 }
 
 impl LinearClient {

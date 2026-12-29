@@ -1,8 +1,11 @@
 //! The feature loop: the stations that ask a requester's questions, write and review the PRD and the specification, and split
 //! the approved specification into tasks. All three read only and keep nothing: what a station answers is a JSON object
-//! checked in `answers`, and the pass (a later task) writes it into the tracker.
+//! checked in `answers`, and the pass (`pass`, its rules in `rules`, its record texts in `text`) writes it into the tracker.
 
 pub(crate) mod answers;
+pub(crate) mod pass;
+pub(crate) mod rules;
+pub(crate) mod text;
 
 use std::path::Path;
 
@@ -65,12 +68,13 @@ impl ReviewMode {
     }
 }
 
-/// The three stations. `block` is what the station reads as its issue: the request, the answers, the comments and the drafts,
-/// each marked as data, which the caller builds.
+/// The three stations. `item` is the feature work item the run is for (its runs count against that work item's cost cap);
+/// `block` is what the station reads as its issue: the request, the answers, the comments and the drafts, each marked as
+/// data, which the caller builds.
 pub trait FeatureStations {
-    fn feature(&self, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer>;
-    fn review(&self, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer>;
-    fn breakdown(&self, block: &str) -> Reply<BreakdownAnswer>;
+    fn feature(&self, item: &str, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer>;
+    fn review(&self, item: &str, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer>;
+    fn breakdown(&self, item: &str, block: &str) -> Reply<BreakdownAnswer>;
 }
 
 /// The stations as they run on the host: each a read-only sandboxed run on the source clone, no bundle and no workspace, with
@@ -78,8 +82,6 @@ pub trait FeatureStations {
 pub struct ClaudeFeatureStations<'a> {
     /// The repository the run is noted under (the product's primary).
     pub repo: &'a str,
-    /// The feature item's identifier.
-    pub item: &'a str,
     /// Where `agents/<station>.md` is.
     pub factory_dir: &'a Path,
     pub runner: &'a RunnerConfig,
@@ -93,13 +95,13 @@ pub struct ClaudeFeatureStations<'a> {
 impl ClaudeFeatureStations<'_> {
     /// Runs `station` once in `mode` and reads its answer with `parse`. A signed-out Claude or a spent limit stops the pass; a
     /// reply that fails its check is `Bad`.
-    fn run<A>(&self, station: Station, mode: &str, block: &str, schema: &str, parse: fn(&str) -> Result<A, String>) -> Reply<A> {
+    fn run<A>(&self, item: &str, station: Station, mode: &str, block: &str, schema: &str, parse: fn(&str) -> Result<A, String>) -> Reply<A> {
         let path = self.factory_dir.join("agents").join(format!("{}.md", agent_name(station)));
         let agent_file = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) => return Reply::Failed(format!("{} cannot be read: {e}", path.display())),
         };
-        let key = IssueKey { repo: self.repo.to_string(), identifier: self.item.to_string() };
+        let key = IssueKey { repo: self.repo.to_string(), identifier: item.to_string() };
         let issue_block = format!("Mode: {mode}\n\n{block}");
         let job = StationJob {
             station,
@@ -139,16 +141,16 @@ impl ClaudeFeatureStations<'_> {
 }
 
 impl FeatureStations for ClaudeFeatureStations<'_> {
-    fn feature(&self, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
-        self.run(Station::Feature, mode.name(), block, FEATURE_SCHEMA, parse_feature)
+    fn feature(&self, item: &str, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
+        self.run(item, Station::Feature, mode.name(), block, FEATURE_SCHEMA, parse_feature)
     }
 
-    fn review(&self, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer> {
-        self.run(Station::FeatureReview, mode.name(), block, REVIEW_SCHEMA, parse_review)
+    fn review(&self, item: &str, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer> {
+        self.run(item, Station::FeatureReview, mode.name(), block, REVIEW_SCHEMA, parse_review)
     }
 
-    fn breakdown(&self, block: &str) -> Reply<BreakdownAnswer> {
-        self.run(Station::Breakdown, "breakdown", block, BREAKDOWN_SCHEMA, parse_breakdown)
+    fn breakdown(&self, item: &str, block: &str) -> Reply<BreakdownAnswer> {
+        self.run(item, Station::Breakdown, "breakdown", block, BREAKDOWN_SCHEMA, parse_breakdown)
     }
 }
 
@@ -173,17 +175,17 @@ pub(crate) struct FakeStations {
 
 #[cfg(test)]
 impl FeatureStations for FakeStations {
-    fn feature(&self, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
+    fn feature(&self, _item: &str, mode: FeatureMode, block: &str) -> Reply<FeatureAnswer> {
         self.asked.borrow_mut().push(Asked::Feature(mode, block.to_string()));
         self.feature.borrow_mut().pop_front().unwrap_or_else(|| Reply::Failed("no scripted feature answer".to_string()))
     }
 
-    fn review(&self, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer> {
+    fn review(&self, _item: &str, mode: ReviewMode, block: &str) -> Reply<ReviewAnswer> {
         self.asked.borrow_mut().push(Asked::Review(mode, block.to_string()));
         self.review.borrow_mut().pop_front().unwrap_or_else(|| Reply::Failed("no scripted review answer".to_string()))
     }
 
-    fn breakdown(&self, block: &str) -> Reply<BreakdownAnswer> {
+    fn breakdown(&self, _item: &str, block: &str) -> Reply<BreakdownAnswer> {
         self.asked.borrow_mut().push(Asked::Breakdown(block.to_string()));
         self.breakdown.borrow_mut().pop_front().unwrap_or_else(|| Reply::Failed("no scripted breakdown answer".to_string()))
     }
@@ -209,7 +211,7 @@ mod tests {
         runner: &'a crate::config::RunnerConfig,
         factory: &'a std::path::Path,
     ) -> ClaudeFeatureStations<'a> {
-        ClaudeFeatureStations { repo: "o/r", item: "CLM-9", factory_dir: factory, runner, sandbox: fake, store, now: &|| 1, secrets: &[] }
+        ClaudeFeatureStations { repo: "o/r", factory_dir: factory, runner, sandbox: fake, store, now: &|| 1, secrets: &[] }
     }
 
     /// The claude call's argv, and the attempt row's station, of one run of a station.
@@ -237,9 +239,9 @@ mod tests {
     fn the_feature_stations_are_read_only() {
         type Run = Box<dyn Fn(&ClaudeFeatureStations) -> String>;
         let runs: [(&str, Run); 3] = [
-            (FEATURE, Box::new(|s| done_or(s.feature(FeatureMode::Ask, "Request: x")))),
-            (REVIEW, Box::new(|s| done_or(s.review(ReviewMode::Prd, "Draft: x")))),
-            (BREAKDOWN, Box::new(|s| done_or(s.breakdown("Spec: x")))),
+            (FEATURE, Box::new(|s| done_or(s.feature("CLM-9", FeatureMode::Ask, "Request: x")))),
+            (REVIEW, Box::new(|s| done_or(s.review("CLM-9", ReviewMode::Prd, "Draft: x")))),
+            (BREAKDOWN, Box::new(|s| done_or(s.breakdown("CLM-9", "Spec: x")))),
         ];
         for (answer, run) in runs {
             let (claude, _station, calls) = ran(answer, run);
@@ -276,7 +278,7 @@ mod tests {
             text.strip_prefix("---\n").unwrap().split_once("\n---\n").unwrap().1.trim().to_string()
         };
         for (mode, name) in [(FeatureMode::Ask, "ask"), (FeatureMode::Prd, "prd"), (FeatureMode::Spec, "spec"), (FeatureMode::Revise, "revise")] {
-            let (argv, station, _) = ran(r#"{"ready":true}"#, |s| done_or(s.feature(mode, "Request: a map")));
+            let (argv, station, _) = ran(r#"{"ready":true}"#, |s| done_or(s.feature("CLM-9", mode, "Request: a map")));
             assert_eq!(station, "feature");
             assert_eq!(schema_of(&argv), parsed(FEATURE_SCHEMA));
             let prompt = argv.iter().find(|a| a.contains("Request: a map")).expect("the block is in the prompt");
@@ -284,14 +286,14 @@ mod tests {
             assert!(prompt.contains(&body_of("feature")), "the station's own prompt is in the prompt: {prompt}");
         }
         for (mode, name) in [(ReviewMode::Prd, "prd"), (ReviewMode::Spec, "spec"), (ReviewMode::Breakdown, "breakdown")] {
-            let (argv, station, _) = ran(r#"{"verdict":"pass","findings":[]}"#, |s| done_or(s.review(mode, "Draft: d")));
+            let (argv, station, _) = ran(r#"{"verdict":"pass","findings":[]}"#, |s| done_or(s.review("CLM-9", mode, "Draft: d")));
             assert_eq!(station, "featurereview");
             assert_eq!(schema_of(&argv), parsed(REVIEW_SCHEMA));
             let prompt = argv.iter().find(|a| a.contains("Draft: d")).expect("the block is in the prompt");
             assert!(prompt.contains(&format!("Mode: {name}")), "{prompt}");
             assert!(prompt.contains(&body_of("feature-review")), "the station's own prompt is in the prompt: {prompt}");
         }
-        let (argv, station, _) = ran(BREAKDOWN, |s| done_or(s.breakdown("Spec: s")));
+        let (argv, station, _) = ran(BREAKDOWN, |s| done_or(s.breakdown("CLM-9", "Spec: s")));
         assert_eq!((station.as_str(), schema_of(&argv)), ("breakdown", parsed(BREAKDOWN_SCHEMA)));
         assert!(argv.iter().any(|a| a.contains("Spec: s") && a.contains(&body_of("breakdown"))));
     }
@@ -307,16 +309,16 @@ mod tests {
         };
         let (fake, _) = check(FEATURE);
         assert_eq!(
-            stations(&fake, &store, &runner, &factory).feature(FeatureMode::Ask, "b"),
+            stations(&fake, &store, &runner, &factory).feature("CLM-9", FeatureMode::Ask, "b"),
             Reply::Done(FeatureAnswer::Questions(vec!["Who is it for?".into()]))
         );
         let (fake, _) = check(REVIEW);
         assert_eq!(
-            stations(&fake, &store, &runner, &factory).review(ReviewMode::Spec, "b"),
+            stations(&fake, &store, &runner, &factory).review("CLM-9", ReviewMode::Spec, "b"),
             Reply::Done(ReviewAnswer { verdict: Verdict::Findings, findings: vec!["No goal.".into()] })
         );
         let (fake, _) = check(BREAKDOWN);
-        match stations(&fake, &store, &runner, &factory).breakdown("b") {
+        match stations(&fake, &store, &runner, &factory).breakdown("CLM-9", "b") {
             Reply::Done(BreakdownAnswer { tasks }) => assert_eq!(tasks.len(), 1),
             other => panic!("{other:?}"),
         }
@@ -329,15 +331,25 @@ mod tests {
         let factory = committed_factory();
         for bad in [r#"{"questions":["q"],"ready":true}"#, r#"{"verdict":"pass"}"#, "null"] {
             let fake = Fake::answering(done(stream(bad, "[]", false, "just words")));
-            let reply = stations(&fake, &store, &runner, &factory).feature(FeatureMode::Prd, "b");
+            let reply = stations(&fake, &store, &runner, &factory).feature("CLM-9", FeatureMode::Prd, "b");
             assert!(matches!(reply, Reply::Failed(_) | Reply::Bad(_)), "{bad}: {reply:?}");
         }
         let signed_out = "{\"type\":\"result\",\"is_error\":true,\"api_error\":\"no_credential\",\"result\":\"x\"}\n".to_string();
         let fake = Fake::answering(done(signed_out));
-        match stations(&fake, &store, &runner, &factory).breakdown("b") {
+        match stations(&fake, &store, &runner, &factory).breakdown("CLM-9", "b") {
             Reply::Stop(stop) => assert_eq!(stop.phrase, crate::intake::pass::STOP_LOGIN),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_run_is_noted_under_the_work_item_it_is_for() {
+        let (_dir, store) = new_store();
+        let runner = cfg();
+        let factory = committed_factory();
+        let fake = Fake::answering(done(stream(FEATURE, "[]", false, "ok")));
+        assert!(matches!(stations(&fake, &store, &runner, &factory).feature("CLM-3", FeatureMode::Ask, "b"), Reply::Done(_)));
+        assert_eq!((store.attempts()[0].repo.as_str(), store.attempts()[0].issue.as_str()), ("o/r", "CLM-3"));
     }
 
     #[test]
@@ -346,7 +358,7 @@ mod tests {
         let runner = cfg();
         let empty = tempfile::tempdir().unwrap();
         let fake = Fake::answering(done(stream(FEATURE, "[]", false, "ok")));
-        match stations(&fake, &store, &runner, empty.path()).feature(FeatureMode::Ask, "b") {
+        match stations(&fake, &store, &runner, empty.path()).feature("CLM-9", FeatureMode::Ask, "b") {
             Reply::Failed(why) => assert!(why.contains("feature.md"), "{why}"),
             other => panic!("{other:?}"),
         }
@@ -377,10 +389,10 @@ mod tests {
         let fake = FakeStations::default();
         fake.feature.borrow_mut().extend([Reply::Done(FeatureAnswer::Ready), Reply::Failed("no".into())]);
         fake.review.borrow_mut().push_back(Reply::Done(ReviewAnswer { verdict: Verdict::Pass, findings: vec![] }));
-        assert_eq!(fake.feature(FeatureMode::Ask, "one"), Reply::Done(FeatureAnswer::Ready));
-        assert_eq!(fake.feature(FeatureMode::Prd, "two"), Reply::Failed("no".into()));
-        assert!(matches!(fake.review(ReviewMode::Breakdown, "three"), Reply::Done(_)));
-        assert!(matches!(fake.breakdown("four"), Reply::Failed(_)), "an empty queue is a failure, not a panic");
+        assert_eq!(fake.feature("CLM-9", FeatureMode::Ask, "one"), Reply::Done(FeatureAnswer::Ready));
+        assert_eq!(fake.feature("CLM-9", FeatureMode::Prd, "two"), Reply::Failed("no".into()));
+        assert!(matches!(fake.review("CLM-9", ReviewMode::Breakdown, "three"), Reply::Done(_)));
+        assert!(matches!(fake.breakdown("CLM-9", "four"), Reply::Failed(_)), "an empty queue is a failure, not a panic");
         assert_eq!(
             *fake.asked.borrow(),
             vec![

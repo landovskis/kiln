@@ -82,6 +82,8 @@ pub enum TriageEnd {
     Stop(Stop),
     /// A dry run: nothing was read, asked or written.
     DryRun,
+    /// The work item is not one intake triages (a feature item): nothing was asked or written.
+    Skipped(String),
 }
 
 /// The hand-back text when the model gave no valid verdict twice.
@@ -109,6 +111,10 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
         Ok(issue) => issue,
         Err(e) => return TriageEnd::Failed(format!("{id} could not be read from Linear: {e}")),
     };
+    // A feature item is the feature loop's wherever a person moves it: never a task to triage.
+    if newest_counting(env, &issue, |k| matches!(k, RecordKind::Request)).is_some() {
+        return TriageEnd::Skipped("it is a feature request (it has a request record), which the feature loop works".to_string());
+    }
     if let Some(end) = reuse_record(env, taken, &issue) {
         return end;
     }
@@ -600,6 +606,7 @@ fn triage_and_report(env: &IntakeEnv, report: &mut IntakeReport, taken: &Taken) 
             report.runs.push(stopped_run(id, TRIAGE_TASK, &stop));
             stop_pass(report, id, stop);
         }
+        TriageEnd::Skipped(why) => report.lines.push(format!("{id} {}: left alone: {why}", taken.title)),
         TriageEnd::DryRun => {}
     }
 }
@@ -1199,6 +1206,9 @@ mod tests {
     }
 
     impl IssueReader for FakeReader {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, _: &str) -> Result<IssueText, SourceError> {
             Ok(self.issue.clone())
         }
@@ -1503,6 +1513,20 @@ mod tests {
     }
 
     #[test]
+    fn an_item_with_a_request_record_is_never_triaged() {
+        // A feature item a person moved into the intake state: it is the feature loop's, whatever its state.
+        let request = comment(TRUSTED, "**Factory \u{b7} request**\n\nBuild a map.");
+        let got = run_with(issue(vec![request]), vec![Reply::Done(Some(feasible(Flow::Code)))], "Todo", &[], false);
+        assert_eq!(got.station_calls, 0);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert!(matches!(&got.end, TriageEnd::Skipped(why) if why.contains("feature")), "{:?}", got.end);
+        // A request record no allowed author wrote is no feature item: it is triaged as any other.
+        let stranger = comment("stranger", "**Factory \u{b7} request**\n\nBuild a map.");
+        let got = run_with(issue(vec![stranger]), vec![Reply::Done(Some(feasible(Flow::Code)))], "Todo", &[], false);
+        assert_eq!(got.station_calls, 1);
+    }
+
+    #[test]
     fn a_dry_run_makes_no_station_call_and_no_write() {
         let got = run_with(issue(vec![]), vec![], "Todo", &[], true);
         assert_eq!(got.station_calls, 0);
@@ -1756,6 +1780,9 @@ mod tests {
     }
 
     impl IssueReader for SeqReader {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<IssueText, SourceError> {
             self.reads.borrow_mut().push(id.to_string());
             let mut all = self.issues.borrow_mut();

@@ -1,11 +1,22 @@
-//! Whether the optional statuses `linear.states.planReview` and `linear.states.handedBack` exist in the team.
+//! Whether the optional statuses (`linear.states.planReview`, `linear.states.handedBack` and the five feature statuses) exist in
+//! the team.
 
 use kiln_core::place::PlaceConfig;
 use kiln_core::tracker::TeamStates;
 
 /// Each configured new status must exist in the team, or nothing is run. A key left unset is not checked.
 pub(crate) fn check_new_states(states: &dyn TeamStates, team: &str, place: &PlaceConfig) -> Result<(), String> {
-    for (key, state) in [("linear.states.planReview", &place.plan_review), ("linear.states.handedBack", &place.handed_back)] {
+    let mut keyed = vec![("linear.states.planReview", place.plan_review.as_ref()), ("linear.states.handedBack", place.handed_back.as_ref())];
+    if let Some(f) = &place.feature {
+        keyed.extend([
+            ("linear.states.ideating", Some(&f.ideating)),
+            ("linear.states.needsAnswers", Some(&f.needs_answers)),
+            ("linear.states.specReview", Some(&f.spec_review)),
+            ("linear.states.specApproved", Some(&f.spec_approved)),
+            ("linear.states.inDelivery", Some(&f.in_delivery)),
+        ]);
+    }
+    for (key, state) in keyed {
         let Some(state) = state else { continue };
         match states.state_exists(team, state) {
             Ok(true) => {}
@@ -81,6 +92,27 @@ mod tests {
         let team = Team { has: vec!["Plan Review", "Handed Back"], asked: RefCell::default() };
         assert!(check_new_states(&team, "Cityloom", &place(Some("Plan Review"), Some("Handed Back"))).is_ok());
         assert_eq!(*team.asked.borrow(), ["Plan Review", "Handed Back"]);
+    }
+
+    #[test]
+    fn each_feature_status_must_exist_once_the_feature_statuses_are_configured() {
+        let mut with_feature = place(None, None);
+        with_feature.feature = Some(kiln_core::place::FeatureStates {
+            ideating: "Ideating".into(),
+            needs_answers: "Needs answers".into(),
+            spec_review: "Spec review".into(),
+            spec_approved: "Spec approved".into(),
+            in_delivery: "In delivery".into(),
+        });
+        let all = vec!["Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"];
+        let team = Team { has: all.clone(), asked: RefCell::default() };
+        assert!(check_new_states(&team, "Cityloom", &with_feature).is_ok());
+        assert_eq!(*team.asked.borrow(), all);
+        for (missing, key) in all.iter().zip(["ideating", "needsAnswers", "specReview", "specApproved", "inDelivery"]) {
+            let team = Team { has: all.iter().copied().filter(|s| s != missing).collect(), asked: RefCell::default() };
+            let e = check_new_states(&team, "Cityloom", &with_feature).unwrap_err();
+            assert!(e.contains(&format!("linear.states.{key}")) && e.contains(missing), "{e}");
+        }
     }
 
     #[test]

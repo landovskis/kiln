@@ -412,6 +412,9 @@ impl IssueSource for World {
 }
 
 impl IssueReader for World {
+    fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+        Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+    }
     fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
         let s = self.s.borrow();
         if s.read_fail {
@@ -1771,6 +1774,9 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         }
     }
     impl IssueReader for Two<'_> {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, identifier: &str) -> Result<IssueText, SourceError> {
             assert_ne!(identifier, "CLM-8", "the second issue was read after the interrupt");
             self.0.w.work_item(identifier)

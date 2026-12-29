@@ -8,7 +8,7 @@
 use std::fmt;
 
 use crate::facts::RawIssue;
-use crate::history::HistoryEvent;
+use crate::history::{Actor, HistoryEvent};
 use crate::record::Comment;
 
 /// An issue in a state the queue reads, with what the rules need of it.
@@ -140,6 +140,11 @@ pub struct WorkItemText {
 pub trait WorkItemReader {
     /// One work item by its identifier (for example `ABC-12`), with every comment.
     fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError>;
+    /// Who created the work item. A tracker that cannot tell a person from an app answers [`ActorKind::Unknown`]; a
+    /// creator it cannot read is an error, never a guess.
+    ///
+    /// [`ActorKind::Unknown`]: crate::history::ActorKind::Unknown
+    fn creator(&self, identifier: &str) -> Result<Actor, SourceError>;
 }
 
 /// A work item in the working state, with what the in-flight count needs.
@@ -267,6 +272,7 @@ pub trait Notifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::history::ActorKind;
     use std::cell::RefCell;
 
     /// A tracker held in memory: one team, its work items, and every write recorded.
@@ -292,6 +298,12 @@ mod tests {
     impl WorkItemReader for Memory {
         fn work_item(&self, identifier: &str) -> Result<WorkItemText, SourceError> {
             Err(not_found(identifier))
+        }
+        fn creator(&self, identifier: &str) -> Result<Actor, SourceError> {
+            match identifier {
+                "T-1" => Ok(Actor { id: "u1".into(), kind: ActorKind::Person }),
+                _ => Err(not_found(identifier)),
+            }
         }
     }
     impl QueueSource for Memory {
@@ -396,6 +408,13 @@ mod tests {
         let tracker: &dyn Tracker = &memory;
         hand_back(tracker, "T-1").unwrap();
         assert_eq!(*memory.writes.borrow(), ["T-1: +needs-review", "T-1: comment **Factory · handed back**"]);
+    }
+
+    #[test]
+    fn the_reader_answers_who_created_a_work_item_or_an_error() {
+        let reader: &dyn WorkItemReader = &Memory::default();
+        assert_eq!(reader.creator("T-1").unwrap(), Actor { id: "u1".into(), kind: ActorKind::Person });
+        assert_eq!(reader.creator("T-9").unwrap_err(), not_found("T-9"));
     }
 
     #[test]

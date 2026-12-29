@@ -225,6 +225,9 @@ pub(crate) mod testkit {
     pub struct Inert;
 
     impl WorkItemReader for Inert {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Err(SourceError::NotFound(format!("no {id}")))
         }
@@ -283,6 +286,9 @@ pub(crate) mod testkit {
         }
     }
     impl WorkItemReader for Scripted {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Ok(WorkItemText { identifier: id.into(), title: String::new(), state: String::new(), description: String::new(), labels: vec![], comments: vec![] })
         }
@@ -411,6 +417,9 @@ mod tests {
         }
     }
     impl WorkItemReader for Fake {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             Ok(WorkItemText {
                 identifier: id.into(),

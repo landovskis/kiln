@@ -22,6 +22,8 @@ pub fn wait_text(gate: Gate) -> &'static str {
         Gate::Plan => "A plan is waiting for your approval.",
         Gate::Pull => "A pull request is waiting for your review.",
         Gate::HandBack => "The factory handed this work item back and waits for your decision.",
+        Gate::Answers => "The factory has questions about this request and waits for your answers.",
+        Gate::Spec => "A specification is waiting for your approval.",
     }
 }
 
@@ -74,8 +76,10 @@ mod tests {
 
     #[test]
     fn each_gate_has_its_own_text() {
-        let texts = [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack)];
+        let texts = [wait_text(Gate::Plan), wait_text(Gate::Pull), wait_text(Gate::HandBack), wait_text(Gate::Answers), wait_text(Gate::Spec)];
         assert!(texts.iter().all(|t| !t.is_empty()));
-        assert!(texts[0] != texts[1] && texts[1] != texts[2] && texts[0] != texts[2]);
+        for (i, a) in texts.iter().enumerate() {
+            assert!(texts[i + 1..].iter().all(|b| a != b), "{a} is used twice");
+        }
     }
 }

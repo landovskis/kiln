@@ -1,6 +1,6 @@
 //! The `[notify]` section of `kiln.toml`.
 
-/// The three waits a person is told about.
+/// The waits a person is told about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     /// A plan waiting for approval (`Plan Review`).
@@ -9,6 +9,15 @@ pub enum Gate {
     Pull,
     /// A hand-back waiting for a decision (`Handed Back`).
     HandBack,
+    /// A feature request's questions waiting for answers (`Needs answers`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the feature loop is run by the daemon from stage 2's task 6; the compiler then fails this expectation: remove it")
+    )]
+    Answers,
+    /// A feature's specification waiting for approval (`Spec review`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "stage 2's task 4 moves a feature to Spec review; the compiler then fails this expectation: remove it"))]
+    Spec,
 }
 
 /// The people to notify (Linear users, by email) and how often to remind them.
@@ -51,6 +60,8 @@ impl NotifyConfig {
             Gate::Plan => &self.plan,
             Gate::Pull => &self.pull,
             Gate::HandBack => &self.handback,
+            // No key of their own yet: the owner is told.
+            Gate::Answers | Gate::Spec => &None,
         };
         own.as_deref().or(self.owner.as_deref())
     }
@@ -143,6 +154,14 @@ mod tests {
         assert_eq!(c.person_for(Gate::Plan), Some("o@example.com"));
         assert_eq!(c.person_for(Gate::HandBack), Some("o@example.com"));
         assert_eq!(parse_notify(None).unwrap().person_for(Gate::Plan), None);
+    }
+
+    #[test]
+    fn the_feature_gates_are_the_owners_until_they_have_keys_of_their_own() {
+        let c = parse("[notify]\nowner = \"o@example.com\"\nplan = \"p@example.com\"\nhandback = \"h@example.com\"\n").unwrap();
+        assert_eq!(c.person_for(Gate::Answers), Some("o@example.com"));
+        assert_eq!(c.person_for(Gate::Spec), Some("o@example.com"));
+        assert_eq!(parse_notify(None).unwrap().person_for(Gate::Answers), None);
     }
 
     #[test]

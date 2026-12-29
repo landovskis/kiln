@@ -7,7 +7,7 @@ New code goes in the folder of the feature that owns it.
 | --- | --- |
 | `intake/` | the intake and plan loops: queue, station host, pass; their rules (triage's and the plan's checks, the queue's ranking, the record texts) |
 | `implement/` | the implement loop: pass, stations on the host, import of their commits, evidence, the issue's workspace; its rules (next step, station answers, acceptance, the import checks, the PR text) |
-| `feature/` | the feature loop's stations: the questions-and-documents station, its review and the breakdown (read-only), their answers and schemas; the loop itself follows |
+| `feature/` | the feature loop: its stations (the questions-and-documents station, its review and the breakdown, read-only), their answers and schemas; the pass that copies a request, asks its questions and hands it back; its rules (the next step, the round counts, the answers) and record texts |
 | `ideate/` | the ideate loop: the station that proposes new issues, the check of its proposals, and the pass that files them in `Proposed` |
 | `merge/` | the merge loop: preparing pull requests, batching and merging them, SonarCloud; its rules (the merge plan, the per-PR gates, CI results) |
 | `notify/` | telling the person a work item waits for (assign, mention) and the reminders; `[notify]` settings; `kiln-runtime notify once` (also run by the plan loop's sweep); the reminder timing rule |

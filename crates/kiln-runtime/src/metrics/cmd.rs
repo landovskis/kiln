@@ -382,6 +382,9 @@ mod tests {
         }
     }
     impl WorkItemReader for Memory {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, id: &str) -> Result<WorkItemText, SourceError> {
             self.comment_reads.borrow_mut().push(id.to_string());
             let comments = self.comments.iter().find(|(i, _)| *i == id).map(|(_, c)| c.clone()).unwrap_or_default();

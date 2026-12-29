@@ -998,6 +998,9 @@ mod tests {
     }
 
     impl IssueReader for FakeReader {
+        fn creator(&self, id: &str) -> Result<kiln_core::history::Actor, SourceError> {
+            Err(SourceError::NotFound(format!("this fake reads no creator ({id})")))
+        }
         fn work_item(&self, identifier: &str) -> Result<kiln_core::tracker::WorkItemText, SourceError> {
             match self.states.get(identifier) {
                 Some(Ok(state)) => Ok(kiln_core::tracker::WorkItemText {
