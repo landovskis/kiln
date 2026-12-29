@@ -324,6 +324,8 @@ pub struct ImplementEnv<'a> {
     pub writer: &'a dyn IssueWriter,
     /// The work item's state history, read for the approval of a new plan before its worktree is made.
     pub history: &'a dyn kiln_core::tracker::WorkItemHistory,
+    /// Who Kiln itself is in the tracker: its own moves are never a person's approval.
+    pub identity: &'a dyn kiln_core::tracker::OwnIdentity,
     /// Files the bugs the tests flow finds (task 19).
     pub creator: &'a dyn IssueCreator,
     pub stations: &'a dyn ImplementStations,
@@ -732,6 +734,9 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
 /// Lets the issue's worktree be made only when its plan needs no approval or a trusted person has approved it. An issue
 /// whose plan waits is moved to Plan Review (and the person told) and ends the pass waiting; one whose history cannot be
 /// read, or whose approval cannot be asked for, builds nothing and fails with the reason.
+///
+/// This guards the creation of the worktree only (`CreateWorkspace`). A flow that plans an issue again after it was built
+/// must check the approval again at `BuildFromPlan`.
 fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End> {
     let plan_cfg = env.cfg.plan.as_ref().map_err(|problems| End::Failed(format!("the [plan] section has problems: {}", problems.join("; "))))?;
     let Some(record) = latest_plan(facts, env.trust) else {
@@ -749,7 +754,15 @@ fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End
             return failed(format!("{id}: its plan needs a person's approval, but linear.states.planReview is not configured"));
         }
         _ => match env.history.history(id) {
-            Ok(events) => decide(&events),
+            Ok(events) => match decide(&events) {
+                // Kiln acts as a user the history cannot tell from a person: its own moves approve nothing.
+                Approval::Approved { by } => match env.identity.own_user_id() {
+                    Ok(own) if own == by => Approval::Waiting,
+                    Ok(_) => Approval::Approved { by },
+                    Err(e) => Approval::Unreadable(format!("{id}: Kiln's own user could not be read, so its plan's approval is unknown: {e}")),
+                },
+                other => other,
+            },
             Err(e) => Approval::Unreadable(format!("{id}: its history could not be read, so its plan's approval is unknown: {e}")),
         },
     };

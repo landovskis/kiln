@@ -183,6 +183,13 @@ pub trait WorkItemHistory {
     fn history(&self, identifier: &str) -> Result<Vec<HistoryEvent>, SourceError>;
 }
 
+/// Who Kiln itself is in the tracker.
+pub trait OwnIdentity {
+    /// The tracker user id the key Kiln acts with belongs to. Kiln's own moves are made by this user, which the history
+    /// cannot tell from a person's.
+    fn own_user_id(&self) -> Result<String, SourceError>;
+}
+
 /// Who a work item is assigned to after [`Notifier::assign_if_unassigned`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assignee {

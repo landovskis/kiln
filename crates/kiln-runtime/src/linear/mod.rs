@@ -463,6 +463,12 @@ fn parse_time(s: &str) -> Result<i64, SourceError> {
         .ok_or_else(|| SourceError::Malformed(format!("time {s:?} is not RFC 3339 UTC")))
 }
 
+impl kiln_core::tracker::OwnIdentity for LinearClient {
+    fn own_user_id(&self) -> Result<String, SourceError> {
+        self.viewer_id()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

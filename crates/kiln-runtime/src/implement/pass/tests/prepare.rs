@@ -279,6 +279,26 @@ mod plan_approval {
     }
 
     #[test]
+    fn a_move_made_by_kilns_own_identity_does_not_approve() {
+        // The mover is trusted and a person to the history, but it is the key Kiln itself acts with.
+        let rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        rig.w.s.borrow_mut().own_id = Some("bot".into());
+        rig.run();
+        assert_eq!(rig.w.written()[0], "state Plan Review");
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+    }
+
+    #[test]
+    fn an_unreadable_viewer_id_does_not_approve() {
+        let rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        rig.w.s.borrow_mut().own_id = None;
+        let report = rig.run();
+        assert!(rig.w.written().is_empty(), "{:?}", rig.w.written());
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+        assert!(report.errors.iter().any(|e| e.contains("viewer is unreadable")), "{report:?}");
+    }
+
+    #[test]
     fn an_unreadable_history_builds_nothing_and_says_so() {
         let rig = rig_with(Some(PLAN_AT), None);
         let report = rig.run();

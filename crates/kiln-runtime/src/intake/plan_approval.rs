@@ -112,6 +112,14 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_in_the_same_millisecond_as_the_plan_does_not_approve() {
+        let ev = [bot_in(100), person_out("ada", 105)];
+        assert_eq!(decide_with(105, Some(100), &ev), Approval::Waiting);
+        let ev = [bot_in(100), person_out("ada", 106)];
+        assert_eq!(decide_with(105, Some(100), &ev), Approval::Approved { by: "ada".into() });
+    }
+
+    #[test]
     fn no_move_out_means_waiting() {
         assert_eq!(decide_with(105, Some(100), &[]), Approval::Waiting);
         assert_eq!(decide_with(105, Some(100), &[bot_in(110)]), Approval::Waiting);

@@ -150,6 +150,8 @@ struct State {
     merge_base_fails: bool,
     /// The work item's history, oldest first; `None` is a history that cannot be read.
     history: Option<Vec<kiln_core::history::HistoryEvent>>,
+    /// Kiln's own tracker user id; `None` cannot be read.
+    own_id: Option<String>,
 }
 
 type Hook = Box<dyn Fn(&World)>;
@@ -264,7 +266,7 @@ fn brief_catches_nothing() -> String {
 impl World {
     fn new(dir: &Path, flow_line: &str) -> World {
         let w = World {
-            s: RefCell::new(State { pr_bot: true, history: Some(Vec::new()), ..State::default() }),
+            s: RefCell::new(State { pr_bot: true, history: Some(Vec::new()), own_id: Some("u-kiln".into()), ..State::default() }),
             writes: RefCell::default(),
             calls: RefCell::default(),
             gate_reqs: RefCell::default(),
@@ -465,6 +467,13 @@ impl kiln_core::tracker::WorkItemHistory for World {
     fn history(&self, _: &str) -> Result<Vec<kiln_core::history::HistoryEvent>, SourceError> {
         self.call("history");
         self.s.borrow().history.clone().ok_or_else(|| SourceError::Transport("linear is down".into()))
+    }
+}
+
+impl kiln_core::tracker::OwnIdentity for World {
+    fn own_user_id(&self) -> Result<String, SourceError> {
+        self.call("own_user_id");
+        self.s.borrow().own_id.clone().ok_or_else(|| SourceError::Transport("the viewer is unreadable".into()))
     }
 }
 
@@ -1034,6 +1043,7 @@ impl Rig {
             worktrees: &self.w,
             writer: &self.w,
             history: &self.w,
+            identity: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1077,6 +1087,7 @@ impl Rig {
             worktrees: &self.w,
             writer: &self.w,
             history: &self.w,
+            identity: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1654,6 +1665,7 @@ fn an_interrupt_before_the_push_pushes_nothing() {
         worktrees: &rig.w,
         writer: &rig.w,
         history: &rig.w,
+        identity: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,
@@ -1727,6 +1739,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         worktrees: &rig.w,
         writer: &ctrl,
         history: &rig.w,
+        identity: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,
