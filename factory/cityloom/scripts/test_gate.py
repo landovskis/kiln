@@ -1877,6 +1877,7 @@ class ProofBazel(BranchBazel):
         self.solo: list[dict] = []
         self.exits: dict[tuple[str, str], int] = {}
         self.slow: set[tuple[str, str]] = set()
+        self.info_slow = False  # `bazel info` never answers: the server is still busy
         self.timeouts: list[float | None] = []
         self.during: list = []  # called, with the command, on each `bazel test` of a faulted file
 
@@ -1888,6 +1889,9 @@ class ProofBazel(BranchBazel):
 
     def __call__(self, cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
         self.current = cmd
+        if cmd[:2] == ["bazel", "info"]:
+            self.calls.append(cmd)
+            return (gate.TIMED_OUT, "") if self.info_slow else (0, "")
         if cmd[:2] == ["bazel", "test"] and "--test_arg=--exact" in cmd:
             self.timeouts.append(timeout)
             state = self._state(cwd)
@@ -2030,7 +2034,9 @@ def test_a_test_caught_three_times_is_not_run_again(repo: Repo, proof_bazel: Pro
     under = {(X_RS, faulted(r)): BROKEN for r in "0234"}
     report = prove(repo, proof_bazel, lister_of(*"0234"), under)
     assert report.problems == []
-    assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + 3 * 2  # alone, the control, then each catch twice
+    assert (
+        len(proof_bazel.selected("new")) == gate.REPEATS + 1 + 3 * gate.CATCH_RUNS
+    )  # alone, the control, then each catch run CATCH_RUNS times
     assert "not run, every new test had caught three: 1 fault" in report.proof
 
 
@@ -2043,10 +2049,10 @@ def test_faults_past_the_limit_are_left_out(repo: Repo, proof_bazel: ProofBazel,
 
 
 def test_faults_that_start_after_the_deadline_are_left_out(repo: Repo, proof_bazel: ProofBazel) -> None:
-    ticks = iter(range(0, 100_000, 1000))
+    ticks = iter(range(0, 100_000, 1000))  # the control run starts the clock: 0, then 1000, 2000 (past the deadline)
     under = {(X_RS, faulted(r)): NEW_PASSING for r in "023"}
     report = prove(repo, proof_bazel, lister_of(*"023"), under, clock=lambda: float(next(ticks)))
-    assert f"left out by the limit: 1 fault: {X_RS}: replace one -> u32 with 3" in report.proof
+    assert f"left out by the limit: 2 faults: {X_RS}: replace one -> u32 with 2; {X_RS}: replace one -> u32 with 3" in report.proof
 
 
 def test_the_limits_keep_their_cargo_era_values() -> None:
@@ -2206,7 +2212,7 @@ def test_the_control_runs_once_for_each_faulted_file(repo: Repo, proof_bazel: Pr
     under = {(X_RS, faulted(r)): BROKEN for r in "02"}
     prove(repo, proof_bazel, lister_of("0", "2"), under, head_files=PURE)
     # alone, one control (both faults are in the same file), two faults twice
-    assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + 2 * 2, seen
+    assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + 2 * gate.CATCH_RUNS, seen
 
 
 @pytest.mark.parametrize(
@@ -2244,16 +2250,24 @@ def test_without_comments_keeps_strings_and_blanks_comments() -> None:
 
 
 def test_a_test_that_fails_unfaulted_now_and_then_is_not_repeatable(repo: Repo, proof_bazel: ProofBazel) -> None:
-    proof_bazel.solo = [NEW_PASSING, NEW_PASSING, BROKEN]
+    proof_bazel.solo = [NEW_PASSING] * (gate.REPEATS - 1) + [BROKEN]
     report = prove(repo, proof_bazel, lister_of("0"), CAUGHT)
     assert f"the new test {UNIT}::new is not repeatable" in report.problems
 
 
-def test_a_catch_counts_only_when_the_fault_fails_it_twice(repo: Repo, proof_bazel: ProofBazel) -> None:
+def test_a_catch_counts_only_when_the_fault_fails_it_every_time(repo: Repo, proof_bazel: ProofBazel) -> None:
     under = {(X_RS, faulted("0")): [BROKEN, NEW_PASSING]}
     report = prove(repo, proof_bazel, lister_of("0"), under)
     assert f"the new test {UNIT}::new catches none of the 1 fault run" in report.problems
     assert f"failed once and passed on a re-run: {X_RS}: replace one -> u32 with 0 ({UNIT}::new)" in report.proof
+
+
+def test_a_catch_that_fails_two_runs_of_three_is_no_catch(repo: Repo, proof_bazel: ProofBazel) -> None:
+    assert gate.CATCH_RUNS == 3
+    under = {(X_RS, faulted("0")): [BROKEN, BROKEN, NEW_PASSING]}
+    report = prove(repo, proof_bazel, lister_of("0"), under)
+    assert f"the new test {UNIT}::new catches none of the 1 fault run" in report.problems
+    assert len(proof_bazel.selected("new")) == gate.REPEATS + 1 + 3
 
 
 def test_a_faulted_run_that_never_answers_is_hung_and_the_file_is_put_back(repo: Repo, proof_bazel: ProofBazel) -> None:
@@ -2296,7 +2310,7 @@ def test_a_run_stopped_at_the_second_fault_puts_the_file_back_and_takes_its_note
 
     def stop_second(cmd: list[str]) -> None:
         runs.append(1)
-        if len(runs) == 3:  # the 1st fault (the control run was before it, and each catch runs twice)
+        if len(runs) == gate.CATCH_RUNS + 1:  # the 2nd fault (the control run is no run of a fault; each catch runs CATCH_RUNS times)
             raise KeyboardInterrupt
 
     proof_bazel.during.append(stop_second)
@@ -2343,3 +2357,221 @@ def test_a_bazel_that_crashes_is_no_catch(repo: Repo, proof_bazel: ProofBazel) -
     report = prove(repo, proof_bazel, lister_of("0"), CAUGHT)
     assert f"crashed: {X_RS}: replace one -> u32 with 0 ({UNIT}::new)" in report.proof
     assert "no fault ran under Bazel: nothing is proved" in report.problems
+
+
+# ---- the second round: helpers that read files, the process group, the wait for Bazel, the stop ----
+
+CONTROLLED = X_LIB + "\n// the control run: no change of behaviour\n"
+GUARD = (
+    "\n#[cfg(test)]\nmod guard_sources {\n    pub fn sources() -> String {\n"
+    '        std::fs::read_to_string("src/lib.rs").unwrap()\n    }\n}\n'
+)
+HELPERS = "\npub fn via() -> String {\n    guard_sources::sources()\n}\n\npub fn helper() -> u32 {\n    1\n}\n"
+GUARDED_LIB = X_LIB + GUARD + HELPERS
+
+
+def guarded(replacement: str) -> str:
+    return GUARDED_LIB.replace("    1\n", f"    {replacement}\n", 1)
+
+
+def with_guard(repo: Repo, bazel: ProofBazel, inner: str) -> gate.Report:
+    """The base has a test-only module that reads the crate's own source (CityLoom's `guard_sources`), and a new test calls it."""
+    bazel.under = {}
+    files = {**BASE_FILES, X_RS: GUARDED_LIB}
+    under = {(X_RS, guarded("0")): BROKEN}
+    return prove(repo, bazel, lister_of("0"), under, head_files=body_of(inner), base_files=files)
+
+
+@pytest.mark.parametrize(
+    ("inner", "called"),
+    [
+        ('assert!(crate::guard_sources::sources().contains("1"));', "guard_sources"),
+        ('assert!(crate::guard_sources::sources().contains("1"));', "guard_sources"),
+        ('assert!(crate::via().contains("1"));', "guard_sources"),
+    ],
+)
+def test_a_test_that_calls_a_helper_that_reads_files_is_refused(repo: Repo, proof_bazel: ProofBazel, inner: str, called: str) -> None:
+    report = with_guard(repo, proof_bazel, inner)
+    reason = [p for p in report.problems if p.startswith(f"the new test {UNIT}::new calls ")]
+    assert reason and reason[0].endswith("which reads files, so its catches prove nothing"), report.problems
+    assert not [line for line in report.proof if line.startswith("caught:")]
+
+
+def test_a_helper_that_reaches_a_reader_is_a_reader_too(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = with_guard(repo, proof_bazel, 'assert!(crate::via().contains("1"));')
+    assert f"the new test {UNIT}::new calls guard_sources, which reads files, so its catches prove nothing" in report.problems or (
+        f"the new test {UNIT}::new calls via, which reads files, so its catches prove nothing" in report.problems
+    )
+
+
+def test_a_test_that_reads_a_csv_from_a_path_is_refused(repo: Repo, proof_bazel: ProofBazel) -> None:
+    inner = 'let rows = csv::ReaderBuilder::new().from_path("/abs/path/lib.rs");\n    assert!(rows.is_ok());'
+    proof_bazel.sensitive = {}
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=body_of(inner))
+    assert READS in report.problems
+
+
+def test_a_test_that_calls_a_helper_that_does_not_read_files_is_accepted(repo: Repo, proof_bazel: ProofBazel) -> None:
+    files = {**BASE_FILES, X_RS: GUARDED_LIB}
+    report = prove(
+        repo,
+        proof_bazel,
+        lister_of("0"),
+        {(X_RS, guarded("0")): BROKEN},
+        head_files=body_of("assert_eq!(crate::helper(), 1);"),
+        base_files=files,
+    )
+    assert report.problems == [], report.problems
+
+
+def test_readers_of_finds_the_functions_and_modules_that_read_and_what_reaches_them() -> None:
+    src = (
+        "use std::fs::read;\n"
+        "pub fn plain() -> u32 { 1 }\n"
+        'fn slurp() -> Vec<u8> { read("a").unwrap() }\n'
+        "fn hop() -> usize { slurp().len() }\n"
+        'mod inner { pub fn deep() -> String { std::fs::read_to_string("b").unwrap() } pub fn pure() {} }\n'
+        '// fn commented() { std::fs::read("c") }\n'
+    )
+    assert gate.readers_of([src]) == {"slurp", "hop", "inner", "deep"}
+
+
+def test_control_that_does_not_build_or_hangs_is_a_refusal(repo: Repo, proof_bazel: ProofBazel) -> None:
+    broken = prove(repo, proof_bazel, lister_of("0"), {(X_RS, CONTROLLED): {UNIT: "not_built"}, **CAUGHT}, head_files=PURE)
+    assert f"the new test {UNIT}::new does not pass under a change that leaves its behaviour as it was (no_compile)" in broken.problems
+
+
+def test_control_that_hangs_is_a_refusal(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.slow = {(X_RS, CONTROLLED)}
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=PURE)
+    assert f"the new test {UNIT}::new does not pass under a change that leaves its behaviour as it was (hung)" in report.problems
+
+
+def test_the_control_only_adds_a_comment_at_the_end(repo: Repo, proof_bazel: ProofBazel) -> None:
+    seen: list[str] = []
+    proof_bazel.under = {}
+    proof_bazel.during.append(lambda cmd: None)
+    original = proof_bazel._tests
+
+    def spy(path: Path) -> dict:
+        text = (path / X_RS).read_text(encoding="utf-8")
+        if text != X_LIB and "--test_arg=--exact" in proof_bazel.current:
+            seen.append(text)
+        return original(path)
+
+    proof_bazel._tests = spy  # type: ignore[method-assign]
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=PURE)
+    assert CONTROLLED in seen  # the control, and nothing before the file's first line is changed
+    assert all(text.startswith("pub fn one()") for text in seen)
+
+
+def test_a_use_of_std_fs_is_refused_though_the_control_passes(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.sensitive = {X_RS: (set(), X_LIB)}  # nothing is sensitive: the control passes
+    inner = 'let n = read("crates/x/src/lib.rs").unwrap().len();\n    assert!(n > 0);'
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=body_of(inner, "use std::fs::read;"))
+    assert READS in report.problems
+
+
+def test_a_random_test_has_to_fail_three_times_in_three_to_count(repo: Repo, proof_bazel: ProofBazel) -> None:
+    assert gate.REPEATS == 10
+    under = {(X_RS, faulted("0")): [BROKEN, BROKEN, BROKEN]}
+    assert prove(repo, proof_bazel, lister_of("0"), under).problems == []
+
+
+def test_run_kills_the_whole_group_of_a_command_that_outlives_its_timeout(tmp_path: Path) -> None:
+    import time
+
+    shell = "(sleep 1.5; echo late > marker) & sleep 30"
+    code, _ = gate.run(["sh", "-c", shell], tmp_path, timeout=0.3)
+    assert code == gate.TIMED_OUT
+    time.sleep(2.5)
+    assert not (tmp_path / "marker").exists()  # the child of the shell died with it
+
+
+def test_run_kills_the_whole_group_when_the_caller_is_interrupted(tmp_path: Path) -> None:
+    import signal
+    import time
+
+    def stop(signum: int, frame: object) -> None:
+        raise KeyboardInterrupt
+
+    saved = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
+        with pytest.raises(KeyboardInterrupt):
+            gate.run(["sh", "-c", "(sleep 1.5; echo late > marker) & sleep 30"], tmp_path, timeout=60)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, saved)
+    time.sleep(2.5)
+    assert not (tmp_path / "marker").exists()
+
+
+def test_after_a_kill_the_gate_waits_for_bazel_before_the_file_is_put_back(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.slow = {(X_RS, faulted("0"))}
+    at_info: list[str] = []
+    original = proof_bazel.__call__
+
+    def watch(cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        if cmd[:2] == ["bazel", "info"]:
+            at_info.append((repo.root / X_RS).read_text(encoding="utf-8"))
+            assert timeout == gate.SETTLE_TIMEOUT
+        return original(cmd, cwd, env, timeout)
+
+    report = gate.Gate(repo.root, runner=watch)
+    proof_bazel.under = {}
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING, PROVED_FILES)
+    report = report.tests(base, faults_file(repo, json.dumps(X_PLAN)), lister=lister_of("0"))
+    assert at_info == [faulted("0")]  # still faulted when it asks: it waits for the server first
+    assert f"hung: {X_RS}: replace one -> u32 with 0 ({UNIT}::new)" in report.proof
+
+
+def test_a_bazel_that_does_not_stop_after_a_kill_keeps_the_note_and_refuses(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.slow = {(X_RS, faulted("0"))}
+    proof_bazel.info_slow = True
+    with pytest.raises(gate.Refused, match="did not stop after a run was killed"):
+        prove(repo, proof_bazel, lister_of("0"), None)
+    assert note_of(repo).exists()
+
+
+def test_the_note_is_kept_when_the_worktree_is_not_clean_after_the_run(repo: Repo, proof_bazel: ProofBazel) -> None:
+    proof_bazel.during.append(lambda cmd: (repo.root / "junk.txt").write_text("left behind"))
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert note_of(repo).exists()  # the file could not be shown to be as it was: the next gate refuses
+
+
+def test_a_second_signal_while_the_file_is_put_back_is_ignored(
+    repo: Repo, proof_bazel: ProofBazel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import signal
+    from contextlib import contextmanager
+
+    original = contextmanager(gate.fl.applied.__wrapped__)
+
+    @contextmanager
+    def interrupted(repo_: Path, fault: object):  # a second signal lands as the file is put back
+        try:
+            with original(repo_, fault):
+                yield
+        finally:
+            signal.raise_signal(signal.SIGTERM)
+
+    proof_bazel.during.append(lambda cmd: signal.raise_signal(signal.SIGTERM))
+    monkeypatch.setattr(gate.fl, "applied", interrupted)
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert stopped.value.__context__ is None  # the second signal raised nothing over the first
+    assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
+
+
+def test_a_stopped_gate_exits_with_the_signals_code_not_a_traceback(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def stopped(self: gate.Gate, *args: object, **kwargs: object) -> gate.Report:
+        raise gate.Stopped(15)
+
+    monkeypatch.setattr(gate.Gate, "tests", stopped)
+    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "b", "--faults", "p.md"]
+    assert gate.main(args) == 128 + 15
+    assert capsys.readouterr().out.startswith("STOPPED tests gate")

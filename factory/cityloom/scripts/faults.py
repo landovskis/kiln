@@ -348,8 +348,11 @@ def applied(repo: Path, fault: Fault) -> Iterator[None]:
     text = read_text(path)
     if fault.digest and _digest(text) != fault.digest:
         raise SpecError(f"{fault.file} changed since the faults were made")
-    path.write_bytes((text[: fault.start] + fault.replacement + text[fault.end :]).encode("utf-8"))
     try:
+        # Inside the `try`: a signal that lands as the file is written still has it put back.
+        path.write_bytes((text[: fault.start] + fault.replacement + text[fault.end :]).encode("utf-8"))
         yield
     finally:
         path.write_bytes(original)
+        if path.read_bytes() != original:
+            raise SpecError(f"{fault.file} could not be put back as it was")

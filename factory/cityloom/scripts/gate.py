@@ -104,11 +104,14 @@ after, a note in the git folder while it is applied: a gate that finds one refus
 on the rebuilt target of its own crate; a skipped or unbuilt target, a selector that ran no test and a fault of another
 crate are "not run", a fault that does not build is counted, a test Bazel killed is `hung`. Before the faults, each test runs `REPEATS` times alone (all must
 pass: else "not repeatable") and once under a comment added to each faulted file (the control run: a test that fails there reads
-the file, and is refused); a catch counts only when the fault fails the test twice; a faulted run is killed after
+the file, and is refused); a catch counts only when the fault fails the test `CATCH_RUNS` times in a row; a faulted run is killed after
 `BUILD_TIMEOUT + NATIVE_TIMEOUT` and counted `hung`, and SIGTERM or SIGINT put the file back. A test with no catch fails
 (`catches none of the <n> faults run`), and so does a proof in which no fault ran. A new test whose added text reads
-files (`std::fs`, `File::`, `include_str!`, `Command::`, `CARGO_MANIFEST_DIR`, `env::var`) has its catches refused, and an
-old test weakened through state it shares with the new tests (one process) is not seen by the proof at all.
+files (`std::fs`, `File::`, `include_str!`, `Command::`, `CARGO_MANIFEST_DIR`, `env::var`, `from_path`, `csv::`...), or calls
+a function or module of its crate that does (`readers_of`, over every .rs file of the crate at the base, test-only code
+included, closed over calls within the crate), has its catches refused. What the proof does not see: a content assertion
+through a dependency or a helper on none of those lists can still be credited, and an old test weakened through state it
+shares with the new tests (one process) is not seen at all. The owner reviews every tests-flow pull request.
 
 The faults check is the tests flow's, before its plan is posted (it has no base): every file, function and Fluent message
 the plan's `## Faults` (faults.py has the shape) names is there and yields a fault, and the entries are no more than
@@ -310,7 +313,9 @@ CAUGHT_ENOUGH = 3  # a test that caught this many is not run again; measured und
 NATIVE_TIMEOUT = 60  # a test under a fault is killed after this many seconds (`--test_timeout`); measured under Cargo; re-measure on the first live run
 # Not measured at all: to be re-measured on the first live run.
 BUILD_TIMEOUT = 20 * 60  # what a faulted `bazel test` may take to build, on top of NATIVE_TIMEOUT, before it is killed and counted `hung`
-REPEATS = 5  # a new test is run alone this many times, and each must pass: one that does not is "not repeatable"
+REPEATS = 10  # a new test is run alone this many times, and each must pass: one that does not is "not repeatable"; re-measure on the first live run
+CATCH_RUNS = 3  # a catch counts only when the fault fails the test this many runs in a row (the first and the re-runs); re-measure on the first live run
+SETTLE_TIMEOUT = 5 * 60  # after a kill, how long to wait for Bazel's server to be idle again before the file is put back; re-measure on the first live run
 TIMED_OUT = 124  # the exit code `run` gives a command it killed at its timeout (as coreutils' `timeout` does)
 
 # What the Documentation workflow (.github/workflows/docs.yml) runs, from tests/e2e/ and website/ (the served repository's workflow is the source).
@@ -803,7 +808,8 @@ Runner = Callable[..., Tuple[int, str]]
 def run(cmd: List[str], cwd: Path, env: Optional[dict] = None, timeout: Optional[float] = None) -> Tuple[int, str]:
     """Runs a command with its stderr in its stdout, so that what says why it failed stays in order. With a `timeout` it runs
     in a group of its own, which is killed whole when the time is up (the exit code is then `TIMED_OUT`) or when the caller is
-    stopped (a signal that raises): Bazel's server and the tests it started do not outlive the gate."""
+    stopped (a signal that raises). That kills the Bazel client and what it started in the group, not Bazel's server, which
+    runs in a session of its own and may go on building the faulted file: `Gate._settle` waits for it."""
     print("$ " + " ".join(cmd), file=sys.stderr, flush=True)
     try:
         proc = subprocess.Popen(
@@ -974,6 +980,8 @@ class Gate:
         self.repo = Path(repo)
         self.run = runner
         self.lockfile = Path(lockfile).resolve() if lockfile else None
+        self._keep_note = False
+        self._reader_cache: Dict[str, set] = {}  # by package: what reads files there
         self._labels: Dict[str, set] = {}  # by commit: the test targets `bazel query` names there
 
     # git, always for real: the gates' own reading of the history must not be faked by what they run.
@@ -1828,13 +1836,23 @@ class Gate:
             if spec_problems:
                 report.problems += [f"the plan's faults: {p}" for p in spec_problems]
                 return
-        proof = _Proof(new, added=lambda test: self._added_texts(base, head, changed, test))
+        proof = _Proof(
+            new, added=lambda test: self._added_texts(base, head, changed, test), readers=lambda test: self._readers(base, test)
+        )
         self._note(head=head, fault=None)
+        self._keep_note = False
         try:
             with _stopping():
                 self._prove_native(new, made, proof, report, prove=kept is not None)
         finally:
-            self.note_path().unlink(missing_ok=True)
+            # The note goes only when the worktree is shown to be as it was: a restore that failed, or a Bazel that was not
+            # shown to have stopped, leaves it for the next gate to refuse on.
+            try:
+                clean = not self.git("status", "--porcelain", "--untracked-files=all")
+            except subprocess.CalledProcessError:
+                clean = False
+            if clean and not self._keep_note:
+                self.note_path().unlink(missing_ok=True)
         if report.problems or kept is None:
             report.proof = notes
             return
@@ -1917,6 +1935,17 @@ class Gate:
                     uses.append(statement)
         return found + uses if found else []
 
+    def _readers(self, base: str, test: str) -> set:
+        """What reads files in the crate a new test belongs to, as the base has it (every .rs file of its package, test-only code
+        included: CityLoom's `guard_sources` is). Depth: the closure over the calls of `readers_of`, within those files; what
+        reaches a reader only through another crate or a dependency is not seen."""
+        package = test.split("::", 1)[0].removeprefix("//").split(":", 1)[0]
+        if package not in self._reader_cache:
+            listed = self.git("ls-tree", "-r", "--name-only", base, "--", package or ".")
+            sources = [src for path in listed.splitlines() if path.endswith(".rs") and (src := self._show(base, path)) is not None]
+            self._reader_cache[package] = readers_of(sources)
+        return self._reader_cache[package]
+
     def _owns(self, label: str, path: str) -> bool:
         """Whether `path` is compiled into the target of `label`: it is in the label's package, and no package of its own
         (a BUILD file) lies between. Only then does a fault there rebuild what the test runs."""
@@ -1945,6 +1974,7 @@ class Gate:
                 timeout=BUILD_TIMEOUT + NATIVE_TIMEOUT,
             )
             if code == TIMED_OUT:
+                self._settle()
                 return "hung"
             if code not in (0, 1, 3):  # 1: does not build; 3: a test fails
                 return "crashed"
@@ -1960,6 +1990,19 @@ class Gate:
             except ValueError:
                 return "crashed"
         return outcome if outcome in ("ok", "failed") else "missing"
+
+    def _settle(self) -> None:
+        """After a run was killed, waits until Bazel's server is idle again. The kill takes the client and its group, not the
+        server (a session of its own), which may still be building the faulted file when it is put back. `bazel info` is the
+        cheap command that needs the server: its client waits for the lock the running command holds, so it returns when that is
+        over; it is bounded by `SETTLE_TIMEOUT`, and when it is not over by then the note is kept and the gate refuses
+        (`bazel shutdown` would also do it, but it throws away the analysis cache the next fault runs rely on). The flag
+        `--experimental_guard_against_concurrent_changes` is not passed: it is not the same on every Bazel, and an option
+        Bazel does not know would refuse every run."""
+        code, _ = self._bazel("info", "workspace", timeout=SETTLE_TIMEOUT)
+        if code != 0:
+            self._keep_note = True
+            raise Refused(f"Bazel did not stop after a run was killed (`bazel info` exit {code}): the faulted file may still be read; the note is kept")
 
     def _deadline_passed(self, phase: dict) -> bool:
         now = self.clock()
@@ -1981,13 +2024,17 @@ class Gate:
         comment = "# the control run: no change of behaviour\n" if path.endswith(".ftl") else "// the control run: no change of behaviour\n"
         return fl.Fault("control", path, "", "append a comment", len(text), len(text), "\n" + comment)
 
-    def _control(self, judged: List[str], faults: List[fl.Fault], report: Report) -> None:
+    def _control(self, judged: List[str], faults: List[fl.Fault], report: Report, phase: dict) -> set:
         """The control run: each new test is run, for each file the faults change, under a change that leaves its behaviour
         as it was (`_neutral`), and must pass. A test that fails there depends on the file, not on what it does: it reads it,
         by whatever route (`std::fs`, a size, a date, a hash, a helper), so its catches prove nothing. One run for each file
         and test. It cannot see a test that reads the file's text and asserts on it (that stays the text rules')."""
         refused: set = set()
+        skipped: set = set()  # files whose control did not start in time: the faults there are left out
         for file in dict.fromkeys(f.file for f in faults):
+            if self._deadline_passed(phase):
+                skipped.add(file)
+                continue
             owners = [t for t in judged if self._owns(t.split("::", 1)[0], file)]
             self._note(fault=file)
             with fl.applied(self.repo, self._neutral(file)):
@@ -2001,12 +2048,13 @@ class Gate:
                     report.problems.append(f"the new test {test} reads files, so its catches prove nothing")
                 else:
                     report.problems.append(f"the new test {test} does not pass under a change that leaves its behaviour as it was ({outcome})")
+        return skipped
 
     def _prove_native(self, tests: List[str], made: List[Tuple[fl.Entry, List[fl.Fault]]], proof: "_Proof", report: Report, prove: bool) -> None:
         """Each new test is run alone `REPEATS` times (all must pass), then once under a change that leaves behaviour as it was
         (`_control`), then under each fault (up to `LIMITS`, none starting after `DEADLINE`): the fault applied, the target
         rebuilt and the pending tests (fewer than `CAUGHT_ENOUGH` catches) run, a catch run again (it counts only when it fails
-        twice), the file put back. Faults in test files and in crates no new test is in are skipped before the limit counts."""
+        `CATCH_RUNS` times in a row), the file put back. Faults in test files and in crates no new test is in are skipped before the limit counts."""
         judged = []
         for test in tests:
             reason = proof.refusal(test)
@@ -2038,12 +2086,12 @@ class Gate:
         faults = self._ordered(made, keep)
         proof.left_out += [f.name for f in faults[LIMITS["native"] :]]
         faults = faults[: LIMITS["native"]]
-        self._control(judged, faults, report)
+        phase: dict = {}  # the controls and the faults share the deadline; the controls are at most one for each fault of the limit
+        late = self._control(judged, faults, report, phase)
         if report.problems:
             return
-        phase: dict = {}
         for fault in faults:
-            if self._deadline_passed(phase):
+            if fault.file in late or self._deadline_passed(phase):
                 proof.left_out.append(fault.name)
                 continue
             owners = [t for t in judged if self._owns(t.split("::", 1)[0], fault.file)]
@@ -2055,8 +2103,8 @@ class Gate:
             with fl.applied(self.repo, fault):
                 outcomes = {test: self._fault_run(test) for test in pending}
                 for test, outcome in outcomes.items():
-                    if outcome == "failed" and self._fault_run(test) != "failed":
-                        outcomes[test] = "flaky"  # a catch counts only when the fault fails the test twice
+                    if outcome == "failed" and any(self._fault_run(test) != "failed" for _ in range(CATCH_RUNS - 1)):
+                        outcomes[test] = "flaky"  # a catch counts only when the fault fails the test every one of CATCH_RUNS runs
             self._note(fault=None)
             proof.record(fault, outcomes)
 
@@ -2109,14 +2157,25 @@ _ORDINARY = ("100644", "100755")  # not a link (120000) nor a submodule (160000)
 _CONFLICT_MARKERS = ("<" * 7 + " ", ">" * 7 + " ")
 
 
+class Stopped(KeyboardInterrupt):
+    """The gate was told to stop by a signal; `main` ends it as an ordinary stop (exit 128 + the signal), not a traceback."""
+
+    def __init__(self, signum: int):
+        super().__init__(f"stopped by signal {signum}")
+        self.signum = signum
+
+
 @contextmanager
 def _stopping() -> Iterator[None]:
-    """While a fault is applied, SIGTERM and SIGINT raise `KeyboardInterrupt`, so that the `finally`s that put the file back
-    and take the note away run; the handlers are put back after. A kill the process cannot catch (SIGKILL, a power cut)
-    still leaves the note, which the next gate refuses on."""
+    """While a fault is applied, SIGTERM and SIGINT raise `Stopped` once, so that the `finally`s that put the file back and
+    take the note away run; a further signal while they run is ignored (it would tear the restore). The handlers are put
+    back after. A kill the process cannot catch (SIGKILL, a power cut) still leaves the note, which the next gate refuses on."""
+    fired: List[int] = []
 
     def stop(signum: int, frame: object) -> None:
-        raise KeyboardInterrupt(f"stopped by signal {signum}")
+        if not fired:
+            fired.append(signum)
+            raise Stopped(signum)
 
     try:
         saved = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
@@ -2130,6 +2189,37 @@ def _stopping() -> Iterator[None]:
             signal.signal(sig, handler)
 
 
+_WORD = re.compile(r"\b[A-Za-z_]\w*\b")
+_PATH_WORDS = {"use", "std", "core", "alloc", "fs", "process", "env", "path", "os", "self", "super", "crate", "as", "pub"}
+_ITEM = re.compile(r"\b(?:fn|mod)\s+([A-Za-z_]\w*)")
+
+
+def readers_of(sources: List[str]) -> set:
+    """The names of the functions and inline modules of these Rust sources that read files: whose body (comments aside)
+    matches `_READS`, uses a name that a `use` of such a path brings in, or calls another reader (to any depth, within these
+    sources). A name is all there is: two items of one name are one, so a reader's name taints every item that has it."""
+    items = []
+    for src in sources:
+        clean = without_comments(src)
+        mask = code_mask(clean)
+        imported = {w for stmt in _USE.findall(clean) if _READS.search(stmt) for w in _WORD.findall(stmt)} - _PATH_WORDS
+        for found in _ITEM.finditer(clean):
+            if mask[found.start()]:
+                items.append((found.group(1), clean[found.start() : item_end(clean, mask, found.start())], imported))
+    readers: set = set()
+    grown = True
+    while grown:
+        grown = False
+        for name, body, imported in items:
+            if name in readers:
+                continue
+            names = imported | readers
+            if _READS.search(body) or any(re.search(rf"\b{re.escape(w)}\b", body) for w in names):
+                readers.add(name)
+                grown = True
+    return readers
+
+
 # What a new test may not hold, whatever it asserts: a test that reads files (the product's own source through `std::fs`,
 # its size or its date through `std::path`, `include_str!`) can "catch" every fault without running the faulted code. This
 # is the second net, a text rule over comment-stripped text (`without_comments`); the first is the control run
@@ -2139,6 +2229,7 @@ _READS = re.compile(
     rf"\b{_STD}\s*::\s*(?:fs|process|env|path|os)\b"  # any use of those modules of std, `use` or full path
     r"|\bfs\s*::|\binclude(?:_str|_bytes)?\s*!|\bread_to_string\b|\bread_dir\b|\bOpenOptions\b|\bCARGO_MANIFEST_DIR\b"
     r"|\b(?:File|Command|Path|PathBuf)\s*>?\s*::"  # also `<File>::open`
+    r"|\bfrom_path\b|\bReaderBuilder\b|\bcsv\s*::"  # a crate that reads a file by its path
     r"|metadata\s*\(|canonicalize\s*\(|\benv\s*::\s*(?:vars?|var_os|args|current_dir|current_exe|temp_dir)\b"
 )
 _USE = re.compile(r"\buse\b[^;]*;")
@@ -2147,9 +2238,12 @@ _USE = re.compile(r"\buse\b[^;]*;")
 class _Proof:
     """What the faults showed, test by test and fault by fault. `added` gives the text the branch adds for a test."""
 
-    def __init__(self, tests: List[str], added: Callable[[str], List[str]] = lambda test: []):
+    def __init__(
+        self, tests: List[str], added: Callable[[str], List[str]] = lambda test: [], readers: Callable[[str], set] = lambda test: set()
+    ):
         self.tests = tests
         self.added = added
+        self.readers = readers
         self.caught: Dict[str, List[str]] = {t: [] for t in tests}
         self.ran: Dict[str, int] = {t: 0 for t in tests}  # runs that were a pass or a fail (or a hang), nothing less
         self.uncaught: List[str] = []
@@ -2171,6 +2265,11 @@ class _Proof:
             return f"the new test {test}: its text is not among the changed files, so its catches prove nothing"
         if any(_READS.search(without_comments(text)) for text in texts):
             return f"the new test {test} reads files, so its catches prove nothing"
+        leaf = test.split("::", 1)[1].rsplit("::", 1)[-1]
+        code = re.sub(rf"\bfn\s+{re.escape(leaf)}\b", " ", " ".join(without_comments(t) for t in texts))
+        for name in sorted(self.readers(test)):
+            if re.search(rf"\b{re.escape(name)}\s*(?:\(|::|!)|::\s*{re.escape(name)}\b", code):
+                return f"the new test {test} calls {name}, which reads files, so its catches prove nothing"
         return None
 
     def record(self, fault: fl.Fault, outcomes: Dict[str, str]) -> None:
@@ -2457,6 +2556,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except Refused as why:
         print(f"REFUSED {args.gate} gate: {why}")
         return 2
+    except Stopped as why:
+        print(f"STOPPED {args.gate} gate: {why}")
+        return 128 + why.signum
     print(report.text())
     return 1 if report.problems else 0
 

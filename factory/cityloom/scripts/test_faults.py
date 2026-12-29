@@ -156,3 +156,42 @@ def test_rust_faults_skip_a_test_only_statement() -> None:
          "span": {"start": {"line": 4, "column": 5}, "end": {"line": 4, "column": 6}}},
     ]  # fmt: skip
     assert [f.what for f in faults.rust_faults(listing, src, "a.rs", "one")] == ["replace 1 with 0"]
+
+
+def test_applied_puts_the_file_back_when_the_write_itself_is_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "a.ftl"
+    original = b"hello = Hi\nbye = Bye\n"
+    path.write_bytes(original)
+    fault = faults.ftl_faults(faults.read_text(path), "hello", "a.ftl")[0]
+    real = Path.write_bytes
+    calls: list[int] = []
+
+    def torn(self: Path, data: bytes) -> int:
+        calls.append(1)
+        if len(calls) == 1:
+            real(self, data[:3])  # truncated, and then the signal lands
+            raise KeyboardInterrupt
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", torn)
+    with pytest.raises(KeyboardInterrupt):
+        with faults.applied(tmp_path, fault):
+            pass
+    assert path.read_bytes() == original
+
+
+def test_applied_says_when_it_could_not_put_the_file_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "a.ftl"
+    path.write_bytes(b"hello = Hi\n")
+    fault = faults.ftl_faults(faults.read_text(path), "hello", "a.ftl")[0]
+    real = Path.write_bytes
+    calls: list[int] = []
+
+    def short(self: Path, data: bytes) -> int:
+        calls.append(1)
+        return real(self, data if len(calls) == 1 else data[:2])
+
+    monkeypatch.setattr(Path, "write_bytes", short)
+    with pytest.raises(faults.SpecError, match="could not be put back"):
+        with faults.applied(tmp_path, fault):
+            pass
