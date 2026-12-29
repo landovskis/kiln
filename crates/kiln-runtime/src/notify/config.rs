@@ -14,6 +14,8 @@ pub enum Gate {
 /// The people to notify (Linear users, by email) and how often to remind them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotifyConfig {
+    /// Whether `kiln.toml` has a `[notify]` section. Without one nobody is notified and nothing is handed back for want of a person.
+    pub configured: bool,
     pub owner: Option<String>,
     pub plan: Option<String>,
     pub pull: Option<String>,
@@ -26,6 +28,7 @@ impl Default for NotifyConfig {
     /// No one to tell, the default reminders: what a configuration without a `[notify]` section holds.
     fn default() -> Self {
         NotifyConfig {
+            configured: false,
             owner: None,
             plan: None,
             pull: None,
@@ -88,7 +91,11 @@ pub(crate) fn parse_notify(section: Option<&toml::Value>) -> Result<NotifyConfig
     let mut unknown: Vec<&String> = table.keys().filter(|k| !KEYS.contains(&k.as_str())).collect();
     unknown.sort();
     problems.extend(unknown.into_iter().map(|k| format!("notify.{k} is not a setting")));
-    if problems.is_empty() { Ok(NotifyConfig { owner, plan, pull, handback, escalate_after_hours, escalate_max_reminders }) } else { Err(problems) }
+    if problems.is_empty() {
+        Ok(NotifyConfig { configured: section.is_some(), owner, plan, pull, handback, escalate_after_hours, escalate_max_reminders })
+    } else {
+        Err(problems)
+    }
 }
 
 #[cfg(test)]
@@ -107,6 +114,13 @@ mod tests {
         assert_eq!(c.owner.as_deref(), Some("ada@example.com"));
         let absent = parse_notify(None).unwrap();
         assert_eq!((absent.owner, absent.escalate_after_hours, absent.escalate_max_reminders), (None, 4, 3));
+    }
+
+    #[test]
+    fn an_absent_section_is_told_from_an_empty_one() {
+        assert!(!parse_notify(None).unwrap().configured);
+        assert!(parse("[notify]\n").unwrap().configured);
+        assert!(parse("[notify]\nplan = \"a@b.c\"\n").unwrap().configured);
     }
 
     #[test]

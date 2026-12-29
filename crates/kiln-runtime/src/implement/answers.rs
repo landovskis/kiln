@@ -193,11 +193,14 @@ pub const REVIEWER_SCHEMA: &str = r#"{
   ]
 }"#;
 
-/// `--json-schema` for the walkthrough station.
+/// The longest walkthrough, in characters: a PR comment holds 65536, and its first line and spacing come on top.
+pub const MAX_WALKTHROUGH_CHARS: usize = 60_000;
+
+/// `--json-schema` for the walkthrough station (`maxLength` is [`MAX_WALKTHROUGH_CHARS`]).
 pub const WALKTHROUGH_SCHEMA: &str = r#"{
   "type": "object",
   "required": ["walkthrough"],
-  "properties": { "walkthrough": { "type": "string", "pattern": "\\S" } }
+  "properties": { "walkthrough": { "type": "string", "pattern": "\\S", "maxLength": 60000 } }
 }"#;
 
 /// `--json-schema` for the evidence check.
@@ -418,7 +421,11 @@ pub(crate) fn validate_reviewer(value: &Value) -> Result<ReviewerAnswer, String>
 /// Checks a walkthrough reply against `.claude/agents/walkthrough.md`: one non-blank `walkthrough` text.
 pub(crate) fn validate_walkthrough(value: &Value) -> Result<WalkthroughAnswer, String> {
     object(value, "the answer")?;
-    Ok(WalkthroughAnswer { walkthrough: filled_field(value, "walkthrough")? })
+    let walkthrough = filled_field(value, "walkthrough")?;
+    if walkthrough.chars().count() > MAX_WALKTHROUGH_CHARS {
+        return Err(format!("`walkthrough` is longer than {MAX_WALKTHROUGH_CHARS} characters"));
+    }
+    Ok(WalkthroughAnswer { walkthrough })
 }
 
 /// The first key that appears twice at the top level of a JSON object text,
@@ -1100,8 +1107,21 @@ mod tests {
         for bad in [json!(1), json!(null), json!(["a"])] {
             rejects.push(with(walkthrough(), "walkthrough", bad));
         }
-        let accepts = vec![walkthrough(), with(walkthrough(), "extra", json!(1))];
+        let at_limit = "x".repeat(MAX_WALKTHROUGH_CHARS);
+        let over = "x".repeat(MAX_WALKTHROUGH_CHARS + 1);
+        rejects.push(json!({ "walkthrough": over }));
+        let accepts = vec![walkthrough(), with(walkthrough(), "extra", json!(1)), json!({ "walkthrough": at_limit })];
         agree(WALKTHROUGH_SCHEMA, |v| validate_walkthrough(v).is_ok(), accepts, rejects);
+    }
+
+    #[test]
+    fn an_oversized_walkthrough_is_refused_by_both_and_the_limit_leaves_room_for_the_comment() {
+        let over = "é".repeat(MAX_WALKTHROUGH_CHARS + 1);
+        err(parse_walkthrough(&json!({ "walkthrough": over }).to_string()), "walkthrough");
+        assert!(WALKTHROUGH_SCHEMA.contains(&format!("\"maxLength\": {MAX_WALKTHROUGH_CHARS}")), "the schema names the limit");
+        // The comment (first line, blank line, text, newline) must fit what GitHub takes.
+        let comment = crate::implement::text::walkthrough_comment(&"a".repeat(40), &"x".repeat(MAX_WALKTHROUGH_CHARS));
+        assert!(comment.chars().count() <= 65536, "{}", comment.chars().count());
     }
 
     #[test]

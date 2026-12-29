@@ -96,12 +96,17 @@ pub(crate) fn live_env<'a, T: Tracker + Notifier>(cfg: &'a crate::config::Config
 /// Tells the person for `gate` that the work item waits for them: assigns it to them when it has no assignee, and
 /// mentions them (and the assignee, when someone else has it) in a comment. A work item with no one to tell is handed
 /// back with the reason `no person configured`, except a hand-back (`Gate::HandBack`), which is already one: the
-/// settings having no person leaves it as the hand-back made it.
+/// settings having no person leaves it as the hand-back made it. Without a `[notify]` section (`cfg.configured` is false) it
+/// does nothing at all.
 ///
 /// A notification is best-effort: it is sent after the hand-back or move it tells of, and a failure to assign or mention
 /// never fails the caller. It is recorded in `env.failures` (the pass reports it, see [`take_failures`]) and `Ok` is
 /// answered. `Err` is only the `no person configured` hand-back itself failing, which is a failed hand-back.
 pub fn on_wait(env: &NotifyEnv, id: &str, gate: Gate) -> Result<(), String> {
+    // No `[notify]` section: the feature is off, and nothing is told or handed back.
+    if !env.cfg.configured {
+        return Ok(());
+    }
     let Some(person) = env.cfg.person_for(gate) else {
         return if gate == Gate::HandBack { Ok(()) } else { hand_back_no_person(env, id) };
     };
@@ -325,7 +330,15 @@ pub(crate) mod testkit {
 
     /// A `[notify]` with one owner and the defaults.
     pub fn owner(email: &str) -> NotifyConfig {
-        NotifyConfig { owner: Some(email.to_string()), plan: None, pull: None, handback: None, escalate_after_hours: 4, escalate_max_reminders: 3 }
+        NotifyConfig {
+            configured: true,
+            owner: Some(email.to_string()),
+            plan: None,
+            pull: None,
+            handback: None,
+            escalate_after_hours: 4,
+            escalate_max_reminders: 3,
+        }
     }
 
     /// The environment of a loop test whose configuration has a `[notify]` (`cfg.notify` is `Ok`); `None` when it has not.
@@ -448,7 +461,15 @@ mod tests {
     }
 
     fn cfg(owner: Option<&str>) -> NotifyConfig {
-        NotifyConfig { owner: owner.map(str::to_string), plan: None, pull: None, handback: None, escalate_after_hours: 4, escalate_max_reminders: 3 }
+        NotifyConfig {
+            configured: true,
+            owner: owner.map(str::to_string),
+            plan: None,
+            pull: None,
+            handback: None,
+            escalate_after_hours: 4,
+            escalate_max_reminders: 3,
+        }
     }
 
     fn run<T>(fake: &Fake, notify: &NotifyConfig, now: i64, f: impl FnOnce(&NotifyEnv) -> T) -> T {
@@ -492,6 +513,15 @@ mod tests {
         let fake = Fake::new();
         run(&fake, &cfg(None), 0, |env| on_wait(env, "CLM-1", Gate::Plan)).unwrap();
         assert_eq!(fake.calls(), ["label CLM-1 needs-review", "comment CLM-1 **Factory \u{b7} handed back** (notify)", "state CLM-1 Handed Back"]);
+    }
+
+    #[test]
+    fn on_wait_with_no_notify_section_does_nothing_for_every_gate() {
+        for gate in [Gate::Plan, Gate::Pull, Gate::HandBack] {
+            let fake = Fake::new();
+            run(&fake, &NotifyConfig::default(), 0, |env| on_wait(env, "CLM-1", gate)).unwrap();
+            assert_eq!(fake.calls(), Vec::<String>::new(), "{gate:?}");
+        }
     }
 
     #[test]

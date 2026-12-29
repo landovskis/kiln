@@ -185,7 +185,8 @@ paused = false
 # Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
 # People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
 # comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so `[plan] enabled` must be on), `kiln-runtime notify once` sends them by hand.
-# A gate with no person (no owner and no key of its own) hands the work item back with the reason "no person configured".
+# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
+# With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason "no person configured".
 # Unknown keys are refused.
 # [notify]
 # The person for every gate that has no key of its own. No default.

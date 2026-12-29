@@ -131,7 +131,7 @@ fn walkthrough(env: &ImplementEnv, cx: &Ctx, pr: &PrRef) -> Result<(), End> {
     })?;
     interrupted(env)?;
     env.pubr
-        .post_pr_comment(pr.number, &implement_text::walkthrough_comment(&cx.head, &answer.walkthrough))
+        .post_pr_comment(pr.number, &implement_text::walkthrough_comment(&cx.head, &redact(&answer.walkthrough, env.secrets)))
         .map_err(|e| End::Failed(format!("the walkthrough could not be posted on PR #{}: {e}", pr.number)))?;
     // Not interrupted between the two posts: the record is what stops the next pass writing the comment again.
     let now = env.reader.work_item(id).map_err(|e| End::Failed(format!("{id} could not be read again: {e}")))?;

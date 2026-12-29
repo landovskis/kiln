@@ -1044,7 +1044,7 @@ impl Rig {
         cfg.needs_setup_label = "S-needs-setup".into();
         cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: None });
         // A move to review tells the person of the pull gate; the other gates have none here, so a hand-back tells no one.
-        cfg.notify = Ok(crate::notify::config::NotifyConfig { pull: Some("ada@example.com".into()), ..Default::default() });
+        cfg.notify = Ok(crate::notify::config::NotifyConfig { configured: true, pull: Some("ada@example.com".into()), ..Default::default() });
         cfg.implement = Ok(ImplementConfig {
             enabled: true,
             scratch_dir: tmp.path().join("scratch"),

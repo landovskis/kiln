@@ -134,6 +134,54 @@ fn a_walkthrough_refused_after_the_round_limit_hands_back() {
 }
 
 #[test]
+fn a_secret_in_the_walkthrough_never_reaches_the_pr_comment() {
+    let rig = ready_rig();
+    rig.secrets.borrow_mut().push("s3cr3t-token-value".to_string());
+    rig.w.s.borrow_mut().walkthroughs.push_back(Reply::Done(WalkthroughAnswer { walkthrough: "## What changed\n- uses s3cr3t-token-value".into() }));
+    rig.run();
+    let comment = rig.w.written().into_iter().find(|w| w.starts_with("pr comment")).expect("a PR comment");
+    assert!(comment.contains("## What changed"), "{comment}");
+    assert!(!comment.contains("s3cr3t-token-value"), "{comment}");
+}
+
+#[test]
+fn two_oversized_walkthroughs_hand_back_and_post_no_comment() {
+    let rig = ready_rig();
+    let big = || Reply::Bad(crate::implement::answers::parse_walkthrough(&serde_json::json!({ "walkthrough": "x".repeat(70_000) }).to_string()).unwrap_err());
+    rig.w.s.borrow_mut().walkthroughs.extend([big(), big()]);
+    let report = rig.run();
+    assert_eq!(rig.w.called("walkthrough"), 2);
+    assert_eq!(report.handed_back, 1, "{report:?}");
+    assert!(!rig.w.written().iter().any(|w| w.starts_with("pr comment")), "{:?}", rig.w.written());
+}
+
+#[test]
+fn with_no_notify_section_the_move_to_review_notifies_and_hands_back_nobody() {
+    let mut rig = ready_rig();
+    rig.cfg.notify = Ok(crate::notify::config::NotifyConfig::default());
+    let report = rig.run();
+    let mut want = golden();
+    want.extend(walkthrough_writes());
+    want.push(review_state());
+    assert_eq!(rig.w.written(), want);
+    assert!(rig.w.s.borrow().labels.is_empty());
+    assert_eq!(rig.w.s.borrow().state, "In Review");
+    assert!(report.errors.is_empty() && report.handed_back == 0, "{report:?}");
+}
+
+#[test]
+fn a_notify_section_that_names_no_person_for_the_pull_gate_hands_back_after_the_move() {
+    let mut rig = ready_rig();
+    rig.cfg.notify = Ok(crate::notify::config::NotifyConfig { configured: true, plan: Some("ada@example.com".into()), ..Default::default() });
+    rig.run();
+    let writes = rig.w.written();
+    let n = writes.len();
+    assert_eq!(writes[n - 3], review_state(), "{writes:?}");
+    assert!(writes[n - 2].starts_with("label+"), "{writes:?}");
+    assert!(writes[n - 1].contains("handed back") && writes[n - 1].contains("(notify)"), "{writes:?}");
+}
+
+#[test]
 fn a_pass_killed_between_the_pr_comment_and_the_record_posts_the_record_once_and_the_comment_again() {
     let rig = ready_rig();
     // Write 7 is the PR comment: it applies, then the pass dies before the record.
