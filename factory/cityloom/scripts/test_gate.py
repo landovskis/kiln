@@ -939,16 +939,17 @@ X_LIB = "pub fn one() -> u32 {\n    1\n}\n"
 OLD_TESTS = "#[test]\nfn old() {\n    assert_eq!(super::one(), 1);\n}\n"
 BASE_FILES = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB, "crates/x/src/tests.rs": OLD_TESTS}
 DECLARED = X_LIB + "\n#[cfg(test)]\nmod tests;\n"
-PLAN = Path("plan.json")
+UNPROVED = "the proof by faults is not built yet: the new tests are unproved"
 
 
 class BranchBazel(FakeBazel):
-    """The fake Bazel, whose answers are a test file of the commit (`crates/x/tests/fake.json`): the tests flow may
-    change it, and `tests.json` at the root it may not."""
+    """The fake Bazel, whose answers are the newest of the commit's files `crates/x/tests/fake/<n>.json`: a branch may
+    add test files and may not change one, and `tests.json` at the root it may not touch at all."""
 
     @staticmethod
     def _tests(repo: Path) -> dict:
-        return json.loads((repo / "crates" / "x" / "tests" / "fake.json").read_text(encoding="utf-8"))
+        newest = max((repo / "crates" / "x" / "tests" / "fake").glob("*.json"), key=lambda f: int(f.stem))
+        return json.loads(newest.read_text(encoding="utf-8"))
 
 
 @pytest.fixture
@@ -958,7 +959,16 @@ def tests_bazel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> BranchBazel:
 
 
 def commit_fake(repo: Repo, tests: dict, files: dict[str, str | None] | None = None) -> str:
-    return repo.commit({"crates/x/tests/fake.json": json.dumps(tests), **(files or {})})
+    folder = repo.root / "crates" / "x" / "tests" / "fake"
+    number = len(list(folder.glob("*.json"))) if folder.is_dir() else 0
+    return repo.commit({f"crates/x/tests/fake/{number}.json": json.dumps(tests), **(files or {})})
+
+
+def faults_file(repo: Repo, text: str | None = None) -> Path:
+    """A plan's faults beside the repository, not in it."""
+    file = repo.root.parent / "plan.json"
+    file.write_text(json.dumps(RUST_PLAN) if text is None else text, encoding="utf-8")
+    return file
 
 
 def run_tests_gate(
@@ -971,7 +981,7 @@ def run_tests_gate(
 ) -> gate.Report:
     base = commit_fake(repo, at_base, BASE_FILES if base_files is None else base_files)
     commit_fake(repo, at_head, head_files)
-    return gate.Gate(repo.root, runner=bazel).tests(base, PLAN)
+    return gate.Gate(repo.root, runner=bazel).tests(base, faults_file(repo))
 
 
 def test_tests_fails_a_changed_product_file(repo: Repo, tests_bazel: BranchBazel) -> None:
@@ -998,6 +1008,16 @@ def test_tests_fails_a_changed_product_file(repo: Repo, tests_bazel: BranchBazel
         "crates/x/build.rs",
         "crates/cityloom_editor/src/ui_guard.rs",
         "crates/cityloom_shared/src/shared/contrast.rs",
+        # Bazel's files under their other names, and in a folder a test may add to: a BUILD file there makes a package
+        # of the folder, and the parent's glob then drops what it held.
+        "crates/x/tests/data/BUILD",
+        "crates/x/tests/data/BUILD.bazel",
+        "crates/x/tests/REPO.bazel",
+        "crates/x/tests/WORKSPACE",
+        "crates/x/tests/WORKSPACE.bazel",
+        "crates/x/tests/MODULE.bazel",
+        "WORKSPACE",
+        "BUILD",
     ],
 )
 def test_tests_fails_a_changed_build_file(repo: Repo, tests_bazel: BranchBazel, path: str) -> None:
@@ -1053,13 +1073,13 @@ def test_tests_allows_what_a_new_test_is_made_of(repo: Repo, tests_bazel: Branch
         "crates/x/src/lib.rs": X_LIB + "\n#[cfg(test)]\nmod fixtures;\n",
         "crates/x/src/fixtures.rs": "pub fn sample() -> u32 {\n    1\n}\n",
     }
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == []
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [UNPROVED]
 
 
 def test_tests_allows_a_new_test_module_declaration_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
     files = {"crates/x/src/lib.rs": DECLARED, "crates/x/src/tests.rs": OLD_TESTS}
     base = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB}
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base).problems == []
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base).problems == [UNPROVED]
 
 
 def test_tests_fails_a_module_declaration_that_is_not_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
@@ -1097,13 +1117,13 @@ def test_tests_fails_a_test_ignored_by_an_attribute(repo: Repo, tests_bazel: Bra
 def test_tests_keeps_a_test_that_moved_within_its_file(repo: Repo, tests_bazel: BranchBazel) -> None:
     new = "#[test]\nfn new() {}\n"
     files = {"crates/x/src/tests.rs": new + "\n" + OLD_TESTS}
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == []
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [UNPROVED]
 
 
 def test_tests_finds_the_new_tests_by_listing(repo: Repo, tests_bazel: BranchBazel) -> None:
     head = {UNIT: {"old": "ok", "b_new": "ok", "a_new": "ok"}, RULES: "script"}
     report = run_tests_gate(repo, tests_bazel, OLD, head)
-    assert (report.problems, report.new_tests) == ([], [f"{UNIT}::a_new", f"{UNIT}::b_new"])
+    assert (report.problems, report.new_tests) == ([UNPROVED], [f"{UNIT}::a_new", f"{UNIT}::b_new"])
     assert f"  new test: {UNIT}::a_new" in report.text()
     # The base is listed by checking it out, and the head as green lists and runs: warnings denied, nothing cached.
     run = tests_bazel.of("test")[-1]
@@ -1167,7 +1187,7 @@ def test_tests_leaves_the_worktree_where_it_was(repo: Repo, tests_bazel: BranchB
 def test_tests_refuses_a_head_that_is_not_after_the_base(repo: Repo, tests_bazel: BranchBazel) -> None:
     base = commit_fake(repo, OLD, BASE_FILES)
     with pytest.raises(gate.Refused, match="is not a commit after the base"):
-        gate.Gate(repo.root, runner=tests_bazel).tests(base, PLAN)
+        gate.Gate(repo.root, runner=tests_bazel).tests(base, faults_file(repo))
 
 
 def test_a_brief_report_leaves_the_faults_out() -> None:
@@ -1205,6 +1225,123 @@ def test_tests_writes_the_full_report_and_prints_the_brief_one(
 def test_tests_refusals_exit_2_and_say_so(repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgres://unused")
     repo.commit({"a.txt": "a"})
-    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", "p.md"]
+    args = ["tests", "--main", str(CHECKOUT), "--repo", str(repo.root), "--base", "HEAD", "--faults", str(faults_file(repo))]
     assert gate.main(args) == 2
     assert capsys.readouterr().out.startswith("REFUSED tests gate: HEAD ")
+
+
+def test_tests_never_passes_without_a_proof(repo: Repo, tests_bazel: BranchBazel) -> None:
+    """Whatever the rules say, a pass is the proof's: until it is built, the new tests come back unproved and failing."""
+    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING)
+    assert (report.problems, report.new_tests) == ([UNPROVED], [f"{UNIT}::new"])
+    assert report.text().startswith("FAIL tests gate")
+
+
+def test_tests_refuses_a_faults_file_that_is_not_there(repo: Repo, tests_bazel: BranchBazel) -> None:
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING)
+    with pytest.raises(gate.Refused, match="the plan's faults: "):
+        gate.Gate(repo.root, runner=tests_bazel).tests(base, repo.root.parent / "nowhere.json")
+    assert tests_bazel.of("test") == []
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", '{"markup": []}', '{"rust": [{"function": "x"}]}'])
+def test_tests_refuses_a_faults_file_that_is_malformed(repo: Repo, tests_bazel: BranchBazel, text: str) -> None:
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING)
+    with pytest.raises(gate.Refused, match="the plan's faults: "):
+        gate.Gate(repo.root, runner=tests_bazel).tests(base, faults_file(repo, text))
+    assert tests_bazel.of("test") == []
+
+
+def test_tests_with_a_missing_faults_file_exits_2(repo: Repo, tests_bazel: BranchBazel, capsys: pytest.CaptureFixture[str]) -> None:
+    repo.commit({"a.txt": "a"})
+    repo.commit({"b.txt": "b"})
+    args = [
+        "tests",
+        "--main",
+        str(CHECKOUT),
+        "--repo",
+        str(repo.root),
+        "--base",
+        "HEAD~1",
+        "--faults",
+        str(repo.root.parent / "nowhere.json"),
+    ]
+    assert gate.main(args) == 2
+    assert capsys.readouterr().out.startswith("REFUSED tests gate: the plan's faults: ")
+
+
+# What an existing test stands on: the helpers of its test module and the files of the test folders. Rule 2 held only the
+# `#[test]` functions, so a helper or a fixture changed under an old test passed it, and the proof covers new tests alone.
+
+HELPED = (
+    "pub fn one() -> u32 {\n    1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n"
+    "    fn helper() -> u32 {\n        one()\n    }\n\n    #[test]\n    fn old() {\n        assert_eq!(one(), helper());\n    }\n}\n"
+)
+SUPPORT = "pub fn support() -> u32 {\n    1\n}\n"
+GOLDEN = "expected\n"
+SUPPORTED = {
+    "crates/x/src/lib.rs": HELPED,
+    "crates/x/tests/support/mod.rs": SUPPORT,
+    "crates/x/tests/data/golden.txt": GOLDEN,
+    "crates/x/src/tests.rs": OLD_TESTS + "\nfn helper() -> u32 {\n    1\n}\n",
+    "crates/x/src/nested.rs": "pub fn n() {}\n\n#[cfg(test)]\nmod t {\n    mod inner {\n        pub fn deep() -> u32 {\n            1\n        }\n    }\n}\n",
+}
+
+
+def supported(repo: Repo, bazel: FakeBazel, head: dict[str, str | None]) -> list[str]:
+    return run_tests_gate(repo, bazel, OLD, NEW_PASSING, head, {**BASE_FILES, **SUPPORTED}).problems
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "what"),
+    [
+        ("crates/x/src/lib.rs", HELPED.replace("        one()\n", "        2\n").replace("one(), helper()", "one(), 1"), "helper"),
+        ("crates/x/src/lib.rs", HELPED.replace("use super::*;", "use super::one;"), "super"),
+        ("crates/x/src/tests.rs", OLD_TESTS + "\nfn helper() -> u32 {\n    2\n}\n", "helper"),
+        ("crates/x/src/tests.rs", OLD_TESTS, "helper"),  # a helper taken away
+        ("crates/x/src/nested.rs", SUPPORTED["crates/x/src/nested.rs"].replace("            1\n", "            2\n"), "deep"),
+        ("crates/x/tests/support/mod.rs", SUPPORT.replace("1", "2"), "support"),
+        ("crates/x/tests/support/mod.rs", None, "support"),
+    ],
+)
+def test_tests_fails_a_changed_helper_or_support_file(repo: Repo, tests_bazel: BranchBazel, path: str, text: str | None, what: str) -> None:
+    problems = supported(repo, tests_bazel, {path: text})
+    assert [p for p in problems if p.startswith(f"{path}: the existing test helper")] != [], problems
+    assert what in " ".join(problems)
+    assert tests_bazel.of("test") == []
+
+
+@pytest.mark.parametrize("change", ["changed", "removed"])
+def test_tests_fails_a_changed_golden_file(repo: Repo, tests_bazel: BranchBazel, change: str) -> None:
+    path = "crates/x/tests/data/golden.txt"
+    problems = supported(repo, tests_bazel, {path: "weaker\n" if change == "changed" else None})
+    assert problems == [f"{path}: an existing test fixture is changed or gone"]
+
+
+def test_tests_allows_what_is_added_beside_the_helpers_and_fixtures(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {
+        "crates/x/src/lib.rs": HELPED.replace(
+            "    #[test]\n    fn old", "    fn another() -> u32 {\n        3\n    }\n\n    #[test]\n    fn old"
+        ),
+        "crates/x/src/tests.rs": SUPPORTED["crates/x/src/tests.rs"] + "\nfn more() {}\n\n#[test]\nfn added() {}\n",
+        "crates/x/tests/support/extra.rs": "pub fn extra() {}\n",
+        "crates/x/tests/it.rs": "#[test]\nfn integration() {}\n",
+        "crates/x/tests/data/second.txt": "more\n",
+    }
+    assert supported(repo, tests_bazel, head) == [UNPROVED]
+
+
+def test_tests_still_fails_a_changed_test_function_among_helpers(repo: Repo, tests_bazel: BranchBazel) -> None:
+    head = {"crates/x/src/lib.rs": HELPED.replace("assert_eq!(one(), helper());", "assert!(true);")}
+    assert supported(repo, tests_bazel, head) == ["crates/x/src/lib.rs: the existing test old is changed or gone"]
+
+
+def test_tests_says_only_that_a_new_test_did_not_run(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    gate_ = gate.Gate(repo.root)
+    monkeypatch.setattr(gate_, "_listing_at", lambda rev: ({UNIT}, {f"{UNIT}::old"}, set()))
+    monkeypatch.setattr(gate_, "_listing", lambda *flags: ({UNIT}, {f"{UNIT}::old", f"{UNIT}::new"}, set()))
+    monkeypatch.setattr(gate_, "_run_tests", lambda *flags: {f"{UNIT}::old": "ok"})
+    problems, new = gate_._tests_rust("base")
+    assert (problems, new) == ([f"Rust: the test {UNIT}::new is listed but did not run"], [f"{UNIT}::new"])

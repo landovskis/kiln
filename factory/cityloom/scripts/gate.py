@@ -63,13 +63,17 @@ files only a `#[cfg(test)] mod` declares; no file that decides what a check runs
 files, `RESOLVED_CHECKS`, every `BUILD.bazel` and `.bzl` file, `MODULE.bazel`, `.bazelrc`, `third_party/`), no
 documentation, and no browser test (`tests/e2e/`: the flow cannot prove those yet); `TESTS_FLOW_FILES` is empty, so a file
 that is none of those is refused. Rule 2: every Rust test of the base is in the head with the same text, attributes
-included. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
+included; so is every other item of the test code the base has (the helpers of a `#[cfg(test)]` module, split item by item
+with `rust_text.item_end`, and the whole of a test file such as `tests.rs` or `tests/support/mod.rs`: `support_chunks`),
+as written, and no file of a test folder that is not Rust (golden files, fixtures) is changed or removed; items and files
+may be added. Rules 3 and 4: the new tests are the listing of HEAD less the base's (`_listing_at`, `_listing`), every test
 passes built as the green gate builds it (`--config=ci`), none of the base's is gone or newly ignored, a new one that is
 ignored or did not run fails, and `scripts/ci/bazel_complete.py`, `just format-check` and the version line (the base's)
 pass; a branch with no new test fails. Rules 1 and 2 are judged from the history alone, so a failure of them runs no
-Bazel. The proof by faults (`--proved <sha>` keeps the proof made at that head over a rebase that changed nothing it
-rests on; `--brief` leaves the faults out of what is printed, and `--report <file>` keeps the whole) is `_prove_native`'s,
-not built yet.
+Bazel. The plan's faults (`--faults`) are read first: one that is missing or malformed refuses (exit 2). The proof by
+faults (`--proved <sha>` keeps the proof made at that head over a rebase that changed nothing it rests on; `--brief`
+leaves the faults out of what is printed, and `--report <file>` keeps the whole) is `_prove_native`'s, and is the only way
+to pass: until it is built it fails every branch that holds rules 1 to 4, with the new tests named.
 
 The faults check is the tests flow's, before its plan is posted (it has no base): every file, function and Fluent message
 the plan's `## Faults` (faults.py has the shape) names is there and yields a fault, and the entries are no more than
@@ -229,6 +233,16 @@ TESTS_FLOW_CHECKS = tuple(p for p in GUARDED if p not in TEST_FILES) + RESOLVED_
     "*.bzl",
     "*.bazelrc",
     "**/*.bazelrc",
+    # Bazel's files under their other names, wherever a test may add files: a BUILD file in a folder of tests makes a
+    # package of it, and the parent's glob then drops what the folder held.
+    "BUILD",
+    "WORKSPACE",
+    "WORKSPACE.bazel",
+    "**/BUILD",
+    "**/WORKSPACE",
+    "**/WORKSPACE.bazel",
+    "**/REPO.bazel",
+    "**/MODULE.bazel",
 )
 
 # The faults check: cargo-mutants, pinned (kiln-runtime's DEFAULT_SETUP installs this version, and must keep matching it)
@@ -320,6 +334,70 @@ def without_test_code(src: str) -> str:
 
 def _squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+_MOD = re.compile(r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
+
+
+def _mod_open(src: str, mask: List[bool], start: int, end: int) -> Optional[int]:
+    """For an item at `start` (attributes and comments, then the item) that is `mod name { … }`, where its body starts."""
+    pos = start
+    while pos < end:
+        if src[pos].isspace():
+            pos += 1
+        elif not mask[pos] and src[pos] in "/":  # a comment
+            while pos < end and not mask[pos]:
+                pos += 1
+        elif src.startswith("#[", pos):
+            depth, pos = 0, pos + 1
+            while pos < end:
+                if mask[pos] and src[pos] in "[]":
+                    depth += 1 if src[pos] == "[" else -1
+                pos += 1
+                if depth == 0:
+                    break
+        else:
+            break
+    found = _MOD.match(src, pos)
+    return found.end() if found and found.end() <= end else None
+
+
+def _is_test_function(chunk: str) -> bool:
+    """Whether a chunk is a test function alone (rule 2 holds those), with no code before it."""
+    found = test_functions(chunk)
+    if not found:
+        return False
+    text = found[0][1]
+    head = chunk[: chunk.rfind(text)] if text in chunk else chunk
+    return chunk.rstrip().endswith(text.rstrip()) and not any(c for c, m in zip(head, code_mask(head)) if m and not c.isspace())
+
+
+def support_chunks(src: str, whole: bool) -> List[str]:
+    """What the tests of a file stand on: the items of its test code that are not test functions, each as written, with
+    the attributes and comments above it, and the line of each `mod` whose body is split in turn. The test code is the
+    whole file when `whole`, else its `#[cfg(test)]` items (`test_items`)."""
+    mask = code_mask(src)
+    chunks: List[str] = []
+
+    def split(a: int, b: int) -> None:
+        pos = a
+        while True:
+            while pos < b and src[pos].isspace():
+                pos += 1
+            if pos >= b:
+                return
+            end = min(item_end(src, mask, pos), b)
+            body = _mod_open(src, mask, pos, end)
+            if body is not None and src[end - 1] == "}":
+                chunks.append(src[pos:body].strip())
+                split(body, end - 1)
+            elif not _is_test_function(src[pos:end]) and src[pos:end].strip() not in ("", ";"):  # `;` after a `}` is no item
+                chunks.append(src[pos:end].strip())
+            pos = end
+
+    for a, b in [(0, len(src))] if whole else test_items(src, mask):
+        split(a, b)
+    return chunks
 
 
 # ---- Playwright's output --------------------------------------------------------------------------------------------
@@ -1287,10 +1365,7 @@ class Gate:
         """The plan's faults against a checkout, before the plan is posted: every file, function and message there, each
         entry yielding a fault, no more entries than the limit. Builds nothing. The stub workspace that lists Rust's faults
         is written in `scratch` (a temporary folder when None); `lister` stands in for cargo-mutants."""
-        try:
-            spec = fl.read_spec(Path(faults_file).read_text(encoding="utf-8"))
-        except (OSError, fl.SpecError) as why:
-            raise Refused(f"the plan's faults: {why}") from None
+        spec = self._spec(faults_file)
         binary = self._mutants_ready() if spec.get("rust") else None
         with tempfile.TemporaryDirectory(prefix="faults-") if scratch is None else nullcontext(scratch) as folder:
             if lister is None and binary is not None:
@@ -1351,14 +1426,29 @@ class Gate:
         problems = []
         for path in sorted(changed):
             before = self._show(base, path)
-            if before is None or not path.endswith(".rs"):
+            if before is None:
                 continue
-            left = Counter(text for _, text in test_functions(self._show(head, path) or ""))
+            if not path.endswith(".rs"):
+                # What an old test reads from a test folder (golden files, fixtures) is as much its own as its text.
+                if is_test_file(path) and not is_tests_flow_check(path):
+                    problems.append(f"{path}: an existing test fixture is changed or gone")
+                continue
+            after = self._show(head, path) or ""
+            left = Counter(text for _, text in test_functions(after))
             for name, text in test_functions(before):
                 if left[text]:
                     left[text] -= 1
                 else:
                     problems.append(f"{path}: the existing test {name} is changed or gone")
+            # And what they call: the helpers of a test module, the whole of a file only tests compile. Added ones are
+            # let through, an old one must be there as it was.
+            whole = is_test_file(path) or self._declared_for_tests(base, path)
+            kept = Counter(support_chunks(after, whole))
+            for chunk in support_chunks(before, whole):
+                if kept[chunk]:
+                    kept[chunk] -= 1
+                else:
+                    problems.append(f"{path}: the existing test helper `{_squash(chunk)[:60]}` is changed or gone")
         return problems
 
     def _tests_rust(self, base: str) -> Tuple[List[str], List[str]]:
@@ -1374,12 +1464,14 @@ class Gate:
         unnamed = {name for name in results if name.endswith(f"::{ITSELF}")}
         problems += _unlike_listing(names, results, unnamed)
         new = sorted(names - names_base)
-        # A new test that did not run or ran ignored proves nothing; one that failed is said above.
-        problems += [f"Rust: the new test {name} is ignored" for name in new if results.get(name) not in _PASSED | _FAILED]
+        # A new test that ran ignored proves nothing (one that did not run is `_unlike_listing`'s, one that failed is said above).
+        problems += [f"Rust: the new test {name} is ignored" for name in new if name in results and results[name] not in _PASSED | _FAILED]
         return problems, new
 
     def tests(self, base: str, faults_file: Path, proved: Optional[str] = None, brief: bool = False) -> Report:
-        """The tests flow's gate, rules 1 to 4. `faults_file` and `proved` are the proof's (`_prove_native`)."""
+        """The tests flow's gate: rules 1 to 4, then the proof (`_prove_native`). The plan's faults are read first, so that
+        a plan that is missing or malformed refuses at once. It passes only with a proof."""
+        spec = self._spec(faults_file)
         self._ready()
         base, head = self.git("rev-parse", base), self.git("rev-parse", "HEAD")
         if base == head or not self._is_ancestor(base, head):
@@ -1411,12 +1503,22 @@ class Gate:
         if report.problems:
             return report
         report.new_tests = new
+        self._prove_native(new, report, spec, proved)
         return report.brief() if brief else report
 
-    def _prove_native(self, *_: object) -> None:
-        """The proof step (the next task's): the faults of the plan, each run against the new tests. Not called yet, so
-        that a head that passes rules 1 to 4 is not taken for a proved one: `tests` hands the new tests back unproved."""
-        raise NotImplementedError("the tests gate's proof by faults is not built yet")
+    def _prove_native(self, new: List[str], report: Report, spec: dict, proved: Optional[str]) -> None:
+        """The proof step: each new test must catch a fault of the plan (`spec`, `faults.read_spec`), the faults run
+        against it; `proved` is the head an earlier proof was made at. It adds to `report` what it finds: its problems
+        (a new test that catches none, a fault that cannot run) and its notes (`report.proof`). `tests` always calls it
+        once rules 1 to 4 hold, so that nothing passes without a proof: until it is built it fails them all."""
+        report.problems.append("the proof by faults is not built yet: the new tests are unproved")
+
+    def _spec(self, faults_file: Path) -> dict:
+        """The faults of a plan, or a refusal: a file that is not there, not JSON or not a plan's faults."""
+        try:
+            return fl.read_spec(Path(faults_file).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, fl.SpecError) as why:
+            raise Refused(f"the plan's faults: {why}") from None
 
     def _show(self, rev: str, path: str) -> Optional[str]:
         shown = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=self.repo, capture_output=True, text=True)
