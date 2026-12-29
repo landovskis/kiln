@@ -835,8 +835,9 @@ impl Pass<'_, '_> {
                 return AfterRed::HandBackAll;
             }
         };
-        let everything_is_handed_back = matches!(&step, BisectStep::Done { culprits } if !searched && *culprits == group);
-        if !everything_is_handed_back
+        // Only a split marks the closed PR: the last red run of a search holds only what is handed back, so the recovery
+        // of a lost report may finish a hand-back that failed.
+        if matches!(step, BisectStep::Dispatch(_))
             && let Some(b) = closed
             && let Err(e) = store.note_bisected(b)
         {
@@ -910,7 +911,17 @@ impl Pass<'_, '_> {
     ) -> Result<(), String> {
         let why = format!("the {max} runs of the search for the work item that breaks CI were spent without finding it");
         let reason = if red_text.is_empty() { why.clone() } else { format!("{red_text}\nBisect: {why}") };
-        let mut handed = Vec::new();
+        // The stop first: a hand-back that fails must not leave the line open.
+        if let Some(store) = self.env.store {
+            let stop = Stop {
+                step: "bisect".to_string(),
+                why,
+                state_left: format!("handing back: {}", prs.iter().map(|p| format!("#{p}")).collect::<Vec<_>>().join(", ")),
+            };
+            if let Some(note) = note_stop(store, &stop, (origin != 0).then_some(origin), None, self.env.now) {
+                self.r.notes.push(note);
+            }
+        }
         for pr in prs {
             let issue = known
                 .iter()
@@ -920,15 +931,8 @@ impl Pass<'_, '_> {
             match issue {
                 Some(id) => {
                     self.hand_back(&id, "red", &reason, url)?;
-                    handed.push(format!("#{pr}"));
                 }
                 None => self.r.notes.push(format!("#{pr} has no issue that is approved now: nothing handed back")),
-            }
-        }
-        if let Some(store) = self.env.store {
-            let stop = Stop { step: "bisect".to_string(), why, state_left: format!("handed back: {}", handed.join(", ")) };
-            if let Some(note) = note_stop(store, &stop, (origin != 0).then_some(origin), None, self.env.now) {
-                self.r.notes.push(note);
             }
         }
         Ok(())
@@ -2231,6 +2235,47 @@ mod tests {
         let stop = store.open_stop().unwrap().expect("a stop is recorded");
         assert_eq!(stop.step, "bisect");
         assert_eq!(store.bisect_state().unwrap(), None);
+    }
+
+    #[test]
+    fn a_failed_hand_back_at_the_end_of_a_search_still_leaves_the_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11, 12, 13], 50)).unwrap();
+        let w = four();
+        *w.progress.borrow_mut() = red_of(&[1, 2]);
+        w.fail_write.set(Some(0));
+        let r = run_with_cfg(with_max_runs(1), &w, Some(&store), false);
+        assert!(!r.errors.is_empty(), "the failed write is reported");
+        assert_eq!(store.open_stop().unwrap().expect("the stop is recorded before the hand-backs").step, "bisect");
+        // A rerun does not stack a second stop or a second hand-back comment on what was done.
+        w.fail_write.set(None);
+        run_with_cfg(with_max_runs(1), &w, Some(&store), false);
+        let comments = writes(&w).iter().filter(|x| x.starts_with("comment CLM-1:")).count();
+        assert!(comments <= 1, "{:?}", writes(&w));
+    }
+
+    #[test]
+    fn a_culprit_whose_hand_back_failed_is_handed_back_by_the_recovery_of_the_next_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(&dir);
+        store.save_bisect(&crate::merge::bisect::start(&[10, 11], 50)).unwrap();
+        let w = two();
+        *w.progress.borrow_mut() = red_of(&[1]);
+        // The label is written, the comment fails.
+        w.fail_write.set(Some(1));
+        let r = run_with(&w, Some(&store), false);
+        assert!(!r.errors.is_empty());
+        assert!(!store.was_bisected(50).unwrap(), "the last red run of a search is not marked");
+        assert_eq!(store.bisect_state().unwrap(), None);
+        // The next pass finds the closed integration PR with its branch kept.
+        w.fail_write.set(None);
+        *w.kept.borrow_mut() = Ok(vec!["integration/x".into()]);
+        let lines = vec![BatchLine { pr: 10, head: World::head(1), issue: Some("CLM-1".into()), level: "patch".into() }];
+        w.closed.borrow_mut().insert("integration/x".into(), vec![ClosedBatch { number: 50, url: url(50), bot: true, lines }]);
+        *w.progress.borrow_mut() = Progress::Idle { why: "x".into() };
+        run_with(&w, Some(&store), false);
+        assert!(writes(&w).iter().any(|x| x.starts_with("comment CLM-1: **Factory \u{b7} handed back**")), "{:?}", writes(&w));
     }
 
     #[test]
