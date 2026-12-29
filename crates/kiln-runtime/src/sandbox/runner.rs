@@ -497,9 +497,18 @@ fn run_with(
     run
 }
 
-/// How the reason of a station refused because its work item has spent its token cap begins. The implement loop knows it by
-/// this, and hands the work item back.
-pub(crate) const BUDGET_REFUSED: &str = "REFUSED budget: ";
+/// How the reason of a station refused because its work item has spent its token cap begins; `budget_hand_back` knows it by this.
+const BUDGET_REFUSED: &str = "REFUSED budget: ";
+/// The text of the hand-back of a work item whose station was refused for its token cap: the reason `budget` alone on the first
+/// line (`metrics` groups hand-backs by it), then what happened and how a person lifts the cap. `None` for any other failure,
+/// the unreadable count included. `what` names the station, as `ask`'s do.
+pub(crate) fn budget_hand_back(why: &str, what: &str) -> Option<String> {
+    let detail = why.strip_prefix(BUDGET_REFUSED)?;
+    Some(format!(
+        "budget\n\nThe {what} was not started: {detail}. The cap counts the tokens a work item spends over its whole life. Raise `[budget] max_tokens_per_work_item` in Kiln's configuration to let it go on."
+    ))
+}
+
 /// How the reason of a station refused because the tokens its work item has spent cannot be read begins. It also begins
 /// `REFUSED budget`, but the work item is not handed back: nothing says it is over, and the next pass reads again.
 const BUDGET_UNREADABLE: &str = "REFUSED budget unreadable: ";

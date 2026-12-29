@@ -100,7 +100,8 @@ impl Usage {
 
     pub fn add(&self, caller: &Caller, container: &str, requests: u64, tokens: u64, now: i64) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(work_item) = &caller.work_item {
+        // A request that spent nothing makes no entry: the totals are kept for good, so none is made for nothing.
+        if let Some(work_item) = caller.work_item.as_ref().filter(|_| tokens > 0) {
             let total = state.work_items.entry(work_item.clone()).or_default();
             *total = total.saturating_add(tokens);
         }
@@ -293,6 +294,19 @@ mod tests {
         assert_eq!(usage.work_item_total(""), 0);
         let file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(file["work_items"], serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_request_that_spent_no_tokens_makes_no_total() {
+        let d = dir();
+        let path = d.path().join("usage.json");
+        let usage = Usage::open(&path, NOW).unwrap();
+        usage.add(&Caller::gate("WI-12", "red"), "kiln-gate-a", 1, 0, NOW);
+        let file: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["work_items"], serde_json::json!({}));
+        assert_eq!(usage.work_item_total("WI-12"), 0);
+        usage.add(&Caller::gate("WI-12", "red"), "kiln-gate-a", 1, 4, NOW);
+        assert_eq!(usage.work_item_total("WI-12"), 4);
     }
 
     fn fs_mode(path: &Path) -> u32 {

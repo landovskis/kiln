@@ -14,6 +14,7 @@ use crate::intake::plan_check::{Reply as PlanReply, check_plan, has_browser_test
 use crate::intake::plan_repo::{plan_repo, plan_repo_for};
 use crate::intake::queue_rules::QueueConfig;
 use crate::intake::triage::{Flow, TRIAGE_SCHEMA, TriageResult, Verdict, validate};
+use crate::sandbox::runner::budget_hand_back;
 use kiln_core::claude::redact;
 use kiln_core::facts::{IssueFacts, IssueKey};
 use kiln_core::place::{Place, place};
@@ -115,7 +116,14 @@ pub fn triage_issue(env: &IntakeEnv, taken: &Taken) -> TriageEnd {
     let mut verdict = None;
     for _ in 0..2 {
         match env.stations.triage(&issue) {
-            Reply::Failed(reason) | Reply::Bad(reason) | Reply::Wasted(reason) => return TriageEnd::Failed(reason),
+            // A work item over its token cap is handed back, as every other one only a person can move on.
+            Reply::Failed(reason) => {
+                return match budget_hand_back(&reason, "triage station") {
+                    Some(text) => hand_back(env, taken, &env.cfg.needs_review_label, &text),
+                    None => TriageEnd::Failed(reason),
+                };
+            }
+            Reply::Bad(reason) | Reply::Wasted(reason) => return TriageEnd::Failed(reason),
             Reply::Stop(stop) => return TriageEnd::Stop(stop),
             Reply::Done(Some(r)) => {
                 verdict = Some(r);
@@ -337,14 +345,21 @@ pub fn plan_issue(env: &IntakeEnv, identifier: &str, flow: Flow, texts: &TriageT
     }
     let mut returned_with: Option<String> = None;
     for attempt in 0..2 {
-        let reply = match env.stations.plan(&issue, texts, flow, returned_with.as_deref()) {
-            Reply::Failed(reason) | Reply::Bad(reason) | Reply::Wasted(reason) => return PlanEnd::Failed(reason),
-            Reply::Stop(stop) => return PlanEnd::Stop(stop),
-            Reply::Done(reply) => redact(&reply, env.secrets),
-        };
         let hand = |label: &str, text: &str| match write_hand_back(env, identifier, "plan", label, text, false) {
             Ok(text) => PlanEnd::HandedBack(text),
             Err(reason) => PlanEnd::Failed(reason),
+        };
+        let reply = match env.stations.plan(&issue, texts, flow, returned_with.as_deref()) {
+            // A work item over its token cap is handed back, as every other one only a person can move on.
+            Reply::Failed(reason) => {
+                return match budget_hand_back(&reason, "planner") {
+                    Some(text) => hand(&env.cfg.needs_review_label, &text),
+                    None => PlanEnd::Failed(reason),
+                };
+            }
+            Reply::Bad(reason) | Reply::Wasted(reason) => return PlanEnd::Failed(reason),
+            Reply::Stop(stop) => return PlanEnd::Stop(stop),
+            Reply::Done(reply) => redact(&reply, env.secrets),
         };
         match check_reply(env, flow, &reply) {
             Checked::Passed(plan) => return post_plan(env, identifier, &plan),
@@ -1427,6 +1442,20 @@ mod tests {
     }
 
     #[test]
+    fn a_triage_over_its_budget_hands_the_issue_back_with_the_reason_budget() {
+        let got = run(vec![Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())]);
+        let TriageEnd::HandedBack(text) = &got.end else { panic!("{:?}", got.end) };
+        assert!(text.starts_with("budget\n\n") && text.contains("1200 tokens"), "{text}");
+        // As every hand-back: the label that keeps the issue out of the queue, and the record.
+        assert!(got.writes.contains(&"label CLM-7 S-needs-review".to_string()), "{:?}", got.writes);
+        assert!(got.writes.contains(&format!("comment CLM-7 {}", handed_back("triage", text))), "{:?}", got.writes);
+        // A count that cannot be read is no verdict on the work item: nothing is written.
+        let got = run(vec![Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into())]);
+        assert!(got.writes.is_empty(), "{:?}", got.writes);
+        assert_eq!(got.end, TriageEnd::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    }
+
+    #[test]
     fn a_failed_station_writes_nothing() {
         let got = run(vec![Reply::Failed("the Claude usage limit was reached".into())]);
         assert!(got.writes.is_empty(), "{:?}", got.writes);
@@ -1956,6 +1985,25 @@ mod tests {
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.planner_calls.len(), 2);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+    }
+
+    #[test]
+    fn a_planner_over_its_budget_hands_the_issue_back_with_the_reason_budget() {
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())]);
+        let PlanEnd::HandedBack(text) = &got.end else { panic!("{:?}", got.end) };
+        assert!(text.starts_with("budget\n\n") && text.contains("1200 tokens"), "{text}");
+        assert_eq!(got.writes, ["label CLM-7 S-needs-review".to_string(), format!("comment CLM-7 {}", handed_back("plan", text))]);
+        // Not on the planner's second ask only: the same on a return with the problems.
+        let got = plan_run(
+            issue(vec![]),
+            Flow::Code,
+            vec![plan_ok("nope"), Reply::Failed("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000".into())],
+        );
+        assert!(matches!(got.end, PlanEnd::HandedBack(_)), "{:?}", got.end);
+        // An unreadable count is an ordinary failure.
+        let got = plan_run(issue(vec![]), Flow::Code, vec![Reply::Failed("REFUSED budget unreadable: x".into())]);
+        assert_eq!(got.end, PlanEnd::Failed("REFUSED budget unreadable: x".into()));
+        assert!(got.writes.is_empty());
     }
 
     #[test]

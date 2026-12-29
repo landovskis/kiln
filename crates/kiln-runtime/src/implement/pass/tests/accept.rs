@@ -315,6 +315,25 @@ fn no_reply_posts_judging_void_and_hands_back() {
 }
 
 #[test]
+fn a_product_owner_over_its_budget_hands_back_with_the_reason_budget_and_an_unreadable_count_does_not() {
+    let rig = eligible();
+    rig.w.s.borrow_mut().owners.push_back(Reply::Failed("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000".into()));
+    let said = ready(&rig);
+    assert!(said.starts_with("handed back: "), "{said}");
+    assert_eq!(writes(&rig)[..2], [judging(), format!("comment **Factory \u{b7} judging void** `{}`", head())]);
+    let text = handed_back_text(&rig);
+    assert_eq!(text.lines().nth(2), Some("budget"), "{text}");
+    assert!(text.contains("1200 tokens"), "{text}");
+
+    let rig = eligible();
+    rig.w.s.borrow_mut().owners.push_back(Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    ready(&rig);
+    let text = handed_back_text(&rig);
+    assert_ne!(text.lines().nth(2), Some("budget"), "{text}");
+    assert!(text.contains("gave no reply"), "{text}");
+}
+
+#[test]
 fn an_interrupted_judging_is_voided_and_the_pass_stops() {
     let rig = eligible();
     let stop = kiln_core::task::Stop { phrase: "the Claude usage limit was reached", detail: "x".into() };

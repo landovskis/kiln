@@ -317,6 +317,14 @@ pub fn run_metrics(args: &LoopArgs, out: &mut dyn Write, err: &mut dyn Write) ->
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_hand_back_over_the_budget_is_grouped_under_the_reason_budget() {
+        let text = crate::sandbox::runner::budget_hand_back("REFUSED budget: CLM-7 has spent 1200 tokens, and its cap is 1000", "writer").unwrap();
+        for station in ["triage", "plan", "implement"] {
+            assert_eq!(reason_of(&crate::intake::intake_text::handed_back(station, &text)), "budget", "{station}");
+        }
+    }
+
     use super::super::rules::month_of;
     use super::*;
     use kiln_core::history::{Actor, ActorKind};
