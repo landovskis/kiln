@@ -892,8 +892,9 @@ mod tests {
                 title: "t".into(),
                 project_id: "p".into(),
                 reasons: "r".into(),
+                existing: None,
             },
-            Action::CloseWithFix { identifier: "CLM-5".into(), branch: "b5".into(), merge_sha: "def".into(), fix: "CLM-9".into() },
+            Action::CloseWithFix { identifier: "CLM-5".into(), branch: "b5".into(), merge_sha: "def".into(), fix: "CLM-9".into(), url: "u".into() },
         ];
         let (text, ok) = render_pass(&pass(actions.clone(), &[], &[]), true);
         assert!(ok);

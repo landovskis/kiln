@@ -15,7 +15,7 @@ use std::time::Duration;
 use crate::merge::gates::{ChecksVerdict, ConflictOutcome, Gate, LevelOutcome, PrFacts, gate, judge_checks};
 use crate::merge::plan::{
     ApprovedPr, ClosedBatch, Dispatch, HandBack, IssueView, MergedBatch, MergedIssue, MissingRecord, OpenIntegration, PostsubmitRun, decide_dispatch,
-    deploy_clear, handed_back_merge_body, merged_record_body, missing_records, red_hand_backs,
+    deploy_clear, handed_back_merge_body, merged_issue_of, merged_record_body, missing_records, red_hand_backs,
 };
 use kiln_core::approval::{Approval, Review, Wait, approval};
 use kiln_core::claude::redact;
@@ -457,16 +457,8 @@ impl Pass<'_, '_> {
         let cfg = self.env.cfg;
         let mut merged: Vec<MergedIssue> = Vec::new();
         for i in issues {
-            let has_merged = issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Merged { .. }));
             let just_posted = posted.contains(&i.view.identifier);
-            if has_merged || just_posted {
-                merged.push(MergedIssue {
-                    issue: i.view.identifier.clone(),
-                    // A record posted now is for a batch whose deploy has not been recorded.
-                    deployed: !just_posted && issue_in(&i.view.records, &self.trust, |k| matches!(k, RecordKind::Deployed { .. })),
-                    deploy_failed: i.view.labels.contains(&cfg.deploy_failed_label),
-                });
-            }
+            merged.extend(merged_issue_of(&i.view.identifier, &i.view.records, &i.view.labels, &self.trust, &cfg.deploy_failed_label, just_posted));
         }
         let run = match self.env.reads.postsubmit_latest() {
             Ok(r) => Some(PostsubmitRun { status: r.status, conclusion: r.conclusion }),

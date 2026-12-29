@@ -24,6 +24,7 @@ pub(crate) enum Write {
     MoveToWorking,
     FileFix,
     PostFixRecord,
+    RemoveFailedLabel,
 }
 
 impl Write {
@@ -38,6 +39,7 @@ impl Write {
             Write::MoveToWorking => "move to working",
             Write::FileFix => "file the fix",
             Write::PostFixRecord => "post the fix record",
+            Write::RemoveFailedLabel => "remove the deploy-failed label",
         }
     }
 
@@ -53,6 +55,7 @@ impl Write {
             Write::MoveToWorking => format!("moved to {}", cfg.place.working),
             Write::FileFix => "filed the fix".to_string(),
             Write::PostFixRecord => "posted the fix record".to_string(),
+            Write::RemoveFailedLabel => format!("removed the label {}", cfg.deploy_failed_label),
         }
     }
 }
@@ -62,6 +65,10 @@ pub(crate) const DEPLOYED: &[Write] = &[Write::PostRecord, Write::MoveToDone, Wr
 pub(crate) const FINISHED: &[Write] = &[Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
 pub(crate) const HANDED_BACK: &[Write] = &[Write::LabelFailed, Write::PostHandedBack, Write::MoveToWorking];
 /// The fix of a failed deploy: filed once for the batch, then recorded on each of its work items.
+/// A batch whose fix is Done: the failure is cleared, the fix's own deploy is recorded on the work item (so the merge loop
+/// counts it deployed), and it is closed as any deployed one. The label goes first: a pass that stops after it is planned
+/// again, the label being gone is no obstacle, while a label left behind a posted record would never be seen again.
+pub(crate) const CLOSED_WITH_FIX: &[Write] = &[Write::RemoveFailedLabel, Write::PostRecord, Write::MoveToDone, Write::RemoveLabel, Write::RemoveWorktree];
 pub(crate) const FIX_FILED: &[Write] = &[Write::FileFix];
 pub(crate) const FIX_RECORDED: &[Write] = &[Write::PostFixRecord];
 
@@ -72,7 +79,11 @@ pub(crate) struct Filing<'w> {
     pub title: &'w str,
     pub description: &'w str,
     pub project_id: &'w str,
+    /// The fix a work item of the batch already records: not searched for, but related to the batch.
+    pub existing: Option<&'w str>,
     pub fix: Option<String>,
+    /// The work items of the batch the fix could not be related to.
+    pub unrelated: Vec<String>,
 }
 
 /// One issue's action: the ports to write through and what the pass knows is written.
@@ -125,6 +136,7 @@ impl<'w> Task<Cx<'w>> for WriteTask {
             Write::RemoveWorktree => w.worktrees.remove(id, cx.branch),
             Write::LabelFailed => w.issues.add_label(id, &cfg.deploy_failed_label),
             Write::MoveToWorking => w.issues.set_state(id, &cfg.place.working),
+            Write::RemoveFailedLabel => w.issues.remove_label(id, &cfg.deploy_failed_label),
             // Made below, which needs the context whole.
             Write::FileFix => Ok(()),
         };
@@ -143,26 +155,43 @@ impl<'w> Task<Cx<'w>> for WriteTask {
     }
 }
 
-/// Files the batch's fix unless the first of its work items already has it, and keeps its identifier. The Urgent priority
-/// and the intake state are the point: the fix goes through the whole line like any work item.
+/// Files the batch's fix unless the batch already records it or the first of its work items has it, relates it to the batch,
+/// and keeps its identifier, even when a relation fails (the record on the work items is what stops a second filing). The
+/// Urgent priority and the intake state are the point: the fix goes through the whole line like any work item.
 fn file_fix(cx: &mut Cx<'_>) -> Result<String, SourceError> {
     let (creator, cfg) = (cx.w.creator, cx.cfg);
     let filing = cx.filing.as_mut().ok_or_else(|| SourceError::Malformed("no fix to file".to_string()))?;
     let first = filing.batch.first().ok_or_else(|| SourceError::Malformed("a fix needs a work item to relate to".to_string()))?;
-    let fix = match creator.find_filed(first, filing.title)? {
-        Some(fix) => fix,
-        None => creator.create_fix(&FixRequest {
-            team: &cfg.linear_team,
-            project_id: filing.project_id,
-            state: &cfg.place.intake,
-            title: filing.title,
-            description: filing.description,
-            related_to: filing.batch,
-            priority: URGENT,
-        })?,
+    let found = match filing.existing {
+        Some(fix) => Some(fix.to_string()),
+        None => creator.find_filed(first, filing.title)?,
+    };
+    let (fix, unrelated) = match found {
+        Some(fix) => {
+            filing.fix = Some(fix.clone());
+            let unrelated = creator.relate_fix(&fix, filing.batch)?;
+            (fix, unrelated)
+        }
+        None => {
+            let filed = creator.create_fix(&FixRequest {
+                team: &cfg.linear_team,
+                project_id: filing.project_id,
+                state: &cfg.place.intake,
+                title: filing.title,
+                description: filing.description,
+                related_to: filing.batch,
+                priority: URGENT,
+            })?;
+            (filed.identifier, filed.unrelated)
+        }
     };
     filing.fix = Some(fix.clone());
-    Ok(fix)
+    filing.unrelated = unrelated.iter().map(|(item, _)| item.clone()).collect();
+    if unrelated.is_empty() {
+        return Ok(fix);
+    }
+    let named: Vec<String> = unrelated.iter().map(|(item, why)| format!("{item} ({why})")).collect();
+    Err(SourceError::Malformed(format!("{fix} is filed but not related to {}", named.join(", "))))
 }
 
 /// The tracker's priority number of Urgent.
@@ -236,7 +265,10 @@ mod tests {
         fn find_filed(&self, _: &str, _: &str) -> Result<Option<String>, SourceError> {
             unreachable!()
         }
-        fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<String, SourceError> {
+        fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+            unreachable!()
+        }
+        fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {
             unreachable!()
         }
     }

@@ -179,6 +179,14 @@ pub struct FixRequest<'a> {
     pub priority: u8,
 }
 
+/// A fix filed, and the work items it could not be related to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixFiled {
+    pub identifier: String,
+    /// Each work item the relation to failed, with why. The fix exists all the same.
+    pub unrelated: Vec<(String, String)>,
+}
+
 /// Files a bug found while building a work item, in the team's Triage, related to that work item; and a fix for a failed
 /// deploy, in the intake state.
 pub trait WorkItemCreator {
@@ -189,8 +197,11 @@ pub trait WorkItemCreator {
     /// The identifier of the bug of that title Kiln already filed for `related_to`, if any.
     fn find_filed(&self, related_to: &str, title: &str) -> Result<Option<String>, SourceError>;
     /// Files the work item in `req.state` with `req.priority` and relates it to every work item of `req.related_to`.
-    /// Returns its identifier. A failure to relate, after the work item was created, is an error naming it.
-    fn create_fix(&self, req: &FixRequest) -> Result<String, SourceError>;
+    /// An error means nothing was created. A relation that failed after the work item was created does not undo it: the
+    /// work item is answered, with the relations that failed.
+    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError>;
+    /// Relates the fix to each of `related_to` it is not yet related to; the relations that failed, each with why.
+    fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError>;
 }
 
 /// Creates a work item the ideate loop proposes: in the named state of the team, in a project if one is given.
@@ -309,8 +320,11 @@ mod tests {
         fn find_filed(&self, _related_to: &str, _title: &str) -> Result<Option<String>, SourceError> {
             Ok(None)
         }
-        fn create_fix(&self, _req: &FixRequest) -> Result<String, SourceError> {
-            Ok("T-4".into())
+        fn create_fix(&self, _req: &FixRequest) -> Result<FixFiled, SourceError> {
+            Ok(FixFiled { identifier: "T-4".into(), unrelated: vec![] })
+        }
+        fn relate_fix(&self, _fix: &str, _related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+            Ok(vec![])
         }
     }
     impl ProposalWriter for Memory {

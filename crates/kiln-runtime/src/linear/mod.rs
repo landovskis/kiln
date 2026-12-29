@@ -34,13 +34,15 @@ pub struct LinearClient {
     repo: String,
     /// The name of the team's Triage state.
     triage_state: String,
+    /// The state Kiln files its fix work items in, besides Triage for bugs; set where fixes are filed.
+    fix_state: Option<String>,
     agent: ureq::Agent,
 }
 
 impl LinearClient {
     pub fn new(base_url: String, token: SecretString) -> LinearClient {
         let agent: ureq::Agent = crate::shared::tls::trusted(ureq::Agent::config_builder()).timeout_global(Some(Duration::from_secs(30))).build().into();
-        LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), agent }
+        LinearClient { base_url, token, repo: String::new(), triage_state: "Triage".to_string(), fix_state: None, agent }
     }
 
     /// The repository the issues belong to; it keys what is saved.
@@ -53,6 +55,17 @@ impl LinearClient {
     pub fn with_triage_state(mut self, name: String) -> LinearClient {
         self.triage_state = name;
         self
+    }
+
+    /// The state the fix work items are filed in, so a fix whose relation failed is found again there.
+    pub fn with_fix_state(mut self, name: String) -> LinearClient {
+        self.fix_state = Some(name);
+        self
+    }
+
+    /// The states a work item Kiln filed and did not relate may be in.
+    pub(crate) fn filed_states(&self) -> Vec<&str> {
+        std::iter::once(self.triage_state.as_str()).chain(self.fix_state.as_deref()).collect()
     }
 
     pub(crate) fn triage_state(&self) -> &str {

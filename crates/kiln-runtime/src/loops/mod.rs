@@ -498,7 +498,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
+    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone());
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
     let (_lock, store) = if dry_run {

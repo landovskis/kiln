@@ -312,6 +312,23 @@ pub struct MergedIssue {
     pub issue: String,
     pub deployed: bool,
     pub deploy_failed: bool,
+    /// A deploy failure a person cleared: the issue has a trusted deploy hand-back record and no longer the label. It is
+    /// not a merge waiting for its deploy; its own deploy is judged again by the deploy loop, and the batch behind it may
+    /// merge, which is what carries a fix to `main`.
+    pub acknowledged: bool,
+}
+
+/// The issue as the deploy clause sees it, or `None` when it has no trusted `merged` record and no batch was just posted
+/// for it. A record posted now is for a batch whose deploy has not been recorded.
+pub fn merged_issue_of(issue: &str, records: &[Record], labels: &[String], trust: &Trust, deploy_failed_label: &str, just_posted: bool) -> Option<MergedIssue> {
+    let has = |pick: &dyn Fn(&RecordKind) -> bool| records.iter().any(|r| trust.counts(r) && pick(&r.kind));
+    if !(just_posted || has(&|k| matches!(k, RecordKind::Merged { .. }))) {
+        return None;
+    }
+    let deploy_failed = labels.iter().any(|l| l == deploy_failed_label);
+    let deployed = !just_posted && has(&|k| matches!(k, RecordKind::Deployed { .. }));
+    let handed_back = has(&|k| matches!(k, RecordKind::HandedBack { station } if station == "deploy"));
+    Some(MergedIssue { issue: issue.to_string(), deployed, deploy_failed, acknowledged: !just_posted && handed_back && !deploy_failed })
 }
 
 /// The newest Postsubmit run on the base branch.
@@ -329,7 +346,7 @@ pub fn deploy_clear(missing_records_done: bool, merged: &[MergedIssue], newest_p
     if let Some(m) = merged.iter().find(|m| m.deploy_failed) {
         return Err(format!("{} has a failed deploy waiting for a person", m.issue));
     }
-    if let Some(m) = merged.iter().find(|m| !m.deployed) {
+    if let Some(m) = merged.iter().find(|m| !m.deployed && !m.acknowledged) {
         return Err(format!("{} is merged and not yet deployed", m.issue));
     }
     match newest_postsubmit {
@@ -630,7 +647,7 @@ mod tests {
     }
 
     fn clear_merged() -> Vec<MergedIssue> {
-        vec![MergedIssue { issue: "CLM-1".into(), deployed: true, deploy_failed: false }]
+        vec![MergedIssue { issue: "CLM-1".into(), deployed: true, deploy_failed: false, acknowledged: false }]
     }
 
     fn green() -> PostsubmitRun {
@@ -650,10 +667,57 @@ mod tests {
 
     #[test]
     fn deploy_clear_fails_alone_on_an_undeployed_or_failed_merge() {
-        let undeployed = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false }];
+        let undeployed = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false, acknowledged: false }];
         assert!(deploy_clear(true, &undeployed, Some(&green())).unwrap_err().contains("CLM-1"));
-        let failed = [MergedIssue { issue: "CLM-2".into(), deployed: true, deploy_failed: true }];
+        let failed = [MergedIssue { issue: "CLM-2".into(), deployed: true, deploy_failed: true, acknowledged: false }];
         assert!(deploy_clear(true, &failed, Some(&green())).unwrap_err().contains("CLM-2"));
+    }
+
+    #[test]
+    fn an_acknowledged_failure_is_not_a_merge_waiting_for_its_deploy() {
+        let acknowledged = [MergedIssue { issue: "CLM-1".into(), deployed: false, deploy_failed: false, acknowledged: true }];
+        assert_eq!(deploy_clear(true, &acknowledged, Some(&green())), Ok(()));
+        // Still a failed deploy waiting for a person while the label is on, and the other conditions stand.
+        let labelled = [MergedIssue { deploy_failed: true, ..acknowledged[0].clone() }];
+        assert!(deploy_clear(true, &labelled, Some(&green())).unwrap_err().contains("CLM-1"));
+        assert!(deploy_clear(false, &acknowledged, Some(&green())).is_err());
+        let red = PostsubmitRun { status: "completed".into(), conclusion: Some("failure".into()) };
+        assert!(deploy_clear(true, &acknowledged, Some(&red)).is_err(), "main still has to be green");
+        assert!(deploy_clear(true, &acknowledged, None).is_err());
+    }
+
+    fn comment(id: &str, author: &str, body: &str) -> Comment {
+        Comment { id: id.into(), author: author.into(), created_at: 1, body: body.into() }
+    }
+
+    fn merged_of(comments: &[Comment], labels: &[&str], just_posted: bool) -> Option<MergedIssue> {
+        let records: Vec<Record> = comments.iter().filter_map(parse_record).collect();
+        let labels: Vec<String> = labels.iter().map(|l| l.to_string()).collect();
+        merged_issue_of("CLM-1", &records, &labels, &trust(), "S-deploy-failed", just_posted)
+    }
+
+    const MERGED_BODY: &str = "**Factory \u{b7} merged** https://github.com/o/r/pull/9 `abc1234` (batch https://github.com/o/r/pull/50, 0.1.0)";
+    const HANDED_BACK_DEPLOY: &str = "**Factory \u{b7} handed back** (deploy)\nFAILED: x";
+
+    #[test]
+    fn a_failure_a_person_cleared_is_acknowledged_and_only_then() {
+        let merged = comment("a", "alex", MERGED_BODY);
+        let handed = comment("b", "alex", HANDED_BACK_DEPLOY);
+        let ack = |m: Option<MergedIssue>| m.map(|m| (m.deployed, m.deploy_failed, m.acknowledged));
+        assert_eq!(ack(merged_of(&[merged.clone(), handed.clone()], &[], false)), Some((false, false, true)));
+        assert_eq!(ack(merged_of(&[merged.clone(), handed.clone()], &["S-deploy-failed"], false)), Some((false, true, false)), "the label is still on");
+        assert_eq!(
+            ack(merged_of(&[merged.clone(), comment("c", "stranger", HANDED_BACK_DEPLOY)], &[], false)),
+            Some((false, false, false)),
+            "an untrusted record"
+        );
+        assert_eq!(ack(merged_of(std::slice::from_ref(&merged), &[], false)), Some((false, false, false)), "no hand-back record");
+        let other_station = comment("d", "alex", "**Factory \u{b7} handed back** (merge)\nwhy");
+        assert_eq!(ack(merged_of(&[merged.clone(), other_station], &[], false)), Some((false, false, false)), "only a deploy hand-back");
+        assert_eq!(ack(merged_of(&[merged.clone(), handed.clone()], &[], true)), Some((false, false, false)), "a batch merged just now is not yet deployed");
+        let deployed = comment("e", "alex", "**Factory \u{b7} deployed** https://runs/1");
+        assert_eq!(ack(merged_of(&[merged, deployed], &[], false)), Some((true, false, false)));
+        assert_eq!(merged_of(&[], &[], false), None, "not merged");
     }
 
     #[test]

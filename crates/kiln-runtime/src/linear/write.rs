@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::linear::LinearClient;
 use crate::shared::source::SourceError;
-use kiln_core::tracker::FixRequest;
+use kiln_core::tracker::{FixFiled, FixRequest};
 pub use kiln_core::tracker::{ProposalWriter, WorkItemCreator as IssueCreator, WorkItemWriter as IssueWriter};
 
 /// A list of `{ id name }` nodes; `hasNextPage` is asked so a cut list is seen.
@@ -141,8 +141,8 @@ const BUG_PAGE: u32 = 50;
 const MAX_BUG_PAGES: usize = 10;
 /// A filing whose relation failed is found again within this window (an ISO duration, as Linear reads it).
 const ORPHAN_WINDOW: &str = "-P7D";
-const ORPHAN_BUG: &str = "query OrphanBug($team: ID!, $state: String!, $creator: ID!, $title: String!, $since: DateTimeOrDuration!, $after: String) { \
-     issues(first: 50, after: $after, filter: { team: { id: { eq: $team } }, state: { name: { eq: $state } }, creator: { id: { eq: $creator } }, \
+const ORPHAN_BUG: &str = "query OrphanBug($team: ID!, $states: [String!]!, $creator: ID!, $title: String!, $since: DateTimeOrDuration!, $after: String) { \
+     issues(first: 50, after: $after, filter: { team: { id: { eq: $team } }, state: { name: { in: $states } }, creator: { id: { eq: $creator } }, \
        title: { eq: $title }, createdAt: { gte: $since } }) { \
        nodes { id identifier title creator { id } state { name } team { id } relations(first: 1) { nodes { id } } inverseRelations(first: 1) { nodes { id } } } \
        pageInfo { hasNextPage endCursor } } }";
@@ -265,7 +265,7 @@ impl LinearClient {
             Some(t) => (t.source_id.clone(), t.team_id.clone()),
             None => (source_id, source_team),
         };
-        let vars = json!({ "team": team_id, "state": self.triage_state(), "creator": creator, "title": title, "since": ORPHAN_WINDOW });
+        let vars = json!({ "team": team_id, "states": self.filed_states(), "creator": creator, "title": title, "since": ORPHAN_WINDOW });
         let found = self.paged(ORPHAN_BUG, vars, "/issues", |_, page| {
             for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| SourceError::Malformed("issues: no nodes".to_string()))? {
                 let empty = |list: &str| -> Result<bool, SourceError> {
@@ -275,7 +275,7 @@ impl LinearClient {
                 let ours = text_at(node, "/title")? == title
                     && text_at(node, "/creator/id")? == creator
                     && text_at(node, "/team/id")? == team_id
-                    && text_at(node, "/state/name")? == self.triage_state();
+                    && self.filed_states().contains(&text_at(node, "/state/name")?);
                 if ours && empty("relations")? && empty("inverseRelations")? {
                     return Ok(Some((text_at(node, "/id")?.to_string(), text_at(node, "/identifier")?.to_string())));
                 }
@@ -335,6 +335,12 @@ impl LinearClient {
         let (id, identifier) = self.create_issue(target, project_id, title, description, None)?;
         self.relate_bug(&id, &identifier, &target.source_id, related_to, self.triage_state())?;
         Ok(identifier)
+    }
+
+    /// The id of the issue of that identifier.
+    fn issue_uuid(&self, identifier: &str) -> Result<String, SourceError> {
+        let data = self.query(ISSUE_ID, json!({ "id": identifier }))?;
+        data.pointer("/issue/id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| SourceError::Malformed(format!("no issue {identifier}")))
     }
 
     fn relate_bug(&self, bug_id: &str, bug: &str, source_id: &str, related_to: &str, state: &str) -> Result<(), SourceError> {
@@ -416,7 +422,7 @@ impl IssueCreator for LinearClient {
         self.create_in(&target, project_id, &title, &description, related_to)
     }
 
-    fn create_fix(&self, req: &FixRequest) -> Result<String, SourceError> {
+    fn create_fix(&self, req: &FixRequest) -> Result<FixFiled, SourceError> {
         let title = bug_title(req.title, self.secret())?;
         let description = bug_description(req.description, self.secret());
         let Some((first, others)) = req.related_to.split_first() else {
@@ -426,15 +432,45 @@ impl IssueCreator for LinearClient {
         let target = self.target_in(req.team, first, req.state)?;
         let mut sources = vec![(first.as_str(), target.source_id.clone())];
         for other in others {
-            let data = self.query(ISSUE_ID, json!({ "id": other }))?;
-            let id = data.pointer("/issue/id").and_then(Value::as_str).ok_or_else(|| SourceError::Malformed(format!("no issue {other}")))?;
-            sources.push((other.as_str(), id.to_string()));
+            sources.push((other.as_str(), self.issue_uuid(other)?));
         }
         let (id, identifier) = self.create_issue(&target, req.project_id, &title, &description, Some(req.priority))?;
-        for (related_to, source_id) in sources {
-            self.relate_bug(&id, &identifier, &source_id, related_to, req.state)?;
+        // A relation that fails does not undo the work item: it is answered, so that the caller can record it.
+        let unrelated = sources
+            .into_iter()
+            .filter_map(|(related_to, source_id)| {
+                self.relate_bug(&id, &identifier, &source_id, related_to, req.state).err().map(|e| (related_to.to_string(), e.to_string()))
+            })
+            .collect();
+        Ok(FixFiled { identifier, unrelated })
+    }
+
+    fn relate_fix(&self, fix: &str, related_to: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+        let mut fix_id = String::new();
+        let mut related: Vec<String> = Vec::new();
+        for (op, list, side) in [("BugRelations", "relations", "relatedIssue"), ("BugInverseRelations", "inverseRelations", "issue")] {
+            self.paged(&bug_relations(op, list, side), json!({ "id": fix }), &format!("/issue/{list}"), |data, page| {
+                if data.get("issue").is_none_or(Value::is_null) {
+                    return Err(SourceError::Malformed(format!("no issue {fix}")));
+                }
+                fix_id = text_at(data, "/issue/id")?.to_string();
+                for node in page.get("nodes").and_then(Value::as_array).ok_or_else(|| SourceError::Malformed(format!("{list}: no nodes")))? {
+                    if node.get("type").and_then(Value::as_str) == Some(RELATED) {
+                        let far = node.pointer(&format!("/{side}")).ok_or_else(|| SourceError::Malformed(format!("{list}: no {side}")))?;
+                        related.push(text_at(far, "/identifier")?.to_string());
+                    }
+                }
+                Ok(None::<()>)
+            })?;
         }
-        Ok(identifier)
+        let mut unrelated = Vec::new();
+        for item in related_to.iter().filter(|item| !related.contains(item)) {
+            let done = self.issue_uuid(item).and_then(|source_id| self.relate_bug(&fix_id, fix, &source_id, item, "its state"));
+            if let Err(e) = done {
+                unrelated.push((item.clone(), e.to_string()));
+            }
+        }
+        Ok(unrelated)
     }
 
     /// Searches in the source issue's team; `file_bug_once` searches in the team it files in.
@@ -715,6 +751,8 @@ mod filing_tests {
         /// (issue, related issue) of each relation created.
         relations: Vec<(String, String)>,
         fail_relation: bool,
+        /// Source issues (by id) whose relation fails.
+        fail_relation_to: Vec<String>,
         echo_key: bool,
         extra_candidates: Vec<Value>,
         /// The team the source issue is in.
@@ -729,7 +767,9 @@ mod filing_tests {
         /// The issue of that id as a relation shows it; one not known is another person's.
         fn node(&self, id: &str) -> Value {
             let known = self.all().into_iter().find(|i| i["id"] == id);
-            known.unwrap_or_else(|| json!({"id": id, "identifier": "CLM-?", "title": "another", "creator": {"id": "someone"}}))
+            known.unwrap_or_else(
+                || json!({"id": id, "identifier": format!("CLM-{}", id.trim_start_matches("uuid-")), "title": "another", "creator": {"id": "someone"}}),
+            )
         }
     }
 
@@ -770,6 +810,8 @@ mod filing_tests {
                     let id = match vars["id"].as_str() {
                         Some("CLM-95") => json!({"id": "uuid-95"}),
                         Some("CLM-96") => json!({"id": "uuid-96"}),
+                        Some("CLM-97") => json!({"id": "uuid-97"}),
+                        Some("CLM-101") => json!({"id": "uuid-101"}),
                         _ => Value::Null,
                     };
                     json!({"data": {"issue": id}})
@@ -778,11 +820,11 @@ mod filing_tests {
                     let n = st.issues.len() + 1;
                     let input = &vars["input"];
                     st.issues.push(json!({"id": format!("uuid-{}", 100 + n), "identifier": format!("CLM-{}", 100 + n), "title": input["title"],
-                        "creator": {"id": "me"}, "state": {"name": "Triage"}, "team": {"id": input["teamId"]}}));
+                        "creator": {"id": "me"}, "state": {"name": if input["stateId"] == "st-todo" { "Todo" } else { "Triage" }}, "team": {"id": input["teamId"]}}));
                     json!({"data": {"issueCreate": {"success": true, "issue": {"id": format!("uuid-{}", 100 + n), "identifier": format!("CLM-{}", 100 + n)}}}})
                 }
                 "RelateBug" => {
-                    if st.fail_relation {
+                    if st.fail_relation || st.fail_relation_to.iter().any(|f| vars["input"]["relatedIssueId"] == *f) {
                         json!({"errors": [{"message": "relation service down"}]})
                     } else {
                         let input = &vars["input"];
@@ -792,17 +834,18 @@ mod filing_tests {
                 }
                 "BugRelations" | "BugInverseRelations" => {
                     let outgoing = name == "BugRelations";
+                    let asked = format!("uuid-{}", vars["id"].as_str().unwrap_or_default().trim_start_matches("CLM-"));
                     let nodes: Vec<Value> = st
                         .relations
                         .iter()
-                        .filter(|(from, to)| if outgoing { from == "uuid-95" } else { to == "uuid-95" })
+                        .filter(|(from, to)| if outgoing { *from == asked } else { *to == asked })
                         .map(|(from, to)| {
                             let far = st.node(if outgoing { to } else { from });
                             if outgoing { json!({"type": "related", "relatedIssue": far}) } else { json!({"type": "related", "issue": far}) }
                         })
                         .collect();
                     let list_name = if outgoing { "relations" } else { "inverseRelations" };
-                    json!({"data": {"issue": {"id": "uuid-95", "team": {"id": st.source_team}, list_name: list(json!(nodes))}}})
+                    json!({"data": {"issue": {"id": asked, "team": {"id": st.source_team}, list_name: list(json!(nodes))}}})
                 }
                 "OrphanBug" => {
                     let nodes: Vec<Value> = st
@@ -812,7 +855,7 @@ mod filing_tests {
                             i["title"] == vars["title"]
                                 && i["creator"]["id"] == vars["creator"]
                                 && i["team"]["id"] == vars["team"]
-                                && i["state"]["name"] == vars["state"]
+                                && vars["states"].as_array().unwrap().contains(&i["state"]["name"])
                         })
                         .map(|mut i| {
                             let id = i["id"].as_str().unwrap().to_string();
@@ -885,7 +928,7 @@ mod filing_tests {
     fn create_fix_sends_priority_1_and_the_intake_state() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string()];
-        assert_eq!(c.create_fix(&fix_request(&related)).unwrap(), "CLM-101");
+        assert_eq!(c.create_fix(&fix_request(&related)).unwrap(), FixFiled { identifier: "CLM-101".into(), unrelated: vec![] });
         let st = state.lock().unwrap();
         let create = st.ops.iter().find(|(n, _, _)| n == "CreateBug").expect("the work item is created");
         assert_eq!(
@@ -898,7 +941,7 @@ mod filing_tests {
     fn create_fix_relates_to_each_work_item() {
         let (c, state) = fake();
         let related = ["CLM-95".to_string(), "CLM-96".to_string()];
-        assert_eq!(c.create_fix(&fix_request(&related)).unwrap(), "CLM-101");
+        assert_eq!(c.create_fix(&fix_request(&related)).unwrap().identifier, "CLM-101");
         let st = state.lock().unwrap();
         assert_eq!(st.relations, [("uuid-101".to_string(), "uuid-95".to_string()), ("uuid-101".to_string(), "uuid-96".to_string())]);
         assert_eq!(names_of(&st), ["TeamForBug", "IssueId", "CreateBug", "RelateBug", "RelateBug"], "the work items are resolved before anything is created");
@@ -915,12 +958,53 @@ mod filing_tests {
     }
 
     #[test]
-    fn a_failed_relation_names_the_new_item() {
+    fn a_failed_relation_does_not_hide_the_new_item_and_names_what_failed() {
         let (c, state) = fake();
-        state.lock().unwrap().fail_relation = true;
+        state.lock().unwrap().fail_relation_to = vec!["uuid-95".to_string()];
         let related = ["CLM-95".to_string(), "CLM-96".to_string()];
-        let error = c.create_fix(&fix_request(&related)).unwrap_err();
-        assert!(matches!(&error, SourceError::Malformed(m) if m.contains("CLM-101") && m.contains("CLM-95") && m.contains("Todo")), "{error:?}");
+        let filed = c.create_fix(&fix_request(&related)).unwrap();
+        assert_eq!(filed.identifier, "CLM-101", "the fix exists, and is answered");
+        let [(item, why)] = filed.unrelated.as_slice() else { panic!("{filed:?}") };
+        assert!(item == "CLM-95" && why.contains("CLM-101") && why.contains("CLM-95") && why.contains("Todo"), "{filed:?}");
+        assert_eq!(state.lock().unwrap().relations, [("uuid-101".to_string(), "uuid-96".to_string())], "the other relation is made");
+    }
+
+    #[test]
+    fn a_fix_whose_relation_failed_is_found_again_in_the_intake_state() {
+        let (c, state) = fake();
+        let c = c.with_fix_state("Todo".to_string());
+        state.lock().unwrap().fail_relation = true;
+        let related = ["CLM-95".to_string()];
+        let filed = c.create_fix(&fix_request(&related)).unwrap();
+        assert_eq!(filed.unrelated.len(), 1);
+        assert_eq!(c.find_filed("CLM-95", TITLE).unwrap(), Some("CLM-101".to_string()), "the fix hangs off nothing, in the intake state");
+        // Without the intake state the search looks in Triage alone, and misses it.
+        let (plain, state) = fake();
+        state.lock().unwrap().fail_relation = true;
+        plain.create_fix(&fix_request(&related)).unwrap();
+        assert_eq!(plain.find_filed("CLM-95", TITLE).unwrap(), None);
+    }
+
+    #[test]
+    fn relate_fix_relates_only_what_is_missing() {
+        let (c, state) = fake();
+        let related = ["CLM-95".to_string(), "CLM-96".to_string(), "CLM-97".to_string()];
+        c.create_fix(&FixRequest { related_to: &related[..1], ..fix_request(&related) }).unwrap();
+        assert_eq!(state.lock().unwrap().relations.len(), 1);
+        assert_eq!(c.relate_fix("CLM-101", &related).unwrap(), vec![]);
+        let relations = state.lock().unwrap().relations.clone();
+        assert_eq!(
+            relations,
+            [("uuid-101".to_string(), "uuid-95".to_string()), ("uuid-101".to_string(), "uuid-96".to_string()), ("uuid-101".to_string(), "uuid-97".to_string())],
+            "one relation each, none twice"
+        );
+        assert_eq!(c.relate_fix("CLM-101", &related).unwrap(), vec![]);
+        assert_eq!(state.lock().unwrap().relations.len(), 3, "a second call relates nothing");
+        state.lock().unwrap().relations.pop();
+        state.lock().unwrap().fail_relation = true;
+        let failed = c.relate_fix("CLM-101", &related).unwrap();
+        let [(item, why)] = failed.as_slice() else { panic!("{failed:?}") };
+        assert!(item == "CLM-97" && why.contains("CLM-101"), "{item} {why}");
     }
 
     fn names_of(st: &State) -> Vec<String> {
@@ -1137,7 +1221,7 @@ mod filing_tests {
         let st = state.lock().unwrap();
         let orphan = st.ops.iter().find(|(n, _, _)| n == "OrphanBug").unwrap();
         assert_eq!(orphan.1["team"], "team-1");
-        assert_eq!(orphan.1["state"], "Triage");
+        assert_eq!(orphan.1["states"], json!(["Triage"]));
         assert_eq!(orphan.1["creator"], "me");
         assert_eq!(orphan.1["since"], "-P7D", "only recent filings are looked at");
         assert!(orphan.2.contains("createdAt") && orphan.2.contains("team: { id: { eq: $team } }"), "{}", orphan.2);

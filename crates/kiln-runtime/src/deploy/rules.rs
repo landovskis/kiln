@@ -208,6 +208,11 @@ fn judge_postsubmit(run: &RunFacts, m: &MergeFacts, now: i64, window_secs: i64) 
         let since = if cancelled { m.merged_at } else { later.created_at };
         return judge_later(later, run, &why, since, now, window_secs);
     }
+    // A person cleared the failure, but the run that carries the merge is not there yet: the merge's own failure was already
+    // handed back, and it is not judged again until the fix has reached `main` and run.
+    if m.after_cleared_failure && !cancelled {
+        return DeployVerdict::Pending("waiting for a run after the cleared failure".to_string());
+    }
     DeployVerdict::Failed(bad_job(run, &[BUILD, DEPLOY]).unwrap_or_else(|| format!("run: unsuccessful, {}", run.url)))
 }
 
@@ -544,6 +549,33 @@ mod tests {
         // Its own 120 minutes, from its own start.
         let reason = failed_reason(judge(&m, started + WINDOW));
         assert!(reason.contains("timed out") && reason.contains("https://runs/3"), "{reason}");
+    }
+
+    #[test]
+    fn a_cleared_failure_with_no_later_run_waits_for_one() {
+        let mut m = merge();
+        m.postsubmit = Some(deploying(1, "failure"));
+        m.after_cleared_failure = true;
+        // The person cleared the failure; the fix has not reached `main` yet: nothing is judged, nothing handed back again.
+        for later in [0, 600, 5 * WINDOW] {
+            match judge(&m, at(later)) {
+                DeployVerdict::Pending(why) => assert!(why.contains("waiting for a run after the cleared failure"), "{why}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        // Without the clearing the own run's failure stands.
+        m.after_cleared_failure = false;
+        assert!(matches!(judge(&m, at(600)), DeployVerdict::Failed(_)));
+        // A cancelled deploy with no later run is still a failure, as before.
+        m.after_cleared_failure = true;
+        m.postsubmit = Some(deploying(1, "cancelled"));
+        assert!(matches!(judge(&m, at(600)), DeployVerdict::Failed(_)));
+        // The fix's run, once there, decides: its failure fails, its success deploys.
+        m.postsubmit = Some(deploying(1, "failure"));
+        m.later_deploying = Some(deploying(3, "failure"));
+        assert!(matches!(judge(&m, at(600)), DeployVerdict::Failed(_)));
+        m.later_deploying = Some(deploying(3, "success"));
+        assert!(matches!(judge(&m, at(600)), DeployVerdict::Ready(Deployed::Deployed { .. })));
     }
 
     #[test]

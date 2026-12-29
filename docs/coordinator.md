@@ -301,11 +301,23 @@ title names the merge commit and the batch's first work item, and its descriptio
 The loop finds an earlier filing by title and relation, so a rerun or another pass files it once. It then posts
 `**Factory · deploy-fix** <fix identifier>` on each work item of the batch.
 
-When a work item has that record and the fix is Done in the tracker, the loop moves the work item to Done, removes the
-feasible label and removes its worktree. A fix that is Canceled (or any closed state other than Done), or that cannot be
-found, leaves the batch for a person and says which in the pass's errors; it is never closed silently. A fix whose state
-cannot be read waits for the next pass. Removing the label still clears a failure by hand, and the loop then watches the
-deploy again.
+The record is what stops a second filing: it is posted on every work item the fix is related to (and on the first of the batch
+if a relation failed everywhere), and a relation that failed is retried on the next pass, with the failure named in the pass's
+errors. A pass that stopped between the hand-back and the fix files the fix on the next pass, but only when the hand-back is
+less than 24 hours old: older failures are not fixed retroactively.
+
+When a work item has that record and the fix is Done in the tracker **and has its own trusted `deployed` record** (the fix went
+out through the line), the loop removes the `deployFailed` label, posts on the work item
+`**Factory · deployed** <the fix's run> (with the fix <fix>)`, moves it to Done, removes the feasible label and removes its
+worktree. A closed work item is never closed with its fix twice. A fix that is Canceled (or any closed state other than Done),
+that cannot be found, or that is Done with no `deployed` record of its own (closed by hand) leaves the batch for a person and
+says which in the pass's errors; it is never closed silently. A fix whose state cannot be read waits for the next pass.
+
+A person clears a failure by removing the `deployFailed` label. The merge loop then counts that work item as an acknowledged
+failure, not as a merge waiting for its deploy (see "Running the merge loop"), so approved batches, the fix among them, may
+merge once `main`'s newest Postsubmit run is green. The deploy loop, finding the failure cleared and no run on `main` yet that
+carries the merge, waits (`waiting for a run after the cleared failure`) instead of handing the batch back again; the run of
+the fix that follows is the one that deploys the batch, and its `deployed` record names both runs.
 
 ### The loop switches
 
@@ -448,7 +460,10 @@ and hand-backs to Linear. `kiln-runtime merge clear --config <kiln.toml> [--root
   (`OWNER`, `MEMBER` or `COLLABORATOR`, not a bot, not the PR's author) and no reviewer's latest is
   `CHANGES_REQUESTED`. The product owner's acceptance does not approve a PR here: the report shows it as `accepted, waits
   for a person`. A review that cannot be read (a deleted account) holds that PR and blocks the dispatch.
-- A batch is dispatched only once the deploy of the one before is recorded, as the skill says; an integration PR left
+- A batch is dispatched only once the deploy of the one before is recorded, as the skill says. A merged work item with a
+  trusted `handed back (deploy)` record and no `deployFailed` label (a failure a person cleared) counts as acknowledged and
+  does not hold the batch; while the label is on, it does, and so do an open stop, an incomplete read and a `main` whose newest
+  Postsubmit run is not green; an integration PR left
   open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
   exit 0), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
   Kiln does either only to an integration PR its database records it opened. Any other is left alone, whoever opened it,

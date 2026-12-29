@@ -781,7 +781,11 @@ impl IssueCreator for Idle {
     fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
-    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<String, SourceError> {
+    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+        Err(SourceError::Command(IDLE.to_string()))
+    }
+
+    fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
 
