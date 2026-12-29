@@ -60,6 +60,8 @@ pub(crate) enum Step {
     ReviseSpec { draft: u32 },
     /// The specification passed its review: move the item to Spec review and tell the person.
     MoveToSpecReview,
+    /// A person moved the item back at `since` but asked for no change to draft `draft`: say so, and return it to Spec review.
+    ReturnToSpecReview { draft: u32, since: i64 },
     /// Nothing for Kiln to do now: a person's turn, or a later step.
     Wait,
     /// Left alone, and why: what Kiln cannot read or does not trust.
@@ -132,15 +134,15 @@ pub(crate) fn next_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, id
 /// The next step of a ready item: the PRD is written and reviewed until a draft passes, then the specification from it. A
 /// draft is reviewed once; findings lead to the next draft, or to a hand-back once `review_rounds` reviews were made since
 /// `since`. A specification that passed goes to Spec review, unless a person moved the item back (`entered`, its latest move into
-/// Ideating) after the pass and commented: then it is revised.
+/// Ideating) after the pass: then it is revised as their comments ask, or returned with a note when they made none.
 fn document_step(f: &FeatureFacts, cfg: &FeatureConfig, trust: &Trust, since: Option<i64>, entered: Option<i64>) -> Step {
     let spec_passed_at = match draft_step(f, cfg, since, Doc::Prd).and_then(|_| draft_step(f, cfg, since, Doc::Spec)) {
         Ok(at) => at,
         Err(step) => return step,
     };
-    let moved_back = entered.is_some_and(|at| at > spec_passed_at);
-    match newest_draft(f.records, Doc::Spec) {
-        Some((draft, _)) if moved_back && !change_requests(f.records, f.comments, trust, f.kiln).is_empty() => Step::ReviseSpec { draft: draft + 1 },
+    match (newest_draft(f.records, Doc::Spec), entered.filter(|at| *at > spec_passed_at)) {
+        (Some((draft, _)), Some(since)) if change_requests(f.records, f.comments, trust, f.kiln).is_empty() => Step::ReturnToSpecReview { draft, since },
+        (Some((draft, _)), Some(_)) => Step::ReviseSpec { draft: draft + 1 },
         _ => Step::MoveToSpecReview,
     }
 }
@@ -274,6 +276,11 @@ pub(crate) fn review_count(records: &[Record], since: Option<i64>, doc: Doc) -> 
 /// The change requests to the specification: the trusted comments after its newest record, oldest first.
 pub(crate) fn change_requests<'a>(records: &[Record], comments: &'a [Comment], trust: &Trust, kiln: &str) -> Vec<&'a Comment> {
     newest_draft(records, Doc::Spec).map_or_else(Vec::new, |(_, spec)| answers(comments, spec.created_at, trust, kiln))
+}
+
+/// The answers in `now` that were not there when the item was `read` before.
+pub(crate) fn new_answers<'a>(now: &'a [Comment], read: &[Comment], trust: &Trust, kiln: &str) -> Vec<&'a Comment> {
+    answers_between(now, i64::MIN, None, trust, kiln).into_iter().filter(|c| read.iter().all(|r| r.id != c.id)).collect()
 }
 
 /// Whether a record is longer than `max` characters, so it is not posted.
@@ -658,7 +665,7 @@ mod tests {
             assert!(matches!(step(&third), Step::ReviewPrd { draft: 3 } | Step::ReviewSpec { draft: 3 }), "{:?}", step(&third));
             let got = step(&drafting(c.clone(), vec![]));
             assert!(
-                matches!(&got, Step::HandBack(why) if why.contains(title) && why.contains("review_rounds") && why.contains("1. F3.") && !why.contains("F2.")),
+                matches!(&got, Step::HandBack(why) if why.contains(title) && why.contains("review_rounds") && why.contains("Say in a comment below what to do about them.") && why.contains("1. F3.") && !why.contains("F2.")),
                 "{got:?}"
             );
             // A draft over the limit (it was lowered meanwhile) is not reviewed either, and the newest findings are given.
@@ -701,9 +708,10 @@ mod tests {
         let back = |by: Actor| vec![moved(60, by, Some("Spec review"), "Ideating")];
         let commented = vec![comment(50, ADA, "Also trams.")];
         assert_eq!(step(&passed_spec(commented.clone(), back(person(ADA)))), Step::ReviseSpec { draft: 2 });
-        // Nothing to change: it goes back to the person, and no station is run on nothing.
-        assert_eq!(step(&passed_spec(vec![], back(person(ADA)))), Step::MoveToSpecReview);
-        assert_eq!(step(&passed_spec(vec![comment(50, "mallory", "Also trams.")], back(person(ADA)))), Step::MoveToSpecReview);
+        // Nothing to change: it goes back to the person, who is told, and no station is run on nothing.
+        assert_eq!(step(&passed_spec(vec![], back(person(ADA)))), Step::ReturnToSpecReview { draft: 1, since: 60 });
+        let untrusted = vec![comment(50, "mallory", "Also trams.")];
+        assert_eq!(step(&passed_spec(untrusted, back(person(ADA)))), Step::ReturnToSpecReview { draft: 1, since: 60 });
         for by in [person("mallory"), person(KILN), Actor { id: ADA.into(), kind: ActorKind::Unknown }] {
             assert!(matches!(step(&passed_spec(commented.clone(), back(by))), Step::Skip(_)));
         }
@@ -747,5 +755,23 @@ mod tests {
         assert_eq!(got, ["Also trams.", "And ferries."]);
         let none = drafting(vec![comment(60, ADA, "Also trams.")], vec![]);
         assert!(change_requests(&none.records, &none.comments, &trust(), KILN).is_empty(), "no specification yet");
+    }
+
+    #[test]
+    fn a_new_answer_is_a_trusted_comment_that_was_not_there_before_whatever_its_time() {
+        let read = vec![comment(10, ADA, "Read.")];
+        let now = [
+            read.clone(),
+            vec![
+                Comment { id: "late".into(), ..comment(10, ADA, "Made in the same moment.") },
+                comment(12, "mallory", "Untrusted."),
+                comment(13, KILN, "@ada a plan is waiting."),
+                spec(14, 2),
+            ],
+        ]
+        .concat();
+        let got: Vec<&str> = new_answers(&now, &read, &trust(), KILN).iter().map(|c| c.body.as_str()).collect();
+        assert_eq!(got, ["Made in the same moment."]);
+        assert!(new_answers(&read, &read, &trust(), KILN).is_empty());
     }
 }

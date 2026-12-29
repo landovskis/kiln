@@ -1,6 +1,6 @@
 //! The feature loop's record texts, and the blocks its stations read. Pure: no I/O.
 
-use kiln_core::record::{Comment, Verdict};
+use kiln_core::record::Verdict;
 
 /// The `request` record: the request's text as the description held it when Kiln first read it.
 pub fn request_record(request: &str) -> String {
@@ -27,6 +27,36 @@ pub fn ready_record() -> String {
 /// What a record holds under its header line, without the blank lines around it.
 pub fn record_body(body: &str) -> &str {
     body.split_once('\n').map_or("", |(_, rest)| rest.trim())
+}
+
+/// The most characters of one comment a station is shown: far more than a change request needs, and little enough that no one
+/// comment fills the block.
+pub const COMMENT_MAX_CHARS: usize = 8000;
+
+/// The most bytes of a station's block. The whole prompt is one argument of `claude`, and Linux refuses to start a program with
+/// an argument of 128 KiB or more (`MAX_ARG_STRLEN`): 16 KiB are left for the station's own prompt. The request, the PRD and the
+/// specification at the default `max_record_chars` (30000 each) leave about 24 KB for all else.
+pub const BLOCK_MAX_BYTES: usize = 112 * 1024;
+
+/// A comment as a station is shown it: its first `max` characters, and a line that says so when that is not all.
+pub fn shortened(body: &str, max: usize) -> String {
+    let chars = body.chars().count();
+    if chars <= max {
+        return body.to_string();
+    }
+    let start: String = body.chars().take(max).collect();
+    format!("{start}\n[cut here: the comment is {chars} characters long, and only the first {max} are shown]")
+}
+
+/// How [`nothing_asked_note`] begins, by which a later pass finds it.
+pub fn nothing_asked(draft: u32) -> String {
+    format!("No comment was made after draft {draft} of the specification")
+}
+
+/// The comment on a move back from Spec review that asks for no change. `ideating` is the status that move goes to. It is not
+/// a record: it says only what the person can do.
+pub fn nothing_asked_note(draft: u32, ideating: &str) -> String {
+    format!("{}, so nothing was changed: say what to change in a comment, then move this item to {ideating}.\n", nothing_asked(draft))
 }
 
 /// The two documents a feature request leads to.
@@ -76,7 +106,8 @@ pub struct Round<'a> {
     pub name: String,
     /// What was asked; `None` for a draft, which is only commented on.
     pub questions: Option<&'a str>,
-    pub answers: Vec<&'a Comment>,
+    /// The comments made on it, as a station may read them.
+    pub answers: Vec<String>,
 }
 
 /// What the `feature` station reads in its `ask` mode: the request, then every earlier round and hand-back with its
@@ -96,7 +127,7 @@ pub fn ask_block(request: &str, rounds: &[Round]) -> String {
             out.push_str("(no answer)\n");
         }
         for a in &r.answers {
-            out.push_str(&format!("{}\n", a.body.trim()));
+            out.push_str(&format!("{}\n", a.trim()));
         }
     }
     out
@@ -112,7 +143,7 @@ pub struct Material<'a> {
     pub prd: Option<(u32, &'a str)>,
     pub spec: Option<(u32, &'a str)>,
     /// The comments since the document's newest draft.
-    pub comments: Vec<&'a Comment>,
+    pub comments: Vec<String>,
     /// What the review of the newest draft found.
     pub findings: Option<&'a str>,
     /// The longest document that can be posted.
@@ -131,7 +162,7 @@ pub fn document_block(m: &Material) -> String {
         part(&format!("Specification (draft {draft})"), body);
     }
     if !m.comments.is_empty() {
-        let bodies: Vec<&str> = m.comments.iter().map(|c| c.body.trim()).collect();
+        let bodies: Vec<&str> = m.comments.iter().map(|c| c.trim()).collect();
         part("Comments", &bodies.join("\n"));
     }
     if let Some(findings) = m.findings {
@@ -179,14 +210,12 @@ mod tests {
         assert_eq!(record_body("**Factory \u{b7} request**\nText"), "Text");
     }
 
-    fn comment(at: i64, body: &str) -> Comment {
-        Comment { id: format!("c{at}"), author: "ada".into(), created_at: at, body: body.into() }
-    }
-
     #[test]
     fn the_ask_block_marks_the_request_and_each_round_with_its_answers_as_data() {
-        let (a, b) = (comment(5, "For riders."), comment(6, "Montreal."));
-        let block = ask_block("Build a bus map.", &[Round { name: "round 1".into(), questions: Some("1. Who?\n2. Where?"), answers: vec![&a, &b] }]);
+        let block = ask_block(
+            "Build a bus map.",
+            &[Round { name: "round 1".into(), questions: Some("1. Who?\n2. Where?"), answers: vec!["For riders.".into(), "Montreal.".into()] }],
+        );
         let request = block.find("Build a bus map.").expect("the request");
         let questions = block.find("1. Who?").expect("the questions");
         let answers = block.find("For riders.").expect("the answers");
@@ -219,16 +248,15 @@ mod tests {
 
     #[test]
     fn a_document_block_holds_each_part_once_in_order_and_marks_it_as_data() {
-        let (early, late) = (comment(5, "Drop the map."), comment(9, "Keep the list."));
         let block = document_block(&Material {
             request: "Build a bus map.",
             rounds: vec![
                 Round { name: "round 1".into(), questions: Some("1. Who?"), answers: vec![] },
-                Round { name: "draft 1 of the specification".into(), questions: None, answers: vec![&early] },
+                Round { name: "draft 1 of the specification".into(), questions: None, answers: vec!["Drop the map.".into()] },
             ],
             prd: Some((2, "THE-PRD")),
             spec: Some((3, "THE-SPEC")),
-            comments: vec![&late],
+            comments: vec!["Keep the list.".into()],
             findings: Some("1. No test."),
             max_chars: Some(900),
         });
@@ -267,5 +295,33 @@ mod tests {
     #[test]
     fn each_document_has_the_title_a_person_reads() {
         assert_eq!((Doc::Prd.title(), Doc::Spec.title()), ("PRD", "specification"));
+    }
+
+    #[test]
+    fn a_long_comment_is_cut_and_says_so() {
+        assert_eq!(shortened("éééé", 4), "éééé");
+        assert_eq!(shortened("ééééé", 4), "éééé\n[cut here: the comment is 5 characters long, and only the first 4 are shown]");
+    }
+
+    #[test]
+    fn the_note_on_a_move_back_with_no_comment_says_what_to_do_and_is_no_record() {
+        let note = nothing_asked_note(2, "Ideating");
+        assert_eq!(
+            note,
+            "No comment was made after draft 2 of the specification, so nothing was changed: say what to change in a comment, then move this item to Ideating.\n"
+        );
+        assert!(note.starts_with(&nothing_asked(2)) && !note.starts_with(&nothing_asked(1)) && !nothing_asked(2).is_empty());
+        assert_eq!(kind(&note), None);
+    }
+
+    #[test]
+    fn the_largest_block_fits_one_argument_beside_each_stations_prompt() {
+        // Linux refuses a longer single argument (MAX_ARG_STRLEN); the marker line before the prompt is under 1 KiB.
+        const ARGUMENT_MAX: usize = 128 * 1024;
+        for agent in ["feature", "feature-review", "breakdown"] {
+            let file = crate::shared::testutil::committed_factory().join("agents").join(format!("{agent}.md"));
+            let prompt = crate::sandbox::claude_cmd::station_prompt(&std::fs::read_to_string(file).unwrap(), &"x".repeat(BLOCK_MAX_BYTES), &["Read".into()]);
+            assert!(prompt.len() + 1024 < ARGUMENT_MAX, "{agent}: {}", prompt.len());
+        }
     }
 }
