@@ -74,7 +74,7 @@ Stage 1's plan-approval rule exempts a work item with a counting `**Factory · t
 
 - Settings, in a new `[feature]` section in `kiln.toml` (unknown keys refused, as `[ideate]`): `enabled` (default off), `question_rounds` (3 `[call]`), `review_rounds` (3 `[call]`), `max_per_pass` (default 3), `max_tasks` (10), `max_record_chars` (30000).
 - Each station run is a normal sandboxed station run, so the stage 1 per-work-item cost cap and the turn limits apply, with the feature item as the work item.
-- The daemon runs the loop on its sweep when enabled, with its own lock and deadline, like ideate. `kiln-runtime feature once [--dry-run]` runs a pass; it is dry by default only as the other loops are (live by default; refuses unless enabled).
+- The daemon runs the loop on its sweep when enabled, with its own lock and deadline, like ideate. There is no `feature once` command: KILN-11 removed the per-loop commands, so the daemon is the only way the loop runs, refuses it unless `[feature] enabled`, and its global `--dry-run` covers it (amended before the build, 2026-12-29).
 
 ## Stations
 

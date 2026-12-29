@@ -108,15 +108,14 @@
 ### Task 6: In delivery, closing, notification, the loop's commands, the workbench
 
 **Files:**
-- Create: `crates/kiln-runtime/src/feature/cmd.rs` (`feature once`, hand-parsed like `daemon::cmd`)
-- Modify: `crates/kiln-runtime/src/feature/{rules.rs,pass.rs}`, `crates/kiln-runtime/src/loops/` (`feature_pass_once`), `daemon/` (sweep entry, lock `feature.lock`, `[daemon] deadline_feature_secs`), `main.rs` (`USAGE`, dispatch), stage 1's `notify/` (`Gate::Answers` to the requester with the owner as fallback, `Gate::Spec`; reminders and the human-wait figure cover `Needs answers` and `Spec review`), `kiln-api`/`kiln-workbench` (columns), `docs/coordinator.md`, `deploy/kiln.example.toml`
+- Modify: `crates/kiln-runtime/src/feature/{rules.rs,pass.rs}`, `crates/kiln-runtime/src/loops/` (`feature_pass_once`), `daemon/` (sweep entry, lock `feature.lock`, `[daemon] deadline_feature_secs`), `kiln-core` `wake::LoopKind::Feature` and the places that list every loop kind (`daemon/cmd.rs` `ALL`, its loop table and tests), stage 1's `notify/` (`Gate::Answers` to the requester with the owner as fallback, `Gate::Spec`; reminders and the human-wait figure cover `Needs answers` and `Spec review`), `kiln-api`/`kiln-workbench` (columns), `docs/coordinator.md`, `deploy/kiln.example.toml`
 - Test: the same
 
 **Interfaces:**
 - Consumes: Task 3's `feature_once`, stage 1's `remind_once`.
-- Produces: `Step` gains `Close { done: bool }`; `kiln-runtime feature once [--dry-run] --config <kiln.toml> [--root <repo>]` (exit codes as the other loops: 0, 1, 2 refused unless `[feature] enabled`).
+- Produces: `Step` gains `Close { done: bool }`; a `Feature` daemon loop (KILN-11: `kiln-runtime` has no per-loop commands; the daemon runs every loop, refuses the loop unless `[feature] enabled`, and its global `--dry-run` covers it).
 
-- [ ] **Step 1: Write the failing tests.** `rules.rs`: `an_in_delivery_item_with_every_task_done_or_cancelled_is_done`, `…every_task_cancelled_is_cancelled`, `…an_open_task_is_left_alone_and_listed`, `a_task_that_cannot_be_read_leaves_the_feature_alone`. `cmd.rs`: `feature_once_refuses_when_not_enabled` (exit 2), `a_dry_run_writes_nothing`, `a_second_pass_while_one_runs_exits_0_saying_so`. `notify`: `a_questions_gate_assigns_the_requester_and_falls_back_to_the_owner`, `reminders_cover_needs_answers_and_spec_review`. Workbench: `the_pipeline_shows_feature_items_in_the_waiting_and_handed_back_columns`.
+- [ ] **Step 1: Write the failing tests.** `rules.rs`: `an_in_delivery_item_with_every_task_done_or_cancelled_is_done`, `…every_task_cancelled_is_cancelled`, `…an_open_task_is_left_alone_and_listed`, `a_task_that_cannot_be_read_leaves_the_feature_alone`. `loops/feature.rs` and `daemon/`: `the_feature_loop_is_skipped_when_not_enabled`, `a_dry_run_writes_nothing`, `a_second_pass_while_one_runs_is_skipped_saying_so`, and `daemon/cmd.rs`'s every-loop-kind tests list `Feature`. `notify`: `a_questions_gate_assigns_the_requester_and_falls_back_to_the_owner`, `reminders_cover_needs_answers_and_spec_review`. Workbench: `the_pipeline_shows_feature_items_in_the_waiting_and_handed_back_columns`.
 - [ ] **Step 2: Run to verify fail** — `cargo test -p kiln-runtime feature:: notify:: daemon:: && cargo test -p kiln-api && cargo test -p kiln-workbench --features test-support`.
 - [ ] **Step 3: Implement,** then update `docs/coordinator.md` (a section for `feature`), `deploy/kiln.example.toml` (`[feature]` commented), and the folder row in `crates/kiln-runtime/CLAUDE.md`.
 - [ ] **Step 4: Run** the commands, `just build-wasm`, `just lint` — PASS. **Commit** `feat: close features, notify their gates and run the loop`.
@@ -162,4 +161,4 @@ Closes stage 1's documented gap: after a failed Deploy job the newest Postsubmit
 ## After all tasks
 
 - [ ] Update `docs/prd.md` (the Ideation states and the requirements as built), `docs/diagrams/{states,tracker-states}.puml` (feature statuses real vs derived; run `just diagrams`), and `docs/design.md`.
-- [ ] Switch nothing on. A first run is `kiln-runtime feature once --dry-run`, then one real request on a test team, then `[feature] enabled`.
+- [ ] Switch nothing on. A first run is the daemon's `--dry-run` with `[feature] enabled`, then one real request on a test team.
