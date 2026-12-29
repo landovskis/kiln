@@ -428,9 +428,9 @@ pub fn plan_pass(r: &Reads, now: i64) -> Plan {
         // filed for again, and the pass waits for the fix to deploy (which posts `deployed`) or to be Done (which closes the batch).
         if verdict.is_err()
             && group.after_cleared_failure
-            && let Some(fix) = open_fix_of(r, &trust, &issues, &mut fixes)
+            && let Some(why) = open_fix_of(r, &trust, &issues, &mut fixes)
         {
-            plan.actions.push(Action::Wait { merge_sha: group.merge_sha.clone(), why: format!("cleared; waiting for the fix {fix}") });
+            plan.actions.push(Action::Wait { merge_sha: group.merge_sha.clone(), why });
             continue;
         }
         let fix = match &verdict {
@@ -526,19 +526,23 @@ fn close_with_fix(r: &Reads, trust: &Trust, seen: &Seen, merge_sha: &str, fixes:
     }
 }
 
-/// The fix every issue of a group records, when there is one and it is still open.
+/// Why a group waits for its fix, when every issue records one and each is still open or cannot be read just now (a read that
+/// failed is no reason to hand a cleared batch back again).
 fn open_fix_of(r: &Reads, trust: &Trust, issues: &[&Seen], fixes: &mut HashMap<String, FixState>) -> Option<String> {
     if !files_fixes(r.cfg) {
         return None;
     }
     let first = issues.first()?.deploy_fix.clone()?;
+    let mut unreadable = false;
     for issue in issues {
         let fix = issue.deploy_fix.as_ref()?;
-        if !matches!(fixes.entry(fix.clone()).or_insert_with(|| fix_state(r.cfg, trust, r.reader, fix)), FixState::Open) {
-            return None;
+        match fixes.entry(fix.clone()).or_insert_with(|| fix_state(r.cfg, trust, r.reader, fix)) {
+            FixState::Open => {}
+            FixState::Unreadable(_) => unreadable = true,
+            _ => return None,
         }
     }
-    Some(first)
+    Some(if unreadable { format!("cleared; the fix {first} could not be read; waiting") } else { format!("cleared; waiting for the fix {first}") })
 }
 
 /// The title of a batch's fix: its merge commit and its first work item, so the same batch is always found by it.
@@ -1440,6 +1444,26 @@ mod tests {
         let [Action::Wait { why, .. }] = report.plan.actions.as_slice() else { panic!("{:?}", report.plan) };
         assert!(why.contains(FIX) && why.contains("cleared"), "{why}");
         assert!(w.calls().is_empty(), "no second hand-back, no second fix: {:?}", w.calls());
+    }
+
+    #[test]
+    fn a_cleared_failure_whose_fix_cannot_be_read_waits_and_writes_nothing() {
+        let mut w = site_failure_cleared_with_an_open_fix();
+        w.reader.states.insert(FIX.into(), Err(SourceError::Transport("linear is down".into())));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW + 600);
+        let [Action::Wait { why, .. }] = report.plan.actions.as_slice() else { panic!("{:?}", report.plan) };
+        assert!(why.contains(FIX) && why.contains("could not be read"), "{why}");
+        assert!(w.calls().is_empty(), "no second hand-back: {:?}", w.calls());
+        // The next pass reads it: still open, still waiting.
+        w.reader.states.insert(FIX.into(), Ok("In Progress".into()));
+        let report = deploy_once(&w.reads(), &w.writes(), false, NOW + 1200);
+        assert!(matches!(report.plan.actions.as_slice(), [Action::Wait { .. }]), "{:?}", report.plan);
+        assert!(w.calls().is_empty(), "{:?}", w.calls());
+        // Canceled or missing: left for a person as before (handed back, with a note).
+        for state in [Ok("Canceled".to_string()), Err(SourceError::NotFound("gone".into()))] {
+            w.reader.states.insert(FIX.into(), state);
+            assert!(w.plan().actions.iter().any(|a| matches!(a, Action::HandBack { .. })), "{:?}", w.plan());
+        }
     }
 
     #[test]
