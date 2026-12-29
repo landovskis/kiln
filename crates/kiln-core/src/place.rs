@@ -20,6 +20,24 @@ pub struct PlaceConfig {
     pub plan_review: Option<String>,
     /// `linear.states.handedBack`: the state a handed-back work item waits in; `None` when not configured.
     pub handed_back: Option<String>,
+    /// The feature work item's statuses (`linear.states.ideating` and the four after it); `None` while `[feature]` is not
+    /// configured, and then no work item is placed by a feature status.
+    pub feature: Option<FeatureStates>,
+}
+
+/// The names of the five statuses a feature work item moves through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureStates {
+    /// Kiln has work to do on the item (ask, write, review, fix).
+    pub ideating: String,
+    /// A person answers the questions.
+    pub needs_answers: String,
+    /// A person approves the specification.
+    pub spec_review: String,
+    /// The specification is approved; Kiln breaks it down.
+    pub spec_approved: String,
+    /// Its tasks are in the delivery line.
+    pub in_delivery: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +47,16 @@ pub enum Place {
     WaitingForPerson,
     /// The plan is posted and waits for a person to approve it (the `plan_review` state).
     AwaitPlanApproval,
+    /// A feature work item in its `ideating` status: Kiln asks, writes or reviews.
+    FeatureIdeating,
+    /// A feature work item in `needs_answers`: a person answers the questions.
+    FeatureAwaitAnswers,
+    /// A feature work item in `spec_review`: a person approves the specification.
+    FeatureAwaitSpecApproval,
+    /// A feature work item in `spec_approved`: Kiln breaks the specification into tasks.
+    FeatureBreakdown,
+    /// A feature work item in `in_delivery`: its tasks are in the line.
+    FeatureInDelivery,
     InReview,
     RejectedNotBuilt {
         k: u32,
@@ -54,6 +82,7 @@ pub enum Loop {
     Implement,
     Merge,
     Deploy,
+    Feature,
     None,
 }
 
@@ -89,6 +118,15 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
         return placed(Place::WaitingForPerson, Loop::None);
     }
 
+    // 2b. A feature work item is placed by its status, and one that carries a `request` record never reaches the build steps:
+    // outside the feature statuses it is no one's, wherever a person moved it.
+    if let Some(place) = cfg.feature.as_ref().and_then(|fs| feature_place(&f.state, fs)) {
+        return place;
+    }
+    if counted.iter().any(|r| matches!(r.kind, RecordKind::Request)) {
+        return placed(Place::Unplaced, Loop::None);
+    }
+
     // 3. An open factory PR.
     if let Some(pr) = f.pr.as_ref().filter(|pr| pr.open) {
         if f.state == cfg.review {
@@ -101,6 +139,18 @@ pub fn place(f: &IssueFacts, cfg: &PlaceConfig, trust: &Trust) -> Placement {
 
     // An open PR in any other state falls through to the build steps.
     place_build(f, cfg, &counted)
+}
+
+/// The place of a feature work item in one of its five statuses.
+fn feature_place(state: &str, fs: &FeatureStates) -> Option<Placement> {
+    match state {
+        s if s == fs.ideating => Some(placed(Place::FeatureIdeating, Loop::Feature)),
+        s if s == fs.needs_answers => Some(placed(Place::FeatureAwaitAnswers, Loop::None)),
+        s if s == fs.spec_review => Some(placed(Place::FeatureAwaitSpecApproval, Loop::None)),
+        s if s == fs.spec_approved => Some(placed(Place::FeatureBreakdown, Loop::Feature)),
+        s if s == fs.in_delivery => Some(placed(Place::FeatureInDelivery, Loop::Feature)),
+        _ => None,
+    }
 }
 
 /// Steps 4 to 10.
@@ -248,6 +298,7 @@ mod tests {
             wait_labels: vec!["needsReview".into(), "needsSetup".into(), "deployFailed".into(), "blocked".into()],
             plan_review: None,
             handed_back: None,
+            feature: None,
         }
     }
 
@@ -293,6 +344,97 @@ mod tests {
     fn unset_statuses_leave_places_as_they_were() {
         assert_eq!(at(&facts("Plan Review")), p(Place::Unplaced, Loop::None));
         assert_eq!(at(&facts("Handed Back")), p(Place::Unplaced, Loop::None));
+    }
+
+    fn feature_states() -> FeatureStates {
+        FeatureStates {
+            ideating: "Ideating".into(),
+            needs_answers: "Needs answers".into(),
+            spec_review: "Spec review".into(),
+            spec_approved: "Spec approved".into(),
+            in_delivery: "In delivery".into(),
+        }
+    }
+
+    fn cfg_with_feature() -> PlaceConfig {
+        PlaceConfig { feature: Some(feature_states()), ..cfg_with_statuses() }
+    }
+
+    fn at_with_feature(f: &IssueFacts) -> Placement {
+        place(f, &cfg_with_feature(), &trust())
+    }
+
+    fn request() -> Record {
+        rec("rq", 1, "alex", RecordKind::Request)
+    }
+
+    #[test]
+    fn an_item_in_each_feature_status_is_placed_by_its_status() {
+        for (state, place, owner) in [
+            ("Ideating", Place::FeatureIdeating, Loop::Feature),
+            ("Needs answers", Place::FeatureAwaitAnswers, Loop::None),
+            ("Spec review", Place::FeatureAwaitSpecApproval, Loop::None),
+            ("Spec approved", Place::FeatureBreakdown, Loop::Feature),
+            ("In delivery", Place::FeatureInDelivery, Loop::Feature),
+        ] {
+            // With no record at all (a request not yet copied), and with the request record.
+            assert_eq!(at_with_feature(&facts(state)), p(place, owner), "{state}");
+            let mut f = facts(state);
+            f.records = vec![request()];
+            assert_eq!(at_with_feature(&f), p(place, owner), "{state} with a request record");
+        }
+    }
+
+    #[test]
+    fn feature_places_need_the_statuses_configured() {
+        for state in ["Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"] {
+            assert_eq!(at_with_statuses(&facts(state)), p(Place::Unplaced, Loop::None), "{state}");
+        }
+        // The rows that were there are the same with the statuses configured.
+        for f in [facts("Todo"), facts("Backlog"), open_pr("In Progress"), open_pr("In Review"), facts("Plan Review"), facts("Handed Back"), facts("Done")] {
+            assert_eq!(at_with_statuses(&f), at_with_feature(&f));
+        }
+    }
+
+    #[test]
+    fn a_feature_item_in_handed_back_waits_for_a_person() {
+        let mut f = facts("Handed Back");
+        f.records = vec![request()];
+        assert_eq!(at_with_feature(&f), p(Place::WaitingForPerson, Loop::None));
+    }
+
+    #[test]
+    fn a_feature_item_with_a_wait_label_waits_for_a_person() {
+        let mut f = facts("Ideating");
+        f.labels = vec!["blocked".into()];
+        assert_eq!(at_with_feature(&f), p(Place::WaitingForPerson, Loop::None));
+    }
+
+    #[test]
+    fn an_item_with_a_request_record_outside_the_feature_statuses_is_unplaced_with_no_owner() {
+        // Intake never takes it, wherever a person moved it, triaged and planned or not.
+        for state in ["Todo", "Backlog", "In Progress", "In Review", "Whatever"] {
+            let mut f = facts(state);
+            f.records = vec![request()];
+            assert_eq!(at_with_feature(&f), p(Place::Unplaced, Loop::None), "{state}");
+            // Not even when the feature statuses are not configured.
+            assert_eq!(at_with_statuses(&f), p(Place::Unplaced, Loop::None), "{state} unconfigured");
+            f.records.extend([triage(Flow::Code), plan()]);
+            assert_eq!(at_with_feature(&f), p(Place::Unplaced, Loop::None), "{state} triaged");
+        }
+        // An untrusted author's request record is no request.
+        let mut f = facts("Todo");
+        f.records = vec![rec("rq", 1, "mallory", RecordKind::Request)];
+        assert_eq!(at_with_feature(&f), p(Place::TriageQueue, Loop::Intake));
+    }
+
+    #[test]
+    fn a_feature_item_in_a_closed_state_is_closed() {
+        for state in ["Done", "Canceled", "Duplicate"] {
+            let mut f = facts(state);
+            f.records = vec![request()];
+            assert_eq!(at_with_feature(&f), p(Place::Closed, Loop::None), "{state}");
+        }
     }
 
     fn trust() -> Trust {

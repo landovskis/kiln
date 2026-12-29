@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::daemon::{DaemonConfig, HooksConfig, parse_daemon, parse_hooks};
-use kiln_core::place::PlaceConfig;
+use kiln_core::place::{FeatureStates, PlaceConfig};
 use kiln_core::provider::Station;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +107,8 @@ pub struct Config {
     pub plan: Result<PlanConfig, Vec<String>>,
     /// The optional `[ideate]` section, held the same way as `intake`: only the ideate loop asks for it.
     pub ideate: Result<IdeateConfig, Vec<String>>,
+    /// The optional `[feature]` section, held the same way as `intake`: only the feature loop asks for it.
+    pub feature: Result<FeatureConfig, Vec<String>>,
     /// The optional `[notify]` section, held the same way as `merge`: only the loops that notify ask for it.
     pub notify: Result<crate::notify::config::NotifyConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
@@ -218,6 +220,15 @@ impl Config {
     /// The `[ideate]` settings, or one problem per bad key.
     pub fn ideate(&self) -> Result<&IdeateConfig, &[String]> {
         self.ideate.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[feature]` settings, or one problem per bad key.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the feature loop (a later task) is its first caller; the compiler then fails this expectation: remove it")
+    )]
+    pub fn feature(&self) -> Result<&FeatureConfig, &[String]> {
+        self.feature.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[merge]` settings, or one problem per bad key.
@@ -384,6 +395,24 @@ pub struct IdeateConfig {
     pub interval_hours: u32,
     /// `linear.proposed` of the factory's configuration: the state proposals are created in.
     pub proposed_state: String,
+}
+
+/// The feature loop's settings (`[feature]` in Kiln's TOML). The five statuses it needs are `linear.states.ideating` and
+/// the four after it, read into [`PlaceConfig::feature`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureConfig {
+    /// Whether the feature loop runs. Absent means off.
+    pub enabled: bool,
+    /// How many rounds of questions a request may have, from the person's last release, before it is handed back. Default 3.
+    pub question_rounds: u32,
+    /// How many reviews a PRD, a specification or a breakdown may have, counted the same way, before it is handed back. Default 3.
+    pub review_rounds: u32,
+    /// How many feature work items one pass takes a step on. Default 3.
+    pub max_per_pass: u32,
+    /// The most tasks one specification may be broken into. Default 10.
+    pub max_tasks: u32,
+    /// The longest record, in characters, Kiln posts; a longer draft hands the item back. Default 30000.
+    pub max_record_chars: usize,
 }
 
 /// How a station's Claude run is built and bounded (`[runner]` in Kiln's TOML).
@@ -565,6 +594,7 @@ struct RawToml {
     intake: Option<toml::Value>,
     plan: Option<toml::Value>,
     ideate: Option<toml::Value>,
+    feature: Option<toml::Value>,
     notify: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
@@ -993,6 +1023,73 @@ fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<Ideate
     problems.extend(unknown.into_iter().map(|k| format!("ideate.{k} is not a setting")));
     let proposed_state = text(factory, "linear.proposed", &mut problems);
     if problems.is_empty() { Ok(IdeateConfig { enabled, max_open, interval_hours, proposed_state }) } else { Err(problems) }
+}
+
+const DEFAULT_FEATURE_QUESTION_ROUNDS: u32 = 3;
+const DEFAULT_FEATURE_REVIEW_ROUNDS: u32 = 3;
+const DEFAULT_FEATURE_MAX_PER_PASS: u32 = 3;
+const DEFAULT_FEATURE_MAX_TASKS: u32 = 10;
+const DEFAULT_FEATURE_MAX_RECORD_CHARS: usize = 30000;
+
+/// The `linear.states` keys of the feature statuses, in the order of [`FeatureStates`].
+const FEATURE_STATE_KEYS: [&str; 5] = ["ideating", "needsAnswers", "specReview", "specApproved", "inDelivery"];
+
+/// Reads the five feature statuses: all of them, or `None` with the keys that are missing. A blank or non-text one is a problem.
+fn feature_states(factory: &Value, problems: &mut Vec<String>) -> (Option<FeatureStates>, Vec<&'static str>) {
+    let [ideating, needs_answers, spec_review, spec_approved, in_delivery] =
+        FEATURE_STATE_KEYS.map(|key| optional_text(factory, &format!("linear.states.{key}"), problems));
+    let missing: Vec<&'static str> = FEATURE_STATE_KEYS
+        .iter()
+        .zip([&ideating, &needs_answers, &spec_review, &spec_approved, &in_delivery])
+        .filter(|(_, v)| v.is_none())
+        .map(|(key, _)| *key)
+        .collect();
+    match (ideating, needs_answers, spec_review, spec_approved, in_delivery) {
+        (Some(ideating), Some(needs_answers), Some(spec_review), Some(spec_approved), Some(in_delivery)) => {
+            (Some(FeatureStates { ideating, needs_answers, spec_review, spec_approved, in_delivery }), missing)
+        }
+        _ => (None, missing),
+    }
+}
+
+/// Reads `[feature]`: every key is optional, one problem per bad key, whatever the others hold. While it is enabled each
+/// of the five statuses in `missing_states` is a problem too.
+fn parse_feature(section: Option<&toml::Value>, missing_states: &[&str]) -> Result<FeatureConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["feature must be a table".to_string()]),
+    };
+    let mut enabled = false;
+    if let Some(value) = table.get("enabled") {
+        match value {
+            toml::Value::Boolean(b) => enabled = *b,
+            _ => problems.push("feature.enabled must be true or false".to_string()),
+        }
+    }
+    let mut whole = |key: &str, default: u32| match table.get(key) {
+        None => default,
+        Some(toml::Value::Integer(n)) if *n > 0 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push(format!("feature.{key} must be a whole number above 0"));
+            default
+        }
+    };
+    let question_rounds = whole("question_rounds", DEFAULT_FEATURE_QUESTION_ROUNDS);
+    let review_rounds = whole("review_rounds", DEFAULT_FEATURE_REVIEW_ROUNDS);
+    let max_per_pass = whole("max_per_pass", DEFAULT_FEATURE_MAX_PER_PASS);
+    let max_tasks = whole("max_tasks", DEFAULT_FEATURE_MAX_TASKS);
+    let max_record_chars = whole("max_record_chars", DEFAULT_FEATURE_MAX_RECORD_CHARS as u32) as usize;
+    let known = ["enabled", "question_rounds", "review_rounds", "max_per_pass", "max_tasks", "max_record_chars"];
+    let mut unknown: Vec<&String> = table.keys().filter(|k| !known.contains(&k.as_str())).collect();
+    unknown.sort();
+    problems.extend(unknown.into_iter().map(|k| format!("feature.{k} is not a setting")));
+    if enabled {
+        problems.extend(missing_states.iter().map(|key| format!("linear.states.{key} is missing: [feature] is enabled and needs all five feature statuses")));
+    }
+    if problems.is_empty() { Ok(FeatureConfig { enabled, question_rounds, review_rounds, max_per_pass, max_tasks, max_record_chars }) } else { Err(problems) }
 }
 
 /// The merge test run's default patience, in minutes.
@@ -1637,6 +1734,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let done = text(f, "linear.states.done", &mut problems);
     let plan_review = optional_text(f, "linear.states.planReview", &mut problems);
     let handed_back = optional_text(f, "linear.states.handedBack", &mut problems);
+    let (feature_place, missing_feature_states) = feature_states(f, &mut problems);
     let done_state = done.clone();
     let mut closed = vec![done];
     for extra in ["Canceled", "Duplicate"] {
@@ -1685,6 +1783,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut intake_section = Err(Vec::new());
     let mut plan_section = Err(Vec::new());
     let mut ideate_section = Err(Vec::new());
+    let mut feature_section = Err(Vec::new());
     let mut notify_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
@@ -1708,6 +1807,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         intake_section = parse_intake(raw.intake.as_ref());
         plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
+        feature_section = parse_feature(raw.feature.as_ref(), &missing_feature_states);
         notify_section = crate::notify::config::parse_notify(raw.notify.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
@@ -1799,7 +1899,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     Ok(Config {
         repo,
         allowed_authors,
-        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back },
+        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back, feature: feature_place },
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
@@ -1823,6 +1923,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         intake: intake_section,
         plan: plan_section,
         ideate: ideate_section,
+        feature: feature_section,
         notify: notify_section,
         merge: merge_section,
         rounds_red,
@@ -2711,6 +2812,111 @@ mod tests {
         let (dir, token) = setup();
         let toml = toml_for(dir.path(), &format!("ideate = 3\n{}", good_toml(&token)));
         assert_eq!(load(dir.path(), &toml).unwrap().ideate().unwrap_err(), ["ideate must be a table"]);
+    }
+
+    const FEATURE_STATES: &str = "\"done\": \"Done\", \"ideating\": \"Ideating\", \"needsAnswers\": \"Needs answers\", \"specReview\": \"Spec review\", \"specApproved\": \"Spec approved\", \"inDelivery\": \"In delivery\"";
+
+    fn feature_cfg(feature: Option<&str>, states: bool) -> Result<Config, Vec<String>> {
+        let (dir, token) = setup();
+        if states {
+            fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"done\": \"Done\"", FEATURE_STATES)).unwrap();
+        }
+        let body = match feature {
+            Some(keys) => format!("{}\n[feature]\n{keys}", good_toml(&token)),
+            None => good_toml(&token),
+        };
+        load(dir.path(), &toml_for(dir.path(), &body))
+    }
+
+    #[test]
+    fn feature_settings_default_and_refuse_unknown_keys() {
+        let cfg = feature_cfg(None, false).expect("loads");
+        let expected = FeatureConfig { enabled: false, question_rounds: 3, review_rounds: 3, max_per_pass: 3, max_tasks: 10, max_record_chars: 30000 };
+        assert_eq!(cfg.feature(), Ok(&expected));
+        assert_eq!(feature_cfg(Some(""), false).unwrap().feature(), Ok(&expected));
+        // Off, the five statuses are not needed, and none are placed.
+        assert_eq!(cfg.place.feature, None);
+
+        let cfg = feature_cfg(Some("enabled = true\nquestion_rounds = 2\nreview_rounds = 4\nmax_per_pass = 5\nmax_tasks = 7\nmax_record_chars = 1000\n"), true)
+            .unwrap();
+        assert_eq!(
+            cfg.feature(),
+            Ok(&FeatureConfig { enabled: true, question_rounds: 2, review_rounds: 4, max_per_pass: 5, max_tasks: 7, max_record_chars: 1000 })
+        );
+
+        let cfg = feature_cfg(Some("enabled = \"yes\"\nmax_tasks = \"5\"\nmax_taskz = 5\nzzz = 1\n"), false).unwrap();
+        assert_eq!(
+            cfg.feature().unwrap_err(),
+            [
+                "feature.enabled must be true or false",
+                "feature.max_tasks must be a whole number above 0",
+                "feature.max_taskz is not a setting",
+                "feature.zzz is not a setting"
+            ]
+        );
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("feature = 3\n{}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml).unwrap().feature().unwrap_err(), ["feature must be a table"]);
+    }
+
+    #[test]
+    fn a_zero_round_limit_is_a_problem() {
+        let cfg = feature_cfg(Some("question_rounds = 0\nreview_rounds = 0\nmax_per_pass = 0\nmax_tasks = 0\nmax_record_chars = 0\n"), false).unwrap();
+        assert_eq!(
+            cfg.feature().unwrap_err(),
+            [
+                "feature.question_rounds must be a whole number above 0",
+                "feature.review_rounds must be a whole number above 0",
+                "feature.max_per_pass must be a whole number above 0",
+                "feature.max_tasks must be a whole number above 0",
+                "feature.max_record_chars must be a whole number above 0",
+            ]
+        );
+        let cfg = feature_cfg(Some("question_rounds = -1\n"), false).unwrap();
+        assert_eq!(cfg.feature().unwrap_err(), ["feature.question_rounds must be a whole number above 0"]);
+    }
+
+    #[test]
+    fn feature_statuses_are_required_when_enabled() {
+        // Enabled with none of the five keys: one problem per key, each naming it.
+        let cfg = feature_cfg(Some("enabled = true\n"), false).unwrap();
+        let problems = cfg.feature().unwrap_err();
+        for key in ["ideating", "needsAnswers", "specReview", "specApproved", "inDelivery"] {
+            assert!(problems.iter().any(|p| p.contains(&format!("linear.states.{key}"))), "{key}: {problems:?}");
+        }
+        assert_eq!(problems.len(), 5, "{problems:?}");
+        assert_eq!(cfg.place.feature, None);
+
+        // One missing: only that one.
+        let (dir, token) = setup();
+        let partial = FEATURE_STATES.replace(", \"inDelivery\": \"In delivery\"", "");
+        fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"done\": \"Done\"", &partial)).unwrap();
+        let toml = toml_for(dir.path(), &format!("{}\n[feature]\nenabled = true\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).unwrap();
+        assert_eq!(cfg.feature().unwrap_err().len(), 1);
+        assert!(cfg.feature().unwrap_err()[0].contains("linear.states.inDelivery"));
+        assert_eq!(cfg.place.feature, None, "a part of the five places nothing");
+
+        // All five: read into the place settings.
+        let cfg = feature_cfg(Some("enabled = true\n"), true).unwrap();
+        assert!(cfg.feature().unwrap().enabled);
+        assert_eq!(
+            cfg.place.feature,
+            Some(FeatureStates {
+                ideating: "Ideating".into(),
+                needs_answers: "Needs answers".into(),
+                spec_review: "Spec review".into(),
+                spec_approved: "Spec approved".into(),
+                in_delivery: "In delivery".into(),
+            })
+        );
+
+        // Off, the keys may be there or not; a blank one is still a problem, as for planReview.
+        assert!(feature_cfg(None, true).unwrap().place.feature.is_some());
+        let (dir, token) = setup();
+        fs::write(factory_of(dir.path()).join("config.json"), FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"ideating\": \" \"")).unwrap();
+        let problems = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.states.ideating")), "{problems:?}");
     }
 
     fn intake_toml(token: &Path, intake: &str) -> String {

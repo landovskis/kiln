@@ -134,6 +134,29 @@ paused = false
 # reminders of [notify]. Unless this loop is enabled, neither happens: with `linear.states.handedBack` set, turn it on.
 # require_approval_from = "2026-12-28T00:00:00Z"
 
+# The feature loop. Optional: the daemon runs it only when enabled is true here. It turns a request (an issue a trusted
+# person creates in the Ideating state) into questions, a PRD and a specification, and, once a person approves the
+# specification, into tasks in the intake state. Every key but `enabled` has a default; unknown keys are refused.
+# Needs `linear.states.ideating`, `needsAnswers`, `specReview`, `specApproved` and `inDelivery` in the factory's
+# config.json (for example "Ideating", "Needs answers", "Spec review", "Spec approved", "In delivery"), all of them, and
+# `linear.states.handedBack`; the people who answer and approve must be in `allowed_authors`.
+# [feature]
+# Leave out, or false, to keep the loop off.
+# enabled = true
+# How many rounds of questions a request may have before it is handed back (1 or more), counted from the last time a
+# person moved it to Ideating. Default 3.
+# question_rounds = 3
+# How many reviews a PRD, a specification or a breakdown may have before it is handed back (1 or more), counted the same
+# way. Default 3.
+# review_rounds = 3
+# How many feature work items one pass takes a step on (1 or more). Default 3.
+# max_per_pass = 3
+# The most tasks one specification may be broken into (1 or more). Default 10.
+# max_tasks = 10
+# The longest record, in characters, Kiln posts (1 or more); a longer draft hands the work item back. Default 30000,
+# below Linear's comment limit.
+# max_record_chars = 30000
+
 # The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
 # [merge]

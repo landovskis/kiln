@@ -10,6 +10,11 @@ pub enum PlaceName {
     WatchDeploy,
     WaitingForPerson,
     AwaitPlanApproval,
+    FeatureIdeating,
+    FeatureAwaitAnswers,
+    FeatureAwaitSpecApproval,
+    FeatureBreakdown,
+    FeatureInDelivery,
     InReview,
     RejectedNotBuilt { k: u32 },
     FindingsAtHead,
@@ -97,6 +102,11 @@ impl PlaceName {
             ("WatchDeploy", None) => PlaceName::WatchDeploy,
             ("WaitingForPerson", None) => PlaceName::WaitingForPerson,
             ("AwaitPlanApproval", None) => PlaceName::AwaitPlanApproval,
+            ("FeatureIdeating", None) => PlaceName::FeatureIdeating,
+            ("FeatureAwaitAnswers", None) => PlaceName::FeatureAwaitAnswers,
+            ("FeatureAwaitSpecApproval", None) => PlaceName::FeatureAwaitSpecApproval,
+            ("FeatureBreakdown", None) => PlaceName::FeatureBreakdown,
+            ("FeatureInDelivery", None) => PlaceName::FeatureInDelivery,
             ("InReview", None) => PlaceName::InReview,
             ("FindingsAtHead", None) => PlaceName::FindingsAtHead,
             ("ReviewOwed", None) => PlaceName::ReviewOwed,
@@ -123,6 +133,11 @@ impl PlaceName {
             PlaceName::WatchDeploy => "merged, deploy to watch".to_string(),
             PlaceName::WaitingForPerson => "handed back".to_string(),
             PlaceName::AwaitPlanApproval => "plan awaits approval".to_string(),
+            PlaceName::FeatureIdeating => "request being worked on".to_string(),
+            PlaceName::FeatureAwaitAnswers => "questions await answers".to_string(),
+            PlaceName::FeatureAwaitSpecApproval => "specification awaits approval".to_string(),
+            PlaceName::FeatureBreakdown => "specification to break into tasks".to_string(),
+            PlaceName::FeatureInDelivery => "tasks in delivery".to_string(),
             PlaceName::InReview => "PR in review".to_string(),
             PlaceName::RejectedNotBuilt { k } => format!("rejected {k} times, to build again"),
             PlaceName::FindingsAtHead => "review findings to fix".to_string(),
@@ -156,9 +171,13 @@ impl PlaceName {
             | PlaceName::EvidenceAndPr => Column::Build,
             PlaceName::InReview => Column::Merge,
             PlaceName::WatchDeploy => Column::Deploy,
-            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval => Column::HandedBack,
+            PlaceName::WaitingForPerson | PlaceName::AwaitPlanApproval | PlaceName::FeatureAwaitAnswers | PlaceName::FeatureAwaitSpecApproval => {
+                Column::HandedBack
+            }
             PlaceName::Closed => Column::Done,
-            PlaceName::Unplaced | PlaceName::Unknown(_) => Column::Other,
+            PlaceName::FeatureIdeating | PlaceName::FeatureBreakdown | PlaceName::FeatureInDelivery | PlaceName::Unplaced | PlaceName::Unknown(_) => {
+                Column::Other
+            }
         }
     }
 }
@@ -220,6 +239,23 @@ mod tests {
     #[test]
     fn await_plan_approval_round_trips() {
         assert_eq!(PlaceName::parse("AwaitPlanApproval"), PlaceName::AwaitPlanApproval);
+    }
+
+    #[test]
+    fn the_feature_places_round_trip_with_a_phrase_and_a_column() {
+        use PlaceName::*;
+        let cases = [
+            ("FeatureIdeating", FeatureIdeating, "request being worked on", Column::Other),
+            ("FeatureAwaitAnswers", FeatureAwaitAnswers, "questions await answers", Column::HandedBack),
+            ("FeatureAwaitSpecApproval", FeatureAwaitSpecApproval, "specification awaits approval", Column::HandedBack),
+            ("FeatureBreakdown", FeatureBreakdown, "specification to break into tasks", Column::Other),
+            ("FeatureInDelivery", FeatureInDelivery, "tasks in delivery", Column::Other),
+        ];
+        for (text, place, phrase, column) in cases {
+            assert_eq!(PlaceName::parse(text), place);
+            assert_eq!(place.phrase(), phrase);
+            assert_eq!(place.column(), column, "{text}");
+        }
     }
 
     #[test]
@@ -340,6 +376,11 @@ mod tests {
             | Place::WatchDeploy
             | Place::WaitingForPerson
             | Place::AwaitPlanApproval
+            | Place::FeatureIdeating
+            | Place::FeatureAwaitAnswers
+            | Place::FeatureAwaitSpecApproval
+            | Place::FeatureBreakdown
+            | Place::FeatureInDelivery
             | Place::InReview
             | Place::RejectedNotBuilt { .. }
             | Place::FindingsAtHead
@@ -359,6 +400,11 @@ mod tests {
             Place::WatchDeploy,
             Place::WaitingForPerson,
             Place::AwaitPlanApproval,
+            Place::FeatureIdeating,
+            Place::FeatureAwaitAnswers,
+            Place::FeatureAwaitSpecApproval,
+            Place::FeatureBreakdown,
+            Place::FeatureInDelivery,
             Place::InReview,
             Place::RejectedNotBuilt { k: 2 },
             Place::FindingsAtHead,

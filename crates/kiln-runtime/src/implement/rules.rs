@@ -205,6 +205,7 @@ mod tests {
             wait_labels: vec!["needsReview".into()],
             plan_review: None,
             handed_back: None,
+            feature: None,
         }
     }
 

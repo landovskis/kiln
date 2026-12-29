@@ -50,6 +50,7 @@ mod tests {
             wait_labels: vec![],
             plan_review: plan_review.map(Into::into),
             handed_back: handed_back.map(Into::into),
+            feature: None,
         }
     }
 
