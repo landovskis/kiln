@@ -496,13 +496,18 @@ class FakeBazel:
                     body = "0 tests, 0 benchmarks\n"
                 else:
                     status, body = "FAILED", "running 2 tests\n"
+            elif tests == "timeout":  # a test killed at its time limit
+                status = "TIMEOUT"
             elif tests == "script-failed" or (isinstance(tests, dict) and "failed" in tests.values() and "--test_arg=--list" not in cmd):
                 status = "FAILED"
-            code = code or (3 if status == "FAILED" else 0)
+            code = code or (3 if status in ("FAILED", "TIMEOUT") else 0)
             log = self.logs / str(number) / "test.log"
             log.parent.mkdir(parents=True)
             log.write_text(f"Executing tests from {label}\n{body}", encoding="utf-8")
-            result = {"status": status, "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}]}
+            result = {
+                "status": "FAILED" if status == "TIMEOUT" else status,
+                "testActionOutput": [{"name": "test.log", "uri": log.as_uri()}],
+            }
             events += [
                 {"id": completed, "completed": {"success": True}},
                 {"id": {"testResult": {"label": label}}, "testResult": result},
@@ -939,7 +944,19 @@ X_LIB = "pub fn one() -> u32 {\n    1\n}\n"
 OLD_TESTS = "#[test]\nfn old() {\n    assert_eq!(super::one(), 1);\n}\n"
 BASE_FILES = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB, "crates/x/src/tests.rs": OLD_TESTS}
 DECLARED = X_LIB + "\n#[cfg(test)]\nmod tests;\n"
-UNPROVED = "the proof by faults is not built yet: the new tests are unproved"
+RULES_HOLD = "rules 1 to 4 hold (the proof is stubbed in this test)"
+
+
+@pytest.fixture(autouse=True)
+def rules_only(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests of rules 1 to 4 stop where the proof begins; those that ask for `proof_bazel` run it."""
+    if "proof_bazel" in request.fixturenames:
+        return
+
+    def stub(self: gate.Gate, *args: object, **kwargs: object) -> None:
+        args[2].problems.append(RULES_HOLD)  # type: ignore[attr-defined]  # the report
+
+    monkeypatch.setattr(gate.Gate, "_prove_new", stub)
 
 
 class BranchBazel(FakeBazel):
@@ -1073,13 +1090,13 @@ def test_tests_allows_what_a_new_test_is_made_of(repo: Repo, tests_bazel: Branch
         "crates/x/src/lib.rs": X_LIB + "\n#[cfg(test)]\nmod fixtures;\n",
         "crates/x/src/fixtures.rs": "#[test]\nfn sample() {\n    assert_eq!(crate::one(), 1);\n}\n",
     }
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [UNPROVED]
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [RULES_HOLD]
 
 
 def test_tests_allows_a_new_test_module_declaration_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
     files = {"crates/x/src/lib.rs": DECLARED, "crates/x/src/tests.rs": OLD_TESTS}
     base = {"MODULE.bazel.lock": "committed\n", "crates/x/src/lib.rs": X_LIB}
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base).problems == [UNPROVED]
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files, base).problems == [RULES_HOLD]
 
 
 def test_tests_fails_a_module_declaration_that_is_not_under_cfg_test(repo: Repo, tests_bazel: BranchBazel) -> None:
@@ -1117,13 +1134,13 @@ def test_tests_fails_a_test_ignored_by_an_attribute(repo: Repo, tests_bazel: Bra
 def test_tests_keeps_a_test_that_moved_within_its_file(repo: Repo, tests_bazel: BranchBazel) -> None:
     new = "#[test]\nfn new() {}\n"
     files = {"crates/x/src/tests.rs": new + "\n" + OLD_TESTS}
-    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [UNPROVED]
+    assert run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, files).problems == [RULES_HOLD]
 
 
 def test_tests_finds_the_new_tests_by_listing(repo: Repo, tests_bazel: BranchBazel) -> None:
     head = {UNIT: {"old": "ok", "b_new": "ok", "a_new": "ok"}, RULES: "script"}
     report = run_tests_gate(repo, tests_bazel, OLD, head)
-    assert (report.problems, report.new_tests) == ([UNPROVED], [f"{UNIT}::a_new", f"{UNIT}::b_new"])
+    assert (report.problems, report.new_tests) == ([RULES_HOLD], [f"{UNIT}::a_new", f"{UNIT}::b_new"])
     assert f"  new test: {UNIT}::a_new" in report.text()
     # The base is listed by checking it out, and the head as green lists and runs: warnings denied, nothing cached.
     run = tests_bazel.of("test")[-1]
@@ -1230,13 +1247,6 @@ def test_tests_refusals_exit_2_and_say_so(repo: Repo, monkeypatch: pytest.Monkey
     assert capsys.readouterr().out.startswith("REFUSED tests gate: HEAD ")
 
 
-def test_tests_never_passes_without_a_proof(repo: Repo, tests_bazel: BranchBazel) -> None:
-    """Whatever the rules say, a pass is the proof's: until it is built, the new tests come back unproved and failing."""
-    report = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING)
-    assert (report.problems, report.new_tests) == ([UNPROVED], [f"{UNIT}::new"])
-    assert report.text().startswith("FAIL tests gate")
-
-
 def test_tests_refuses_a_faults_file_that_is_not_there(repo: Repo, tests_bazel: BranchBazel) -> None:
     base = commit_fake(repo, OLD, BASE_FILES)
     commit_fake(repo, NEW_PASSING)
@@ -1331,7 +1341,7 @@ def test_tests_allows_what_is_added_beside_the_helpers_and_fixtures(repo: Repo, 
         "crates/x/tests/it.rs": "use crate::one;\n\n#[test]\nfn integration() {\n    assert_eq!(one(), 1);\n}\n",
         "crates/x/tests/data/second.txt": "more\n",
     }
-    assert supported(repo, tests_bazel, head) == [UNPROVED]
+    assert supported(repo, tests_bazel, head) == [RULES_HOLD]
 
 
 @pytest.mark.parametrize(
@@ -1569,7 +1579,7 @@ def test_tests_judges_names_by_the_code_not_its_comments_and_strings(repo: Repo,
     base = HELPED + '\n// the fresh_tests module is next\nconst NOTE: &str = "fresh_name";\n'
     head = base + "\n#[cfg(test)]\nmod fresh_tests {\n    #[test]\n    fn t() {}\n}\n"
     run = run_tests_gate(repo, tests_bazel, OLD, NEW_PASSING, {"crates/x/src/lib.rs": head}, {**BASE_FILES, "crates/x/src/lib.rs": base})
-    assert run.problems == [UNPROVED]
+    assert run.problems == [RULES_HOLD]
     named = base + "\n#[cfg(test)]\nmod NOTE {\n    #[test]\n    fn t() {}\n}\n"
     assert gate._added_problem("f.rs", gate.test_code(named, False)[-2], base, set(), False, False) is not None
 
@@ -1640,7 +1650,7 @@ def test_tests_allows_value_macros_and_things_that_only_look_like_calls(repo: Re
         '        assert_ne!(format!("{}", 1), String::new());\n        if !(v.len() != (3)) {\n            panic!("no");\n        }\n'
         '        let r#type = 1;\n        assert!(matches!(r#type, 1));\n        std::println!("{r#type}");'
     )
-    assert supported(repo, tests_bazel, added_test_in_new_module(body)) == [UNPROVED]
+    assert supported(repo, tests_bazel, added_test_in_new_module(body)) == [RULES_HOLD]
 
 
 def test_tests_takes_an_old_tests_name_as_old_only_in_its_own_module(repo: Repo, tests_bazel: BranchBazel) -> None:
@@ -1658,7 +1668,7 @@ def test_tests_allows_value_attributes_a_bom_and_a_trailing_comment(repo: Repo, 
         "crates/x/tests/it.rs": "\ufeff// the tests\n#[sqlx::test]\nfn db() {}\n\n#[track_caller]\n#[test]\nfn t() {}\n// end\n",
         "crates/x/tests/only_a_comment.rs": "// nothing yet\n",
     }
-    assert supported(repo, tests_bazel, head) == [UNPROVED]
+    assert supported(repo, tests_bazel, head) == [RULES_HOLD]
 
 
 # Files that are not text: judged without reading them, never a traceback.
@@ -1681,7 +1691,7 @@ def with_bytes(repo: Repo, bazel: FakeBazel, base: dict[str, bytes], head: dict[
 
 
 def test_tests_allows_a_binary_file_added_to_a_test_folder(repo: Repo, tests_bazel: BranchBazel) -> None:
-    assert with_bytes(repo, tests_bazel, {}, {"crates/x/tests/data/pic.png": PNG}).problems == [UNPROVED]
+    assert with_bytes(repo, tests_bazel, {}, {"crates/x/tests/data/pic.png": PNG}).problems == [RULES_HOLD]
 
 
 @pytest.mark.parametrize("head", [b"changed", None])
@@ -1801,7 +1811,7 @@ def test_tests_fails_the_two_hidden_rust_files(repo: Repo, tests_bazel: BranchBa
 
 @pytest.mark.parametrize("name", ["a[1].txt", "a*.txt", "a?.txt"])
 def test_tests_allows_a_fixture_added_whose_name_has_a_pattern_character(repo: Repo, tests_bazel: BranchBazel, name: str) -> None:
-    assert special(repo, tests_bazel, {}, {f"crates/x/tests/data/{name}": "more\n"}) == [UNPROVED]
+    assert special(repo, tests_bazel, {}, {f"crates/x/tests/data/{name}": "more\n"}) == [RULES_HOLD]
 
 
 @pytest.mark.parametrize("name", ["a[1].txt", "a*.txt"])
@@ -1816,3 +1826,301 @@ def test_tests_fails_a_use_that_points_a_value_macro_to_another(repo: Repo, test
     assert problems == [
         "crates/x/src/tests.rs: `use dep::assert_eq;` names one of std's value macros, which it could point to another: a new test may not"
     ]
+
+
+# ---- the proof by faults ----
+
+X_RS = "crates/x/src/lib.rs"
+NEW_TEST = "\n#[test]\nfn new() {\n    assert_eq!(super::one(), 1);\n}\n"
+PROVED_FILES = {"crates/x/src/tests.rs": OLD_TESTS + NEW_TEST}
+X_PLAN = {"rust": [{"file": X_RS, "functions": ["one"]}]}
+BROKEN = {UNIT: {"old": "ok", "new": "failed"}, RULES: "script"}
+
+
+def x_fault(replacement: str = "0", file: str = X_RS) -> dict:
+    return {
+        "file": file,
+        "function": {"function_name": "one"},
+        "name": f"{file}:2:5: replace one -> u32 with {replacement}",
+        "replacement": replacement,
+        "span": {"start": {"line": 2, "column": 5}, "end": {"line": 2, "column": 6}},
+        "package": "x",
+    }
+
+
+def lister_of(*replacements: str, file: str = X_RS):
+    return lambda files: [x_fault(r, file) for r in replacements]
+
+
+def faulted(replacement: str = "0") -> str:
+    return X_LIB.replace("1", replacement)
+
+
+class ProofBazel(BranchBazel):
+    """The fake Bazel of the proof: what a faulted file makes of the target is `under[(path, faulted text)]`; otherwise the
+    commit's own answer. It reports only the targets named on the command line, and of a libtest target only the tests
+    the command selects (`--test_arg=<name> --test_arg=--exact`)."""
+
+    def __init__(self, logs: Path) -> None:
+        super().__init__(logs)
+        self.under: dict[tuple[str, str], dict] = {}
+        self.during: list = []  # called, with the command, on each `bazel test` of a faulted file
+
+    def __call__(self, cmd: list[str], cwd: Path, env: dict[str, str] | None = None, timeout: float | None = None) -> tuple[int, str]:
+        self.current = cmd
+        return super().__call__(cmd, cwd, env, timeout)
+
+    def _tests(self, repo: Path) -> dict:  # type: ignore[override]
+        tests = BranchBazel._tests(repo)
+        for (path, text), answer in self.under.items():
+            if (repo / path).is_file() and (repo / path).read_text(encoding="utf-8") == text:
+                tests = answer
+                for hook in self.during:
+                    hook(self.current)
+        labels = [a for a in self.current if a.startswith("//") and "..." not in a and ":all" not in a]
+        if labels:
+            tests = {label: t for label, t in tests.items() if label in labels}
+        chosen = [a.split("=", 1)[1] for a in self.current if a.startswith("--test_arg=") and not a.startswith("--test_arg=--")]
+        if chosen and "--test_arg=--exact" in self.current:
+            tests = {label: ({n: o for n, o in t.items() if n in chosen} if isinstance(t, dict) else t) for label, t in tests.items()}
+        return tests
+
+    def selected(self, name: str) -> list[list[str]]:
+        return [cmd for cmd in self.of("test") if f"--test_arg={name}" in cmd]
+
+
+@pytest.fixture
+def proof_bazel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProofBazel:
+    monkeypatch.setenv("DATABASE_URL", "postgres://unused")
+    return ProofBazel(tmp_path / "testlogs")
+
+
+def prove(
+    repo: Repo,
+    bazel: ProofBazel,
+    lister,
+    under: dict[tuple[str, str], dict] | None = None,
+    plan: dict | None = None,
+    head_files: dict[str, str | None] | None = None,
+    base_files: dict[str, str | None] | None = None,
+    **options,
+) -> gate.Report:
+    bazel.under = under or {}
+    base = commit_fake(repo, OLD, BASE_FILES if base_files is None else base_files)
+    commit_fake(repo, NEW_PASSING, PROVED_FILES if head_files is None else head_files)
+    clock = options.pop("clock", None)
+    machine = gate.Gate(repo.root, runner=bazel, **({"clock": clock} if clock else {}))
+    return machine.tests(base, faults_file(repo, json.dumps(plan or X_PLAN)), lister=lister, **options)
+
+
+CAUGHT = {(X_RS, faulted("0")): BROKEN}
+
+
+def test_a_failing_test_under_a_fault_is_a_catch(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert report.problems == []
+    assert f"caught: {UNIT}::new: 1 fault, the first: {X_RS}: replace one -> u32 with 0" in report.proof
+    run = proof_bazel.selected("new")[-1]
+    assert run[:2] == ["bazel", "test"] and {UNIT, "--config=erase", "--nocache_test_results", "--test_arg=--exact"} <= set(run)
+    assert report.text().startswith("PASS tests gate")
+
+
+def test_a_fault_leaves_the_worktree_as_it_was(repo: Repo, proof_bazel: ProofBazel) -> None:
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
+    assert repo.git("status", "--porcelain") == ""
+    assert not Path(repo.git("rev-parse", "--absolute-git-dir"), "factory-faults.json").exists()
+
+
+def test_a_test_that_passes_under_a_fault_catches_nothing(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), {(X_RS, faulted("0")): NEW_PASSING})
+    assert report.problems == [f"the new test {UNIT}::new catches none of the 1 fault run"]
+    assert f"not caught by any new test: {X_RS}: replace one -> u32 with 0" in report.proof
+    assert f"caught nothing: {UNIT}::new" in report.proof
+
+
+def test_a_skipped_target_is_not_a_catch_and_is_not_run(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), {(X_RS, faulted("0")): {UNIT: "skipped"}})
+    assert f"the new test {UNIT}::new catches none of the 0 faults run" in report.problems
+    assert f"not run, the target was skipped: {X_RS}: replace one -> u32 with 0" in report.proof
+
+
+def test_a_selector_that_matches_no_test_is_not_run(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), {(X_RS, faulted("0")): {UNIT: {"old": "ok"}}})
+    assert f"the new test {UNIT}::new catches none of the 0 faults run" in report.problems
+    assert f"not run, no test matched the selector: {UNIT}::new under {X_RS}: replace one -> u32 with 0" in report.proof
+
+
+def test_a_fault_that_does_not_build_is_counted_not_caught(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0", "2"), {(X_RS, faulted("0")): {UNIT: "not_built"}, (X_RS, faulted("2")): BROKEN})
+    assert report.problems == []
+    assert f"did not compile: {X_RS}: replace one -> u32 with 0" in report.proof
+    assert f"caught: {UNIT}::new: 1 fault, the first: {X_RS}: replace one -> u32 with 2" in report.proof
+
+
+def test_a_test_that_hangs_is_counted_hung_not_caught(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), {(X_RS, faulted("0")): {UNIT: "timeout"}})
+    assert f"hung: {X_RS}: replace one -> u32 with 0 ({UNIT}::new)" in report.proof
+    assert any("catches none" in p for p in report.problems)
+    assert "--test_timeout=60" in proof_bazel.selected("new")[-1]
+
+
+def test_the_file_is_put_back_after_a_failed_run(repo: Repo, proof_bazel: ProofBazel) -> None:
+    def boom(cmd: list[str]) -> None:
+        raise RuntimeError("bazel fell over")
+
+    proof_bazel.during.append(boom)
+    with pytest.raises(RuntimeError):
+        prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert (repo.root / X_RS).read_text(encoding="utf-8") == X_LIB
+    assert repo.git("status", "--porcelain") == ""
+
+
+def test_no_fault_run_at_all_fails_the_gate(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), {(X_RS, faulted("0")): {UNIT: "not_built"}})
+    assert "no fault ran under Bazel: nothing is proved" in report.problems
+    assert report.text().startswith("FAIL tests gate")
+
+
+def test_a_test_caught_three_times_is_not_run_again(repo: Repo, proof_bazel: ProofBazel) -> None:
+    under = {(X_RS, faulted(r)): BROKEN for r in "0234"}
+    report = prove(repo, proof_bazel, lister_of(*"0234"), under)
+    assert report.problems == []
+    assert len(proof_bazel.selected("new")) == 1 + 3  # alone first, then under three faults
+    assert "not run, every new test had caught three: 1 fault" in report.proof
+
+
+def test_faults_past_the_limit_are_left_out(repo: Repo, proof_bazel: ProofBazel, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "LIMITS", {"native": 2})
+    under = {(X_RS, faulted(r)): {UNIT: {"old": "ok", "new": "ok"}, RULES: "script"} for r in "023"}
+    report = prove(repo, proof_bazel, lister_of(*"023"), under)
+    assert f"left out by the limit: 1 fault: {X_RS}: replace one -> u32 with 3" in report.proof
+    assert len(proof_bazel.selected("new")) == 1 + 2
+
+
+def test_faults_that_start_after_the_deadline_are_left_out(repo: Repo, proof_bazel: ProofBazel) -> None:
+    ticks = iter(range(0, 100_000, 1000))
+    under = {(X_RS, faulted(r)): NEW_PASSING for r in "023"}
+    report = prove(repo, proof_bazel, lister_of(*"023"), under, clock=lambda: float(next(ticks)))
+    assert f"left out by the limit: 1 fault: {X_RS}: replace one -> u32 with 3" in report.proof
+
+
+def test_the_limits_keep_their_cargo_era_values() -> None:
+    assert (gate.LIMITS["native"], gate.DEADLINE, gate.CAUGHT_ENOUGH, gate.NATIVE_TIMEOUT) == (40, 30 * 60, 3, 60)
+
+
+def note_of(repo: Repo) -> Path:
+    return Path(repo.git("rev-parse", "--absolute-git-dir")) / "factory-faults.json"
+
+
+def test_the_gate_notes_the_fault_it_holds_and_drops_the_note_after(repo: Repo, proof_bazel: ProofBazel) -> None:
+    seen: list[str | None] = []
+    proof_bazel.during.append(lambda cmd: seen.append(json.loads(note_of(repo).read_text(encoding="utf-8"))["fault"]))
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    assert seen == [X_RS] and not note_of(repo).exists()
+
+
+def test_a_stopped_run_leaves_a_note_and_the_next_gate_refuses(repo: Repo, proof_bazel: ProofBazel) -> None:
+    base = commit_fake(repo, OLD, BASE_FILES)
+    commit_fake(repo, NEW_PASSING, PROVED_FILES)
+    note_of(repo).write_text(json.dumps({"head": "abc", "fault": X_RS}), encoding="utf-8")
+    with pytest.raises(gate.Refused, match=f"a tests gate was stopped while it held a fault in {X_RS}"):
+        gate.Gate(repo.root, runner=proof_bazel).tests(base, faults_file(repo, json.dumps(X_PLAN)), lister=lister_of("0"))
+    assert proof_bazel.of("test") == []
+
+
+FTL = "crates/x/i18n/en.ftl"
+
+
+def test_an_ftl_fault_runs_the_owning_crates_unit_target(repo: Repo, proof_bazel: ProofBazel) -> None:
+    import faults
+
+    source = "hello = Hello\n"
+    removed = faults.ftl_faults(source, "hello", FTL)[0]
+    text = source[: removed.start] + removed.replacement + source[removed.end :]
+    plan = {"ftl": [{"file": FTL, "messages": ["hello"]}]}
+    report = prove(repo, proof_bazel, lister_of(), {(FTL, text): BROKEN}, plan, base_files={**BASE_FILES, FTL: source})
+    assert report.problems == []
+    assert f"caught: {UNIT}::new: 1 fault, the first: {FTL}: remove the message hello" in report.proof
+    assert [cmd for cmd in proof_bazel.selected("new") if UNIT in cmd]
+
+
+def test_a_fault_in_another_crate_is_not_run_against_a_test(repo: Repo, proof_bazel: ProofBazel) -> None:
+    other = "crates/y/src/lib.rs"
+    files = {**BASE_FILES, other: X_LIB}
+    report = prove(
+        repo,
+        proof_bazel,
+        lister_of("0", file=other),
+        {(other, faulted("0")): BROKEN},
+        {"rust": [{"file": other, "functions": ["one"]}]},
+        base_files=files,
+    )
+    assert f"the new test {UNIT}::new catches none of the 0 faults run" in report.problems
+    assert f"not run, no new test is in the crate of: {other}: replace one -> u32 with 0" in report.proof
+    assert len(proof_bazel.selected("new")) == 1  # only the run alone
+
+
+def test_a_fault_in_a_test_file_is_left_out(repo: Repo, proof_bazel: ProofBazel) -> None:
+    tests = "crates/x/src/tests.rs"
+    plan = {"rust": [{"file": tests, "functions": ["one"]}]}
+    report = prove(repo, proof_bazel, lister_of("0", file=tests), None, plan)
+    assert f"not run, it is in a test file: {tests}: replace one -> u32 with 0" in report.proof
+    assert len(proof_bazel.selected("new")) == 1  # only the run alone
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'let s = std::fs::read_to_string("crates/x/src/lib.rs").unwrap();\n    assert!(s.contains("1"));',
+        'let s = fs::read("crates/x/src/lib.rs").unwrap();\n    assert!(!s.is_empty());',
+        'let f = File::open("src/lib.rs").unwrap();\n    drop(f);',
+        'let out = std::process::Command::new("grep").output().unwrap();\n    drop(out);',
+        'let d = std::env::var("CARGO_MANIFEST_DIR").unwrap();\n    assert!(!d.is_empty());',
+        "assert_eq!(super::one(), 1);\n    let _ = read_to_string;",
+    ],
+)
+def test_a_new_test_that_reads_files_catches_nothing_that_counts(repo: Repo, proof_bazel: ProofBazel, body: str) -> None:
+    head = {"crates/x/src/tests.rs": OLD_TESTS + f"\n#[test]\nfn new() {{\n    {body}\n}}\n"}
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=head)
+    assert f"the new test {UNIT}::new reads files, so its catches prove nothing" in report.problems
+    assert proof_bazel.selected("new") == []  # not run at all
+
+
+def test_a_new_test_whose_text_cannot_be_found_is_not_judged_a_catcher(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files={"crates/x/src/tests.rs": OLD_TESTS})
+    assert f"the new test {UNIT}::new: its text is not among the changed files, so its catches prove nothing" in report.problems
+
+
+def test_a_test_is_judged_by_its_own_text_not_the_files_others_read(repo: Repo, proof_bazel: ProofBazel) -> None:
+    head = {"crates/x/src/tests.rs": OLD_TESTS.replace("assert_eq!(super::one(), 1);", 'let _ = std::fs::read("a");') + NEW_TEST}
+    base = {**BASE_FILES, "crates/x/src/tests.rs": head["crates/x/src/tests.rs"].replace(NEW_TEST, "")}
+    report = prove(repo, proof_bazel, lister_of("0"), CAUGHT, head_files=head, base_files=base)
+    assert report.problems == [], report.problems  # `old` reads a file at the base already: only added text is judged
+
+
+def test_a_proof_made_at_this_head_is_kept(repo: Repo, proof_bazel: ProofBazel) -> None:
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    head = repo.git("rev-parse", "HEAD")
+    base = repo.git("rev-parse", "HEAD~1")
+    before = len(proof_bazel.selected("new"))
+    report = gate.Gate(repo.root, runner=proof_bazel).tests(base, faults_file(repo, json.dumps(X_PLAN)), proved=head, lister=lister_of("0"))
+    assert report.problems == []
+    assert any(line.startswith(f"the faults were run at {head}") for line in report.proof)
+    assert len(proof_bazel.selected("new")) == before + 1  # alone again, under no fault
+
+
+def test_a_proved_head_that_is_not_a_commit_runs_the_faults_again(repo: Repo, proof_bazel: ProofBazel) -> None:
+    prove(repo, proof_bazel, lister_of("0"), CAUGHT)
+    base = repo.git("rev-parse", "HEAD~1")
+    report = gate.Gate(repo.root, runner=proof_bazel).tests(
+        base, faults_file(repo, json.dumps(X_PLAN)), proved="0" * 40, lister=lister_of("0")
+    )
+    assert report.problems == []
+    assert any(line.startswith("the faults run again: ") for line in report.proof)
+    assert any(line.startswith("caught: ") for line in report.proof)
+
+
+def test_a_bad_plan_fault_is_a_problem_not_a_pass(repo: Repo, proof_bazel: ProofBazel) -> None:
+    report = prove(repo, proof_bazel, lister_of(), CAUGHT, {"rust": [{"file": "crates/x/src/nowhere.rs", "functions": ["one"]}]})
+    assert report.problems and all(p.startswith("the plan's faults: ") for p in report.problems)
