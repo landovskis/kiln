@@ -30,13 +30,7 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
         }
         attempts.iter().find(|a| a.issue == key).map(|a| format!("{} {}", a.station, a.outcome))
     };
-    // A product of several repositories has each project once per repository.
-    let mut listed: Vec<&crate::server::catalog::CatalogProject> = Vec::new();
-    for p in &catalog.projects {
-        if !listed.iter().any(|l| l.project_id == p.project_id) {
-            listed.push(p);
-        }
-    }
+    let listed = catalog.listed_projects();
     let mut projects: Vec<ProjectSummary> = listed
         .iter()
         .map(|p| ProjectSummary {

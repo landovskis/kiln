@@ -69,6 +69,7 @@ impl App {
         let parts: Vec<&str> = path.split('/').collect();
         match parts.as_slice() {
             ["", "api", "overview"] => self.respond(views::overview::overview(self).map(Some)),
+            ["", "api", "projects"] => self.respond(views::projects::projects(self).map(Some)),
             ["", "api", "health"] => self.respond(views::health::health(self).map(Some)),
             ["", "api", "pipeline"] => self.respond(views::pipeline::pipeline(self, None)),
             // A product's name is free text, only compared with the catalog's: any character may be in it.
@@ -350,7 +351,9 @@ mod tests {
         put(&db, "p1", "CLM-1", "Plan", "intake", 100, None);
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let app = app(&dir);
-        for path in ["/api/overview", "/api/pipeline", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"] {
+        for path in
+            ["/api/overview", "/api/projects", "/api/pipeline", "/api/pipeline/Cityloom", "/api/issue/CLM-1", "/api/running", "/api/agent/CLM-1/implement/100"]
+        {
             let resp = app.handle(&request(path));
             assert_eq!(resp.status, 503, "{path}");
             assert_eq!(String::from_utf8(resp.body).unwrap(), "{\"error\":\"store busy\"}");
