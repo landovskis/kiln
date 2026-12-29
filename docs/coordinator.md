@@ -470,12 +470,14 @@ command that runs a station, rather than letting them run without the cap.
 - **What happens at the cap.** Before a station's sandbox is made, Kiln asks the proxy how many tokens the work item has
   spent (`GET /work-items/{id}/usage`, which answers `{"tokens": N}` after the same admin token as the other routes, and 0
   for a work item it has not seen). At or above the cap the station is refused with `REFUSED budget: ...`, no sandbox is made
-  and the work item is handed back, whichever station it was for (triage, the planner, the writer, test-writer,
-  implementer, reviewer and the other stations of the implement loop, the product owner, the merge station): a `handed back`
-  record whose reason is `budget` (the first line of its text), the `needsReview` label and, when configured, the move to
-  Handed Back. Without `[budget]` nothing reads the proxy.
-- **When the count cannot be read** (the proxy is down), the station is refused with `REFUSED budget unreadable: ...`: Kiln does not start a station it cannot hold to the cap. That
-  does not hand the work item back, for nothing says it is over; the pass reports the failure and the next one asks again.
+  and the work item is handed back: a `handed back` record whose reason is `budget` (the first line of its text), the
+  `needsReview` label and, when configured, the move to Handed Back. This holds for every station that runs for a work item:
+  triage, the planner (its plan and the tests flow's replan), the writer, the test-writers, the implementer, the reviewer, the
+  evidence check, the walkthrough, the product owner and the merge station. Ideation has no work item. The one-off
+  `kiln-runtime triage` command only reports the refusal. Without `[budget]` nothing reads the proxy.
+- **When the count cannot be read** (the proxy is down), the station is refused with `REFUSED budget unreadable: ...`: Kiln
+  does not start a station it cannot hold to the cap. That does not hand the work item back, for nothing says it is over;
+  the pass reports the failure and the next one asks again.
   A proxy of another version than this Kiln is made again when Kiln starts its infrastructure, so it has the route; were one
   without it ever to answer, the route would be a 404 and the refusal this one, naming it.
 - **Raising the cap.** Change `max_tokens_per_work_item` in `kiln.toml` and restart the daemon. The value applies to
