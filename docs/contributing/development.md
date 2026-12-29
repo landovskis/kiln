@@ -43,4 +43,4 @@ The pages are the Markdown files in `docs/`; the Docusaurus project that builds 
 - Link between pages with relative `.md` paths, so that the links also work on GitHub.
 - A new page needs an entry in `website/sidebars.js`.
 - `docs/superpowers/` holds dated designs and plans. It is not part of the site; do not link to it from a page.
-- The site is not published.
+- A push to `main` publishes the site to <https://landovskis.github.io/kiln/> (`.github/workflows/static.yml`).
