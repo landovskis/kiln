@@ -1,0 +1,13 @@
+$ # origin/main at ec99787, same
+$ cargo test -p kiln-runtime --bin kiln-runtime no_allocation_can_hold
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running unittests src/main.rs (<scratch>/target-before/debug/deps/kiln_runtime-af56fe2135b3bf47)
+
+running 1 test
+memory allocation of 4611686018427387904 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+
+Caused by:
+  process didn't exit successfully: `<scratch>/target-before/debug/deps/kiln_runtime-af56fe2135b3bf47 no_allocation_can_hold` (signal: 6, SIGABRT: process abort signal)
+exit status: 101

@@ -1,0 +1,36 @@
+$ # origin/main at ec99787, with only this branch's two new tests added
+$ cargo test -p kiln-runtime --bin kiln-runtime the_largest_content_length
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 36.24s
+     Running unittests src/main.rs (<scratch>/target-before/debug/deps/kiln_runtime-af56fe2135b3bf47)
+
+running 1 test
+test daemon::receiver::tests::the_largest_content_length_does_not_stop_the_receiver ... FAILED
+
+failures:
+
+---- daemon::receiver::tests::the_largest_content_length_does_not_stop_the_receiver stdout ----
+
+thread '<unnamed>' (50661084) panicked at /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs:28:5:
+capacity overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (50661087) panicked at /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs:28:5:
+capacity overflow
+
+thread '<unnamed>' (50661086) panicked at /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs:28:5:
+capacity overflow
+
+thread '<unnamed>' (50661085) panicked at /rustc/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/alloc/src/raw_vec/mod.rs:28:5:
+capacity overflow
+
+thread 'daemon::receiver::tests::the_largest_content_length_does_not_stop_the_receiver' (50661078) panicked at crates/kiln-runtime/src/daemon/receiver.rs:906:13:
+""
+
+
+failures:
+    daemon::receiver::tests::the_largest_content_length_does_not_stop_the_receiver
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2723 filtered out; finished in 1.10s
+
+error: test failed, to rerun pass `-p kiln-runtime --bin kiln-runtime`
+exit status: 101

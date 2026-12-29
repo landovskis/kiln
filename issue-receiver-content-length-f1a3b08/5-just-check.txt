@@ -1,0 +1,22 @@
+$ # this branch at f1a3b08
+$ just check
+cargo fmt --all --check
+uv run --locked ruff format --check
+cargo clippy --all-targets --features kiln-workbench/test-support -- -D warnings
+uv run --locked ruff check
+cargo test --workspace
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 231 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test result: ok. 2688 passed; 0 failed; 44 ignored; 0 measured; 0 filtered out; finished in 52.60s
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 451 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.66s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo build --target wasm32-unknown-unknown -p kiln-workbench --lib
+    Finished `release` profile [optimized] target(s) in 0.16s
+2026-12-29T03:38:52.657291Z  INFO applying new distribution
+2026-12-29T03:38:52.658628Z  INFO ✅ success
+exit status: 0

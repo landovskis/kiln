@@ -1,0 +1,21 @@
+$ # this branch at f1a3b08
+$ cargo test -p kiln-runtime --bin kiln-runtime the_largest_content_length
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.20s
+     Running unittests src/main.rs (target/debug/deps/kiln_runtime-af56fe2135b3bf47)
+
+running 1 test
+test daemon::receiver::tests::the_largest_content_length_does_not_stop_the_receiver ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2731 filtered out; finished in 1.31s
+
+exit status: 0
+$ cargo test -p kiln-runtime --bin kiln-runtime no_allocation_can_hold
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.09s
+     Running unittests src/main.rs (target/debug/deps/kiln_runtime-af56fe2135b3bf47)
+
+running 1 test
+test daemon::receiver::tests::a_content_length_no_allocation_can_hold_does_not_stop_the_receiver ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2731 filtered out; finished in 1.29s
+
+exit status: 0
