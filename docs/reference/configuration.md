@@ -41,6 +41,8 @@ See [Products and repositories](../guide/products.md).
 | `products.repos.repo` | yes | `owner/name`. |
 | `products.repos.factory_dir` | with `[workspace]` | That repository's factory folder. |
 | `products.repos.site` | for deploys, with `[workspace]` | The `https://` address the deploy loop probes. |
+| `products.repos.sonar_project_key` | no, with `[workspace]` | That repository's Sonar project, in place of `[implement.sonar] project_key`. |
+| `products.repos.sonar_pull_requests` | no, with `[workspace]` | In place of `[implement.sonar] pull_requests`. |
 
 ## Loop switches
 
@@ -104,8 +106,8 @@ How a station's Claude run is built and bounded. A loop that runs a station refu
 | `model` | yes | Passed as `--model`. |
 | `cpus`, `memory` | yes | The station sandbox's size. |
 | `timeout_seconds` | yes | |
-| `source_repo` | yes | The absolute path of the repository a sandbox clones. |
-| `source_remote` | yes | Its remote, with no credentials in it. |
+| `source_repo` | without `[workspace]` | The absolute path of the repository a sandbox clones. |
+| `source_remote` | without `[workspace]` | Its remote, with no credentials in it. |
 | `restricted_uid` | yes | The uid Claude runs as in the sandbox. |
 | `claude_allowed_tools` | no | Tools of read-only stations. Bare `Bash`, `Write`, `Edit` and `NotebookEdit` are refused. |
 

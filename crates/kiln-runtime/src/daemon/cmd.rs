@@ -114,6 +114,9 @@ fn load_each(roots: &[LoopArgs], loader: &dyn Fn(&Path, &Path) -> Result<Config,
 fn load_all(config: &Path, root: &Path, err: &mut dyn Write) -> Result<Vec<(PathBuf, Config)>, String> {
     let args = LoopArgs { config: config.to_path_buf(), root: root.to_path_buf() };
     let shell = RealShell { interrupted: crate::sandbox::interrupted };
+    for line in crate::config::ignored_runner_keys(config) {
+        let _ = writeln!(err, "kiln-runtime daemon: {line}");
+    }
     let roots = crate::git::repos::roots(&args, &shell, err)?;
     load_each(&roots, &load, err)
 }
@@ -1641,5 +1644,19 @@ mod tests {
         let result = record_and_match(&args, &shell, &mut Vec::new(), &mut |_| Ok((db.clone(), "o/one".to_string(), Err("read errors".to_string()))));
         let message = result.unwrap_err();
         assert!(message.contains("read errors") && message.contains("the catalog could not be updated"), "{message}");
+    }
+
+    #[test]
+    fn the_daemon_says_that_a_workspaces_source_keys_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("kiln.toml");
+        // The warning comes before the configuration is checked, so this one needs no repository and reaches no network.
+        std::fs::write(&config, "[workspace]\n[runner]\nsource_repo = \"/x\"\nsource_remote = \"y\"\n").unwrap();
+        let mut err = Vec::new();
+        assert!(load_all(&config, dir.path(), &mut err).is_err());
+        let err = String::from_utf8(err).unwrap();
+        for key in ["source_repo", "source_remote"] {
+            assert!(err.contains(&format!("kiln-runtime daemon: runner.{key} is ignored")), "{err}");
+        }
     }
 }

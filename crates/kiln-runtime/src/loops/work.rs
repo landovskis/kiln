@@ -290,7 +290,7 @@ mod tests {
             name: "A".into(),
             team: "A".into(),
             paused_projects: vec![],
-            repos: ["o/a", "o/b"].iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect(),
+            repos: ["o/a", "o/b"].iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect(),
         }];
         Ok(cfg)
     }

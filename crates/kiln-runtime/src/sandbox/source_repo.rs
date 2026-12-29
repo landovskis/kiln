@@ -1,4 +1,5 @@
-//! The repository a station's sandbox clones. It is a disposable clone that the coordinator owns (`runner.source_repo`),
+//! The repository a station's sandbox clones. It is a disposable clone that the coordinator owns (`runner.source_repo`, or
+//! with a `[workspace]` the repository's own `source` folder),
 //! never the person's checkout: `refresh` only ever touches the path it is given.
 
 use std::path::Path;
@@ -37,8 +38,16 @@ fn refresh_inner(path: &Path, remote: &str, runner: &dyn CommandRunner) -> Resul
     }
     let shown = path.to_string_lossy().to_string();
     if path.join(".git").is_dir() {
-        // Never reuse a repository that is not this remote's.
-        let origin = git(runner, &["-C", &shown, "remote", "get-url", "origin"], GIT_TIMEOUT)?;
+        // Never reuse a repository that is not this remote's. The address as the clone stores it: `remote get-url` answers
+        // it with the host's `insteadOf` rewrites applied.
+        let origin = git(runner, &["-C", &shown, "config", "--get", "remote.origin.url"], GIT_TIMEOUT).map_err(|error| {
+            // `git config --get` says nothing when there is no value, and passes over a repository it does not trust:
+            // `rev-parse` names what is wrong with the repository itself.
+            match git(runner, &["-C", &shown, "rev-parse", "--git-dir"], GIT_TIMEOUT) {
+                Ok(_) => format!("{shown} has no origin address that can be read ({error})"),
+                Err(why) => format!("{shown} cannot be used: {why}"),
+            }
+        })?;
         if origin.trim() != remote {
             return Err(format!("{shown} is a clone of another repository, not {remote} (it is {})", host_and_path(origin.trim())));
         }
@@ -68,14 +77,18 @@ fn commit(output: &str) -> Result<String, String> {
     }
 }
 
-/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the first line
-/// of stderr.
+/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the
+/// lines of stderr up to the first `fatal:` or `error:` one, else its first line.
 fn git(runner: &dyn CommandRunner, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let verb = args.iter().find(|a| matches!(**a, "clone" | "fetch" | "rev-parse" | "checkout" | "get-url")).copied().unwrap_or("git");
+    let verb = args.iter().find(|a| matches!(**a, "clone" | "fetch" | "rev-parse" | "checkout" | "config")).copied().unwrap_or("git");
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let output = runner.run_interruptible("git", &args, None, timeout).map_err(|e| format!("git {verb} did not finish: {e:?}"))?;
     if output.status != 0 {
-        let line = output.stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        // What git and ssh said, up to git's own verdict: ssh says why before it. A clone's "Cloning into" only says
+        // that it began.
+        let said: Vec<&str> = output.stderr.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Cloning into")).collect();
+        let verdict = said.iter().position(|l| l.starts_with("fatal:") || l.starts_with("error:"));
+        let line = said[..verdict.map_or(said.len().min(1), |at| at + 1)].join(" ");
         return Err(format!("git {verb} exited {}: {line}", output.status));
     }
     Ok(output.stdout)
@@ -94,7 +107,7 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<(String, Vec<String>)>>,
         fail_with: Option<ExecOutput>,
-        /// What `git remote get-url origin` answers.
+        /// What the clone's stored origin address is.
         origin: String,
         /// What `git rev-parse HEAD` answers after the checkout.
         head: String,
@@ -117,7 +130,7 @@ mod tests {
                 format!("{}\n", self.head)
             } else if args.iter().any(|a| a == "rev-parse") {
                 format!("{SHA}\n")
-            } else if args.iter().any(|a| a == "get-url") {
+            } else if args.iter().any(|a| a == "config") {
                 format!("{}\n", self.origin)
             } else {
                 String::new()
@@ -150,7 +163,7 @@ mod tests {
         let fake = Fake::new();
         assert_eq!(refresh(&path, "https://example.com/o/r.git", &fake).unwrap(), SHA);
         let calls = fake.calls.borrow();
-        assert_eq!(calls[0], ("git".to_string(), strings(&["-C", &shown, "remote", "get-url", "origin"])));
+        assert_eq!(calls[0], ("git".to_string(), strings(&["-C", &shown, "config", "--get", "remote.origin.url"])));
         assert_eq!(calls[1], ("git".to_string(), strings(&["-C", &shown, "fetch", "--prune", "origin"])));
         assert_eq!(calls[2], ("git".to_string(), strings(&["-C", &shown, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"])));
         assert_eq!(calls[3].1[2..], strings(&["checkout", "--detach", "--force", "refs/remotes/origin/main", "--"])[..]);
@@ -229,5 +242,74 @@ mod tests {
         let fake = Fake { head: "f".repeat(40), ..Fake::new() };
         let error = refresh(&dir.path().join("repo"), REMOTE, &fake).unwrap_err();
         assert!(error.contains("HEAD is"), "{error}");
+    }
+
+    #[test]
+    fn a_host_that_rewrites_addresses_still_refreshes_its_clone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (origin, path) = (dir.path().join("origin"), dir.path().join("clone"));
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let remote = origin.to_str().unwrap();
+        run(&["init", "-q", "-b", "main", remote]);
+        run(&["-C", remote, "commit", "-q", "--allow-empty", "-m", "one"]);
+        let first = refresh(&path, remote, &crate::sandbox::Process).unwrap();
+        // `insteadOf`, as a host that prefers SSH has it: `git remote get-url` then answers the rewritten address.
+        let rewritten = format!("url.{}/./origin.insteadOf", dir.path().display());
+        run(&["-C", path.to_str().unwrap(), "config", &rewritten, remote]);
+        assert_eq!(refresh(&path, remote, &crate::sandbox::Process).unwrap(), first);
+    }
+
+    #[test]
+    fn a_failed_command_names_the_reason_and_not_the_progress_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let stderr = "Cloning into '/x'...\nfatal: unable to access 'https://example.com/o/r.git/': denied\n";
+        let failing = Fake { fail_with: Some(ExecOutput { status: 128, stdout: String::new(), stderr: stderr.into() }), ..Fake::new() };
+        let error = refresh(&dir.path().join("repo"), "https://example.com/o/r.git", &failing).unwrap_err();
+        assert!(error.contains("fatal: unable to access") && !error.contains("Cloning into"), "{error}");
+    }
+
+    #[test]
+    fn a_clone_with_no_origin_is_named_as_such() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clone");
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&path).status().unwrap().success());
+        let error = refresh(&path, "https://example.com/o/r.git", &crate::sandbox::Process).unwrap_err();
+        assert!(error.contains("has no origin") && error.contains(path.to_str().unwrap()), "{error}");
+    }
+
+    #[test]
+    fn a_failed_fetch_over_ssh_keeps_the_line_that_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let stderr = "Cloning into '/x'...\nWarning: Permanently added a host.\ngit@example.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
+        let failing = Fake { fail_with: Some(ExecOutput { status: 128, stdout: String::new(), stderr: stderr.into() }), ..Fake::new() };
+        let error = refresh(&dir.path().join("repo"), REMOTE, &failing).unwrap_err();
+        assert!(error.contains("Permission denied") && error.contains("Could not read"), "{error}");
+    }
+
+    /// `git config` passes over a repository it does not trust without a word; `rev-parse` says why.
+    struct Untrusted;
+
+    impl CommandRunner for Untrusted {
+        fn run(&self, _: &str, args: &[String], _: Option<&str>, _: Duration) -> Result<ExecOutput, SandboxError> {
+            let silent = args.iter().any(|a| a == "config");
+            let stderr = if silent { String::new() } else { "fatal: detected dubious ownership\n".to_string() };
+            Ok(ExecOutput { status: if silent { 1 } else { 128 }, stdout: String::new(), stderr })
+        }
+    }
+
+    #[test]
+    fn a_clone_git_does_not_trust_is_reported_with_gits_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clone");
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        let error = refresh(&path, REMOTE, &Untrusted).unwrap_err();
+        assert!(error.contains("dubious ownership") && !error.contains("has no origin"), "{error}");
     }
 }

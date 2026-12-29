@@ -25,7 +25,9 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # git clone and fetched before each pass, using the host's git credentials, for example after gh auth setup-git) and
 # owner/name/worktrees (issue worktrees, integration, scratch and logs). Each repository's config.json (in its factory_dir)
 # must keep "worktrees": "../worktrees". Projects listed by hand cannot be combined with it; list a team's projects by
-# team (in a [[products]] entry). The loops ignore --root while it is set. Per-repository [runner], sandbox and Sonar settings do not exist yet.
+# team (in a [[products]] entry). The loops ignore --root while it is set. Each repository also has its own source clone
+# for the stations (owner/name/source) and may name its own Sonar project; the rest of [runner], the sandbox and Sonar's
+# address and token are one for all repositories.
 # [workspace]
 # An absolute path.
 # dir = "/srv/kiln/workspace"
@@ -48,6 +50,10 @@ tracker_token_file = "/etc/kiln/tracker-token"
 # product's primary.
 # [[products.repos]]
 # repo = "alandovskis/cityloom"
+# This repository's Sonar project and whether Sonar analyses its pull requests, in place of [implement.sonar]'s two keys
+# of those names (that table is still needed). Left out, the table's apply.
+# sonar_project_key = "alandovskis_cityloom"
+# sonar_pull_requests = true
 # The folder with this repository's factory: config.json, the station prompts (agents/), the gates and merge scripts
 # (scripts/). Absolute, and outside every checkout. This repository carries CityLoom's in factory/cityloom.
 # factory_dir = "/srv/kiln/factory/cityloom"
@@ -78,7 +84,8 @@ paused = false
 # memory = "4g"
 # How long a station may run before it is killed.
 # timeout_seconds = 900
-# The repository a station's sandbox clones (an absolute path). No default.
+# The repository a station's sandbox clones (an absolute path). No default. With a [workspace] this and source_remote are
+# not read: each repository has its own source clone.
 # source_repo = "/srv/cityloom"
 # The git remote that clone fetches before each station run (https or ssh address). No default.
 # source_remote = "https://github.com/alandovskis/cityloom.git"

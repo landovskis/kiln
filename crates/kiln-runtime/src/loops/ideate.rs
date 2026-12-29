@@ -373,7 +373,7 @@ mod tests {
             name: name.into(),
             team: name.into(),
             paused_projects: vec![],
-            repos: repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect(),
+            repos: repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect(),
         };
         cfg.products = vec![product("A", &["o/a", "o/b"]), product("C", &["o/c"])];
         Ok(cfg)

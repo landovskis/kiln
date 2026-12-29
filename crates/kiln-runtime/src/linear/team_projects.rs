@@ -132,7 +132,7 @@ mod tests {
             name: "Cityloom".into(),
             team: "Cityloom".into(),
             paused_projects: paused.iter().map(|s| s.to_string()).collect(),
-            repos: vec![ProductRepo { repo: "o/a".into(), site: None }],
+            repos: vec![ProductRepo { repo: "o/a".into(), site: None, sonar_project_key: None, sonar_pull_requests: None }],
         }];
         cfg
     }

@@ -1783,7 +1783,7 @@ mod tests {
     fn product_config(repos: &[&str]) -> Config {
         use crate::config::{ProductConfig, ProductRepo};
         let mut cfg = config(vec![]);
-        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect();
         cfg.products = vec![ProductConfig { name: "P".into(), team: "T".into(), paused_projects: vec![], repos }];
         cfg
     }

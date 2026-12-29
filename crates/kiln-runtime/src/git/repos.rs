@@ -19,6 +19,17 @@ pub fn repo_dirs(dir: &Path, repo: &str) -> (PathBuf, PathBuf) {
     (base.join("main"), base.join("worktrees"))
 }
 
+/// The address a paired repository is cloned from.
+fn clone_url(repo: &str) -> String {
+    format!("https://github.com/{repo}.git")
+}
+
+/// The clone a paired repository's stations read, `<dir>/<repo>/source`, and the address it is fetched from. It is apart
+/// from the main clone because a refresh forces its checkout.
+pub fn source_of(dir: &Path, repo: &str) -> (PathBuf, String) {
+    (dir.join(repo).join("source"), clone_url(repo))
+}
+
 /// The `owner/name` a clone's main path was made for: `<dir>/<owner>/<name>/main` is `owner/name`. `None` for any
 /// other path, including one outside `dir`.
 pub fn repo_of_root(dir: &Path, root: &Path) -> Option<String> {
@@ -154,7 +165,7 @@ pub fn ensure_clone(shell: &dyn Shell, dir: &Path, repo: &str) -> Result<PathBuf
     if let Some(parent) = main.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
-    let url = format!("https://github.com/{repo}.git");
+    let url = clone_url(repo);
     let out = shell.run(&git(&["clone", &url, &main_arg], CLONE_TIMEOUT));
     if out.status != Some(0) {
         return Err(format!("clone of {repo} failed: {}", first_line(&out)));

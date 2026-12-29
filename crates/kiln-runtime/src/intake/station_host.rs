@@ -84,7 +84,7 @@ pub(crate) fn prepare_host(
     err: &mut dyn Write,
 ) -> Result<(), String> {
     let tip = source_repo::refresh(&runner.source_repo, &runner.source_remote, git).map_err(|e| format!("the source clone could not be refreshed: {e}"))?;
-    let _ = writeln!(err, "source clone at {tip}");
+    let _ = writeln!(err, "source clone {} at {tip}", runner.source_repo.display());
     let problems = selfcheck(sandbox, runner, now());
     if !stations_enabled(&problems) {
         return Err(format!("the sandbox self-check failed, so no station was run: {}", problems.join("; ")));
@@ -299,6 +299,9 @@ mod tests {
         let f = fixture();
         let (result, err) = prepare(&f, &FakeSandbox::always("feasible"), &FakeGit { status: 0 });
         assert_eq!(result, Ok(()), "{err}");
+        // The log says which clone was brought to which commit: each repository of a workspace has its own.
+        let clone = f.cfg.runner().expect("runner").source_repo.display().to_string();
+        assert!(err.contains(&format!("source clone {clone} at {SHA}\n")), "{err}");
         let swept = err.find("stale networks removed: kiln-net-wi-9-0123456789").expect(&err);
         assert!(err.find("stale sandboxes:").is_some_and(|at| at < swept), "{err}");
     }
