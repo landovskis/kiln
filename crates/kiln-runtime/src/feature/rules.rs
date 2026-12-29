@@ -233,6 +233,37 @@ fn plain_title(title: &str) -> String {
     one_line.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// What a breakdown of an earlier specification may have filed: its drafts that passed their review, whose titles find their
+/// tasks, and the identifiers in its `breakdown` records, which find a task that was renamed since. Empty when there is one
+/// specification.
+pub(crate) fn filed_earlier(records: &[Record]) -> (Vec<&Record>, Vec<&str>) {
+    let Some((_, spec)) = newest_draft(records, Doc::Spec) else { return (Vec::new(), Vec::new()) };
+    let passed = |of: u32| newest_review(records, Doc::Breakdown, Some(of)).is_some_and(|(_, verdict)| verdict == Verdict::Pass);
+    let (mut drafts, mut tasks) = (Vec::new(), Vec::new());
+    for r in records.iter().filter(|r| r.created_at <= spec.created_at) {
+        match &r.kind {
+            RecordKind::BreakdownDraft { draft } if passed(*draft) => drafts.push(r),
+            RecordKind::Breakdown { tasks: filed } => tasks.extend(filed.iter().map(String::as_str)),
+            _ => {}
+        }
+    }
+    (drafts, tasks)
+}
+
+/// Whether a work item with these records is a task of `feature`, and if so of an earlier specification than the newest,
+/// recorded at `spec_at`: `Some(true)` when its newest `task` record naming the feature is no newer than that. `None` when it
+/// has no such record.
+pub(crate) fn is_earlier_task(records: &[Record], feature: &str, spec_at: i64) -> Option<bool> {
+    let of_feature = |r: &&Record| matches!(&r.kind, RecordKind::Task { feature: named } if named == feature);
+    records.iter().filter(of_feature).map(|r| r.created_at).max().map(|at| at <= spec_at)
+}
+
+/// Whether two descriptions say the same. The tracker writes Markdown its own way, so only letters and digits are compared.
+pub(crate) fn same_text(a: &str, b: &str) -> bool {
+    let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    plain(a) == plain(b)
+}
+
 /// The next step of a ready item: the PRD is written and reviewed until a draft passes, then the specification from it. A
 /// draft is reviewed once; findings lead to the next draft, or to a hand-back once `review_rounds` reviews were made since
 /// `since`. A specification that passed goes to Spec review, unless a person moved the item back (`entered`, its latest move into
@@ -1081,6 +1112,53 @@ mod tests {
         for at in [45, 50] {
             assert_eq!(step(&breaking_down(vec![handed(at)])), Step::Breakdown { draft: 1, findings: None }, "{at}");
         }
+    }
+
+    #[test]
+    fn what_an_earlier_specification_filed_is_its_passed_drafts_and_the_tasks_it_recorded() {
+        let filed = |at, id: &str| posted(at, &crate::feature::text::breakdown_record(&[id.to_string()]));
+        let after = vec![
+            drafted(60, 1),
+            reviewed(61, Doc::Breakdown, 1, "Too big."),
+            drafted(62, 2),
+            reviewed(63, Doc::Breakdown, 2, ""),
+            filed(64, "CLM-7"),
+            drafted(65, 3),
+            spec(70, 2),
+            filed(70, "CLM-8"),
+            drafted(80, 4),
+            reviewed(81, Doc::Breakdown, 4, ""),
+            filed(82, "CLM-9"),
+        ];
+        let found = |i: &Item| {
+            let (drafts, tasks) = filed_earlier(&i.records);
+            (drafts.iter().map(|r| r.kind.clone()).collect::<Vec<_>>(), tasks.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(found(&breaking_down(after.clone())), (vec![RecordKind::BreakdownDraft { draft: 2 }], vec!["CLM-7".to_string(), "CLM-8".to_string()]));
+        assert_eq!(found(&breaking_down(after[..6].to_vec())), (vec![], vec![]), "they are of the newest specification");
+        assert_eq!(found(&drafting(vec![drafted(60, 1), reviewed(61, Doc::Breakdown, 1, ""), filed(62, "CLM-7")], vec![])), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_task_is_of_an_earlier_specification_by_its_newest_record_that_names_the_feature() {
+        let of = |records: &[(i64, &str)]| {
+            let comments: Vec<Comment> = records.iter().map(|(at, feature)| posted(*at, &crate::feature::text::task_record(feature))).collect();
+            is_earlier_task(&drafting(comments, vec![]).records, "CLM-1", 40)
+        };
+        assert_eq!(of(&[(39, "CLM-1")]), Some(true));
+        assert_eq!(of(&[(40, "CLM-1")]), Some(true));
+        assert_eq!(of(&[(41, "CLM-1")]), Some(false));
+        assert_eq!(of(&[(39, "CLM-1"), (41, "CLM-1")]), Some(false));
+        assert_eq!(of(&[(39, "CLM-1"), (41, "CLM-2")]), Some(true));
+        assert_eq!(of(&[(39, "CLM-2")]), None);
+        assert_eq!(of(&[]), None);
+    }
+
+    #[test]
+    fn texts_are_the_same_however_their_markdown_is_written() {
+        assert!(same_text("- Build it.\n\n## Acceptance\n\n- It\\_works", "* Build it.\n## Acceptance\n* It_works\n"));
+        assert!(!same_text("- Build it with trams.", "- Build it."));
+        assert!(!same_text("Show 2 stops.", "Show 3 stops."));
     }
 
     #[test]

@@ -115,6 +115,17 @@ pub fn task_record(feature: &str) -> String {
     format!("**Factory \u{b7} task** {feature}\n\nThis is a task of a specification a person approved, so its plan needs no approval.\n")
 }
 
+/// Why the tasks of a new breakdown are not filed: those of an earlier specification in the way, as identifier and title.
+/// `same` have the title of a new task; `left_out` are open and the new breakdown does not have them.
+pub fn earlier_tasks_in_the_way(same: &[(String, String)], left_out: &[(String, String)]) -> String {
+    let line = |(id, title): &(String, String), why: &str| format!("- {id} ({title}): {why}\n");
+    let same: String = same.iter().map(|t| line(t, "a task of the new breakdown has the same title")).collect();
+    let left_out: String = left_out.iter().map(|t| line(t, "it is still open, and the new breakdown leaves it out")).collect();
+    format!(
+        "Tasks were filed for an earlier specification of this item, so none of the new breakdown is filed:\n\n{same}{left_out}\nCancel each one that is still open. Rename each one whose title is used again, a closed one too. Or cancel this item and make a new request."
+    )
+}
+
 /// A task's description as it is filed.
 pub fn task_description(task: &TaskSpec, feature: &str) -> String {
     format!("{}\n\n## Acceptance\n\n{}\n\nA task of {feature}, from its approved specification.\n", task.description.trim(), task.acceptance.trim())

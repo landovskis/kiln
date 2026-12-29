@@ -17,6 +17,8 @@
 //! comment. What a station reads has the comments redacted and cut ([`text::COMMENT_MAX_CHARS`]), and an item whose block is
 //! still over [`text::BLOCK_MAX_BYTES`] is handed back instead of run.
 
+use std::collections::BTreeSet;
+
 use kiln_core::claude::redact;
 use kiln_core::history::{Actor, HistoryEvent};
 use kiln_core::place::FeatureStates;
@@ -586,6 +588,9 @@ fn create_tasks(cx: &Cx, r: &Read, draft: u32, report: &mut FeatureReport) -> Re
         Ok(breakdown) => breakdown,
         Err(why) => return hand_back(cx, &why, report),
     };
+    if let Some(why) = earlier_in_the_way(cx, r, &breakdown)? {
+        return hand_back(cx, &why, report);
+    }
     let mut tasks = Vec::new();
     for task in &breakdown.tasks {
         if let Some(moved) = left_its_status(cx)? {
@@ -601,13 +606,57 @@ fn create_tasks(cx: &Cx, r: &Read, draft: u32, report: &mut FeatureReport) -> Re
     Ok(format!("its {} tasks are filed; {}", tasks.len(), move_in_delivery(cx, &tasks)?))
 }
 
+/// Why the breakdown cannot be filed while tasks of an earlier specification are where they are, or `None`. One with the title
+/// of a new task would be taken for it, with its old text and its exemption from plan approval, whatever its state; an open
+/// one the new breakdown leaves out would be built all the same. Looked at before any task is filed, so that nothing is filed
+/// beside them.
+fn earlier_in_the_way(cx: &Cx, r: &Read, breakdown: &BreakdownAnswer) -> Result<Option<String>, String> {
+    let (env, id) = (cx.env, cx.id);
+    let Some((_, spec)) = rules::newest_draft(&r.records, Doc::Spec) else { return Ok(None) };
+    let find = |title: &str| env.creator.find_filed(id, title).map_err(|e| format!("{id}: the task {title:?} could not be looked for: {e}"));
+    let read = |task: &str| env.reader.work_item(task).map_err(|e| format!("{id}: its earlier task {task} could not be read: {e}"));
+    let earlier = |item: &WorkItemText| {
+        let records: Vec<Record> = item.comments.iter().filter_map(|c| counting(cx, c)).collect();
+        rules::is_earlier_task(&records, id, spec.created_at)
+    };
+    let (drafts, recorded) = rules::filed_earlier(&r.records);
+    // A draft that cannot be read back filed nothing.
+    let drafts = drafts.into_iter().filter_map(|rec| text::tasks_in(rules::body_of(&r.item.comments, rec)).ok());
+    let old_titles: BTreeSet<String> = drafts.flat_map(|b| b.tasks).map(|t| t.title).collect();
+    let named = |item: WorkItemText| (item.identifier, item.title);
+
+    let (mut seen, mut same, mut left_out) = (BTreeSet::new(), Vec::new(), Vec::new());
+    for task in &breakdown.tasks {
+        let Some(found) = find(&task.title)? else { continue };
+        let item = read(&found)?;
+        // One that never got its record is of either specification when both have the title: its text tells.
+        let unsure = || old_titles.contains(&task.title) && !rules::same_text(&item.description, &text::task_description(task, id));
+        if earlier(&item).unwrap_or_else(unsure) {
+            seen.insert(item.identifier.clone());
+            same.push(named(item));
+        }
+    }
+    let mut old: BTreeSet<String> = recorded.into_iter().map(str::to_string).collect();
+    for title in &old_titles {
+        old.extend(find(title)?);
+    }
+    for task in old.difference(&seen) {
+        let item = read(task)?;
+        if !env.cfg.place.closed.contains(&item.state) && earlier(&item) == Some(true) {
+            left_out.push(named(item));
+        }
+    }
+    Ok((!same.is_empty() || !left_out.is_empty()).then(|| text::earlier_tasks_in_the_way(&same, &left_out)))
+}
+
 /// The line that ends a step when the item, read again, has left the status the step is for.
 fn left_its_status(cx: &Cx) -> Result<Option<String>, String> {
     let now = cx.env.reader.work_item(cx.id).map_err(|e| format!("{} could not be read again: {e}", cx.id))?;
     Ok((now.state != cx.status).then(|| moved_meanwhile(&now.state)))
 }
 
-/// Files the task in the intake state, unless Kiln did already, and posts its `task` record, unless it is there. Answers its
+/// Files the task in the intake state, unless Kiln did already for this specification ([`earlier_in_the_way`] has stopped the
+/// step for a task of an earlier one), and posts its `task` record, unless it is there. Answers its
 /// identifier. A relation that failed is made by [`move_in_delivery`].
 fn file_task(cx: &Cx, task: &TaskSpec) -> Result<String, String> {
     let (env, id) = (cx.env, cx.id);
@@ -2740,5 +2789,166 @@ mod tests {
         w.add("CLM-0", "Another request.", Some(person(ADA)));
         rig.split(split(&["Map"]));
         assert_eq!(rig.step(&w), ["comment CLM-1 **Factory \u{b7} breakdown draft** (draft 1)"]);
+    }
+
+    /// A task of that title with another text than [`task`]'s.
+    fn trams(title: &str) -> TaskSpec {
+        TaskSpec { description: format!("- Build {title} with trams."), ..task(title) }
+    }
+
+    /// Ada asks for another specification of CLM-1 and approves it; its breakdown into `tasks` passes its review.
+    fn respecified(rig: &Rig, w: &World, tasks: Vec<TaskSpec>) {
+        w.comment_by("CLM-1", ADA, "Use trams, not buses.");
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.answer(document("SPEC-TWO"));
+        rig.review(passes());
+        rig.step(w);
+        rig.step(w);
+        assert_eq!(w.status("CLM-1"), "Spec review");
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+        rig.split(Reply::Done(BreakdownAnswer { tasks }));
+        rig.review(passes());
+        rig.step(w);
+        rig.step(w);
+    }
+
+    /// Ada releases CLM-1 from its hand-back without a comment, and approves the same specification again.
+    fn approved_again(rig: &Rig, w: &World) {
+        w.move_by("CLM-1", person(ADA), "Ideating");
+        rig.step(w);
+        assert_eq!(w.status("CLM-1"), "Spec review");
+        w.move_by("CLM-1", person(ADA), "Spec approved");
+    }
+
+    fn rename(w: &World, id: &str, title: &str) {
+        w.items.borrow_mut().get_mut(id).unwrap().title = title.into();
+    }
+
+    const HANDED: [&str; 2] = ["comment CLM-1 **Factory \u{b7} handed back** (feature)", "state CLM-1 Handed Back"];
+
+    #[test]
+    fn a_task_filed_for_an_earlier_specification_is_never_taken_as_the_new_one() {
+        for status in ["Todo", "Done", "Canceled"] {
+            let rig = Rig::new();
+            let w = broken_down(&rig, &["Map", "List"]);
+            w.kill_after(2);
+            rig.pass(&w);
+            w.revive();
+            assert_eq!(w.take_writes(), [created(101, "Map"), recorded(101)]);
+            w.move_by("CLM-101", person(ADA), status);
+            respecified(&rig, &w, vec![task("Legend"), trams("Map")]);
+            let writes = rig.step(&w);
+            assert_eq!(writes[..2], HANDED, "{status}: nothing is filed, not even the task before it: {writes:?}");
+            let why = w.bodies("CLM-1").pop().unwrap();
+            assert!(why.contains("CLM-101") && why.contains("Map") && why.contains("ename") && why.contains("ancel"), "{why}");
+            assert!(why.contains("new request") && why.contains("move this item to Ideating"), "{why}");
+            assert_eq!(w.items.borrow()["CLM-101"].description, text::task_description(&task("Map"), "CLM-1"));
+            // Done as it says, the new tasks are filed, with the new text.
+            rename(&w, "CLM-101", "Map of buses");
+            if status == "Todo" {
+                w.move_by("CLM-101", person(ADA), "Canceled");
+            }
+            approved_again(&rig, &w);
+            assert_eq!(rig.step(&w), [created(102, "Legend"), recorded(102), created(103, "Map"), recorded(103), FILED.into(), DELIVERED.into()], "{status}");
+            assert_eq!(w.items.borrow()["CLM-103"].description, text::task_description(&trams("Map"), "CLM-1"));
+        }
+    }
+
+    #[test]
+    fn an_open_task_of_an_earlier_specification_that_the_new_breakdown_leaves_out_hands_back() {
+        // The first specification's tasks were all filed: its breakdown record names them, whatever they are called now.
+        for killed_after in [None, Some(6)] {
+            let rig = Rig::new();
+            let w = broken_down(&rig, &["Map", "List", "Legend"]);
+            if let Some(n) = killed_after {
+                w.kill_after(n);
+            }
+            rig.pass(&w);
+            w.revive();
+            w.take_writes();
+            if killed_after.is_none() {
+                rename(&w, "CLM-101", "Bus map");
+            }
+            w.move_by("CLM-102", person(ADA), "Done");
+            respecified(&rig, &w, vec![trams("Trams")]);
+            assert_eq!(rig.step(&w)[..2], HANDED);
+            let why = w.bodies("CLM-1").pop().unwrap();
+            assert!(why.contains("CLM-101") && why.contains("CLM-103") && !why.contains("CLM-102"), "one that is closed is in nobody's way: {why}");
+            // Released with one still open, it is handed back again for that one alone.
+            w.move_by("CLM-101", person(ADA), "Canceled");
+            approved_again(&rig, &w);
+            assert_eq!(rig.step(&w)[..2], HANDED);
+            let why = w.bodies("CLM-1").pop().unwrap();
+            assert!(why.contains("CLM-103") && !why.contains("CLM-101"), "{why}");
+            w.move_by("CLM-103", person(ADA), "Canceled");
+            approved_again(&rig, &w);
+            assert_eq!(rig.step(&w), [created(104, "Trams"), recorded(104), FILED.into(), DELIVERED.into()]);
+        }
+    }
+
+    #[test]
+    fn an_open_item_whose_task_record_was_deleted_holds_nothing_back() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        rig.step(&w);
+        w.items.borrow_mut().get_mut("CLM-101").unwrap().comments.clear();
+        respecified(&rig, &w, vec![trams("Trams")]);
+        assert_eq!(rig.step(&w), [created(102, "Trams"), recorded(102), FILED.into(), DELIVERED.into()]);
+    }
+
+    #[test]
+    fn the_hand_back_for_an_earlier_task_is_posted_once_whatever_write_it_is_killed_after() {
+        for n in 0..=1 {
+            let rig = Rig::new();
+            let w = broken_down(&rig, &["Map"]);
+            rig.step(&w);
+            respecified(&rig, &w, vec![trams("Map")]);
+            w.kill_after(n);
+            assert!(!rig.pass(&w).errors.is_empty(), "{n}");
+            w.revive();
+            rig.step(&w);
+            assert_eq!(w.status("CLM-1"), "Handed Back");
+            let posted = w.bodies("CLM-1").iter().filter(|b| b.starts_with("**Factory \u{b7} handed back**")).count();
+            assert_eq!(posted, 1, "killed after {n}");
+            assert!(rig.step(&w).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pass_killed_while_it_files_a_later_specifications_tasks_goes_on_with_them() {
+        for n in 0..=5 {
+            let rig = Rig::new();
+            let w = broken_down(&rig, &["Map", "List"]);
+            rig.step(&w);
+            for (id, title) in [("CLM-101", "Old map"), ("CLM-102", "Old list")] {
+                rename(&w, id, title);
+                w.move_by(id, person(ADA), "Canceled");
+            }
+            respecified(&rig, &w, vec![trams("Map"), trams("List")]);
+            w.kill_after(n);
+            assert!(!rig.pass(&w).errors.is_empty());
+            // The tracker writes Markdown its own way.
+            if let Some(filed) = w.items.borrow_mut().get_mut("CLM-103") {
+                filed.description = filed.description.replace("- Build", "* Build").replace("\n\n", "\n");
+            }
+            w.revive();
+            rig.step(&w);
+            assert_eq!((w.status("CLM-1").as_str(), w.items.borrow().len()), ("In delivery", 5), "killed after {n}");
+            assert_eq!((w.bodies("CLM-103").len(), w.bodies("CLM-104").len()), (1, 1), "killed after {n}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_task_that_never_got_its_record_is_not_taken_when_its_text_is_another() {
+        let rig = Rig::new();
+        let w = broken_down(&rig, &["Map"]);
+        w.kill_after(1);
+        rig.pass(&w);
+        w.revive();
+        assert_eq!(w.take_writes(), [created(101, "Map")]);
+        respecified(&rig, &w, vec![trams("Map")]);
+        assert_eq!(rig.step(&w)[..2], HANDED);
+        assert!(w.bodies("CLM-1").pop().unwrap().contains("CLM-101"));
+        assert!(w.bodies("CLM-101").is_empty(), "it is not made exempt from plan approval");
     }
 }
