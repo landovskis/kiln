@@ -977,10 +977,10 @@ mod tests {
     #[test]
     fn a_live_plan_pass_needs_its_own_switch_and_a_dry_run_none() {
         let mut cfg = cfg_with_intake(true);
-        cfg.plan = Ok(config::PlanConfig { enabled: false });
+        cfg.plan = Ok(config::PlanConfig { enabled: false, require_approval_from: None });
         let e = plan_refusal(&cfg, false).unwrap_err();
         assert!(e.contains("[plan] enabled"), "intake's switch does not plan: {e}");
-        cfg.plan = Ok(config::PlanConfig { enabled: true });
+        cfg.plan = Ok(config::PlanConfig { enabled: true, require_approval_from: None });
         assert_eq!(plan_refusal(&cfg, false), Ok(()));
         cfg.intake = Ok(config::IntakeConfig { enabled: false });
         assert_eq!(plan_refusal(&cfg, false), Ok(()), "planning runs without intake");

@@ -2,6 +2,7 @@
 
 pub(crate) mod intake_text;
 pub(crate) mod pass;
+pub(crate) mod plan_approval;
 pub(crate) mod plan_check;
 pub(crate) mod plan_repo;
 pub(crate) mod queue;

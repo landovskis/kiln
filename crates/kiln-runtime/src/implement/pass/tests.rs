@@ -148,6 +148,8 @@ struct State {
     past_conflict: bool,
     /// The merge base cannot be read.
     merge_base_fails: bool,
+    /// The work item's history, oldest first; `None` is a history that cannot be read.
+    history: Option<Vec<kiln_core::history::HistoryEvent>>,
 }
 
 type Hook = Box<dyn Fn(&World)>;
@@ -262,7 +264,7 @@ fn brief_catches_nothing() -> String {
 impl World {
     fn new(dir: &Path, flow_line: &str) -> World {
         let w = World {
-            s: RefCell::new(State { pr_bot: true, ..State::default() }),
+            s: RefCell::new(State { pr_bot: true, history: Some(Vec::new()), ..State::default() }),
             writes: RefCell::default(),
             calls: RefCell::default(),
             gate_reqs: RefCell::default(),
@@ -456,6 +458,13 @@ impl IssueWriter for World {
         self.write(&format!("label- {label}")).map_err(SourceError::Command)?;
         self.s.borrow_mut().labels.retain(|l| l != label);
         Ok(())
+    }
+}
+
+impl kiln_core::tracker::WorkItemHistory for World {
+    fn history(&self, _: &str) -> Result<Vec<kiln_core::history::HistoryEvent>, SourceError> {
+        self.call("history");
+        self.s.borrow().history.clone().ok_or_else(|| SourceError::Transport("linear is down".into()))
     }
 }
 
@@ -979,6 +988,7 @@ impl Rig {
         cfg.repo = "o/r".into();
         cfg.needs_review_label = "S-needs-review".into();
         cfg.needs_setup_label = "S-needs-setup".into();
+        cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: None });
         cfg.implement = Ok(ImplementConfig {
             enabled: true,
             scratch_dir: tmp.path().join("scratch"),
@@ -1023,6 +1033,7 @@ impl Rig {
             prs: &self.w,
             worktrees: &self.w,
             writer: &self.w,
+            history: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1065,6 +1076,7 @@ impl Rig {
             prs: &self.w,
             worktrees: &self.w,
             writer: &self.w,
+            history: &self.w,
             creator: &self.w,
             stations: &self.w,
             faults: &self.w,
@@ -1641,6 +1653,7 @@ fn an_interrupt_before_the_push_pushes_nothing() {
         prs: &rig.w,
         worktrees: &rig.w,
         writer: &rig.w,
+        history: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,
@@ -1713,6 +1726,7 @@ fn an_interrupt_between_issues_exits_130_and_no_irreversible_step_starts_after_i
         prs: &rig.w,
         worktrees: &rig.w,
         writer: &ctrl,
+        history: &rig.w,
         creator: &rig.w,
         stations: &rig.w,
         faults: &rig.w,

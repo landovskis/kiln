@@ -104,6 +104,7 @@ impl OverviewVm {
                     kind: match row.what {
                         Waiting::Decide => "Decide",
                         Waiting::Approve => "Approve",
+                        Waiting::ApprovePlan => "Approve plan",
                     },
                     detail: row.detail.clone(),
                     approve_note: (row.what == Waiting::Approve).then_some(APPROVE_ON_GITHUB),

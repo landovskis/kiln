@@ -107,6 +107,11 @@ paused = false
 # [plan]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# A plan posted at or after this time (RFC 3339, UTC) waits in the Plan Review state until a person moves the work item out
+# of it to the working state; the implement loop builds nothing from a newer plan that has no such approval. Needs
+# `linear.states.planReview` in the factory's config.json, and the people who approve must be in `allowed_authors`. Plans
+# posted earlier are not held. Leave out to hold no plan.
+# require_approval_from = "2026-12-28T00:00:00Z"
 
 # The merge loop. Optional, and every key has a default: `kiln-runtime merge once` is live by default and refuses unless
 # enabled is true here.

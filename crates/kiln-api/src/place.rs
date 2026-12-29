@@ -79,6 +79,8 @@ impl Column {
 pub enum Waiting {
     Decide,
     Approve,
+    /// A new plan in Plan Review, to approve by moving the work item out of it.
+    ApprovePlan,
 }
 
 impl PlaceName {
@@ -196,6 +198,7 @@ impl Owner {
 pub fn waits_for_person(place: &PlaceName, owner: Owner) -> Option<Waiting> {
     match (place, owner) {
         (PlaceName::WaitingForPerson, _) => Some(Waiting::Decide),
+        (PlaceName::AwaitPlanApproval, _) => Some(Waiting::ApprovePlan),
         (PlaceName::InReview, Owner::Merge) => Some(Waiting::Approve),
         _ => None,
     }
@@ -320,6 +323,7 @@ mod tests {
         let owners = [Owner::Intake, Owner::Plan, Owner::Implement, Owner::Merge, Owner::Deploy, Owner::None];
         for o in owners {
             assert_eq!(waits_for_person(&PlaceName::WaitingForPerson, o), Some(Waiting::Decide));
+            assert_eq!(waits_for_person(&PlaceName::AwaitPlanApproval, o), Some(Waiting::ApprovePlan));
             let expected = (o == Owner::Merge).then_some(Waiting::Approve);
             assert_eq!(waits_for_person(&PlaceName::InReview, o), expected);
             for p in [PlaceName::Closed, PlaceName::WatchDeploy, PlaceName::Review, PlaceName::Unplaced, PlaceName::Unknown("Banana".into())] {

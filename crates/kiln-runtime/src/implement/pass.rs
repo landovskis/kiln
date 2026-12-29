@@ -45,6 +45,7 @@ use crate::git::write::{Found, PrError, PrRef, PrWrite, PushOutcome};
 use crate::implement::import::{ImportCtx, ImportRefusal, Imported};
 use crate::implement::workspace::{WorkIssue, Workspace, WorkspaceProblem};
 use crate::intake::intake_text::TESTS_FLOW_OFF;
+use crate::intake::plan_approval::{self, Approval};
 use crate::intake::queue::OpenPrs;
 use crate::linear::projects::{Projects, Scope};
 use crate::linear::write::{IssueCreator, IssueWriter};
@@ -321,6 +322,8 @@ pub struct ImplementEnv<'a> {
     pub prs: &'a dyn PrSource,
     pub worktrees: &'a dyn GitSource,
     pub writer: &'a dyn IssueWriter,
+    /// The work item's state history, read for the approval of a new plan before its worktree is made.
+    pub history: &'a dyn kiln_core::tracker::WorkItemHistory,
     /// Files the bugs the tests flow finds (task 19).
     pub creator: &'a dyn IssueCreator,
     pub stations: &'a dyn ImplementStations,
@@ -669,6 +672,10 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
         }
         _ => {}
     }
+    // The worktree is the first irreversible step: a new plan is checked for a person's approval before it is made.
+    if step == Step::CreateWorkspace {
+        plan_gate(env, id, facts)?;
+    }
     let work = WorkIssue { key: id.to_string(), branch: raw.branch.clone(), flow };
     let ws = match env.git.ensure_workspace(&work, (env.now)()) {
         Ok(ws) => ws,
@@ -719,6 +726,43 @@ fn act_inner(env: &ImplementEnv, raw: &RawIssue, facts: &IssueFacts, text: &Issu
             Err(End::Failed("a code-flow step reached a station of another flow".to_string()))
         }
         Step::CreateWorkspace | Step::Skip(_) | Step::HandBack(_) => unreachable!("handled above"),
+    }
+}
+
+/// Lets the issue's worktree be made only when its plan needs no approval or a trusted person has approved it. An issue
+/// whose plan waits is moved to Plan Review (and the person told) and ends the pass waiting; one whose history cannot be
+/// read, or whose approval cannot be asked for, builds nothing and fails with the reason.
+fn plan_gate(env: &ImplementEnv, id: &str, facts: &IssueFacts) -> Result<(), End> {
+    let plan_cfg = env.cfg.plan.as_ref().map_err(|problems| End::Failed(format!("the [plan] section has problems: {}", problems.join("; "))))?;
+    let Some(record) = latest_plan(facts, env.trust) else {
+        return Ok(());
+    };
+    let trusted = |who: &str| env.trust.allows(who);
+    let (review, working) = (env.cfg.place.plan_review.as_deref().unwrap_or_default(), env.cfg.place.working.as_str());
+    let decide = |events: &[kiln_core::history::HistoryEvent]| {
+        plan_approval::decide(record.created_at, plan_cfg.require_approval_from, events, review, working, &trusted)
+    };
+    // With no events the rule answers `NotRequired` exactly when the plan needs no approval: nothing is read for such a plan.
+    let approval = match decide(&[]) {
+        Approval::NotRequired => Approval::NotRequired,
+        _ if review.is_empty() => {
+            return failed(format!("{id}: its plan needs a person's approval, but linear.states.planReview is not configured"));
+        }
+        _ => match env.history.history(id) {
+            Ok(events) => decide(&events),
+            Err(e) => Approval::Unreadable(format!("{id}: its history could not be read, so its plan's approval is unknown: {e}")),
+        },
+    };
+    match approval {
+        Approval::NotRequired | Approval::Approved { .. } => Ok(()),
+        Approval::Unreadable(why) => failed(why),
+        Approval::Waiting => {
+            if facts.state != review {
+                env.writer.set_state(id, review).map_err(|e| End::Failed(format!("{id}: the issue could not be moved to {review}: {e}")))?;
+                env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::Plan)).map_err(End::Failed)?;
+            }
+            Err(End::Waiting(format!("its plan waits for a person's approval in {review}")))
+        }
     }
 }
 

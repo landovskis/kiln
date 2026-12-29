@@ -270,6 +270,7 @@ mod tests {
             ("Closed", PlaceName::Closed),
             ("WatchDeploy", PlaceName::WatchDeploy),
             ("WaitingForPerson", PlaceName::WaitingForPerson),
+            ("AwaitPlanApproval", PlaceName::AwaitPlanApproval),
             ("InReview", PlaceName::InReview),
             ("RejectedNotBuilt { k: 2 }", PlaceName::RejectedNotBuilt { k: 2 }),
             ("FindingsAtHead", PlaceName::FindingsAtHead),
@@ -300,7 +301,11 @@ mod tests {
                 }
             }
         }
-        assert!(expected.iter().any(|(_, w)| *w == Waiting::Decide) && expected.iter().any(|(_, w)| *w == Waiting::Approve));
+        assert!(
+            expected.iter().any(|(_, w)| *w == Waiting::Decide)
+                && expected.iter().any(|(_, w)| *w == Waiting::Approve)
+                && expected.iter().any(|(_, w)| *w == Waiting::ApprovePlan)
+        );
         let o = body(&app(&dir));
         let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
@@ -313,6 +318,7 @@ mod tests {
                 match r.what {
                     Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
                     Waiting::Approve => "PR awaiting your approval on GitHub",
+                    Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
                 }
             );
         }

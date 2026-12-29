@@ -350,6 +350,9 @@ pub struct IntakeConfig {
 pub struct PlanConfig {
     /// Whether the plan loop runs. Absent means off, as for intake: the two are switched apart.
     pub enabled: bool,
+    /// Milliseconds since the Unix epoch: a plan posted at or after this time waits for a person's approval before the
+    /// implement loop builds it. Absent means no plan needs approval.
+    pub require_approval_from: Option<i64>,
 }
 
 /// The ideate loop's settings (`[ideate]` in Kiln's TOML).
@@ -818,16 +821,42 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
 
 /// Reads `[plan]`: like `[intake]`, its one key is optional.
 fn parse_plan(section: Option<&toml::Value>) -> Result<PlanConfig, Vec<String>> {
-    let enabled = match section {
-        None => None,
-        Some(toml::Value::Table(t)) => t.get("enabled"),
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["plan must be a table".to_string()]),
     };
-    match enabled {
-        None => Ok(PlanConfig { enabled: false }),
-        Some(toml::Value::Boolean(enabled)) => Ok(PlanConfig { enabled: *enabled }),
-        Some(_) => Err(vec!["plan.enabled must be true or false".to_string()]),
-    }
+    let mut problems = Vec::new();
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(enabled)) => *enabled,
+        Some(_) => {
+            problems.push("plan.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let require_approval_from = match table.get("require_approval_from") {
+        None => None,
+        Some(toml::Value::String(s)) => match parse_utc_ms(s) {
+            Some(ms) => Some(ms),
+            None => {
+                problems.push("plan.require_approval_from must be an RFC 3339 UTC time such as 2026-12-28T00:00:00Z".to_string());
+                None
+            }
+        },
+        Some(_) => {
+            problems.push("plan.require_approval_from must be an RFC 3339 UTC time such as 2026-12-28T00:00:00Z".to_string());
+            None
+        }
+    };
+    if problems.is_empty() { Ok(PlanConfig { enabled, require_approval_from }) } else { Err(problems) }
+}
+
+/// An RFC 3339 time in UTC (`2026-12-28T00:00:00Z`) as milliseconds since the Unix epoch.
+fn parse_utc_ms(s: &str) -> Option<i64> {
+    let utc = s.as_bytes().get(10) == Some(&b'T') && s.ends_with('Z');
+    utc.then(|| chrono::DateTime::parse_from_rfc3339(s).ok()).flatten().map(|t| t.timestamp_millis())
 }
 
 const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
@@ -2520,7 +2549,7 @@ mod tests {
     fn a_missing_plan_section_is_off_and_needs_no_keys() {
         let (dir, token) = setup();
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [plan]");
-        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: false }));
+        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: false, require_approval_from: None }));
     }
 
     #[test]
@@ -2532,6 +2561,25 @@ mod tests {
         assert!(!cfg.intake().expect("intake").enabled, "[plan] does not turn intake on");
         let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\n"));
         assert!(!load(dir.path(), &toml).unwrap().plan().expect("plan").enabled, "[intake] does not turn planning on");
+    }
+
+    #[test]
+    fn require_approval_from_parses_an_rfc3339_utc_time() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\nrequire_approval_from = \"2026-12-28T00:00:00Z\"\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: true, require_approval_from: Some(1_798_416_000_000) }));
+    }
+
+    #[test]
+    fn a_bad_time_is_a_problem() {
+        let (dir, token) = setup();
+        for bad in ["\"tomorrow\"", "\"2026-12-28\"", "\"2026-12-28T00:00:00+01:00\"", "5"] {
+            let toml = toml_for(dir.path(), &format!("{}\n[plan]\nrequire_approval_from = {bad}\n", good_toml(&token)));
+            let problems = load(dir.path(), &toml).unwrap().plan().unwrap_err().to_vec();
+            assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+            assert!(problems[0].starts_with("plan.require_approval_from must be"), "{problems:?}");
+        }
     }
 
     #[test]

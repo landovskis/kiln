@@ -94,7 +94,7 @@ pub fn last_implement_pass_line(last: Option<&ImplementPass>) -> String {
 pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
     let in_flight = r.decisions.iter().filter(|d| d.state == cfg.place.working).count();
     let prs_open = r.decisions.iter().filter(|d| d.state == cfg.place.review && d.owner != Loop::Deploy).count();
-    let waiting = r.decisions.iter().filter(|d| d.place == Place::WaitingForPerson).count();
+    let waiting = r.decisions.iter().filter(|d| matches!(d.place, Place::WaitingForPerson | Place::AwaitPlanApproval)).count();
     let at = r.decisions.first().map_or(r.at, |d| d.at);
     let mut out = format!(
         "Kiln shadow · all · {} · idle\nIn flight: {in_flight}/{} · PRs open: {prs_open}/{} · Waiting for a person: {waiting}\n\n",
@@ -104,7 +104,11 @@ pub fn render_status(r: &ShadowReport, cfg: &Config) -> String {
     );
     out.push_str("| Issue | Title | Loop | Where | Waits for |\n| ----- | ----- | ---- | ----- | --------- |\n");
     for d in &r.decisions {
-        let waits = if d.place == Place::WaitingForPerson { "a person" } else { "—" };
+        let waits = match d.place {
+            Place::WaitingForPerson => "a person",
+            Place::AwaitPlanApproval => "a person to approve the plan",
+            _ => "—",
+        };
         let title = d.title.replace('|', "\\|");
         out.push_str(&format!("| {} | {title} | {} | {} | {waits} |\n", d.key.identifier, loop_name(d.owner), place_phrase(d.place)));
     }
@@ -370,6 +374,14 @@ Running: none
         assert!(text.contains("| Issue | Title | Loop | Where | Waits for |"));
         assert!(text.contains("| CLM-14 | Title 14 | merge | PR in review | — |"));
         assert!(text.contains("| CLM-17 | Title 17 | — | handed back | a person |"));
+    }
+
+    #[test]
+    fn a_plan_awaiting_approval_is_counted_as_waiting_for_a_person() {
+        let cfg = config(vec![project("p1", false)]);
+        let text = render_status(&report(vec![decision(20, Loop::None, Place::AwaitPlanApproval, "Plan Review")]), &cfg);
+        assert!(text.contains("Waiting for a person: 1"), "{text}");
+        assert!(text.contains("| CLM-20 | Title 20 | — | plan awaits approval | a person to approve the plan |"), "{text}");
     }
 
     #[test]

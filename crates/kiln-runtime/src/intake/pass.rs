@@ -369,10 +369,28 @@ fn post_plan(env: &IntakeEnv, id: &str, plan: &str) -> PlanEnd {
     if newest_counting(env, &now, |k| matches!(k, RecordKind::Plan)).is_some() {
         return PlanEnd::AlreadyPlanned;
     }
-    match env.writer.post_comment(id, &intake_text::plan(plan)) {
-        Ok(()) => PlanEnd::Posted,
-        Err(e) => PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}")),
+    if let Err(e) = env.writer.post_comment(id, &intake_text::plan(plan)) {
+        return PlanEnd::Failed(format!("{id}: the plan could not be posted: {e}"));
     }
+    match hold_for_approval(env, id) {
+        Ok(()) => PlanEnd::Posted,
+        Err(reason) => PlanEnd::Failed(reason),
+    }
+}
+
+/// Moves the issue whose plan was just posted to Plan Review and tells the person, when plans posted now need a person's
+/// approval (`[plan] require_approval_from` has come and `linear.states.planReview` is set). A failed move is the pass's
+/// failure, not swallowed: the plan stays posted, and the implement loop holds an unapproved plan before it builds it.
+fn hold_for_approval(env: &IntakeEnv, id: &str) -> Result<(), String> {
+    let (Ok(plan), Some(review)) = (&env.cfg.plan, env.cfg.place.plan_review.as_deref()) else {
+        return Ok(());
+    };
+    // The plan is posted now, so its record is dated no earlier than this reading of the clock.
+    if plan.require_approval_from.is_none_or(|from| crate::notify::system_ms() < from) {
+        return Ok(());
+    }
+    env.writer.set_state(id, review).map_err(|e| format!("{id}: the plan was posted but the issue could not be moved to {review}: {e}"))?;
+    env.notify.map_or(Ok(()), |n| crate::notify::on_wait(n, id, crate::notify::config::Gate::Plan))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1735,6 +1753,7 @@ mod tests {
         end: PlanEnd,
         writes: Vec<String>,
         planner_calls: Vec<Option<String>>,
+        notify_failures: Vec<String>,
     }
 
     fn plan_run(issue: IssueText, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
@@ -1755,12 +1774,18 @@ mod tests {
     }
 
     fn plan_run_in(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>) -> Planned {
+        plan_run_failing(cfg, issues, flow, plans, None)
+    }
+
+    /// `plan_run_in` with the write numbered `fail_at` (from 0) failing, and every later one.
+    fn plan_run_failing(cfg: Config, issues: Vec<IssueText>, flow: Flow, plans: Vec<Reply<String>>, fail_at: Option<usize>) -> Planned {
         let trust = Trust::new([TRUSTED.to_string()]);
         let reader = SeqReader::new(vec![issues]);
-        let writer = FakeWriter::default();
+        let writer = FakeWriter { fail_at, ..FakeWriter::default() };
         let stations = FakeStations::planning(plans);
+        let notify = crate::notify::testkit::env(&cfg, &trust, &writer);
         let env = IntakeEnv {
-            notify: None,
+            notify: notify.as_ref(),
             cfg: &cfg,
             trust: &trust,
             issues: &reader,
@@ -1774,7 +1799,8 @@ mod tests {
         let end = plan_issue(&env, "CLM-7", flow, &texts());
         let writes = writer.calls.borrow().clone();
         let planner_calls = stations.plan_calls.borrow().clone();
-        Planned { end, writes, planner_calls }
+        let notify_failures = crate::notify::take_failures(notify.as_ref());
+        Planned { end, writes, planner_calls, notify_failures }
     }
 
     fn plan_comment(author: &str, created_at: i64) -> Comment {
@@ -1787,6 +1813,53 @@ mod tests {
         assert_eq!(got.end, PlanEnd::Posted);
         assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
         assert_eq!(got.planner_calls, [None]);
+    }
+
+    /// A configuration in which plans posted from `from` on wait in Plan Review for the owner, who is told.
+    fn approval_config(from: i64) -> Config {
+        let mut cfg = config(vec![]);
+        cfg.place.plan_review = Some("Plan Review".to_string());
+        cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: Some(from) });
+        cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        cfg
+    }
+
+    #[test]
+    fn a_posted_plan_moves_the_item_to_plan_review_when_required() {
+        let got = plan_run_in(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.writes.len(), 4, "{:?}", got.writes);
+        assert_eq!(got.writes[0], format!("comment CLM-7 {}", intake_text::plan(CODE)));
+        assert_eq!(got.writes[1], "state CLM-7 Plan Review");
+        assert_eq!(got.writes[2], "assign CLM-7 ada@example.com");
+        assert!(got.writes[3].starts_with("mention CLM-7 ada@example.com "), "{:?}", got.writes);
+    }
+
+    #[test]
+    fn before_the_switch_the_writes_are_unchanged() {
+        let got = plan_run_in(approval_config(i64::MAX), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        assert_eq!(got.end, PlanEnd::Posted);
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+        // No Plan Review state configured: the same, whatever the switch.
+        let mut cfg = approval_config(0);
+        cfg.place.plan_review = None;
+        let got = plan_run_in(cfg, vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)]);
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+    }
+
+    #[test]
+    fn a_pass_killed_after_the_plan_leaves_the_move_to_the_implement_gate() {
+        // The comment is written, the move to Plan Review fails: the failure is reported, nobody is told, and the plan stays posted
+        // for the implement loop, which holds a new plan in the same way before it builds.
+        let got = plan_run_failing(approval_config(0), vec![issue(vec![])], Flow::Code, vec![plan_ok(CODE)], Some(1));
+        let PlanEnd::Failed(why) = &got.end else { panic!("{:?}", got.end) };
+        assert!(why.contains("could not be moved to Plan Review"), "{why}");
+        assert_eq!(got.writes, [format!("comment CLM-7 {}", intake_text::plan(CODE))]);
+        assert!(got.notify_failures.is_empty(), "{:?}", got.notify_failures);
+        // The next pass finds the plan and plans nothing again.
+        let again = plan_run_in(approval_config(0), vec![issue(vec![plan_comment(TRUSTED, 5)])], Flow::Code, vec![]);
+        assert_eq!(again.end, PlanEnd::AlreadyPlanned);
+        assert!(again.writes.is_empty(), "{:?}", again.writes);
     }
 
     #[test]
