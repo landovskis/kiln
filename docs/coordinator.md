@@ -505,7 +505,7 @@ The daemon records where every issue is (the shadow pass, `shadow once`, in ever
 issues under the phases Intake, Plan, Build, Merge and Deploy, then Handed back, Done and Other; each phase with its loop's
 newest run, each card with its issue's), an issue (where it is among the phases, its loop runs, places, attempts and
 deploy actions), a loop run (`#/run/<id>`: how it ended, and each task's gate checks, guard verdicts and runs in order),
-an agent run's activity (below) and health. The pipeline shows all products at once, or one chosen with the filter
+an agent run's activity (below), the projects (to [pause and resume](#pausing-a-project) them) and health. The pipeline shows all products at once, or one chosen with the filter
 (`#/pipeline/<product>`). Old `#/line/...` links open the pipeline; one that names a project whose product is called otherwise says no product is called that, and offers all of them. It reads Kiln's database and writes one table of it, `project_pauses` (see
 [Pausing a project](#pausing-a-project)); it writes nothing else there, and nothing to Linear, GitHub or git. It is the
 `kiln-workbench` crate (the API, the `kiln-workbench` command and the Leptos front end, compiled to
@@ -603,7 +603,12 @@ kiln-workbench --config /path/kiln-workbench.fixture.toml
 
 ### Pausing a project
 
-`GET /api/projects` lists every project the last recording pass found, ordered by product, then name:
+The **Projects** page (`#/projects`) lists every project under its product, each Running or Paused, with a button to
+pause or resume it. A change applies from the next pass: it does not stop a run under way. Resuming asks first, as it can
+start work that spends API credit; pausing does not ask. If a change is refused the page says why, and each row keeps
+showing what the server last reported. It needs no token: anyone who can use a browser on this Mac can use it.
+
+The page uses two requests. `GET /api/projects` lists every project the last recording pass found, ordered by product, then name:
 
 ```
 {"projects":[{"id":"<linear project id>","name":"web","product":"Shop","paused":false}]}

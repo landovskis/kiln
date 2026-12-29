@@ -258,6 +258,9 @@ mod tests {
     use super::{App, Req, route_key};
     use crate::server::testdb::TempDir;
     use crate::server::testdb::catalog_project;
+    use crate::ui::projects::vm::page;
+    use crate::ui::shared::feed::Feed;
+    use kiln_api::Projects;
 
     #[test]
     fn odd_keys_are_404_and_never_reach_sql_as_text() {
@@ -410,6 +413,28 @@ mod tests {
         assert_eq!(get(&app, "/api/projects").1["projects"][0]["paused"], true);
         assert_eq!(post(&app, "/api/project/p1/pause", r#"{"paused":false}"#), (200, r#"{"paused":false}"#.to_string()));
         assert_eq!(get(&app, "/api/projects").1["projects"][0]["paused"], false);
+    }
+
+    #[test]
+    fn what_the_projects_page_sends_is_what_the_server_takes() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        catalog_project(&db, REPO, "id with spaces", "Cityloom", "odd", false);
+        let app = app(&dir);
+        // The page's own reading of the list gives the request its button makes.
+        let button = |app: &App| {
+            let mut feed = Feed::<Projects>::default();
+            feed.apply(Ok(get(app, "/api/projects").1.to_string()), NOW);
+            let groups = page(&feed).groups.unwrap();
+            groups.into_iter().flat_map(|g| g.rows).find(|r| r.name == "odd").unwrap()
+        };
+        for action in ["Pause", "Resume"] {
+            let row = button(&app);
+            assert_eq!(row.action, action);
+            assert_eq!(post(&app, &row.path, &row.body), (200, row.body.clone()), "{action}");
+        }
+        assert_eq!(button(&app).action, "Pause");
+        assert_eq!(stored(&db), [("id with spaces".to_string(), false, NOW)]);
     }
 
     #[test]
