@@ -9,7 +9,7 @@ regex = "1.13.2"
 hmac = "0.13.0"
 httparse = "1.10.1"
 libc = "0.2.191"
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.3"
