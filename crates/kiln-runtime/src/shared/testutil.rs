@@ -210,7 +210,10 @@ pub fn product_of(repos: &[&str]) -> crate::config::ProductConfig {
         name: "Prod".to_string(),
         team: "Cityloom".to_string(),
         paused_projects: vec![],
-        repos: repos.iter().map(|r| crate::config::ProductRepo { repo: (*r).to_string(), site: None }).collect(),
+        repos: repos
+            .iter()
+            .map(|r| crate::config::ProductRepo { repo: (*r).to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None })
+            .collect(),
     }
 }
 

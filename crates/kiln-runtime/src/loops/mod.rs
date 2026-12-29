@@ -565,7 +565,7 @@ mod tests {
             name: name.into(),
             team: name.into(),
             paused_projects: vec![],
-            repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string) }],
+            repos: vec![crate::config::ProductRepo { repo: repo.into(), site: site.map(str::to_string), sonar_project_key: None, sonar_pull_requests: None }],
         }
     }
 
@@ -584,9 +584,9 @@ mod tests {
             team: "P".into(),
             paused_projects: vec![],
             repos: vec![
-                crate::config::ProductRepo { repo: "o/a".into(), site: Some("https://a.example".into()) },
-                crate::config::ProductRepo { repo: "o/b".into(), site: Some("https://b.example".into()) },
-                crate::config::ProductRepo { repo: "o/c".into(), site: None },
+                crate::config::ProductRepo { repo: "o/a".into(), site: Some("https://a.example".into()), sonar_project_key: None, sonar_pull_requests: None },
+                crate::config::ProductRepo { repo: "o/b".into(), site: Some("https://b.example".into()), sonar_project_key: None, sonar_pull_requests: None },
+                crate::config::ProductRepo { repo: "o/c".into(), site: None, sonar_project_key: None, sonar_pull_requests: None },
             ],
         }];
         cfg.repo = "o/a".into();

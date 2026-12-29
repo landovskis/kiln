@@ -387,7 +387,7 @@ mod tests {
     fn shop(repos: &[&str]) -> Config {
         use crate::config::{ProductConfig, ProductRepo};
         let mut cfg = config(vec![project("p1", false), project("p2", true)]);
-        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None }).collect();
+        let repos = repos.iter().map(|r| ProductRepo { repo: r.to_string(), site: None, sonar_project_key: None, sonar_pull_requests: None }).collect();
         cfg.products = vec![ProductConfig { name: "Shop".into(), team: "Cityloom".into(), paused_projects: vec![], repos }];
         cfg.allowed_authors = vec!["bot".into()];
         cfg

@@ -23,6 +23,10 @@ pub struct ProductRepo {
     /// `owner/name`.
     pub repo: String,
     pub site: Option<String>,
+    /// The repository's Sonar project, in place of `[implement.sonar] project_key` (set only with a `[workspace]`).
+    pub sonar_project_key: Option<String>,
+    /// In place of `[implement.sonar] pull_requests` (set only with a `[workspace]`).
+    pub sonar_pull_requests: Option<bool>,
 }
 
 /// A product: one Linear team whose projects Kiln runs a loop for (found when a pass starts, see `team_projects`),
@@ -600,6 +604,8 @@ struct RawProductRepo {
     repo: Option<String>,
     site: Option<String>,
     factory_dir: Option<String>,
+    sonar_project_key: Option<String>,
+    sonar_pull_requests: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -1387,7 +1393,17 @@ fn parse_workspace_and_products(
                 }
                 site
             });
-            repos.push(ProductRepo { repo, site });
+            let sonar_fields = [("sonar_project_key", r.sonar_project_key.is_some()), ("sonar_pull_requests", r.sonar_pull_requests.is_some())];
+            for (field, set) in sonar_fields {
+                if set && workspace_config.is_none() {
+                    problems.push(format!("{at}.{field} needs [workspace]"));
+                }
+            }
+            // It goes into the query of a Sonar address.
+            if r.sonar_project_key.as_deref().is_some_and(|k| k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))) {
+                problems.push(format!("{at}.sonar_project_key must be letters, digits, -, _, . or :"));
+            }
+            repos.push(ProductRepo { repo, site, sonar_project_key: r.sonar_project_key, sonar_pull_requests: r.sonar_pull_requests });
         }
         products.push(ProductConfig { name, team, paused_projects: p.paused_projects, repos });
     }
@@ -1701,7 +1717,9 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut hooks = Err(Vec::new());
     let mut sandbox = Err(Vec::new());
     if let Some(raw) = raw {
-        runner = parse_runner(raw.runner.as_ref(), paired_repository(&raw, root).map(|(dir, repo)| crate::git::repos::source_of(&dir, &repo)));
+        let paired = paired_repository(&raw, root);
+        let has_sonar = raw.implement.as_ref().is_some_and(|i| i.get("sonar").is_some());
+        runner = parse_runner(raw.runner.as_ref(), paired.as_ref().map(|(dir, repo)| crate::git::repos::source_of(dir, repo)));
         budget = parse_budget(raw.budget.as_ref());
         // The stations read the cap from the runner's settings. A cap that cannot be read must not leave them without one.
         runner = match (runner, &budget) {
@@ -1788,6 +1806,9 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         if projects.is_empty() && products.is_empty() {
             problems.push("no [[projects]] or [[products]] are configured".to_string());
         }
+        if let Some((_, repo)) = &paired {
+            apply_repository_sonar(&products, repo, has_sonar, &mut implement_section, &mut problems);
+        }
     }
 
     // A folder inside a checkout is only known once `worktrees` has been read.
@@ -1847,6 +1868,33 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         hooks,
         sandbox,
     })
+}
+
+/// Puts the Sonar settings `repo` has of its own over those of `[implement.sonar]`. Without that table they have nothing
+/// to override, which is a problem rather than a setting silently dropped.
+fn apply_repository_sonar(
+    products: &[ProductConfig],
+    repo: &str,
+    has_sonar: bool,
+    implement: &mut Result<ImplementConfig, Vec<String>>,
+    problems: &mut Vec<String>,
+) {
+    let listed =
+        products.iter().enumerate().flat_map(|(n, p)| p.repos.iter().enumerate().map(move |(m, r)| (format!("products[{}].repos[{}]", n + 1, m + 1), r)));
+    let Some((at, entry)) = listed.into_iter().find(|(_, r)| r.repo.eq_ignore_ascii_case(repo)) else {
+        return;
+    };
+    let field = match (&entry.sonar_project_key, entry.sonar_pull_requests) {
+        (None, None) => return,
+        (Some(_), _) => "sonar_project_key",
+        (None, Some(_)) => "sonar_pull_requests",
+    };
+    if !has_sonar {
+        problems.push(format!("{at}.{field} needs [implement.sonar]"));
+    } else if let Ok(ImplementConfig { sonar: Some(sonar), .. }) = implement {
+        sonar.project_key = entry.sonar_project_key.clone().unwrap_or_else(|| sonar.project_key.clone());
+        sonar.pull_requests = entry.sonar_pull_requests.unwrap_or(sonar.pull_requests);
+    }
 }
 
 /// With a `[workspace]`, its directory and the repository `root` is the clone of, spelled as `[[products.repos]]` has it.
@@ -2180,7 +2228,7 @@ mod tests {
     }
 
     fn repo(repo: &str, site: Option<&str>) -> ProductRepo {
-        ProductRepo { repo: repo.into(), site: site.map(str::to_string) }
+        ProductRepo { repo: repo.into(), site: site.map(str::to_string), sonar_project_key: None, sonar_pull_requests: None }
     }
 
     /// `load`'s problems for `tail` after the three required keys.
@@ -3592,5 +3640,44 @@ mod tests {
         let runner = cfg.runner().unwrap();
         assert_eq!(runner.source_remote, "https://github.com/O/App.git");
         assert_eq!(runner.source_repo, ws.join("O/App/source"));
+    }
+
+    const SONAR: &str = "[implement.sonar]\nproject_key = \"global\"\n";
+
+    #[test]
+    fn a_repository_overrides_the_sonar_project() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "sonar_project_key = \"o_app\"\nsonar_pull_requests = false\n", SONAR);
+        let app = load(&ws.join("O/App/main"), &path).expect("loads");
+        let sonar = app.implement().unwrap().sonar.clone().unwrap();
+        assert_eq!((sonar.project_key.as_str(), sonar.pull_requests, sonar.base_url.as_str()), ("o_app", false, "https://sonarcloud.io"));
+        assert!(!app.pr_analysis());
+        let site = load(&ws.join("o/site/main"), &path).expect("loads");
+        let sonar = site.implement().unwrap().sonar.clone().unwrap();
+        assert_eq!((sonar.project_key.as_str(), sonar.pull_requests), ("global", true));
+    }
+
+    #[test]
+    fn a_sonar_key_without_the_sonar_table_is_refused() {
+        let (dir, token) = setup();
+        let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, "sonar_project_key = \"o_app\"\n", "");
+        let problems = load(&ws.join("O/App/main"), &path).unwrap_err().join("\n");
+        assert!(problems.contains("sonar_project_key") && problems.contains("[implement.sonar]"), "{problems}");
+    }
+
+    #[test]
+    fn a_sonar_key_that_is_blank_or_not_a_key_is_refused() {
+        let (dir, token) = setup();
+        for bad in ["", "a b", "a&component=x"] {
+            let (ws, path) = paired_toml(dir.path(), &token, PAIRED_RUNNER, &format!("sonar_project_key = \"{bad}\"\n"), SONAR);
+            let problems = load(&ws.join("O/App/main"), &path).unwrap_err().join("\n");
+            assert!(problems.contains("products[1].repos[1].sonar_project_key"), "{bad:?}: {problems}");
+        }
+    }
+
+    #[test]
+    fn a_sonar_key_needs_a_workspace() {
+        let problems = load_problems("[[products]]\nname = \"A\"\nteam = \"T\"\n[[products.repos]]\nrepo = \"o/a\"\nsonar_project_key = \"k\"\n");
+        assert!(problems.contains("products[1].repos[1].sonar_project_key needs [workspace]"), "{problems}");
     }
 }
