@@ -15,7 +15,7 @@ use crate::sandbox::{CommandRunner, SandboxError};
 const FAULTS_TIMEOUT: Duration = Duration::from_secs(7200);
 /// How much of the gate's report is kept.
 const REPORT_LIMIT: usize = 4000;
-const DEFAULT_SETUP: &str = "cargo install cargo-mutants --version 27.1.0 --locked --root .tools";
+pub(crate) const DEFAULT_SETUP: &str = "cargo install cargo-mutants --version 27.1.0 --locked --root .tools";
 
 pub struct GateFaults<'a> {
     pub runner: &'a dyn CommandRunner,

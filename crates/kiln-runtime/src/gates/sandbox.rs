@@ -1846,13 +1846,15 @@ mod tests {
                 assert!(!text.contains(gone), "{gone} in {name}");
             }
         }
-        for (name, text) in [("provision.sh", script), ("build-image.sh", build)] {
-            for gone in ["cargo", "Cargo", "CARGO"] {
-                assert!(!text.contains(gone), "{gone} in {name}");
-            }
+        // provision.sh only checks that the image has cargo and cargo-mutants; it installs and runs none.
+        for gone in ["cargo install", "cargo build", "cargo mutants", "Cargo", "CARGO"] {
+            assert!(!script.contains(gone), "{gone} in provision.sh");
+        }
+        for gone in ["cargo", "Cargo", "CARGO"] {
+            assert!(!build.contains(gone), "{gone} in build-image.sh");
         }
         let checked = script.lines().find_map(|l| l.trim().strip_prefix("for tool in ")?.strip_suffix("; do")).expect("a presence check");
-        for tool in ["bazel", "just", "git", "python3", "lsof", "pkill", "pgrep"] {
+        for tool in ["bazel", "just", "git", "python3", "lsof", "pkill", "pgrep", "cargo", "cargo-mutants"] {
             assert!(checked.split(' ').any(|t| t == tool), "{tool} in {checked}");
         }
         assert!(image.contains("procps"), "pkill and pgrep");
@@ -1861,6 +1863,21 @@ mod tests {
             assert!(!script.contains(gone), "{gone} in provision.sh");
         }
         assert!(script.contains("sys.version_info >= (3, 11)") && script.contains("exit 69"), "a version check that fails the provision");
+    }
+
+    /// The cargo-mutants version has three homes that must agree: gate.py's `MUTANTS_VERSION` (it refuses another, at runtime),
+    /// the image's `cargo install`, and the setup command Kiln runs in the main checkout (`DEFAULT_SETUP`).
+    #[test]
+    fn the_cargo_mutants_version_is_one_in_the_gate_the_image_and_the_default_setup() {
+        let gate = include_str!("../../../../factory/cityloom/scripts/gate.py");
+        let image = include_str!("../../sandbox/Dockerfile");
+        let version = gate.lines().find_map(|l| l.strip_prefix("MUTANTS_VERSION = \"")?.strip_suffix('"')).expect("MUTANTS_VERSION in gate.py");
+        let install = format!("cargo install cargo-mutants --version {version} --locked");
+        assert!(image.lines().any(|l| l.trim_start().starts_with("RUN ") && l.contains(&install)), "`{install}` in the Dockerfile's RUN");
+        // gate.py's MUTANTS_INSTALL is that command with `--root .tools`: the main checkout's own copy, which DEFAULT_SETUP runs.
+        let gate_install = gate.lines().find_map(|l| l.strip_prefix("MUTANTS_INSTALL = f\"")?.strip_suffix('"')).expect("MUTANTS_INSTALL in gate.py");
+        assert_eq!(gate_install.replace("{MUTANTS_VERSION}", version), format!("{install} --root .tools"));
+        assert_eq!(super::super::faults::DEFAULT_SETUP, format!("{install} --root .tools"));
     }
 
     #[test]
@@ -1874,9 +1891,11 @@ mod tests {
         assert!(apt.split(' ').any(|w| w == "cargo"), "cargo in the final stage's apt-get install line: {apt}");
         // cargo-mutants is built once at image build (the gate has no network): one version, its dependencies as locked.
         let install = steps.iter().find(|l| l.contains("cargo install")).expect("a cargo install step");
-        assert!(install.contains("cargo-mutants --version 27.1.0 --locked"), "{install}");
+        let version = install.split("cargo-mutants --version ").nth(1).and_then(|rest| rest.strip_suffix(" --locked")).expect("--version <v> --locked");
+        let exact = version.split('.').count() == 3 && version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        assert!(exact, "an exact x.y.z version, not a range or a tag: {version}");
         assert!(!code.contains("cargo-mutants@") && !code.contains("--git"), "one pinned crates.io release");
-        // Only the build stage has a compiler (cargo-mutants 27.1.0 needs Rust 1.88, Debian trixie has 1.85); the image takes its binary.
+        // Only the build stage has a compiler (cargo-mutants needs Rust 1.88, Debian trixie has 1.85); the image takes its binary.
         assert!(code.contains("AS mutants") && code.contains("COPY --from=mutants /usr/local/cargo/bin/cargo-mutants /usr/local/bin/cargo-mutants"));
         let from_final = code.rfind("FROM debian:trixie-slim").expect("the final stage");
         assert!(code[from_final..].contains("COPY --from=mutants"), "the final stage copies it");
@@ -1915,7 +1934,7 @@ mod tests {
             for folder in ["opt/kiln/browsers", "opt/kiln/tiles", "work/repo", "bin"] {
                 std::fs::create_dir_all(root.join(folder)).unwrap();
             }
-            for tool in ["bazel", "just", "node", "npm", "npx", "python3", "git", "lsof", "pkill", "pgrep"] {
+            for tool in ["bazel", "just", "node", "npm", "npx", "python3", "git", "lsof", "pkill", "pgrep", "cargo", "cargo-mutants"] {
                 stub(&root.join("bin"), tool, "exit 0");
             }
             stub(&root.join("bin"), "id", "echo 0");

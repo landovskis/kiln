@@ -96,7 +96,7 @@ clone_link() {
 # The toolchain is in the image (Dockerfile, build-image.sh): the registries are reachable now only for the fetch that follows,
 # so nothing is installed here. A missing tool is a stale image, and the script says so.
 log "the image's toolchain"
-for tool in bazel just node npm npx python3 git lsof pkill pgrep; do
+for tool in bazel just node npm npx python3 git lsof pkill pgrep cargo cargo-mutants; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "provision.sh: $tool is not in the image; build it again (build-image.sh)" >&2
         exit 69
