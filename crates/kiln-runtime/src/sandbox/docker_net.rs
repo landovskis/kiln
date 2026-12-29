@@ -141,6 +141,7 @@ pub(crate) trait ProxyAdmin {
     fn set_state(&self, container: &str, state: State) -> Result<(), String>;
     fn unregister(&self, container: &str) -> Result<(), String>;
     fn list(&self) -> Result<Vec<Registration>, String>;
+    fn work_item_tokens(&self, id: &str) -> Result<u64, String>;
 }
 
 impl<P: ProxyAdmin + ?Sized> ProxyAdmin for &P {
@@ -156,6 +157,9 @@ impl<P: ProxyAdmin + ?Sized> ProxyAdmin for &P {
     fn list(&self) -> Result<Vec<Registration>, String> {
         (**self).list()
     }
+    fn work_item_tokens(&self, id: &str) -> Result<u64, String> {
+        (**self).work_item_tokens(id)
+    }
 }
 
 impl ProxyAdmin for ProxyClient {
@@ -170,6 +174,9 @@ impl ProxyAdmin for ProxyClient {
     }
     fn list(&self) -> Result<Vec<Registration>, String> {
         ProxyClient::list(self)
+    }
+    fn work_item_tokens(&self, id: &str) -> Result<u64, String> {
+        ProxyClient::work_item_tokens(self, id)
     }
 }
 
@@ -736,6 +743,10 @@ impl<R: CommandRunner, P: ProxyAdmin> DockerNetworks<R, P> {
 }
 
 impl<R: CommandRunner, P: ProxyAdmin> NetworkControl for DockerNetworks<R, P> {
+    fn work_item_tokens(&self, work_item: &str) -> Result<u64, String> {
+        self.proxy.work_item_tokens(work_item)
+    }
+
     fn prepare(&self, name: &str, caller: &Caller, needs_db: bool) -> Result<String, SandboxError> {
         let network = network_name(caller, name)?;
         let work_item = caller.work_item.as_deref().map(|wi| label_value("work item", wi)).transpose()?;
@@ -1212,6 +1223,10 @@ mod tests {
             all.sort_by(|a, b| a.container.cmp(&b.container));
             Ok(all)
         }
+        fn work_item_tokens(&self, id: &str) -> Result<u64, String> {
+            self.0.borrow_mut().log.push(format!("proxy tokens {id}"));
+            Ok(42)
+        }
     }
 
     /// A `DockerNetworks` as any process of Kiln makes it: it knows nothing but what Docker and the proxy hold.
@@ -1676,6 +1691,13 @@ mod tests {
             assert!(matches!(networks(&world).set(name, &Network::None), Err(SandboxError::Failed(_))), "{name}");
         }
         assert!(!log_of(&world).iter().any(|l| l.starts_with("proxy")));
+    }
+
+    #[test]
+    fn a_work_items_tokens_are_the_proxys_answer() {
+        let world = World::new();
+        assert_eq!(networks(&world).work_item_tokens("WI-12"), Ok(42));
+        assert_eq!(log_of(&world), ["proxy tokens WI-12"]);
     }
 
     #[test]

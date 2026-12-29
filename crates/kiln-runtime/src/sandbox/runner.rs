@@ -473,7 +473,7 @@ fn run_with(
         recorder.report("the run was not noted", &e);
     }
     // Everything that can fail before a sandbox exists is checked first, so a bad request costs no sandbox.
-    let (name, body) = match prepare(cfg, job, started_at) {
+    let (name, body) = match prepare(sandbox, cfg, job, started_at) {
         Err(reason) => (String::new(), Body::failed(reason, "the run could not be prepared")),
         Ok((name, command, check)) => {
             // Armed before `create`: a create that failed half-way may have left a sandbox behind.
@@ -497,8 +497,26 @@ fn run_with(
     run
 }
 
+/// How the reason of a station refused because its work item has spent its token cap begins. The implement loop knows it by
+/// this, and hands the work item back.
+pub(crate) const BUDGET_REFUSED: &str = "REFUSED budget: ";
+/// How the reason of a station refused because the tokens its work item has spent cannot be read begins. It also begins
+/// `REFUSED budget`, but the work item is not handed back: nothing says it is over, and the next pass reads again.
+const BUDGET_UNREADABLE: &str = "REFUSED budget unreadable: ";
+
+/// Holds a work item to `[budget] max_tokens_per_work_item`: its station is refused when the work item has spent the cap, or when
+/// what it has spent cannot be read. No cap, or no work item (ideation), reads nothing.
+fn check_budget(sandbox: &dyn Sandbox, cfg: &RunnerConfig, job: &StationJob) -> Result<(), String> {
+    let (Some(cap), Some(work_item)) = (cfg.max_tokens_per_work_item, work_item(job)) else { return Ok(()) };
+    match sandbox.work_item_tokens(work_item) {
+        Ok(spent) if spent < cap => Ok(()),
+        Ok(spent) => Err(format!("{BUDGET_REFUSED}{work_item} has spent {spent} tokens, and its cap is {cap}")),
+        Err(why) => Err(format!("{BUDGET_UNREADABLE}the tokens {work_item} has spent cannot be read, so its cap of {cap} cannot be checked: {why}")),
+    }
+}
+
 /// The sandbox name, the command and the validator for a run, or why it cannot run.
-fn prepare(cfg: &RunnerConfig, job: &StationJob, started_at: i64) -> Result<(String, StationCommand, Validator), String> {
+fn prepare(sandbox: &dyn Sandbox, cfg: &RunnerConfig, job: &StationJob, started_at: i64) -> Result<(String, StationCommand, Validator), String> {
     let check = validator(job.station, job.mode).ok_or_else(|| format!("no validator for the {} station", station_name(job.station)))?;
     if let Some(expected) = code_schema(job.station, job.mode)
         && job.schema != Some(expected)
@@ -549,6 +567,7 @@ fn prepare(cfg: &RunnerConfig, job: &StationJob, started_at: i64) -> Result<(Str
     for (dest, _) in job.files {
         check_destination(dest)?;
     }
+    check_budget(sandbox, cfg, job)?;
     // Two separate draws: the nonce is in Claude's command line (a marker), the fragment is in the sandbox's name.
     let nonce = new_nonce()?;
     let name = sandbox_name(job.station, started_at, &new_nonce()?)?;
@@ -1540,6 +1559,73 @@ mod tests {
         assert!(fake.calls().is_empty());
         assert_eq!(run.sandbox, "");
         assert_eq!(store.attempts().len(), 1);
+    }
+
+    /// `run_station` under a cap of 1000 tokens per work item, with `fake` answering how many the work item has spent.
+    fn run_capped(fake: &Fake, store: &Store, cap: Option<u64>, job: &StationJob) -> StationRun {
+        run_station(fake, store, &RunnerConfig { max_tokens_per_work_item: cap, ..cfg() }, job, &|| 1)
+    }
+
+    #[test]
+    fn a_station_over_its_budget_is_refused_before_a_sandbox_exists() {
+        let (_dir, store) = new_store();
+        let issue = key();
+        for spent in [1000, 1001, u64::MAX] {
+            let mut fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+            fake.tokens = Ok(spent);
+            let run = run_capped(&fake, &store, Some(1000), &job(&issue, NONE));
+            assert!(reason(&run).starts_with("REFUSED budget"), "{spent}: {}", reason(&run));
+            assert!(reason(&run).contains("CLM-12"), "it names the work item: {}", reason(&run));
+            assert!(fake.calls().is_empty(), "{spent}: no sandbox was made or asked");
+            assert_eq!(run.sandbox, "");
+            assert_eq!(*fake.token_reads.borrow(), ["CLM-12"]);
+        }
+        // One token under the cap is still allowed.
+        let mut fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+        fake.tokens = Ok(999);
+        let run = run_capped(&fake, &store, Some(1000), &job(&issue, NONE));
+        assert_eq!(run.outcome, Outcome::Succeeded);
+        assert!(!fake.calls().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_count_refuses() {
+        let (_dir, store) = new_store();
+        let issue = key();
+        let mut fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+        fake.tokens = Err("could not read the work item's tokens: the proxy is unreachable".into());
+        let run = run_capped(&fake, &store, Some(1000), &job(&issue, NONE));
+        let why = reason(&run);
+        assert!(why.starts_with("REFUSED budget"), "{why}");
+        assert!(why.contains("the proxy is unreachable"), "it says why: {why}");
+        assert!(!why.starts_with(BUDGET_REFUSED), "nothing says the work item is over its cap: {why}");
+        assert!(fake.calls().is_empty());
+        assert_eq!(run.sandbox, "");
+    }
+
+    #[test]
+    fn no_cap_means_no_read() {
+        let (_dir, store) = new_store();
+        let issue = key();
+        let mut fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+        // A count that cannot be read would refuse, were it read.
+        fake.tokens = Err("the proxy is unreachable".into());
+        let run = run_capped(&fake, &store, None, &job(&issue, NONE));
+        assert_eq!(run.outcome, Outcome::Succeeded);
+        assert!(fake.token_reads.borrow().is_empty());
+    }
+
+    #[test]
+    fn ideate_has_no_work_item_and_no_cap() {
+        let (_dir, store) = new_store();
+        let issue = IssueKey { repo: "o/r".into(), identifier: "IDEATE-0".into() };
+        let mut fake = Fake::answering(done(stream(VALID, "[]", false, "ok")));
+        fake.tokens = Ok(u64::MAX);
+        let ideate = StationJob { station: Station::Ideate, schema: Some(crate::ideate::proposals::IDEATE_SCHEMA), ..job(&issue, NONE) };
+        let run = run_capped(&fake, &store, Some(1), &ideate);
+        assert!(!matches!(&run.outcome, Outcome::Failed { reason } if reason.starts_with("REFUSED budget")), "{:?}", run.outcome);
+        assert!(fake.token_reads.borrow().is_empty());
+        assert!(!fake.calls().is_empty(), "the station ran");
     }
 
     #[test]

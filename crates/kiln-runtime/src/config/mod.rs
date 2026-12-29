@@ -96,6 +96,9 @@ pub struct Config {
     /// The optional `[runner]` section, checked as a whole: the commands that only read and report (the 2a ones) never
     /// look at it, so a problem here is held until a station command asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
+    /// The optional `[budget]` section, held the same way as `runner`. Its cap reaches the stations through
+    /// [`RunnerConfig::max_tokens_per_work_item`]: a bad section makes `runner` a problem, so no station starts uncapped.
+    pub budget: Result<BudgetConfig, Vec<String>>,
     /// The optional `[deploy]` section, held the same way as `runner`: only the deploy loop asks for it.
     pub deploy: Result<DeployConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
@@ -189,6 +192,12 @@ impl Config {
     /// The `[runner]` settings, or one problem per missing or bad key.
     pub fn runner(&self) -> Result<&RunnerConfig, &[String]> {
         self.runner.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[budget]` settings, or one problem per bad key.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn budget(&self) -> Result<&BudgetConfig, &[String]> {
+        self.budget.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[deploy]` settings, or one problem per bad key.
@@ -395,6 +404,16 @@ pub struct RunnerConfig {
     pub claude_allowed_tools: Vec<String>,
     /// Settings that differ for one station (`[runner.stations.<station>]`), keyed by [`station_key`].
     pub per_station: BTreeMap<String, StationOverride>,
+    /// `[budget] max_tokens_per_work_item`: the most tokens a work item may have spent before a station starts for it. `None`
+    /// is no cap, and then nothing reads the count.
+    pub max_tokens_per_work_item: Option<u64>,
+}
+
+/// What a work item may spend (`[budget]` in Kiln's TOML).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BudgetConfig {
+    /// The most tokens a work item may have spent, over its whole life, before a station starts for it. `None` (the default) is no cap.
+    pub max_tokens_per_work_item: Option<u64>,
 }
 
 /// What one station changes in the shared `[runner]` settings; a key left out keeps the shared value.
@@ -538,6 +557,7 @@ struct RawToml {
     /// The old name of `tracker_token_file`, still read.
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
+    budget: Option<toml::Value>,
     deploy: Option<toml::Value>,
     intake: Option<toml::Value>,
     plan: Option<toml::Value>,
@@ -794,9 +814,35 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             restricted_uid,
             claude_allowed_tools,
             per_station,
+            max_tokens_per_work_item: None,
         }),
         _ => Err(problems),
     }
+}
+
+const BUDGET_KEYS: [&str; 1] = ["max_tokens_per_work_item"];
+
+/// Reads `[budget]`: its one key is optional, and no cap is the default.
+fn parse_budget(section: Option<&toml::Value>) -> Result<BudgetConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["budget must be a table".to_string()]),
+    };
+    for key in table.keys().filter(|k| !BUDGET_KEYS.contains(&k.as_str())) {
+        problems.push(format!("budget.{key} is not a setting of the budget"));
+    }
+    let max_tokens_per_work_item = match table.get("max_tokens_per_work_item") {
+        None => None,
+        Some(toml::Value::Integer(n)) if *n >= 1 => Some(*n as u64),
+        Some(_) => {
+            problems.push("budget.max_tokens_per_work_item must be a whole number of 1 or more".to_string());
+            None
+        }
+    };
+    if problems.is_empty() { Ok(BudgetConfig { max_tokens_per_work_item }) } else { Err(problems) }
 }
 
 /// How long a deploy may take after its merge, unless `[deploy] timeout_minutes` says otherwise.
@@ -1618,6 +1664,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut products = Vec::new();
     let mut workspace = None;
     let mut runner = Err(Vec::new());
+    let mut budget = Err(Vec::new());
     let mut deploy_section = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
     let mut plan_section = Err(Vec::new());
@@ -1630,6 +1677,17 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut sandbox = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
+        budget = parse_budget(raw.budget.as_ref());
+        // The stations read the cap from the runner's settings. A cap that cannot be read must not leave them without one.
+        runner = match (runner, &budget) {
+            (Ok(runner), Ok(b)) => Ok(RunnerConfig { max_tokens_per_work_item: b.max_tokens_per_work_item, ..runner }),
+            (Ok(_), Err(problems)) => Err(problems.clone()),
+            (Err(mut problems), Err(more)) => {
+                problems.extend(more.iter().cloned());
+                Err(problems)
+            }
+            (runner, Ok(_)) => runner,
+        };
         deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
         plan_section = parse_plan(raw.plan.as_ref());
@@ -1744,6 +1802,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         db_path,
         tracker_token_file,
         runner,
+        budget,
         deploy: deploy_section,
         intake: intake_section,
         plan: plan_section,
@@ -2459,6 +2518,30 @@ mod tests {
         assert!(load(dir.path(), &toml_with("[deploy]\nenabled = true\n")).unwrap().deploy().unwrap().enabled);
         let cfg = load(dir.path(), &toml_with("[deploy]\nenabled = \"yes\"\n")).expect("a bad [deploy] stops no other command");
         assert_eq!(cfg.deploy().unwrap_err(), ["deploy.enabled must be true or false"]);
+    }
+
+    #[test]
+    fn budget_parses_and_refuses_unknown_keys() {
+        let (dir, token) = setup();
+        let toml_with = |budget: &str| toml_for(dir.path(), &runner_toml(&token, &format!("{GOOD_RUNNER}{budget}")));
+        let none = load(dir.path(), &toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER))).unwrap();
+        assert_eq!(none.budget().unwrap().max_tokens_per_work_item, None, "no section is no cap");
+        assert_eq!(none.runner().unwrap().max_tokens_per_work_item, None);
+        assert_eq!(load(dir.path(), &toml_with("[budget]\n")).unwrap().budget().unwrap().max_tokens_per_work_item, None);
+        let capped = load(dir.path(), &toml_with("[budget]\nmax_tokens_per_work_item = 2000000\n")).unwrap();
+        assert_eq!(capped.budget().unwrap().max_tokens_per_work_item, Some(2_000_000));
+        assert_eq!(capped.runner().unwrap().max_tokens_per_work_item, Some(2_000_000), "the stations read it from the runner's settings");
+        for bad in ["0", "-1", "\"100\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("[budget]\nmax_tokens_per_work_item = {bad}\n"))).unwrap();
+            let want = ["budget.max_tokens_per_work_item must be a whole number of 1 or more"];
+            assert_eq!(cfg.budget().unwrap_err(), want, "{bad}");
+            // A cap that cannot be read must not leave the stations running without one.
+            assert_eq!(cfg.runner().unwrap_err(), want, "{bad}");
+        }
+        let cfg = load(dir.path(), &toml_with("[budget]\nmax_tokens_per_work_items = 5\n")).unwrap();
+        assert_eq!(cfg.budget().unwrap_err(), ["budget.max_tokens_per_work_items is not a setting of the budget"], "a misspelt key is refused");
+        let cfg = load(dir.path(), &toml_for(dir.path(), &format!("budget = 5\n{}", good_toml(&token)))).unwrap();
+        assert_eq!(cfg.budget().unwrap_err(), ["budget must be a table"]);
     }
 
     #[test]

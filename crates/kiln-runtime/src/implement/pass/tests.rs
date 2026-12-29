@@ -596,6 +596,7 @@ impl ImplementStations for World {
             restricted_uid: 2001,
             claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             per_station: Default::default(),
+            max_tokens_per_work_item: None,
         };
         let prompt = crate::sandbox::claude_cmd::station_prompt("AGENT", sj.issue_block, &crate::sandbox::claude_cmd::allowed_tools(sj.station, &runner));
         let argv =
@@ -1447,6 +1448,29 @@ fn a_failed_station_run_writes_nothing() {
     let report = rig.run();
     assert!(rig.w.written().is_empty());
     assert!(report.errors[0].contains("timed out"));
+}
+
+#[test]
+fn a_station_refused_for_the_budget_hands_the_work_item_back_with_the_reason_budget() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Failed("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000".into()));
+    let report = rig.run();
+    assert_eq!((report.handed_back, report.errors.len()), (1, 0), "{report:?}");
+    let body = rig.w.s.borrow().comments.last().unwrap().body.clone();
+    // The reason a hand-back gives is the first line under its header, and `metrics` groups by it.
+    assert_eq!(body.lines().nth(2), Some("budget"), "{body}");
+    assert!(body.contains("1200 tokens") && body.contains("max_tokens_per_work_item"), "{body}");
+    assert_eq!(rig.w.written().last().map(String::as_str), Some("label+ S-needs-review"));
+}
+
+#[test]
+fn a_station_whose_budget_cannot_be_read_is_not_handed_back() {
+    let rig = Rig::new();
+    rig.w.s.borrow_mut().writers.push_back(Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    let report = rig.run();
+    assert_eq!(report.handed_back, 0);
+    assert!(report.errors[0].contains("the proxy is unreachable"), "{report:?}");
+    assert!(rig.w.written().is_empty());
 }
 
 #[test]

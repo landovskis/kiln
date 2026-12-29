@@ -7,6 +7,7 @@
 //! - `PUT /containers/{name}/state`, body `{"state": "Registries" | "Provider" | "ProviderAndCrates" | "None"}`: 204, or 404 when unknown.
 //! - `DELETE /containers/{name}`: forgets it (204, known or not).
 //! - `GET /containers`: every registration, as a JSON list.
+//! - `GET /work-items/{id}/usage`: `{"tokens": N}`, what the work item has spent over its whole life (0 when unknown).
 //! - `GET /health`: `{"version": "<commit>"}`, no token needed.
 //!
 //! Why `--admin-from` is the egress network's subnet: the admin port is published on the host's loopback only, and Docker
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use super::PROXY_VERSION;
 use super::http::{BodyError, Head, HeadError, answer, body_length, read_body, read_head, refuse, refuse_with};
 use super::registry::{Registration, Registry, State};
+use super::usage::Usage;
 use crate::shared::source::SecretString;
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
@@ -121,6 +123,7 @@ enum Route<'a> {
     Containers,
     Container(&'a str),
     State(&'a str),
+    WorkItemUsage(&'a str),
 }
 
 /// The route a request target names, or `None` for any other.
@@ -129,6 +132,9 @@ fn route(target: &str) -> Option<Route<'_>> {
         "/health" => return Some(Route::Health),
         "/containers" => return Some(Route::Containers),
         _ => {}
+    }
+    if let Some(id) = target.strip_prefix("/work-items/").and_then(|rest| rest.strip_suffix("/usage")) {
+        return Some(Route::WorkItemUsage(id));
     }
     let rest = target.strip_prefix("/containers/")?;
     match rest.split_once('/') {
@@ -144,7 +150,7 @@ struct StateBody {
     state: State,
 }
 
-pub(crate) fn serve_admin(mut stream: TcpStream, registry: &Registry, token: &SecretString, from: &Cidr) {
+pub(crate) fn serve_admin(mut stream: TcpStream, registry: &Registry, usage: &Usage, token: &SecretString, from: &Cidr) {
     let Ok(peer) = stream.peer_addr() else { return };
     if !from.contains(peer.ip()) {
         return refuse(stream, 403, "Forbidden", "the admin API is not served to this address");
@@ -175,6 +181,9 @@ pub(crate) fn serve_admin(mut stream: TcpStream, registry: &Registry, token: &Se
         (Route::Health, _) => unreachable!("answered above"),
         (Route::Containers, "GET") => json(stream, 200, "OK", &registry.all()),
         (Route::Containers, _) => not_allowed(stream, "GET"),
+        (Route::WorkItemUsage(id), _) if !valid_name(id) => refuse(stream, 400, "Bad Request", "the work item is not a valid name"),
+        (Route::WorkItemUsage(id), "GET") => json(stream, 200, "OK", &serde_json::json!({ "tokens": usage.work_item_total(id) })),
+        (Route::WorkItemUsage(_), _) => not_allowed(stream, "GET"),
         (Route::Container(name) | Route::State(name), _) if !valid_name(name) => refuse(stream, 400, "Bad Request", "the container name is not a valid name"),
         (Route::Container(name), "PUT") => {
             let Some(registration) = body::<Registration>(&mut stream, &head, &buf) else { return };
@@ -257,6 +266,11 @@ mod tests {
 
     /// Runs `serve_admin` on one connection from 127.0.0.1 and returns what it answered to `request`.
     fn ask(registry: &Registry, from: &str, request: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        ask_with(registry, &Usage::open(&dir.path().join("usage.json"), 0).unwrap(), from, request)
+    }
+
+    fn ask_with(registry: &Registry, usage: &Usage, from: &str, request: &str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let from = Cidr::parse(from).unwrap();
@@ -264,7 +278,7 @@ mod tests {
         std::thread::scope(|scope| {
             let server = scope.spawn(|| {
                 let (stream, _) = listener.accept().unwrap();
-                serve_admin(stream, registry, &token, &from);
+                serve_admin(stream, registry, usage, &token, &from);
             });
             let answer = testing::exchange(addr, request.as_bytes());
             server.join().unwrap();
@@ -322,6 +336,35 @@ mod tests {
         let answer = ask(&registry, "127.0.0.0/8", &get("/containers", Some(&lower)));
         assert_eq!(testing::status_of(&answer), "HTTP/1.1 200 OK");
         assert_eq!(serde_json::from_str::<Vec<Registration>>(testing::body_of(&answer)).unwrap(), vec![r]);
+    }
+
+    #[test]
+    fn usage_needs_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let usage = Usage::open(&dir.path().join("usage.json"), 0).unwrap();
+        usage.add(&Caller::gate("WI-12", "red"), "kiln-gate-x", 1, 700, 0);
+        let registry = Registry::new();
+        let wrong = format!("Bearer {TOKEN}x");
+        for auth in [None, Some("Bearer"), Some(wrong.as_str()), Some(TOKEN), Some("Basic eDp5")] {
+            let answer = ask_with(&registry, &usage, "127.0.0.0/8", &get("/work-items/WI-12/usage", auth));
+            assert_eq!(testing::status_of(&answer), "HTTP/1.1 401 Unauthorized", "{auth:?}");
+            assert!(!answer.contains("700"), "{answer}");
+        }
+        let answer = ask_with(&registry, &usage, "127.0.0.0/8", &get("/work-items/WI-12/usage", Some(&bearer())));
+        assert_eq!(testing::status_of(&answer), "HTTP/1.1 200 OK", "{answer}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(testing::body_of(&answer)).unwrap(), serde_json::json!({"tokens": 700}));
+        // Only GET is served, and a name that is no name is refused.
+        let answer = ask_with(&registry, &usage, "127.0.0.0/8", &put("/work-items/WI-12/usage", Some(&bearer()), "{}"));
+        assert_eq!(testing::status_of(&answer), "HTTP/1.1 405 Method Not Allowed", "{answer}");
+        let answer = ask_with(&registry, &usage, "127.0.0.0/8", &get("/work-items/a%2Fb/usage", Some(&bearer())));
+        assert_eq!(testing::status_of(&answer), "HTTP/1.1 400 Bad Request", "{answer}");
+    }
+
+    #[test]
+    fn usage_of_an_unknown_work_item_is_zero() {
+        let answer = ask(&Registry::new(), "127.0.0.0/8", &get("/work-items/WI-404/usage", Some(&bearer())));
+        assert_eq!(testing::status_of(&answer), "HTTP/1.1 200 OK", "{answer}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(testing::body_of(&answer)).unwrap(), serde_json::json!({"tokens": 0}));
     }
 
     #[test]

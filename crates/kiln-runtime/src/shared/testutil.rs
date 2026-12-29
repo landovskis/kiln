@@ -68,6 +68,7 @@ pub fn config(projects: Vec<ProjectConfig>) -> Config {
         db_path: PathBuf::from("db"),
         tracker_token_file: PathBuf::from("t"),
         runner: Err(Vec::new()),
+        budget: Err(Vec::new()),
         deploy: Err(Vec::new()),
         intake: Err(Vec::new()),
         plan: Err(Vec::new()),

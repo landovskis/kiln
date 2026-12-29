@@ -874,6 +874,7 @@ mod tests {
             restricted_uid: 1000,
             claude_allowed_tools: vec![],
             per_station: Default::default(),
+            max_tokens_per_work_item: None,
         }
     }
 

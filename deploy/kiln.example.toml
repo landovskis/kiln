@@ -91,6 +91,13 @@ paused = false
 # model = "claude-opus-5"
 # timeout_seconds = 3600
 
+# What a work item may spend. Optional: leave out to cap nothing, and then nothing reads the proxy's counts.
+# [budget]
+# The most tokens a work item may have spent, over its whole life (never reset by the hour or the day), before a station is
+# started for it (1 or more). At or above it the station is refused and the work item is handed back with the reason
+# `budget`; a count that cannot be read refuses the station too. Raise it to let a work item go on. Ideation has no cap.
+# max_tokens_per_work_item = 2000000
+
 # The deploy loop. Optional: `kiln-runtime deploy once --apply` and the daemon act only when enabled is true here.
 # [deploy]
 # Leave out, or false, to keep the loop off.

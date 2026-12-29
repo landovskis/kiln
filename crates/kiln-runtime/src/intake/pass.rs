@@ -3126,6 +3126,7 @@ mod tests {
             restricted_uid: 2001,
             claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
             per_station: Default::default(),
+            max_tokens_per_work_item: None,
         };
         let sandbox = PlannerSandbox { answer: CODE.to_string(), raw: None, prompts: RefCell::default() };
         let now = || 1;

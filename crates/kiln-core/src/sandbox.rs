@@ -200,6 +200,13 @@ pub trait Sandbox {
     fn database_url(&self, _name: &str) -> Result<String, SandboxError> {
         Err(SandboxError::Failed("no database".into()))
     }
+    /// The tokens a work item has spent over its whole life, as the credential proxy counts them. Read before a station's
+    /// sandbox is made, to hold the work item to its cap. An implementation that cannot count answers an error, and the
+    /// caller then refuses to start (the cap fails closed). The default, which the test fakes use, answers `Ok(0)`: nothing
+    /// was spent.
+    fn work_item_tokens(&self, _work_item: &str) -> Result<u64, String> {
+        Ok(0)
+    }
 }
 
 /// What a sweep removed, and what it could not do. Nothing in it stops the caller.
@@ -268,6 +275,11 @@ mod tests {
     #[test]
     fn a_sandbox_that_makes_no_database_has_no_database_url() {
         assert_eq!(Fake::default().database_url("s"), Err(SandboxError::Failed("no database".into())));
+    }
+
+    #[test]
+    fn a_sandbox_that_counts_nothing_answers_zero_tokens() {
+        assert_eq!(Fake::default().work_item_tokens("WI-12"), Ok(0));
     }
 
     #[test]

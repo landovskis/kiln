@@ -195,7 +195,7 @@ fn handle(kind: Kind, stream: TcpStream, s: &Shared) {
     match kind {
         Kind::Tunnel => serve_connect(stream, &s.registry, &s.usage, s.decider.as_ref(), s.target.as_ref(), &now),
         Kind::Provider => serve_provider(stream, &s.key, &s.upstream, &s.registry, &s.usage, s.decider.as_ref(), &now),
-        Kind::Admin => serve_admin(stream, &s.registry, &s.token, &s.admin_from),
+        Kind::Admin => serve_admin(stream, &s.registry, &s.usage, &s.token, &s.admin_from),
     }
 }
 
