@@ -49,10 +49,6 @@ pub const GUARDED: &[&str] = &[
 pub const SITE_CONFIGURATION: &[&str] =
     &["website/docusaurus.config.ts", "website/package.json", "website/package-lock.json", "website/tsconfig.json", "website/src/**"];
 
-/// What the tests flow may change besides test files. `gate.py` has no such list while the flow is off.
-pub const TESTS_FLOW_FILES: &[&str] =
-    &["scripts/ci/features.json", "scripts/ci/spec-map.json", "tests/e2e/tiers.json", "crates/cityloom_shared/src/shared/contrast.rs"];
-
 /// The paths of the first rule of `scripts/ci/spec-map.json`, the one marked `docs`: documentation as CI counts it.
 pub const DOCUMENTATION: &[&str] = &["website/**", "docs/**", "**/*.md", "LICENSE*"];
 
@@ -302,9 +298,8 @@ fn decide(mode: Mode, path: &str, deleted: bool, stub_only: &dyn Fn(&str) -> boo
             }
         }
         Mode::Tests => {
-            if TESTS_FLOW_FILES.contains(&path) {
-                deleted.then_some("a file the tests flow may change but not delete")
-            } else if is_check(path) {
+            // `gate.py`'s `TESTS_FLOW_FILES` is empty: nothing that is no test is let through here either.
+            if is_check(path) {
                 Some("a check or the factory's own file, which the tests flow may not change")
             } else if path.starts_with("website/") || is_documentation(path) {
                 Some("documentation, which the tests flow may not change")
@@ -456,8 +451,10 @@ mod tests {
         assert_eq!(check(Mode::Tests, &[modified("crates/x/src/lib.rs")]), Ok(()));
     }
     #[test]
-    fn the_tests_flow_accepts_the_files_the_gate_lets_it_change_besides_tests() {
-        assert_eq!(check(Mode::Tests, &[modified("scripts/ci/features.json")]), Ok(()));
+    fn the_tests_flow_refuses_the_feature_list_and_the_contrast_measures_as_the_gate_does() {
+        for path in ["scripts/ci/features.json", "crates/cityloom_shared/src/shared/contrast.rs"] {
+            assert_eq!(refused(Mode::Tests, &[modified(path)]).len(), 1, "{path}");
+        }
     }
     #[test]
     fn the_tests_flow_refuses_guarded_paths() {

@@ -1,5 +1,4 @@
 //! Tests of the tests flow of the implement pass, over the same fake `World` as the docs flow's.
-//! The flow is off (`pass::allowed`): the tests that need it to run are ignored until it is on again.
 
 use super::review_move::{ask_ready, rebased};
 use super::*;
@@ -47,7 +46,6 @@ fn handed_back(rig: &Rig) -> String {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_tests_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
     let rig = tests_rig();
     let report = rig.run();
@@ -68,7 +66,6 @@ fn a_tests_issue_goes_from_its_plan_to_a_recorded_pr_in_one_pass() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn the_test_writer_never_receives_the_faults_or_the_full_report() {
     let rig = tests_rig();
     {
@@ -111,7 +108,6 @@ fn the_test_writer_never_receives_the_faults_or_the_full_report() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn bugs_are_filed_once_and_listed_in_the_tests_record_and_the_pr_unknowns() {
     let rig = tests_rig();
     {
@@ -134,7 +130,6 @@ fn bugs_are_filed_once_and_listed_in_the_tests_record_and_the_pr_unknowns() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn an_empty_tests_list_is_a_hand_back_naming_the_filed_issues() {
     let rig = tests_rig();
     rig.w.s.borrow_mut().test_writers.push_back(done(&[], vec![a_bug()], None, &sha(1)));
@@ -156,7 +151,6 @@ fn text_first_line(body: &str) -> String {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_hand_back() {
     let rig = tests_rig();
     for _ in 0..3 {
@@ -192,7 +186,6 @@ fn a_test_that_catches_nothing_goes_back_once_then_to_the_planner_once_then_a_ha
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
     let cases: Vec<(&str, Reply<String>, Option<FaultsOutcome>)> = vec![
         ("which faults?", Reply::Done("QUESTION: which faults?".into()), None),
@@ -242,7 +235,6 @@ fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_replan_resets_no_round_counter_and_the_old_tests_record_no_longer_matches() {
     let rig = tests_rig();
     {
@@ -291,7 +283,6 @@ fn rig_with_pushed_head() -> Rig {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn after_a_rebase_the_gate_runs_with_proved() {
     let rig = rig_with_pushed_head();
     // The branch was proved at sha(1) (a record newer than the plan); a rebase moved it to sha(2).
@@ -310,21 +301,21 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
-fn a_missing_cargo_mutants_is_needs_setup_with_the_command() {
+fn a_missing_cargo_mutants_in_the_gates_sandbox_goes_to_a_person_with_the_refusal() {
+    // Not needs-setup: the gate's cargo-mutants is the sandbox image's, which the refusal's command does not mend, and a
+    // refusal of this gate can echo text of the branch (`gates::cmd::needs_setup` reads the faults gate's alone).
     let rig = tests_rig();
     let why = "REFUSED tests gate: cargo-mutants 27.1.0 is not at /m/.tools/bin/cargo-mutants (x): in the main checkout, run `cargo install cargo-mutants --version 27.1.0 --locked --root .tools`";
     rig.w.s.borrow_mut().gates.push_back(gate(GateVerdict::Refused(why.into())));
     let report = rig.run();
     assert_eq!(report.handed_back, 1, "{report:?}");
-    assert_eq!(rig.w.s.borrow().labels, ["S-needs-setup"]);
+    assert_eq!(rig.w.s.borrow().labels, ["S-needs-review"]);
     let text = handed_back(&rig);
-    assert!(text.contains("tests gate") && text.contains("cargo install cargo-mutants --version 27.1.0 --locked --root .tools"), "{text}");
+    assert!(text.contains("The tests gate was refused") && text.contains("cargo-mutants 27.1.0 is not at"), "{text}");
     assert!(!rig.w.written().iter().any(|w| w.starts_with("push")), "nothing is pushed on a refusal");
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_tests_pass_killed_at_every_write_and_run_again_repeats_no_write() {
     let golden = || {
         let mut all = vec![bug_write()];
@@ -374,7 +365,6 @@ fn a_tests_write_that_fails_and_a_second_pass_never_duplicates_a_write() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_tests_pass_killed_after_a_write_applied_repeats_no_write() {
     // The evidence publish and the PR open are the writes whose fakes can die after they applied.
     for n in [4usize, 5] {
@@ -392,7 +382,6 @@ fn a_tests_pass_killed_after_a_write_applied_repeats_no_write() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_revised_plan_reaches_the_test_writer_without_its_header_its_revised_line_or_faults() {
     let rig = tests_rig();
     rig.w.add_comment("bot", &plan_revised(&tests_plan(&faults_json("REVISED-FAULT"))));
@@ -408,7 +397,6 @@ fn a_revised_plan_reaches_the_test_writer_without_its_header_its_revised_line_or
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn the_tests_flow_dry_run_names_its_own_steps() {
     let rig = tests_rig();
     let report = rig.run_with(ImplementOpts { dry_run: true, ..Default::default() });
@@ -460,7 +448,11 @@ fn every_fault_line_shape_of_the_report_is_scrubbed_from_a_finding() {
         ("  did not compile: replace total with 1 in a.rs", "the build of replace total with 1 in a.rs is not tested"),
         ("  hung: delete the loop in draw (page::a_test)", "delete the loop in draw makes it hang"),
         ("  crashed: negate the sign in sum (page::a_test)", "negate the sign in sum crashes"),
-        ("  not run in the browser, which its code does not reach: swap the arms of pick", "swap the arms of pick is not run"),
+        ("  failed once and passed on a re-run: swap the arms of pick (page::a_test)", "swap the arms of pick is flaky"),
+        ("  not run, the target was skipped: a.rs: replace less with more", "a.rs: replace less with more is not run"),
+        ("  not run, no test matched the selector: //crates/x:unit::page::a_test under a.rs: delete a call", "a.rs: delete a call is not run"),
+        ("  not run, no new test is in the crate of: b.rs: replace one with two", "b.rs: replace one with two has no test"),
+        ("  not run, it is in a test file: tests.rs: replace up with down", "tests.rs: replace up with down is test code"),
         ("  left out by the limit: 3 faults: first odd change; second odd change; third odd change", "second odd change and third odd change are left out"),
         ("  caught: t: 5 faults, the first: one a; two b; three c", "three c is caught"),
     ];
@@ -472,6 +464,10 @@ fn every_fault_line_shape_of_the_report_is_scrubbed_from_a_finding() {
             "delete the loop in draw",
             "negate the sign in sum",
             "swap the arms of pick",
+            "replace less with more",
+            "delete a call",
+            "replace one with two",
+            "replace up with down",
             "second odd change",
             "third odd change",
             "three c",
@@ -484,10 +480,67 @@ fn every_fault_line_shape_of_the_report_is_scrubbed_from_a_finding() {
     }
     // The test that hung is not a fault and stays in a finding that names it.
     assert_eq!(scrubbed("page::a_test hangs", &plan, "  hung: delete the loop in draw (page::a_test)"), "page::a_test hangs");
+    let unmatched = "  not run, no test matched the selector: page::a_test under a.rs: delete a call";
+    assert_eq!(scrubbed("page::a_test is weak", &plan, unmatched), "page::a_test is weak");
+    // A line that only counts names no fault: a number is no secret, and scrubbing it would garble the findings.
+    let counted = "  not run, every new test had caught three: 2 faults";
+    assert_eq!(scrubbed("it misses 2 faults", &plan, counted), "it misses 2 faults");
+}
+
+/// The lines `_Proof.lines()` of gate.py can make, each with its placeholders filled: a new one that `Known::of` does not
+/// read would let the fault it names reach the test-writer.
+#[test]
+fn every_line_of_gate_pys_proof_is_read() {
+    let gate = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../factory/cityloom/scripts/gate.py"));
+    let class = gate.split_once("\nclass _Proof:").expect("the proof is a class of gate.py").1;
+    let lines = class.split_once("    def lines(self)").unwrap().1.split_once("        return lines\n").unwrap().0;
+    let made: Vec<&str> = lines.split("f\"").skip(1).map(|rest| rest.split('"').next().unwrap()).collect();
+    assert_eq!(made.len(), 13, "{made:?}");
+    let plan = tests_plan(r#"{"rust":[{"file":"a.rs","functions":["total"]}]}"#);
+    for template in made {
+        let prefix = template.split('{').next().unwrap();
+        let names_no_fault = ["caught nothing: ", "not run, every new test had caught three: "];
+        if names_no_fault.contains(&prefix) {
+            continue;
+        }
+        let line = match prefix {
+            "caught: " => "caught: page::a_test: 1 fault, the first: SECRET fault".to_string(),
+            "left out by the limit: " => "left out by the limit: 1 fault: SECRET fault".to_string(),
+            "hung: " | "crashed: " | "failed once and passed on a re-run: " => format!("{prefix}SECRET fault (page::a_test)"),
+            "not run, no test matched the selector: " => format!("{prefix}page::a_test under SECRET fault"),
+            _ => format!("{prefix}SECRET fault"),
+        };
+        assert_eq!(scrubbed("SECRET fault is missed", &plan, &line), "[a fault] is missed", "{line}");
+    }
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
+fn a_fault_that_was_not_run_is_an_unknown_of_the_pr_and_never_a_proof() {
+    let rig = tests_rig();
+    let report = format!(
+        "{}\n  did not compile: a.rs: one\n  did not compile: a.rs: two\n  hung: a.rs: three (a_test)\n  not run, the target was skipped: a.rs: four\n  \
+         not run, no test matched the selector: a_test under a.rs: five\n  left out by the limit: 2 faults: a.rs: six; a.rs: seven\n  \
+         not run, every new test had caught three: 4 faults",
+        full_report()
+    );
+    rig.w.s.borrow_mut().full_report = Some(report);
+    let done = rig.run();
+    assert!(done.errors.is_empty(), "{done:?}");
+    let input = rig.w.inputs.borrow().join("\n");
+    for unknown in [
+        "Not shown by the proof, did not compile: 2 faults, the first: a.rs: one",
+        "Not shown by the proof, hung: 1 fault, the first: a.rs: three",
+        "Not shown by the proof, not run, the target was skipped: 1 fault, the first: a.rs: four",
+        "Not shown by the proof, not run, no test matched the selector: 1 fault, the first: a.rs: five",
+        "Not shown by the proof, left out by the limit: 2 faults, the first: a.rs: six",
+        "Not shown by the proof, not run, every new test had caught three: 4 faults",
+    ] {
+        assert!(input.contains(unknown), "{unknown}: {input}");
+    }
+    assert_eq!(input.matches("TestFault {").count(), 1, "{input}");
+}
+
+#[test]
 fn the_problems_of_the_brief_report_are_scrubbed_before_the_test_writer_sees_them() {
     let rig = tests_rig();
     {
@@ -516,7 +569,6 @@ fn findings_at_h1(rig: &Rig, record_body: &str) {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_down_host_database_does_not_stop_the_tests_gate_which_has_its_own() {
     let rig = tests_rig();
     rig.w.s.borrow_mut().database_fails = true;
@@ -527,7 +579,6 @@ fn a_down_host_database_does_not_stop_the_tests_gate_which_has_its_own() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_full_report_that_cannot_be_read_never_sends_the_test_writer_a_round() {
     // The brief report names a fault in a problem line; without the full report the faults to scrub are not known, so the
     // round is not made (the pass fails, and the green counter takes the issue to a person after rounds.green passes).
@@ -547,7 +598,6 @@ fn a_full_report_that_cannot_be_read_never_sends_the_test_writer_a_round() {
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn findings_with_no_gate_record_to_scrub_from_never_send_the_test_writer_a_round() {
     let rig = tests_rig();
     findings_at_h1(&rig, "no report here");
@@ -559,7 +609,6 @@ fn findings_with_no_gate_record_to_scrub_from_never_send_the_test_writer_a_round
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn review_findings_after_the_evidence_was_published_are_a_hand_back_not_a_test_writer_round() {
     let rig = tests_rig();
     findings_at_h1(&rig, &format!("```\n{}\n```", full_report()));
@@ -571,7 +620,6 @@ fn review_findings_after_the_evidence_was_published_are_a_hand_back_not_a_test_w
 }
 
 #[test]
-#[ignore = "the tests flow is off"]
 fn a_gate_failure_after_the_pr_was_opened_is_a_hand_back_not_a_test_writer_round() {
     let rig = tests_rig();
     rig.run();

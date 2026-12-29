@@ -1774,19 +1774,17 @@ mod code_pass;
 mod flow;
 
 #[test]
-fn implement_refuses_a_tests_issue() {
+fn implement_runs_the_tests_flow_for_a_tests_issue() {
     let rig = Rig::with_flow("Flow: tests");
     let dry = rig.run_with(ImplementOpts { dry_run: true, ..ImplementOpts::default() });
-    assert!(dry.lines.iter().any(|l| l.contains("would hand it back (the tests flow is off")), "{dry:?}");
+    assert_eq!(dry.lines, ["CLM-7: would make the workspace"]);
     let report = rig.run();
-    assert!(report.errors.is_empty(), "{report:?}");
-    assert_eq!(report.handed_back, 1, "{report:?}");
-    // No station, no workspace, no gate.
-    assert!(rig.w.calls.borrow().iter().all(|c| c == "sweep"), "{:?}", rig.w.calls.borrow());
-    rig.run();
-    let comments = rig.w.s.borrow().comments.iter().filter(|c| c.body.contains("the tests flow is off")).count();
-    assert_eq!(comments, 1, "{:?}", rig.w.written());
+    assert!(report.errors.is_empty() && report.handed_back == 0, "{report:?}");
+    assert_eq!(rig.w.called("test_writer"), 1);
+    assert_eq!(rig.w.tests_reqs.borrow().len(), 1, "the tests gate ran");
+    assert!(rig.w.written().iter().any(|w| w.starts_with("comment **Factory \u{b7} tests**")), "{:?}", rig.w.written());
 }
+
 mod prepare;
 mod review_move;
 mod routing;
