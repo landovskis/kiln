@@ -14,6 +14,7 @@ pub const ALL_PRODUCTS: &str = "All products";
 pub const NO_PRODUCTS: &str = "No products are recorded yet.";
 pub const DECIDE_WAIT: &str = "Waiting for you: decide whether the code, the plan or a test is wrong";
 pub const APPROVE_WAIT: &str = "Waiting for you: approve the PR on GitHub";
+pub const APPROVE_PLAN_WAIT: &str = "Waiting for you: approve the plan by moving the work item out of Plan Review";
 
 /// What the Pipeline screen shows for its feed's current state.
 #[derive(Debug, Clone, PartialEq)]
@@ -150,6 +151,7 @@ impl CardVm {
         let waits = match (waits_for_person(&card.place, card.owner), &card.waits_for) {
             (Some(Waiting::Decide), _) => Some(DECIDE_WAIT.to_string()),
             (Some(Waiting::Approve), _) => Some(APPROVE_WAIT.to_string()),
+            (Some(Waiting::ApprovePlan), _) => Some(APPROVE_PLAN_WAIT.to_string()),
             (None, Some(what)) => Some(format!("Waiting for you: {what}")),
             (None, None) => None,
         };
@@ -191,6 +193,12 @@ mod tests {
         assert_eq!(counts, ["1 issue", "1 issue", "3 issues", "1 issue", "1 issue", "1 issue", "0 issues", "0 issues"]);
         let keys: Vec<_> = vm.columns[2].cards.iter().map(|c| c.key.as_str()).collect();
         assert_eq!(keys, ["CLM-904", "CLM-905", "CLM-901"]);
+    }
+
+    #[test]
+    fn a_plan_awaiting_approval_says_so_as_text() {
+        let card = crate::ui::pipeline::sample::card("CLM-950", Some("A plan"), kiln_api::PlaceName::AwaitPlanApproval, kiln_api::Owner::None);
+        assert_eq!(CardVm::from_api(&card).waits.as_deref(), Some(APPROVE_PLAN_WAIT));
     }
 
     #[test]

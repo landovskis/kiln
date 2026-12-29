@@ -1,8 +1,8 @@
 //! A fixture `Overview` shared by the vm and view tests.
 
 use kiln_api::{
-    AttentionRow, CompletedRow, Counted, Fresh, Limits, Link, MergingNote, NowItem, Overview, ProductLimits, ProjectSummary, Running, RunningItem, RunningKind,
-    Waiting, WaitingRow,
+    AttentionRow, CompletedRow, Counted, Fresh, Limits, Link, MergingNote, MetricsRow, NowItem, Overview, ProductLimits, ProjectSummary, Running, RunningItem,
+    RunningKind, Waiting, WaitingRow,
 };
 
 pub const HOSTILE: &str = "<img src=x onerror=alert(1)>";
@@ -79,6 +79,38 @@ pub fn overview() -> Overview {
         completed: vec![
             CompletedRow { key: "CLM-890".into(), project: "cityloom".into(), title: Some("Done thing".into()), at: 1_709_214_000 },
             CompletedRow { key: "TOOLS-2".into(), project: "tools".into(), title: None, at: 1_709_210_000 },
+        ],
+        metrics: vec![
+            MetricsRow {
+                month: "2024-01".into(),
+                requests: 1,
+                lead_median_s: 3_600,
+                lead_p90_s: 3_600,
+                human_wait_share: 0.0,
+                change_failure_rate: Some(0.0),
+                batches: 1,
+                failed_batches: 0,
+                built_line: 2,
+                past_work: 1,
+                hand_backs: 0,
+                hand_back_reasons: vec![],
+                left_out: 0,
+            },
+            MetricsRow {
+                month: "2024-02".into(),
+                requests: 4,
+                lead_median_s: 7_200,
+                lead_p90_s: 90_000,
+                human_wait_share: 0.375,
+                change_failure_rate: Some(0.25),
+                batches: 4,
+                failed_batches: 1,
+                built_line: 2,
+                past_work: 1,
+                hand_backs: 3,
+                hand_back_reasons: vec![("tests do not pass".into(), 2), ("no person configured".into(), 1)],
+                left_out: 2,
+            },
         ],
         unlisted_issues: 0,
     }

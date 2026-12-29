@@ -9,6 +9,8 @@ mod intake;
 mod linear;
 mod loops;
 mod merge;
+mod metrics;
+mod notify;
 mod proxy;
 mod sandbox;
 mod shadow;
@@ -34,7 +36,10 @@ use loops::{
     refused_or,
 };
 
-const USAGE: &str = "usage: kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]";
+const USAGE: &str = "usage:
+  kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime metrics --config <kiln.toml> [--root <repository>]";
 
 /// The exit code of a sandboxed run that Ctrl-C or SIGTERM ended (128 + SIGINT, as a shell reports it).
 const EXIT_INTERRUPTED: u8 = 130;
@@ -78,6 +83,8 @@ fn describe(action: &Action) -> String {
         Action::HandBack { identifier, merge_sha, .. } => format!("hand back {identifier} (deploy failed, {merge_sha})"),
         Action::Finish { identifier, merge_sha, .. } => format!("finish {identifier}: close and remove its worktree ({merge_sha})"),
         Action::Wait { merge_sha, why } => format!("wait {merge_sha}: {why}"),
+        Action::FileFix { batch, merge_sha, .. } => format!("file an Urgent fix for the failed deploy of {} ({merge_sha})", batch.join(", ")),
+        Action::CloseWithFix { identifier, merge_sha, fix, .. } => format!("close {identifier}: its fix {fix} is Done ({merge_sha})"),
     }
 }
 
@@ -339,8 +346,38 @@ impl kiln_core::faults::FaultsCheck for NoStation {
     }
 }
 
+/// `kiln-runtime notify once`: Ok(true) when the pass finished (or another one runs), Ok(false) when an error stopped it,
+/// Err for a refusal (configuration, usage).
+fn run_notify(args: &[String]) -> Result<bool, String> {
+    let parsed = notify::cmd::parse(args, USAGE)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let mode = if parsed.dry_run { loops::Mode::DryRun } else { loops::Mode::Live };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(notify::cmd::run_notify_loop(&largs, mode, &mut out, &mut err))
+}
+
+/// `kiln-runtime metrics`: reads the tracker, prints the monthly figures and stores them for the workbench. Exit 0 when it
+/// finished, 1 when a read or the store failed, 2 when it was refused.
+fn run_metrics(args: &[String]) -> Result<bool, String> {
+    let parsed = metrics::cmd::parse(args, USAGE)?;
+    let largs = loops::LoopArgs { config: parsed.config, root: parsed.root };
+    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    answer(metrics::cmd::run_metrics(&largs, &mut out, &mut err))
+}
+
+/// A loop's outcome as the command answers it: another pass holding the lock is no failure.
+fn answer(outcome: loops::LoopOutcome) -> Result<bool, String> {
+    match outcome {
+        loops::LoopOutcome::Ok { .. } | loops::LoopOutcome::LockBusy => Ok(true),
+        loops::LoopOutcome::Errors { .. } => Ok(false),
+        loops::LoopOutcome::Refused(message) => Err(message),
+    }
+}
+
 fn run(args: &[String]) -> Result<bool, String> {
     match args.first().map(String::as_str) {
+        Some("notify") => run_notify(args),
+        Some("metrics") => run_metrics(args),
         // The credential proxy, run in its own container; it serves until killed.
         Some("proxy") => proxy::server::run(&args[1..]),
         // Run by the code flow's steps, never by a person. Exit 0 and 1 are the gate's own; anything else is 2.
@@ -368,8 +405,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_usage_is_the_daemon_alone() {
-        assert_eq!(USAGE, "usage: kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]");
+    fn the_usage_is_the_daemon_notify_and_metrics() {
+        assert_eq!(
+            USAGE,
+            "usage:
+  kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime notify once [--dry-run] --config <kiln.toml> [--root <repository>]
+  kiln-runtime metrics --config <kiln.toml> [--root <repository>]"
+        );
     }
 
     fn v(a: &[&str]) -> Vec<String> {
@@ -378,7 +421,7 @@ mod tests {
 
     fn cfg_with_deploy(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.deploy = Ok(config::DeployConfig { enabled });
+        cfg.deploy = Ok(config::DeployConfig { enabled, timeout_minutes: 120, file_fix: true });
         cfg
     }
 
@@ -442,16 +485,27 @@ mod tests {
             Action::HandBack { identifier: "CLM-2".into(), merge_sha: "def".into(), body: String::new() },
             Action::Finish { identifier: "CLM-3".into(), branch: "b3".into(), merge_sha: "abc".into() },
             Action::Wait { merge_sha: "fed".into(), why: "the deploy is still running".into() },
+            Action::FileFix {
+                batch: vec!["CLM-2".into(), "CLM-4".into()],
+                merge_sha: "def".into(),
+                title: "t".into(),
+                project_id: "p".into(),
+                reasons: "r".into(),
+                existing: None,
+            },
+            Action::CloseWithFix { identifier: "CLM-5".into(), branch: "b5".into(), merge_sha: "def".into(), fix: "CLM-9".into(), url: "u".into() },
         ];
         let (text, ok) = render_pass(&pass(actions.clone(), &[], &[]), true);
         assert!(ok);
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 5, "{text}");
+        assert_eq!(lines.len(), 7, "{text}");
         assert!(lines[0].starts_with("would post deployed") && lines[0].contains("CLM-1"));
         assert!(lines[1].starts_with("would hand back CLM-2"));
         assert!(lines[2].starts_with("would finish CLM-3"));
         assert_eq!(lines[3], "wait fed: the deploy is still running");
-        assert!(lines[4].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
+        assert_eq!(lines[4], "would file an Urgent fix for the failed deploy of CLM-2, CLM-4 (def)");
+        assert_eq!(lines[5], "would close CLM-5: its fix CLM-9 is Done (def)");
+        assert!(lines[6].starts_with("dry run: nothing was changed in Linear, the worktrees or the Kiln database"));
 
         let (text, ok) = render_pass(&pass(actions, &["abc: the live site could not be reached (timed out)"], &[]), true);
         assert!(!ok);
@@ -469,7 +523,7 @@ mod tests {
 
     fn cfg_with_merge(enabled: bool) -> Config {
         let mut cfg = shared::testutil::config(vec![shared::testutil::project("p1", false)]);
-        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180 });
+        cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: PathBuf::from("/srv/w"), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg
     }
 
@@ -492,10 +546,10 @@ mod tests {
     #[test]
     fn a_live_plan_pass_needs_its_own_switch_and_a_dry_run_none() {
         let mut cfg = cfg_with_intake(true);
-        cfg.plan = Ok(config::PlanConfig { enabled: false });
+        cfg.plan = Ok(config::PlanConfig { enabled: false, require_approval_from: None });
         let e = plan_refusal(&cfg, false).unwrap_err();
         assert!(e.contains("[plan] enabled"), "intake's switch does not plan: {e}");
-        cfg.plan = Ok(config::PlanConfig { enabled: true });
+        cfg.plan = Ok(config::PlanConfig { enabled: true, require_approval_from: None });
         assert_eq!(plan_refusal(&cfg, false), Ok(()));
         cfg.intake = Ok(config::IntakeConfig { enabled: false });
         assert_eq!(plan_refusal(&cfg, false), Ok(()), "planning runs without intake");
@@ -765,7 +819,7 @@ mod tests {
             cfg.worktrees = base.join("w");
             cfg.db_path = base.join("state").join("kiln.db");
             cfg.tracker_token_file = token;
-            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180 });
+            cfg.merge = Ok(config::MergeConfig { enabled, integration_dir: base.join("integration"), test_timeout_minutes: 180, bisect_max_runs: 3 });
             MergeWorld { dir, root, cfg }
         }
 

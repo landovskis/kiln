@@ -25,7 +25,7 @@ use kiln_core::station::Reply;
 use serde::{Deserialize, Serialize};
 
 use super::*;
-use crate::sandbox::runner::plan_without_faults;
+use crate::sandbox::runner::{budget_hand_back, plan_without_faults};
 use crate::shared::source::IssueText;
 use kiln_core::faults::FaultsOutcome;
 
@@ -366,7 +366,7 @@ fn file_bugs(env: &ImplementEnv, cx: &Ctx, bugs: &[crate::implement::answers::Bu
 
 /// The planner replaces `## Faults` once: its plan must pass the plan checks, differ from the old one in that section only
 /// and pass `gate.py faults`; then it is posted as a new plan record. Anything else is a hand-back with the full report.
-fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
+pub(super) fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     interrupted(env)?;
     let id = cx.id;
     let label = &env.cfg.needs_review_label;
@@ -375,7 +375,14 @@ fn replan(env: &ImplementEnv, cx: &Ctx, full: &str) -> Result<Next, End> {
     let brief = Brief { issue: &issue, plan: &cx.plan, flow: Flow::Tests, dir: &cx.ws.dir, head: &cx.head, port: cx.ws.port };
     let reply = match env.stations.replan(&brief, full) {
         Reply::Done(reply) => redact(&reply, env.secrets),
-        Reply::Bad(why) | Reply::Failed(why) | Reply::Wasted(why) => return failed(why),
+        Reply::Failed(why) => {
+            // Over its token cap: a person has to raise it, and the next pass would ask again for ever.
+            return match budget_hand_back(&why, "planner") {
+                Some(text) => handed(env, id, label, None, &text),
+                None => failed(why),
+            };
+        }
+        Reply::Bad(why) | Reply::Wasted(why) => return failed(why),
         Reply::Stop(stop) => return Err(End::Stop(stop)),
     };
     let hand = |why: &str| handed(env, id, label, None, &format!("{why}\nThe tests gate's full report:\n{full}"));

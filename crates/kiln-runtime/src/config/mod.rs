@@ -84,6 +84,8 @@ pub struct Config {
     pub needs_setup_label: String,
     /// `linear.labels.deployFailed`.
     pub deploy_failed_label: String,
+    /// `linear.labels.bug`: the label of a bug, which `metrics` counts as a failed change; `None` when not configured.
+    pub bug_label: Option<String>,
     pub projects: Vec<ProjectConfig>,
     /// The `[[products]]`: their teams' projects are added to `projects` by `team_projects::resolve`, not by `load`.
     pub products: Vec<ProductConfig>,
@@ -94,6 +96,9 @@ pub struct Config {
     /// The optional `[runner]` section, checked as a whole: what only reads and reports never
     /// looks at it, so a problem here is held until a station asks for it with [`Config::runner`].
     pub runner: Result<RunnerConfig, Vec<String>>,
+    /// The optional `[budget]` section, held the same way as `runner`. Its cap reaches the stations through
+    /// [`RunnerConfig::max_tokens_per_work_item`]: a bad section makes `runner` a problem, so no station starts uncapped.
+    pub budget: Result<BudgetConfig, Vec<String>>,
     /// The optional `[deploy]` section, held the same way as `runner`: only the deploy loop asks for it.
     pub deploy: Result<DeployConfig, Vec<String>>,
     /// The optional `[intake]` section, held the same way as `runner`: only the intake loop asks for it.
@@ -102,6 +107,8 @@ pub struct Config {
     pub plan: Result<PlanConfig, Vec<String>>,
     /// The optional `[ideate]` section, held the same way as `intake`: only the ideate loop asks for it.
     pub ideate: Result<IdeateConfig, Vec<String>>,
+    /// The optional `[notify]` section, held the same way as `merge`: only the loops that notify ask for it.
+    pub notify: Result<crate::notify::config::NotifyConfig, Vec<String>>,
     /// The optional `[merge]` section, held the same way as `intake`: only the merge loop asks for it.
     pub merge: Result<MergeConfig, Vec<String>>,
     /// `rounds.red`: how many times the implement loop sends a failing red gate back (0 when the key is missing, as below).
@@ -185,6 +192,12 @@ impl Config {
     /// The `[runner]` settings, or one problem per missing or bad key.
     pub fn runner(&self) -> Result<&RunnerConfig, &[String]> {
         self.runner.as_ref().map_err(Vec::as_slice)
+    }
+
+    /// The `[budget]` settings, or one problem per bad key.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub fn budget(&self) -> Result<&BudgetConfig, &[String]> {
+        self.budget.as_ref().map_err(Vec::as_slice)
     }
 
     /// The `[deploy]` settings, or one problem per bad key.
@@ -327,6 +340,8 @@ pub struct MergeConfig {
     pub integration_dir: PathBuf,
     /// How long the batch's test run may take, in minutes. Default 180.
     pub test_timeout_minutes: u32,
+    /// The most runs of CI a search for the work item that breaks CI may spend, over the whole search. Default 3.
+    pub bisect_max_runs: u32,
 }
 
 /// The deploy loop's settings (`[deploy]` in Kiln's TOML).
@@ -334,6 +349,11 @@ pub struct MergeConfig {
 pub struct DeployConfig {
     /// Whether the deploy loop may act. Absent means off, so the off switch needs no key.
     pub enabled: bool,
+    /// How long after a merge its deploy may take to appear and finish, in minutes. Default 120.
+    pub timeout_minutes: u32,
+    /// Whether a failed deploy files an Urgent fix work item and a Done fix closes its batch. Default true; false is the off
+    /// switch, and a failed deploy is handed back as before.
+    pub file_fix: bool,
 }
 
 /// The intake loop's settings (`[intake]` in Kiln's TOML).
@@ -348,6 +368,9 @@ pub struct IntakeConfig {
 pub struct PlanConfig {
     /// Whether the plan loop runs. Absent means off, as for intake: the two are switched apart.
     pub enabled: bool,
+    /// Milliseconds since the Unix epoch: a plan posted at or after this time waits for a person's approval before the
+    /// implement loop builds it. Absent means no plan needs approval.
+    pub require_approval_from: Option<i64>,
 }
 
 /// The ideate loop's settings (`[ideate]` in Kiln's TOML).
@@ -384,6 +407,16 @@ pub struct RunnerConfig {
     pub claude_allowed_tools: Vec<String>,
     /// Settings that differ for one station (`[runner.stations.<station>]`), keyed by [`station_key`].
     pub per_station: BTreeMap<String, StationOverride>,
+    /// `[budget] max_tokens_per_work_item`: the most tokens a work item may have spent before a station starts for it. `None`
+    /// is no cap, and then nothing reads the count.
+    pub max_tokens_per_work_item: Option<u64>,
+}
+
+/// What a work item may spend (`[budget]` in Kiln's TOML).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BudgetConfig {
+    /// The most tokens a work item may have spent, over its whole life, before a station starts for it. `None` (the default) is no cap.
+    pub max_tokens_per_work_item: Option<u64>,
 }
 
 /// What one station changes in the shared `[runner]` settings; a key left out keeps the shared value.
@@ -413,7 +446,7 @@ impl RunnerConfig {
     }
 }
 
-const STATIONS: [Station; 11] = [
+const STATIONS: [Station; 12] = [
     Station::Triage,
     Station::Planner,
     Station::TestWriter,
@@ -425,6 +458,7 @@ const STATIONS: [Station; 11] = [
     Station::Merge,
     Station::ProductOwner,
     Station::Ideate,
+    Station::Walkthrough,
 ];
 
 /// The name a station goes by in `[runner.stations.<name>]`.
@@ -441,6 +475,7 @@ pub fn station_key(station: Station) -> &'static str {
         Station::Merge => "merge",
         Station::ProductOwner => "product_owner",
         Station::Ideate => "ideate",
+        Station::Walkthrough => "walkthrough",
     }
 }
 
@@ -525,10 +560,12 @@ struct RawToml {
     /// The old name of `tracker_token_file`, still read.
     linear_token_file: Option<PathBuf>,
     runner: Option<toml::Value>,
+    budget: Option<toml::Value>,
     deploy: Option<toml::Value>,
     intake: Option<toml::Value>,
     plan: Option<toml::Value>,
     ideate: Option<toml::Value>,
+    notify: Option<toml::Value>,
     merge: Option<toml::Value>,
     implement: Option<toml::Value>,
     daemon: Option<toml::Value>,
@@ -632,6 +669,19 @@ fn text(config: &Value, path: &str, problems: &mut Vec<String>) -> String {
         Some(_) => problems.push(format!("{path} must be a text that is not blank")),
     }
     String::new()
+}
+
+/// A text that is not blank when the key is present; `None` when it is absent; a problem when it is present but blank or
+/// not text.
+fn optional_text(config: &Value, path: &str, problems: &mut Vec<String>) -> Option<String> {
+    match get(config, path) {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(_) => {
+            problems.push(format!("{path} must be a text that is not blank"));
+            None
+        }
+    }
 }
 
 /// A whole number above 0, or a problem.
@@ -767,23 +817,79 @@ fn parse_runner(section: Option<&toml::Value>) -> Result<RunnerConfig, Vec<Strin
             restricted_uid,
             claude_allowed_tools,
             per_station,
+            max_tokens_per_work_item: None,
         }),
         _ => Err(problems),
     }
 }
 
+const BUDGET_KEYS: [&str; 1] = ["max_tokens_per_work_item"];
+
+/// Reads `[budget]`: its one key is optional, and no cap is the default.
+fn parse_budget(section: Option<&toml::Value>) -> Result<BudgetConfig, Vec<String>> {
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(vec!["budget must be a table".to_string()]),
+    };
+    for key in table.keys().filter(|k| !BUDGET_KEYS.contains(&k.as_str())) {
+        problems.push(format!("budget.{key} is not a setting of the budget"));
+    }
+    let max_tokens_per_work_item = match table.get("max_tokens_per_work_item") {
+        None => None,
+        Some(toml::Value::Integer(n)) if *n >= 1 => Some(*n as u64),
+        Some(_) => {
+            problems.push("budget.max_tokens_per_work_item must be a whole number of 1 or more".to_string());
+            None
+        }
+    };
+    if problems.is_empty() { Ok(BudgetConfig { max_tokens_per_work_item }) } else { Err(problems) }
+}
+
+/// How long a deploy may take after its merge, unless `[deploy] timeout_minutes` says otherwise.
+pub const DEFAULT_DEPLOY_TIMEOUT_MINUTES: u32 = 120;
+
+const DEPLOY_KEYS: [&str; 3] = ["enabled", "timeout_minutes", "file_fix"];
+
 /// Reads `[deploy]`: every key is optional, one problem per bad key.
 fn parse_deploy(section: Option<&toml::Value>) -> Result<DeployConfig, Vec<String>> {
-    let enabled = match section {
-        None => None,
-        Some(toml::Value::Table(t)) => t.get("enabled"),
+    let mut problems = Vec::new();
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["deploy must be a table".to_string()]),
     };
-    match enabled {
-        None => Ok(DeployConfig { enabled: false }),
-        Some(toml::Value::Boolean(enabled)) => Ok(DeployConfig { enabled: *enabled }),
-        Some(_) => Err(vec!["deploy.enabled must be true or false".to_string()]),
+    for key in table.keys().filter(|k| !DEPLOY_KEYS.contains(&k.as_str())) {
+        problems.push(format!("deploy.{key} is not a setting of the deploy loop"));
     }
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(enabled)) => *enabled,
+        Some(_) => {
+            problems.push("deploy.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let timeout_minutes = match table.get("timeout_minutes") {
+        None => DEFAULT_DEPLOY_TIMEOUT_MINUTES,
+        Some(toml::Value::Integer(n)) if *n >= 1 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push("deploy.timeout_minutes must be a whole number of 1 or more".to_string());
+            DEFAULT_DEPLOY_TIMEOUT_MINUTES
+        }
+    };
+    let file_fix = match table.get("file_fix") {
+        None => true,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => {
+            problems.push("deploy.file_fix must be true or false".to_string());
+            true
+        }
+    };
+    if problems.is_empty() { Ok(DeployConfig { enabled, timeout_minutes, file_fix }) } else { Err(problems) }
 }
 
 /// Reads `[intake]`: every key is optional, one problem per bad key.
@@ -800,18 +906,49 @@ fn parse_intake(section: Option<&toml::Value>) -> Result<IntakeConfig, Vec<Strin
     }
 }
 
+const PLAN_KEYS: [&str; 2] = ["enabled", "require_approval_from"];
+
 /// Reads `[plan]`: like `[intake]`, its one key is optional.
 fn parse_plan(section: Option<&toml::Value>) -> Result<PlanConfig, Vec<String>> {
-    let enabled = match section {
-        None => None,
-        Some(toml::Value::Table(t)) => t.get("enabled"),
+    let empty = toml::Table::new();
+    let table = match section {
+        None => &empty,
+        Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["plan must be a table".to_string()]),
     };
-    match enabled {
-        None => Ok(PlanConfig { enabled: false }),
-        Some(toml::Value::Boolean(enabled)) => Ok(PlanConfig { enabled: *enabled }),
-        Some(_) => Err(vec!["plan.enabled must be true or false".to_string()]),
+    let mut problems = Vec::new();
+    for key in table.keys().filter(|k| !PLAN_KEYS.contains(&k.as_str())) {
+        problems.push(format!("plan.{key} is not a setting of the plan loop"));
     }
+    let enabled = match table.get("enabled") {
+        None => false,
+        Some(toml::Value::Boolean(enabled)) => *enabled,
+        Some(_) => {
+            problems.push("plan.enabled must be true or false".to_string());
+            false
+        }
+    };
+    let require_approval_from = match table.get("require_approval_from") {
+        None => None,
+        Some(toml::Value::String(s)) => match parse_utc_ms(s) {
+            Some(ms) => Some(ms),
+            None => {
+                problems.push("plan.require_approval_from must be an RFC 3339 UTC time such as 2026-12-28T00:00:00Z".to_string());
+                None
+            }
+        },
+        Some(_) => {
+            problems.push("plan.require_approval_from must be an RFC 3339 UTC time such as 2026-12-28T00:00:00Z".to_string());
+            None
+        }
+    };
+    if problems.is_empty() { Ok(PlanConfig { enabled, require_approval_from }) } else { Err(problems) }
+}
+
+/// An RFC 3339 time in UTC (`2026-12-28T00:00:00Z`) as milliseconds since the Unix epoch.
+fn parse_utc_ms(s: &str) -> Option<i64> {
+    let utc = s.as_bytes().get(10) == Some(&b'T') && s.ends_with('Z');
+    utc.then(|| chrono::DateTime::parse_from_rfc3339(s).ok()).flatten().map(|t| t.timestamp_millis())
 }
 
 const DEFAULT_IDEATE_MAX_OPEN: u32 = 5;
@@ -861,6 +998,12 @@ fn parse_ideate(section: Option<&toml::Value>, factory: &Value) -> Result<Ideate
 /// The merge test run's default patience, in minutes.
 const DEFAULT_TEST_TIMEOUT_MINUTES: u32 = 180;
 
+/// The keys `[merge]` knows.
+const MERGE_KEYS: [&str; 4] = ["enabled", "integration_dir", "test_timeout_minutes", "bisect_max_runs"];
+
+/// The runs of CI a bisect of a red batch may spend, unless `[merge] bisect_max_runs` says otherwise.
+pub const DEFAULT_BISECT_MAX_RUNS: u32 = 3;
+
 /// Reads `[merge]`: every key is optional, one problem per bad key, whatever the others hold.
 fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<MergeConfig, Vec<String>> {
     let mut problems = Vec::new();
@@ -870,6 +1013,9 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
         Some(toml::Value::Table(t)) => t,
         Some(_) => return Err(vec!["merge must be a table".to_string()]),
     };
+    for key in table.keys().filter(|k| !MERGE_KEYS.contains(&k.as_str())) {
+        problems.push(format!("merge.{key} is not a setting of the merge loop"));
+    }
     let enabled = match table.get("enabled") {
         None => false,
         Some(toml::Value::Boolean(b)) => *b,
@@ -898,7 +1044,15 @@ fn parse_merge(section: Option<&toml::Value>, main_checkout: &Path) -> Result<Me
             DEFAULT_TEST_TIMEOUT_MINUTES
         }
     };
-    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes }) } else { Err(problems) }
+    let bisect_max_runs = match table.get("bisect_max_runs") {
+        None => DEFAULT_BISECT_MAX_RUNS,
+        Some(toml::Value::Integer(n)) if *n >= 0 && u32::try_from(*n).is_ok() => *n as u32,
+        Some(_) => {
+            problems.push("merge.bisect_max_runs must be a whole number of 0 or more (0 turns the search off)".to_string());
+            DEFAULT_BISECT_MAX_RUNS
+        }
+    };
+    if problems.is_empty() { Ok(MergeConfig { enabled, integration_dir, test_timeout_minutes, bisect_max_runs }) } else { Err(problems) }
 }
 
 /// The docs gate's default patience, in minutes (a site build and its checks).
@@ -1481,6 +1635,8 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let working = text(f, "linear.states.working", &mut problems);
     let review = text(f, "linear.states.review", &mut problems);
     let done = text(f, "linear.states.done", &mut problems);
+    let plan_review = optional_text(f, "linear.states.planReview", &mut problems);
+    let handed_back = optional_text(f, "linear.states.handedBack", &mut problems);
     let done_state = done.clone();
     let mut closed = vec![done];
     for extra in ["Canceled", "Duplicate"] {
@@ -1495,6 +1651,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     }
     let (needs_review_label, needs_setup_label) = (wait_labels[0].clone(), wait_labels[1].clone());
     let feasible_label = text(f, "linear.labels.feasible", &mut problems);
+    let bug_label = optional_text(f, "linear.labels.bug", &mut problems);
     let repo = text(f, "github.repo", &mut problems);
     let worktrees = text(f, "worktrees", &mut problems);
     let caps_in_flight = count(f, "caps.inFlight", &mut problems);
@@ -1523,10 +1680,12 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut products = Vec::new();
     let mut workspace = None;
     let mut runner = Err(Vec::new());
+    let mut budget = Err(Vec::new());
     let mut deploy_section = Err(Vec::new());
     let mut intake_section = Err(Vec::new());
     let mut plan_section = Err(Vec::new());
     let mut ideate_section = Err(Vec::new());
+    let mut notify_section = Err(Vec::new());
     let mut merge_section = Err(Vec::new());
     let mut implement_section = Err(Vec::new());
     let mut daemon = Err(Vec::new());
@@ -1534,10 +1693,22 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     let mut sandbox = Err(Vec::new());
     if let Some(raw) = raw {
         runner = parse_runner(raw.runner.as_ref());
+        budget = parse_budget(raw.budget.as_ref());
+        // The stations read the cap from the runner's settings. A cap that cannot be read must not leave them without one.
+        runner = match (runner, &budget) {
+            (Ok(runner), Ok(b)) => Ok(RunnerConfig { max_tokens_per_work_item: b.max_tokens_per_work_item, ..runner }),
+            (Ok(_), Err(problems)) => Err(problems.clone()),
+            (Err(mut problems), Err(more)) => {
+                problems.extend(more.iter().cloned());
+                Err(problems)
+            }
+            (runner, Ok(_)) => runner,
+        };
         deploy_section = parse_deploy(raw.deploy.as_ref());
         intake_section = parse_intake(raw.intake.as_ref());
         plan_section = parse_plan(raw.plan.as_ref());
         ideate_section = parse_ideate(raw.ideate.as_ref(), f);
+        notify_section = crate::notify::config::parse_notify(raw.notify.as_ref());
         merge_section = parse_merge(raw.merge.as_ref(), root);
         implement_section = match (parse_implement(raw.implement.as_ref(), root), implement_keys.is_empty()) {
             (Ok(section), true) => Ok(section),
@@ -1628,7 +1799,7 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
     Ok(Config {
         repo,
         allowed_authors,
-        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels },
+        place: PlaceConfig { intake, fallback, working, review, closed, wait_labels, plan_review, handed_back },
         caps_in_flight,
         caps_awaiting_approval,
         rounds_accept,
@@ -1640,16 +1811,19 @@ pub fn load(root: &Path, kiln_toml: &Path) -> Result<Config, Vec<String>> {
         needs_review_label,
         needs_setup_label,
         deploy_failed_label,
+        bug_label,
         projects,
         products,
         workspace,
         db_path,
         tracker_token_file,
         runner,
+        budget,
         deploy: deploy_section,
         intake: intake_section,
         plan: plan_section,
         ideate: ideate_section,
+        notify: notify_section,
         merge: merge_section,
         rounds_red,
         rounds_green,
@@ -2210,6 +2384,47 @@ mod tests {
     }
 
     #[test]
+    fn the_new_states_are_optional_and_read_when_present() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!((cfg.place.plan_review, cfg.place.handed_back), (None, None));
+
+        let factory = factory_of(dir.path()).join("config.json");
+        let with = FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"planReview\": \"Plan Review\", \"handedBack\": \"Handed Back\"");
+        fs::write(&factory, with).unwrap();
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.place.plan_review.as_deref(), Some("Plan Review"));
+        assert_eq!(cfg.place.handed_back.as_deref(), Some("Handed Back"));
+    }
+
+    #[test]
+    fn the_bug_label_is_optional_and_read_when_present() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        assert_eq!(load(dir.path(), &toml).expect("loads").bug_label, None);
+
+        let factory = factory_of(dir.path()).join("config.json");
+        fs::write(&factory, FIXTURE.replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \"Bug\"")).unwrap();
+        assert_eq!(load(dir.path(), &toml).expect("loads").bug_label.as_deref(), Some("Bug"));
+
+        fs::write(&factory, FIXTURE.replace("\"blocked\": \"blocked\"", "\"blocked\": \"blocked\", \"bug\": \" \"")).unwrap();
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.labels.bug")), "{problems:?}");
+    }
+
+    #[test]
+    fn a_blank_new_state_is_a_problem() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &good_toml(&token));
+        let factory = factory_of(dir.path()).join("config.json");
+        fs::write(&factory, FIXTURE.replace("\"done\": \"Done\"", "\"done\": \"Done\", \"planReview\": \"  \", \"handedBack\": 3")).unwrap();
+        let problems = load(dir.path(), &toml).unwrap_err();
+        assert!(problems.iter().any(|p| p.contains("linear.states.planReview")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("linear.states.handedBack")), "{problems:?}");
+    }
+
+    #[test]
     fn a_missing_deploy_failed_label_is_one_problem_not_an_empty_name() {
         let (dir, token) = setup();
         let factory = factory_of(dir.path()).join("config.json");
@@ -2330,6 +2545,72 @@ mod tests {
     }
 
     #[test]
+    fn budget_parses_and_refuses_unknown_keys() {
+        let (dir, token) = setup();
+        let toml_with = |budget: &str| toml_for(dir.path(), &runner_toml(&token, &format!("{GOOD_RUNNER}{budget}")));
+        let none = load(dir.path(), &toml_for(dir.path(), &runner_toml(&token, GOOD_RUNNER))).unwrap();
+        assert_eq!(none.budget().unwrap().max_tokens_per_work_item, None, "no section is no cap");
+        assert_eq!(none.runner().unwrap().max_tokens_per_work_item, None);
+        assert_eq!(load(dir.path(), &toml_with("[budget]\n")).unwrap().budget().unwrap().max_tokens_per_work_item, None);
+        let capped = load(dir.path(), &toml_with("[budget]\nmax_tokens_per_work_item = 2000000\n")).unwrap();
+        assert_eq!(capped.budget().unwrap().max_tokens_per_work_item, Some(2_000_000));
+        assert_eq!(capped.runner().unwrap().max_tokens_per_work_item, Some(2_000_000), "the stations read it from the runner's settings");
+        for bad in ["0", "-1", "\"100\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("[budget]\nmax_tokens_per_work_item = {bad}\n"))).unwrap();
+            let want = ["budget.max_tokens_per_work_item must be a whole number of 1 or more"];
+            assert_eq!(cfg.budget().unwrap_err(), want, "{bad}");
+            // A cap that cannot be read must not leave the stations running without one.
+            assert_eq!(cfg.runner().unwrap_err(), want, "{bad}");
+        }
+        let cfg = load(dir.path(), &toml_with("[budget]\nmax_tokens_per_work_items = 5\n")).unwrap();
+        assert_eq!(cfg.budget().unwrap_err(), ["budget.max_tokens_per_work_items is not a setting of the budget"], "a misspelt key is refused");
+        let cfg = load(dir.path(), &toml_for(dir.path(), &format!("budget = 5\n{}", good_toml(&token)))).unwrap();
+        assert_eq!(cfg.budget().unwrap_err(), ["budget must be a table"]);
+    }
+
+    #[test]
+    fn file_fix_defaults_to_true_and_false_turns_the_fix_off() {
+        let (dir, token) = setup();
+        let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n[deploy]\n{deploy}", good_toml(&token)));
+        assert!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap().deploy().unwrap().file_fix);
+        assert!(load(dir.path(), &toml_with("")).unwrap().deploy().unwrap().file_fix);
+        assert!(!load(dir.path(), &toml_with("file_fix = false\n")).unwrap().deploy().unwrap().file_fix);
+        let cfg = load(dir.path(), &toml_with("file_fix = \"no\"\n")).unwrap();
+        assert_eq!(cfg.deploy().unwrap_err(), ["deploy.file_fix must be true or false"]);
+    }
+
+    #[test]
+    fn timeout_minutes_defaults_to_120_and_must_be_positive() {
+        let (dir, token) = setup();
+        let toml_with = |deploy: &str| toml_for(dir.path(), &format!("{}\n[deploy]\n{deploy}", good_toml(&token)));
+        let none = toml_for(dir.path(), &good_toml(&token));
+        assert_eq!(load(dir.path(), &none).unwrap().deploy().unwrap().timeout_minutes, 120);
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().deploy().unwrap().timeout_minutes, 120);
+        assert_eq!(load(dir.path(), &toml_with("timeout_minutes = 45\n")).unwrap().deploy().unwrap().timeout_minutes, 45);
+        for bad in ["0", "-1", "\"90\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("timeout_minutes = {bad}\n"))).unwrap();
+            assert_eq!(cfg.deploy().unwrap_err(), ["deploy.timeout_minutes must be a whole number of 1 or more"], "{bad}");
+        }
+        let cfg = load(dir.path(), &toml_with("timeout_minute = 5\n")).unwrap();
+        assert_eq!(cfg.deploy().unwrap_err(), ["deploy.timeout_minute is not a setting of the deploy loop"], "a misspelt key is refused");
+    }
+
+    #[test]
+    fn bisect_max_runs_defaults_to_three_and_zero_turns_the_search_off() {
+        let (dir, token) = setup();
+        let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
+        assert_eq!(load(dir.path(), &toml_with("")).unwrap().merge().unwrap().bisect_max_runs, 3);
+        assert_eq!(load(dir.path(), &toml_with("bisect_max_runs = 5\n")).unwrap().merge().unwrap().bisect_max_runs, 5);
+        let cfg = load(dir.path(), &toml_with("bisect_max_run = 2\n")).unwrap();
+        assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_run is not a setting of the merge loop"], "a misspelt key is refused");
+        assert_eq!(load(dir.path(), &toml_with("bisect_max_runs = 0\n")).unwrap().merge().unwrap().bisect_max_runs, 0, "0 is the off switch");
+        for bad in ["-1", "\"3\"", "2.5", "true"] {
+            let cfg = load(dir.path(), &toml_with(&format!("bisect_max_runs = {bad}\n"))).unwrap();
+            assert_eq!(cfg.merge().unwrap_err(), ["merge.bisect_max_runs must be a whole number of 0 or more (0 turns the search off)"], "{bad}");
+        }
+    }
+
+    #[test]
     fn merge_config_defaults_and_bad_values_are_named() {
         let (dir, token) = setup();
         let toml_with = |merge: &str| toml_for(dir.path(), &format!("{}\n[merge]\n{merge}", good_toml(&token)));
@@ -2370,6 +2651,16 @@ mod tests {
             None => good_toml(&token),
         };
         load(dir.path(), &toml_for(dir.path(), &body)).expect("loads")
+    }
+
+    #[test]
+    fn notify_is_read_from_its_section_and_refuses_unknown_keys() {
+        let (dir, token) = setup();
+        let with = |keys: &str| load(dir.path(), &toml_for(dir.path(), &format!("{}\n[notify]\n{keys}", good_toml(&token)))).expect("loads");
+        let ok = with("owner = \"ada@example.com\"\n").notify.unwrap();
+        assert_eq!((ok.owner.as_deref(), ok.escalate_after_hours), (Some("ada@example.com"), 4));
+        assert_eq!(with("owner = \"ada@example.com\"\nbogus = 1\n").notify.unwrap_err(), ["notify.bogus is not a setting"]);
+        assert!(load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).unwrap().notify.is_ok());
     }
 
     #[test]
@@ -2471,7 +2762,7 @@ mod tests {
     fn a_missing_plan_section_is_off_and_needs_no_keys() {
         let (dir, token) = setup();
         let cfg = load(dir.path(), &toml_for(dir.path(), &good_toml(&token))).expect("loads without [plan]");
-        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: false }));
+        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: false, require_approval_from: None }));
     }
 
     #[test]
@@ -2483,6 +2774,33 @@ mod tests {
         assert!(!cfg.intake().expect("intake").enabled, "[plan] does not turn intake on");
         let toml = toml_for(dir.path(), &intake_toml(&token, "enabled = true\n"));
         assert!(!load(dir.path(), &toml).unwrap().plan().expect("plan").enabled, "[intake] does not turn planning on");
+    }
+
+    #[test]
+    fn require_approval_from_parses_an_rfc3339_utc_time() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\nrequire_approval_from = \"2026-12-28T00:00:00Z\"\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("loads");
+        assert_eq!(cfg.plan(), Ok(&PlanConfig { enabled: true, require_approval_from: Some(1_798_416_000_000) }));
+    }
+
+    #[test]
+    fn a_misspelt_plan_key_is_refused_rather_than_leaving_approval_off() {
+        let (dir, token) = setup();
+        let toml = toml_for(dir.path(), &format!("{}\n[plan]\nenabled = true\nrequire_approval_form = \"2026-12-28T00:00:00Z\"\n", good_toml(&token)));
+        let cfg = load(dir.path(), &toml).expect("a bad [plan] stops no other command");
+        assert_eq!(cfg.plan().unwrap_err(), ["plan.require_approval_form is not a setting of the plan loop"]);
+    }
+
+    #[test]
+    fn a_bad_time_is_a_problem() {
+        let (dir, token) = setup();
+        for bad in ["\"tomorrow\"", "\"2026-12-28\"", "\"2026-12-28T00:00:00+01:00\"", "5"] {
+            let toml = toml_for(dir.path(), &format!("{}\n[plan]\nrequire_approval_from = {bad}\n", good_toml(&token)));
+            let problems = load(dir.path(), &toml).unwrap().plan().unwrap_err().to_vec();
+            assert_eq!(problems.len(), 1, "{bad}: {problems:?}");
+            assert!(problems[0].starts_with("plan.require_approval_from must be"), "{problems:?}");
+        }
     }
 
     #[test]

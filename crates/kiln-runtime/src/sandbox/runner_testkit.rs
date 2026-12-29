@@ -81,6 +81,10 @@ pub(crate) struct Fake {
     pub(crate) exec_fails: Option<(String, i32)>,
     /// The line `check_fetch.py` refuses the branch with.
     pub(crate) fetch_refused: Option<&'static str>,
+    /// What `work_item_tokens` answers: nothing spent, unless a test says otherwise.
+    pub(crate) tokens: Result<u64, String>,
+    /// The work items `work_item_tokens` was asked about. Kept apart from `calls`, which is the sandbox's own.
+    pub(crate) token_reads: RefCell<Vec<String>>,
     /// A command (by its first word) whose `exec` is an error (an interrupt, say).
     pub(crate) exec_error: Option<(String, SandboxError)>,
 }
@@ -115,6 +119,8 @@ impl Fake {
             exec_fails: None,
             fetch_refused: None,
             exec_error: None,
+            tokens: Ok(0),
+            token_reads: RefCell::default(),
         }
     }
     pub(crate) fn calls(&self) -> Vec<Call> {
@@ -254,6 +260,11 @@ impl Sandbox for Fake {
         self.calls.borrow_mut().push(Call::DatabaseUrl(name.into()));
         self.database.clone()
     }
+
+    fn work_item_tokens(&self, work_item: &str) -> Result<u64, String> {
+        self.token_reads.borrow_mut().push(work_item.into());
+        self.tokens.clone()
+    }
 }
 
 pub(crate) fn cfg() -> RunnerConfig {
@@ -267,6 +278,7 @@ pub(crate) fn cfg() -> RunnerConfig {
         restricted_uid: 2001,
         claude_allowed_tools: crate::config::DEFAULT_ALLOWED_TOOLS.iter().map(|t| t.to_string()).collect(),
         per_station: Default::default(),
+        max_tokens_per_work_item: None,
     }
 }
 

@@ -66,6 +66,12 @@ pub struct ReviewerAnswer {
     pub changes_stored_data: bool,
 }
 
+/// The walkthrough station's answer: the guided walkthrough of the PR, in Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkthroughAnswer {
+    pub walkthrough: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EvidenceVerdict {
     Pass,
@@ -185,6 +191,16 @@ pub const REVIEWER_SCHEMA: &str = r#"{
       "else": { "properties": { "findings": { "minItems": 1 } } }
     }
   ]
+}"#;
+
+/// The longest walkthrough, in characters: a PR comment holds 65536, and its first line and spacing come on top.
+pub const MAX_WALKTHROUGH_CHARS: usize = 60_000;
+
+/// `--json-schema` for the walkthrough station (`maxLength` is [`MAX_WALKTHROUGH_CHARS`]).
+pub const WALKTHROUGH_SCHEMA: &str = r#"{
+  "type": "object",
+  "required": ["walkthrough"],
+  "properties": { "walkthrough": { "type": "string", "pattern": "\\S", "maxLength": 60000 } }
 }"#;
 
 /// `--json-schema` for the evidence check.
@@ -402,6 +418,16 @@ pub(crate) fn validate_reviewer(value: &Value) -> Result<ReviewerAnswer, String>
     Ok(ReviewerAnswer { verdict, findings, test_notes, changes_stored_data })
 }
 
+/// Checks a walkthrough reply against `.claude/agents/walkthrough.md`: one non-blank `walkthrough` text.
+pub(crate) fn validate_walkthrough(value: &Value) -> Result<WalkthroughAnswer, String> {
+    object(value, "the answer")?;
+    let walkthrough = filled_field(value, "walkthrough")?;
+    if walkthrough.chars().count() > MAX_WALKTHROUGH_CHARS {
+        return Err(format!("`walkthrough` is longer than {MAX_WALKTHROUGH_CHARS} characters"));
+    }
+    Ok(WalkthroughAnswer { walkthrough })
+}
+
 /// The first key that appears twice at the top level of a JSON object text,
 /// which `serde_json::Value` would silently collapse to the last one.
 fn repeated_top_level_key(text: &str) -> Result<Option<String>, String> {
@@ -466,6 +492,11 @@ pub fn parse_test_writer(text: &str) -> Result<TestWriterAnswer, String> {
 /// can no longer show, so the caller must hand over the raw text.
 pub fn parse_reviewer(text: &str) -> Result<ReviewerAnswer, String> {
     validate_reviewer(&parse_text(text)?)
+}
+
+/// The walkthrough station's reply from its raw text (repeated keys refused).
+pub fn parse_walkthrough(text: &str) -> Result<WalkthroughAnswer, String> {
+    validate_walkthrough(&parse_text(text)?)
 }
 
 /// The evidence check's reply from its raw text (repeated keys refused).
@@ -1067,6 +1098,39 @@ mod tests {
             with(reviewer_findings(), "findings", json!([with(finding(), "line", json!(0))])),
         ];
         agree(REVIEWER_SCHEMA, |v| validate_reviewer(v).is_ok(), accepts, rejects);
+    }
+
+    #[test]
+    fn the_walkthrough_schema_agrees_with_its_validator() {
+        let walkthrough = || json!({ "walkthrough": "## What changed\n- a" });
+        let mut rejects = vec![json!([]), json!("text"), json!({}), json!({ "walkthrough": "" }), json!({ "walkthrough": " \n " })];
+        for bad in [json!(1), json!(null), json!(["a"])] {
+            rejects.push(with(walkthrough(), "walkthrough", bad));
+        }
+        let at_limit = "x".repeat(MAX_WALKTHROUGH_CHARS);
+        let over = "x".repeat(MAX_WALKTHROUGH_CHARS + 1);
+        rejects.push(json!({ "walkthrough": over }));
+        let accepts = vec![walkthrough(), with(walkthrough(), "extra", json!(1)), json!({ "walkthrough": at_limit })];
+        agree(WALKTHROUGH_SCHEMA, |v| validate_walkthrough(v).is_ok(), accepts, rejects);
+    }
+
+    #[test]
+    fn an_oversized_walkthrough_is_refused_by_both_and_the_limit_leaves_room_for_the_comment() {
+        let over = "é".repeat(MAX_WALKTHROUGH_CHARS + 1);
+        err(parse_walkthrough(&json!({ "walkthrough": over }).to_string()), "walkthrough");
+        assert!(WALKTHROUGH_SCHEMA.contains(&format!("\"maxLength\": {MAX_WALKTHROUGH_CHARS}")), "the schema names the limit");
+        // The comment (first line, blank line, text, newline) must fit what GitHub takes.
+        let comment = crate::implement::text::walkthrough_comment(&"a".repeat(40), &"x".repeat(MAX_WALKTHROUGH_CHARS));
+        assert!(comment.chars().count() <= 65536, "{}", comment.chars().count());
+    }
+
+    #[test]
+    fn an_empty_walkthrough_is_refused() {
+        err(parse_walkthrough(r#"{"walkthrough":""}"#), "walkthrough");
+        err(parse_walkthrough(r#"{"walkthrough":"  \n"}"#), "walkthrough");
+        err(parse_walkthrough("{}"), "walkthrough");
+        err(parse_walkthrough(r#"{"walkthrough":"a","walkthrough":"b"}"#), "walkthrough");
+        assert_eq!(parse_walkthrough("{\"walkthrough\":\"## What changed\"}").unwrap().walkthrough, "## What changed");
     }
 
     #[test]

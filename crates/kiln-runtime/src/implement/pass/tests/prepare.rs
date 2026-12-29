@@ -208,3 +208,128 @@ fn a_prepared_code_pr_moves_to_review_through_the_whole_pass() {
     assert!(report.errors.is_empty(), "{report:?}");
     assert_eq!(rig.w.s.borrow().state, "In Review", "{:?}", rig.w.written());
 }
+
+// Plan approval: a new plan is not built until a person has moved the work item out of Plan Review.
+
+mod plan_approval {
+    use super::*;
+    use kiln_core::history::{Actor, ActorKind, Change, HistoryEvent};
+
+    const REVIEW: &str = "Plan Review";
+    const WORKING: &str = "In Progress";
+    /// The docs plan in `World::new` is the second comment, at 2000 ms.
+    const PLAN_AT: i64 = 2000;
+
+    fn moved(at: i64, kind: ActorKind, from: &str, to: &str) -> HistoryEvent {
+        HistoryEvent { at, actor: Actor { id: "bot".into(), kind }, change: Change::State { from: Some(from.into()), to: to.into() } }
+    }
+
+    /// A rig whose plans from `from` on need approval, with the history given.
+    fn rig_with(from: Option<i64>, history: Option<Vec<HistoryEvent>>) -> Rig {
+        let mut rig = Rig::new();
+        rig.cfg.place.plan_review = Some(REVIEW.to_string());
+        rig.cfg.plan = Ok(crate::config::PlanConfig { enabled: true, require_approval_from: from });
+        rig.cfg.notify = Ok(crate::notify::testkit::owner("ada@example.com"));
+        rig.w.s.borrow_mut().history = history;
+        rig
+    }
+
+    fn approved_history() -> Vec<HistoryEvent> {
+        vec![moved(PLAN_AT + 500, ActorKind::Bot, WORKING, REVIEW), moved(PLAN_AT + 1000, ActorKind::Person, REVIEW, WORKING)]
+    }
+
+    #[test]
+    fn an_unapproved_new_plan_is_not_built_and_moves_to_plan_review() {
+        let rig = rig_with(Some(PLAN_AT), Some(vec![]));
+        let report = rig.run();
+        assert_eq!(rig.w.written(), ["state Plan Review", "assign ada@example.com", "mention ada@example.com"]);
+        assert_eq!(rig.w.called("ensure_workspace"), 0, "no worktree is made: {:?}", rig.w.calls.borrow());
+        assert!(rig.w.s.borrow().wt.is_none());
+        assert_eq!((report.advanced, report.handed_back, report.waiting), (0, 0, 1), "{report:?}");
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(report.lines.iter().any(|l| l.contains("Plan Review") && l.contains("approval")), "{:?}", report.lines);
+    }
+
+    #[test]
+    fn a_move_before_the_plan_was_posted_does_not_approve_in_the_pass() {
+        // A person moved the work item out of Plan Review before this plan existed; it is not in Plan Review now either.
+        let early = vec![moved(PLAN_AT - 500, ActorKind::Bot, WORKING, REVIEW), moved(PLAN_AT - 100, ActorKind::Person, REVIEW, WORKING)];
+        let rig = rig_with(Some(PLAN_AT), Some(early));
+        rig.run();
+        assert_eq!(rig.w.written()[0], "state Plan Review");
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+    }
+
+    #[test]
+    fn a_work_item_back_in_plan_review_is_not_built() {
+        let mut history = approved_history();
+        history.push(moved(PLAN_AT + 2000, ActorKind::Bot, WORKING, REVIEW));
+        let rig = rig_with(Some(PLAN_AT), Some(history));
+        rig.run();
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+    }
+
+    #[test]
+    fn an_approved_plan_is_built() {
+        let rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        let report = rig.run();
+        assert_eq!(rig.w.written(), golden());
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert!(rig.w.called("ensure_workspace") > 0);
+    }
+
+    #[test]
+    fn a_move_made_by_kilns_own_identity_does_not_approve() {
+        // The mover is trusted and a person to the history, but it is the key Kiln itself acts with.
+        let rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        rig.w.s.borrow_mut().own_id = Some("bot".into());
+        rig.run();
+        assert_eq!(rig.w.written()[0], "state Plan Review");
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+    }
+
+    #[test]
+    fn an_unreadable_viewer_id_does_not_approve() {
+        let rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        rig.w.s.borrow_mut().own_id = None;
+        let report = rig.run();
+        assert!(rig.w.written().is_empty(), "{:?}", rig.w.written());
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+        assert!(report.errors.iter().any(|e| e.contains("viewer is unreadable")), "{report:?}");
+    }
+
+    #[test]
+    fn an_unreadable_history_builds_nothing_and_says_so() {
+        let rig = rig_with(Some(PLAN_AT), None);
+        let report = rig.run();
+        assert!(rig.w.written().is_empty(), "{:?}", rig.w.written());
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+        assert_eq!(report.errors.len(), 1, "{report:?}");
+        assert!(report.errors[0].contains("history") && report.errors[0].contains("linear is down"), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn an_old_plan_is_built_without_approval() {
+        let rig = rig_with(Some(PLAN_AT + 1), None);
+        let report = rig.run();
+        assert_eq!(rig.w.written(), golden());
+        assert_eq!(rig.w.called("history"), 0, "an old plan needs no history");
+        assert!(report.errors.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn with_no_switch_nothing_is_read_or_held() {
+        let rig = rig_with(None, None);
+        rig.run();
+        assert_eq!((rig.w.written(), rig.w.called("history")), (golden(), 0));
+    }
+
+    #[test]
+    fn a_required_approval_with_no_plan_review_state_builds_nothing() {
+        let mut rig = rig_with(Some(PLAN_AT), Some(approved_history()));
+        rig.cfg.place.plan_review = None;
+        let report = rig.run();
+        assert_eq!(rig.w.called("ensure_workspace"), 0);
+        assert!(report.errors.iter().any(|e| e.contains("linear.states.planReview")), "{report:?}");
+    }
+}

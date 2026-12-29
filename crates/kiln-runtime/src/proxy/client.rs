@@ -63,6 +63,20 @@ impl ProxyClient {
         self.json("list the registrations", response)
     }
 
+    /// The tokens a work item has spent over its whole life, as the proxy counts them (0 for one it has never seen).
+    pub fn work_item_tokens(&self, id: &str) -> Result<u64, String> {
+        #[derive(serde::Deserialize)]
+        struct Tokens {
+            tokens: u64,
+        }
+        if !valid_name(id) {
+            return Err(format!("{id:?} is not a work item name"));
+        }
+        let response = self.agent.get(format!("{}/work-items/{id}/usage", self.base)).header("Authorization", self.bearer()).call();
+        let tokens: Tokens = self.json("read the work item's tokens", response)?;
+        Ok(tokens.tokens)
+    }
+
     fn container_path(&self, container: &str) -> Result<String, String> {
         if !valid_name(container) {
             return Err(format!("{container:?} is not a container name"));
@@ -150,6 +164,21 @@ mod tests {
 
         assert!(client.unregister("../health").is_err());
         assert!(client.register(&registration("bad/name", "172.20.0.7")).is_err());
+    }
+
+    #[test]
+    fn a_work_items_tokens_are_read_through_the_admin_api() {
+        use kiln_core::sandbox::Caller;
+        let (shared, _dir) = testing::shared("127.0.0.0/8");
+        shared.usage.add(&Caller::gate("WI-12", "red"), "kiln-gate-a", 1, 300, 0);
+        shared.usage.add(&Caller::gate("WI-12", "green"), "kiln-gate-b", 1, 400, 0);
+        let (ports, _) = testing::start(shared, 16);
+        let client = ProxyClient::new(&format!("http://{}", ports.admin), SecretString::new(TOKEN.into()));
+        assert_eq!(client.work_item_tokens("WI-12"), Ok(700));
+        assert_eq!(client.work_item_tokens("WI-404"), Ok(0));
+        assert!(client.work_item_tokens("../health").is_err(), "a name that is no name is not asked");
+        let wrong = ProxyClient::new(&format!("http://{}", ports.admin), SecretString::new("made-up-wrong-token-9876543210".into()));
+        assert!(wrong.work_item_tokens("WI-12").unwrap_err().contains("401"));
     }
 
     #[test]

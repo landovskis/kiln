@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::implement::accept::OwnerInputs;
-use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WriterAnswer};
+use crate::implement::answers::{EvidenceAnswer, ReviewerAnswer, TestWriterAnswer, WalkthroughAnswer, WriterAnswer};
 use crate::implement::code_answers::{ImplementAnswer, RedAnswer};
 use crate::implement::import_check::{ImportLimits, Mode};
 use crate::implement::pr_text::PrInput;
@@ -362,6 +362,7 @@ fn dry_pass<R: GhRunner>(
     let facts = GitFacts::new(cfg.worktrees.clone());
     let idle = Idle;
     let env = ImplementEnv {
+        notify: None,
         cfg,
         trust: &trust,
         issues: linear,
@@ -369,6 +370,8 @@ fn dry_pass<R: GhRunner>(
         prs: &prs,
         worktrees: &facts,
         writer: &idle,
+        history: linear,
+        identity: linear,
         creator: &idle,
         stations: &idle,
         faults: &idle,
@@ -526,7 +529,10 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
     let prs = GitHub::new(cfg.repo.clone(), ShellGh { shell });
     let facts = GitFacts::new(cfg.worktrees.clone());
     let accept_gates = HostAccept { main: live.root.to_path_buf(), factory: cfg.factory_dir.clone(), parent_env: std::env::vars().collect(), shell };
+    crate::shared::states::refuse_missing_states(live.linear, cfg)?;
+    let notify = crate::notify::live_env(cfg, &trust, live.linear)?;
     let env = ImplementEnv {
+        notify: Some(&notify),
         cfg,
         trust: &trust,
         issues: live.linear,
@@ -534,6 +540,8 @@ pub fn live_pass(live: &Live, config_file: &Path, sandbox: &dyn Sandbox, infra: 
         prs: &prs,
         worktrees: &facts,
         writer: live.linear,
+        history: live.linear,
+        identity: live.linear,
         creator: live.linear,
         stations: &stations,
         faults: &faults,
@@ -573,6 +581,9 @@ impl ImplementStations for Idle {
         Reply::Failed(IDLE.to_string())
     }
     fn evidence_check(&self, _: &Brief, _: &Captured) -> Reply<EvidenceAnswer> {
+        Reply::Failed(IDLE.to_string())
+    }
+    fn walkthrough(&self, _: &Brief, _: u32) -> Reply<WalkthroughAnswer> {
         Reply::Failed(IDLE.to_string())
     }
     fn test_writer(&self, _: &Brief, _: &str, _: &str) -> Reply<Written<TestWriterAnswer>> {
@@ -690,6 +701,9 @@ impl Publisher for Idle {
     fn set_owner_block(&self, _: u64, _: Option<&str>) -> Result<(), PrError> {
         Err(PrError::Failed(IDLE.to_string()))
     }
+    fn post_pr_comment(&self, _: u64, _: &str) -> Result<(), String> {
+        idle()
+    }
 }
 
 impl Preparer for Idle {
@@ -735,6 +749,14 @@ impl IssueCreator for Idle {
     fn create_in_triage(&self, _: &str, _: &str, _: &str, _: &str, _: &str) -> Result<String, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
+    fn create_fix(&self, _: &kiln_core::tracker::FixRequest) -> Result<kiln_core::tracker::FixFiled, SourceError> {
+        Err(SourceError::Command(IDLE.to_string()))
+    }
+
+    fn relate_fix(&self, _: &str, _: &[String]) -> Result<Vec<(String, String)>, SourceError> {
+        Err(SourceError::Command(IDLE.to_string()))
+    }
+
     fn find_filed(&self, _: &str, _: &str) -> Result<Option<String>, SourceError> {
         Err(SourceError::Command(IDLE.to_string()))
     }
@@ -798,6 +820,7 @@ mod tests {
             restricted_uid: 1000,
             claude_allowed_tools: vec![],
             per_station: Default::default(),
+            max_tokens_per_work_item: None,
         }
     }
 

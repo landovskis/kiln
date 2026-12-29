@@ -287,7 +287,11 @@ pub(crate) fn merge_pass_once<R: github::GhRunner>(
         db_path: cfg.db_path.clone(),
     };
     let runner: &dyn pass::IntegrateRunner = if dry_run { &NoIntegrate } else { &real };
+    let trust = kiln_core::trust::Trust::new(cfg.allowed_authors.iter().cloned());
+    crate::shared::states::refuse_missing_states(&linear, cfg)?;
+    let notify = crate::notify::live_env(cfg, &trust, &linear)?;
     let env = pass::MergeEnv {
+        notify: Some(&notify),
         cfg,
         reads: &sources,
         writer: &linear,
@@ -445,7 +449,7 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let site_url = deploy_site(&cfg)?;
     let token = SecretString::from_file(&cfg.tracker_token_file).map_err(|e| e.to_string())?;
-    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone());
+    let linear = linear::LinearClient::new(linear::LINEAR_URL.to_string(), token).with_repo(cfg.repo.clone()).with_fix_state(cfg.place.intake.clone());
     // A dry run takes no lock and opens no database. A live pass takes the lock first, then opens the database, then
     // checks that its key may write.
     let (_lock, store) = if dry_run {
@@ -471,8 +475,8 @@ fn deploy_pass_once(args: &LoopArgs, mode: Mode, apply: bool, out: &mut dyn Writ
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
     let now = i64::try_from(now).map_err(|e| e.to_string())?;
-    let reads = Reads { cfg: &cfg, issues: &linear, prs: &prs, deploys: &deploys, site: &site };
-    let writes = Writes { issues: &linear, worktrees: &worktrees, store: store.as_ref() };
+    let reads = Reads { cfg: &cfg, issues: &linear, reader: &linear, prs: &prs, deploys: &deploys, site: &site };
+    let writes = Writes { issues: &linear, creator: &linear, worktrees: &worktrees, store: store.as_ref() };
     let report = deploy_once(&reads, &writes, dry_run, now);
     let (text, ok) = render_pass(&report, dry_run);
     let _ = write!(out, "{text}");

@@ -241,6 +241,44 @@ fn a_replan_that_is_unusable_is_a_hand_back_with_the_full_report() {
     assert_eq!(rig.w.s.borrow().labels, ["S-needs-setup"]);
 }
 
+/// Runs `replan` on the rig's issue with `reply` as the planner's answer, as the step that asks for it does; the end it came to.
+fn replanned(rig: &Rig, reply: Reply<String>) -> String {
+    rig.w.s.borrow_mut().replans.push_back(reply);
+    rig.with_env(|env| {
+        let raw = rig.w.raw();
+        let (facts, text) = read_facts(env, &raw).unwrap();
+        let ws = Workspace { dir: rig.w.dir.clone(), port: 20007 };
+        let flow = issue_flow(&facts, env.trust);
+        let work = WorkIssue { key: ID.into(), branch: BRANCH.into(), flow };
+        let head = sha(7);
+        let plan = plan_body(&facts, &text, env.trust).unwrap();
+        let cx = Ctx { id: ID, raw: &raw, facts: &facts, text: &text, plan, ws, head, work, flow };
+        match super::super::tests_flow::replan(env, &cx, "FULL REPORT") {
+            Ok(Next::End(End::HandedBack(s))) => format!("handed back: {s}"),
+            Err(End::Failed(s)) => format!("failed: {s}"),
+            Ok(_) => "went on".to_string(),
+            Err(_) => "another end".to_string(),
+        }
+    })
+}
+
+// Not ignored: it calls the step itself, so it holds while the flow is off.
+#[test]
+fn a_replan_over_its_budget_hands_back_with_the_reason_budget_and_an_unreadable_count_does_not() {
+    let rig = tests_rig();
+    let end = replanned(&rig, Reply::Failed("REFUSED budget: CLM-12 has spent 1200 tokens, and its cap is 1000".into()));
+    assert_eq!(end, "handed back: budget");
+    let text = handed_back(&rig);
+    assert_eq!(text.lines().nth(2), Some("budget"), "{text}");
+    assert!(text.contains("1200 tokens"), "{text}");
+    assert_eq!(rig.w.s.borrow().labels, ["S-needs-review"], "the label keeps it out of the next pass");
+
+    let rig = tests_rig();
+    let end = replanned(&rig, Reply::Failed("REFUSED budget unreadable: the proxy is unreachable".into()));
+    assert!(end.starts_with("failed: ") && end.contains("the proxy is unreachable"), "{end}");
+    assert!(rig.w.s.borrow().labels.is_empty());
+}
+
 #[test]
 #[ignore = "the tests flow is off"]
 fn a_replan_resets_no_round_counter_and_the_old_tests_record_no_longer_matches() {
@@ -691,5 +729,6 @@ fn a_fix_the_merge_station_imported_is_checked_then_pushed_over_two_passes() {
     let third = rig.run_over(&gates, &prepare);
     assert_eq!(leases.started.get(), 1, "{third:?}");
     assert_eq!((third.handed_back, rig.w.s.borrow().pushed.clone()), (0, Some(sha(2))), "{third:?}");
-    assert_eq!(rig.w.written().last().map(String::as_str), Some("state In Review"), "{:?} {third:?}", rig.w.written());
+    let written = rig.w.written();
+    assert_eq!(written[written.len() - 5..], to_review("H2"), "{written:?} {third:?}");
 }

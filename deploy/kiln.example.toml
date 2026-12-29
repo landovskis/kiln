@@ -90,15 +90,29 @@ paused = false
 
 # Per-station overrides of the [runner] values, optional: a station without one gets the shared values. Keys: model,
 # memory, timeout_seconds. Stations: triage, planner, test_writer, implement, writer, reviewer, capture, evidence_check,
-# merge, product_owner. The merge station is meant to run on Opus:
+# merge, product_owner, walkthrough. The merge station is meant to run on Opus:
 # [runner.stations.merge]
 # model = "claude-opus-5"
 # timeout_seconds = 3600
+
+# What a work item may spend. Optional: leave out to cap nothing, and then nothing reads the proxy's counts.
+# [budget]
+# The most tokens a work item may have spent, over its whole life (never reset by the hour or the day), before a station is
+# started for it (1 or more). At or above it the station is refused and the work item is handed back with the reason
+# `budget`; a count that cannot be read refuses the station too. Raise it to let a work item go on. Ideation has no cap.
+# max_tokens_per_work_item = 2000000
 
 # The deploy loop. Optional: the daemon runs it only when enabled is true here.
 # [deploy]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# How long after a merge its deploy may take to appear and finish, in minutes (1 or more). Past it the deploy has failed:
+# the batch is handed back and one Urgent fix work item is filed for it. Default 120.
+# timeout_minutes = 120
+# Whether a failed deploy files an Urgent fix work item (in the intake state) and a Done fix closes its batch. Default true.
+# false is the off switch for this behaviour of the live loop: a failed deploy is handed back and held, and nothing is
+# filed, waited for or closed by a fix.
+# file_fix = true
 
 # The intake loop. Optional: the daemon runs it only when enabled is true here. It triages
 # only: a feasible work item waits in the working state for the plan loop.
@@ -111,6 +125,14 @@ paused = false
 # [plan]
 # Leave out, or false, to keep the loop off.
 # enabled = true
+# A plan posted at or after this time (RFC 3339, UTC) waits in the Plan Review state until a person moves the work item out
+# of it to the working state; the implement loop builds nothing from a newer plan that has no such approval. Needs
+# `linear.states.planReview` in the factory's config.json, and the people who approve must be in `allowed_authors`. Plans
+# posted earlier are not held. Leave out to hold no plan. Only a person approves: Kiln's own user (the Linear key's) never
+# does, so the key must belong to a dedicated Kiln user.
+# The plan loop's sweep also releases the wait labels of a work item a person moved out of Handed Back, and sends the
+# reminders of [notify]. Unless this loop is enabled, neither happens: with `linear.states.handedBack` set, turn it on.
+# require_approval_from = "2026-12-28T00:00:00Z"
 
 # The merge loop. Optional, and every key has a default: the daemon runs it only when
 # enabled is true here.
@@ -121,6 +143,12 @@ paused = false
 # integration_dir = "/srv/worktrees/integration"
 # How long the batch's test run may take, in minutes. Default 180.
 # test_timeout_minutes = 180
+# When a batch is red, the loop splits it in two (by PR number) and builds the halves one after the other, each after the
+# previous deploy, to find the work item that breaks CI. This is the most CI runs the whole search may spend (the red run
+# that began it is not counted). 0 is the off switch: a red batch is handed back whole, with no search and no stop. A work
+# item found alone is handed back with no stop; a search that spends its runs without finding one hands back everything
+# under suspicion and records a stop. Default 3.
+# bisect_max_runs = 3
 
 # The implement loop (the docs, tests and code flows). Optional, and every key has a default: the daemon runs it
 # only when enabled is true here and the
@@ -180,6 +208,27 @@ paused = false
 # afterwards. This list allows nothing: the policy's data.json ([sandbox] policy_dir) decides which hosts may be reached,
 # github.com and gitlab.com among them. Kiln only proves, from inside the sandbox, that the first host here answers.
 # registries = ["index.crates.io", "static.crates.io", "registry.npmjs.org"]
+
+# Who is told when a work item waits for a person (Plan Review, In Review, Handed Back), and how often they are reminded.
+# People are Linear users, named by email. An unassigned work item is assigned to the person and they are mentioned in a
+# comment; one already assigned keeps its assignee, who is mentioned as well. The plan loop's sweep sends the reminders (so
+# `[plan] enabled` must be on); `kiln-runtime notify once` sends them by hand. Emails are resolved to users on first use,
+# not when the settings are checked.
+# Without a `[notify]` section nobody is told and nothing changes: no assignment, no mention, no hand-back.
+# With one, a gate with no person (no owner and no key of its own) hands the work item back with the reason
+# "no person configured". Unknown keys are refused.
+# [notify]
+# The person for every gate that has no key of its own. No default.
+# owner = "you@example.com"
+# A person for one gate instead of the owner: a plan to approve, a pull request to review, a hand-back to decide.
+# plan = "planner@example.com"
+# pull = "reviewer@example.com"
+# handback = "triager@example.com"
+# A work item that waited this many hours in one of those states is reminded, then once each period after the last
+# reminder. Default 4.
+# escalate_after_hours = 4
+# At most this many reminders for one stay in a state, so an ignored work item does not become noise. Default 3.
+# escalate_max_reminders = 3
 
 # The Docker sandboxes and the services behind them: the credential proxy, OPA and Postgres. Required while [implement], [intake]
 # or [ideate] is enabled; a live daemon refuses the loops that make sandboxes while the table is missing or bad. The three secret files must be regular, not empty and

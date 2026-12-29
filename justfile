@@ -24,7 +24,7 @@ mutants *args:
 
 # The loops' rules in kiln-runtime, which `mutants` does not reach (slower still: every mutant runs the runtime's tests).
 mutants-rules *args:
-    cargo mutants -p kiln-runtime -f crates/kiln-runtime/src/deploy/rules.rs -f crates/kiln-runtime/src/merge/plan.rs -f crates/kiln-runtime/src/merge/gates.rs -f crates/kiln-runtime/src/merge/ci.rs -f crates/kiln-runtime/src/implement/rules.rs -f crates/kiln-runtime/src/implement/answers.rs -f crates/kiln-runtime/src/implement/text.rs -f crates/kiln-runtime/src/implement/code_answers.rs -f crates/kiln-runtime/src/implement/accept.rs -f crates/kiln-runtime/src/implement/accept_record.rs -f crates/kiln-runtime/src/implement/accept_verdict.rs -f crates/kiln-runtime/src/implement/pr_text.rs -f crates/kiln-runtime/src/implement/pr_text/owner.rs -f crates/kiln-runtime/src/implement/import_check.rs -f crates/kiln-runtime/src/implement/import_rules.rs -f crates/kiln-runtime/src/implement/rust_text.rs -f crates/kiln-runtime/src/intake/triage.rs -f crates/kiln-runtime/src/intake/intake_text.rs -f crates/kiln-runtime/src/intake/plan_check.rs -f crates/kiln-runtime/src/intake/plan_repo.rs -f crates/kiln-runtime/src/intake/queue_rules.rs -f crates/kiln-runtime/src/ideate/proposals.rs {{args}}
+    cargo mutants -p kiln-runtime -f crates/kiln-runtime/src/deploy/rules.rs -f crates/kiln-runtime/src/merge/plan.rs -f crates/kiln-runtime/src/merge/bisect.rs -f crates/kiln-runtime/src/merge/gates.rs -f crates/kiln-runtime/src/merge/ci.rs -f crates/kiln-runtime/src/implement/rules.rs -f crates/kiln-runtime/src/implement/answers.rs -f crates/kiln-runtime/src/implement/text.rs -f crates/kiln-runtime/src/implement/code_answers.rs -f crates/kiln-runtime/src/implement/accept.rs -f crates/kiln-runtime/src/implement/accept_record.rs -f crates/kiln-runtime/src/implement/accept_verdict.rs -f crates/kiln-runtime/src/implement/pr_text.rs -f crates/kiln-runtime/src/implement/pr_text/owner.rs -f crates/kiln-runtime/src/implement/import_check.rs -f crates/kiln-runtime/src/implement/import_rules.rs -f crates/kiln-runtime/src/implement/rust_text.rs -f crates/kiln-runtime/src/intake/triage.rs -f crates/kiln-runtime/src/intake/intake_text.rs -f crates/kiln-runtime/src/intake/plan_approval.rs -f crates/kiln-runtime/src/intake/plan_check.rs -f crates/kiln-runtime/src/intake/plan_repo.rs -f crates/kiln-runtime/src/intake/queue_rules.rs -f crates/kiln-runtime/src/ideate/proposals.rs -f crates/kiln-runtime/src/notify/rules.rs -f crates/kiln-runtime/src/metrics/rules.rs {{args}}
 
 # Clippy over every target, and ruff over the Python; a warning fails.
 lint:
@@ -51,6 +51,13 @@ format-check:
 
 # Every check: format, lint, tests and both front-end builds.
 check: format-check lint test build-wasm build-workbench
+
+# Render the PlantUML diagrams in docs/diagrams to SVG beside their sources (needs plantuml).
+# PlantUML quotes the whole font list as one family name, which no browser reads, so the quotes come off.
+diagrams:
+    plantuml -tsvg docs/diagrams/*.puml
+    sed -i.bak -E "s|font-family=\"'([^\"]*)'\"|font-family=\"\\1\"|g" docs/diagrams/*.svg
+    rm docs/diagrams/*.svg.bak
 
 # The default sandbox policy's tests, run by OPA in a container.
 policy-test:

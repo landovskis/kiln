@@ -1,0 +1,103 @@
+' Kiln's look for the PlantUML diagrams: the brand's dark tokens from the design system's styles/brands/kiln.css.
+'   bg #0b0e13   surface #121821   surface-2 #1a222d   line #28303c   text #e8ebf0   muted #9ba6b5
+'   accent #8ccf4d   warn #f0c869 on #2b2210   stop #ff9b9b on #2e1517
+' Colour carries meaning: green is the line moving or finished, amber is a person, red is a stop.
+skinparam backgroundColor #0b0e13
+skinparam defaultFontName "IBM Plex Sans, system-ui, -apple-system, Segoe UI, Roboto, sans-serif"
+skinparam defaultFontColor #e8ebf0
+skinparam defaultFontSize 13
+skinparam shadowing false
+skinparam roundCorner 10
+skinparam ArrowColor #9ba6b5
+skinparam ArrowThickness 1.2
+skinparam ArrowFontColor #9ba6b5
+skinparam ArrowFontSize 11
+skinparam TitleFontColor #e8ebf0
+skinparam TitleFontSize 20
+skinparam TitleFontStyle bold
+
+skinparam ActivityEndColor #8ccf4d
+skinparam ActivityStartColor #8ccf4d
+skinparam ActivityBarColor #8ccf4d
+skinparam activity {
+  BackgroundColor #1a222d
+  BorderColor #3a4656
+  FontColor #e8ebf0
+  BackgroundColor<<human>> #f0c869
+  BorderColor<<human>> #f0c869
+  FontColor<<human>> #0b0e13
+  BackgroundColor<<stop>> #2e1517
+  BorderColor<<stop>> #ff9b9b
+  FontColor<<stop>> #ff9b9b
+  DiamondBackgroundColor #121821
+  DiamondBorderColor #8ccf4d
+  DiamondFontColor #e8ebf0
+  DiamondFontSize 12
+  StartColor #8ccf4d
+  EndColor #8ccf4d
+  BarColor #8ccf4d
+}
+skinparam partition {
+  BorderColor #3a4656
+  BackgroundColor #121821
+  FontColor #8ccf4d
+  FontStyle bold
+  FontSize 15
+}
+skinparam swimlane {
+  BorderColor #28303c
+  BorderThickness 1
+  TitleBackgroundColor #121821
+  TitleFontColor #8ccf4d
+  TitleFontSize 15
+  TitleFontStyle bold
+}
+skinparam note {
+  BackgroundColor #2b2210
+  BorderColor #f0c869
+  FontColor #f0c869
+}
+skinparam legend {
+  BackgroundColor #121821
+  BorderColor #28303c
+  FontColor #9ba6b5
+}
+skinparam state {
+  BackgroundColor #1a222d
+  BorderColor #3a4656
+  FontColor #e8ebf0
+  AttributeFontColor #9ba6b5
+  BackgroundColor<<human>> #2b2210
+  BorderColor<<human>> #f0c869
+  FontColor<<human>> #f0c869
+  BackgroundColor<<stop>> #2e1517
+  BorderColor<<stop>> #ff9b9b
+  FontColor<<stop>> #ff9b9b
+  BackgroundColor<<done>> #16280d
+  BorderColor<<done>> #8ccf4d
+  FontColor<<done>> #8ccf4d
+  StartColor #8ccf4d
+  EndColor #8ccf4d
+}
+
+skinparam package {
+  BackgroundColor #121821
+  BorderColor #3a4656
+  FontColor #8ccf4d
+  FontSize 15
+  FontStyle bold
+}
+skinparam rectangle {
+  BackgroundColor #1a222d
+  BorderColor #3a4656
+  FontColor #e8ebf0
+  BackgroundColor<<human>> #2b2210
+  BorderColor<<human>> #f0c869
+  FontColor<<human>> #f0c869
+  BackgroundColor<<stop>> #2e1517
+  BorderColor<<stop>> #ff9b9b
+  FontColor<<stop>> #ff9b9b
+  BackgroundColor<<done>> #16280d
+  BorderColor<<done>> #8ccf4d
+  FontColor<<done>> #8ccf4d
+}

@@ -163,7 +163,10 @@ fn intake_pass_once(
     let faults: &dyn kiln_core::faults::FaultsCheck = gate.as_ref().map_or(&idle, |g| g);
 
     let trust = Trust::new(cfg.allowed_authors.iter().cloned());
+    crate::shared::states::refuse_missing_states(&linear, &cfg)?;
+    let notify = crate::notify::live_env(&cfg, &trust, &linear)?;
     let env = pass::IntakeEnv {
+        notify: Some(&notify),
         cfg: &cfg,
         trust: &trust,
         issues: &linear,
@@ -181,7 +184,7 @@ fn intake_pass_once(
 
     let started_at = now();
     if phase == Phase::Plan {
-        let report = pass::plan_once(&env, &linear, opts);
+        let report = pass::plan_once(&env, &linear, &linear, opts);
         let ok = crate::finish_plan_pass(
             &report,
             opts.dry_run,

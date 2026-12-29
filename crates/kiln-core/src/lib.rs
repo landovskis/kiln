@@ -7,6 +7,7 @@ pub mod claude;
 pub mod code_host;
 pub mod facts;
 pub mod faults;
+pub mod history;
 pub mod hooks;
 pub mod place;
 pub mod provider;

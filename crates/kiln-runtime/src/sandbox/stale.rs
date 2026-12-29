@@ -133,6 +133,9 @@ mod tests {
         fn list(&self) -> Result<Vec<Registration>, String> {
             unreachable!()
         }
+        fn work_item_tokens(&self, _: &str) -> Result<u64, String> {
+            unreachable!()
+        }
     }
 
     fn ok(stdout: &str) -> ExecOutput {

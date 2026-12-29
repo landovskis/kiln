@@ -6,7 +6,7 @@ use kiln_ui::{Record, RecordList, StatusTag};
 use leptos::prelude::*;
 
 use crate::ui::overview::running::{self, RunningView};
-use crate::ui::overview::vm::{CompletedItem, OverviewPage, WaitingItem, page};
+use crate::ui::overview::vm::{CompletedItem, MetricsMonth, OverviewPage, WaitingItem, page};
 use crate::ui::shared::banner::Freshness;
 use crate::ui::shared::browser::use_feed;
 use crate::ui::shared::rows::{RowView, RowVm};
@@ -43,6 +43,11 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
         Some(items) => view! { <CompletedList items=items /> }.into_any(),
         None => view! { <Waiting text=strings::READING_COMPLETED.en /> }.into_any(),
     };
+    let metrics_rows = Memo::new(move |_| overview.with(|o| o.as_ref().map(|vm| vm.metrics.clone())));
+    let metrics = move || match metrics_rows.get() {
+        Some(months) => view! { <MetricsList months=months /> }.into_any(),
+        None => view! { <Waiting text=strings::READING_METRICS.en /> }.into_any(),
+    };
     let attention = move || match attention_rows.get() {
         Some((waiting, check)) => view! { <AttentionList waiting=waiting check=check /> }.into_any(),
         None => view! { <Waiting text=strings::READING_ATTENTION.en /> }.into_any(),
@@ -64,6 +69,10 @@ pub fn OverviewView(#[prop(into)] page: Signal<OverviewPage>, children: Children
                 <li class="card">
                     <h2>{strings::NEEDS_ATTENTION.en}</h2>
                     {attention}
+                </li>
+                <li class="card">
+                    <h2>{strings::DELIVERY.en}</h2>
+                    {metrics}
                 </li>
                 <li class="card">{children()}</li>
             </ul>
@@ -95,6 +104,31 @@ fn CompletedRowView(item: CompletedItem) -> impl IntoView {
     let detail = move || show(&when);
     let aside = move || view! { <span class="muted mono">{show(&item.project)}</span> };
     view! { <Record code=item.key title=item.title href=item.href detail=detail aside=aside /> }
+}
+
+/// The delivery figures, a block for each month.
+#[component]
+fn MetricsList(months: Vec<MetricsMonth>) -> impl IntoView {
+    if months.is_empty() {
+        return view! { <Empty text=strings::NOTHING_MEASURED.en /> }.into_any();
+    }
+    view! { <RecordList>{months.into_iter().map(|month| view! { <MetricsMonthView month=month /> }).collect_view()}</RecordList> }.into_any()
+}
+
+#[component]
+fn MetricsMonthView(month: MetricsMonth) -> impl IntoView {
+    let detail = move || {
+        view! {
+            <div>{show(&month.lead)}</div>
+            <div>{show(&month.human_wait)}</div>
+            <div>{show(&month.change_failure)}</div>
+            <div class="muted">{show(&month.kinds)}</div>
+            <div>{show(&month.hand_backs)}</div>
+            {month.reasons.iter().map(|reason| view! { <div class="muted">{show(reason)}</div> }).collect_view()}
+            {month.left_out.map(|text| view! { <div class="note">{show(&text)}</div> })}
+        }
+    };
+    view! { <Record code=month.month title=month.requests detail=detail /> }
 }
 
 /// What waits for a person, then what one should look at.
@@ -188,6 +222,8 @@ mod tests {
         o.completed[0].key = "<script>alert(1)</script>".into();
         o.completed[0].title = Some("<s>t</s>".into());
         o.waiting[0].detail = "&lt;i&gt;<svg onload=x>".into();
+        o.metrics[1].hand_back_reasons = vec![("<svg onload=x>reason".into(), 1)];
+        o.metrics[1].month = "<u>2024</u>".into();
         let h = render(&o);
         for tag in ["script", "b", "svg", "u", "s", "i", "img"] {
             // The brand svg is in the shell, not here.
@@ -309,16 +345,61 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_three_cards_in_order_and_nothing_else() {
+    fn the_metrics_card_shows_lead_time_and_says_how_many_were_left_out() {
+        let h = render(&sample::overview());
+        let text = said(&h);
+        for want in [
+            "Delivery",
+            "2024-02",
+            "4 requests",
+            "Lead time: median 2 h 00 min, 90th percentile 25 h 00 min",
+            "Waiting for a person: 38% of lead time",
+            "Changes that failed: 25% of 4 deployed batches",
+            "Waiting time measured on 2 requests of the built line and 1 of past work",
+            "3 hand-backs",
+            "2 x tests do not pass",
+            "2 work items left out: their history could not be read.",
+            "2024-01",
+            "1 request",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(text.find("2024-02").unwrap() < text.find("2024-01").unwrap(), "{text}");
+        assert_eq!(text.matches("left out").count(), 1, "only the month with some says so: {text}");
+    }
+
+    #[test]
+    fn the_metrics_card_says_so_when_nothing_was_measured_and_before_the_first_reading() {
+        let mut o = sample::overview();
+        o.metrics.clear();
+        assert!(said(&render(&o)).contains("No figures yet. Run kiln-runtime metrics to measure the line."));
+        let before = said(&html(|| view! { <OverviewView page=OverviewPage { notice: None, overview: None }>""</OverviewView> }.into_any()));
+        assert!(before.contains("Waiting for the first reading of the delivery figures."), "{before}");
+    }
+
+    #[test]
+    fn hand_back_reasons_from_the_tracker_stay_text() {
+        let mut o = sample::overview();
+        o.metrics[1].hand_back_reasons = vec![(sample::HOSTILE.into(), 1), ("<script>alert(1)</script>".into(), 2)];
+        o.metrics[1].month = "<b>m</b>".into();
+        let h = render(&o);
+        for tag in ["img", "script", "b"] {
+            assert!(tags(&h, tag).is_empty(), "{tag}: {h}");
+        }
+        assert!(h.contains("&lt;img src=x onerror=alert(1)&gt;") && h.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{h}");
+    }
+
+    #[test]
+    fn the_page_is_four_cards_in_order_and_nothing_else() {
         let mut feed = Feed::<Overview>::default();
         feed.apply(Ok(serde_json::to_string(&with_rows()).unwrap()), 1_709_214_800);
         for page in [page(&feed), OverviewPage { notice: None, overview: None }] {
             let h = html(move || view! { <OverviewView page=Signal::stored(page)><p>"the running list"</p></OverviewView> }.into_any());
-            assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 3, "{h}");
-            let order = [">Recently Completed</h2>", ">Needs Attention</h2>", "the running list"];
+            assert_eq!(tags(&h, "li").iter().filter(|t| attr(t, "class") == Some("card")).count(), 4, "{h}");
+            let order = [">Recently Completed</h2>", ">Needs Attention</h2>", ">Delivery</h2>", "the running list"];
             let at: Vec<usize> = order.iter().map(|part| h.find(part).unwrap_or_else(|| panic!("{part}: {h}"))).collect();
             assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?} {h}");
-            assert_eq!(h.matches("<h2").count(), 2, "{h}");
+            assert_eq!(h.matches("<h2").count(), 3, "{h}");
             let text = said(&h);
             for gone in ["Projects", "Limits", "In flight", "No action", "Waiting for you", "Loops in flight", "Waiting for the provider"] {
                 assert!(!text.contains(gone), "{gone}: {text}");

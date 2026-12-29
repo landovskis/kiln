@@ -368,6 +368,29 @@ impl Reader {
         })
     }
 
+    /// The monthly figures `kiln-runtime metrics` stored for `repos`, oldest month first. A month two repositories have is
+    /// the one computed last; a row that does not read is skipped, as it cannot be told from one a newer build wrote.
+    pub fn metrics_months(&self, repos: &[String]) -> Result<Vec<kiln_api::MetricsRow>, ReadError> {
+        if repos.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read(|db| {
+            let mut stmt =
+                db.prepare("SELECT month, json FROM metrics_months WHERE repo IN (SELECT value FROM json_each(?1)) ORDER BY month, computed_at, repo")?;
+            let rows = stmt.query_map([repo_list(repos)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut months: Vec<kiln_api::MetricsRow> = Vec::new();
+            for row in rows {
+                let (month, json) = row?;
+                let Ok(figures) = serde_json::from_str::<kiln_api::MetricsRow>(&json) else { continue };
+                match months.last_mut().filter(|last| last.month == month) {
+                    Some(last) => *last = figures,
+                    None => months.push(figures),
+                }
+            }
+            Ok(months)
+        })
+    }
+
     pub fn attempts(&self, repos: &[String], key: &str) -> Result<Vec<AttemptRow>, ReadError> {
         self.read(|db| {
             let mut stmt = db.prepare(
@@ -587,6 +610,56 @@ impl Reader {
 mod tests {
     use super::*;
     use crate::server::testdb::{self, TempDir};
+
+    fn metrics_row(month: &str, requests: u32) -> kiln_api::MetricsRow {
+        kiln_api::MetricsRow {
+            month: month.into(),
+            requests,
+            lead_median_s: 3600,
+            lead_p90_s: 7200,
+            human_wait_share: 0.5,
+            change_failure_rate: Some(0.25),
+            batches: 4,
+            failed_batches: 1,
+            built_line: 2,
+            past_work: 1,
+            hand_backs: 1,
+            hand_back_reasons: vec![("tests fail".into(), 1)],
+            left_out: 2,
+        }
+    }
+
+    fn store_month(db: &Connection, repo: &str, row: &kiln_api::MetricsRow, computed_at: i64) {
+        db.execute(
+            "INSERT INTO metrics_months (repo, month, json, computed_at) VALUES (?1, ?2, ?3, ?4)",
+            params![repo, row.month, serde_json::to_string(row).unwrap(), computed_at],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn metrics_months_reads_what_the_command_wrote() {
+        let dir = TempDir::new();
+        let db = testdb::full(&dir.db());
+        store_month(&db, "o/r", &metrics_row("2026-12", 4), 100);
+        store_month(&db, "o/r", &metrics_row("2026-11", 3), 100);
+        store_month(&db, "o/other", &metrics_row("2026-10", 9), 100);
+        // The same month from two repositories of the list: the newer computation is the one shown.
+        store_month(&db, "o/two", &metrics_row("2026-12", 5), 200);
+        db.execute("INSERT INTO metrics_months (repo, month, json, computed_at) VALUES ('o/r', '2026-09', 'not json', 1)", []).unwrap();
+        let repos = ["o/r".to_string(), "o/two".to_string()];
+        let got = Reader::open(&dir.db()).metrics_months(&repos).unwrap();
+        assert_eq!(got, [metrics_row("2026-11", 3), metrics_row("2026-12", 5)]);
+        assert_eq!(Reader::open(&dir.db()).metrics_months(&[]), Ok(vec![]));
+    }
+
+    #[test]
+    fn a_missing_table_reads_as_empty() {
+        let dir = TempDir::new();
+        testdb::old(&dir.db());
+        assert_eq!(Reader::open(&dir.db()).metrics_months(&["o/r".to_string()]), Ok(vec![]));
+        assert_eq!(Reader::open(&dir.path().join("nothing").join("t.db")).metrics_months(&["o/r".to_string()]), Ok(vec![]));
+    }
 
     #[test]
     fn a_missing_file_reads_as_empty_and_is_not_created() {

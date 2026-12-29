@@ -470,6 +470,10 @@ fn dispatch(env: &ImplementEnv, cx: &Ctx, pr: &PrRef, inputs: &OwnerInputs, w: &
             // A reply the validator refused is no reply, and nothing of it was kept: it counts as a failing verdict.
             Reply::Bad(_) => continue,
             Reply::Failed(why) | Reply::Wasted(why) => {
+                if let Some(text) = budget_hand_back(&why, "product owner") {
+                    void(env, cx, pr, "the product owner was not started: its work item is over its token budget")?;
+                    return Err(hand(env, cx, &text));
+                }
                 void(env, cx, pr, "the product owner gave no reply")?;
                 return Err(hand(env, cx, &format!("The product owner gave no reply, so nothing was judged and the judging is void: {}", defused(&why))));
             }

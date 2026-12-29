@@ -44,6 +44,11 @@ pub fn green_at(facts: &IssueFacts, trust: &Trust, head: &str) -> bool {
     })
 }
 
+/// Whether a counting walkthrough record names exactly `head`: a new head needs a new walkthrough.
+pub fn walkthrough_at(facts: &IssueFacts, trust: &Trust, head: &str) -> bool {
+    counted(facts, trust).iter().any(|r| matches!(&r.kind, RecordKind::Walkthrough { sha } if sha == head))
+}
+
 /// The newest counting review: its round, verdict and sha.
 pub fn latest_review(facts: &IssueFacts, trust: &Trust) -> Option<(u32, Verdict, String)> {
     counted(facts, trust).into_iter().rev().find_map(|r| match &r.kind {
@@ -198,6 +203,8 @@ mod tests {
             review: "In Review".into(),
             closed: vec!["Done".into(), "Canceled".into(), "Duplicate".into()],
             wait_labels: vec!["needsReview".into()],
+            plan_review: None,
+            handed_back: None,
         }
     }
 
@@ -480,6 +487,31 @@ mod tests {
         assert_eq!(latest_review(&f, &trust()), None);
         assert_eq!(latest_plan(&f, &trust()).map(|r| r.comment_id.as_str()), Some("p"));
         assert_eq!(review_round(&f, &trust(), 3), RoundK::K(1));
+    }
+
+    fn walkthrough(id: &str, author: &str, sha: &str) -> Record {
+        rec(id, 30, author, RecordKind::Walkthrough { sha: sha.into() })
+    }
+
+    #[test]
+    fn walkthrough_at_is_true_only_for_the_head_it_names() {
+        let none = base("In Progress", Flow::Docs, Some(true), true, vec![]);
+        assert!(!walkthrough_at(&none, &trust(), HEAD));
+        let f = base("In Progress", Flow::Docs, Some(true), true, vec![walkthrough("w", "alex", HEAD)]);
+        assert!(walkthrough_at(&f, &trust(), HEAD));
+    }
+
+    #[test]
+    fn a_stale_walkthrough_does_not_count() {
+        let f = base("In Progress", Flow::Docs, Some(true), true, vec![walkthrough("w", "alex", OLD)]);
+        assert!(walkthrough_at(&f, &trust(), OLD));
+        assert!(!walkthrough_at(&f, &trust(), HEAD));
+    }
+
+    #[test]
+    fn an_untrusted_author_does_not_count() {
+        let f = base("In Progress", Flow::Docs, Some(true), true, vec![walkthrough("w", "mallory", HEAD)]);
+        assert!(!walkthrough_at(&f, &trust(), HEAD));
     }
 
     #[test]

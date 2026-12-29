@@ -121,10 +121,10 @@ mod tests {
 
     fn cfg_with(s: &Sections) -> Config {
         let mut cfg = testutil::config(vec![]);
-        cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy });
+        cfg.deploy = Ok(config::DeployConfig { enabled: s.deploy, timeout_minutes: 120, file_fix: true });
         cfg.intake = Ok(config::IntakeConfig { enabled: s.intake });
-        cfg.plan = Ok(config::PlanConfig { enabled: s.plan });
-        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180 });
+        cfg.plan = Ok(config::PlanConfig { enabled: s.plan, require_approval_from: None });
+        cfg.merge = Ok(config::MergeConfig { enabled: s.merge, integration_dir: "i".into(), test_timeout_minutes: 180, bisect_max_runs: 3 });
         cfg.implement = Ok(config::ImplementConfig {
             enabled: s.implement,
             scratch_dir: "s".into(),
@@ -162,6 +162,7 @@ mod tests {
                 restricted_uid: 1000,
                 claude_allowed_tools: vec![],
                 per_station: Default::default(),
+                max_tokens_per_work_item: None,
             });
         }
         cfg

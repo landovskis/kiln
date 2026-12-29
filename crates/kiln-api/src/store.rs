@@ -235,8 +235,18 @@ CREATE TABLE IF NOT EXISTS daemon_meta (
     v TEXT NOT NULL
 );";
 
+/// The monthly delivery figures `kiln-runtime metrics` writes and the overview reads. `json` is a `MetricsRow`; the
+/// workbench never reaches the tracker, so the command stores what it computed here.
+pub const METRICS: &str = "CREATE TABLE IF NOT EXISTS metrics_months (
+    repo TEXT NOT NULL,
+    month TEXT NOT NULL,
+    json TEXT NOT NULL,
+    computed_at INTEGER NOT NULL,
+    PRIMARY KEY (repo, month)
+);";
+
 /// Every batch.
-pub const ALL: [&str; 6] = [CATALOG, DECISIONS, PIPELINE, FEEDS, RUNS, DAEMON];
+pub const ALL: [&str; 7] = [CATALOG, DECISIONS, PIPELINE, FEEDS, RUNS, DAEMON, METRICS];
 
 /// The outcome of the run's newest attempt. Here so that `kiln-runtime`'s store tests and the reader use the same SQL.
 pub const ATTEMPT_OUTCOME: &str = "SELECT outcome FROM station_attempts \

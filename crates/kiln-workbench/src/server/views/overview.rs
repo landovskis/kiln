@@ -76,7 +76,8 @@ pub fn overview(app: &App) -> Result<Overview, ReadError> {
     check.splice(0..0, app.reader.open_merge_stops(&repos)?.iter().map(merge_stop_row));
     let no_action = no_action_rows(app, &catalog, &configured)?;
     let completed = completed(app, &catalog, &repos, &rows)?;
-    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, unlisted_issues })
+    let metrics = app.reader.metrics_months(&repos)?;
+    Ok(Overview { fresh: freshness(app, &catalog, &repos), projects, limits, waiting, check, no_action, completed, metrics, unlisted_issues })
 }
 
 /// The row for one of the merge loop's open stops. No page shows more of it, so it links nowhere and says where the way to close it is.
@@ -212,6 +213,34 @@ mod tests {
     }
 
     #[test]
+    fn the_overview_carries_the_metrics_rows() {
+        let dir = TempDir::new();
+        let db = db(&dir);
+        assert_eq!(body(&app(&dir)).metrics, vec![]);
+        let row = kiln_api::MetricsRow {
+            month: "2026-12".into(),
+            requests: 2,
+            lead_median_s: 100,
+            lead_p90_s: 200,
+            human_wait_share: 0.5,
+            change_failure_rate: Some(0.0),
+            batches: 0,
+            failed_batches: 0,
+            built_line: 2,
+            past_work: 1,
+            hand_backs: 1,
+            hand_back_reasons: vec![("tests fail".into(), 1)],
+            left_out: 0,
+        };
+        db.execute(
+            "INSERT INTO metrics_months (repo, month, json, computed_at) VALUES (?1, '2026-12', ?2, 5)",
+            rusqlite::params![REPO, serde_json::to_string(&row).unwrap()],
+        )
+        .unwrap();
+        assert_eq!(body(&app(&dir)).metrics, vec![row]);
+    }
+
+    #[test]
     fn an_open_merge_stop_is_something_to_check() {
         let dir = TempDir::new();
         let db = db(&dir);
@@ -267,6 +296,7 @@ mod tests {
             ("Closed", PlaceName::Closed),
             ("WatchDeploy", PlaceName::WatchDeploy),
             ("WaitingForPerson", PlaceName::WaitingForPerson),
+            ("AwaitPlanApproval", PlaceName::AwaitPlanApproval),
             ("InReview", PlaceName::InReview),
             ("RejectedNotBuilt { k: 2 }", PlaceName::RejectedNotBuilt { k: 2 }),
             ("FindingsAtHead", PlaceName::FindingsAtHead),
@@ -297,7 +327,11 @@ mod tests {
                 }
             }
         }
-        assert!(expected.iter().any(|(_, w)| *w == Waiting::Decide) && expected.iter().any(|(_, w)| *w == Waiting::Approve));
+        assert!(
+            expected.iter().any(|(_, w)| *w == Waiting::Decide)
+                && expected.iter().any(|(_, w)| *w == Waiting::Approve)
+                && expected.iter().any(|(_, w)| *w == Waiting::ApprovePlan)
+        );
         let o = body(&app(&dir));
         let mut got: Vec<_> = o.waiting.iter().map(|r| (r.key.clone(), r.what)).collect();
         got.sort_by(|a, b| a.0.cmp(&b.0));
@@ -310,6 +344,7 @@ mod tests {
                 match r.what {
                     Waiting::Decide => "Handed back: decide whether the code, the plan or a test is wrong",
                     Waiting::Approve => "PR awaiting your approval on GitHub",
+                    Waiting::ApprovePlan => "Plan awaiting your approval: move the work item out of Plan Review to approve it",
                 }
             );
         }

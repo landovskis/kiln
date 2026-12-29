@@ -142,11 +142,14 @@ What to know:
 kiln-runtime [--dry-run] --config <kiln.toml> [--root <repository>]
 ```
 
-`kiln-runtime` is the daemon and has no commands: it runs the loops that `kiln.toml` enables until it is stopped (see
+`kiln-runtime` is the daemon: it runs the loops that `kiln.toml` enables until it is stopped (see
 [Running the daemon and the webhooks](#running-the-daemon-and-the-webhooks)). `--root` is the served repository's checkout
 (default `.`, the current folder). `--dry-run` runs every configured loop in its own dry run, enabled or not. Exit codes:
 0 stopped by SIGTERM or Ctrl-C, 1 another daemon already holds the database, 2 refused to start (usage, configuration),
 70 a pass ran past its deadline.
+
+Its only commands are run by hand beside the daemon: `kiln-runtime notify once` (see [The delivery line](#the-delivery-line-what-a-person-does-at-each-status))
+and `kiln-runtime metrics` (see [Measuring the line](#measuring-the-line-kiln-runtime-metrics)).
 
 ## What it writes
 
@@ -228,6 +231,51 @@ site = "https://site.example.com"
 The daemon runs the deploy loop (the `factory-deploy` skill's job) when the configuration has `[deploy] enabled = true`
 (default off); a `[deploy]` section with a bad key keeps it from running too.
 
+- `[deploy] timeout_minutes` (default 120, 1 or more) is how long after a merge its deploy may take to appear and finish;
+  a run still going or missing after that is a failed deploy. `[deploy] file_fix` (default true) is the off switch for the
+  fix a failed deploy gets (see "A failed deploy"): with `file_fix = false` no fix work item is filed, waited for or used to
+  close a batch, and a failed deploy is handed back and held as it was before. Any other key in `[deploy]` is refused.
+
+### A failed deploy
+
+A failed deploy hands its work items back as before: each gets the label `linear.labels.deployFailed`, the record
+`**Factory · handed back** (deploy)` with the reasons, and a move back to the working state. The merge loop then
+dispatches nothing while a merged work item carries the label; a person clears it by removing the label. No stop is
+recorded for a deploy failure.
+
+The deploy loop also files **one Urgent fix work item** for the batch: priority Urgent, in the intake state, so it goes
+through the whole line (triage, plan approval and the rest) like any work item, related to every work item of the batch. Its
+title names the merge commit and the batch's first work item, and its description lists the batch and why the deploy failed.
+The loop finds an earlier filing by title and relation, so a rerun or another pass files it once. It then posts
+`**Factory · deploy-fix** <fix identifier>` on each work item of the batch.
+
+The record is what stops a second filing: it is posted on every work item the fix is related to (and on the first of the batch
+if a relation failed everywhere), and a relation that failed is retried on the next pass, with the failure named in the pass's
+errors. A pass that stopped between the hand-back and the fix files the fix on the next pass, but only when the hand-back is
+less than 24 hours old: older failures are not fixed retroactively.
+
+When a work item has that record and the fix is Done in the tracker **and has its own trusted `deployed` record** (the fix went
+out through the line), the loop removes the `deployFailed` label, posts on the work item
+`**Factory · deployed** <the fix's run> (with the fix <fix>)`, moves it to Done, removes the feasible label and removes its
+worktree. A closed work item is never closed with its fix twice. A fix that is Canceled (or any closed state other than Done),
+that cannot be found, or that is Done with no `deployed` record of its own (closed by hand) leaves the batch for a person and
+says which in the pass's errors; it is never closed silently. A fix whose state cannot be read waits for the next pass.
+
+**A failed Deploy job leaves `main` red, and the fix cannot merge by itself.** After a failed Deploy job (not a failed site
+check, and not a timeout) the newest Postsubmit run on `main` is red. The merge loop, and step 7.1 of the integrate
+runbook, refuse to merge on a red `main`, so the fix's integration pull request is refused too, whoever cleared the label.
+A person has to do one hand step: merge the fix's pull request by hand and push, or, when the failure was transient, re-run
+the Postsubmit workflow until it is green. A failed site check or a timeout leaves the run green and needs no such step.
+The smallest safe rule for a future change, not built: accept a red newest run only when its head sha is the failed
+batch's merge sha, every merged work item not yet deployed has a `deploy-fix` record naming an open fix, and the dispatch
+then holds only that fix's pull request (not a batch built from others).
+
+A person clears a failure by removing the `deployFailed` label. The merge loop then counts that work item as an acknowledged
+failure, not as a merge waiting for its deploy (see "Running the merge loop"), so approved batches, the fix among them, may
+merge once `main`'s newest Postsubmit run is green. The deploy loop, finding the failure cleared and no run on `main` yet that
+carries the merge, waits (`waiting for a run after the cleared failure`) instead of handing the batch back again; the run of
+the fix that follows is the one that deploys the batch, and its `deployed` record names both runs.
+
 ### The loop switches
 
 Each loop is switched on by `enabled = true` in its own section of `kiln.toml`. **Kiln does not read
@@ -284,6 +332,10 @@ record but no plan, the plan loop runs the planner station in a sandbox, checks 
 - It has its own switch: the daemon runs it only when the configuration has `[plan] enabled = true`, whatever `[intake]`
   says. The two loops are turned on and off apart, so planning can be held while triage goes on (the triaged issues wait
   in the working state) and the other way round.
+- Each pass also does two jobs for the delivery line, before and after the planning (see "The delivery line"): it
+  releases the wait labels of work items a person moved out of `Handed Back`, and it sends the reminders of `[notify]`. A plan
+  posted at or after `[plan] require_approval_from` moves the work item to `Plan Review` instead of leaving it in the working
+  state. A dry run says which labels it would remove and sends no reminder.
 - In a dry run it writes nothing, takes no lock and runs no station; it prints `would plan` for each issue a pass would
   plan.
 - A lock file `plan.lock` beside the database keeps two plan passes from running at once; it is not intake's lock, so a
@@ -303,6 +355,133 @@ sandbox image; `claude --json-schema` accepting the triage schema and the planne
 compound-command behaviour; the Linear GraphQL fields for children and inverse relations;
 Claude reaching the provider through the proxy with the real key (proven with a stand-in for the provider). A denied call
 never runs and is noted in the run's `station_attempts` row; the run is judged by its answer.
+
+## The delivery line: what a person does at each status
+
+Stage 1 of the delivery line (`docs/superpowers/specs/2026-12-28-delivery-line-stage-1-design.md`) puts a status on the board
+only where a person acts. Everything else is a place that `place` derives from the records, the worktree and the pull
+request, so the tracker shows the working state while the line works.
+
+```json
+"linear": { "states": { "planReview": "Plan Review", "handedBack": "Handed Back" } }
+```
+
+- **`linear.states.planReview` and `linear.states.handedBack`** in the factory's `config.json`. Both are optional: without
+  one, its feature is off and the line behaves as before (a hand-back is only a label and a record; a plan is never held).
+  A blank or non-text value is a problem of the configuration. Create both states in the team first: the intake, plan,
+  implement and merge passes check that a configured state exists and **refuse** (`the pass is refused: the team <team> has no
+  state named ...`) before doing any work when it does not. Put them where you want them in the team's
+  workflow; Kiln reads only the names.
+- **The Linear API key must belong to a dedicated Kiln user.** Linear's history does not tell Kiln's own moves from a
+  person's. Kiln never counts its own user (the key's `viewer`) as an approver, so with a person's own key that person's
+  approvals and moves are not told from Kiln's: their approval of a plan is ignored. Give Kiln a user of its own, keep it
+  in `allowed_authors` (its records must count), and approve with your own account.
+
+### Plan Review
+
+With `[plan] require_approval_from = "<RFC 3339 UTC time>"` set, a plan the plan loop posts at or after that time is held:
+the work item moves to `Plan Review`, the person is notified (below) and nothing is built. Plans posted earlier, and every
+plan when the key is absent, are not held. The implement loop checks again before it makes the worktree, so a pass killed
+between posting a plan and moving the work item cannot let an unapproved plan through: it moves the work item to `Plan
+Review` itself. A history it cannot read, or a configuration without `linear.states.planReview`, builds nothing and says why.
+
+- **To approve a plan**, move the work item from `Plan Review` to the working state (`In Progress`). The plan is approved
+  when the work item's latest move out of `Plan Review` went to the working state, was made after the plan was posted, and
+  was made by a person in `allowed_authors`. A bot, an app, an actor Linear does not identify, a person not in
+  `allowed_authors` and Kiln's own user never approve. The work item's creator may approve its plan. Only a person counts:
+  nothing a station writes does.
+- **To reject a plan**, move the work item from `Plan Review` back to the intake state. **Stage 1 has no re-plan path:** the
+  plan loop does not plan again, so the same plan returns to `Plan Review` with a new notification. To change a plan, a
+  person edits the issue or hands the work item back; the planner's output is not asked for again by a rejection.
+
+### Handed Back
+
+A hand-back posts `**Factory · handed back** (<station>)` with the reason on the first line of its text, sets the label for
+the kind (`needsReview`, `needsSetup` or `blocked`) and, when `linear.states.handedBack` is set, moves the work item to
+`Handed Back`. The label stays an authority: a work item handed back before the status existed, or handed back by the skills,
+keeps waiting by its label. A triage finding is a hand-back with the reason `triage` (for new work only; work items already
+labelled keep their label and state). A work item already on main is never handed back; a failed deploy keeps its own rules
+(see "A failed deploy").
+
+- **To resolve a hand-back**, move the work item out of `Handed Back` to the state you choose (or to Cancelled), after
+  answering what the record asks. The plan loop's sweep then removes the wait labels the hand-back added: only when a person
+  in `allowed_authors` made the move, only labels added before it, and nothing when the history cannot be read.
+- **The release is part of the plan loop's sweep, and so are the reminders.** `linear.states.handedBack` therefore needs
+  `[plan] enabled = true`. CityLoom has the plan loop off today: either turn it on (it plans the feasible work items intake
+  leaves waiting, so check there is nothing it should not plan), or leave `linear.states.handedBack` out, or remove a
+  held work item's label by hand after moving it. With the status set and the plan loop off, a moved work item stays held
+  by its label.
+
+### Telling the person: `[notify]`
+
+```toml
+[notify]
+owner = "you@example.com"
+plan = "planner@example.com"      # optional: a person for one gate instead of the owner
+pull = "reviewer@example.com"
+handback = "triager@example.com"
+escalate_after_hours = 4
+escalate_max_reminders = 3
+```
+
+When a loop moves a work item into `Plan Review`, `In Review` or `Handed Back` it assigns the work item to the gate's person
+if it has no assignee, and posts a comment that mentions them (`@[name](id)`); a work item already assigned to someone else
+keeps its assignee, who is mentioned too. People are Linear users named by email, and the email is resolved to a user on first
+use: a wrong or ambiguous email shows as a notification failure in the pass's errors, not when the settings are checked.
+A notification follows the move it tells of and never fails it.
+
+- **Without `[notify]`, nobody is told and nothing changes.** With it, a plan or pull request gate that has no person (no
+  `owner` and no key of its own) hands the work item back with the reason `no person configured`. Unknown keys are
+  refused, and a `[notify]` with a problem refuses the loops that notify.
+- **Reminders.** A work item that has waited `escalate_after_hours` (default 4) in one of the three states is mentioned
+  again with `**Factory · reminder** (<state>)`, then once each period after the last one, at most `escalate_max_reminders`
+  (default 3) times for one stay. The time in the state is read from the work item's history, so a restart does not reset it.
+  A work item whose history or comments cannot be read is skipped, never reminded on a guess.
+- **Who sends them.** The plan loop's sweep (so `[plan] enabled` must be on), and `kiln-runtime notify once [--dry-run]
+  --config <kiln.toml> [--root <repository>]` by hand: it takes `notify.lock` beside the database, prints one line per work
+  item reminded, skipped (with the reason) or failed, and exits 0 (1 when a reminder failed, 2 when refused). A dry run
+  sends nothing.
+
+### The walkthrough
+
+After the review passes and the evidence is captured, and before the work item moves to `In Review`, the implement loop runs
+the **walkthrough** station (prompt `<factory_dir>/agents/walkthrough.md`; a read-only sandbox; `[runner.stations.walkthrough]`
+overrides its model, memory and timeout). It reads the diff, the plan and the issue and writes: what changed, in what order to
+read it, and where the evidence is. Kiln posts it as a comment on the pull request (its first line is `walkthrough for
+<head sha>`), then records `**Factory · walkthrough** \`<head sha>\`` on the work item. The record is the gate: a work item
+does not move to `In Review` until a trusted walkthrough record names the pull request's current head, so a new push makes it
+stale and the next pass writes it again. The text is redacted for secrets and held to 60,000 characters (a pull request
+comment holds 65,536); a walkthrough the station cannot give is a hand-back like any station's. A pass killed between the
+comment and the record posts the comment again: one duplicate comment, never a second record. The prompt names no language
+and Kiln checks and translates none: the text is as the station wrote it.
+
+### Before this binary replaces the live loops
+
+- **It changes the live merge and deploy loops at once**, whatever the new settings say: a red batch is bisected instead of
+  handed back whole; a failed deploy files an Urgent fix work item in the intake state; a failure a person cleared makes the
+  deploy loop wait. The off switches are `[merge] bisect_max_runs = 0` and `[deploy] file_fix = false`. Set them before the
+  first pass if the old behaviour is wanted while the new one is watched.
+- **Check CityLoom's real `kiln.toml` for stray keys** in `[merge]`, `[deploy]`, `[plan]`, `[notify]` and `[budget]`. Unknown
+  keys there are now refused (`merge.<key> is not a setting of the merge loop`, and so on), which stops that loop or command
+  rather than ignoring the key. `[intake]` and `[implement]` keys are still not checked.
+
+### Unproven until the first live pass
+
+The new Linear reads and writes were built from Linear's public schema and its documentation, and have run only against
+fakes. Watch each in a `--dry-run` and then in the first live pass:
+
+- `Issue.history` (the history reader of plan approval, label release, reminders and metrics): its fields `actor { id app }`,
+  `botActor { id }`, `fromState`, `toState`, `addedLabels` and `removedLabels`; how a person, an integration and an app are
+  told apart (a `botActor` is a bot, `app: true` an app, `app: false` a person, anything else unknown and never an approver);
+  and the order of the nodes (read newest first, then sorted by time: equal times from different nodes may be misordered if
+  Linear lists them oldest first).
+- The mention syntax `@[name](id)` in a `commentCreate` body: Linear documents it for its Zapier integration; if the API shows
+  it as plain text the person is still named and the work item still assigned, but not notified by the mention.
+- `users(filter: { email: { eq: ... } })` to resolve a person, and `issueUpdate` with `assigneeId` to assign.
+- `issueCreate` with `priority`, for the deploy's Urgent fix work item.
+- `viewer { id }`, which names Kiln's own user so that it never approves.
+- The metrics facts query and the wording of Linear's rate-limit answer (see "Measuring the line").
+- The merge loop's and the deploy loop's behaviours with a real red batch and a real failed deploy.
 
 ## Running the ideate loop
 
@@ -334,6 +513,101 @@ Unproven until the first live pass: `issues(includeArchived: true)` returning ar
 cancelled proposals in the duplicate check; `claude --json-schema` accepting the ideate schema; the Linear `projectId` on
 issue creation; the `Proposed` state lookup against a real team. Run a dry run first, then watch the first pass.
 
+## Capping what a work item spends
+
+```toml
+[budget]
+max_tokens_per_work_item = 2000000
+```
+
+`[budget] max_tokens_per_work_item` (a whole number of 1 or more; no default, so the cap is off while it is absent) holds each
+work item to a number of tokens. Unknown keys under `[budget]` are refused, and a `[budget]` that does not load stops every
+command that runs a station, rather than letting them run without the cap.
+
+- **What is counted.** The credential proxy adds every token the provider reports for a request (input, cache creation,
+  cache reads and output) to the total of the work item the requesting container belongs to: the work item of a station's or
+  a gate's sandbox. A container with no work item adds to no total. Ideation has no work item, so it has no cap and its
+  tokens go to no total.
+- **Per work item, for its lifetime.** The total is never reset by the hour or the day, survives a restart of the proxy, and
+  is kept after the idle containers it was counted from are forgotten. It is in the proxy's usage file (`--usage-file`, in
+  `[sandbox] state_dir`); a file written before the totals existed still loads, with every work item at 0. Tokens spent
+  before the cap was switched on, or before the proxy kept totals, are not counted. A total is kept per work item for good,
+  about 25 bytes each, with no pruning. Rolling Kiln back past this change leaves an older proxy that refuses to open a
+  usage file holding `work_items` (it refuses unknown keys): delete that key, or the file, before starting it.
+- **What happens at the cap.** Before a station's sandbox is made, Kiln asks the proxy how many tokens the work item has
+  spent (`GET /work-items/{id}/usage`, which answers `{"tokens": N}` after the same admin token as the other routes, and 0
+  for a work item it has not seen). At or above the cap the station is refused with `REFUSED budget: ...`, no sandbox is made
+  and the work item is handed back: a `handed back` record whose reason is `budget` (the first line of its text), the
+  `needsReview` label and, when configured, the move to Handed Back. This holds for every station that runs for a work item:
+  triage, the planner (its plan and the tests flow's replan), the writer, the test-writers, the implementer, the reviewer, the
+  evidence check, the walkthrough, the product owner and the merge station. Ideation has no work item. The one-off
+  `kiln-runtime triage` command only reports the refusal. Without `[budget]` nothing reads the proxy.
+- **When the count cannot be read** (the proxy is down), the station is refused with `REFUSED budget unreadable: ...`: Kiln
+  does not start a station it cannot hold to the cap. That does not hand the work item back, for nothing says it is over;
+  the pass reports the failure and the next one asks again.
+  A proxy of another version than this Kiln is made again when Kiln starts its infrastructure, so it has the route; were one
+  without it ever to answer, the route would be a 404 and the refusal this one, naming it.
+- **Raising the cap.** Change `max_tokens_per_work_item` in `kiln.toml` and restart the daemon. The value applies to
+  every work item, those already over it included, and there is no per-work-item override: raise the cap by what you want
+  to give the one that is over. A work item that was handed back stays so until a person takes the `needsReview` label off
+  it, or moves it out of `Handed Back` (the plan loop's sweep then removes the label); only then does the next pass start
+  its stations again. Removing
+  `[budget]` turns the cap off.
+
+## Measuring the line: `kiln-runtime metrics`
+
+```sh
+kiln-runtime metrics --config kiln.toml [--root <repository>]
+```
+
+Reads the team's work items and each one's state and label history from Linear, prints a table per month and stores the
+figures in `metrics_months` (one row per repository and month, replaced on every run) in Kiln's database, where the
+workbench's overview card "Delivery" reads them. It reads the tracker only and writes nothing else; it takes no lock and
+can be run at any time, also over past work before any switch is turned on, which is how the baseline is found. Exit 0
+when it finished, 1 when a read or the store failed, 2 when it was refused (configuration, token) or misused.
+
+- **Lead time**: from the work item's creation to its last move to Done (a reopened work item counts to its last Done), in
+  the UTC month it ended in. Cancelled work items are left out. The table gives the median and the 90th percentile.
+- **Human wait**: time in `Plan Review`, `In Review` and `Handed Back` as a share of lead time. Past work, which never had
+  `Plan Review` or `Handed Back`, counts the time in `In Review` plus the time a wait label was on. The table's "Built line"
+  and "Past work" columns, and the card, say how many of the month's requests each rule measured.
+- **Change failure** (a share of deployed batches, as the PRD defines it): a batch is what the merge loop merges together and
+  the deploy loop deploys together, and its identity is its merge sha, which each of its work items carries in its trusted
+  `merged` record (only a work item's newest merge counts, so a reworked item's old merge is another batch). A batch is
+  **deployed** at the earliest trusted `deployed` record of its work items, and **failed** when any of them has a trusted
+  `handed back (deploy)` or `deploy-fix` record of that merge, or, once deployed, a valid bug related to one of them
+  created from the deploy to 7 days after. A batch belongs to the UTC month it was deployed in; one that failed its deploy
+  and was never deployed belongs to the month of its failure. **The denominator is those batches of the month** (deployed
+  that month, plus failed and never deployed that month); a batch merged and not yet deployed is in no month. The rate is
+  failed over that, a failed batch counts once however many work items carry the record, and a month with no such batch
+  shows no rate (`-`; the card says "no deployed batch"). The table and the card show the batches too (`25% (1/4)`). Work
+  items with no trusted `merged` record (past work) are in no batch. A valid bug carries the label `linear.labels.bug` of
+  the factory's `config.json` and is not Cancelled. The key is optional: without it no work item is a valid bug (the failed
+  deploy still counts). Add `"bug": "Bug"` under `linear.labels` to turn it on.
+- **Hand-backs**: each trusted `handed back` record is one, in the month it was posted, with the first line of its text as
+  the reason; a move into `Handed Back` with no record within 10 minutes is one too, with `no reason recorded`. The deploy
+  loop and past work hand back with a label and a record and no move into `Handed Back`, so the records are what counts.
+  The comments are read of every work item that is Done (its `completedAt`, or a move to Done) and of those whose
+  history ever entered `Handed Back` or ever had a wait label (`deployFailed`, `needsReview`, `needsSetup`, `blocked`)
+  added; the latter include a batch whose deploy failed and was never finished, which is not Done. A work item never
+  Done and never handed back is not read, and neither is a Cancelled one.
+- **Left out**: a work item that ended in the month but whose history could not be read is counted under "Left out" and
+  does not enter any figure; the run exits 1 and names each on stderr.
+- **A degraded run keeps what was stored**: if Linear rate limits the run (HTTP 429 or a `RATELIMITED` answer) it stops, and
+  if more than 10% of the work items that are not Cancelled could not be read (history or comments, any cause) it stops
+  after reading; either way nothing is stored, the figures stored before are kept, and it exits 1 and says so. Up to 10% it
+  stores, counts the work items as left out and exits 1. Run it again later.
+
+Unproven until the first live pass: the facts query (`issues` with `completedAt`, `state { type }`, `labels`, `relations` and
+`inverseRelations`) against real Linear. Its page sizes (25 issues, 20 labels and 10 relations each way) are chosen to keep
+its complexity far under Linear's cap of 10,000; a work item with more labels or relations than that fails the run. Also unproven:
+the answer Linear gives a rate-limited key.
+
+The workbench never reaches the tracker, so its card shows what the last run stored; an older database without the table
+shows "No figures yet". The run reads the history of every work item that is not Cancelled, one request each: expect it
+to take a while on a large team: one request for the history of each work item that is not Cancelled, and one for the
+comments (every page) of each that is Done or was handed back, so up to twice as many requests as before the batches.
+
 ## Running the merge loop
 
 The merge loop (the `factory-merge` skill's job, with the `integrate` agent's runbook as code, and no model) reads every
@@ -347,7 +621,10 @@ the records and hand-backs to Linear.
   (`OWNER`, `MEMBER` or `COLLABORATOR`, not a bot, not the PR's author) and no reviewer's latest is
   `CHANGES_REQUESTED`. The product owner's acceptance does not approve a PR here: the report shows it as `accepted, waits
   for a person`. A review that cannot be read (a deleted account) holds that PR and blocks the dispatch.
-- A batch is dispatched only once the deploy of the one before is recorded, as the skill says; an integration PR left
+- A batch is dispatched only once the deploy of the one before is recorded, as the skill says. A merged work item with a
+  trusted `handed back (deploy)` record and no `deployFailed` label (a failure a person cleared) counts as acknowledged and
+  does not hold the batch; while the label is on, it does, and so do an open stop, an incomplete read and a `main` whose newest
+  Postsubmit run is not green; an integration PR left
   open by an earlier pass is resumed (or closed, when nothing in it is approved now) instead of a new batch. A batch whose CI is still running is not waited on: the pass ends with `waiting for CI on #<B>` (a status line,
   no error), and the next pass reads GitHub again and resumes it. A batch that was interrupted is resumed the same way.
   Kiln does either only to an integration PR its database records it opened. Any other is left alone, whoever opened it,
@@ -371,7 +648,19 @@ the records and hand-backs to Linear.
   integration worktree is derived from it. Before a batch it checks the host: the GitHub App's key, `gh auth status` as
   the person, `just`, `npm` and `docker info`; one missing refuses the pass before anything is pushed.
 - `[merge]` in `kiln.toml` (see `deploy/kiln.example.toml`): `enabled` (default off), `integration_dir` (absolute path;
-  default `<main checkout>/../worktrees/integration`) and `test_timeout_minutes` (default 180).
+  default `<main checkout>/../worktrees/integration`), `test_timeout_minutes` (default 180) and `bisect_max_runs`
+  (default 3; 0 is the off switch for the search below: a red batch is handed back whole, with no search and no stop, and a
+  search left open is dropped). A key `[merge]` does not know is refused.
+- **A red batch is bisected.** With a database, a batch that is red is not handed back whole. It is split in two by
+  ascending PR number, and the halves are built one after the other as ordinary batches (each on the then-current `main`,
+  after the previous deploy is recorded, and never past an open stop). A red half is split again; a green half is merged
+  and the other is tried next; a head that moved, or an approval that went, drops that PR out of its half. A red batch of
+  one is the culprit: it is handed back with the CI failure and **no stop**, and what is left of the search stays approved
+  and goes in an ordinary batch. The whole search spends at most `bisect_max_runs` runs of CI (the red run that began it
+  is not counted); out of runs with no culprit, everything still under suspicion is handed back and a stop is recorded
+  (see [Clearing a stop](#clearing-a-stop)). The search is kept in the database's `merge_bisects` table (one per repository),
+  and the integration PRs it closes are noted in `merge_bisected` so that the recovery of a lost red report leaves them
+  alone. A search the database cannot give back is dropped, and a red batch is handed back whole, as without a database.
 - A lock file `merge.lock` beside the database keeps two passes from running at once; a pass that finds it held prints
   `another pass is running`. Each live pass records a row in the database's `merge_passes` table and prints
   a `merge:` status line: the last pass and its outcome, or the open stop as `stopped at <step>: <reason>`.
@@ -804,8 +1093,10 @@ deploy loops read them unchanged.
   The loop also reads `rounds.*`, `github.base`, `github.evidenceBranch`, `linear.team` and `linear.states.*` from
   the factory's `config.json`.
 - **Per-station runner overrides**: `[runner.stations.<station>]` with `model`, `memory` and `timeout_seconds`, for
-  `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge` and
-  `product_owner`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
+  `triage`, `planner`, `test_writer`, `implement`, `writer`, `reviewer`, `capture`, `evidence_check`, `merge`,
+  `product_owner` and `walkthrough`. A station without one gets the shared `[runner]` values; the merge station is meant for Opus.
+- **`[notify]`**: who is told when a work item waits in `Plan Review`, `In Review` or `Handed Back` (see `deploy/kiln.example.toml`
+  and "The delivery line").
 - **`Waiting`**: an issue that needs nothing from a person but is not ready (a gate or build still running, CI pending, the
   PR not yet `CLEAN`, the heavy-step limit reached, the pass interrupted) is reported `waiting: <why>` and left for the next
   pass, which reads Linear, GitHub and the store again; nothing is written for it. A gate runs as a detached host
