@@ -441,7 +441,10 @@ Also not seen:
   (`#[sqlx::test(migrations = .., fixtures(..))]`) on the shared Postgres;
 - whether a kept proof was ever made. After a rebase that changes nothing the proof rests on, the faults are not run again: Kiln passes
   `--proved` with the head of its last `tests` record, and the gate takes its word. Kiln copies what that record shows of the faults into the
-  new one.
+  new one. The rebase leaves that head on no branch, so Kiln (never the branch) keeps it at `refs/kiln/proved/<issue>` in the main checkout's
+  repository, which the sandbox's clone carries; the deploy loop deletes the ref with the issue's worktree and branch. If the ref could not
+  be written, the clone lacks the head and the tests are proved again. An issue that ends without a deploy keeps its ref until it is deleted
+  by hand (`git update-ref -d`).
 
 A report longer than 60,000 characters is cut in the record (`[cut]`), and the evidence check then calls it a gap.
 

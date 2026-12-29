@@ -175,6 +175,9 @@ pub trait WorkGit {
     fn import(&self, dir: &Path, mode: Mode, bundle: &[u8], expect_head: &str, ctx: &ImportCtx) -> Result<Imported, ImportRefusal>;
     /// Keeps the commits of an implementer that disputed a test at the ref `name`, off the branch, after the checks of a green import.
     fn keep_disputed(&self, dir: &Path, bundle: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal>;
+    /// Keeps `sha`, a head the tests gate proved, reachable by a ref of the issue's own (`refs/kiln/proved/<issue>`). A rebase leaves
+    /// that head on no branch, and a gate sandbox's clone has only what a ref reaches: without it `--proved` names no commit there.
+    fn keep_proved(&self, dir: &Path, issue: &str, sha: &str) -> Result<(), String>;
     /// The paths the branch changes against `origin/<base>` that exist at the head: a deleted path is not in it.
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String>;
     /// The last commit of the branch (after `origin/<base>`) whose message has the line `Factory-Red: <key>`: the red commit as it is
@@ -990,6 +993,10 @@ fn pass_gate(env: &ImplementEnv, cx: &Ctx, report: &str) -> Result<Next, End> {
         };
         env.writer.post_comment(id, &body).map_err(|e| End::Failed(format!("{id}: the {} record could not be posted: {e}", cx.gate_name())))?;
     }
+            // Before the record: a rebase may follow it, and leaves this head on no branch. Without the ref the proof is only made again.
+            if let Err(why) = env.git.keep_proved(&cx.ws.dir, id, &cx.head) {
+                eprintln!("kiln: the proved head of {id} could not be kept, so a rebase will have its tests proved again: {why}");
+            }
     reset(env, id, &[GREEN, SITE_SETUP, NO_VERDICT, NOCATCH]);
     env.gates.release(id, cx.gate_name());
     Ok(Next::Again(format!("the {} gate passed at {}; pushed and recorded", cx.gate_name(), cx.head)))

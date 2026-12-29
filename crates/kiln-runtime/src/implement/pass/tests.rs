@@ -185,6 +185,8 @@ struct World {
     /// What the planner was given to replace the faults.
     replan_seen: RefCell<Vec<String>>,
     plan_checked: RefCell<Vec<String>>,
+    /// The proofs kept reachable: the issue, the head and how many writes had been made by then.
+    proved_kept: RefCell<Vec<(String, String, usize)>>,
     /// What the red test-writer was asked: the problems it was sent back with, and the brief's head and port.
     red_asked: RefCell<Vec<(Option<String>, String, u16)>>,
     /// What the implementer was asked: the problems it was sent back with, the red commit and the red gate's report it was given.
@@ -283,6 +285,7 @@ impl World {
             handed: RefCell::default(),
             replan_seen: RefCell::default(),
             plan_checked: RefCell::default(),
+            proved_kept: RefCell::default(),
             red_asked: RefCell::default(),
             implement_asked: RefCell::default(),
             green_reds: RefCell::default(),
@@ -678,6 +681,11 @@ impl WorkGit for World {
         let s = self.s.borrow();
         assert_eq!((s.wt.as_deref(), ctx.red_key), (Some(expect_head), None));
         if s.import_refused { Err(ImportRefusal(vec!["a symlink".into()])) } else { Ok(vec![sha(70), sha(71)]) }
+    }
+
+    fn keep_proved(&self, _: &Path, issue: &str, sha: &str) -> Result<(), String> {
+        self.proved_kept.borrow_mut().push((issue.to_string(), sha.to_string(), self.writes.borrow().len()));
+        Ok(())
     }
 
     fn changed_files(&self, _: &Path) -> Result<Vec<String>, String> {

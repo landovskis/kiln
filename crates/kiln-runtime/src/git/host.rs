@@ -89,6 +89,11 @@ fn branch_ok(branch: &str) -> bool {
         && !branch.ends_with(['/', '.'])
 }
 
+/// The ref that keeps the head an issue's tests were last proved at.
+pub fn proved_ref(issue: &str) -> String {
+    format!("refs/kiln/proved/{}", issue.to_lowercase())
+}
+
 /// The scratch worktree of the evidence publisher: `<temp dir>/kiln-evidence-<x>/wt`, an absolute path with no `.` or
 /// `..`, whose folder is a real directory (not a link) directly in the temporary directory.
 fn scratch_dir(dir: &str) -> bool {
@@ -262,8 +267,11 @@ fn check(args: &[String]) -> Result<()> {
         // One blob by `<rev>:<path>` (`blob_size`, `blob_text`): never `git show`, whose textconv could run a driver.
         ["cat-file", "-s" | "blob", object] => blob_object(object),
         ["update-ref", "-d", name] => plain(name) && name.starts_with("refs/kiln/"),
-        // `keep_disputed` only: one issue's commits kept off its branch.
-        ["update-ref", name, sha] => name.strip_prefix("refs/kiln/disputed/").is_some_and(|n| !n.contains('/') && evidence_folder(n)) && is_sha(sha),
+        // `keep_disputed` and `keep_proved` only: one issue's commits kept off its branch.
+        ["update-ref", name, sha] => {
+            let issue = name.strip_prefix("refs/kiln/disputed/").or_else(|| name.strip_prefix("refs/kiln/proved/"));
+            issue.is_some_and(|n| !n.contains('/') && evidence_folder(n)) && is_sha(sha)
+        }
         // Only `rebase_onto`'s own conflict path builds this; no public method takes arguments.
         ["rebase", "--abort"] => true,
         ["rebase", base] => plain(base),
@@ -506,6 +514,11 @@ impl GitHost<'_> {
 
     /// Points `refs/kiln/disputed/clm-<n>` at a full sha, over what an earlier dispute of the issue left there; no other ref can be set.
     pub fn keep_disputed(&self, name: &str, sha: &str) -> Result<()> {
+        self.git(&["update-ref", name, sha]).map(drop)
+    }
+
+    /// Points `refs/kiln/proved/clm-<n>` (`proved_ref`) at a full sha, over the issue's earlier one.
+    pub fn keep_proved(&self, name: &str, sha: &str) -> Result<()> {
         self.git(&["update-ref", name, sha]).map(drop)
     }
 
@@ -1478,6 +1491,17 @@ mod tests {
         assert_eq!(in_wt.current_branch().unwrap(), "kiln/issue-1");
         let git_dir = in_wt.git_dir().unwrap();
         assert!(git_dir.is_absolute() && git_dir.is_dir() && git_dir != canon.join(".git"), "{git_dir:?}");
+    }
+
+    #[test]
+    fn an_issue_s_proved_ref_can_be_set_and_nothing_near_it() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let ok = |name: &str, to: &str| check(&strings(&["update-ref", name, to])).is_ok();
+        assert!(ok(&proved_ref("CLM-63"), sha));
+        for name in ["refs/kiln/proved/", "refs/kiln/proved/main", "refs/kiln/proved/clm-63/x", "refs/kiln/proved/../../heads/main"] {
+            assert!(!ok(name, sha), "{name}");
+        }
+        assert!(!ok("refs/kiln/proved/clm-63", "HEAD"));
     }
 
     #[test]

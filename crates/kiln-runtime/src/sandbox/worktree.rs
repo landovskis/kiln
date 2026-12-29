@@ -64,6 +64,49 @@ mod tests {
     }
 
     #[test]
+    fn a_head_proved_before_a_rebase_is_in_the_clone_when_its_ref_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("main");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "base"]);
+        let work = dir.path().join("worktrees").join("clm-7");
+        git(&repo, &["worktree", "add", "-q", "-b", "factory/clm-7", &work.to_string_lossy()]);
+        std::fs::write(work.join("tests.rs"), "a test\n").unwrap();
+        git(&work, &["add", "tests.rs"]);
+        git(&work, &["commit", "-q", "-m", "tests"]);
+        let proved = git(&work, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join("b.txt"), "main moves on\n").unwrap();
+        git(&repo, &["add", "b.txt"]);
+        git(&repo, &["commit", "-q", "-m", "main moves on"]);
+        let main = git(&repo, &["rev-parse", "HEAD"]);
+
+        let host = crate::git::host::GitHost { shell: &crate::shared::shell::RealShell { interrupted: || false }, repo: work.clone() };
+        let clone_of = |name: &str| {
+            let clone = dir.path().join(name);
+            for step in clone_steps(&work.to_string_lossy(), &clone.to_string_lossy()) {
+                run_step(&step);
+            }
+            clone
+        };
+        let has = |clone: &Path, sha: &str| {
+            let commit = format!("{sha}^{{commit}}");
+            std::process::Command::new("git").arg("-C").arg(clone).args(["cat-file", "-e", &commit]).output().unwrap().status.success()
+        };
+        git(&work, &["rebase", "-q", "main"]);
+        assert_ne!(git(&work, &["rev-parse", "HEAD"]), proved);
+        assert!(!has(&clone_of("without"), &proved), "the scene: no ref reaches the head the rebase left behind");
+
+        host.keep_proved(&crate::git::host::proved_ref("CLM-7"), &proved).unwrap();
+        let clone = clone_of("with");
+        assert!(has(&clone, &proved));
+        // What `gate.py --proved` asks of it: the base it was proved on, and its changes.
+        assert_ne!(git(&clone, &["merge-base", &proved, &main]), main);
+        assert_eq!(git(&clone, &["diff", "--name-only", &format!("{main}...{proved}")]), "tests.rs");
+        assert_eq!(git(&clone, &["symbolic-ref", "HEAD"]), "refs/heads/factory/clm-7");
+    }
+
+    #[test]
     fn the_sandbox_clone_is_made_from_the_mount_alone() {
         let steps = clone_worktree("/work/repo");
         assert_eq!(steps[0], ["git", "clone", "--quiet", "--no-local", "--mirror", SOURCE_MOUNT, "/work/repo/.git"]);

@@ -28,7 +28,7 @@ use crate::config::{Config, RunnerConfig};
 use crate::gates::cmd::{GateCmd, verdict};
 use crate::gates::cmd_sandbox::Steps;
 use crate::gates::sandbox::CLONE;
-use crate::git::host::GitHost;
+use crate::git::host::{GitHost, proved_ref};
 use crate::git::write::{Found, PrError, PrWrite, Pub, PushOutcome};
 use crate::implement::evidence::{self, Env as EvidenceEnv, Request as EvidenceRequest, plan_capture, read_page_facts};
 use crate::implement::hooks;
@@ -594,6 +594,11 @@ impl WorkGit for HostWork<'_> {
     fn keep_disputed(&self, dir: &Path, bundle: &[u8], expect_head: &str, ctx: &ImportCtx, name: &str) -> Result<Vec<String>, ImportRefusal> {
         let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
         keep_bundle(&git, bundle, expect_head, &self.limits, self.scratch, ctx, name)
+    }
+
+    fn keep_proved(&self, dir: &Path, issue: &str, sha: &str) -> Result<(), String> {
+        let git = GitHost { shell: self.shell, repo: dir.to_path_buf() };
+        git.keep_proved(&proved_ref(issue), sha).map_err(|e| e.to_string())
     }
 
     fn changed_files(&self, dir: &Path) -> Result<Vec<String>, String> {

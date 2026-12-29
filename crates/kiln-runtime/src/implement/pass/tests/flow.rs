@@ -301,6 +301,17 @@ fn after_a_rebase_the_gate_runs_with_proved() {
 }
 
 #[test]
+fn the_proved_head_is_kept_reachable_before_its_record_is_posted() {
+    let rig = tests_rig();
+    rig.run();
+    // Only the push came before it: a pass killed after the record finds the head kept.
+    assert_eq!(*rig.w.proved_kept.borrow(), [(ID.to_string(), sha(1), 1)]);
+    let docs = Rig::with_flow("Flow: docs");
+    docs.run();
+    assert!(docs.w.proved_kept.borrow().is_empty(), "only the tests flow has a proof");
+}
+
+#[test]
 fn a_kept_proof_carries_the_faults_of_the_record_it_was_made_in() {
     let rig = rig_with_pushed_head();
     rig.w.add_comment("bot", &tests_record(&sha(1), &full_report(), "", &[]).unwrap());
