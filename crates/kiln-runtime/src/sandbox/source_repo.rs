@@ -40,7 +40,9 @@ fn refresh_inner(path: &Path, remote: &str, runner: &dyn CommandRunner) -> Resul
     if path.join(".git").is_dir() {
         // Never reuse a repository that is not this remote's. The address as the clone stores it: `remote get-url` answers
         // it with the host's `insteadOf` rewrites applied.
-        let origin = git(runner, &["-C", &shown, "config", "--get", "remote.origin.url"], GIT_TIMEOUT)?;
+        // `git config --get` says nothing when there is no value, so the reason is given here.
+        let origin = git(runner, &["-C", &shown, "config", "--get", "remote.origin.url"], GIT_TIMEOUT)
+            .map_err(|error| format!("{shown} has no origin address that can be read ({error})"))?;
         if origin.trim() != remote {
             return Err(format!("{shown} is a clone of another repository, not {remote} (it is {})", host_and_path(origin.trim())));
         }
@@ -70,8 +72,8 @@ fn commit(output: &str) -> Result<String, String> {
     }
 }
 
-/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the first line
-/// of stderr.
+/// Runs `git` with an argument vector and returns its stdout; a failure names the verb, the status and the first
+/// `fatal:` or `error:` line of stderr, else its first line.
 fn git(runner: &dyn CommandRunner, args: &[&str], timeout: Duration) -> Result<String, String> {
     let verb = args.iter().find(|a| matches!(**a, "clone" | "fetch" | "rev-parse" | "checkout" | "config")).copied().unwrap_or("git");
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
@@ -99,7 +101,7 @@ mod tests {
     struct Fake {
         calls: RefCell<Vec<(String, Vec<String>)>>,
         fail_with: Option<ExecOutput>,
-        /// What `git remote get-url origin` answers.
+        /// What the clone's stored origin address is.
         origin: String,
         /// What `git rev-parse HEAD` answers after the checkout.
         head: String,
@@ -265,5 +267,14 @@ mod tests {
         let failing = Fake { fail_with: Some(ExecOutput { status: 128, stdout: String::new(), stderr: stderr.into() }), ..Fake::new() };
         let error = refresh(&dir.path().join("repo"), "https://example.com/o/r.git", &failing).unwrap_err();
         assert!(error.contains("fatal: unable to access") && !error.contains("Cloning into"), "{error}");
+    }
+
+    #[test]
+    fn a_clone_with_no_origin_is_named_as_such() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clone");
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&path).status().unwrap().success());
+        let error = refresh(&path, "https://example.com/o/r.git", &crate::sandbox::Process).unwrap_err();
+        assert!(error.contains("has no origin") && error.contains("clone"), "{error}");
     }
 }
